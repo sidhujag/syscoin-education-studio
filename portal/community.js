@@ -359,7 +359,7 @@ export function communityPanel(api){
   function draw({owner,can_invite,projects,now},sent,passive=false,motionOwner=null){
     root.hidden=!can_invite&&!projects.length;
     const passiveReader=passive&&!owner&&!can_invite;
-    const previous=passiveReader?projectBoxes():[];
+    const previous=!owner&&!can_invite?projectBoxes():[];
     const reading=passiveReader&&!root.hidden?projectReading(previous,document.activeElement,motionOwner):null;
     // Carry a draft only to the same form, topic and audience. The account's
     // whole panel is cleared when the user or permission changes.
@@ -383,9 +383,12 @@ export function communityPanel(api){
       box.dataset.project=p.id;
       const readOnly=!owner&&!can_invite&&!p.members.length;
       if(readOnly)readingProjects.add(box);
-      const prior=passiveReader&&readOnly&&projects.filter(item=>String(item.id)===box.dataset.project).length===1&&
+      const known=!sent&&readOnly&&projects.filter(item=>String(item.id)===box.dataset.project).length===1&&
         uniqueProject(previous,box.dataset.project);
-      box.open=prior?prior.open:open.has(p.id)||(!owner&&projects.length===1)||sent?.project===p.id;
+      const prior=passiveReader&&known;
+      // A sole new project opens initially. Refresh should not reopen the
+      // exact read-only project a reader has already deliberately closed.
+      box.open=known?known.open:open.has(p.id)||(!owner&&projects.length===1)||sent?.project===p.id;
       box.append(node("p","answer",p.brief));
       box.append(node("small","","Initial week · "+date(p.start)+" – "+date(p.initial_end)),
         node("small","","Follow-up · "+date(p.initial_end)+" – "+date(p.end)));

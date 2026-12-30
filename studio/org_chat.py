@@ -258,9 +258,9 @@ def seen(db, data):
 
 
 def _held(db, now, ids):
-    from . import org_lineage, org_coordination, org_voice_followup
+    from . import org_lineage, org_voice_followup
     ids = tuple(ids)
-    held = org_lineage.Inputs().filter(db,now,"event",ids) if org_coordination.integrated(db) else set()
+    held = org_lineage.Inputs().filter(db,now,"event",ids)
     return held | org_voice_followup.hidden(db, now, ids)
 
 

@@ -262,8 +262,7 @@ def _scope(sector, member_id, group_ids, member_only, only_scope, *, db=None):
         # speech. Apply the same boundary before every search and exact read.
         where = "n.shared=1"
         if db is not None:
-            for table, predicate in (("org_meet_parts", "note=n.id"), ("org_spoken", "note=n.id"),
-                                     ("org_brief_links", "family='note' AND ref=n.id")):
+            for table, predicate in (("org_meet_parts", "note=n.id"), ("org_spoken", "note=n.id")):
                 if db.table_exists(table):
                     where += f" AND NOT EXISTS(SELECT 1 FROM {table} WHERE {predicate})"
         return where, ()

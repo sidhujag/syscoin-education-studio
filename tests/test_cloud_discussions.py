@@ -12,7 +12,7 @@ if (not all(find_spec(name) for name in ("fastapi","cryptography","psycopg","psy
     raise SkipTest("Requires the hosted API and test client dependencies.")
 
 from fastapi.testclient import TestClient
-from studio import cloud, cloud_identity, org_chat, org_chat_cleanup, org_coordination, org_discussions
+from studio import cloud, cloud_identity, org_chat, org_chat_cleanup, org_discussions
 from studio import org_groups, org_store as store
 from studio.org_discussions import Discussions
 from tests.neutral_portal_fixture import Projection
@@ -210,11 +210,8 @@ class Discussion(TestCase):
         first = self.owner_post("Earlier edit.",root)
         last = self.owner_post("Private version.",first)
         with store.database(self.path,write=True) as db:
-            project = archived.brief(db,self.now,dict(track="engineering",title="Private",
-                                     body="Pending review."))["project_id"]
-            db.execute("INSERT INTO org_brief_links(family,ref,project_id) VALUES('event',%s,%s)",(last,project))
-            org_coordination.owner_review(db,self.now+1,dict(project_id=project,
-                revision=org_coordination.brief(db,project)["revision"],decision="archive"))
+            _,source=archived.reviewed(db,self.now,"coordinator",events=[last])
+            archived.withdraw_review(db,self.now+1,source)
         for data in (self.read(),self.read(root=root,before=last),self.read(before=first)):
             self.assertNotIn("Private version.",str(data))
             original = data.get("root",data["items"][0])
@@ -405,11 +402,8 @@ class Discussion(TestCase):
         self.assertEqual(before["root"]["media"][0],dict(id=str(attachments[root]),mime="image/png",size=45))
         self.assertEqual(before["items"][0]["reply"]["body"],"Restricted attachment.")
         with store.database(self.path,write=True) as db:
-            key=archived.brief(db,self.now,dict(track="engineering",title="Held brief",
-                                                   body="Check the release."))["project_id"]
-            db.execute("INSERT INTO org_brief_links(family,ref,project_id) VALUES('event',%s,%s)",(root,key))
-            org_coordination.owner_review(db,self.now+1,dict(project_id=key,
-                revision=org_coordination.brief(db,key)["revision"],decision="archive"))
+            _,source=archived.reviewed(db,self.now,"coordinator",events=[root])
+            archived.withdraw_review(db,self.now+1,source)
         for data in (self.read(),self.read(root=reply)):
             self.assertNotIn("Restricted",str(data))
             self.assertNotIn(str(attachments[root]),str(data))

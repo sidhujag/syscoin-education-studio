@@ -2939,8 +2939,11 @@ function openRelatedMember(from,id,name,manager=false,focus=manager){
   }
 }
 const profileActivity=node("span","profile-activity");
+let profileDescriptionMember;
 function drawMemberDescription(person){
   const box=$("description"),manager=roster.get(person.manager_id);
+  const same=profileDescriptionMember===person.id;
+  profileDescriptionMember=person.id;
   const prefix=rosterRole(person)+(manager?" · Reports to ":"");
   const suffix=" · "+(activityLabel(person)||lastActivity(person));
   if(profileActivity.textContent!==suffix)profileActivity.textContent=suffix;
@@ -2959,7 +2962,11 @@ function drawMemberDescription(person){
     contact.ariaLabel=(owner()?"Message manager ":"Open manager profile ")+rosterContact(manager);
     contact.onclick=()=>openRelatedMember(person.id,manager.id,manager.name,true);
     box.replaceChildren(prefix,contact,profileActivity);
-  }else if(prior||box.textContent!==prefix+suffix)box.replaceChildren(prefix,profileActivity);
+  }else if(same&&!prior&&box.childNodes.length===2&&box.firstChild instanceof Text&&box.lastChild===profileActivity){
+    // A caption update beside the same activity must not detach its text
+    // selection. A different member or reporting-line structure still replaces it.
+    if(box.firstChild.data!==prefix)box.firstChild.data=prefix;
+  }else box.replaceChildren(prefix,profileActivity);
   if(focused){box.tabIndex=-1;box.focus({preventScroll:true});}
 }
 // The exchange is historical and read-only. Its current participants can

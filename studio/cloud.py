@@ -584,7 +584,7 @@ class Service:
                         receipt=cloud_learning.decide(db,int(time.time()),data,
                             deployment=getattr(self.config,"deployment",""))
                 except PermissionError:
-                    return error(403, "This study does not accept owner observations.")
+                    return error(403, "This experiment does not accept owner observations.")
             # A failed dashboard refresh must not roll back a confirmed revocation.
             with org_store.database(self.swarm.db_path) as db:
                 if auth.validate(session)!=user:

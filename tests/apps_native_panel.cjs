@@ -1237,7 +1237,7 @@ test("A returning preference revision updates the pin without replaying a privat
   await click(p,"View privately");await text(p,"Current inventory").waitFor();
   for(const pinned of [false,true]){
     await p.evaluate(value=>{fx.app.pinned=value;return fx.panel.refresh(value?"pinned":"off",true);},pinned);
-    assert.equal(await p.locator(".ap-pin").getAttribute("aria-pressed"),String(pinned));
+    assert.equal(await p.locator(".ap-pin").getAttribute("data-panel-control"),pinned?"unpin":"pin");
     assert.ok(await text(p,"Current inventory").isVisible());
   }
   assert.equal((await calls(p,"catalog")).length,2);
@@ -1329,7 +1329,7 @@ test("Back during a receipt lookup keeps the same app's pending preferences",asy
   });
   await click(p,"Back");await text(p,"Access & updates").click();
   await p.evaluate(()=>{fx.release();return fx.checking;});
-  assert.equal(await p.locator(".ap-pin").getAttribute("aria-pressed"),"true");
+  assert.equal(await p.locator(".ap-pin").getAttribute("data-panel-control"),"unpin");
   assert.equal(await p.locator(".ap-follow").innerText(),"Unfollow updates");
   assert.equal((await calls(p,"catalog")).length,1);
 });
@@ -1353,7 +1353,7 @@ test("A newer change from another tab wins over the older pin response",async t=
     fx.release();
   });
   await p.getByText(/setting changed again/).waitFor();
-  assert.equal(await button(p,"Pin app").getAttribute("aria-pressed"),"false");
+  assert.equal(await button(p,"Pin app").getAttribute("data-panel-control"),"pin");
   assert.equal((await calls(p,"preferences")).length,1);
   assert.equal((await calls(p,"call")).length,0);
 });
@@ -2387,5 +2387,24 @@ test("Native member references · long duplicate IDs fit the nested short scroll
  const second=await geometry();assert.ok(readable(second[1])&&second[1].textBottom<=second[1].rowBottom,JSON.stringify(second));
  await input.press("Enter");await list.waitFor({state:"hidden"});assert.equal(await input.inputValue(),"education-curriculum-research-002");
  assert.ok(await input.evaluate(async e=>e===document.activeElement&&(await import("/ui.js")).elementPlacement(e).full));
+ assert.deepEqual(await calls(p,"call"),[]);
+});
+
+for(const width of [320,1180])test("App pin has an unambiguous dynamic action name at "+width,async t=>{
+ const p=await mount(t,width);
+ await p.evaluate(()=>fx.open());
+ const check=async pinned=>{
+  const name=pinned?"Unpin app":"Pin app",control=button(p,name);
+  await control.waitFor();
+  assert.equal(await control.getAttribute("aria-pressed"),null,"A changing action label is not a pressed toggle");
+  assert.doesNotMatch(await control.ariaSnapshot(),/\[pressed(?:=[^\]]+)?\]/);
+  assert.equal(await control.getAttribute("data-panel-control"),pinned?"unpin":"pin");
+  assert.equal(await control.getAttribute("title"),name);
+  return control;
+ };
+ let pin=await check(false);await pin.press("Enter");
+ pin=await check(true);await pin.press("Space");
+ await check(false);
+ assert.deepEqual((await calls(p,"preferences")).map(r=>r.pinned),[true,false]);
  assert.deepEqual(await calls(p,"call"),[]);
 });

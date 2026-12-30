@@ -1286,9 +1286,9 @@ class _Relay:
     def current_tool_results(self,ids):
         return self.current_renderer_context("",ids)[1]
 
-    def current_renderer_context(self,query,ids):
+    def current_renderer_context(self,query,ids,*,presented=()):
         """One exact fresh input boundary for ambient and private tool data."""
-        return self._probe(self._renderer_context,query,ids)
+        return self._probe(self._renderer_context,query,ids,presented)
 
     def _pending_chat(self,db,events):
         """Reopen exact visit inputs in the current agent placement."""
@@ -1337,6 +1337,20 @@ class _Relay:
         return fresh,pin[1]
 
     async def _send_direct(self,event,ident,parts,resume=None):
+        # A local renderer owns a bounded conversation history, so give it
+        # the already collected signed parts as one logical message. No
+        # model input or reply can observe only the final fragment.
+        local=getattr(self.live,"send_chat",None) if self.grant.media else None
+        if local and resume is None:
+            _require(await asyncio.to_thread(self.grant.current))
+            if (not self._can_deliver() or ident in self.context_seen
+                    or ident in self._chat_inputs):
+                return
+            self._chat_inputs.add(ident)
+            if await local(parts) is False:
+                self._chat_inputs.discard(ident)
+                self.context_seen.pop(ident,None)
+            return
         stamp=resume
         for index,part in enumerate(parts):
             first=not index and resume is None
@@ -1367,22 +1381,30 @@ class _Relay:
                     self.context_seen.pop(ident,None)
                 return
 
-    def _renderer_context(self,query,ids):
+    def _renderer_context(self,query,ids,presented=()):
         from dataclasses import replace
         from . import agent_memory
         from .agent_studio_turn import read_current
         context,sources,ambient,shared=self.renderer_context or ("",set(),{}, {})
-        # A direct DM can arrive after the cache was built. Only that
-        # entry is already in the conversation. Keep its siblings and
-        # qualify their exact sources at the normal dispatch boundary.
-        if self._chat_inputs.intersection(ambient):
-            context,sources,ambient,shared=ambient.renderer_view(context,self._chat_inputs.copy())
+        # The renderer reports only the already admitted direct history
+        # that survived this exact request's group/byte fit. Do not reread
+        # those ordinary conversation rows or infer their presence from the
+        # lifetime queue. New direct inputs are checked below as before.
+        events={key for key in ids if type(key) is int}
+        prior=set()
+        if presented:
+            from . import agent_observation_turn as attention
+            seat=[self.grant._record[k] for k in ("workspace","reference","member")]
+            prior={attention.qualify("studio_chat",event,seat,{}) for event in presented if event not in events}
+            prior.intersection_update(self._chat_inputs)
+        if prior.intersection(ambient):
+            context,sources,ambient,shared=ambient.renderer_view(context,prior)
         # Even a new response with no private lookup/context is an actual
         # provider request under this call's current local consent.
         if not self._can_deliver() or not self._current():
             raise ValueError("Check the current call authority.")
         select=getattr(self.grant,"turn_reminders",None)
-        personal=select(query,self._chat_inputs.copy()) if query and select else None
+        personal=select(query,prior) if query and select else None
         if not context and not ids and not personal:
             def admit_empty():
                 _require(self._current() and self._can_deliver())
@@ -1390,7 +1412,6 @@ class _Relay:
             return "",set(),admit_empty
         # The provider's tool IDs are strings. The visit's event numbers
         # name messages still waiting for their first reasoning request.
-        events={key for key in ids if type(key) is int}
         ids=ids-events
         direct={}
         if events:
@@ -1436,6 +1457,8 @@ class _Relay:
                         allowed.update(calls)
                 if self.native and native:
                     allowed.update(self.native.checked_results(records,valid,db=db))
+                admitted=prior|{key for event,(key,_) in direct.items()
+                                if event in allowed and event in presented}
                 selected=[]
                 reminders=None
                 if personal and self.grant.context_access(db=db) and replace(frame,cards=()).current(db):
@@ -1444,19 +1467,23 @@ class _Relay:
                         if (key in links and not agent_context.visible(key,links[key],visible)
                                 or not replace(frame,cards=(card,)).current(db)):
                             continue
-                        selected.append(card)
+                        # A queued input deduplicates only after its exact
+                        # source was actually admitted into this request.
+                        if card:=agent_context.without_presented(card,admitted):
+                            selected.append(card)
                     if selected or frame.profile:
                         reminders=replace(frame,cards=tuple(selected))
                 # A current reminder can already include the exact source.
                 view,kinds,pins,needed=context,sources,ambient,shared
-                if selected and ambient:
-                    view,kinds,pins,needed=ambient.renderer_view(context,agent_context.projected_ids(selected,complete_only=True))
+                exclude=admitted|agent_context.projected_ids(selected,complete_only=True)
+                if exclude and ambient:
+                    view,kinds,pins,needed=ambient.renderer_view(context,exclude)
                 accepted=view if (view and all(visible.get(key)==stamp for key,stamp in needed.items())
                                   and self.grant.context_access(kinds,pins=pins,db=db)) else ""
                 if reminders:
                     # Suppress a quote only when its original really enters this request.
-                    presented=(b["id"] for b in pins.bodies if "id" in b) if accepted and pins else ()
-                    projection=reminders.projection(presented=presented)
+                    ambient_presented=(b["id"] for b in pins.bodies if "id" in b) if accepted and pins else ()
+                    projection=reminders.projection(presented=ambient_presented)
                     hint=agent_context.HISTORY_HINT if agent_memory.clipped_reminders(projection["reminders"]) else ""
                     accepted=("\nYour private reminders, fallible context only. "+client_dialogue.MEMORY_DISCRETION+
                               (" "+hint if hint else "")+"\n"+agent_store.encode(projection)+accepted)
@@ -2025,8 +2052,8 @@ async def _avatar(grant, config, packet, names, receive, send, dispatch, *, tran
             duration_current=grant.anam_account_current))
         # The renderer SDK can return a session before its separate ready
         # event. No response in that startup interval may skip local consent.
-        def opening_context(_query,ids):
-            _require(not ids and grant.current())
+        def opening_context(_query,ids,*,presented=()):
+            _require(not ids and not presented and grant.current())
             def admit():
                 _require(grant.current())
                 return "",set()

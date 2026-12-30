@@ -141,6 +141,23 @@ def projected_ids(cards, *, complete_only=False):
             and not (complete_only and view.get("excerpt"))}
 
 
+def without_presented(card, presented):
+    """A presented source is not the independent reflection that cites it."""
+    view=card["view"]
+    if view["source_id"] in presented:
+        return None
+    if details:=view.get("sources"):
+        visible=[item for item in details if item["id"] not in presented]
+        if len(visible)!=len(details):
+            view=dict(view)
+            if visible:
+                view["sources"]=visible
+            else:
+                view.pop("sources")
+            return dict(card,view=view)
+    return card
+
+
 def payload(item):
     """Keep the original source labels and evidence, without reply controls."""
     return {k:v for k,v in item["body"].items() if k not in ("reply_allowed","reply_purpose")}

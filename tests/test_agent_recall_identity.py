@@ -174,8 +174,9 @@ class ConversationIdentity(TestCase):
         with self.agent.store() as db:
             rows=attention.open_ids(db,self.agent,list(self.exact))
             verified={row["id"]:row["body_stamp"] for row in rows}
+            seat=dict(zip(("workspace","reference","member"),rows[0]["scope"]))
         grant=SimpleNamespace(_agent=self.agent,_cfg=SimpleNamespace(live_route=practice.ROUTE),
-            _anam=None,current=lambda db=None:True,source_snapshot=lambda batch,checks:(verified,set()))
+            _record=seat,_anam=None,current=lambda db=None:True,source_snapshot=lambda batch,checks:(verified,set()))
         grant.turn_reminders=MethodType(agent_live.Grant.turn_reminders,grant)
         grant.context_access=MethodType(agent_live.Grant.context_access,grant)
         with patch.object(agent_live,"_source",return_value=(None,())):
@@ -190,7 +191,7 @@ class ConversationIdentity(TestCase):
                                           ["report","review"])
                     for key in ("reflection:report","reflection:review"):
                         self.assertEqual(dict(pins[key].parents),{first:verified[first],second:verified[second]})
-                    prompt,_,admit=relay._renderer_context("Inspect the crate",set())
+                    prompt,_,admit=relay._renderer_context("Inspect the crate",set(),{int(first.split(":")[1])})
                     projection=json.loads(prompt[prompt.index('{"profile"'):])
                     self.assertCountEqual([c["thought"] for c in projection["reminders"] if c["kind"]=="reminder"],
                                           ["report","review"])
@@ -208,6 +209,136 @@ class ConversationIdentity(TestCase):
         # thoughts, and deliberate forgetting still retires those lessons.
         self.agent.consume_observations([first],retain=False)
         self.assertEqual(admit()[0],"")
+
+    def test_direct_quote_uses_actual_packed_renderer_history_not_lifetime_queue(self):
+        import asyncio
+        from collections import deque
+        from types import MethodType, SimpleNamespace
+        from unittest.mock import AsyncMock
+        from studio import agent_anam, agent_live, agent_live_sdk
+
+        text="Direct C: Inspect the crate. "+"C"*300
+        self.replay([dict(self.events[-1],id=5,at=1800000005,text=text)])
+        first=next(row["id"] for row in self.agent.observations()["items"] if row["text"]==text)
+        second=next(iter(self.exact))
+        self.linked_report([first,second])
+        with self.agent.store() as db:
+            rows=attention.open_ids(db,self.agent,[first,*self.exact])
+            verified={row["id"]:row["body_stamp"] for row in rows}
+            seat=dict(zip(("workspace","reference","member"),rows[0]["scope"]))
+
+        class Stream:
+            async def __aenter__(self): return self
+            async def __aexit__(self,*args): pass
+            def __aiter__(self): return self
+            async def __anext__(self):
+                return SimpleNamespace(type="response.completed",
+                    response=SimpleNamespace(id="synthetic",usage=None))
+
+        async def run(channel,count,size,expected,*,multipart=False,repeat=False,interleave=False):
+            grant=SimpleNamespace(_agent=self.agent,_cfg=SimpleNamespace(live_route=practice.ROUTE),
+                _record=seat,_anam=None,current=lambda db=None:True,
+                source_snapshot=lambda batch,checks:(verified,set()),context=channel,
+                media=True,api_key="synthetic-only")
+            grant.turn_reminders=MethodType(agent_live.Grant.turn_reminders,grant)
+            grant.context_access=MethodType(agent_live.Grant.context_access,grant)
+            captured=[]
+            async def create(**kwargs):
+                captured.append(kwargs)
+                return Stream()
+            # Run the actual history, send and response assembly; only media
+            # startup and the provider's synthetic response are substituted.
+            live=object.__new__(agent_anam.Conversation)
+            live.client=SimpleNamespace(responses=SimpleNamespace(create=create))
+            live.config=dict(input=[],instructions="Identity",delegation=dict(
+                responses=dict(model="synthetic",instructions="Guide")))
+            live.history=deque(maxlen=96)
+            live.turn=0; live.closing=False; live.speaker=None; live.image=None
+            live.directed=False; live.runtime="fixture"; live.private_tools=set()
+            live.stream=live.heard=live.onset=live.continue_turn=live.reply=None
+            live.calls={}; live._enqueue=AsyncMock()
+            relay=agent_live_sdk._Relay(grant,live,None,set(),"fixture")
+            live.private_input_context=relay.current_renderer_context
+            parts=[text[:160],text[160:]] if multipart else [text]
+            direct=[dict(type="session.thinking.append",delegation_id=None,content=part,
+                event_id=f"chat-5-{'end' if i==len(parts)-1 else 'more'}-"+"a"*32)
+                for i,part in enumerate(parts)]
+            updates=[dict(type="session.thinking.append",delegation_id=None,content=str(i)+"X"*size)
+                     for i in range(count)]
+            def check(request, visible):
+                body=request["input"]
+                self.assertLessEqual(len(store.encode(body).encode()),64000)
+                shown=[row["content"].removeprefix("[Call context] ") for row in body
+                       if row.get("content","").removeprefix("[Call context] ") in parts]
+                self.assertEqual(shown,parts if visible else [])
+                self.assertNotIn("_chat_event",str(body))
+                self.assertNotIn("_chat_source",str(body))
+                self.assertNotIn("_chat_complete",str(body))
+                instructions=request["instructions"]
+                projection=json.loads(instructions[instructions.index('{"profile"'):])
+                self.assertCountEqual([c["thought"] for c in projection["reminders"] if c["kind"]=="reminder"],
+                                      ["report","review"])
+                links=[s["id"] for c in projection["reminders"] for s in c.get("sources",())]
+                self.assertEqual(first in links,not visible)
+                self.assertIn(second,links)
+            async def reply():
+                live.question="Inspect the crate"
+                live._request=[dict(role="user",content=live.question)]
+                live._remember(live._request)
+                await live._reply(0)
+            async def eager_ack(event):
+                if (event.type=="session.thinking.appended"
+                        and event.client_event_id==direct[0]["event_id"] and not captured):
+                    # A genuine first-fragment acknowledgement yields while
+                    # the user starts a reply, then enough context arrives to
+                    # evict this message before the second acknowledgement.
+                    await reply()
+                    check(captured[0],True)
+                    for _ in range(96):
+                        await live.send(dict(type="session.thinking.append",content="Later context."))
+                    await reply()
+                    check(captured[1],False)
+            if interleave:
+                live._enqueue=eager_ack
+            with patch.object(relay,"_pending_chat",wraps=relay._pending_chat) as pending:
+                with self.assertRaises(StopAsyncIteration):
+                    await relay.incoming(AsyncMock(side_effect=[*direct,*updates,StopAsyncIteration()]))
+                self.assertIn(first,relay._chat_inputs)
+                if interleave:
+                    self.assertEqual(len(captured),2)
+                    self.assertFalse(any(row.get("_chat_event")==5 or row.get("_chat_source")==5
+                                         for group in live.history for row in group))
+                    return
+                await reply()
+                self.assertEqual(len(captured),1)
+                check(captured[0],expected)
+                if repeat:
+                    before=pending.call_count
+                    await reply()
+                    self.assertEqual(len(captured),2)
+                    check(captured[1],True)
+                    self.assertEqual(pending.call_count,before)
+                    for _ in range(96):
+                        await live.send(dict(type="session.thinking.append",content="Later context."))
+                    await reply()
+                    self.assertEqual(len(captured),3)
+                    check(captured[2],False)
+                    self.assertEqual(pending.call_count,before)
+
+        with patch.object(agent_live,"_source",return_value=(None,())):
+            for channel in ("private","meet"):
+                for count,size,expected in ((94,8,True),(95,8,False),(34,1775,True),(35,1775,False)):
+                    with self.subTest(channel=channel,count=count,size=size):
+                        asyncio.run(run(channel,count,size,expected))
+                with self.subTest(channel=channel,multipart=True):
+                    asyncio.run(run(channel,94,8,True,multipart=True))
+                    asyncio.run(run(channel,95,8,False,multipart=True))
+                with self.subTest(channel=channel,repeat=True):
+                    asyncio.run(run(channel,1,8,True,repeat=True))
+                with self.subTest(channel=channel,interleave=True):
+                    asyncio.run(run(channel,0,8,True,multipart=True,interleave=True))
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],0)
 
     def test_same_names_and_text_survive_recent_ranked_and_exact_restore(self):
         with self.agent.store() as db:

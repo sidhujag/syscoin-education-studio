@@ -56961,3 +56961,58 @@ test("Email suggestion · passive Dismiss focus "+mode+" at "+width,async t=>{
  if(mode==="newer"){assert.equal(await draft.inputValue(),"Keep this fictional note");assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);}
  assert.equal(reads.filter(op=>op==="assembly").length,n+1);assert.deepEqual(posts,[]);
 });
+
+// A small real reader move can leave a decision fully visible. A passive
+// revision/withdrawal retires its exact keyboard stop, not the reader's place.
+for(const [width,mode] of [...[320,1180].flatMap(width=>["changed","removed","stationary","same","newer"].map(mode=>[width,mode])),[320,"refocus"],[320,"clipped"]])
+test("Team decision · passive retirement after reader gesture "+width+" "+mode,async t=>{
+ const {p,board,ready,question,cards,data,handlers,posts,reads}=await boardDesk(t,width,{wheel:true});
+ const second={...question,id:41,revision:46,title:"Second fictional question"},
+       third={...question,id:42,revision:47,title:"Third fictional question"};
+ Object.assign(data.decisions,{count:3,items:[question,second,third]});
+ await ready();await p.setViewportSize({width,height:480});await pauseAfterSetup(p);
+ await board.locator('[data-board-action="decisions-expand"]').press("Enter");
+ const prior=board.locator('[data-decision-id="42"]'),previous=board.locator('[data-decision-id="41"]'),
+       neutral=p.locator("#team-work"),outside=p.locator("#team-people");
+ await previous.focus();await nextAction(p);
+ await prior.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ const measure=locator=>locator.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();return {
+   focus:el===document.activeElement,keyboard:el.matches(":focus-visible"),full:elementPlacement(el)?.full,
+   hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,y:scrollY};});
+ const start=await measure(prior);assert.ok(start.focus&&start.keyboard&&start.full&&start.hit&&start.y>20,JSON.stringify(start));
+ if(mode!=="stationary"){
+   const delta=mode==="clipped"?380:20,target=Math.min(start.y+delta,await p.evaluate(()=>document.scrollingElement.scrollHeight-innerHeight));
+   await p.evaluate(()=>{window.teamRetireWheel=[];window.teamRetireEnd=[];
+     window.addEventListener("wheel",e=>teamRetireWheel.push([e.isTrusted,e.deltaY]),{once:true});
+     window.addEventListener("scrollend",e=>teamRetireEnd.push([e.isTrusted,scrollY]),{once:true});
+   });
+   await p.mouse.move(width/2,240);await p.mouse.wheel(0,delta);
+   await p.waitForFunction(target=>Math.abs(scrollY-target)<=1&&teamRetireEnd.some(([trust,at])=>trust&&Math.abs(at-target)<=1),target);
+   assert.deepEqual(await p.evaluate(()=>teamRetireWheel),[[true,delta]]);
+   assert.notEqual(target,start.y);
+   if(mode==="refocus"){await p.keyboard.press("Shift+Tab");assert.ok(await previous.evaluate(el=>el===document.activeElement));await nextAction(p);}
+ }
+ const chosen=await measure(prior);
+ assert.ok(chosen.focus&&chosen.keyboard&&(mode==="clipped"?!chosen.full:chosen.full&&chosen.hit),JSON.stringify({start,chosen,mode}));
+ const marker=()=>board.evaluate(el=>[...el.querySelectorAll(".team-card,.board-decision")].filter(row=>row!==document.activeElement&&row.dataset.decisionId!=="42").map(row=>({id:row.dataset.decisionId||row.dataset.taskKey,top:row.getBoundingClientRect().top,bottom:row.getBoundingClientRect().bottom})).find(r=>r.bottom>0&&r.top<innerHeight));
+ const anchor=await marker();assert.ok(anchor,JSON.stringify({chosen,anchor}));
+ if(["changed","removed","clipped"].includes(mode))assert.ok(!(await measure(neutral)).full,"Neutral launcher was already visible before the passive read");
+ const count=reads.filter(op=>op==="team-board").length,privateReads=reads.filter(op=>["briefing","conversation","messages","worklog"].includes(op));
+ const original=handlers["team-board"],entered=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve());
+ handlers["team-board"]=async(...args)=>{entered.resolve();await held.promise;return original(...args);};
+ await p.clock.fastForward(5200);await entered.promise;
+ if(mode==="newer"){await outside.focus();assert.ok((await measure(outside)).focus);}
+ if(mode==="removed"){data.decisions.items.splice(2,1);data.decisions.count--;}
+ else if(mode!=="same"){third.revision++;}
+ cards[0].update="Updated progress.";
+ handlers["team-board"]=original;held.resolve();
+ await board.getByText(cards[0].update,{exact:true}).waitFor();await p.waitForSelector("#team-board:not([aria-busy])");
+ const expected=mode==="same"?prior:mode==="newer"?outside:neutral,after=await measure(expected);
+ const retained=await board.evaluate((el,id)=>{const row=[...el.querySelectorAll(".team-card,.board-decision")].find(row=>(row.dataset.decisionId||row.dataset.taskKey)===id);return row&&{top:row.getBoundingClientRect().top,bottom:row.getBoundingClientRect().bottom};},anchor.id);
+ console.log("TEAM_DECISION_READER_RETIRE",JSON.stringify({width,mode,start,chosen,anchor,after,retained}));
+ assert.ok(after.focus,JSON.stringify(after));
+ if(["changed","removed","clipped","same"].includes(mode))assert.ok(retained&&Math.abs(retained.top-anchor.top)<=1,JSON.stringify({anchor,retained,after}));
+ else assert.ok(after.full&&after.hit,JSON.stringify(after));
+ assert.equal(reads.filter(op=>op==="team-board").length,count+1);assert.deepEqual(reads.filter(op=>["briefing","conversation","messages","worklog"].includes(op)),privateReads);
+ assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+});

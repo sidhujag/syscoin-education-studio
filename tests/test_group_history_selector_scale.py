@@ -78,6 +78,7 @@ class Selection:
         f.bob.chat.leave(f.bob.chat.get(old_room), operation="broad-leave")
         f.join(old_room, f.ada, f.bob, "broad-rejoin")
         hidden_room, hidden = self.room("Unjoined room", "broad-hidden", join=False)
+        f.join(hidden_room, f.ada, f.cam, "broad-hidden-cam")
         hidden = f.ada.chat.post(f.ada.chat.get(hidden_room), "Hidden observation.",
                                  operation="broad-never-joined")["event_id"]
 

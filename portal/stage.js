@@ -317,14 +317,21 @@ export function createStage(container,{controls,name,onChange,readScreen}){
     const ctx=canvas.getContext("2d");
     // Keep the active line readable when the keyboard shortens the view.
     // Move only this pane, without changing focus or following every redraw.
-    let index=-1,line;
+    let index=-1,line,painted=false;
     function reveal(){
       if(!line?.offsetHeight)return;
       const pane=container.getBoundingClientRect(),row=line.getBoundingClientRect();
       container.scrollTop+=Math.min(row.top-pane.top,Math.max(0,row.bottom-pane.bottom));
     }
-    const size=new ResizeObserver(reveal);
+    const size=new ResizeObserver(()=>{
+      reveal();
+      // A compact text reader does not need a raster. A width change can
+      // reveal the canvas even after the presentation's clock has finished.
+      if(!canvas.getClientRects().length)painted=false;
+      else if(!painted)draw();
+    });
     size.observe(container);
+    size.observe(canvas);
     function draw(){
       const time=elapsed()/STEP_SECONDS;
       const i=Math.min(Math.floor(time),source.steps.length-1);
@@ -349,7 +356,8 @@ export function createStage(container,{controls,name,onChange,readScreen}){
         line.classList.add("current");
         reveal();
       }
-      drawStep(ctx,source,i,progress);
+      painted=!!canvas.getClientRects().length;
+      if(painted)drawStep(ctx,source,i,progress);
       if(time>=source.steps.length)clearInterval(timer);
     }
     const timer=setInterval(draw,100);

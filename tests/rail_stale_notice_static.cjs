@@ -6,28 +6,29 @@ const portal=path.resolve(__dirname,"../portal");
 const css=["style","participants","knowledge","portraits","call-media","stage","team-board"].map(f=>fs.readFileSync(path.join(portal,f+".css"),"utf8")).join("\n");
 const markup=fs.readFileSync(path.join(portal,"index.html"),"utf8").match(/<aside id="chat-rail"[\s\S]*?<\/aside>/)[0]
   .replace('aria-label="Chats" hidden','aria-label="Chats"')
-  .replace('id="rail-stale" role="status" hidden','id="rail-stale" role="status"')
   .replace(/(<img) src="[^"]+"/g,"$1");
 let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
 after(()=>browser?.close());
-for(const [width,height] of [[320,180],[320,240],[320,320],[320,640],[390,240],[568,300]])
+for(const kind of ["stale","outcome"])for(const [width,height] of kind==="stale"?[[320,180],[320,240],[320,320],[320,640],[390,240],[568,300]]:[[320,180],[320,240],[568,300]])
 for(const scale of [1,2,3])for(const dir of ["ltr","rtl"])
-test("Reconnect notice · "+width+"x"+height+" text="+scale+" "+dir,async t=>{
+test((kind==="stale"?"Reconnect":"Decision outcome")+" notice · "+width+"x"+height+" text="+scale+" "+dir,async t=>{
   const p=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:"block",hasTouch:true,reducedMotion:"reduce"});
   t.after(()=>p.close());const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});
   await p.setContent('<!doctype html><html lang="en" dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><dialog id="detail" class="rail-only">'+markup+'</dialog></html>');
-  await p.evaluate(scale=>{
+  const id=kind==="stale"?"rail-stale":"rail-outcome",message=kind==="stale"?"Reconnecting. Chats may have changed.":"Decision sent to Alexandra María Rivera Fernández de la Torre.";
+  await p.evaluate(({scale,id,message})=>{
+    const status=document.getElementById(id);if(id==="rail-outcome")status.textContent=message;status.hidden=false;
     document.querySelector("dialog").showModal();document.activeElement?.blur();
     const elements=[...document.querySelectorAll("#chat-rail,#chat-rail *")].filter(e=>e instanceof HTMLElement),sizes=elements.map(e=>parseFloat(getComputedStyle(e).fontSize));
     elements.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
     document.querySelector("#chat-rail").scrollTop=0;
-  },scale);
-  const notice=p.locator("#rail-stale");
+  },{scale,id,message});
+  const notice=p.locator("#"+id);
   assert.equal(await notice.getAttribute("role"),"status");
-  assert.equal(await notice.innerText(),"Reconnecting. Chats may have changed.");
-  const result=await p.evaluate(()=>{
-    const rail=document.querySelector("#chat-rail"),s=document.querySelector("#rail-stale"),d=document.querySelector("dialog"),n=s.firstChild;
+  assert.equal(await notice.innerText(),message);
+  const result=await p.evaluate(id=>{
+    const rail=document.querySelector("#chat-rail"),s=document.getElementById(id),d=document.querySelector("dialog"),n=s.firstChild;
     let total=0,positive=0,complete=0,hit=0;
     const internal={client:s.clientHeight,scroll:s.scrollHeight};
     for(let i=0;i<n.length;i++){
@@ -52,13 +53,13 @@ test("Reconnect notice · "+width+"x"+height+" text="+scale+" "+dir,async t=>{
       reachable+=Number(br.width>0&&br.height>0&&b.contains(document.elementFromPoint(br.left+br.width/2,br.top+br.height/2)));
     }
     return {total,positive,complete,hit,buttons,reachable,internal,docWidth:document.documentElement.scrollWidth};
-  });
-  assert.equal(result.total,33);
+  },id);
+  assert.equal(result.total,kind==="stale"?33:[...message].filter(c=>/\S/.test(c)).length);
   assert.ok(result.positive===result.total&&result.complete===result.total&&result.hit===result.total,JSON.stringify(result));
   assert.ok(result.internal.client>0&&result.internal.scroll<=result.internal.client+1,JSON.stringify(result));
   assert.ok(result.buttons===4&&result.reachable===4&&result.docWidth<=width,JSON.stringify(result));
   // Removing the visible test notice must leave no box.
-  await notice.evaluate(s=>s.hidden=true);
+  await notice.evaluate((s,kind)=>{if(kind==="stale")s.hidden=true;else s.textContent="";},kind);
   assert.equal(await notice.evaluate(s=>s.getBoundingClientRect().height),0);
   assert.deepEqual(requests,[]);
 });

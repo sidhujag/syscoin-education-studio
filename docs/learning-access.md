@@ -4,6 +4,12 @@ Only the signed-in workspace owner can open the learning desk. Changes also requ
 
 ## Reading experiments
 
+A shared experiment is a plan to learn whether a method improves a chosen outcome, not a centrally hosted research assignment. The subject and owner-reported metric can describe any team's objective. Members choose the method, tools, cases, baseline, planned window, minimum sample, target and stop rule. The current structured comparison measures aggregate numerator/denominator rates and, when known, cost per outcome; richer measurements can be attached as shared work and reviewed as evidence.
+
+- **Result:** the measured comparison, including missing observations, costs and whether it meets the registered target. For example, 70 successes out of 100 baseline cases compared with 85 out of 100 trial cases is a 15-percentage-point increase.
+- **Evidence:** the original observations, current source references, independently accepted deliverables and fresh reviewer checks that support or challenge the comparison. A result is not itself independent proof, and an unverified report is not a verified finding.
+- **Decision and lesson:** after independent review, the authorized decision-maker can adopt, revise or reject the method; a running experiment may also be stopped separately. A supported negative finding is valuable; a later independent repeat can overturn the earlier lesson.
+
 **Experiments and decisions** summarizes work in progress and questions waiting for you. Waits start when an agent asks you directly or the coordinator refers the decision to you. The average includes only decisions you answered in the last 30 days. The coordinator sees aggregate counts and times during oversight or when you ask privately. This summary excludes the text of questions, answers and private work.
 
 An independently verified result that misses the target counts as a negative finding. Stopping early without evidence cannot earn a finding. The cost breakdown includes failed attempts and leaves a unit price unknown if any needed price is missing. The same expense can appear in more than one category, so do not sum the categories.

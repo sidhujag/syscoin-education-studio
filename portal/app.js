@@ -3445,6 +3445,7 @@ function drawMeet(meet,stale=false,passive=false){
   const prior=passive&&document.hasFocus()&&modal.open&&owner()&&!thread&&[leave,back,status].includes(active)?active:null;
   const reveal=prior&&elementPlacement(prior)?.full;
   const destination=prior&&prior!==status?buttonAction(prior):null;
+  const notice=$("meet-notice"),noticeWasHidden=notice.hidden;
   function retireMeetFocus(){
     const changed=prior&&prior!==status&&buttonAction(prior)!==destination;
     if(!prior||!bar.hidden&&!prior.hidden&&!prior.disabled&&!changed||
@@ -3456,6 +3457,16 @@ function drawMeet(meet,stale=false,passive=false){
       if(reveal&&document.activeElement===status&&!elementPlacement(status)?.full)
         status.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
       return;
+    }
+    // Losing an unconfirmed visit can produce a new reader above the
+    // composer. Keep its warning as the neutral keyboard stop.
+    if(noticeWasHidden&&!notice.hidden){
+      const warning=$("meet-warning");warning.tabIndex=-1;warning.focus({preventScroll:true});
+      if(document.activeElement===warning){
+        if(reveal&&!elementPlacement(warning)?.full)
+          warning.scrollIntoView({block:"start",inline:"nearest",behavior:"instant"});
+        return;
+      }
     }
     const draft=$("draft");
     if(!retired&&!draft.readOnly&&!draft.disabled&&draft.getClientRects().length){

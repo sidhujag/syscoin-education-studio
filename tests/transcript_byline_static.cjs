@@ -14,7 +14,7 @@ test('Transcript byline '+width+'px '+scale+'× '+dir+' '+forcedColors,async t=>
   await p.setContent('<!doctype html><html lang="en" dir="'+dir+'"><meta name=viewport content="width=device-width,initial-scale=1"><style>'+css+'</style><section id="detail" style="position:static;width:100%;height:auto;max-height:none;max-width:none;padding:0;border:0;margin:0;display:block"><div id="chat" style="display:block;width:100%;padding:0"><section id="messages" style="display:block"><article class="message-post"><span class="post-face" aria-hidden="true">SM</span><header class="message-head"><div class="message-byline"><strong></strong><small>Human</small></div><time></time><span class="message-more" aria-hidden="true">…</span></header><p class="bubble">Fictional reading note.</p></article></section></div></section></html>');
   await p.evaluate(scale=>{const es=[...document.querySelectorAll('.message-head strong,.message-head small,.message-head time')];es.forEach(e=>e.style.fontSize=parseFloat(getComputedStyle(e).fontSize)*scale+'px');},scale);
   for(const {name,date} of [{name:'Sam Miller',date:'10:30 AM'},{name:'Fictional reading contributor',date:'Dec 28, 11:59 PM'}]){
-    const result=await p.evaluate(({name,date})=>{
+    const measure=()=>p.evaluate(({name,date})=>{
       window.scrollTo(0,0);const head=document.querySelector('.message-head'),role=head.querySelector('small'),author=head.querySelector('strong'),time=head.querySelector('time'),more=head.querySelector('.message-more'),body=document.querySelector('.bubble');
       author.textContent=name;time.textContent=date;
       const h=head.getBoundingClientRect(),m=more.getBoundingClientRect(),b=body.getBoundingClientRect(),bounds=r=>({left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height});
@@ -30,9 +30,11 @@ test('Transcript byline '+width+'px '+scale+'× '+dir+' '+forcedColors,async t=>
       });
       const separate=rows.every((row,i)=>row.glyphs.every(g=>!overlap(g,m)&&rows.slice(i+1).every(other=>other.glyphs.every(x=>!overlap(g,x)))));
       const rr=new Range();rr.selectNodeContents(body);
-      body.scrollIntoView({block:'center'});const reached=[...rr.getClientRects()].filter(r=>r.width&&r.height).every(r=>r.top>=-.6&&r.bottom<=innerHeight+.6&&r.left>=-.6&&r.right<=innerWidth+.6);
+      body.scrollIntoView({block:'center'});const bodyGlyphs=[...rr.getClientRects()].filter(r=>r.width>0&&r.height>0);
+      const reached=bodyGlyphs.length>0&&bodyGlyphs.every(r=>r.top>=-.6&&r.bottom<=innerHeight+.6&&r.left>=-.6&&r.right<=innerWidth+.6);
       return {rows,separate,bodySeparate:b.top>=h.bottom-.6,reached,doc:document.documentElement.scrollWidth,viewport:innerWidth};
     },{name,date});
+    const result=await measure();
     assert.deepEqual(result.rows.map(r=>r.text),[name,'Human',date]);
     for(const row of result.rows)assert.ok(row.glyphs.length>0&&row.contained,JSON.stringify({name,date,row}));
     assert.equal(result.rows[1].lines,1,'Role label remains intact');
@@ -44,6 +46,15 @@ test('Transcript byline '+width+'px '+scale+'× '+dir+' '+forcedColors,async t=>
       await role.evaluate(e=>e.style.removeProperty('visibility'));
       assert.ok(hidden.sameSize&&!hidden.alphaChanged&&hidden.changed>30&&hidden.maxRGB>32,JSON.stringify(hidden));
       restoredRaster(await rasterChange(p,before,await shot()));
+    }
+    if(width===320&&scale===3&&dir==='ltr'&&forcedColors==='none'&&name==='Fictional reading contributor'){
+      const body=p.locator('.bubble');
+      await body.evaluate(e=>{e.style.minHeight=e.getBoundingClientRect().height+'px';e.style.setProperty('font-size','0px','important');});
+      const hidden=await measure();
+      assert.equal(await body.textContent(),'Fictional reading note.');
+      assert.deepEqual(hidden.rows,result.rows);
+      assert.ok(hidden.separate&&hidden.bodySeparate&&hidden.doc<=hidden.viewport+1,JSON.stringify(hidden));
+      assert.equal(hidden.reached,false,'Missing fictional body glyphs must fail reachability');
     }
   }
   assert.deepEqual(requests,[]);

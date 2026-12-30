@@ -177,18 +177,25 @@ class WorkChecks:
         with patch.object(agent_models, "complete", return_value=practice.response("answer", "The result is ready.")):
             self.assertEqual(self.a.run(goal=goal)["state"], "completed")
         with self.a.store(write=True) as db:
+            step=db.execute("SELECT step FROM checkpoints WHERE goal=? AND phase='tool'",(practice_goal,)).fetchone()[0]
+            observed=agent_recall.work_observation_id(practice_goal,step)
             rows = agent_recall.recent_work(db)
             self.assertEqual([(r["id"], r["text"]) for r, _ in rows],
-                             [(goal, "The result is ready."), (practice_goal, "stdio")])
+                             [(goal, "The result is ready."), (observed, "stdio")])
+            self.assertEqual(rows[1][0]["source_kind"],"tool_result")
             self.assertEqual(agent_recall.work_pin(db, goal), rows[0][1])
-            self.assertEqual(agent_recall.recent_work(db, authored=True), rows[:1])
+            self.assertTrue(agent_recall.work_pin(db,practice_goal))  # deliberately open the raw goal
+            self.assertIsNone(agent_recall.work_pin(db,practice_goal,authored=True))
+            self.assertEqual(agent_recall.recent_work(db, authored=True), rows)
             db.execute("UPDATE agent_model_runs SET text='Different.' WHERE text='The result is ready.'")
             self.assertIsNone(agent_recall.work_pin(db, goal))
             self.assertIsNone(agent_recall.work_pin(db, goal, authored=True))
             self.assertEqual(agent_recall.recent_work(db), rows[1:])
             tool, = db.execute("SELECT id,personal FROM agent_tools")
             agent_tools.withdraw(db, self.a.actor, *tool, now=self.clock.return_value, reason="Retired")
-            self.assertFalse(agent_recall.recent_work(db))
+            self.assertIsNone(agent_recall.work_pin(db,practice_goal))
+            self.assertEqual(agent_recall.recent_work(db),rows[1:])
+            self.assertEqual(agent_recall.recent_work(db,authored=True),rows[1:])
 
 
 class LocalWork(WorkChecks, TestCase):

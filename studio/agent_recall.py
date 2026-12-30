@@ -1047,7 +1047,7 @@ def recent_work(db, agent=None, *, limit=4, authored=False):
     # Only the answer goes into context. Never split the formatted record
     # on a label that might also occur in an objective, brief or answer.
     from itertools import chain
-    completed=_sources(db,"",limit,agent,include_observations=False,include_reflections=False,only=keys,current_work=authored) if keys else ()
+    completed=_sources(db,"",limit,agent,include_observations=False,include_reflections=False,only=keys,current_work=True) if keys else ()
     observations=_work_observations(db,agent,recent=min(agent_history.MAX_REFERENCES,2*limit))
     for key,source,at,order,fields,meta in chain(completed,observations):
         if source != "work" or not (answer := _snippet(fields[-1], set())):

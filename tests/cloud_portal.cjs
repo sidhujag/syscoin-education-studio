@@ -53887,3 +53887,21 @@ for(const width of [320,568])test(`Chats rail · enlarged outer-clipped result r
  assert.equal(reads.filter(op=>op==="conversations").length,count);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
  assert.deepEqual(reveals,[]);assert.ok(Math.abs(after.scroll-Math.min(before.scroll,after.max))<=1&&Math.abs(after.outer-Math.min(before.outer,after.outerMax))<=1,JSON.stringify({before,after}));
 });
+
+for(const [initial,width,height,scale,coarse,dir] of [[320,320,340,1,true,"ltr"],[320,568,340,1,true,"rtl"],[320,1180,480,1,true,"ltr"],[320,320,480,2,true,"ltr"],[1180,1180,480,1,false,"ltr"]])
+test("Knowledge · native Show more target footprint "+[width,height,scale,coarse,dir].join(" "),async t=>{
+ const {p,item,handlers,posts}=await libraryDesk(t,initial);
+ const pages=[];handlers.knowledge=(_member,before)=>{pages.push(before||"first");return before?{items:[{...item,key:"tool:2",title:"Second result"}],before:"",total:2,disputed:0}:{items:[{...item,key:"tool:1",title:"First result"}],before:"next:tool:1",total:2,disputed:0};};
+ await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.fill("#draft","Retain my exact draft.");await p.click("#top-knowledge");
+ const more=p.locator("#knowledge-more");await more.waitFor();
+ if(scale===2)await more.evaluate(el=>el.style.fontSize=parseFloat(getComputedStyle(el).fontSize)*2+"px");
+ await more.focus();await more.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ const observed=await more.evaluate(el=>{const r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,hit=(x,y)=>el.contains(document.elementFromPoint(x,y));return {coarse:matchMedia("(any-pointer:coarse)").matches,width:r.width,height:r.height,focus:el===document.activeElement,full:r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth,edges:[[x,r.top+1.5],[x,r.bottom-1.5],[r.left+1.5,y],[r.right-1.5,y],[x,y]].map(([x,y])=>hit(x,y)),footprint:[[x,y-21],[x,y+21],[x-21,y],[x+21,y]].map(([x,y])=>hit(x,y))};});
+ console.log("KNOWLEDGE_MORE_FOOTPRINT",JSON.stringify({width,height,scale,coarse,dir,observed}));
+ assert.ok(observed.coarse===coarse&&observed.focus&&observed.full&&observed.edges.every(Boolean),JSON.stringify(observed));
+ if(coarse)assert.ok(observed.width>=44&&observed.height>=44&&observed.footprint.every(Boolean),JSON.stringify(observed));
+ else assert.ok(observed.height<44,JSON.stringify(observed));
+ assert.deepEqual(pages,["first"]);await p.keyboard.press("Enter");await p.locator('[data-item="tool:2"]').waitFor();
+ assert.deepEqual(pages,["first","next:tool:1"]);assert.equal(await p.inputValue("#draft"),"Retain my exact draft.");assert.deepEqual(posts,[]);
+});

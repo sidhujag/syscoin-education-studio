@@ -24093,6 +24093,67 @@ for(const width of [320,1180])test("Knowledge · category empty state describes 
   assert.deepEqual(posts,[]);
   await p.click("#knowledge-close");assert.equal(await p.inputValue("#draft"),"Keep this draft.");
 });
+// A read-only filter is a current command, not a selection of an old row.
+for(const width of [320,1180])for(const mode of ["reverse","empty","vanished","retry","newer focus"])
+test("Knowledge dispute filter keyboard ownership · "+mode+" at "+width,async t=>{
+ const {p,open,handlers,user,reads,posts}=await portal(t,{width,nativeClock:true});
+ Object.assign(user,{conversations:true,briefing:true});
+ handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const guide={key:"starter:"+"e".repeat(24),kind:"guide",title:"Educational reference",byline:"Starter library",timestamp:now-120,
+   summary:"Synthetic public reading notes.",scope:"Public guide",status:"reference",version:"2026-12",body:"Read the educational notes.",checks:0,uses:0,local_checks:0,local_uses:0,evidence:[]};
+ const reading={...guide,key:"note:27",kind:"note",title:"Educational measurement",scope:"Studio",status:"contested"};
+ const all={items:[guide,reading],before:"",total:2,disputed:1},filtered={items:[reading],before:"",total:1,disputed:1},
+   empty={items:[],before:"",total:0,disputed:0},ordinary={items:[guide],before:"",total:1,disputed:0};
+ const queries=[];let held;
+ handlers.knowledge=(_a,_b,_c,q)=>{
+   queries.push(q.get("kind")||"");
+   if(held){const request=held;held=null;request.started.resolve();return request.result.promise;}
+   return all;
+ };
+ await p.setViewportSize({width,height:340});await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+ const reference=p.locator('[data-item="'+guide.key+'"]'),command=p.locator("#knowledge-issues"),
+   search=p.locator("#knowledge-search"),close=p.locator("#knowledge-close"),status=p.locator("#knowledge-status"),
+   retry=status.getByRole("button",{name:"Try again",exact:true});
+ await reference.waitFor();
+ const measure=target=>target.evaluate(async el=>{
+   const placed=(await import("/ui.js")).elementPlacement(el),r=el.getBoundingClientRect();
+   return {focused:el===document.activeElement,full:!!placed?.full,hit:r.width>0&&r.height>0&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+     active:document.activeElement.id||document.activeElement.tagName};
+ });
+ const exact=state=>assert.ok(state.focused&&state.full&&state.hit,JSON.stringify(state));
+ await command.scrollIntoViewIfNeeded();await command.focus();exact(await measure(command));
+ async function read(key,data,ready,target,move=false){
+   const request={started:Promise.withResolvers(),result:Promise.withResolvers()};held=request;
+   await p.keyboard.press(key);await request.started.promise;
+   await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   const pending=await measure(status);
+   if(move)await close.focus();
+   request.result.resolve(data);await ready();
+   if(data.items)assert.deepEqual(await p.locator("#knowledge-list [data-item]").evaluateAll(rows=>rows.map(row=>row.dataset.item)),data.items.map(row=>row.key));
+   const after=await measure(target);
+   console.log("DISPUTE_FILTER_FOCUS",JSON.stringify({width,mode,key,pending,after}));
+   exact(pending);exact(after);
+ }
+ const showAll=()=>command.getByText("Show all",{exact:true}).waitFor();
+ if(mode==="retry"){
+   await read("Enter",{status:503,error:"Synthetic unavailable"},()=>retry.waitFor(),retry);
+   await read("Enter",filtered,showAll,command);
+ }else if(mode==="newer focus"){
+   await read("Enter",filtered,showAll,close,true);
+ }else{
+   await read("Enter",mode==="empty"||mode==="vanished"?empty:filtered,showAll,command);
+   // A second deliberate keyboard press reaches the inverse command with
+   // no intervening Tab, refocus or click.
+   if(mode==="vanished")await read("Space",empty,()=>status.getByText("Nothing shared here yet.",{exact:true}).waitFor(),search);
+   else await read("Space",mode==="empty"?ordinary:all,()=>reference.waitFor(),mode==="empty"?reference:command);
+ }
+ assert.deepEqual(queries,mode==="retry"?["","contested","contested"]:mode==="newer focus"?["","contested"]:["","contested",""]);
+ if(mode==="empty"||mode==="vanished")assert.ok(await command.isHidden());
+ else if(mode==="reverse")assert.equal((await command.textContent()).trim(),"1 disputed");
+ else assert.equal((await command.textContent()).trim(),"Show all");
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Knowledge · empty restored cursor keeps its page scope at "+width,async t=>{
   const {p,posts,handlers,item}=await libraryDesk(t,width),reads=[];
   const rows=Array.from({length:3},(_,i)=>({...item,key:"method:"+(i+10),title:"Method "+(i+1),

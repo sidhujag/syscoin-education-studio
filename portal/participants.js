@@ -369,6 +369,16 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     view.note.textContent=message;
     restore?.();
   }
+  function retirePreview(view){
+    const owned=document.activeElement===view.toggle;
+    const reveal=!!(owned&&!view.reader?.moved()&&elementPlacement(view.toggle)?.full);
+    closePreview("This preview is no longer available.");view.toggle.remove();
+    // A retired preview cannot keep the keyboard visit. Explain the loss
+    // in its own row without taking focus from a newer reader or action.
+    if(owned&&view.note.isConnected&&document.activeElement===document.body){
+      view.note.tabIndex=-1;focusNavigation(view.note,reveal);
+    }
+  }
   function checkPreview(){
     if(!open)return;
     const left=session()?.expires_at*1000-Date.now();
@@ -395,7 +405,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
     for(const el of [feed,toggle,frame])resize.observe(el);
     toggle.addEventListener("blur",stop,{once:true});
-    return {reset:reader.reset,show(image){picture=image;fit();}};
+    return {reset:reader.reset,moved:reader.snapshot,show(image){picture=image;fit();}};
   }
   async function showPreview(view){
     const hide=open?.toggle===view.toggle;
@@ -419,9 +429,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }catch(error){
       if(open!==view)return;
       const gone=[403,404,409].includes(error.status);
-      closePreview(gone?"This preview is no longer available.":"Couldn’t load this preview.");
-      if(gone)toggle.remove();
+      if(gone)retirePreview(view);
       else{
+        closePreview("Couldn’t load this preview.");
         toggle.replaceChildren(node("span","","Try again"));toggle.ariaLabel="Try again · "+alt;
         view.reader?.show();
       }
@@ -445,7 +455,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           box,frame,note,alt,toggle,metadata,reader,controller:new AbortController()});
       },video?"still":"picture");
       const idle=[...toggle.childNodes];
-      toggle.onfocus=()=>{reader=followPreview(toggle,feed,frame);};
+      toggle.onfocus=()=>{
+        reader=followPreview(toggle,feed,frame);
+        if(open?.toggle===toggle)open.reader=reader;
+      };
       toggle.setAttribute("aria-label",alt);toggle.setAttribute("aria-expanded","false");strip.append(toggle);
     });
     box.append(strip,frame,note);return box;
@@ -463,7 +476,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const files=previews(result.items.find(m=>m.id===event));
       if(result.group?.id!==id||result.group.revision!==revision||
          !files.some(f=>f.slot===slot&&f.preview===preview&&f.mime===mime)){
-        closePreview("This preview is no longer available.");view.toggle.remove();
+        retirePreview(view);
       }
     }catch{
       if(open===view)closePreview("Couldn’t verify access. Reopen the preview to try again.");

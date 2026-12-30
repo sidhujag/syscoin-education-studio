@@ -1,4 +1,5 @@
 """Ordinary terminal iterative evidence and reflection use only existing local receipts."""
+from tests.provide_fixture import current_question
 import json
 import os
 from unittest import TestCase
@@ -259,7 +260,7 @@ class IterativeMemory(TestCase):
         # Ordinary help legitimately accepts new input and clears the mutable
         # reason. Its original authored checkpoint remains an earlier source.
         key,(goal,record,pin,marker,_)=next((k,v) for k,v in observed.items() if not v[4])
-        cold.provide(goal,"New measurement after the clarification.")
+        cold.provide(goal,"New measurement after the clarification.", question_id=current_question(cold, goal))
         self.provider.side_effect=None
         self.provider.return_value=(json.dumps(dict(text="Verified the new measurement.",reflection=memories.lesson("",""))),(30,8))
         self.assertEqual(cold.run(goal=goal,route=loops.A)["text"],"Verified the new measurement.")
@@ -684,7 +685,7 @@ class IterativeMemory(TestCase):
                     self.assertEqual(self.a.run(goal=child,decide=True,route=loops.A)["state"],"completed")
                 derived,=[r for r in self.a.reflections() if r["insight"]=="Learned "+marker]
                 if typed:
-                    self.a.provide(source,"Requested independent evidence.")
+                    self.a.provide(source,"Requested independent evidence.", question_id=current_question(self.a, source))
                     self.provider.side_effect=None
                     self.provider.return_value=json.dumps(dict(text="Different completed answer.",reflection=memories.lesson("",""))),(30,8)
                     self.assertEqual(self.a.run(goal=source,route=loops.A)["text"],"Different completed answer.")
@@ -933,7 +934,7 @@ class IterativeMemory(TestCase):
             with patch.object(agent_memory,"personal",side_effect=no_cards),patch.object(agent_reflection,"_recent",side_effect=only_source):
                 self.assertEqual(self.a.run(goal=child,route=loops.A,decide=True)["state"],"completed")
             if clarified:
-                self.a.provide(seed,"An independent measurement.")
+                self.a.provide(seed,"An independent measurement.", question_id=current_question(self.a, seed))
                 self.provider.side_effect=None
                 self.provider.return_value=(json.dumps(dict(text="Different completed response.",reflection=memories.lesson("",""))),(30,8))
                 self.assertEqual(self.a.run(goal=seed,route=loops.A)["state"],"completed")
@@ -1029,7 +1030,7 @@ class IterativeMemory(TestCase):
                     self.assertFalse(context["parents"])
                     self.assertEqual(set(context["recent"]),{source})
                 if clarified:
-                    self.a.provide(seed,"The requested new information arrived.")
+                    self.a.provide(seed,"The requested new information arrived.", question_id=current_question(self.a, seed))
                     self.provider.side_effect=None
                     self.provider.return_value=json.dumps(dict(text="Different completed answer.",reflection=memories.lesson("",""))),(30,8)
                     self.assertEqual(self.a.run(goal=seed,route=loops.A)["text"],"Different completed answer.")

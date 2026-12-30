@@ -149,7 +149,8 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
                 from . import agent_recall
                 # This goal already received its own settled tool results.
                 excluded.update(item["source"] for item in body.get("observations",())
-                                if agent_recall._work_observation_key(item.get("source","")) or agent_recall.model_observation_key(item.get("source","")))
+                                if agent_recall._work_observation_key(item.get("source","")) or agent_recall.model_observation_key(item.get("source",""))
+                                or item.get("source_kind")=="provided_input")
                 excluded.update(agent_recall.work_observation_id(goal,int(index))
                     for item in body.get("observations",())
                     if (label:=item.get("source","")).startswith("result:")
@@ -195,7 +196,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
                 # Use its exact current source's structured attribution
                 # without widening the selected excerpt or changing its pin.
                 view=dict(kind="history",source_kind=exact.get("source_kind",row["source"]),source_id=ident,
-                          origin="internal" if internal else "external",
+                          origin=exact.get("origin","internal" if internal else "external"),
                           who=exact.get("who",exact.get("name",exact.get("role","self" if internal else "correspondent"))),
                           at=row["at"],audience=row.get("audience","agent_private"),record=row,
                           **{k:row[k] for k in ("direction","speech","timing") if k in row})
@@ -220,15 +221,13 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             # the current receipt path. Never replace or duplicate its proof.
             if recent:=recent_context(None):
                 records,pins,omitted=recent
-                if omitted:
-                    instructions+="\n"+agent_context.HISTORY_HINT
+                instructions=agent_context.with_history_hint(instructions,omitted)
                 if records and (inherited:=memory.conversation(db,body,now)):
                     # Preserve the exact inherited request and fit the
                     # same recent window around it.
                     full,records,reduced=_fit_recent(records,lambda rows:encode(dict(body,
                         your_memory=dict(body["your_memory"],recent_observations=list(rows)))),byte_limit=byte_limit)
-                    if reduced and agent_context.HISTORY_HINT not in instructions:
-                        instructions+="\n"+agent_context.HISTORY_HINT
+                    instructions=agent_context.with_history_hint(instructions,reduced)
                     if full and records:
                         return full,instructions+DISCLOSURE,schema,replace(inherited,cards=(),recent_observations=records,
                             recent_pins={row["id"]:pins[row["id"]] for row in records})
@@ -250,6 +249,14 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             if pin:=agent_recall.record_pin(db,key,current_work=True):
                 frame=replace(frame,cards=tuple(c for c in frame.cards if c["view"].get("source_id")!=key),
                               recent_pins={**(frame.recent_pins or {}),key:pin})
+    if goal and decision:
+        supplied={item["source"]:agent_recall.record_pin(db,item["source"],current_work=True)
+                  for item in json.loads(original).get("observations",()) if item.get("source_kind")=="provided_input"}
+        if supplied:
+            if not all(supplied.values()):
+                return original,instructions,schema,None
+            frame=replace(frame,cards=tuple(c for c in frame.cards if c["view"].get("source_id") not in supplied),
+                          recent_pins={**(frame.recent_pins or {}),**supplied})
     base_pins=frame.recent_pins or {}
     base_recent=frame.recent_observations
     fixed_pins={key for key in base_pins if not any(row["id"]==key for row in base_recent)}
@@ -317,23 +324,21 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
     frame,omitted=refresh(frame)
     # Profile-only decisions carry familiar topics (related words).
     # Only drafts and source-backed turns present full reminder cards.
-    if omitted or ((frame.source or frame.draft_context)
-                   and memory.clipped_reminders(frame.projection(presented=presented)["reminders"])):
-        instructions+="\n"+agent_context.HISTORY_HINT
+    clipped=omitted or ((frame.source or frame.draft_context)
+                        and memory.clipped_reminders(frame.projection(presented=presented)["reminders"]))
+    instructions=agent_context.with_history_hint(instructions,clipped)
     if frame.draft_context and not frame.event:
         body=json.loads(prompt)
         # Exact scope-labeled cards are model-only. The message action schema
         # still permits only the original audience and selected action.
         full,frame,partial,_=fit(frame,body)
-        if partial and agent_context.HISTORY_HINT not in instructions:
-            instructions+="\n"+agent_context.HISTORY_HINT
+        instructions=agent_context.with_history_hint(instructions,partial)
         return full or prompt,instructions+DISCLOSURE,schema,frame
     if not frame.source:
         profile=frame.profile
         if frame.cards or frame.recent_observations:
             full,frame,partial,_=fit(frame,json.loads(prompt),familiar=True)
-            if partial and agent_context.HISTORY_HINT not in instructions:
-                instructions+="\n"+agent_context.HISTORY_HINT
+            instructions=agent_context.with_history_hint(instructions,partial)
             if full:
                 if frame.cards or frame.recent_observations:
                     instructions += (" Familiar topics reflect your own experience. "
@@ -349,8 +354,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
     full,frame,partial,raw=fit(frame,body,lambda value:json.dumps(
         value,ensure_ascii=False,separators=(",", ":"),allow_nan=False))
     omitted|=partial
-    if partial and agent_context.HISTORY_HINT not in guide:
-        guide+="\n"+agent_context.HISTORY_HINT
+    guide=agent_context.with_history_hint(guide,partial)
     if not full:
         return original,guide,schema,None
     if raw:

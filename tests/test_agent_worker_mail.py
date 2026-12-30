@@ -1,4 +1,5 @@
 """Personal worker mail against signed independent placements with no hosted turns."""
+from tests.provide_fixture import current_question
 from tests.activity_fixture import track_activity_reporters
 from tests.borrowed_fixture import setup_fixture
 from concurrent.futures import ThreadPoolExecutor
@@ -661,7 +662,7 @@ class IndependentMail(TestCase):
         self.assertEqual(self.wake(),"help")
         goal, = self.a.inspect()["goals"]
         extra = "The unreleased Juniper package is missing."
-        self.a.provide(goal["id"],extra)
+        self.a.provide(goal["id"],extra, question_id=current_question(self.a, goal["id"]))
         self.assertEqual(self.wake(),"held")
         self.assertFalse(self.runs())
         self.assertEqual(self.a.run(goal=goal["id"],route="local:extractive")["text"],extra)

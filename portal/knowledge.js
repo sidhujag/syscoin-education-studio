@@ -1,4 +1,4 @@
-import { $, node, text, memberDisplayName, citation, showProgress, evidenceLabel, releaseUsage, inReview, reviewProgress, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog, identitySuffixes, trimUnicodeWhitespace } from "./ui.js";
+import { $, node, text, memberDisplayName, citation, showProgress, evidenceLabel, releaseUsage, inReview, reviewProgress, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog, identitySuffixes, trimUnicodeWhitespace, selectedChildRange } from "./ui.js";
 
 const kinds=[["","All"],["tool","Tools & skills"],["writing","Notes"],["guide","Guides"]];
 const kindName={method:"Note",tool:"Tool",note:"Note",guide:"Guide"};
@@ -365,6 +365,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     }catch{feedback.textContent="Select and copy this reference — "+reference(item);}
   }
   function draw(item,sourceVersion){
+    const previous=displayed;
     displayed=item;
     const title=node("h3","",item.title),intro=node("div","kb-intro");
     const version=item.scope==="Public guide"?"Version "+(item.version||"unknown"):revision(item);
@@ -452,12 +453,27 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       if(session)act("Cite in draft",cite);
       act("Copy reference",copy);
     }
-    detail.replaceChildren(intro,actions,feedback,node("p","kb-text",item.body||item.summary));
-    if(item.example)detail.append(node("pre","kb-example",item.example));
+    const parts=[intro,actions,feedback,node("p","kb-text",item.body||item.summary)];
+    if(item.example)parts.push(node("pre","kb-example",item.example));
     // For a public guide the introductory UTC date is the source check date.
     const showSourceDate=item.scope!=="Public guide";
-    if(item.source||(showSourceDate&&item.checked))detail.append(source(item,showSourceDate));
-    if(item.release||item.status!=="reference")detail.append(evidence(item));
+    if(item.source||(showSourceDate&&item.checked))parts.push(source(item,showSourceDate));
+    if(item.release||item.status!=="reference")parts.push(evidence(item));
+    // A selection can run from the body into the example. Leave its native
+    // endpoints attached only if the entire passage is still identical.
+    const same=previous&&["key","kind","revision","version"].every(field=>previous[field]===item[field]);
+    const rows=selectedChildRange(detail,row=>row.matches(".kb-text,.kb-example"));
+    const start=same&&rows.length?parts.findIndex(row=>row.isEqualNode(rows[0])):-1;
+    if(start<0||!rows.every((row,i)=>parts[start+i]?.isEqualNode(row))){
+      // Replacing nodes can move the old range onto the new text. Retire
+      // only a selection still owned by the prose being replaced.
+      if(rows.length)document.getSelection().removeAllRanges();
+      detail.replaceChildren(...parts);
+      return;
+    }
+    for(const row of [...detail.children])if(!rows.includes(row))row.remove();
+    detail.prepend(...parts.slice(0,start));
+    detail.append(...parts.slice(start+rows.length));
   }
   const get=(params,controller)=>api("knowledge",null,"&"+new URLSearchParams(params),false,controller.signal);
   async function inspect(id,from,top,loaded){

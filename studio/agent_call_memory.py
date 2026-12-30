@@ -400,16 +400,25 @@ class ContextPins(dict):
                 yield part,{key:self[key] for key,at in marks.items() if start<=at<stop},keys
                 start=stop
 
-    def renderer_view(self,context,exclude=()):
+    def renderer_view(self,context,exclude=(),*,current=None):
         """A prepared renderer window has not yet entered conversation history."""
+        bodies=tuple(body for body in self.bodies if body.get("id") not in exclude
+                     and (current is None or current(body)))
+        # The sweep also carries old direct keys for withdrawal checks.
+        # Only the actual bodies of this bounded renderer view need pins.
+        keys={body["id"] for body in bodies if "id" in body}
+        keys.update(key for body in bodies for key in body.get("unavailable",()))
+        if context and not self.bodies:
+            keys.update(self)  # The existing opaque context view.
         pins=ContextPins((key,value) for key,value in self.items()
-                         if value not in (None,"withdrawn") and key not in exclude)
+                         if key in keys and value not in (None,"withdrawn") and key not in exclude)
         pins.header=self.header
-        pins.bodies=tuple(body for body in self.bodies if body.get("id") not in exclude)
-        if len(pins.bodies)!=len(self.bodies):
-            context=self.header+encode(pins.bodies) if pins.bodies else ""
+        pins.bodies=bodies
+        if len(bodies)!=len(self.bodies):
+            context=self.header+encode(bodies) if bodies else ""
         from . import agent_context
-        sources=agent_context.families({k:v for k,v in self.items() if k not in exclude or v=="withdrawn"})
+        sources=agent_context.families(pins)
+        sources.update(agent_context.source(key) for body in bodies for key in body.get("unavailable",()))
         return context,sources,pins,agent_context.shared(pins)
 
 
@@ -461,6 +470,12 @@ def live_context(grant,query="",seen=None):
                 for ident in seen.presented:
                     seen.setdefault(ident,None)
             exclude=set(seen or ())
+            renderer=isinstance(seen,ContextPins) and bool(getattr(grant,"media",None))
+            if renderer:
+                # The renderer builds a new bounded request every turn.
+                # A previously queued direct message may have fallen out
+                # of it. Keep this window independent of the lifetime queue.
+                exclude.difference_update(seen.presented)
             if resuming:
                 # Leave the paused suffix for the existing exact recheck.
                 # Its untouched entries have never been exposed or withdrawn.
@@ -469,6 +484,7 @@ def live_context(grant,query="",seen=None):
             ordinary=[s for s in approved if s in attention.SOURCES]
             relevant=attention.observations(db,agent,ordinary,query[:2000],limit=8,exclude_ticket=ticket,literal=False) if query else ()
             rows={item["id"]:item for item in [*relevant,*recent]}
+            candidates=set(rows)
             # Rotate the oldest still-exposed keys, not just the newest.
             # Each native refresh rechecks a bounded slice; an exact older
             # discard must not remain in the provider context forever.
@@ -502,7 +518,8 @@ def live_context(grant,query="",seen=None):
                 if already and isinstance(seen,dict) and seen[item["id"]]!="withdrawn":
                     withdrawn.append(item["id"])
                 continue
-            if already and (not isinstance(seen,dict) or seen[item["id"]] in (None,item["body_stamp"])):
+            if (already and (not isinstance(seen,dict) or seen[item["id"]] in (None,item["body_stamp"]))
+                    and not (renderer and item["id"] in seen.presented and item["id"] in candidates)):
                 continue
             eligible.append((item,agent_context.payload(item)))
         selected,reduced=agent_context.pack(eligible,limit=8)

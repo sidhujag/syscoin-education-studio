@@ -98,6 +98,10 @@ async function mount(t,width,timezoneId,{height=760,passiveDirectory=false,mouse
         const items=rows.slice(-40);
         const data=structuredClone({thread:"group:"+id,names,root:roots,group:{id,revision:group.revision,title:group.title,
           members:id===1?(f.groupMembers||["ana","kai"]):[],people:f.people},items,before:rows.length>40?items[0].id:null});
+        if(f.withdrawPreviewCheck&&q.get("before")==="40"&&!root){
+          const post=data.items.find(item=>item.id===39);
+          if(post)post.previews=post.previews.filter(file=>file.slot!==0);
+        }
         if(f.wait&&(!f.waitForThread||root)){
           f.wait=false;await new Promise(resolve=>{f.release=resolve;});
         }
@@ -6338,4 +6342,76 @@ test("Public task row held native Space · "+width+" "+surface+" "+mode,async t=
  assert.equal(observed.attached,same);
  if(same)assert.equal(observed.active,mode!=="newer focus");
  assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-list","channel-read"].includes(c.op)&&c.body==null)));
+});
+
+for(const width of [320,1280])for(const route of ["denial","verify"])for(const mode of ["current","newer"])
+test("Public preview denial retires only current keyboard focus "+width+" "+route+" "+mode,async t=>{
+ const p=await mount(t,width);await visualPost(p);
+ const row=p.locator(".ph-main [data-message='39']"),toggle=button(row,"Image preview 1 of 4"),draft=typed(p,"Message #Release planning");
+ await draft.fill("Keep this draft");
+ if(route==="denial")await p.evaluate(()=>{fixture.delayPreview=true;fixture.failedPreview=409;});
+ await toggle.focus();await p.keyboard.press("Enter");
+ if(route==="denial")await p.waitForFunction(()=>!!fixture.finishPreview);
+ else await row.locator(".ph-frame img").waitFor();
+ const before=await toggle.evaluate(async e=>{const {elementPlacement}=await import("/ui.js");return {focused:e===document.activeElement,full:elementPlacement(e)?.full};});
+ assert.ok(before.focused&&before.full,JSON.stringify(before));
+ if(mode==="newer")await draft.focus();
+ const count=await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read"&&new URLSearchParams(c.query).get("before")==="40").length);
+ if(route==="denial")await p.evaluate(()=>fixture.finishPreview());
+ else await p.evaluate(async()=>{fixture.withdrawPreviewCheck=true;await home.refresh("chat");});
+ await row.getByText("This preview is no longer available.",{exact:true}).waitFor();
+ assert.equal(await toggle.count(),0);assert.equal(await urls(p),0);
+ const state=await row.evaluate(e=>{const a=document.activeElement,r=a.getBoundingClientRect();return {tag:a.tagName,role:a.getAttribute("role"),text:a===document.body?"":a.textContent,contained:e.contains(a),focusedBody:a===document.body,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ console.log("PARTICIPANT_PREVIEW_DENIED",JSON.stringify({width,route,mode,state}));
+ if(mode==="current")assert.ok(state.contained&&state.role==="status"&&state.text==="This preview is no longer available."&&state.hit,JSON.stringify(state));
+ else assert.ok(await draft.evaluate(e=>e===document.activeElement));
+ assert.equal(await draft.inputValue(),"Keep this draft");assert.equal((await previewCalls(p)).length,1);
+ assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read"&&new URLSearchParams(c.query).get("before")==="40").length),count+(route==="verify"?1:0));
+});
+
+for(const width of [320,1280])test("Public preview denial preserves a parked keyboard reader "+width,async t=>{
+ const p=await mount(t,width,undefined,{height:440,mouse:true});await visualPost(p);
+ const row=p.locator(".ph-main [data-message='39']"),toggle=button(row,"Image preview 1 of 4"),feed=p.locator(".ph-main .ph-feed"),draft=typed(p,"Message #Release planning");
+ await draft.fill("Keep this draft");await p.evaluate(()=>{fixture.delayPreview=true;fixture.failedPreview=403;});
+ await toggle.focus();await p.keyboard.press("Enter");await p.waitForFunction(()=>!!fixture.finishPreview);
+ const origin=await feed.evaluate(e=>{const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2,scroll:e.scrollTop};});
+ await feed.evaluate(e=>{window.previewWheel=false;window.previewScrollEnd=false;e.addEventListener("wheel",ev=>{if(ev.isTrusted)previewWheel=true;},{once:true,passive:true});function end(){if(previewWheel){previewScrollEnd=true;e.removeEventListener("scrollend",end);}}e.addEventListener("scrollend",end);});
+ await p.mouse.move(origin.x,origin.y);await p.mouse.wheel(0,-500);await p.waitForFunction(()=>previewScrollEnd);
+ const before=await feed.evaluate((e,origin)=>{const row=document.elementFromPoint(origin.x,origin.y)?.closest("article[data-message]");return {scroll:e.scrollTop,marker:row?.dataset.message,top:row?.getBoundingClientRect().top};},origin);
+ assert.ok(before.marker&&before.marker!=="39"&&before.scroll<origin.scroll-100,JSON.stringify({origin,before}));
+ assert.ok(await toggle.evaluate(async e=>{const {elementPlacement}=await import("/ui.js");return e===document.activeElement&&!elementPlacement(e)?.visible;}));
+ await p.evaluate(()=>fixture.finishPreview());const note=row.getByText("This preview is no longer available.",{exact:true});await note.waitFor({state:"attached"});
+ const after=await feed.evaluate((e,origin)=>{const row=document.elementFromPoint(origin.x,origin.y)?.closest("article[data-message]");return {scroll:e.scrollTop,marker:row?.dataset.message,top:row?.getBoundingClientRect().top};},origin);
+ assert.ok(await note.evaluate(e=>e===document.activeElement));assert.equal(after.marker,before.marker);assert.ok(Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+ assert.equal(await toggle.count(),0);assert.equal(await urls(p),0);assert.equal((await previewCalls(p)).length,1);assert.equal(await draft.inputValue(),"Keep this draft");
+});
+
+for(const width of [320,1280])for(const refocus of [false,true])test("Preview retirement pressure current reader motion "+width+" "+refocus,async t=>{
+ const p=await mount(t,width,undefined,{height:440,mouse:true});await visualPost(p);
+ const row=p.locator(".ph-main [data-message='39']"),toggle=button(row,"Image preview 1 of 4"),feed=p.locator(".ph-main .ph-feed"),draft=typed(p,"Message #Release planning");
+ await draft.fill("Keep this draft");await draft.evaluate(e=>e.setSelectionRange(2,6));await p.evaluate(()=>{fixture.delayPreview=true;fixture.failedPreview=403;});
+ await toggle.focus();await p.keyboard.press("Enter");await p.waitForFunction(()=>!!fixture.finishPreview);
+ if(refocus){await draft.focus();await toggle.focus();}
+ const geometry=()=>toggle.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),p=elementPlacement(e);return {full:p.full,top:p.rect.top,bottom:p.rect.bottom,clip:p.clip,distance:p.clip.bottom-p.rect.bottom};});
+ // Ensure the selected toggle is fully visible but make the reader actually
+ // scroll so that the focus must not drag the viewport over to a new status.
+ await toggle.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ const initial=await geometry();
+ const origin=await feed.evaluate(e=>{const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2,scroll:e.scrollTop};});
+ const dy=-Math.floor(initial.distance-3);
+ console.log("REF_PREVIEW_BEFORE",JSON.stringify({width,refocus,initial,origin,dy}));
+ assert.ok(initial.full&&dy<0);
+ await feed.evaluate(e=>{window.previewWheel=false;window.previewScrollEnd=false;e.addEventListener("wheel",ev=>{if(ev.isTrusted)previewWheel=true;},{once:true,passive:true});function end(){if(previewWheel){previewScrollEnd=true;e.removeEventListener("scrollend",end);}}e.addEventListener("scrollend",end);});
+ await p.mouse.move(origin.x,origin.y);await p.mouse.wheel(0,dy);await p.waitForFunction(()=>previewScrollEnd);
+ const before=await feed.evaluate(e=>({scroll:e.scrollTop,outer:scrollY})),g=await geometry();
+ console.log("REF_PREVIEW_WHEEL",JSON.stringify({width,refocus,before,g}));
+ assert.ok(g.full&&before.scroll!==origin.scroll);
+ await p.evaluate(()=>fixture.finishPreview());const note=row.getByText("This preview is no longer available.",{exact:true});await note.waitFor({state:"attached"});
+ const after=await feed.evaluate(e=>({scroll:e.scrollTop,outer:scrollY}));
+ const status=await note.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),p=elementPlacement(e);return {active:document.activeElement===e,full:p.full,top:p.rect.top,bottom:p.rect.bottom,clip:p.clip};});
+ console.log("REF_PREVIEW_AFTER",JSON.stringify({width,refocus,before,after,status}));
+ assert.ok(status.active&&!status.full);assert.deepEqual(after,before);
+ assert.equal(await draft.inputValue(),"Keep this draft");
+ assert.deepEqual(await draft.evaluate(e=>[e.selectionStart,e.selectionEnd]),[2,6]);
+ assert.equal(await toggle.count(),0);assert.equal(await urls(p),0);assert.equal((await previewCalls(p)).length,1);
 });

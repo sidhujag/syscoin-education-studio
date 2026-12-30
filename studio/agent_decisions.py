@@ -365,7 +365,8 @@ def _save(db, agent, row, choices, receipt, key, objective):
                                     explicit=proposal.get("reflected") is True)
     if phase == "done":
         agent_local.require_completion(outcome["text"], reflected)
-    return dict(outcome, receipt=usage)
+    return agent_local.question_result(db,agent,
+        db.execute("SELECT * FROM goals WHERE id=?",(row["id"],)).fetchone(),dict(outcome,receipt=usage))
 
 
 def decide(agent, goal, *, route="", effort="", contacts=None, allow_preference=True):
@@ -483,7 +484,17 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
         first = agent_local.initial_plan(db, row) or bool(retry)
         saved = agent_local.latest_decision(db, goal)
         if saved and not scheduled and not first:
-            return dict(json.loads(saved["value"]), receipt=json.loads(saved["receipt"]))
+            result=dict(json.loads(saved["value"]),receipt=json.loads(saved["receipt"]))
+            if agent_local.settled_decision(row,saved):
+                return agent_local.question_result(db,agent,row,result)
+            if result.get("action")=="clarify":
+                key=agent_local.decision_key(agent.identity,goal,saved["step"])
+                receipt=ai.receipt(db,agent.actor,key)
+                if (receipt and receipt["state"]=="completed" and
+                        (receipt.get("proposal") or {}).get("action")=="clarify" and
+                        receipt["text"]==result["text"] and receipt["usage_ref"]==result["receipt"]["usage_ref"]):
+                    result["question_id"]=key
+            return result
         key = agent_local.decision_key(agent.identity, goal, row["step"])
         if paused:
             return hold("Resume the agent first.", "paused")
@@ -526,13 +537,14 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
             if automatic and row["state"] == "deciding" and not prior:
                 return unavailable("No decision receipt was saved. Review the route and name this goal to continue.")
             if decision := agent_local.settled_decision(row, saved):
-                return decision
+                return agent_local.question_result(db,agent,row,decision)
             # An explicit request can make the first choice after a local lookup
             # found no match. Polling alone never turns a question into a call.
             choose = not automatic and row["state"] == "help" and first and row["phase"] == "plan"
             if not choose and row["state"] in ("help", "failed", "unknown", "interrupted") and (not first or not prior):
                 # This is the pending ordinary step, not a new decision request.
-                return dict(goal=goal, state=row["state"], reason=row["reason"], request_id=ordinary_key)
+                return agent_local.question_result(db,agent,row,dict(goal=goal,state=row["state"],
+                    reason=row["reason"],request_id=ordinary_key))
             if not first:
                 return handoff() if saved else handoff(route,effort)
         if not first or row["phase"] not in ("learn", "plan", "answer"):

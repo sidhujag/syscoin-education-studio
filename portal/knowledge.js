@@ -197,7 +197,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(!item){b.closest(".kb-entry")?.remove();distinguishCards();return;}
     b.dataset.status=item.status;
     const content=[badge(item),node("strong","",item.title),node("span","kb-summary",item.summary),facts(item,item.release&&line(revision(item),releaseUsage(item)))];
-    cardLabels.set(b,content.map(el=>el.textContent));
+    // A summary is clamped to three lines, so hidden authored tails
+    // cannot reliably distinguish otherwise matching reference labels.
+    cardLabels.set(b,content.filter(el=>!el.classList.contains("kb-summary")).map(el=>el.textContent));
     // Keep the previous marker in the equality comparison. A fresh read
     // with unchanged content must not replace a selected card's text.
     const old=b.querySelector(":scope > .kb-meta > .kb-identity");

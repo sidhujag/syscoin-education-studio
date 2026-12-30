@@ -22855,7 +22855,7 @@ for(const width of [320,1180])test("Knowledge · field-report topic is not sourc
   await p.click("#knowledge-close");
   assert.equal(await p.inputValue("#draft"),"Keep this draft.");
   assert.deepEqual(posts,[]);
-  assert.deepEqual(reads.filter(Boolean),[topic.key,topic.key,empty.key,empty.key,guide.key]);
+  assert.deepEqual(reads.filter(Boolean),[topic.key,topic.key,empty.key,guide.key]);
 });
 for(const width of [320,1180])test("Knowledge · removed inline reference returns keyboard focus at "+width,async t=>{
   const {p,row,config,posts,terms}=await libraryDesk(t,width);
@@ -53783,4 +53783,55 @@ for(const width of [820,860])for(const scale of [1,2,3])for(const dir of ["ltr",
  console.log("MARKER_OWNER",JSON.stringify({width,scale,dir,states}));
  assert.ok(states.every(s=>s.font===13*scale&&s.markFonts.every(f=>f===10*scale)&&s.focus&&s.ring&&s.marks.length===2&&s.marks.every(m=>!m.portrait)&&s.names.map(n=>n.text).join(" ")==="Mo & Wu"&&s.names.every(n=>n.parts.length>0&&n.parts.every(g=>g.full))),JSON.stringify(states));
  assert.ok(posts.every(post=>post.op==="apps"));
+});
+
+for(const width of [320,1180])for(const mode of ["stationary","newer focus","current source","current task","source removed","source removed newer"])
+test("Knowledge Details · one exact current read "+mode+" at "+width,async t=>{
+ const {p,row,item,handlers,posts}=await libraryDesk(t,width);
+ const fallback=mode.startsWith("source removed"),moves=mode.includes("newer");
+ delete item.task_key;
+ if(fallback)item.source="https://example.invalid/original-reference";
+ const current={...item,body:"Read the exact current reference once."};
+ if(fallback)delete current.source;
+ if(mode==="current source")current.source="https://example.invalid/current-reference";
+ if(mode==="current task")current.task_key="peer:31";
+ const requests=[],started=Promise.withResolvers(),held=Promise.withResolvers(),duplicate=Promise.withResolvers();
+ t.after(()=>{held.resolve({item:current});duplicate.resolve({item:current});});
+ const original=handlers.knowledge;
+ handlers.knowledge=(...args)=>{
+   const q=args[3];
+   if(!q.has("item"))return original(...args);
+   requests.push(q.get("item"));
+   if(requests.length===1){started.resolve();return held.promise;}
+   return duplicate.promise;
+ };
+ await p.click("#top-knowledge");await row.waitFor();
+ const detail=p.locator("#knowledge-detail"),close=p.locator("#knowledge-close");
+ const action=row.getByRole("button",{name:fallback?"Source":"Details",exact:true});
+ try{
+   await action.press("Enter");await started.promise;
+   if(moves){
+     await close.focus();
+     assert.ok(await close.evaluate(e=>e===document.activeElement));
+   }
+   const reply=p.waitForResponse(r=>r.url().includes("op=knowledge")&&new URL(r.url()).searchParams.get("item")===item.key);
+   held.resolve({item:current});await (await reply).finished();
+   await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   assert.deepEqual(requests,[item.key],"A successful exact Details read must not be discarded and repeated");
+   if(fallback&&moves){
+     await row.getByText("No source is now recorded. Open this reference to read its details.",{exact:true}).waitFor();
+     assert.ok(await close.evaluate(e=>e===document.activeElement));
+     assert.equal(await detail.getByRole("heading",{name:item.title,exact:true}).count(),0);
+   }else{
+     await detail.getByText(current.body,{exact:true}).waitFor({timeout:2500});
+     assert.ok(await detail.getByRole("heading",{name:item.title,exact:true}).isVisible());
+     assert.ok(await (moves?close:detail).evaluate(e=>e===document.activeElement));
+     if(mode==="current source"){
+       const link=detail.getByRole("link",{name:"Open source · example.invalid",exact:true});
+       assert.equal(await link.getAttribute("href"),current.source);
+     }
+     if(mode==="current task")assert.ok(await detail.getByRole("button",{name:"Open task",exact:true}).isVisible());
+   }
+   assert.deepEqual(requests,[item.key]);assert.deepEqual(posts,[]);
+ }finally{held.resolve({item:current});duplicate.resolve({item:current});}
 });

@@ -1234,6 +1234,9 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 at = now + (time.monotonic_ns() - start + 999_999_999) // 1_000_000_000
                 ticket.cooldown(tx, at + seconds)
 
+        class RefreshBody(Exception):
+            """The local preflight removed retired context before dispatch."""
+
         def check_admission():
             nonlocal prompt,reprojection,prior
             refresh=False
@@ -1290,7 +1293,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 raise pools.Refused(agent_outcomes.AUTHORIZATION_CHANGED)
             if refresh:
                 reprojection=True
-                raise pools.Refused(agent_outcomes.AUTHORIZATION_CHANGED)
+                raise RefreshBody
 
         def before_post():
             # A committed reservation is not proof that request bytes left the worker.
@@ -1306,7 +1309,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                     raise pools.Refused(SOURCE_REFUSED)
                 check_admission()
 
-        def complete(credential):
+        def send(credential):
             from . import agent_activity
             with agent_activity.working(actor):
                 return models.complete(target, prompt, effort=decision["effort"], key=credential, port=row["port"],
@@ -1317,32 +1320,34 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                                        **({"accounts": True, "on_throttle": throttle} if accounts else {}),
                                        **({"before_post": before_post} if target not in models.LOCAL else {}))
 
+        def complete(credential):
+            try:
+                return send(credential)
+            except RefreshBody:
+                # No bytes left the worker. Rebuild once on this same account
+                # without consuming the provider's separate refusal retry.
+                return send(credential)
+
         try:
             answer, counts = complete(key)
         except pools.Refused as refusal:
-            if reprojection:
-                # The before-POST callback refused before either provider
-                # saw the payload. Rebuild it under the same reservation,
-                # not a second dispatch or another cost receipt.
-                answer, counts = complete(key)
-            else:
-                # Never resubmit an unknown request. Only the original worker can
-                # claim a second transport, under the same grant and reservation.
-                if not accounts or not ticket.permits(refusal, keys):
+            # Never resubmit an unknown request. Only the original worker can
+            # claim a second transport, under the same grant and reservation.
+            if not accounts or not ticket.permits(refusal, keys):
+                raise
+            if refusal.wait:
+                time.sleep(refusal.wait)
+            with _write(store) as db:
+                at = now + (time.monotonic_ns() - start) // 1_000_000_000
+                # The same pending charge covers a definite refusal. A second
+                # dispatch still needs a fresh slot under both call ceilings.
+                if (peer_reply and decision["peer_calls"] is not None
+                        and _window(db, row["payer"], at, paid_peers=True)[0] >= decision["peer_calls"]):
                     raise
-                if refusal.wait:
-                    time.sleep(refusal.wait)
-                with _write(store) as db:
-                    at = now + (time.monotonic_ns() - start) // 1_000_000_000
-                    # The same pending charge covers a definite refusal. A second
-                    # dispatch still needs a fresh slot under both call ceilings.
-                    if (peer_reply and decision["peer_calls"] is not None
-                            and _window(db, row["payer"], at, paid_peers=True)[0] >= decision["peer_calls"]):
-                        raise
-                    alternate = ticket.retry(db, keys, authorized, _window(db, row["payer"], at)[0], at)
-                if not alternate:
-                    raise
-                answer, counts = complete(alternate)
+                alternate = ticket.retry(db, keys, authorized, _window(db, row["payer"], at)[0], at)
+            if not alternate:
+                raise
+            answer, counts = complete(alternate)
         if native_mode:
             if not functions and isinstance(answer,str):
                 answer=models.NativeTurn(answer)

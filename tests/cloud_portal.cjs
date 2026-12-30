@@ -54703,3 +54703,52 @@ test("Task reader · retain the exact visible key of a matching task "+width+" "
  assert.deepEqual([...new Set(queries)],items.map(c=>c.key));
  assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
 });
+
+for(const width of [320,1180])for(const mode of ["stationary","body success","body failure"])
+test("Work task pending keyboard reader · deliberate outside text click "+width+" "+mode,async t=>{
+ const {p,root,card,handlers,fresh,posts,reads}=await passiveCurrentWorklog(t,width,{height:480});
+ const entered=Promise.withResolvers(),held=Promise.withResolvers();
+ t.after(()=>held.resolve());
+ let requested=0;
+ handlers.worklog=async(...args)=>{
+   if(!args[3].has("item"))return fresh(...args);
+   requested++;entered.resolve();await held.promise;
+   return mode==="body failure"?{status:503,error:"Synthetic task reader unavailable."}:fresh(...args);
+ };
+ const beforeReads=reads.filter(op=>op==="worklog").length;
+ try{
+   await card.focus();await p.keyboard.press("Enter");await entered.promise;
+   const pending=root.locator("p.task-caption:focus");
+   assert.ok(await pending.evaluate(el=>el===document.activeElement&&/Loading/.test(el.textContent)));
+   let choice;
+   if(mode!=="stationary"){
+     const heading=p.locator("#work-tools-heading");
+     await heading.scrollIntoViewIfNeeded();
+     const point=await heading.evaluate(el=>{
+       window.taskOutsideClick=null;
+       el.addEventListener("click",e=>{window.taskOutsideClick={trusted:e.isTrusted,target:e.target.closest("#work-tools-heading")===el};},{once:true});
+       const r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+       return {x,y,hit:el.contains(document.elementFromPoint(x,y)),focusable:el.tabIndex>=0};
+     });
+     assert.ok(point.hit&&!point.focusable,JSON.stringify(point));
+     await p.mouse.click(point.x,point.y);
+     assert.deepEqual(await p.evaluate(()=>window.taskOutsideClick),{trusted:true,target:true});
+     choice=await p.evaluate(()=>({body:document.activeElement===document.body,y:scrollY}));
+     assert.ok(choice.body,"Actual native click must leave the parked status and focus the document body");
+   }
+   held.resolve();
+   await root.locator(mode==="body failure"?".task-error-actions":".task-title").waitFor();
+   await p.waitForSelector("#directory-work:not([aria-busy])");
+   const after=await p.evaluate(()=>({body:document.activeElement===document.body,
+     tag:document.activeElement.tagName,cls:document.activeElement.className,y:scrollY}));
+   console.log("WORK_TASK_PENDING_OUTSIDE",JSON.stringify({width,mode,choice,after,requested}));
+   if(mode==="stationary")assert.ok(await root.locator(".task-title").evaluate(el=>el===document.activeElement));
+   else{
+     assert.ok(after.body,JSON.stringify({choice,after}));
+     assert.ok(Math.abs(after.y-choice.y)<=1,JSON.stringify({choice,after}));
+   }
+   assert.equal(requested,1);
+   assert.equal(reads.filter(op=>op==="worklog").length,beforeReads+1);
+   assert.deepEqual(posts,[]);
+ }finally{held.resolve();}
+});

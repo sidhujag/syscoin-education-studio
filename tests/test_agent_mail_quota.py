@@ -132,7 +132,7 @@ class Quota(TestCase):
             room = self.owner("create_group",members=list(self.team.members),title="Check group")["group_id"]
             event = self.owner("group_message",group_id=room,revision=1,
                                body=f"@{self.team.names[0]} Check the build?")["event_id"]
-            self.model.return_value = (json.dumps(dict(action="read",text="")),(8,3))
+            self.model.return_value = (agent_models.NativeTurn("",dict(id="read-group",name="listen",arguments={})),(8,3))
         else:
             event = self.new()
         entered, release = Event(),Event()

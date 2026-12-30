@@ -871,3 +871,93 @@ for(const width of [320,1180])for(const kind of ["blank","collision"])for(const 
  await page.locator(".ap-json summary").press("Enter");assert.deepEqual(JSON.parse(await page.textContent(".ap-json pre")),data);
  assert.deepEqual(await page.evaluate(()=>actions),["shared","catalog"]);
 });
+
+for(const width of [320,1180])for(const [dir,rtl,value] of [["rtl",false,"Result 5!"],["ltr",true,"مرحبا 12.5!"],["ltr",true,"שלום 10.2!"]])for(const shape of ["facts","list","table"])
+ test("Factual scalar punctuation direction "+[width,dir,value,shape].join(" "),async t=>{
+  const data=shape==="facts"?{observation:value,nested:{count:5}}:shape==="list"?[value,"neutral"]:{columns:["Finding","Count"],rows:[[value,5]]},p=await mount(t,width,{summary:"Fictional measurements",data});
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  const field=p.locator(shape==="facts"?".ap-result>.ap-values>dd":shape==="list"?".ap-result>.ap-items>li":".ap-result tbody td").first();await field.scrollIntoViewIfNeeded();
+  const geometry=await field.evaluate(el=>{const n=el.firstChild,rx=i=>{const r=new Range();r.setStart(n,i);r.setEnd(n,i+1);const a=r.getBoundingClientRect();return {x:a.x,width:a.width,top:a.top,height:a.height,hit:el.contains(document.elementFromPoint(a.x+a.width/2,a.y+a.height/2))}};return {value:el.textContent,first:rx(0),last:rx(n.length-1),bidi:getComputedStyle(el).unicodeBidi,align:getComputedStyle(el).textAlign,dir:getComputedStyle(el).direction}});
+  assert.equal(geometry.value,value);assert.equal(geometry.dir,dir);assert.equal(geometry.align,shape==="table"&&dir==="rtl"?"right":"left");
+  assert.ok(geometry.first.width>0&&geometry.last.width>0&&geometry.first.height>0&&geometry.last.height>0&&geometry.first.hit&&geometry.last.hit&&Math.abs(geometry.first.top-geometry.last.top)<1,JSON.stringify(geometry));
+  assert.ok(rtl?geometry.last.x<geometry.first.x:geometry.last.x>geometry.first.x,JSON.stringify(geometry));
+  if(shape==="facts"){const nested=p.locator(".ap-result>.ap-values>dd").nth(1);assert.notEqual(await nested.evaluate(el=>getComputedStyle(el).unicodeBidi),"plaintext");}
+  await p.locator(".ap-json summary").click();assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+ });
+
+for(const [dir,rtl,value] of [["rtl",false,"Result 5!"],["ltr",true,"مرحبا 12.5!"],["ltr",true,"שלום 10.2!"]])for(const shape of ["facts","list","table"])
+test("Scalar result physical alignment · "+[dir,value,shape].join(" "),async t=>{
+ const width=1180,data=shape==="facts"?{observation:value,nested:{count:5}}:shape==="list"?[value,"neutral"]:{columns:["Finding","Count"],rows:[[value,5],["Longer comparison measurement in a separate row",6]]};
+ const p=await mount(t,width,{summary:"Fictional measurements",data});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ const field=p.locator(shape==="facts"?".ap-result>.ap-values>dd":shape==="list"?".ap-result>.ap-items>li":".ap-result tbody td").first();
+ await field.scrollIntoViewIfNeeded();
+ const observed=await field.evaluate(el=>{
+  const n=el.firstChild;
+  function read(){const b=el.getBoundingClientRect(),style=getComputedStyle(el),glyphs=[];
+   for(let i=0;i<n.length;i++){if(/\s/u.test(n.data[i]))continue;const q=new Range();q.setStart(n,i);q.setEnd(n,i+1);const rs=[...q.getClientRects()].filter(r=>r.width>0&&r.height>0);if(rs.length!==1)throw Error("Missing glyph");glyphs.push(rs[0]);}
+   const first=glyphs[0],last=glyphs.at(-1),left=Math.min(...glyphs.map(r=>r.left))-b.left-parseFloat(style.paddingLeft)-parseFloat(style.borderLeftWidth),right=b.right-parseFloat(style.paddingRight)-parseFloat(style.borderRightWidth)-Math.max(...glyphs.map(r=>r.right));
+   return {left,right,align:style.textAlign,bidi:style.unicodeBidi,first:first.left,last:last.left,one:glyphs.every(g=>Math.abs(g.top-first.top)<1),hit:glyphs.every(g=>el.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)))};
+  }
+  const actual=read();el.style.unicodeBidi="normal";const old=read();el.style.removeProperty("unicode-bidi");return {actual,old,restored:read()};
+ });
+ console.log("SCALAR_HOST_ALIGNMENT",JSON.stringify({shape,dir,value,observed}));
+ assert.ok(observed.actual.one&&observed.actual.hit&&observed.old.one&&observed.old.hit,JSON.stringify(observed));
+ assert.ok(rtl?observed.actual.last<observed.actual.first:observed.actual.last>observed.actual.first,JSON.stringify(observed));
+ assert.ok(["left","right","first","last"].every(k=>Math.abs(observed.restored[k]-observed.actual[k])<=.05)&&["align","bidi","one","hit"].every(k=>observed.restored[k]===observed.actual[k]),JSON.stringify(observed));
+ const edge=shape==="table"&&dir==="rtl"?"right":"left";
+ assert.ok(Math.abs(observed.old[edge])<=1&&Math.abs(observed.actual[edge]-observed.old[edge])<=1,JSON.stringify({edge,observed}));
+ await p.locator(".ap-json summary").click();assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+});
+
+for(const shape of ["facts","list","table"])test("Scalar result exact signed and opaque display · "+shape,async t=>{
+ const values=[-42.5,"-42.50","SYS-42.50/v2","/synthetic/path/a-7","123-45"];
+ const data=shape==="facts"?Object.fromEntries(values.map((v,i)=>["value"+i,v])):shape==="list"?values:{columns:["Value","Count"],rows:values.map(v=>[v,1])};
+ const p=await mount(t,1180,{summary:"Fictional signed values",data});
+ await p.evaluate(()=>document.documentElement.dir="rtl");
+ const fields=p.locator(shape==="facts"?".ap-result>.ap-values>dd":shape==="list"?".ap-result>.ap-items>li":".ap-result tbody td:first-child");
+ assert.equal(await fields.count(),values.length);
+ for(let i=0;i<values.length;i++){
+  const field=fields.nth(i);await field.scrollIntoViewIfNeeded();
+  const observed=await field.evaluate(el=>{
+   const n=el.firstChild;
+   function order(){const glyphs=[];for(let i=0;i<n.length;i++){const q=new Range();q.setStart(n,i);q.setEnd(n,i+1);const rs=[...q.getClientRects()].filter(r=>r.width>0&&r.height>0);if(rs.length!==1)throw Error("Missing glyph");glyphs.push({i,x:rs[0].x,y:rs[0].y});}
+    if(!glyphs.every(g=>Math.abs(g.y-glyphs[0].y)<1))throw Error("Unexpected wrap");
+    return glyphs.sort((a,b)=>a.x-b.x).map(g=>n.data[g.i]).join("");
+   }
+   const actual=order();el.style.unicodeBidi="normal";const old=order();el.dir="ltr";const reference=order();el.removeAttribute("dir");el.style.removeProperty("unicode-bidi");
+   return {text:n.data,actual,old,reference,restored:order()};
+  });
+  console.log("SCALAR_SIGNED_OPAQUE",JSON.stringify({shape,value:values[i],observed}));
+  assert.equal(observed.text,String(values[i]));assert.equal(observed.actual,observed.reference);assert.equal(observed.restored,observed.actual);
+ }
+ await p.locator(".ap-json summary").click();assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+});
+
+for(const [dir,rtl,value] of [["rtl",false,"The recorded measurement contains an explicitly authored longer explanation 123.5!"],["ltr",true,"دليل تعليمي يشرح الملاحظات ومقارنة النتائج ومناقشة القراءات المسجلة 12.5!"],["ltr",true,"מדריך לימודי מסביר תצפיות והשוואת תוצאות וקריאה מדויקת 10.2!"]])
+test("Scalar table wrapped physical line alignment · "+dir+" "+value,async t=>{
+ const data={columns:["Finding","Count"],rows:[[value,5]]},p=await mount(t,320,{summary:"Fictional observations",data});
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ const field=p.locator(".ap-result tbody td").first();await field.scrollIntoViewIfNeeded();
+ const observed=await field.evaluate((el,rtl)=>{
+  const n=el.firstChild;
+  function geometry(){
+   const r=el.getBoundingClientRect(),s=getComputedStyle(el),left=r.left+parseFloat(s.paddingLeft)+parseFloat(s.borderLeftWidth),right=r.right-parseFloat(s.paddingRight)-parseFloat(s.borderRightWidth),chars=[],bands=[];
+   for(let i=0;i<n.length;i++){if(/\s/u.test(n.data[i]))continue;const q=new Range();q.setStart(n,i);q.setEnd(n,i+1);const rs=[...q.getClientRects()].filter(b=>b.width>0&&b.height>0);if(rs.length!==1)throw Error("Missing visible glyph");const b=rs[0];chars.push(b);let band=bands.find(l=>Math.min(l.bottom,b.bottom)-Math.max(l.top,b.top)>.5*Math.min(l.bottom-l.top,b.height));if(band){band.left=Math.min(band.left,b.left);band.right=Math.max(band.right,b.right);band.top=Math.min(band.top,b.top);band.bottom=Math.max(band.bottom,b.bottom);}else bands.push({left:b.left,right:b.right,top:b.top,bottom:b.bottom});}
+   const last=chars.at(-1),peers=chars.slice(0,-1).filter(c=>Math.min(c.bottom,last.bottom)-Math.max(c.top,last.top)>.5*Math.min(c.height,last.height));
+   return {count:chars.length,lines:bands.length,gaps:bands.map(b=>({left:b.left-left,right:right-b.right})),peers:peers.length,
+    edge:peers.length>0&&(rtl?last.right<=Math.min(...peers.map(c=>c.left))+1:last.left>=Math.max(...peers.map(c=>c.right))-1)};
+  }
+  const actual=geometry();
+  el.style.unicodeBidi="normal";const shell=geometry();
+  el.dir=rtl?"rtl":"ltr";el.style.textAlign=document.documentElement.dir==="rtl"?"right":"left";const reference=geometry();
+  el.removeAttribute("dir");el.style.removeProperty("text-align");el.style.removeProperty("unicode-bidi");
+  return {actual,shell,reference,restored:geometry()};
+ },rtl);
+ console.log("SCALAR_WRAPPED_HOST_ALIGNMENT",JSON.stringify({dir,value,observed}));
+ const edge=dir==="rtl"?"right":"left";
+ assert.ok(observed.actual.lines>1&&observed.actual.peers>0&&observed.actual.edge&&observed.reference.edge,JSON.stringify(observed));
+ assert.equal(observed.actual.count,[...value].filter(c=>/\S/u.test(c)).length);
+ assert.equal(observed.reference.count,observed.actual.count);assert.equal(observed.shell.count,observed.actual.count);
+ assert.ok([observed.actual,observed.shell,observed.reference,observed.restored].every(g=>g.gaps.every(b=>Math.abs(b[edge])<=1.5)),JSON.stringify({edge,observed}));
+ await p.locator(".ap-json summary").click();assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+});

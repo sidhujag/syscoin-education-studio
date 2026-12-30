@@ -32,6 +32,10 @@
   width:44px;height:44px;flex:none;padding:0;color:var(--ap-note);
 }
 :is(#participant-home,.ap-panel) .ap-icon:is([aria-pressed=true],[data-panel-control=unpin]){color:var(--ap-accent);background:#20392e}
+@media(forced-colors:active){
+  /* The same pin command glyph needs a shape cue when system colors erase its fill. */
+  :is(#participant-home,.ap-panel) .ap-pin[data-panel-control=unpin] svg{fill:currentColor}
+}
 :is(#participant-home,.ap-panel,.ap-card) .ap-btn.ap-primary{
   background:var(--ap-accent);color:#102d20;font-weight:650;border-color:transparent;
 }
@@ -251,6 +255,11 @@
 .ap-values dt{color:var(--ap-note)}
 .ap-values dt.ap-exact-key{white-space:pre-wrap}
 .ap-values dd,.ap-items li{margin:0;white-space:pre-wrap;font-variant-numeric:tabular-nums}
+.ap-result :is(.ap-values dd,.ap-items li,.ap-table td):not(:has(>*)){unicode-bidi:plaintext}
+/* Keep authored scalar order without shifting a table cell to the other
+   physical edge of its original column. */
+.ap-result .ap-table td:not(:has(>*)):dir(ltr){text-align:left}
+.ap-result .ap-table td:not(:has(>*)):dir(rtl){text-align:right}
 .ap-values dd:has(>.ap-values,>.ap-records,>.ap-series,>.ap-table-wrap){grid-column:1/-1;margin-bottom:5px}
 .ap-values dt:has(+dd>.ap-values,+dd>.ap-records,+dd>.ap-series,+dd>.ap-table-wrap){grid-column:1/-1;font-weight:600;color:var(--ap-ink)}
 /* The result's own available reading width and text size govern scalar
@@ -287,7 +296,7 @@ ol.ap-items{padding-inline:max(16px,1.5em) 0}
 .ap-range>span{max-width:max(34cqi,min(50cqi,10ch),min(60cqi,7ch))}
 .ap-range:has(:only-child){justify-content:center}
 :is(#participant-home,.ap-panel,.ap-card) .ap-plot svg{
-  flex:1;min-width:0;align-self:center;height:clamp(72px,20cqh,110px);color:var(--ap-accent);stroke:none;
+  flex:1;min-width:0;align-self:center;height:clamp(72px,20cqh,110px);color:var(--ap-accent);stroke:none;overflow:visible;
 }
 @media(forced-colors:active){
   :is(#participant-home,.ap-panel,.ap-card) .ap-plot svg{color:CanvasText}

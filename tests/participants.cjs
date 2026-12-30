@@ -3188,6 +3188,38 @@ for(const [width,height] of [[320,240],[568,220]])test("Public member detail · 
  assert.ok(refreshCalls.length&&refreshCalls.every(c=>["channel-list","channel-read"].includes(c.op)&&c.body==null),JSON.stringify(refreshCalls));
 });
 
+for(const dir of ["ltr","rtl"])for(const moved of [false,true])test("Public member detail · passive header growth respects reader placement "+dir+" moved="+moved,async t=>{
+ const p=await mount(t,320);await p.setViewportSize({width:320,height:240});
+ const name="Alexandra María Rivera Fernández de la Torre";
+ await p.evaluate(async({name,dir})=>{
+   document.documentElement.dir=dir;
+   const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/participants.css"));
+   sheet.insertRule("#participant-home .ph-side .ph-heading h2{font-size:32px!important}",sheet.cssRules.length);
+   sheet.insertRule("#participant-home .ph-side .ph-heading small{font-size:24px!important}",sheet.cssRules.length);
+   sheet.insertRule("#participant-home .ph-side .ph-content{font-size:30px!important}",sheet.cssRules.length);
+   sheet.insertRule("#participant-home .ph-side .ph-content .ph-empty{font-size:28px!important}",sheet.cssRules.length);
+   Object.assign(fixture.info.members.find(m=>m.id==="ana"),{name,role:"Engineer"});fixture.info.tasks=[];await home.refresh();
+ },{name,dir});
+ await menu(p,320);await p.locator('[data-anchor="member:ana"]').press("Enter");
+ const body=p.locator(".ph-side .ph-content"),back=p.locator(".ph-side").getByRole("button",{name:"Back",exact:true});
+ await body.getByText("No public tasks for "+name+".",{exact:true}).waitFor();
+ await back.focus();await p.keyboard.press("Tab");assert.ok(await body.evaluate(e=>e===document.activeElement));
+ await body.evaluate(e=>e.scrollIntoView({block:"end",behavior:"instant"}));
+ const placement=()=>body.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();return {focus:e===document.activeElement,full:!!elementPlacement(e)?.full,top:r.top,bottom:r.bottom,y:e.parentElement.scrollTop,page:scrollY};});
+ if(moved)await body.evaluate(e=>e.parentElement.scrollBy({top:-40,behavior:"instant"}));
+ const before=await placement();assert.ok(before.focus&&before.full!==moved,JSON.stringify(before));
+ await p.evaluate(async()=>{fixture.calls.length=0;fixture.info.members.find(m=>m.id==="ana").role="Independent technical documentation and infrastructure evidence review coordinator ".repeat(2);await home.refresh();});
+ const after=await placement();console.log("PUBLIC_READER_REFLOW",JSON.stringify({dir,moved,before,after}));assert.ok(after.focus);
+ if(moved){assert.equal(after.y,before.y);assert.equal(after.page,before.page);}
+ else{
+   assert.ok(after.full,JSON.stringify(after));
+   await body.press("End",{delay:100});await p.waitForFunction(()=>{const e=document.querySelector(".ph-side .ph-content");return e.scrollHeight-e.clientHeight-e.scrollTop<=2;});
+   const last=await body.evaluate(e=>{const text=e.querySelector(".ph-empty").firstChild,r=document.createRange();r.setStart(text,text.length-6);r.setEnd(text,text.length);const box=r.getBoundingClientRect();return {top:box.top,bottom:box.bottom,hit:e.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2))};});
+   assert.ok(last.top>=0&&last.bottom<=240&&last.hit,JSON.stringify(last));
+ }
+ assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-list","channel-read"].includes(c.op)&&c.body==null)));
+});
+
 test("Public member detail · text growth updates a fixed-size empty reader",async t=>{
  const p=await mount(t,320);await p.setViewportSize({width:320,height:240});
  const name="Alexandra María Rivera Fernández de la Torre";

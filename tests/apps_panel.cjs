@@ -856,7 +856,8 @@ test("Refreshing a result preserves a reader partway down its enlarged footer",a
   await p.evaluate(()=>fx.open());await fill(p);await click(p,"Run privately");
   const share=byName(p,"Share…");
   await share.waitFor();
-  await p.addStyleTag({content:".ap-bar .ap-actions .ap-btn{min-height:320px}"});
+  await p.addStyleTag({content:".ap-bar .ap-actions .ap-btn{min-height:320px!important}"});
+  assert.ok(await share.evaluate(el=>el.getBoundingClientRect().height>=320));
   const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
   await share.focus();await paint();
   const bar=p.locator(".ap-bar");

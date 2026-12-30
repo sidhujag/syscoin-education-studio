@@ -16271,6 +16271,70 @@ test("Independent CPU · signed job detail is explicit, inert and cleared on exp
   assert.deepEqual(posts,[{op:"assembly",body:{action:"compute_inspect",id:41,batch:team.batch}}]);
 });
 
+for(const width of [320,1180]){
+  test("Independent CPU · quick failed inspection returns to Refresh and recovers "+width,async t=>{
+    const f=await independentCPU(t,{width,existing:true}),{p,box,team,inspection,posts}=f;
+    f.submit=()=>({status:503,error:"Temporarily unavailable"});
+    const inspect=box.getByText("Inspect #41",{exact:true});
+    await inspect.focus();await p.keyboard.press("Enter");
+    await p.locator("#assembly-message").filter({hasText:"No confirmation"}).waitFor();
+    await p.waitForSelector("#hosting-refresh:enabled");
+    assert.equal(await p.evaluate(()=>document.activeElement.id),"hosting-refresh");
+    assert.equal(await box.count(),0);
+    await p.keyboard.press("Enter");
+    await box.locator(":scope > summary").click();
+    f.submit=()=>({...team,inspection});
+    await inspect.click();
+    await p.locator("#peer-inspection").getByText("Signed receipt").waitFor();
+    assert.deepEqual(posts.map(e=>e.body.action),["compute_inspect","compute_inspect"]);
+  });
+
+  test("Independent CPU · completion during inspection survives an unchanged check "+width,async t=>{
+    const f=await independentCPU(t,{width,existing:true}),{p,box,team,job,grant,inspection,posts}=f;
+    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+    const completed={...job};
+    Object.assign(job,{state:"queued",started:0,finished:0});
+    Object.assign(grant,{queued:1,completed:0});
+    await p.click("#hosting-refresh");
+    await box.getByText(/Check build totals · queued/).waitFor();
+    f.submit=()=>{
+      Object.assign(job,completed);
+      Object.assign(grant,{queued:0,completed:1});
+      return {...team,inspection};
+    };
+    await box.getByText("Inspect #41",{exact:true}).click();
+    const detail=p.locator("#peer-inspection");
+    await detail.getByText("Signed receipt").click();
+    const receipt=detail.locator("details[open]");
+    assert.match(await receipt.innerText(),/runner-signature/);
+    const read=p.waitForResponse(r=>r.url().endsWith("op=assembly")&&r.request().method()==="GET");
+    await p.clock.fastForward(16100);await (await read).finished();
+    await p.waitForSelector("#hosting-refresh:enabled");
+    assert.equal(await receipt.count(),1);
+    assert.match(await receipt.innerText(),/runner-signature/);
+    await detail.getByText("Hide details").click();
+    assert.ok(await box.getByText("Inspect #41",{exact:true}).evaluate(el=>document.activeElement===el));
+    assert.equal(posts.length,1);
+  });
+}
+
+for(const change of ["removed","different program","different status"]){
+  test("Independent CPU · no receipt for a mismatched current row · "+change,async t=>{
+    const f=await independentCPU(t,{existing:true}),{p,box,team,job,compute,inspection,posts}=f;
+    f.submit=()=>{
+      if(change==="removed")compute.jobs=[];
+      else if(change==="different program")job.program_sha256="c".repeat(64);
+      else job.state="failed";
+      return {...team,inspection};
+    };
+    await box.getByText("Inspect #41",{exact:true}).click();
+    const detail=p.locator("#peer-inspection");
+    await detail.getByText(/scope changed/).waitFor();
+    assert.doesNotMatch(await detail.textContent(),/worker-signature|runner-signature|print\(42\)/);
+    assert.equal(posts.length,1);
+  });
+}
+
 test("Independent CPU · closing and reopening discards a late inspection",async t=>{
   const f=await independentCPU(t,{existing:true}),{p,box,team,inspection}=f;
   const late=Promise.withResolvers(),started=Promise.withResolvers();
@@ -56030,3 +56094,40 @@ test("Knowledge detail retry retains original card return · "+width+" "+mode,as
  assert.deepEqual(requests,["method:107","method:107"]);assert.deepEqual(posts,[]);await p.click("#knowledge-close");assert.equal(await p.inputValue("#draft"),"Keep this unrelated draft.");
 });
 
+for(const width of [320,1180])for(const mode of ["SSH input","SSH cancel","provider input","provider check","removal control","current Refresh","newer outside"])
+test("Settings resource expiry retires only current edit focus · "+width+" "+mode,async t=>{
+ const {p,user,inventory,posts,reads}=await resourcesPage(t,{width});p.setDefaultTimeout(10000);
+ await p.setViewportSize({width,height:440});
+ const refresh=p.locator("#resource-refresh"),editor=p.locator("#ssh"),label=p.locator("#ssh-label"),key=p.locator("#compute-key");
+ const opensEditor=mode.startsWith("SSH")||mode==="newer outside";
+ let target=refresh;
+ if(opensEditor){
+  await p.locator("#ssh-open").press("Enter");await label.waitFor();await label.fill("Fictional unsaved server label");
+  target=mode==="SSH cancel"?p.locator("#ssh-cancel"):mode==="newer outside"?p.locator("#prefs"):label;
+ }else if(mode==="provider input"){
+  await key.fill("fictional-unsaved-value");target=key;
+ }else if(mode==="provider check"||mode==="removal control"){
+  const slot=await p.inputValue("#provider");
+  Object.assign(inventory.providers[slot],{configured:true,revision:1,hint:"••••test"});
+  await refresh.click();
+  target=p.locator(mode==="provider check"?"#compute-check":"#compute-remove");await target.waitFor();
+ }
+ await target.focus();await target.scrollIntoViewIfNeeded();
+ const geo=el=>el.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),at=elementPlacement(e),r=at?.rect;
+  return {same:e===document.activeElement,full:!!at?.full,hit:!!r&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),disabled:!!e.disabled};});
+ const before=await geo(target);assert.ok(before.same&&before.full&&before.hit&&!before.disabled,JSON.stringify(before));
+ const prior=await target.elementHandle(),count=reads.filter(op=>op==="resources").length;
+ user.fresh_until=now-1;await p.clock.fastForward(5300);await p.waitForSelector("#reauth");
+ if(opensEditor)await editor.waitFor({state:"hidden"});
+ if(mode!=="newer outside"&&mode!=="current Refresh")await p.waitForFunction(el=>el.disabled||!el.getClientRects().length,prior);
+ const next=mode==="newer outside"?target:refresh,after=await geo(next);
+ console.log("RESOURCE_EXPIRY_FOCUS",JSON.stringify({width,mode,before,after,actual:await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id}))}));
+ assert.ok(after.same&&after.full&&after.hit&&!after.disabled,JSON.stringify(after));
+ assert.ok(await prior.evaluate(e=>e.isConnected));
+ if(opensEditor){
+  assert.ok(await editor.isHidden());assert.equal(await label.inputValue(),"");
+  assert.equal(await p.inputValue("#ssh-key"),"");assert.equal(await p.inputValue("#ssh-phrase"),"");
+ }
+ assert.equal(await key.inputValue(),"");
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="resources").length,count);
+});

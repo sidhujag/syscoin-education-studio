@@ -39790,7 +39790,8 @@ async function recordingReader(t,pane,video,history=false){
 
 test("Chat media · saved attachment removal stays distinct from Close in a short thread",async t=>{
   const {p,player,log,posts}=await recordingReader(t,"thread",true);
-  const remove=log.getByRole("button",{name:"Remove attachment",exact:true}),dialogs=[];
+  const message=await log.locator("article[data-message]:has(.delete-file)").getAttribute("data-message");
+  const caption="Remove attachment 1 from message #"+message,remove=log.getByRole("button",{name:caption,exact:true}),dialogs=[];
   await p.setViewportSize({width:320,height:180});
   await p.emulateMedia({forcedColors:"active",reducedMotion:"reduce"});
   p.on("dialog",d=>{dialogs.push(d.type());return d.dismiss();});
@@ -39801,7 +39802,7 @@ test("Chat media · saved attachment removal stays distinct from Close in a shor
   assert.ok(await player.isVisible()&&posts.every(r=>r.op==="media"));
   assert.ok(await remove.evaluate(el=>{
     const icon=el.querySelector('svg[aria-hidden="true"]'),r=el.getBoundingClientRect(),b=icon?.getBoundingClientRect();
-    return el.title==="Remove attachment"&&el.matches(":focus-visible")&&r.width>=44&&r.height>=44&&
+    return el.title===el.ariaLabel&&el.title==="Remove attachment 1 from message #"+el.closest("article").dataset.message&&el.matches(":focus-visible")&&r.width>=44&&r.height>=44&&
       !el.textContent.includes("×")&&icon?.getBBox().width>0&&Math.abs(b.left+b.right-r.left-r.right)<=1&&
       Math.abs(b.top+b.bottom-r.top-r.bottom)<=1&&getComputedStyle(icon).stroke===getComputedStyle(el).color&&
       el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
@@ -57375,4 +57376,41 @@ for(const [width,height,scale] of [[320,240,3],[1180,240,3]])test("Shared Links 
   });
   console.log("SHARED_DELAYED_TAB_ORDER",JSON.stringify({width,start,position,after}));
   assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));assert.equal(state.first,count+1);assert.deepEqual(posts,[]);await kept();
+});
+
+for(const width of [320,1180])test("Pass57 Chat attachment removal · exact accessible source "+width,async t=>{
+ const {p,page,handlers,data,posts}=await privatePhotoFixture(t,width,420);
+ const first=page.items[0],second={...first.media[0],id:"fixture-photo-second"},third={...first.media[0],id:"fixture-photo-third"};first.media.push(second);
+ page.items.push({id:82,member_id:"owner",body:"Another fictional photo",created_at:now+1,media:[third]});
+ handlers.media=body=>{assert.equal(body.part,-1,"No original media read");return {data:data.preview};};
+ await p.clock.fastForward(5100);
+ const log=p.locator("#messages"),buttons=log.locator(".chat-file .delete-file");await buttons.nth(2).waitFor({state:"attached"});
+ const observe=()=>buttons.evaluateAll(es=>es.map(e=>({file:e.closest(".chat-file").dataset.file,aria:e.ariaLabel,title:e.title})));
+ const before=await observe(),ax=await log.ariaSnapshot();console.log("CHAT_MEDIA_REMOVE_AX",JSON.stringify({width,before,ax:ax.split("\n").filter(s=>s.includes("Remove attachment"))}));
+ assert.deepEqual(before.map(x=>x.file),["fixture-photo","fixture-photo-second","fixture-photo-third"]);
+ assert.equal(new Set(before.map(x=>x.aria)).size,3);
+ assert.deepEqual(before.map(x=>x.aria),["Remove attachment 1 from message #81","Remove attachment 2 from message #81","Remove attachment 1 from message #82"]);
+ for(const [i,item] of before.entries()){
+  const remove=log.getByRole("button",{name:item.aria,exact:true});assert.equal(await remove.count(),1);
+  await remove.focus();await remove.scrollIntoViewIfNeeded();
+  assert.ok(await remove.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),p=elementPlacement(e),r=p.rect;return e===document.activeElement&&p.full&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+ }
+ assert.ok(posts.every(r=>r.op==="media"&&r.body.part===-1));
+});
+
+
+for(const width of [320,1180])test("Pass57 Chat attachment removal · thread source "+width,async t=>{
+ const {p,state,enter,posts}=await channelFixture(t,width);
+ const item=state.replies.at(-1);item.member_id="owner";
+ item.media=[{id:"a".repeat(32),mime:"audio/wav",size:12000},{id:"b".repeat(32),mime:"audio/wav",size:12000}];
+ await enter();await p.locator("#messages .thread-summary").first().click();
+ const article=p.locator('.discussion-list article[data-message="'+item.id+'"]'),buttons=article.locator(".delete-file");
+ await buttons.nth(1).waitFor({state:"attached"});
+ const expected=[1,2].map(index=>"Remove attachment "+index+" from message #"+item.id);
+ const actual=await buttons.evaluateAll(es=>es.map(e=>({file:e.closest(".chat-file").dataset.file,name:e.ariaLabel,title:e.title})));
+ const ax=await article.ariaSnapshot();
+ console.log("THREAD_REMOVE_AX",JSON.stringify({width,actual,ax:ax.split("\n").filter(s=>s.includes("Remove attachment"))}));
+ assert.deepEqual(actual.map(x=>x.file),item.media.map(x=>x.id));assert.deepEqual(actual.map(x=>x.name),expected);assert.deepEqual(actual.map(x=>x.title),expected);
+ await article.getByRole("button",{name:expected[1],exact:true}).focus();
+ assert.ok(await buttons.nth(1).evaluate(e=>e===document.activeElement));assert.deepEqual(posts,[]);
 });

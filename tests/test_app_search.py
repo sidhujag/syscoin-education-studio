@@ -121,6 +121,46 @@ class Search(TestCase):
                         result=self.search(query,agent=agent,apps=ordered,kinds=["app"])
                         self.assertEqual([r["id"] for r in result["items"]],[good,bad])
 
+    def test_owner_and_signed_find_literal_lookup_is_case_independent(self):
+        from itertools import product
+        for token in ("http","it","https","pdf"):
+            operation="read_"+token+"_history"
+            target=dict(EXTERNAL,id="exact-provider",name="Target",_operations=[operation])
+            decoy=dict(EXTERNAL,id="other-provider",name="Other",description="It is the HTTP policy.",
+                       _operations=["server_history"])
+            forms=["".join(c.upper() if bit else c.lower() for c,bit in zip(token,case))
+                   for case in product((0,1),repeat=len(token))]
+            mixed="".join(c.upper() if i%2 else c.lower() for i,c in enumerate(token))
+            inverse="".join(c.lower() if i%2 else c.upper() for i,c in enumerate(token))
+            for agent in (True,False):
+                for query in dict.fromkeys((*forms,"show "+token,"show "+token.upper(),"show "+mixed,
+                              "SHOW "+token.upper(),"What is "+token.title(),"WHAT IS "+token.upper(),
+                              token+" please",token.upper()+" PLEASE",inverse+" please")):
+                    with self.subTest(query=query,agent=agent):
+                        result=self.search(query,agent=agent,apps=[decoy,target],kinds=["app","operation"])
+                        self.assertEqual({(r["kind"],r["app"]) for r in result["items"]},
+                                         {("app","exact-provider"),("operation","exact-provider")})
+        target=dict(EXTERNAL,id="exact-provider",name="Target",description="Release notes.",
+                    _operations=["getUserProfile"])
+        for agent in (True,False):
+            for query in ("getUserProfile","gEtUsErPrOfIlE","get user profile","gEtUsErPrOfIlE release"):
+                with self.subTest(query=query,agent=agent):
+                    result=self.search(query,agent=agent,apps=[decoy,target],kinds=["app","operation"])
+                    self.assertEqual({(r["kind"],r["app"]) for r in result["items"]},
+                                     {("app","exact-provider"),("operation","exact-provider")})
+
+    def test_owner_and_signed_find_qualified_spelling_alternatives(self):
+        apps=[dict(EXTERNAL,id=key,name=key,_operations=[name],description="Release checks.")
+              for key,name in (("snake","lookup_delivery"),("kebab","lookup-delivery"),("camel","lookupDelivery"))]
+        decoy=dict(EXTERNAL,id="other",name="Other",description="Lookup delivery release checks.",_operations=["other"])
+        expected={(kind,app["id"]) for app in apps for kind in ("app","operation")}
+        for agent in (True,False):
+            for query in ("lookupDelivery","lookupdelivery","LOOKUPDELIVERY","lOoKuPdElIvErY"):
+                with self.subTest(query=query,agent=agent):
+                    result=self.search(query,agent=agent,apps=[decoy,*apps],kinds=["app","operation"])
+                    self.assertEqual({(r["kind"],r["app"]) for r in result["items"]},expected)
+                    self.assertIn(result["items"][0]["app"],("camel",))
+
     def test_both_readers_one_query_and_exact_detail(self):
         f, t = self.f, self.f.t
         with self.p.db() as db:

@@ -49,8 +49,9 @@ _SCHEMA = (
     "CREATE INDEX IF NOT EXISTS agent_model_spend ON agent_model_runs(payer,started)",
     _WINDOW_INDEX,
     agent_usage.INDEX,
-    """CREATE INDEX IF NOT EXISTS agent_model_own_text ON agent_model_runs(actor,started DESC)
-       WHERE state='completed' AND text!='' AND json_type(proposed,'$.own_context')='object'""",
+    """CREATE INDEX IF NOT EXISTS agent_model_own_text ON agent_model_runs(actor,scope,started)
+       WHERE state='completed' AND text!='' AND json_type(proposed,'$.own_context')='object'
+       AND coalesce(json_extract(proposed,'$.own_retired'),0)=0""",
     """CREATE INDEX IF NOT EXISTS agent_model_own_retired ON agent_model_runs(actor,request_id)
        WHERE json_extract(proposed,'$.own_retired')=1""",
     "CREATE INDEX IF NOT EXISTS agent_model_stats ON agent_model_runs(actor,objective,route)",

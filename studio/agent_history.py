@@ -1,7 +1,6 @@
 """An agent's private search. Only explicit Studio selectors cross the wire."""
-import unicodedata
-
 from . import agent_store
+from .agent_store import digest
 
 
 PURPOSE = "Find shared references and tool descriptions."
@@ -33,12 +32,17 @@ def reopen(ids, read):
     return items, checks[0] if len(checks) == 1 else agent_store.digest(checks)
 
 
-def speaker_label(label):
-    """A recorded display label, never an authenticated member identity."""
-    return unicodedata.normalize("NFC", label.casefold())
+def stamp(item):
+    # Search may omit its optional ranking label. All original content and
+    # audience fields are still part of this worker's private reference.
+    # Only the present turn includes the prior lines themselves. The
+    # server recomputes their digest when this turn is reopened later.
+    if "earlier" in item and digest(item["earlier"]) != item.get("earlier_check"):
+        raise ValueError("Review the earlier messages again.")
+    return digest({k:v for k,v in item.items() if k not in ("subject","earlier")})
 
 
-def selector(query="", *, person="", group="", direction="both", limit=10, before=0, speakers=None):
+def selector(query="", *, person="", group="", direction="both", limit=10, before=0):
     """No model, message content, agent ID, access token or private result in a selector."""
     if (direction not in DIRECTIONS or type(limit) is not int or not 1 <= limit <= 20
             or type(before) is not int or not 0 <= before < 2**63):
@@ -49,32 +53,20 @@ def selector(query="", *, person="", group="", direction="both", limit=10, befor
             raise ValueError("Use a short topic, person or group.")
     result = dict(action="history", query=query.strip(), person=person.strip(), group=group.strip(),
                   direction=direction, limit=limit, before=before)
-    if speakers is not None:
-        if (not isinstance(speakers, list) or not 1 <= len(speakers) <= min(3, limit)
-                or person or group or before or direction != "both"
-                or any(not isinstance(label, str) or not 0 < len(label.strip()) <= 100
-                       or label != label.strip() or "join1_" in label for label in speakers)
-                or len({speaker_label(label) for label in speakers}) != len(speakers)):
-            raise ValueError("Choose distinct recorded speaker labels without message filters.")
-        for label in speakers:
-            agent_store.text(label, 400)
-        result["speakers"] = list(speakers)
     return result
 
 
 def filters(data):
-    if not isinstance(data, dict) or set(data) not in (_FIELDS | {"action"}, _FIELDS | {"action", "speakers"}) or data["action"] != "history":
+    if not isinstance(data, dict) or set(data) != (_FIELDS | {"action"}) or data["action"] != "history":
         raise ValueError("Choose a signed history search.")
     args = {key: data[key] for key in _FIELDS}
-    if "speakers" in data:
-        args["speakers"] = data["speakers"]
     if data != selector(**args):
         raise ValueError("Check the topic, person or group.")
     return args
 
 
 def focused(options):
-    return any(options.get(k) for k in ("person", "group", "before", "speakers")) or options["direction"] != "both"
+    return any(options.get(k) for k in ("person", "group", "before")) or options["direction"] != "both"
 
 
 def topic(action, data):
@@ -130,6 +122,11 @@ def shared(client, request):
     agent_store._check(page)
     if not isinstance(page.get("items"), list) or type(page.get("before")) is not int:
         raise ValueError("Check the signed history page.")
+    # Signed history read is an observation, not another remote lookup.
+    from . import agent_messages
+    with client.agent.store(write=True) as db:
+        client._guard(db)
+        agent_messages.capture_history(client.agent,db,page["items"])
     return presentation(page)
 
 

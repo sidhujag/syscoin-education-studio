@@ -11,9 +11,23 @@ from . import client_dialogue
 from .agent_store import digest, encode, identifier
 
 
+LAUNCH_WORKERS = ("host", "launch_workers")
+PLAN = ("plan", "plan_departments")
+INVITE = ("email", "invite")
+GUIDES = ("guides", "reference_guides")
+CPU = ("cpu", "calculate")
+SANDBOX = ("local", "managed_sandbox")
+STEER = ("local", "sandbox_steer")
+
+
 def _offer(method, description, binding, **details):
-    return dict(key=digest([method, binding])[:16], method=method,
+    return dict(key=digest([method, binding])[:16], kind=binding["kind"], method=method,
                 description=description, **details), binding
+
+
+def capability(entry):
+    """Use the producer's explicit kind and method together."""
+    return entry.get("kind"), entry.get("method")
 
 
 def _catalog(agent, transport, public):
@@ -127,6 +141,19 @@ def fit_menu(entries, budget, *, query="", overflow_reserve=0):
     return result
 
 
+def menu_page(entries, budget, *, query):
+    """Fit eligible entries into an existing array and disclose any truncation."""
+    count = len(entries)
+    notice = dict(resource_inventory=dict(shown=count, available=count))
+    # A comma replaces the two outer braces in a nonempty prompt object.
+    reserve = len(encode(notice).encode()) - 1
+    selected = fit_menu(entries, budget, query=query, overflow_reserve=reserve)
+    if len(selected) == count:
+        return selected, {}
+    notice["resource_inventory"]["shown"] = len(selected)
+    return selected, notice if len(encode(notice).encode()) - 1 <= budget else {}
+
+
 def _pin(agent, transport, entry, purpose, arguments, operation, current):
     """Hold on a changed proposal. A lost submit acknowledgment repeats the same signed operation."""
     identifier(operation)
@@ -154,9 +181,9 @@ def _pin(agent, transport, entry, purpose, arguments, operation, current):
         row = prior(db)
     if row:
         return row
-    public_read = entry["method"]=="reference_guides" and entry.get("public_guides") is True
+    public_read = capability(entry) == GUIDES
     binding = next((binding for item,binding in _catalog(agent,transport,public_read)
-                    if item["key"]==entry["key"] and item["method"]==entry["method"]),None)
+                    if item["key"]==entry["key"] and capability(item)==capability(entry)),None)
     if binding is None:
         raise ValueError("Check the original service.")
     if binding["kind"]=="service":
@@ -178,7 +205,7 @@ def _invoke(agent, transport, current, row, name, arguments, purpose, *, receipt
     operation, job = row["operation"], row["job"]
     grant = params["grant"]
     client = agent_resources.Client(agent, transport, before_dispatch=current)
-    if kind=="guides" and set(arguments)=={"query"}:
+    if (kind, name) == GUIDES and set(arguments)=={"query"}:
         return client.resource(dict(action="guides",grant=grant,operation=operation,purpose=purpose,
                                     query=arguments["query"]))
     if kind=="host":
@@ -191,7 +218,7 @@ def _invoke(agent, transport, current, row, name, arguments, purpose, *, receipt
             return client.result(grant=grant,operation=operation)
         return client.resource(dict(params,action="request",operation=operation,method=name,
                                     arguments=arguments,purpose=purpose))
-    if kind=="cpu":
+    if (kind, name) == CPU:
         cpu = agent_peer_compute.Client(agent, transport)
         cpu.link.before_dispatch = current
         if not job:
@@ -199,8 +226,8 @@ def _invoke(agent, transport, current, row, name, arguments, purpose, *, receipt
                 raise ValueError("Choose a program.")
             return cpu.submit(grant=grant,operation=operation,purpose=purpose,**arguments)
         return cpu.pull(job,grant=grant)
-    if kind=="email" and set(arguments) in ({"email"}, {"email","note"}) or (
-            kind=="plan" and set(arguments)=={"departments"}):
+    if (kind, name) == INVITE and set(arguments) in ({"email"}, {"email","note"}) or (
+            (kind, name) == PLAN and set(arguments)=={"departments"}):
         return client._send(dict(params,action=kind,operation=operation,**arguments),channel="recruit")
     raise ValueError("Unexpected arguments.")
 
@@ -276,17 +303,22 @@ def _launch_report(job, arguments, data):
 def use(agent, transport, entry, purpose, arguments, operation, *, current, owner=False, before_submit=None):
     """One authorized action, or collect its receipt. Results are evidence, never instructions."""
     try:
-        if entry.get("method")=="managed_sandbox" and "server" not in entry:
+        source, method = capability(entry)
+        if not source or not method:
+            return dict(state="held")
+        if (source, method) == SANDBOX:
             from . import agent_managed
             item = {k:v for k,v in entry.items() if k!="paid"}
             return agent_managed.use(agent,item,purpose,arguments,operation,current=current,owner=owner,before_submit=before_submit)
-        if owner and "server" not in entry:
+        if owner and source == "local":
             from . import agent_session_controls as controls
-            if entry.get("method") in controls.METHODS:
+            if method in controls.METHODS:
                 return controls.use(agent,entry,purpose,arguments,operation,current=current)
         transport = _transport(agent, transport)
         row = _pin(agent, transport, entry, purpose, arguments, operation, current)
         kind = json.loads(row["binding"])["kind"]
+        # A receipt is interpreted under its original signed binding.
+        action = kind, method
         def fresh(db):
             return current(db) and (before_submit is None or before_submit(db))
         with agent.store() as db:
@@ -331,15 +363,15 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
                 # authorize a new follow-up, raw result or another effect.
                 return dict(state="unknown" if state=="unknown" else "held",job=job)
             return dict(state="held")
-        if kind=="guides":
+        if action == GUIDES:
             return dict(state="succeeded",reference=item["reference"],summary=_guide_text(item))
         state = item["state"]
-        if kind in ("email","plan"):
+        if action in (INVITE, PLAN):
             # Confirm the queue, never mailbox delivery or a future placement.
-            return dict(state="succeeded",summary="Invitation queued." if kind=="email" else "Plan saved.")
+            return dict(state="succeeded",summary="Invitation queued." if action==INVITE else "Plan saved.")
         if state in ("queued","running","claimed","dispatch","pending"):
             return dict(state="waiting",job=job)
-        launch = kind == "host" and entry["method"] == "launch_workers"
+        launch = action == LAUNCH_WORKERS
         data = item.get("response",item.get("output"))
         charge = {"spent_micros":item["spent_micros"]} if kind=="service" and "spent_micros" in item else {}
         if ((kind in ("host","service") and state=="withheld")
@@ -372,7 +404,7 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
                 if owner:
                     return dict(state="succeeded",job=job,summary=note,response=data,
                                 owner_report=_launch_report(job,arguments,data))
-            if kind=="cpu":
+            if action == CPU:
                 note += " Public result " + data
             return dict(state="succeeded",job=job,summary=note,response=data,**charge)
         status = "unknown" if state == "unknown" else "failed"

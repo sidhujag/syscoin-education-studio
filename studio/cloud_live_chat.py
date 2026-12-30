@@ -111,7 +111,8 @@ class Guidance:
                     continue
                 sender,text=entry
                 parts=_parts(text,self.organizer(),owner=sender=="owner")
-                keys=[secrets.token_hex(16) for _ in parts]
+                keys=[f"chat-{message}-{'end' if i==len(parts) else 'more'}-{secrets.token_hex(16)}"
+                      for i in range(1,len(parts)+1)]
                 pending=set(keys)
                 for key,part in zip(keys,parts):
                     # An earlier frame could have waited on the socket while

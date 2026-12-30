@@ -2,7 +2,7 @@
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_arrival, agent_cloud, cloud_voice as voice, org_spoken
+from studio import agent_arrival, agent_history, agent_cloud, cloud_voice as voice, org_spoken
 from tests import test_agent_hiring as hiring, test_agent_live_recall as recall
 from tests import test_agent_memory_mail as mail, test_independent_voice as calls
 from tests.test_live_connection import TICKET
@@ -55,7 +55,11 @@ class Reminder(TestCase):
         self.assertEqual(self.r.model.call_count,2)
         with self.f.db() as db:
             self.answer=db.execute("SELECT report FROM org_chat_answers WHERE message=%s",(self.question,)).fetchone()[0]
-            self.assertNotIn(ANSWER,str(org_spoken.history(db,"coordinator",self.call.clock)))
+            history=org_spoken.history(db,"coordinator",self.call.clock)
+            own,=(item for item in history if ANSWER in item["text"])
+            self.assertEqual((own["source"],own["role"]),("Studio","assistant"))
+            self.assertNotIn(recall.LESSON,str(history))
+            self.assertNotIn(self.call.secret,str(history))
 
     def poll(self):
         page=voice.process(self.call.service,TICKET,dict(through=self.through))
@@ -63,6 +67,14 @@ class Reminder(TestCase):
         self.assertNotIn(recall.LESSON,str(page))
         self.assertNotIn(self.call.secret,str(page))
         return page["events"]
+
+    def assert_private_answer_context(self,events):
+        # The current same-actor private model sees its own authored DM once.
+        # No speech/output/response creation is triggered by this context.
+        self.assertTrue(all(e["type"]=="session.thinking.append" for e in events))
+        own,=(e for e in events if ANSWER in e["content"])
+        self.assertIn("You wrote",own["content"])
+        self.assertFalse(self.poll())
 
     def test_private_spoken_followup_stays_on_worker_and_does_not_schedule_work(self):
         self.start()
@@ -78,9 +90,8 @@ class Reminder(TestCase):
         self.work()
         with self.f.db() as db:
             self.assertEqual(db.execute("SELECT body FROM org_events WHERE id=%s",(self.answer,)).fetchone()[0],ANSWER)
-        # Answer used scoped owner-memory context. It stays in the DM rather than a secret speech handoff.
-        self.assertNotIn(ANSWER,str(self.poll()))
-        self.assertFalse(self.poll())
+        # The answer stays a DM; its text can inform the same private brain.
+        self.assert_private_answer_context(self.poll())
 
     def test_archived_reminder_receipts_stay_unchanged_during_new_signed_call(self):
         from studio import agent_memory, org_agent_history, org_store as store
@@ -96,7 +107,7 @@ class Reminder(TestCase):
             db.execute("""CREATE TABLE org_voice_reminders(call BIGINT PRIMARY KEY REFERENCES org_calls(id),
                 through BIGINT NOT NULL,"grant" TEXT NOT NULL,sources TEXT NOT NULL)""")
             db.execute("INSERT INTO org_voice_reminders VALUES(%s,%s,%s,%s)",(old,self.source,"historical-grant",
-                       store.compact({str(self.source):agent_memory.stamp(item)})))
+                       store.compact({str(self.source):agent_history.stamp(item)})))
             db.execute("""CREATE TABLE org_voice_reminder_replies(report BIGINT PRIMARY KEY REFERENCES org_events(id),
                 call BIGINT NOT NULL REFERENCES org_voice_reminders(call),message BIGINT NOT NULL REFERENCES org_events(id),
                 ids TEXT NOT NULL,earlier TEXT)""")
@@ -111,34 +122,34 @@ class Reminder(TestCase):
         self.assertNotIn("sources",self.call.wire[-1])
         self.through=None
         self.work()
-        self.assertNotIn(ANSWER,str(self.poll()))
+        self.assert_private_answer_context(self.poll())
         with self.f.db() as db:
             self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM org_voice_reminders")],prior)
             self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM org_voice_reminder_replies")],replies)
 
-    def test_correction_to_the_typed_request_remains_visible_but_not_isolated_answer(self):
+    def test_correction_to_the_typed_request_and_authored_reply_are_private_context(self):
         self.start()
         self.work()
         self.r.ask("Check Pine for the compiler instead.",reply_to=self.question)
         events=self.poll()
         self.assertIn("Pine",str(events))
-        self.assertNotIn(ANSWER,str(events))
+        self.assert_private_answer_context(events)
 
-    def test_correction_to_prior_source_does_not_reopen_private_speech_handoff(self):
+    def test_correction_to_prior_source_and_authored_reply_are_private_context(self):
         self.start()
         self.work()
         self.r.ask("Use Cherry for the compiler instead.",reply_to=self.source)
         events=self.poll()
         self.assertIn("Cherry",str(events))
-        self.assertNotIn(ANSWER,str(events))
+        self.assert_private_answer_context(events)
 
-    def test_unrelated_message_retains_scoped_answer_only_in_dm(self):
+    def test_unrelated_message_retains_authored_answer_as_private_context(self):
         self.start()
         self.work()
         self.r.ask("Where do we meet for lunch?")
         events=self.poll()
         self.assertIn("lunch",str(events))
-        self.assertNotIn(ANSWER,str(events))
+        self.assert_private_answer_context(events)
         with self.f.db() as db:
             self.assertEqual(db.execute("SELECT body FROM org_events WHERE id=%s",(self.answer,)).fetchone()[0],ANSWER)
 

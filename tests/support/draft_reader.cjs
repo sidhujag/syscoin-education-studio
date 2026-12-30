@@ -4,6 +4,24 @@ const assert=require("node:assert/strict");
 const nextAction=(p,reverse=false)=>p.keyboard.press(
   (process.platform==="darwin"&&p.context().browser().browserType().name()==="webkit"?"Alt+":"")+(reverse?"Shift+":"")+"Tab");
 
+// Some platforms leave Ctrl+Up in place. Verify the actual key event
+// reached the textarea with its browser editing behavior still enabled.
+async function pressEditingArrow(field,key){
+  await field.evaluate(el=>{
+    el.addEventListener("keydown",function capture(event){
+      if(event.key!=="ArrowUp"&&event.key!=="ArrowDown")return;
+      el.removeEventListener("keydown",capture,true);
+      el.editingArrow=event;
+    },true);
+  });
+  await field.press(key);
+  assert.ok(await field.evaluate(el=>{
+    const event=el.editingArrow;
+    delete el.editingArrow;
+    return event?.isTrusted&&!event.defaultPrevented;
+  }),key);
+}
+
 // A zero-duration arrow press can cancel the browser's native scroll
 // before its first frame. Each caller also verifies real displacement.
 const scrollUp=p=>p.keyboard.press("ArrowUp",{delay:100});
@@ -206,4 +224,4 @@ async function heldMentionTab(p,draft,label){
   await nextAction(p);
   assert.ok(await draft.evaluate(el=>el!==document.activeElement));
 }
-module.exports={nextAction,resizeViewport,scrollUp,heldMentionTab,reverseTabEdit,movedSurnames,chooseMovedSurname,rememberPassage,readMiddle,visibleMention,crowdedMentions,chooseCrowdedMention};
+module.exports={nextAction,resizeViewport,scrollUp,pressEditingArrow,heldMentionTab,reverseTabEdit,movedSurnames,chooseMovedSurname,rememberPassage,readMiddle,visibleMention,crowdedMentions,chooseCrowdedMention};

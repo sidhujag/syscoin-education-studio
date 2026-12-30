@@ -270,13 +270,15 @@ class MixedPrivacy(TestCase):
             model.assert_called_once()
         self.assertFalse(self.sent)
 
-    def test_replyable_mail_never_enters_mixed_or_gets_prior_private_context(self):
+    def test_replyable_mail_keeps_private_profile_and_isolates_reply_authority(self):
         event,_=self.populate(replyable=True)
         route="llama:unified-private-test"
         with self.agent.store(write=True) as db:
             agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=10,payer="own")
         self.agent.prefer(route)
-        self.agent.memory(enabled=True,profile="Sensitive private personality marker.")
+        profile="Sensitive private personality marker."
+        other_sources=("Studio chat Spruce.","Atlas sample Pecan.","Meeting sample Walnut.")
+        self.agent.memory(enabled=True,profile=profile)
         config=dict(route=route,effort="low",steps=2,budget_micros=0,observation_sources=["studio_chat","personal_mail","studio_calls","meet_calls"],observation_wake=True)
         self.agent.continuation(config)
         with self.agent.store() as db:
@@ -296,7 +298,9 @@ class MixedPrivacy(TestCase):
             out=dict(action="answer",text="Local consideration complete.",next="keep",consider=[dict(id=r["id"],retain=True) for r in rows])
             if reply:
                 self.assertEqual(len(rows),1)
-                for private in ("Studio chat Spruce.","Atlas sample Pecan.","Meeting sample Walnut.","Sensitive private personality marker."):
+                self.assertEqual(rows[0]["id"],mail["items"][0]["id"])
+                self.assertIn(profile,data["your_memory"]["profile"])
+                for private in other_sources:
                     self.assertNotIn(private,prompt)
                 self.assertIn("mail_reply",fields)
                 out["mail_reply"]=dict(id=rows[0]["id"],text="Approved response only.")
@@ -314,4 +318,8 @@ class MixedPrivacy(TestCase):
         self.assertEqual(set(saw),{"mail","mixed"})
         self.assertFalse(self.sent)
         self.assertEqual(self.agent.mailbox.dispatch_reply(),"accepted")
-        self.assertEqual(self.sent[0]["text"],"Approved response only.")
+        self.assertEqual(self.agent.mailbox.dispatch_reply(),"idle")
+        sent,=self.sent
+        self.assertEqual((sent["to"],sent["text"]),([fixture.CONTACT],"Approved response only."))
+        for private in (*other_sources,profile,"Mailbox sample Cedar."):
+            self.assertNotIn(private,json.dumps(sent))

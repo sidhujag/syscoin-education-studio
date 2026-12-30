@@ -6,7 +6,7 @@ h1,h2,h3,p{margin:0}
 h1,h2{font:400 clamp(46px,5vw,74px)/1 var(--serif);letter-spacing:-.053em}
 h2{font-size:clamp(28px,2.9vw,38px)}
 h3{font-weight:560;letter-spacing:-.025em}
-p,small{color:var(--muted)} small{font-size:13px;line-height:1.4}
+p,small,#shared-overview{color:var(--muted)} small{font-size:13px;line-height:1.4}
 a{color:var(--mint);text-underline-offset:4px}
 button,input,textarea,select{border-radius:9px;border:1px solid #3c554c;padding:10px 15px;background:#192c26;color:inherit;font:inherit}
 button{cursor:pointer;transition:background .15s,border-color .15s;font-size:14px;line-height:1.4}
@@ -198,7 +198,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(265px,100%),1fr));gap:10px}
 .columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;align-items:start}
 .panel,.gate{padding:clamp(22px,3vw,44px)}
-.panel p,dialog>p{margin:14px 0 20px;max-width:65ch}
+.panel p,dialog>p,#shared-overview{margin:14px 0 20px;max-width:65ch}
 .lineitem{border:0;border-top:1px solid var(--hair);padding:16px 2px;border-radius:0;width:100%}
 .lineitem small:last-child{font-size:12px}
 @media(max-width:390px){
@@ -266,6 +266,7 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #host-scope[open]{padding-bottom:1px}
 #agent-host .row,#collaboration .row{flex-wrap:wrap}
 #shared-overview{white-space:pre-wrap;max-height:14rem;overflow:auto}
+#shared-overview>span{display:block}
 #work-team-actions{flex-wrap:wrap}
 #service-health>.row{flex-wrap:wrap}
 #service-health>.scope{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:20px;padding-top:18px;border-top:1px solid var(--hair)}
@@ -470,6 +471,8 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #chat-inbox h2{margin:0}
 @media(any-pointer:coarse){#inbox-close{min-width:44px;min-height:44px}}
 #inbox-items{margin:18px 0;max-height:44dvh;overflow:auto}
+/* Keep the focused full-width row visible inside its clipped scrollport. */
+#inbox-items .lineitem:focus-visible{outline-offset:-2px}
 #inbox-hint{flex:1 1 200px}
 #inbox-notify{white-space:normal;flex:none;max-width:100%;overflow-wrap:anywhere}
 #chat-inbox .row{flex-wrap:wrap}

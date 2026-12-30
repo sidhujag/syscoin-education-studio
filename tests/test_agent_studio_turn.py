@@ -110,6 +110,76 @@ class Turn(TestCase):
             self.assertTrue(set(rooms[start:start+20])<=offered)
             self.assertTrue(any(item["name"]=="more_channels" for item in packet["methods"].values()))
 
+    def test_explicit_create_remains_selectable_after_two_signed_channel_pages(self):
+        from studio import agent_chat
+        chat=agent_chat.Client(self.agent,self.f.exchange)
+        rooms=[chat.create(f"Existing room {i:02}",operation=f"create-room-{i}")["group_id"] for i in range(41)]
+        title="New distinct room"
+        goal=self.agent.goal("Review current rooms before choosing to create.",args={
+            "studio_release":dict(kind="create",title=title)})
+        self.f.sent.clear()
+        for name in ("channels","more_channels"):
+            self.assertEqual(self.step(goal,self.select(name))["state"],"ready")
+            self.assertEqual(self.step(goal)["state"],"ready")
+        def choose(route,prompt,**kw):
+            packet=json.loads(prompt)
+            choices=packet["methods"]
+            self.assertTrue(set(rooms[1:21])<={
+                v["group_id"] for v in choices.values() if v["name"]=="inspect_channel"})
+            self.assertTrue(any(v["name"]=="more_channels" for v in choices.values()))
+            key,=[k for k,v in choices.items() if v["name"]=="create"]
+            return json.dumps(dict(action=key,text="",next="keep")),(40,12)
+        self.assertEqual(self.step(goal,choose)["state"],"ready")
+        self.assertEqual(self.step(goal)["state"],"ready")
+        def finish(route,prompt,**kw):
+            packet=json.loads(prompt)
+            self.assertFalse(any(v["name"]=="create" for v in packet["methods"].values()))
+            return json.dumps(dict(action="answer",text="Created one room.",next="keep")),(25,9)
+        self.assertEqual(self.step(goal,finish)["text"],"Created one room.")
+        requests=[p["data"] for p in self.f.sent if p["action"]=="chat"]
+        self.assertEqual([r["before"] for r in requests if r["action"]=="list"],[0,rooms[21]])
+        writes=[r for r in requests if r["action"]=="create"]
+        self.assertEqual(len(writes),1)
+        self.assertEqual(writes[0]["title"],title)
+        self.assertEqual(self.model.call_count,4)
+        self.assertFalse(self.f.calls)
+
+    def test_explicit_leave_remains_selectable_after_two_newer_signed_pages(self):
+        from studio import agent_chat
+        chat=agent_chat.Client(self.agent,self.f.exchange)
+        rooms=[chat.create(f"Existing room {i:02}",operation=f"leave-room-{i}")["group_id"] for i in range(61)]
+        channel=chat.get(rooms[-1])
+        goal=self.agent.goal("Read room and browse before choosing to leave.",args={
+            "studio_release":dict(kind="leave",group_id=channel["group_id"],
+                                  revision=channel["revision"],audience=channel["audience"])})
+        self.f.sent.clear()
+        for name,predicate in (("channels",lambda _:True),
+                               ("inspect_channel",lambda v:v["group_id"]==rooms[-1]),
+                               ("more_channels",lambda _:True),("more_channels",lambda _:True)):
+            self.assertEqual(self.step(goal,self.select(name,predicate))["state"],"ready")
+            self.assertEqual(self.step(goal)["state"],"ready")
+        def choose(route,prompt,**kw):
+            choices=json.loads(prompt)["methods"]
+            self.assertTrue(set(rooms[1:21])<={
+                v["group_id"] for v in choices.values() if v["name"]=="inspect_channel"})
+            self.assertTrue(any(v["name"]=="more_channels" for v in choices.values()))
+            key,=[k for k,v in choices.items() if v["name"]=="leave"]
+            return json.dumps(dict(action=key,text="",next="keep")),(40,12)
+        self.assertEqual(self.step(goal,choose)["state"],"ready")
+        self.assertEqual(self.step(goal)["state"],"ready")
+        def finish(route,prompt,**kw):
+            choices=json.loads(prompt)["methods"]
+            self.assertFalse(any(v["name"]=="leave" for v in choices.values()))
+            return json.dumps(dict(action="answer",text="Left original room.",next="keep")),(25,9)
+        self.assertEqual(self.step(goal,finish)["text"],"Left original room.")
+        requests=[p["data"] for p in self.f.sent if p["action"]=="chat"]
+        self.assertEqual([r["before"] for r in requests if r["action"]=="list"],[0,rooms[41],rooms[21]])
+        writes=[r for r in requests if r["action"]=="leave"]
+        self.assertEqual(len(writes),1)
+        self.assertEqual(writes[0]["group_id"],rooms[-1])
+        self.assertEqual(self.model.call_count,6)
+        self.assertFalse(self.f.calls)
+
     def test_model_selected_signed_catalog_and_tool_pages(self):
         self._catalogue_menu()
 
@@ -1112,6 +1182,9 @@ class AssignedStudio(TestCase):
     def test_accepted_team_assignment_chooses_required_signed_read_input(self):
         self._native_assignment("retain", required=True)
 
+    def test_withdrawn_read_with_selected_input_stops_before_inference(self):
+        self._native_assignment("withdraw", required=True)
+
     def _native_assignment(self, mode, *, required=False):
         from studio import peer_participation
         from tests import test_agent_assignment as assignments, test_agent_initiative as base, test_peer_participation as peers
@@ -1233,7 +1306,7 @@ class AssignedStudio(TestCase):
         self.assertEqual(worker.inspect()["goals"][0]["state"],"held" if mode=="withdraw" else "completed")
         self.assertEqual(state,["catalog","inspect_app","inspect_operation"]
                          + ([] if mode=="browse" else ["measure"]))
-        self.assertEqual(called,[] if mode=="browse" else [{"query":"release checklist"}] if required else [{}])
+        self.assertEqual(called,[] if mode=="browse" else [{"query":"release checklist"} if required else {}])
         if mode!="browse":
             self.assertIn(digest({"rows":18}),checked)
         self.assertEqual(denied,[(409,reference,"apps","check_source")] if mode=="withdraw" else [])
@@ -1360,10 +1433,96 @@ class ObservationStudio(TestCase):
             self.assertEqual(origins["studio_reads"],{result["goal"]:proof["stamp"]})
             self.assertTrue(origins["observations"])
         self.assertIn("studio_app",str(lesson["provenance"]))
+        # This completed signed native read produced a valid actor-local lesson.
+        # The ordinary private model should be able to use it without any
+        # new Studio read or external action.
+        from tests.test_agent_personal_reflections import lesson as draft
+        goal=self.agent.goal("Verified count inquiry",text="Recall the previous measurement catalogue.",context="private",
+                             operation="ordinary-tool-lesson-review")
+        with self.agent.store() as db:
+            from studio import agent_memory
+            ranked=agent_memory.personal(db,goal,agent_local.now()).cards
+            self.assertIn("reflection:"+lesson["id"],[c["view"]["source_id"] for c in ranked])
+        before=len(self.f.team.sent)
+        self.model.side_effect=None
+        self.model.return_value=(json.dumps(dict(text="Reviewed the historical lesson.",reflection=draft("",""))),(30,8))
+        ordinary=Agent(self.agent.path).run(goal=goal,route=ROUTE)
+        self.assertEqual(ordinary["state"],"completed")
+        packet=json.loads(self.model.call_args.args[1])["your_memory"]
+        selected,=(r for r in packet["reminders"] if r["source_id"]=="reflection:"+lesson["id"])
+        self.assertIn("studio_app",selected["provenance"])
+        self.assertIn(lesson["insight"],selected["thought"])
+        self.assertEqual(len(self.f.team.sent),before)
+
+        # A later private decision inherits the original local receipt,
+        # including when it sees only the prior answer, without its lesson.
+        from studio import agent_recall
+        with Agent(self.agent.path).store() as db:
+            pin=agent_recall.work_pin(db,goal,self.agent,authored=True)
+            self.assertTrue(pin)
+            exposure=json.loads(db.execute("SELECT sources FROM agent_iteration_context WHERE goal=?",
+                                           (goal,)).fetchone()[0])
+            self.assertEqual(exposure["studio_reads"],origins["studio_reads"])
+            leaves=agent_recall.context_origins(db,{goal:pin})
+            self.assertEqual(leaves["studio_reads"],origins["studio_reads"])
+            carried=agent_memory._context_sources(db,(),{goal:pin})
+            card,=agent_memory._context_cards(db,{},**carried)
+            self.assertEqual(card["origins"]["studio_reads"],origins["studio_reads"])
+
+        check_live=self._live_lesson(lesson,origins["studio_reads"])
+        check_live(True)
         # The original tool receipt is a source, not unbound permanent prose.
         with self.agent.store(write=True) as db:
             db.execute("UPDATE agent_studio_turn SET value='{}' WHERE goal=?",(result["goal"],))
         self.assertEqual(self.agent.reflections("Verified count inquiry"),[])
+        with Agent(self.agent.path).store() as db:
+            self.assertIsNone(agent_recall.work_pin(db,goal,self.agent,authored=True))
+            self.assertIsNone(agent_recall.context_origins(db,{goal:pin}))
+            self.assertFalse(agent_memory._valid(db,card["origins"]))
+        check_live(False)
+
+    def _live_lesson(self,lesson,reads):
+        """Use the same signed chat fixture as live context, with a synthetic voice lease."""
+        from types import SimpleNamespace
+        from studio import agent_arrival, agent_call_memory, agent_context, agent_live, agent_model_pool
+        from tests import live_source_fixture, test_agent_operator_accounts as accounts
+        from tests.test_agent_live import TERMS
+        self.agent.continuation(False)
+        self.enterContext(patch.dict(os.environ,dict(zip(accounts.NAMES,accounts.KEYS)),
+                          AGENT_MODEL_POOLS=accounts.config(accounts=accounts.NAMES)))
+        terms=dict(TERMS,private=True)
+        label=terms.pop("pool")
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,key_env=agent_model_pool.reference(label),**terms)
+        self.enterContext(patch.object(agent_arrival,"https",return_value=self.f.team.exchange))
+        grant=SimpleNamespace(context="private",media=True,_agent=Agent(self.agent.path),
+            _cfg=SimpleNamespace(live_route=accounts.MODEL,origin=ORIGIN,voice=True),
+            _record=dict(member=self.f.actor),api_key=accounts.KEYS[0],anam_account=None,
+            observer_current=lambda:True,current=lambda db=None:True)
+        def snapshot(pins,native):
+            self.assertTrue(all(agent_context.source(key)=="studio_chat" for key in pins))
+            return live_source_fixture.visible(grant,pins),set()
+        grant.source_snapshot=snapshot
+        seen=agent_call_memory.ContextPins()
+        key="reflection:"+lesson["id"]
+        native=self.wire.call_count
+        def check(current):
+            packet=agent_call_memory.live_context(grant,lesson["topic"],seen)
+            if current:
+                self.assertIn(lesson["insight"],packet)
+                self.assertEqual(dict(seen[key].studio_reads),reads)
+                self.assertTrue(agent_context.shared({key:seen[key]}))
+                # Local historical receipts cannot replace current chat authority.
+                with patch.object(grant,"source_snapshot",return_value=({},set())):
+                    denied=agent_call_memory.live_context(grant,lesson["topic"],{})
+                self.assertNotIn(lesson["insight"],denied)
+            else:
+                self.assertNotIn(lesson["insight"],packet)
+                self.assertEqual(seen[key],"withdrawn")
+            self.assertEqual(self.wire.call_count,native)
+            self.assertEqual(self.calls,[])
+            self.assertNotIn(next(iter(reads.values())),packet)
+        return check
 
     def test_native_result_lesson_retires_with_original_observation(self):
         self.agent.memory(enabled=True,profile="Learn from attributable experiences.")

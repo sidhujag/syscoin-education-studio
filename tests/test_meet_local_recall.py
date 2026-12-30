@@ -76,8 +76,14 @@ class Recall(TestCase):
         self.enterContext(patch.object(agent_live.Grant,"end_observer"))
 
     def test_meet_offer_uses_existing_private_grant_but_opening_stays_empty(self):
+        from studio import agent_recall
         config,names=agent_live_sdk._profile(self.grant,packet(),True)
         self.assertEqual(set(names),{"search_studio","local_recall"})
+        tools=config["delegation"]["responses"]["tools"]
+        recall=next(t for t in tools if t["name"]=="local_recall")
+        self.assertEqual(recall["parameters"],agent_recall.SELECTION_SCHEMA)
+        self.assertIn(agent_recall.LOOKUP_GUIDE,recall["description"])
+        self.assertIn(agent_recall.LOOKUP_GUIDE,agent_recall.READ_GUIDE)
         self.assertEqual(config["input"],[])
         self.assertNotIn(NOTE,str(config))
         self.assertNotIn("Private profile",str(config))
@@ -312,7 +318,7 @@ class Recall(TestCase):
             with self.subTest(mode=mode):
                 requests,completed,proofs=[],[],[]
                 def snapshot(shared,native):
-                    self.assertEqual((shared,native),([{},{}],[]))
+                    self.assertEqual((shared,native),({},[]))
                     proofs.append(shared)
                     return {},set()
                 async def run():
@@ -404,7 +410,7 @@ class Recall(TestCase):
                 db.execute("UPDATE memories SET text=? WHERE id=?",(b,second))
 
         def snapshot(shared,native):
-            self.assertEqual((shared,native),([{}, {}, {}],[]))
+            self.assertEqual((shared,native),({},[]))
             proofs.append(shared)
             return {},set()
 
@@ -549,7 +555,7 @@ class Recall(TestCase):
                 requests,proofs,room,completed=[],[],[],[]
                 def snapshot(shared,native):
                     self.assertEqual(native,[])
-                    self.assertTrue(shared=={} or shared==[{},{}])
+                    self.assertEqual(shared,{})
                     proofs.append(shared)
                     return {},set()
                 async def run():
@@ -621,7 +627,7 @@ class Recall(TestCase):
                     self.restore_read()
                 self.assertEqual(len(completed),1)
                 self.assertEqual(len(requests),1)
-                self.assertEqual(proofs,[{},[{},{}]] if mode=="healthy" else [{}])
+                self.assertEqual(proofs,[{},{}] if mode=="healthy" else [{}])
                 self.assertEqual([event["type"] for event in room],["session.closed"])
                 outputs=[row["output"] for row in requests[0]["input"] if row.get("type")=="function_call_output"]
                 self.assertEqual(len(outputs),1)

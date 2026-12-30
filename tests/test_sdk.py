@@ -129,6 +129,24 @@ assert not {"studio.agent", "studio.agent_memory", "studio.agent_models", "studi
         self.assertEqual(events[old]["superseded_by"],new)
         self.assertEqual(events[new]["supersedes"],old)
 
+    def test_public_observation_types_match_signed_inbox_and_replay(self):
+        from typing import NotRequired, get_type_hints
+        client = self.connect()
+        event = self.coordinator.post(client.status()["member"], "Which day?",
+                                      subject="Workshop", operation="schedule", needs_reply=True)["result"]["event"]
+        [message] = client.inbox()["result"]["messages"]
+        original = next(item for item in client.events(after=0)["events"] if item["id"] == event)
+        facts = message["observation"]
+        self.assertEqual(message["id"], event)
+        self.assertEqual(facts["event_subject"], "Workshop")
+        self.assertEqual(facts, {key: original[key] for key in ("at", "title", "name", "event_subject")})
+        self.assertLessEqual(message.keys(), sdk.Message.__annotations__.keys())
+        self.assertLessEqual(original.keys(), sdk.Event.__annotations__.keys())
+        self.assertEqual(get_type_hints(sdk.Message, include_extras=True)["observation"],
+                         NotRequired[sdk.InboxObservation])
+        self.assertEqual(get_type_hints(sdk.InboxObservation, include_extras=True),
+                         dict(at=int, title=str, name=NotRequired[str], event_subject=NotRequired[str]))
+
     def test_appearance_and_call_consent_are_independent_choices(self):
         from studio import cloud_appearance, org_store
         from tests.test_appearance import MemoryAssets, png

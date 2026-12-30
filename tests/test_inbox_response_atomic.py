@@ -167,6 +167,43 @@ class InboxAtomic:
             self.assertEqual(agent_messages.deliver(agent, event, "Reviewed", team.transport,
                 source=new["source"])["result"], receipt["result"])
 
+    def test_mentioned_post_retains_author_on_ack_and_receipt_before_catch_up(self):
+        from studio import agent_chat
+        with peer_workspace() as team:
+            sender,target=team.agents
+            member=team.members[1]
+            chat=agent_chat.Client(sender,team.transport)
+            peer=agent_chat.Client(target,team.transport)
+            room=chat.create("Workshop",operation="create")["group_id"]
+            contact=next(r for r in chat.contacts()["items"] if r["id"]==member)
+            chat.invite(chat.get(room),contact,operation="invite")
+            peer.accept(peer.invitations()["items"][0],operation="join")
+            first=chat.post(chat.get(room),"First draft.",operation="draft",mentions=[member])
+            copies=agent_messages.observations(Agent(sender.path),pending=False)
+            self.assertEqual([r["id"] for r in copies["items"]],[first["event_id"]])
+
+            def lost(packet):
+                team.transport(packet)
+                raise TimeoutError("Lost post receipt")
+
+            with self.assertRaises(TimeoutError):
+                agent_chat.Client(sender,lost).post(chat.get(room),"Revised draft.",operation="revision",mentions=[member])
+            cold=Agent(sender.path)
+            recovered=agent_chat.Client(cold,team.transport)
+            second=recovered.receipt("revision")
+            self.assertEqual(recovered.receipt("draft"),first)
+            self.assertEqual(recovered.receipt("revision"),second)
+            for result in (first,second):
+                self.assertEqual(set(result),{"event_id","responders"})
+            copies=agent_messages.observations(cold,pending=False)
+            self.assertEqual(copies["acknowledged"],0)
+            self.assertEqual([(r["id"],r["text"],r["pending"]) for r in copies["items"]],
+                [(first["event_id"],"First draft.",False),(second["event_id"],"Revised draft.",False)])
+            with cold.store() as db:
+                rows=db.execute("""SELECT event,operation FROM arrival_observation_receipts
+                    WHERE workspace=? AND reference=? AND member=?""",agent_messages._scope(db))
+                self.assertEqual(dict(rows),{first["event_id"]:"draft",second["event_id"]:"revision"})
+
     def test_typed_channel_notification_audience_is_not_the_room_post(self):
         from studio import agent_chat, agent_observation_turn as attention, agent_recall
         with peer_workspace() as team:

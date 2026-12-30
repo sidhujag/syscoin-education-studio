@@ -60,6 +60,7 @@ def _grant(item):
                 raise ValueError(_HELD)
     elif cap["provider"] in ("openai", "anthropic"):
         fields.update(("pool", "input_rate", "output_rate"))
+        fields.update({"peer_calls", "peer_budget_micros"} & item.keys())
         identifier(item.get("pool"))
         fields.add("provider_managed" if item.get("provider_managed") is True else "budget_micros")
     else:
@@ -78,6 +79,8 @@ def _grant(item):
         models._positive(item[key])
     result = {k:v for k,v in item.items() if k not in models.OPTIONAL_TOOLS}
     result.setdefault("calls", None)
+    models.peer_terms(True, result.get("input_rate"), result["calls"], result.get("budget_micros"),
+                      result.get("peer_calls"), result.get("peer_budget_micros"))
     if tools:
         result["tools"] = tools
     if "pool" in result:

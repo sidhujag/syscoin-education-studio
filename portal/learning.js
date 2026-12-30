@@ -81,7 +81,7 @@ function editor(title,save,commit,build){
     submit.disabled=!collect();
   }
   form.oninput=form.onchange=valid;
-  form.onkeydown=e=>{if(e.key==="Enter"&&e.target.tagName==="INPUT")e.preventDefault();};
+  form.onkeydown=e=>{if(!e.isComposing&&e.keyCode!==229&&e.key==="Enter"&&e.target.tagName==="INPUT")e.preventDefault();};
   form.onsubmit=e=>{
     e.preventDefault();
     const request=collect();
@@ -1072,6 +1072,12 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
         scrollOwner=readerMotion.control;
     };
     if(box.id==="experiments"){
+      // A tap on nonfocusable report text can leave the temporary loading
+      // status focused. Relinquish only that parked focus to the reader.
+      if(movingPage)body.addEventListener("pointerdown",event=>{
+        if(event.isTrusted&&event.isPrimary&&event.button===0&&document.activeElement===message)
+          message.blur();
+      },options);
       const watchNested=()=>{
         nestedReader?.close();nestedReader=null;
         const active=document.activeElement,row=studyDisclosure(active);

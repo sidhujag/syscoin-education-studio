@@ -140,7 +140,14 @@ class ReplyReceipts(TestCase):
         self.assertEqual(len(f.sent),1)
         with f.agent.store() as db:
             bodies=[json.loads(r[0]) for r in db.execute("SELECT payload FROM personal_mail_observations WHERE payload IS NOT NULL")]
-            self.assertEqual(sum(row.get("direction")=="outgoing" and row.get("text")==original["body"] for row in bodies),1)
+            outgoing,=[row for row in bodies if row.get("direction")=="outgoing"]
+            self.assertEqual((outgoing["locator"],outgoing["recipient"]),("sent-lost",fixture.CONTACT))
+            self.assertNotIn(original["body"],str(bodies))
+        self.cold()
+        record,=[r for r in f.agent.history(fixture.CONTACT)["personal"]["items"]
+                 if r["source"]=="personal_mail" and r["direction"]=="outgoing"]
+        fixture.assert_original(f,record["id"],"outgoing",original["body"])
+        self.assertEqual(len(f.sent),1)
 
     def test_late_accepted_retires_exact_body_without_current_permission(self):
         f=self.f

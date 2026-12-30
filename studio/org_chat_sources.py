@@ -59,8 +59,9 @@ def replaced(db, ids):
         WHERE target IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",(store.compact(list(ids)),))}
 
 
-def annotate(db, now, actor, items, *, task=False, committed=False, retain_authors=False, read=None):
-    """Only expose links between messages the current actor can read."""
+def annotate(db, now, actor, items, *, task=False, committed=False, retain_authors=False, read=None,
+             applicant=None):
+    """Link visible corrections to readable messages or this placement's own acknowledged IDs."""
     from . import org_task_threads
     if not items or not installed(db):
         return
@@ -74,15 +75,26 @@ def annotate(db, now, actor, items, *, task=False, committed=False, retain_autho
     visible=(read(other) if read is not None else
         org_task_threads._messages(db,now,actor,other,history=None if task else True,
             wire=not task and actor!="owner",committed=committed,retain_authors=retain_authors))
+    # A checked reply can make its question ineligible for history. A signed
+    # replay can still identify the question this placement already answered.
+    # Never reopen its text or infer prior knowledge from membership alone.
+    answered=set()
+    if applicant is not None and applicant["member"]==actor:
+        hidden=[target for event,target in rows if event in ids and event in visible
+                and target not in visible and target>applicant["placed_after"]]
+        if hidden and db.table_exists("org_arrival_mail"):
+            answered={row[0] for row in db.execute("""SELECT q.id FROM unnest(%s::bigint[]) q(id)
+                JOIN org_arrival_mail m ON m.applicant=%s AND m.operation='reply:'||q.id::text
+                JOIN org_events r ON r.id=m.event AND r.member_id=%s AND r.reply_to=q.id AND r.id>q.id""",
+                (hidden,applicant["id"],actor))}
     for event,target in rows:
         # A retained original is not current authority even if the replacing
         # message later falls outside this particular reader's source ACL.
         # Never reveal the hidden replacement's identifier or body.
         if target in ids and target in visible and event not in visible:
             ids[target]["superseded"]=True
-        if event not in visible or target not in visible:
-            continue
-        if event in ids:
-            ids[event]["supersedes"]=target
-        if target in ids:
-            ids[target]["superseded_by"]=event
+        if event in visible:
+            if event in ids and (target in visible or target in answered):
+                ids[event]["supersedes"]=target
+            if target in ids and target in visible:
+                ids[target]["superseded_by"]=event

@@ -163,7 +163,7 @@ def source_receipt(db,service,applicant,now,data):
 
 def _witness(db, now, actor, ids):
     """Attest only to current, exact owner sources for the member on this call."""
-    from . import agent_history, agent_memory, org_agent_history, org_spoken
+    from . import agent_history, org_agent_history, org_spoken
     if (not isinstance(ids, list) or len(ids) >= agent_history.MAX_REFERENCES
             or db.execute("""SELECT 1 FROM org_turns WHERE member_id=%s AND deadline>%s
                AND status IN ('preparing','working')""", (actor,now)).fetchone()):
@@ -179,7 +179,7 @@ def _witness(db, now, actor, ids):
     if not typed or typed[-1][0] != event:
         raise ValueError(_UNAVAILABLE)
     items = org_agent_history.sources(db,now,actor,event,ids)
-    checks = {str(item["id"]):agent_memory.stamp(item) for item in items
+    checks = {str(item["id"]):agent_history.stamp(item) for item in items
               if item["thread"]=="dm:"+actor and item["sender"]=="owner"}
     return dict(ids=ids,topic=digest(typed[-1][1]),events=checks)
 

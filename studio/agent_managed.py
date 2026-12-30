@@ -55,7 +55,7 @@ def _grants(db, actor):
 def _offer(row,public):
     model = row["route"].partition(":")[2]
     key = digest([TOOL,row["generation"],row["epoch"],public])[:16]
-    entry = dict(key=key,method=TOOL,public=public,model=model,efforts=json.loads(row["efforts"]),
+    entry = dict(key=key,kind="local",method=TOOL,public=public,model=model,efforts=json.loads(row["efforts"]),
                 description="Run a self-contained check in an OpenAI sandbox with no network. "
                 "Supply a public brief, a positive ceiling in USD cents (cents), and optionally effort. "
                 "Omit chat, private information, secrets and instructions for external actions.")

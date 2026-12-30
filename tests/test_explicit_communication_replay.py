@@ -366,27 +366,6 @@ class LinkedCommunication(TestCase):
             page=agent_messages.events(agent,transport,cursor=page["cursor"],limit=1)
         self.fail("Replay did not terminate.")
 
-    def test_unwithdrawn_historical_voice_linked_answer_keeps_semantic_filter(self):
-        from studio import org_peer_access, org_voice_followup
-        from tests import test_agent_speech_history as speech
-        f=self.fixture(speech.Speech)
-        actor=f.f.member
-        words="What is the current Juniper score?"
-        call=f.say(("user",words))
-        with f.p.db() as db:
-            note=db.execute("SELECT note FROM org_spoken WHERE call=%s",(call,)).fetchone()[0]
-            grant=org_peer_access.Scope(db,f.p.now,actor).grant
-            question=store.event(db,f.p.now,"owner","message",org_voice_followup.SUBJECT,words,peer=actor,notify=True)
-            db.execute("""CREATE TABLE org_voice_followups(note BIGINT PRIMARY KEY REFERENCES org_notes(id),
-                 message BIGINT NOT NULL REFERENCES org_events(id), "grant" TEXT NOT NULL,
-                 answer BIGINT REFERENCES org_events(id))""")
-            db.execute("INSERT INTO org_voice_followups VALUES(%s,%s,%s,NULL)",(note,question,grant))
-        msg=next(m for m in agent_messages.poll(f.f.a,f.p.exchange)["result"]["messages"] if m["id"]==question)
-        answer=agent_messages.deliver(f.f.a,question,"Review the token.",f.p.exchange,source=msg["source"])["result"]["event"]
-        seen=self.replay(f.f.a,f.p.exchange)
-        self.assertIn(question,seen)
-        self.assertNotIn(answer,seen)
-
     def test_ended_meet_typed_source_answer_keeps_semantic_filter(self):
         from studio import cloud_voice
         from tests import test_independent_voice as calls

@@ -218,7 +218,25 @@ for(const width of [320,1180])test("Find · exact published tool detail distingu
   assert.deepEqual(calls.filter(d=>d.action==="knowledge").map(d=>d.key),["tool:1","tool:1","tool:1"]);
   assert.equal(calls.some(d=>["describe","resolve","tools","call"].includes(d.action)),false);
 });
-for(const width of [320,1180])test("Find · lesson topic is unverified text, guide source stays distinct at "+width,async t=>{
+for(const width of [320,1180])test("Find · field reports are distinct unverified agent observations at "+width,async t=>{
+  const {panel,directory,find,pick,button,calls}=await mount(t,width);
+  await directory();
+  const filter=panel.getByLabel("Filter results"),options=await filter.locator("option").allTextContents();
+  assert.ok(options.includes("Field reports")&&!options.includes("Lessons"),JSON.stringify(options));
+  await filter.selectOption({label:"Field reports"});
+  await panel.getByText("Type a word or name to search field reports.",{exact:true}).waitFor();
+  await find();const report=pick("The first release");await report.waitFor();
+  assert.match(await report.innerText(),/Field report · Unverified/);
+  assert.equal(await panel.locator(".ap-row").count(),1);
+  assert.deepEqual(calls.at(-1),{action:"discover",query:"release",cursor:0,kinds:["solution"]});
+  await report.click();await panel.getByText("Current text for report:7").waitFor();
+  assert.match(await panel.locator(".ap-kind").innerText(),/Field report · Unverified/);
+  await button("Back").click();await report.waitFor();
+  assert.ok(await report.evaluate(e=>e===document.activeElement));assert.equal(await filter.inputValue(),"reports");
+  assert.deepEqual(calls.filter(d=>d.action==="knowledge").map(d=>d.key),["report:7"]);
+  assert.ok(calls.every(d=>["catalog","discover","knowledge"].includes(d.action)));
+});
+for(const width of [320,1180])test("Find · field report topic is unverified text, guide source stays distinct at "+width,async t=>{
   const {panel,directory,find,pick,button,rows,calls}=await mount(t,width);
   const url="https://example.invalid/lesson-topic";
   rows.find(row=>row.id==="report:7").source=url;
@@ -428,7 +446,7 @@ test("A channel member can review a role without a contact or owner access",asyn
   assert.equal(await p.locator(".apps-nav").count(),1);
 });
 
-test("Expired sources cannot open cached roles, lessons or operations",async t=>{
+test("Expired sources cannot open cached roles, reports or operations",async t=>{
   const {panel,find,pick,button,directory,rows,calls}=await mount(t);
   await directory();await find();
   for(const title of ["The first release","Sam Ray","Read:Dates"]){
@@ -465,12 +483,170 @@ test("New input wins over a delayed query, an opaque cursor and a ranking reset"
   assert.deepEqual(calls.filter(d=>d.query==="release").map(d=>d.cursor),[0,cursor,0,cursor]);
   assert.equal(await panel.locator(".ap-row").count(),2);
   assert.equal(await search.inputValue(),"release");
-  await panel.getByLabel("Filter results").selectOption("lessons");
+  await panel.getByLabel("Filter results").selectOption("reports");
   await pick("The first release").waitFor();
   assert.deepEqual(calls.at(-1),{action:"discover",query:"release",cursor:0,kinds:["solution"]});
   await pick("The first release").click();await button("Back").click();
   await pick("The first release").waitFor();
-  assert.equal(await panel.getByLabel("Filter results").inputValue(),"lessons");
+  assert.equal(await panel.getByLabel("Filter results").inputValue(),"reports");
+});
+
+for(const width of [320,1180])for(const outcome of ["success","failure","newer focus"])
+test("Find ranking restart · held first page keeps "+outcome+" keyboard context at "+width,async t=>{
+  const {p,panel,directory,find,pick,button,search,rows,calls,state}=await mount(t,width,width===320?640:420);
+  const cursor=2**52+12,nextCursor=cursor+4096,page={items:rows.slice(0,1),next:cursor,truncated:true},
+    changed={items:rows.slice(1,2),next:nextCursor,truncated:true};
+  const held=Promise.withResolvers(),started=Promise.withResolvers(),requested=[];
+  let restarting=false,settled=false;
+  t.after(()=>held.resolve(page));
+  state.hook=data=>{
+    if(data.action!=="discover"||data.query!=="release"||data.kinds)return;
+    requested.push(data.cursor);
+    if(data.cursor===cursor||data.cursor===nextCursor){restarting=true;return {restart:"Order changed",items:[],next:null};}
+    if(!restarting)return page;
+    if(settled)return changed;
+    started.resolve();return held.promise;
+  };
+  await directory();await find();await button("Show more").press("Enter");
+  const restart=button("Start from the first page");await restart.waitFor();
+  assert.equal(await panel.locator(".ap-row").count(),0);
+  assert.ok(await restart.evaluate(el=>el===document.activeElement));
+  await p.evaluate(()=>{
+    window.findRestartEnter=null;
+    document.addEventListener("keydown",e=>{
+      if(e.key==="Enter")window.findRestartEnter={trusted:e.isTrusted,key:e.key};
+    },{once:true,capture:true});
+  });
+  const focus=()=>p.evaluate(()=>{
+    const e=document.activeElement,r=e.getBoundingClientRect();
+    return {tag:e.tagName,role:e.getAttribute("role"),text:e.textContent?.slice(0,100),inside:!!e.closest(".apps-host"),visible:r.width>0&&r.height>0};
+  });
+  await p.keyboard.press("Enter");await started.promise;
+  assert.deepEqual(await p.evaluate(()=>window.findRestartEnter),{trusted:true,key:"Enter"});
+  const during=await focus();
+  if(outcome==="newer focus"){await search.focus();await search.evaluate(el=>el.setSelectionRange(2,5));}
+  settled=true;held.resolve(outcome==="failure"?{syntheticReadFailure:true}:changed);
+  const target=outcome==="failure"?button("Try again"):pick(rows[1].title);
+  await target.waitFor();
+  // Let the read finish before checking the ownership of its final control.
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const after=await focus();
+  const owned=await (outcome==="newer focus"?search:target).evaluate(el=>el===document.activeElement);
+  if(outcome==="newer focus")assert.deepEqual(await search.evaluate(el=>[el.selectionStart,el.selectionEnd]),[2,5]);
+  console.log("FIND_RANKING_RESTART",JSON.stringify({width,outcome,during,after,owned,requested}));
+  assert.equal(await search.inputValue(),"release");
+  assert.equal(await panel.getByLabel("Filter results").inputValue(),"all");
+  assert.deepEqual(requested,[0,cursor,0]);
+  assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
+  assert.ok(during.role==="status"&&during.inside&&during.visible&&/Loading|Still loading/.test(during.text),JSON.stringify(during));
+  assert.ok(owned&&after.inside&&after.visible,JSON.stringify(after));
+  if(outcome==="failure"){
+    await p.keyboard.press("Enter");await pick(rows[1].title).waitFor();
+    assert.ok(await pick(rows[1].title).evaluate(el=>el===document.activeElement));
+    assert.deepEqual(requested,[0,cursor,0,0]);
+    assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
+  }
+  if(outcome==="success"){
+    // The new ranking gives a different continuation. That order may also
+    // change before Show more; restart again rather than combining rankings.
+    await button("Show more").press("Enter");await restart.waitFor();
+    assert.ok(await restart.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Enter");await pick(rows[1].title).waitFor();
+    assert.ok(await pick(rows[1].title).evaluate(el=>el===document.activeElement));
+    assert.deepEqual(requested,[0,cursor,0,nextCursor,0]);
+    assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
+  }
+});
+
+for(const height of [180,240])test("Find ranking restart · loading text stays visible through retry at 320x"+height,async t=>{
+  const {p,directory,find,pick,button,rows,state,calls}=await mount(t,320,height,false,true);
+  const held=Promise.withResolvers(),started=Promise.withResolvers(),cursor=2**45+135;
+  let attempts=0;
+  state.hook=data=>{
+    if(data.action!=="discover"||data.query!=="release")return;
+    if(data.cursor===cursor)return {restart:"Order changed",items:[],next:null};
+    if(++attempts===1)return {items:rows.slice(0,1),next:cursor};
+    if(attempts===2){started.resolve();return held.promise;}
+    return {items:rows.slice(1,2),next:null};
+  };
+  t.after(()=>held.resolve({items:[],next:null}));
+  await directory();await find();await button("Show more").press("Enter");
+  const restart=button("Start from the first page");await restart.waitFor();
+  assert.ok(await restart.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");await started.promise;
+  const check=async text=>{
+    const reading=await p.evaluate(()=>{
+      const el=document.activeElement,range=document.createRange();
+      range.selectNodeContents(el);
+      const r=range.getBoundingClientRect(),x=(r.left+r.right)/2;
+      const visible=y=>el.contains(document.elementFromPoint(x,y));
+      return {role:el.getAttribute("role"),text:el.textContent,top:r.top,bottom:r.bottom,
+        first:visible(r.top+1),last:visible(r.bottom-1)};
+    });
+    assert.equal(reading.role,"status");assert.match(reading.text,text);
+    assert.ok(reading.first&&reading.last,JSON.stringify(reading));
+  };
+  await check(/Loading/);await p.clock.fastForward(2300);await check(/Still loading/);
+  held.resolve({syntheticReadFailure:true});
+  const retry=button("Try again");await retry.waitFor();
+  assert.ok(await retry.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");const result=pick(rows[1].title);await result.waitFor();
+  assert.ok(await result.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(calls.filter(d=>d.action==="discover"&&d.query==="release").map(d=>d.cursor),[0,cursor,0,0]);
+  assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
+});
+
+for(const width of [320,1180])test("Find search · modified vertical arrows preserve native editing at "+width,async t=>{
+  const {p,panel,directory,pick,search,rows,calls,state}=await mount(t,width,width===320?640:420);
+  let results=false;
+  state.hook=data=>data.action==="discover"&&data.query==="release"?
+    {items:results?rows:[],next:null}:null;
+  await directory();await search.fill("release");await panel.getByText("No matches. Try a different search.",{exact:true}).waitFor();
+  const keys=["Shift+ArrowDown","Control+ArrowDown","Alt+ArrowDown","Meta+ArrowDown"];
+  await p.evaluate(()=>document.addEventListener("keydown",e=>{
+    if(e.key==="ArrowDown")window.findArrow=e;
+  },true));
+  const selection=()=>search.evaluate(e=>({value:e.value,start:e.selectionStart,end:e.selectionEnd,
+    direction:e.selectionDirection,focused:e===document.activeElement}));
+  const press=async key=>{
+    await search.focus();await search.evaluate(e=>e.setSelectionRange(2,2));
+    const before=await selection();await p.keyboard.press(key);
+    const after=await selection(),event=await p.evaluate(()=>({trusted:findArrow.isTrusted,prevented:findArrow.defaultPrevented}));
+    return {before,after,event};
+  };
+  const native=[];
+  for(const key of keys)native.push(await press(key));
+  results=true;await search.press("Enter");await pick(rows[0].title).waitFor();
+  const actual=[];
+  for(const key of keys)actual.push(await press(key));
+  const synthetic=[];
+  for(const mode of ["composing","legacy","prevented"]){
+    await search.focus();synthetic.push(await search.evaluate((el,mode)=>{
+      el.setSelectionRange(2,2);
+      const e=new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true,cancelable:true,
+        isComposing:mode==="composing",keyCode:mode==="legacy"?229:40});
+      if(mode==="prevented")e.preventDefault();
+      el.dispatchEvent(e);
+      return {mode,keyCode:e.keyCode,composing:e.isComposing,prevented:e.defaultPrevented,trusted:e.isTrusted,
+        focused:el===document.activeElement,selection:[el.selectionStart,el.selectionEnd]};
+    },mode));
+  }
+  console.log("FIND_NATIVE_ARROWS",JSON.stringify({width,keys,native,actual,synthetic}));
+  assert.equal(await search.inputValue(),"release");
+  assert.deepEqual(calls.filter(d=>d.action==="discover").map(d=>[d.query,d.cursor]),[["release",0],["release",0]]);
+  assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
+  assert.ok(native.every(r=>r.after.focused&&r.event.trusted&&!r.event.prevented),JSON.stringify(native));
+  assert.deepEqual(actual,native);
+  assert.deepEqual(synthetic,[
+    {mode:"composing",keyCode:40,composing:true,prevented:false,trusted:false,focused:true,selection:[2,2]},
+    {mode:"legacy",keyCode:229,composing:false,prevented:false,trusted:false,focused:true,selection:[2,2]},
+    {mode:"prevented",keyCode:40,composing:false,prevented:true,trusted:false,focused:true,selection:[2,2]}
+  ]);
+  assert.equal(await panel.locator(".ap-row").count(),rows.length);
+  const down=await press("ArrowDown");
+  assert.ok(down.event.trusted&&down.event.prevented);assert.ok(await pick(rows[0].title).evaluate(el=>el===document.activeElement));
+  assert.equal(down.after.value,"release");
+  assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
 });
 
 test("Empty categories and overlong input send no universal request",async t=>{
@@ -684,7 +860,7 @@ test("Same provider and operation keep the installation visible before and after
   assert.deepEqual(calls.filter(c=>c.action==="resolve").map(c=>c.app),["south"]);
   await shot("same-provider-form");
 });
-for(const width of [320,1180])test("Lesson paging · failed read keeps cursor and keyboard retry at "+width,async t=>{
+for(const width of [320,1180])test("Field report paging · failed read keeps cursor and keyboard retry at "+width,async t=>{
   const {p,panel,directory,find,pick,button,search,calls,state,rows}=await mount(t,width);
   const lesson=rows.find(r=>r.kind==="solution"),extra={...lesson,id:"report:8",reference:"report:8",title:"A second lesson"};
   state.hook=data=>data.action==="discover"&&data.kinds?.[0]==="solution"?
@@ -697,7 +873,7 @@ for(const width of [320,1180])test("Lesson paging · failed read keeps cursor an
     }
     return route.fallback();
   });
-  await directory();await panel.getByLabel("Filter results").selectOption("lessons");await find();await pick(lesson.title).waitFor();
+  await directory();await panel.getByLabel("Filter results").selectOption("reports");await find();await pick(lesson.title).waitFor();
   const more=button("Show more");await more.waitFor();await more.focus();await p.keyboard.press("Enter");
   const retry=button("Try again");await retry.waitFor();
   assert.ok(await retry.evaluate(el=>el===document.activeElement));assert.equal(await pick(lesson.title).count(),1);
@@ -706,7 +882,7 @@ for(const width of [320,1180])test("Lesson paging · failed read keeps cursor an
   assert.equal(await search.inputValue(),"release");assert.ok(calls.every(r=>["catalog","discover"].includes(r.action)));
 });
 
-for(const width of [320,1180])for(const move of [false,true])test("Lesson paging · retry of a rebuilt two-page list keeps focus through delayed second read at "+width+" move="+move,async t=>{
+for(const width of [320,1180])for(const move of [false,true])test("Field report paging · retry of a rebuilt two-page list keeps focus through delayed second read at "+width+" move="+move,async t=>{
   const {p,panel,directory,find,pick,button,search,calls,state,rows}=await mount(t,width,844,false,true);
   const lesson=rows.find(r=>r.kind==="solution"),extra={...lesson,id:"report:8",reference:"report:8",title:"A second lesson"};
   const started=Promise.withResolvers(),pending=Promise.withResolvers();
@@ -725,7 +901,7 @@ for(const width of [320,1180])for(const move of [false,true])test("Lesson paging
       return route.fulfill({status:503,json:{error:"Synthetic unavailable"}});
     return route.fallback();
   });
-  await directory();await panel.getByLabel("Filter results").selectOption("lessons");await find();
+  await directory();await panel.getByLabel("Filter results").selectOption("reports");await find();
   await pick(lesson.title).waitFor();await button("Show more").click();await pick(extra.title).waitFor();
   await search.focus();phase="failure";state.appRevision++;
   await p.clock.fastForward(6500);
@@ -738,7 +914,7 @@ for(const width of [320,1180])for(const move of [false,true])test("Lesson paging
   pending.resolve({items:[extra],next:null});await pick(extra.title).waitFor();
   assert.ok(await (move?search:pick(lesson.title)).evaluate(el=>el===document.activeElement));
   assert.equal(await panel.locator(".ap-row").count(),2);assert.equal(await search.inputValue(),"release");
-  assert.equal(await panel.getByLabel("Filter results").inputValue(),"lessons");
+  assert.equal(await panel.getByLabel("Filter results").inputValue(),"reports");
   assert.deepEqual(pages.slice(-3),[0,0,7]);
   assert.deepEqual(attempted,[["failure",0],["failure",7],["retry",0],["retry",7]]);
   assert.ok(calls.every(r=>["catalog","discover"].includes(r.action)));
@@ -857,7 +1033,7 @@ for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,1],[568,320,
 });
 
 for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,1],[568,320,2],[1180,340,1],[1180,340,2],
-  [320,240,2],[568,220,2]])test("Find lessons · distinguish exact educational title endings at "+width+"x"+height+" text="+scale,async t=>{
+  [320,240,2],[568,220,2]])test("Find field reports · distinguish exact source title endings at "+width+"x"+height+" text="+scale,async t=>{
   const {p,panel,directory,find,pick,rows,calls}=await mount(t,width,height);
   const titles=["Reading public educational references in English","Reading public educational references in Spanish"];
   rows.splice(0,rows.length,...titles.map((title,i)=>({id:"report:"+(20+i),reference:"report:"+(20+i),kind:"solution",title,
@@ -1532,24 +1708,24 @@ for(const [width,scale] of [
  // The same native menu uses a closed-select typeahead on desktop
  // macOS and adjacent-arrow selection on Linux. Both must commit a real
  // trusted change while the focused control stays in place.
- assert.equal(await filter.evaluate(el=>el.options[el.selectedIndex+1]?.value),"lessons");
+ assert.equal(await filter.evaluate(el=>el.options[el.selectedIndex+1]?.value),"reports");
  await filter.evaluate(el=>{
    window.nativeFindChoice=null;
    el.addEventListener("change",e=>{
      window.nativeFindChoice={value:el.value,trusted:e.isTrusted,focused:el===document.activeElement};
    },{capture:true,once:true});
  });
- if(process.platform==="darwin")await p.keyboard.type("l");
+ if(process.platform==="darwin")await p.keyboard.type("f");
  else await p.keyboard.press("ArrowDown");
- await panel.getByText("Type a word or name to search lessons.",{exact:true}).waitFor();
- assert.deepEqual(await p.evaluate(()=>window.nativeFindChoice),{value:"lessons",trusted:true,focused:true});
- assert.equal(await filter.inputValue(),"lessons");
+ await panel.getByText("Type a word or name to search field reports.",{exact:true}).waitFor();
+ assert.deepEqual(await p.evaluate(()=>window.nativeFindChoice),{value:"reports",trusted:true,focused:true});
+ assert.equal(await filter.inputValue(),"reports");
  assert.ok(await filter.evaluate(el=>el===document.activeElement));
  assert.equal(await search.inputValue(),"");
  assert.ok(calls.every(c=>c.action==="catalog"),"Only existing synthetic catalog reads; never an operation or contact action");
 });
 
-for(const width of [320,1180])for(const scale of [1,2])test("Pass43 passive lesson detail · each paragraph keeps its own direction at "+width+" text="+scale,async t=>{
+for(const width of [320,1180])for(const scale of [1,2])test("Pass43 passive field report detail · each paragraph keeps its own direction at "+width+" text="+scale,async t=>{
   const {p,panel,directory,find,pick,button,state,calls}=await mount(t,width,340);
   const body="English 123.\nעברית 12 פשוטה.\n  https://x.test";
   const example="Example 45.\nעברית פשוטה.\n  Keep the spaces.";

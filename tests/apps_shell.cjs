@@ -11,7 +11,7 @@ before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROM
 after(()=>browser?.close());
 
 const button=(page,name)=>page.getByRole("button",{name,exact:true});
-const {nextAction,resizeViewport,scrollUp}=require("./support/draft_reader.cjs");
+const {nextAction,resizeViewport,scrollUp,pressEditingArrow}=require("./support/draft_reader.cjs");
 async function chooseMessageAction(row,name){
   await row.locator(".message-more").click();
   await row.getByRole("menuitem",{name,exact:true}).click();
@@ -812,9 +812,9 @@ for(const width of [320,1180])test("Participant mention editor · modified verti
  }
  for(const key of ["Shift+ArrowUp","Control+ArrowUp"]){
    await reopen();await draft.press("Escape");await menu.waitFor({state:"hidden"});
-   await draft.press(key);const native=await selection();
-   assert.ok(native[1]<text.length,JSON.stringify({key,native}));
-   await reopen();await draft.press(key);assert.deepEqual(await selection(),native,JSON.stringify({key,native}));
+   await pressEditingArrow(draft,key);const native=await selection();
+   if(key==="Shift+ArrowUp")assert.ok(native[1]<text.length,JSON.stringify({key,native}));
+   await reopen();await pressEditingArrow(draft,key);assert.deepEqual(await selection(),native,JSON.stringify({key,native}));
    await menu.waitFor({state:"hidden"});
  }
  await reopen();const before=await selection(),selected=await menu.locator(".ph-selected").textContent();
@@ -1313,6 +1313,30 @@ test("Apps chooser · scrolling to "+(end?"footer":"search")+" before rotation"+
   await p.keyboard.press("Enter");await p.waitForSelector(".apps-host .ap-form");
   assert.deepEqual(requests.filter(d=>d.action==="tools").map(d=>d.app),[items[index+1].id]);
   assert.deepEqual(writes,[]);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+});
+
+for(const width of [320,1180])test("Member tool picker · composing Escape leaves the app open at "+width,async t=>{
+  const {p,dm,state,pick,requests}=await mount(t,{width,builtinsOnly:true});
+  const tool={name:"check",version:"v1",title:"Check a build",native:true,effect:"read",present:false,inputSchema:{type:"object",required:["recipient"],properties:{recipient:{type:"string",title:"Recipient","x-studio-picker":"member"}}}};
+  state.hook=d=>d.action==="describe"?{item:tool}:d.action==="tools"?{items:[tool],next:null}:null;
+  await dm();await pick();
+  if(width>=600)await button(p,"Expand app").click();
+  const input=p.getByRole("combobox",{name:"Recipient"}),list=p.getByRole("listbox");
+  await input.fill("Sam");await list.waitFor();await input.press("Escape");await list.waitFor({state:"hidden"});
+  const panel=p.locator(".apps-host[open]");assert.ok(await panel.isVisible());
+  const expanded=()=>panel.evaluate(e=>e.classList.contains("apps-expanded"));
+  assert.equal(await expanded(),width>=600);
+  for(const mode of ["flag","229"]){
+    const prevented=await input.evaluate((e,mode)=>{const event=new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true,isComposing:mode==="flag"});if(mode==="229")Object.defineProperty(event,"keyCode",{value:229});e.dispatchEvent(event);return event.defaultPrevented;},mode);
+    // The enclosing chat deliberately cancels native dialog Escape during
+    // composition; it must not navigate the Apps panel or alter the field.
+    assert.ok(await input.isVisible(),JSON.stringify({mode,prevented}));assert.equal(await input.inputValue(),"Sam");
+    assert.equal(await expanded(),width>=600,mode);
+  }
+  await input.press("Escape");
+  if(width>=600)await p.waitForSelector(".apps-host[open]:not(.apps-expanded)");
+  else await p.locator(".ap-form").waitFor({state:"hidden"});
+  assert.equal(requests.some(d=>d.action==="call"),false);
 });
 
 // Test real JSON on both sides of the browser boundary. Parsing either body

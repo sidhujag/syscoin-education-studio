@@ -1,4 +1,4 @@
-"""Independent encrypted slots under the real worker and signed in-process Studio."""
+"""Independent operator slots under the real worker and signed in-process Studio."""
 from concurrent.futures import ThreadPoolExecutor
 import json
 import re

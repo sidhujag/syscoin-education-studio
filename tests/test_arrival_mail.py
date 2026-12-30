@@ -429,7 +429,13 @@ class Mail(TestCase):
         self.reopen()
         request, = self.messages()
         self.assertEqual((request["kind"], request["group_id"], request["id"]), ("group", room, question))
-        self.assertNotIn("unrelated", str(request).casefold())
+        # The signed room name is visible source metadata. No part of the
+        # other member's question belongs in this addressed request.
+        facts = dict(request["observation"])
+        self.assertEqual(facts.pop("title"), "Unrelated room heading")
+        self.assertNotIn("unrelated", str(dict(request, observation=facts)).casefold())
+        self.assertNotIn("Mika Soren", str(request))
+        self.assertEqual(request["body"], "@Leo Grey " + QUESTION)
         direct = self.owner("Private owner question?")
         self.assertEqual([m["id"] for m in self.messages()], [direct])
         mail.deliver(self.agent, direct, "Private owner reply.", self.exchange)

@@ -1770,3 +1770,64 @@ test("Pending reader · overlapping checks "+width+" "+mode,async t=>{
   assert.ok(await p.locator(mode==="move away"?"#outside":".ap-heading").evaluate(e=>e===document.activeElement));
  }
 });
+
+for(const [width,height,scale,dir] of [[320,180,3,"ltr"],[320,180,3,"rtl"],[320,240,3,"ltr"],[568,180,3,"rtl"],[320,180,2,"ltr"],[1180,760,1,"ltr"]])test("Apps directory tabs short reader aperture "+[width,height,scale,dir].join(" "),async t=>{
+ const p=await mount(t,width,height);await p.evaluate(()=>fx.panel.open());const host=p.locator(".apps-host");await host.locator(".ap-segments").waitFor();await host.getByText("Build status",{exact:true}).waitFor();
+ await p.evaluate(({scale,dir})=>{document.documentElement.dir=dir;const d=document.querySelector(".apps-host"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},{scale,dir});
+ const search=host.locator(".ap-search input");assert.equal(await search.count(),1);
+ const names=["Browse","Shared","Updates"],seen=[];await host.getByRole("button",{name:names[0],exact:true}).focus();
+ for(let i=0;i<names.length;i++){
+  if(i)await p.keyboard.press("Tab");const tab=host.getByRole("button",{name:names[i],exact:true});
+  const measure=await tab.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),p=elementPlacement(e),r=new Range();r.selectNodeContents(e);const glyphs=[...r.getClientRects()].filter(b=>b.width>0&&b.height>0);return {text:e.textContent,focus:e===document.activeElement,full:p?.full,rect:e.getBoundingClientRect().toJSON(),clip:p?.clip,navScroll:e.parentElement.scrollLeft,navMax:e.parentElement.scrollWidth-e.parentElement.clientWidth,glyphs:glyphs.length,hit:glyphs.every(b=>e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)))};});
+  seen.push(measure);assert.ok(measure.focus&&measure.full&&measure.glyphs>0&&measure.hit,JSON.stringify({width,height,scale,dir,seen}));
+ }
+ for(let i=0;i<8&&!await search.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ assert.ok(await search.evaluate(e=>e===document.activeElement));await p.keyboard.type("B");await search.evaluate(e=>{if(e.value!=="B")throw Error("Native typing should reach visible search");});
+ const state=await search.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),p=elementPlacement(e),r=e.getBoundingClientRect(),s=getComputedStyle(e),body=document.querySelector(".ap-scroll"),tabs=document.querySelector(".ap-tabs"),head=document.querySelector(".ap-top");const clip=p.clip;return {focus:e===document.activeElement,full:p.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),height:r.height,lineHeight:parseFloat(s.lineHeight),inside:Math.min(r.bottom,clip.bottom)-Math.max(r.top,clip.top),body:body.getBoundingClientRect().toJSON(),head:head.getBoundingClientRect().height,tabs:tabs.getBoundingClientRect().height,clip,rect:r.toJSON()};});
+ console.log("APPS_TAB_APERTURE",JSON.stringify({width,height,scale,dir,state}));assert.ok(state.focus&&state.full&&state.hit&&state.inside+.5>=state.lineHeight,JSON.stringify({state,seen}));assert.equal((await calls(p,"invoke")).length,0);
+});
+
+for(const mode of ["search","tab","offscreen reader"])test("Apps directory short tabs preserve single reader on resize "+mode,async t=>{
+ const p=await mount(t,320,600);await p.evaluate(()=>{fx.hook=data=>data.action==="catalog"?{items:Array.from({length:12},(_,i)=>({...fx.app,id:"fixture-"+i,name:"Build status "+i})),next:null,pins:[]}:undefined;fx.panel.open();});
+ const host=p.locator(".apps-host");await host.getByText("Build status 0",{exact:true}).waitFor();
+ await p.evaluate(()=>{const d=document.querySelector(".apps-host"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));});
+ const target=mode==="tab"?host.getByRole("button",{name:"Shared",exact:true}):host.locator(".ap-search input");await target.focus();if(mode==="search")await p.keyboard.type("B");
+ const geometry=()=>target.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),b=document.querySelector(".ap-scroll");return {focus:e===document.activeElement,full:g?.full,scroll:b.scrollTop,value:e.value,caret:e.selectionStart,text:e.textContent};});
+ if(mode==="offscreen reader"){const box=await host.locator(".ap-scroll").boundingBox();await p.mouse.move(box.x+box.width/2,box.y+box.height-15);await p.mouse.wheel(0,540);await p.waitForFunction(()=>document.querySelector(".ap-scroll").scrollTop>200);}
+ const before=await geometry();assert.ok(before.focus&&(mode==="offscreen reader"?!before.full:before.full),JSON.stringify(before));const original=await target.elementHandle();
+ await p.setViewportSize({width:320,height:180});await host.locator(".ap-scroll>.ap-tabs").waitFor({state:"attached"});
+ const narrow=await geometry();assert.ok(await original.evaluate(el=>el.isConnected));console.log("APPS_RESIZE_READER",JSON.stringify({mode,before,narrow}));
+ assert.ok(narrow.focus&&(mode==="offscreen reader"?!narrow.full:narrow.full),JSON.stringify(narrow));if(mode==="search")assert.equal(narrow.caret,before.caret);
+ await p.setViewportSize({width:320,height:600});await host.locator(".ap-panel>.ap-tabs").waitFor({state:"attached"});
+ const wide=await geometry();assert.ok(await original.evaluate(el=>el.isConnected));assert.ok(wide.focus&&(mode==="offscreen reader"?!wide.full:wide.full),JSON.stringify(wide));assert.equal((await calls(p,"call")).length,0);
+});
+
+for(const dir of ["ltr","rtl"])test("Apps directory already-short tabs width-only resize "+dir,async t=>{
+ const p=await mount(t,568,180);await p.evaluate(()=>fx.panel.open());const host=p.locator(".apps-host");await host.getByText("Build status",{exact:true}).waitFor();
+ await p.evaluate(dir=>{document.documentElement.dir=dir;const d=document.querySelector(".apps-host"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));},dir);
+ await host.locator(".ap-scroll>.ap-tabs").waitFor({state:"attached"});const tab=host.getByRole("button",{name:"Updates",exact:true});await tab.focus();
+ const measure=()=>tab.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),p=elementPlacement(e),r=e.getBoundingClientRect(),nav=e.parentElement,box=nav.getBoundingClientRect();return {focus:e===document.activeElement,full:p?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r.toJSON(),clip:p?.clip,nav:box.toJSON(),left:nav.scrollLeft,max:nav.scrollWidth-nav.clientWidth,body:e.closest(".ap-scroll").scrollTop};});
+ const before=await measure();assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));await p.setViewportSize({width:320,height:180});await p.waitForTimeout(200);
+ const after=await measure();console.log("SHORT_WIDTH_ONLY",JSON.stringify({dir,before,after}));assert.ok(after.focus&&after.full&&after.hit,JSON.stringify({before,after}));assert.deepEqual(await calls(p,"call"),[]);
+});
+
+for(const mode of ["stationary","deliberate offscreen"])test("Apps directory horizontal tab reader refresh "+mode,async t=>{
+ const p=await mount(t,320,180);await p.evaluate(()=>fx.panel.open());const host=p.locator(".apps-host");await host.getByText("Build status",{exact:true}).waitFor();
+ // Keep the same enlarged typography when the directory recreates its tabs.
+ await p.evaluate(()=>{const style=document.createElement("style"),selectors=[".ap-panel",".ap-heading",".ap-segment",".ap-search input"];style.textContent=selectors.map(sel=>sel+"{font-size:"+parseFloat(getComputedStyle(document.querySelector(sel)).fontSize)*3+"px!important}").join("\n");document.head.append(style);});
+ const target=host.getByRole("button",{name:"Updates",exact:true});await target.focus();const old=await target.elementHandle();
+ const measure=()=>target.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),nav=e.parentElement;return{focus:e===document.activeElement,full:g?.full,scroll:nav.scrollLeft,max:nav.scrollWidth-nav.clientWidth};});
+ if(mode==="deliberate offscreen"){const nav=await host.locator(".ap-segments").boundingBox();await p.mouse.move(nav.x+nav.width/2,nav.y+nav.height/2);await p.mouse.wheel(-800,0);await p.waitForFunction(()=>document.querySelector(".ap-segments").scrollLeft<=1);}
+ const before=await measure();assert.ok(before.focus&&(mode==="stationary"?before.full:!before.full),JSON.stringify(before));
+ await p.evaluate(()=>fx.panel.refresh());await p.waitForFunction(e=>!e.isConnected,old);await target.waitFor();await p.waitForFunction(()=>document.activeElement?.textContent==="Updates");
+ const after=await measure();console.log("APPS_TAB_REFRESH",JSON.stringify({mode,before,after}));assert.ok(after.focus&&(mode==="stationary"?after.full:!after.full),JSON.stringify(after));assert.ok(Math.abs(after.scroll-before.scroll)<=1,JSON.stringify({before,after}));assert.deepEqual(await calls(p,"call"),[]);
+});
+
+for(const dir of ["ltr","rtl"])test("Apps directory first tab switch retains selected marker "+dir,async t=>{
+ const p=await mount(t,320,180);await p.evaluate(()=>fx.panel.open());const host=p.locator(".apps-host");await host.getByText("Build status",{exact:true}).waitFor();
+ await p.evaluate(dir=>{document.documentElement.dir=dir;const style=document.createElement("style"),selectors=[".ap-panel",".ap-heading",".ap-segment",".ap-search input"];style.textContent=selectors.map(sel=>sel+"{font-size:"+parseFloat(getComputedStyle(document.querySelector(sel)).fontSize)*3+"px!important}").join("\n");document.head.append(style);},dir);
+ const tab=host.getByRole("button",{name:"Updates",exact:true});await tab.focus();const prior=await tab.evaluate(e=>e.parentElement.scrollLeft);assert.ok(Math.abs(prior)>10);await tab.press("Enter");
+ await p.waitForSelector('.ap-segment[aria-pressed="true"]:text-is("Updates")');await host.getByText("No shared updates yet.",{exact:true}).waitFor();
+ const after=await tab.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),nav=e.parentElement,r=e.getBoundingClientRect();return {full:g?.full,selected:e.getAttribute("aria-pressed"),scroll:nav.scrollLeft,previous:nav.scrollWidth-nav.clientWidth,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ console.log("APPS_FIRST_TAB",JSON.stringify({dir,prior,after}));assert.equal(after.selected,"true");assert.ok(after.full&&after.hit&&Math.abs(after.scroll-prior)<=1,JSON.stringify(after));assert.deepEqual(await calls(p,"call"),[]);
+});

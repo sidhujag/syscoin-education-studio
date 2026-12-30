@@ -1,4 +1,4 @@
-import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter } from "./ui.js";
+import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, readerBounds, fullyInReader, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
@@ -144,15 +144,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
   const offset=el=>el.getBoundingClientRect().top-(embedded?0:root.getBoundingClientRect().top);
   // Remember a position and an identifier, not the old list or its contents.
   // Only a fresh authorized page can supply the card or source on return.
-  function readingBounds(){
-    const r=root.getBoundingClientRect(),top=embedded?0:r.top+root.clientTop,left=embedded?0:r.left+root.clientLeft;
-    return {top:Math.max(0,top),bottom:Math.min(innerHeight,embedded?innerHeight:top+root.clientHeight),
-      left:Math.max(0,left),right:Math.min(innerWidth,embedded?innerWidth:left+root.clientWidth)};
-  }
-  function fullyVisible(el){
-    const r=el.getBoundingClientRect(),b=readingBounds();
-    return r.width>0&&r.height>0&&r.left>=b.left&&r.right<=b.right&&r.top>=b.top&&r.bottom<=b.bottom;
-  }
+  function readingBounds(){return readerBounds(embedded?null:root);}
+  function fullyVisible(el){return fullyInReader(el,embedded?null:root);}
   function readingFocus(el){
     const r=el.getBoundingClientRect(),b=readingBounds();
     return {fullyVisible:fullyVisible(el),offscreen:r.bottom<=b.top||r.top>=b.bottom,scroll:scroller.scrollTop};
@@ -510,7 +503,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     if(selection)box.append(node("p","task-caption","Link message #"+selection.id+". Links keep existing chat access."));
     if(!data.items.length)box.append(node("p","task-empty",page.search?"No matching tasks. Try a shorter title or exact ID.":
       filter&&!page.path.length&&!data.before?"No assignments or submissions recorded yet.":"No tasks on this page."));
-    const grid=node("div","task-cards");
+    const grid=node("div","task-cards"),projections=[];
     for(const card of data.items){
       const item=button(null,()=>selection?link(card,selection,true,anchor(item),item):
         load({item:card.key,parent:page,anchor:anchor(item)}),"task-card");
@@ -523,7 +516,19 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       if(selection&&card.historical)item.disabled=true;
       if(selection&&!card.historical)item.append(node("span","task-choose","Link here"));
       grid.append(item);
+      if(!page.search){
+        const keyLabel=item.firstElementChild.firstElementChild;
+        const parts=[...item.querySelectorAll(".task-byline > :not(time), :scope > strong, :scope > .task-choose")].map(el=>el.textContent);
+        projections.push({id:card.key,keyLabel,parts});
+      }
     }
+    // Exact task keys distinguish otherwise identical visible task cards.
+    // Relative age can converge during a clock-only read, so it cannot
+    // distinguish a stable task identity. Unique remaining labels stay compact.
+    const marks=identitySuffixes(projections,row=>row.parts.join(" "),row=>row.id,{
+      labels:(row,mark)=>[[line(row.parts[0],mark),...row.parts.slice(1)].join(" ")]
+    });
+    for(const row of projections)if(marks.has(row.id))row.keyLabel.textContent=line(row.parts[0],marks.get(row.id));
     box.append(grid);
     const path=page.path;
     controls(box,path.length?{...page,path:path.slice(0,-1)}:null,
@@ -1833,13 +1838,33 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       if(!links.size&&!row.tasks?.length)continue;
       const active=document.activeElement;
       let next=null;
-      for(const ref of (row.tasks||[]).slice().reverse()){
+      const refs=(row.tasks||[]).map(ref=>({...ref,id:ref.key}));
+      // Distinct authored titles can share the same clipped prefix. Give
+      // every choice in a multi-link message its exact visible destination.
+      const initial=refs.length>1?new Map(refs.map(ref=>[ref.key,ref.key])):new Map();
+      const marks=identitySuffixes(refs,ref=>ref.title,ref=>ref.key,{initial});
+      for(const ref of refs.reverse()){
         const key=row.id+":"+ref.key;
-        const chip=links.get(key)||button(ref.title,()=>postTask(chip,ref.key),"linked-task");
+        const mark=marks.get(ref.key),title=authoredDisplayName(ref.title),label=line(title,mark);
+        const chip=links.get(key)||button(label,()=>postTask(chip,ref.key),"linked-task");
         links.delete(key);
         chip.dataset.workTrigger=key;
-        if(chip.textContent!==ref.title)chip.textContent=ref.title;
-        chip.title="Open task · "+ref.title;
+        if(mark){
+          let titleText=chip.querySelector(":scope > .linked-task-title"),keyText=chip.querySelector(":scope > .linked-task-key");
+          if(!titleText||!keyText){
+            titleText=node("span","linked-task-title",title);keyText=node("small","linked-task-key",mark);
+            chip.replaceChildren(titleText,keyText);
+          }else{
+            if(titleText.textContent!==title)titleText.textContent=title;
+            if(keyText.textContent!==mark)keyText.textContent=mark;
+          }
+          chip.ariaLabel=label;
+        }else{
+          if(chip.firstElementChild||chip.textContent!==label)chip.textContent=label;
+          chip.removeAttribute("aria-label");
+        }
+        chip.classList.toggle("linked-task-identity",!!mark);
+        chip.title="Open task · "+label;
         if(!chip.parentNode||chip.nextSibling!==next)article.insertBefore(chip,next);
         next=chip;
       }

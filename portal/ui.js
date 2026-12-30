@@ -223,6 +223,18 @@ export function rememberPosition(box,{requireAnchor=false}={}){
   };
 }
 
+// Exact layout viewport and optional single reader client box. Unlike
+// elementPlacement, this does not include other ancestors or a tolerance.
+export function readerBounds(pane){
+  const r=pane?.getBoundingClientRect(),top=r?r.top+pane.clientTop:0,left=r?r.left+pane.clientLeft:0;
+  return {top:Math.max(0,top),bottom:Math.min(innerHeight,r?top+pane.clientHeight:innerHeight),
+    left:Math.max(0,left),right:Math.min(innerWidth,r?left+pane.clientWidth:innerWidth)};
+}
+export function fullyInReader(control,pane){
+  const r=control.getBoundingClientRect(),b=readerBounds(pane);
+  return r.width>0&&r.height>0&&r.top>=b.top&&r.bottom<=b.bottom&&r.left>=b.left&&r.right<=b.right;
+}
+
 // A focused control can still be deliberately clipped or scrolled out of
 // view. Capture its placement against every scrollport and the visual viewport
 // before replacing it; only reveal a previously fully visible owned control.
@@ -647,6 +659,14 @@ export function memberDisambiguators(people,context=[],reserved=[]){
       [p.name,full].filter(Boolean).join(", "),line(p.name,full||memberRole(p))];
   }});
   return new Map(members.map(p=>[p.id,detail(p,marks.get(p.id))]).filter(([,label])=>label));
+}
+// The roster's live status is independent of its exact display labels.
+// Keep one ordered snapshot of only the fields the label projection reads.
+export function projectMemberLabels(people,previous){
+  const members=[...people],fields=members.map(({id,name,role,sector})=>[id,name,role,sector]);
+  if(previous&&fields.length===previous.fields.length&&fields.every((row,i)=>
+    row.every((value,j)=>Object.is(value,previous.fields[i][j]))))return previous;
+  return {fields,labels:memberDisambiguators(members)};
 }
 export function memberIdentity(person,detail){
   const role=memberRole(person);
@@ -1151,7 +1171,8 @@ function fitMention(list,option,prefix,preview,height){
   return present()&&!repeated(preview.textContent)||list.childElementCount>1&&reserve();
 }
 export function matchesMember(p,term){
-  if(term.trim()===p.id)return true;
+  const query=term.trim();
+  if(query===p.id||typeof term==="string"&&query==="")return true;
   const searchable=memberSearchText([p.name,p.role,departmentName(p.sector)].join(" "));
   return memberSearchText(term).trim().split(/\s+/u).every(word=>searchable.includes(word));
 }

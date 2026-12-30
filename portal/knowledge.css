@@ -131,6 +131,9 @@
 #knowledge .kb-report{margin-top:12px;background:#101b17;padding:13px 15px;border-radius:12px}
 #knowledge .kb-report .kb-text{font-size:14px;margin:6px 0}
 #knowledge .kb-reason{margin-top:8px;font-weight:500;unicode-bidi:plaintext}
+/* These authored paragraphs already choose their own bidi direction.
+   Align to that reading start rather than the fixed chrome alignment. */
+#knowledge :is(.kb-card strong,.kb-summary,#knowledge-detail h3,.kb-text,.kb-reason){text-align:start}
 #knowledge .kb-info{margin-bottom:12px}
 #knowledge .kb-inline:not(:empty){padding:6px 0 8px;font-size:13px;color:#cdddd6}
 #knowledge .kb-inline .kb-evidence{margin:0;padding:8px 0 0}
@@ -160,9 +163,21 @@
 /* In a short, single-column reader the enlarged header can consume the
    entire reading aperture. Keep its accessible name but prioritize evidence. */
 @media(max-height:220px){
+  @container library (width < 8em){
+    #knowledge:not(.kb-selected) #knowledge-title{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    #knowledge:not(.kb-selected) #knowledge-title svg{display:none}
+  }
   @container library (width > 374px) and (width <= 740px){
     #knowledge.kb-selected #knowledge-title{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
     #knowledge.kb-selected #knowledge-refresh{margin-inline-start:auto}
+  }
+}
+/* At an even narrower width the enlarged Browse heading can also consume
+   a 240px reader. Keep its full accessible name and one visible title line. */
+@media(max-height:280px){
+  @container library (width < 6em){
+    #knowledge:not(.kb-selected) #knowledge-title{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    #knowledge:not(.kb-selected) #knowledge-title svg{display:none}
   }
 }
 @media(max-width:700px){

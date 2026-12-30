@@ -1,4 +1,4 @@
-import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
+import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { communityPanel } from "./community.js";
 import { chatPanel, roleGuidance, messageSize, checkChannelButton } from "./chat.js";
@@ -23,6 +23,7 @@ let session, state, config, view="team", filter="", selected=null, currentUser, 
 let tick,viewRead,version=0,refreshNumber=0,pendingPost=null;
 let sessionTimer;
 let roster=new Map(), reportsByManager=new Map(), rosterLabels=new Map();
+let rosterLabelProjection;
 const branchChoices=new Map();
 const operatingRoster=()=>session?.team_board===true&&hasRail();
 const directReports=id=>reportsByManager.get(id)||[];
@@ -732,7 +733,7 @@ function clean(){
   notice();
   returnMemberFocus=null;
   board.clear();onlyWorking=false;
-  branchChoices.clear();reportsByManager.clear();rosterLabels.clear();rosterMode="hierarchy";teamRendered=directoryRendered=null;sharedRowsRendered.clear();
+  branchChoices.clear();reportsByManager.clear();rosterLabels.clear();rosterLabelProjection=undefined;rosterMode="hierarchy";teamRendered=directoryRendered=null;sharedRowsRendered.clear();
   viewRead?.abort();
   stream.stop();closeChannels();rail.clear();
   decisions.close();
@@ -1191,6 +1192,22 @@ function departmentControls(){
     host.replaceChildren(...controls);
   if(menu&&(host.value!==filter||host.dataset.group!==filter))host.dataset.group=host.value=filter;
 }
+// A native Tab may stop on a sliver of a filter in the compact strip.
+// Reveal only fresh keyboard navigation, not a passive focus restoration.
+document.addEventListener("keydown",event=>{
+  if(!event.isTrusted||event.key!=="Tab"||event.altKey||event.ctrlKey||event.metaKey)return;
+  const filters=$("filters");
+  if(filters.scrollWidth<=filters.clientWidth)return;
+  const reveal=({target})=>{
+    if(event.defaultPrevented||target.parentElement!==filters||!target.matches("button:focus-visible"))return;
+    const bounds=filters.getBoundingClientRect(),r=target.getBoundingClientRect();
+    if(!r.width||r.width>bounds.width)return;
+    const delta=r.left<bounds.left?Math.floor(r.left-bounds.left):r.right>bounds.right?Math.ceil(r.right-bounds.right):0;
+    if(delta)filters.scrollBy({left:delta,behavior:"instant"});
+  };
+  filters.addEventListener("focusin",reveal,{once:true});
+  setTimeout(()=>filters.removeEventListener("focusin",reveal),0);
+});
 narrowRoster.addEventListener("change",()=>{
   if(!teamEnabled||!state)return;
   const anchor=teamDirectoryFocus();
@@ -1222,9 +1239,10 @@ function listRow(key,p,title,when){
 // its index in the newly sorted list.
 const sharedRowsRendered=new Map(),viewerSharedMarks=new WeakMap();
 function sharedAge(row,at){
-  const age=row.lastElementChild,label=elapsed(at);
-  if(age.textContent===label)return false;
-  age.textContent=label;return true;
+  // Keep the same text node when it is the reader's scroll anchor.
+  const age=row.lastElementChild.firstChild,label=elapsed(at);
+  if(age.data===label)return false;
+  age.data=label;return true;
 }
 // The public viewer rows have no mutable controls. Reuse exact unchanged
 // display projections and update the relative time independently.
@@ -1706,7 +1724,6 @@ function resetThread(){
   channelPress=null;
   $("group-status").hidden=true;$("group-status").replaceChildren();
   inboxTarget=null;pageTrail=[];inbox.release();
-  text("reply-hold","");
   stopWatching();
   waitingRoster=null;
   voice.select(null);
@@ -1896,7 +1913,6 @@ function retireChannelPage(){
   $("manage-group").hidden=true;
   text("description","Unavailable");
   text("sector","");
-  text("reply-hold","");
   $("send").hidden=$("pages").hidden=$("audience").hidden=true;
   setChannelPost(false);
   // Preserve an existing pager's keyboard handoff to Retry.
@@ -1958,7 +1974,7 @@ function acceptThreadStatus(group,status){
   // a draft is awaiting member review. Leave that review and its focus alone.
   if(!waitingRoster){
     keepChannelActionVisible();
-    groupStatus(group,[]);
+    groupStatus(group);
   }
   refreshChannelActions();
   setChannelPost(false);
@@ -2181,7 +2197,7 @@ function focusChannelDetails(){
   const panel=$("chat-side");
   panel.tabIndex=-1;panel.focus({preventScroll:true});
 }
-function groupStatus(group,paused){
+function groupStatus(group){
   const box=$("group-status"),s=group.status;
   // The owner is part of the audience, but never an additional recipient.
   const total=1+group.members.length+(group.people?.length||0);
@@ -2196,7 +2212,7 @@ function groupStatus(group,paused){
   if(replaced&&receipt!==channelChanges.get("group:"+group.id)?.receipt)text("receipt","");
   const labels=[s.concluded?"Concluded":s.stale?"Stale":"",s.archived?"Archived":""].filter(Boolean);
   if(labels.length)$("sector").textContent+=" · "+labels.join(" · ");
-  const waiting=s.waiting?.filter(id=>!paused.includes(id)).map(memberCaption).join(", ");
+  const waiting=s.waiting?.map(memberCaption).join(", ");
   const info=[waiting?"Waiting for "+waiting+".":"",s.reason,
     !s.concluded&&s.agreed?s.agreed+" of "+s.total+" agreed to end this channel.":""].filter(Boolean).join(" ");
   const signature=JSON.stringify([group.id,group.revision,s,info,!!messageCursor]);
@@ -2352,7 +2368,7 @@ function drawAudience(list){
   // clamp the reader to the end of an intermediate, shorter member list.
   const description=$("description"),names=recipients.length?recipientList(recipients):document.createTextNode("No current members");
   if(!description.firstChild?.isEqualNode(names))description.replaceChildren(names);
-  groupStatus(next,list.reply_holds||[]);
+  groupStatus(next);
   $("manage-group").hidden=false;
   $("manage-group").onclick=()=>picker.open(next);
   if(returnChannel===list.thread&&owner()&&!busy){returnChannel=null;picker.open(next,"people");}
@@ -2469,7 +2485,8 @@ function adoptRoster(next){
   state=next.founder_pending?{...next,members:[]}:next;
   if(teamTask&&!teamTaskAllowed())closeTeamTask();
   roster=new Map(state.members.map(p=>[p.id,p]));
-  rosterLabels=memberDisambiguators(roster.values());
+  rosterLabelProjection=projectMemberLabels(roster.values(),rosterLabelProjection);
+  rosterLabels=rosterLabelProjection.labels;
   // A conversation read may have rendered before this authoritative roster.
   // Reconcile only the already opened and confirmed exact pair, never an
   // unselected, closed or still-loading historical source.
@@ -3361,7 +3378,6 @@ function drawMessages(list,auth=session){
   if(!thread&&(list.role_brief||!messageCursor))guidance.draw(list.role_brief);
   if(thread)drawAudience(list);
   else inspection.show(person?.independent?selected:null);
-  const paused=list.reply_holds||[];
   if(!thread){
     // Independent agents have no hosted preference record. Their own permission
     // comes from this private read, separately from any Calendar invitation.
@@ -3377,10 +3393,6 @@ function drawMessages(list,auth=session){
       voice.select(voiceAllowed()?{...person,avatar,voiceProvider,voiceTransport:list.voice_transport}:null);
     memberStatus();
   }
-  const people=paused.length>2?paused.length+" members":paused.map(memberCaption).join(" and ");
-  const note=paused.length?"Chat replies from "+people+" are paused."+
-    " Check the existing reply history separately from current agent activity.":"";
-  if($("reply-hold").textContent!==note)text("reply-hold",note);
   if(!thread)drawMeet(list.meet);
   chat.previews(person?.independent&&list.media_previews);
   refreshComposer();

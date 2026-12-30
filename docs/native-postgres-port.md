@@ -7,8 +7,10 @@ This draft records an earlier port. Its references to personal PostgreSQL images
 unconverted domain SQL and test scaffolding. Local milestones are not a whole
 gate. There is no second shared production storage mode or SQLite-to-PG data
 migration; a new Studio initializes its native schema on PostgreSQL. Self-host
-uses the same contract. Reject any unsupported shared format rather than
-silently importing or starting another workspace.
+uses the same contract. Native format 6 is required after removal of retired
+hosted scheduling and service fields. Reject an unsupported shared format
+before identity, vault or workspace initialization; never silently migrate or
+start another workspace.
 
 ## Contract
 
@@ -143,7 +145,7 @@ org_app_forms.py org_app_results.py org_appearance.py org_appearance_render.py o
 org_attendance.py org_briefs.py org_capacity.py org_cases.py org_channel_media.py org_ci_followup.py
 org_coding.py org_community.py org_compute.py org_contributor.py org_conversation.py
 org_conversations.py org_coordination.py org_correspondence.py org_cost_sources.py org_decisions.py
-org_delivery.py org_developers.py org_dialogue.py org_directory.py org_dispatch.py
+org_delivery.py org_developers.py org_dialogue.py org_directory.py
 org_distribution.py org_economy.py org_email_invites.py org_empty_archives.py org_engineering.py
 org_enrollment_signup.py org_episodes.py org_evidence.py org_experiments.py org_exposure.py
 org_fleet.py org_formation.py org_grants.py org_group_sources.py org_growth.py org_improve.py

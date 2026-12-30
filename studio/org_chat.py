@@ -346,17 +346,11 @@ def empty_or(table, predicate):
 
 
 def replay_filter(db, *, guard_empty=False):
-    """SQL for model-facing events e. Owner DM history keeps the original service answer.
-
-    A result may only return to a model through the checked service receipt path.
-    Match the recorded event, never a message's wording or title.
-    """
-    tables={name for name in ("org_service_requests","org_private_exchanges","org_voice_followups") if db.table_exists(name)}
+    """SQL for model-facing events e, matching exact recorded sources, not message wording."""
+    tables={name for name in ("org_private_exchanges","org_voice_followups") if db.table_exists(name)}
     def allowed(table, condition):
         return " AND "+(empty_or(table,condition) if guard_empty else condition)
     extra=""
-    if "org_service_requests" in tables:
-        extra+=allowed("org_service_requests","e.id NOT IN (SELECT report FROM org_service_requests WHERE report IS NOT NULL)")
     if "org_private_exchanges" in tables:
         extra+=allowed("org_private_exchanges","e.id NOT IN (SELECT event FROM org_private_exchanges)")
     if "org_voice_followups" in tables:
@@ -388,7 +382,6 @@ _HELD_BODY = "This message is awaiting source review."
 def history(db, now, thread, before=None, *, owner=False, root=None, owner_display=None):
     parts = thread.split(":")
     meta = {}
-    paused = None
     if len(parts)==2 and parts[0]=="group" and re.fullmatch("[1-9][0-9]{0,17}",parts[1]):
         meta = _group(db,int(parts[1]))
         meta["members"] = [r[0] for r in db.execute("""SELECT c.member_id FROM org_chat_members c JOIN org_members m ON m.id=c.member_id
@@ -430,10 +423,9 @@ def history(db, now, thread, before=None, *, owner=False, root=None, owner_displ
     if meta:
         from . import org_groups
         first=items[-1]["id"] if more else 0
-        group=org_groups.groups(db,now,[meta["id"]],owner_chat=owner)[meta["id"]]
+        group=org_groups.groups(db,now,[meta["id"]])[meta["id"]]
         original=meta["title"]
         meta.update(title=group["title"],status=group["status"])
-        paused=group.get("reply_holds")
         changes=[] if head else _changes(db,meta["id"],first,before)+org_groups.markers(db,meta["id"],first,before)
         meta["changes"]=sorted(changes,key=lambda c:(c["after_event"],c["revision"],c["created_at"]))
     displayed = items + [head] if head else items
@@ -480,12 +472,7 @@ def history(db, now, thread, before=None, *, owner=False, root=None, owner_displ
     if head:
         page["root"]=head
     if owner:
-        from . import org_dispatch
-        if parts[0]=="dm" and store.settings(db)["enabled"]:
-            paused=[r["member_id"] for r in org_dispatch.held(db,now) if r["member_id"]==parts[1]]
         page["owner"]=suggestion(db,page,before)
-        if paused:
-            page["owner"]["reply_holds"]=sorted(paused)
     return page
 
 

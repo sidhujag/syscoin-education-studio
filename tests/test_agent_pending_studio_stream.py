@@ -10,12 +10,24 @@ from studio import agent_store, org_store, organization
 from tests.peer_workspace import peer_workspace
 
 
-def _separate(db, agent, config):
+def _separate(db, agent, config, *, combine=True):
     # Original independent source reads: exactly the same current bindings,
     # source predicates, chronological streams and projection.
     for source in attention.sources(config):
         if binding := attention._source_scope(db, agent, source):
             yield source, binding
+
+
+@contextmanager
+def _historical_stream():
+    # Freeze the original independent pending-source baseline. Its boolean
+    # predicates did not seek the new source expression index.
+    shared_source = attention._shared_source
+    def predicate(source, *, indexed=False):
+        return shared_source(source, indexed=False)
+    with patch.object(attention, "_pending_sources", _separate), \
+         patch.object(attention, "_shared_source", predicate):
+        yield
 
 
 def _measure(agent):
@@ -63,7 +75,7 @@ class PendingStudio(TestCase):
             self.assertEqual(agent_messages.catch_up(agent, team.transport), "caught_up")
 
             def compare():
-                with patch.object(attention, "_pending_sources", _separate):
+                with _historical_stream():
                     expected, old = _measure(agent)
                 actual, work = _measure(agent)
                 self.assertEqual(agent_store.encode(actual), agent_store.encode(expected))
@@ -115,7 +127,7 @@ class PendingStudio(TestCase):
                 config = dict(observation_sources=["studio_chat", "studio_callbacks"])
                 # The attention model receives the same first bounded exact
                 # page, including tie order, stamps and individual source IDs.
-                with patch.object(attention, "_pending_sources", _separate):
+                with _historical_stream():
                     expected = next(attention._pages(db, agent, config))
                 page = next(attention._pages(db, agent, config))
                 self.assertEqual(agent_store.encode(page), agent_store.encode(expected))
@@ -155,12 +167,14 @@ class PendingStudio(TestCase):
             with agent.store(write=True) as db:
                 db.execute("DROP INDEX arrival_observations_recent")
                 db.execute("DROP INDEX arrival_observations_pending")
+                db.execute("DROP INDEX arrival_observations_pending_order")
             legacy, old, work = compare()
             self.assertEqual(legacy, sparse)
             self.assertLessEqual(work, old+30)
             with agent.store() as db:
                 self.assertFalse(db.execute("""SELECT 1 FROM sqlite_master WHERE name IN
-                    ('arrival_observations_recent','arrival_observations_pending')""").fetchone())
+                    ('arrival_observations_recent','arrival_observations_pending',
+                     'arrival_observations_pending_order')""").fetchone())
             agent.pause()
             self.assertEqual(agent.observations(), dict(items=[], pending=0, more=False))
             team.service.swarm.org_api_request.assert_not_called()

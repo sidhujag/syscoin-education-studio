@@ -313,7 +313,7 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
         if owner and source == "local":
             from . import agent_session_controls as controls
             if method in controls.METHODS:
-                return controls.use(agent,entry,purpose,arguments,operation,current=current)
+                return controls.use(agent,entry,purpose,arguments,operation,current=current,before_submit=before_submit)
         transport = _transport(agent, transport)
         row = _pin(agent, transport, entry, purpose, arguments, operation, current)
         kind = json.loads(row["binding"])["kind"]

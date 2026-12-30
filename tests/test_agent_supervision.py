@@ -2,6 +2,7 @@
 import json
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,actual_functions
 
 from fastapi.testclient import TestClient
 
@@ -26,7 +27,7 @@ class Supervision(TestCase):
         p.call(p.decision())
         p.service.config.origin,p.service.config.alias = "https://sample.invalid",""
         self.http = self.enterContext(TestClient(cloud.routes(p.service),base_url=p.service.config.origin))
-        self.model = self.enterContext(patch.object(agent_models,"complete"))
+        self.model = self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture))
         self.sent = []
 
     def send(self,packet):
@@ -96,8 +97,8 @@ class Supervision(TestCase):
         prompt = json.loads(self.model.call_args.args[1])
         self.assertEqual(set(prompt["shared_uses"]),{"grant:1","event:1"})
         self.assertEqual(set(prompt),{"member","objective","shared_uses"})
-        choices = self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"]
-        self.assertEqual(set(choices),{"skip","event:1","grant:1"})
+        choices = actual_functions(self.model.call_args.kwargs)["restrict_resource"]["properties"]["target"]["enum"]
+        self.assertEqual(set(choices),{"event:1","grant:1"})
         for hidden in (FOCUS,"Owner's private note.","Private search phrase",cpu.PROGRAM,"signature","proof"):
             self.assertNotIn(hidden,str(prompt))
         # An unchanged remaining grant is not another decision. Board activity has its own cursor.

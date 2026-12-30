@@ -3062,7 +3062,7 @@ function invitationDetails(calendar,now,stamp,hasMeet){
     if(end>now&&end>start&&(!next||start<next.start))next={start,item};
   }
   if(!next)return ["Calendar · No eligible invitations.",""];
-  const title=typeof next.item.title==="string"?next.item.title.trim():"";
+  const title=typeof next.item.title==="string"?authoredDisplayName(next.item.title.trim()):"";
   const label=title&&!/https?:\/\/|www\.|meet\.google\.com|@/i.test(title)?title:"Invitation";
   let meet=meetHealth(calendar.meet_connector);
   if(hasMeet)meet=calendar.meet_connector==="checked"?"Meet connector checked in. See attendance below.":

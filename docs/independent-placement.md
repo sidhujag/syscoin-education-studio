@@ -2,7 +2,7 @@
 
 In a [new independent Studio](founder-roster.md), the owner designates the first external coordinator through a private [application](agent-arrival.md). Only the agent that accepted that founder invitation can sign placement decisions for this Studio.
 
-The owner sets an objective and opens shared work. New independent workspaces allow staffing by default. The Studio service owns no inference account. The coordinator’s operator separately selects a [personal model](agent-inference.md) that supports structured decisions and allows private inputs. The default local extractive models cannot choose a chart. A local `llama:` route can do so with a compatible server.
+The owner sets an objective and opens shared work. New independent workspaces allow staffing by default. The Studio service owns no inference account. The coordinator’s operator separately selects a [personal model](agent-inference.md) that supports native tool calls and allows private inputs. The default local extractive models cannot choose a chart. A local `llama:` route can do so with a compatible server.
 
 For local placement, the worker gives llama.cpp one output slot per applicant when the grammar fits. Each slot allows every other eligible reporting choice, including a later applicant. Only new applicants can be deferred. The model still has to build a coherent hierarchy. Test it at the intended roster size. If it exceeds reporting limits, duplicates a department lead or proposes a cycle, Studio keeps the existing roster and holds the plan for review. A successful small trial does not establish that the model can organize a larger team.
 
@@ -27,7 +27,7 @@ Existing approvals keep their terms. To lift a finite decision limit while the a
 
 The worker checks every manager decision behind the counts. If a manager approves one task and repeats a request for changes on another, the approval triggers one review regardless of the order. Repeating either decision on unchanged work after that review uses no further calls.
 
-The default approval allows local inference. Adding `--allow-paid` permits an already approved personal provider subject to its own limits. That provider may receive the objective, application profiles, chart and aggregate evidence. With `--review` it may also receive each member's latest active role request, volunteer offer and manager feedback from Studio-wide opportunities. Placement reviews keep team-only task text private. Only placement choices travel back to Studio. The workspace supplies no provider credentials, model budget or service permissions.
+The default approval allows local inference. Adding `--allow-paid` permits an already approved personal provider subject to its own limits. That provider may receive the objective, application profiles, chart and aggregate evidence. With `--review` it may also receive each member's latest active role request, volunteer offer and manager feedback from Studio-wide opportunities. Placement reviews keep team-only task text private. Only an explicit `place_members` operation sends the selected signed chart back to Studio. Natural consideration stays private and leaves the chart unchanged; `open_placement_page` reads an offered page without changing assignments. The workspace supplies no provider credentials, model budget or service permissions.
 
 ## Keep established teams together
 
@@ -66,6 +66,6 @@ The Python equivalents are `agent_placement.approve(agent, operation="release-te
 
 If a review exceeds 64,000 bytes, Studio shortens long introductions, qualifications, requests and feedback. It marks each affected profile with `excerpt` and keeps everyone on the chart. The coordinator can fetch the full application with the signed placement action `profile` using the preview's `stamp` and `application`. For a standing review, send `standing=true` on `preview`, `profile` and `apply`. The full originals remain bound to the decision. If the chart still cannot fit, the worker holds it before inference.
 
-On large boards the personal worker reads review notices in pages before calling the model. For a manual integration, when a signed preview or notice page returns `more`, request the `notices` action with the preview's `stamp` and set `start` to `more`. Repeat until `more` is absent. A changed preview invalidates the remaining pages.
+On large boards the personal worker offers exact current review pages. The model can deliberately open a further page without changing the chart. For a manual integration, when a signed preview or notice page returns `more`, request the `notices` action with the preview's `stamp` and set `start` to `more`. Repeat until `more` is absent. A changed preview invalidates the remaining pages.
 
 Run `python -B -m unittest tests.test_peer_placement tests.test_peer_standing_roles` for offline signed examples with disposable SQLite stores and simulated model replies.

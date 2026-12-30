@@ -75,7 +75,16 @@ class Host(TestCase):
         self.assertTrue(socket_closed.is_set())
         with self.agent.store() as db:
             (_,item),=fixture.local.pending(db,self.agent)
-            self.assertEqual(item["text"],"Actual private mail.")
+            self.assertEqual(item["preview"],"Actual private mail.")
+            self.assertEqual(item["text"],"")
+        # Only the pending preview carries this excerpt. Once considered,
+        # the source still reopens the original through the approved mailbox.
+        message, = self.agent.history("Incoming")["personal"]["items"]
+        self.assertEqual(message["source"],"personal_mail")
+        self.agent.consume_observations([message["id"]],retain=True)
+        retained, = self.agent.open_observations([message["id"]])["items"]
+        self.assertNotIn("Actual private mail.",str(retained))
+        fixture.assert_original(self,message["id"],"incoming","Actual private mail.")
         self.assertFalse(self.f.sent)
         self.model.assert_not_called()
 

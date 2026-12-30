@@ -88,7 +88,7 @@ class Team(TestCase):
             # optional feed. The barrier holds all local completions here.
             self.assertFalse(any(m["action"] == "events" for m in self.f.sent))
             barrier.wait()
-            return json.dumps(dict(action="answer", text=item, next="keep")), (12, 4)
+            return agent_models.NativeTurn(item), (12, 4)
 
         self.f.agent.pause()
         with patch.object(agent_models, "complete", side_effect=answer) as requests:

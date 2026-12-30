@@ -46,7 +46,7 @@ class Text(TestCase):
         correction, _ = self.turn(CORRECTION, target=answer)
         current = self.worker.packet()
         self.assertIn(CORRECTION, str(current["message"]))
-        quoted, = [row for row in current["your_memory"]["your_previous_replies"] if row["id"] == answer]
+        quoted, = [row for row in current["your_memory"]["recent_dialogue"] if row["id"] == answer]
         self.assertEqual(quoted["basis"], "your past words only")
         self.gap()
         # The model's old lesson is historical, not a new owner assertion.

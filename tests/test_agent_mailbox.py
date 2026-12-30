@@ -7,6 +7,7 @@ from studio.agent_store import Slot
 from studio import agent_mailbox as local, agent_cloud, client_agentmail as org_mail, client_mail, agent_local
 from tests.activity_fixture import register_activity_drains, track_activity_reporters
 from tests.borrowed_fixture import setup_fixture
+from tests.native_work_fixture import NativeMemoryFixture
 from tests import test_agent_live as fixture
 
 
@@ -122,7 +123,7 @@ class Mailbox(TestCase):
         argv=[PARENT,"--mail"]
         with patch.object(agent_cloud,"deployment",side_effect=lambda:nullcontext(self.f.f.fleet)), \
                 patch.object(agent_arrival,"https",return_value=self.f.f.send), \
-                patch.object(agent_models,"complete",return_value=("Studio response.",(7,3))) as model:
+                patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,return_value=("Studio response.",(7,3))) as model:
             self.assertEqual(inbox.respond(argv,changes),["ready"])
             model.assert_not_called()
             self.assertEqual(inbox.take(),{PARENT:"all"})
@@ -159,7 +160,7 @@ class Mailbox(TestCase):
         argv=[PARENT,"--mail"]
         with patch.object(agent_cloud,"deployment",side_effect=lambda:nullcontext(self.f.f.fleet)), \
                 patch.object(agent_arrival,"https",return_value=self.f.f.send), \
-                patch.object(agent_models,"complete",return_value=("Studio response.",(7,3))) as model:
+                patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,return_value=("Studio response.",(7,3))) as model:
             with patch.object(local.Tools,"poll",side_effect=OSError("Mailbox unavailable")):
                 self.assertEqual(inbox.respond(argv,inbox.take()),["check slot"])
             model.assert_not_called()
@@ -1288,7 +1289,7 @@ class Mailbox(TestCase):
             agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=10,payer="own")
         self.agent.prefer(route)
         with patch.object(org_mail,"read",return_value=dict(account_id=INBOX,handle=INBOX,items=[incoming])) as read, \
-             patch.object(agent_models,"complete") as model, \
+             patch.object(agent_models,"complete",new_callable=NativeMemoryFixture) as model, \
              patch("studio.agent_peer_work.advance",return_value="idle"), \
              patch("studio.agent_placement.idle",return_value="idle"), \
              patch("studio.agent_anam_provision.coordinator",return_value="idle"), \
@@ -1345,7 +1346,7 @@ class Mailbox(TestCase):
             item,=json.loads(prompt)["local_observations"]
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                 consider=[dict(id=item["id"],retain=True)],mail_reply=dict(id=item["id"],text=reply))),(40,12)
-        with patch.object(agent_models,"complete",side_effect=choose) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose) as model:
             self.assertEqual(self.agent.run()["state"],"completed")
             self.assertEqual(model.call_count,1)
         self.assertFalse(self.sent)
@@ -1459,7 +1460,7 @@ class Mailbox(TestCase):
                  if after_send else patch.object(local,"_reply_current",side_effect=OSError("read interrupted")))
         reply=json.dumps(dict(action="decline",text="No local action.",next="keep")),(9,3)
         with patch.object(agent_arrival,"report_activity",side_effect=report), \
-                patch.object(agent_models,"complete",return_value=reply) as model:
+                patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,return_value=reply) as model:
             with failure:
                 self.assertEqual(tick(),"check slot" if after_send else "help")
             self.assertEqual(states[-1],("unknown" if after_send else "waiting",True))
@@ -1693,7 +1694,7 @@ class Mailbox(TestCase):
             self.assertTrue(item["reply_allowed"])
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                 consider=[dict(id=item["id"],retain=True)],mail_reply=dict(id=item["id"],text=reply))),(40,12)
-        with patch.object(agent_models,"complete",side_effect=choose):
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose):
             self.assertEqual(self.agent.run()["state"],"completed")
         self.assertFalse(self.sent)
         with self.agent.store() as db:
@@ -1732,7 +1733,7 @@ class Mailbox(TestCase):
             item,=json.loads(prompt)["local_observations"]
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                 consider=[dict(id=item["id"],retain=True)],mail_reply=dict(id=item["id"],text="The next example uses Juniper."))),(40,12)
-        with patch.object(agent_models,"complete",side_effect=choose):
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose):
             self.assertEqual(self.agent.run()["state"],"completed")
         self.native["extracted_code"]="private"
         self.f.now+=121
@@ -1770,8 +1771,12 @@ class Mailbox(TestCase):
             row,=json.loads(prompt)["local_observations"]
             return json.dumps(dict(action="answer",text=private,next="keep",
                 consider=[dict(id=row["id"],retain=True)])),(40,12)
-        with patch.object(agent_models,"complete",side_effect=choose):
-            self.assertEqual(self.agent.run()["state"],"failed")
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose):
+            self.assertEqual(self.agent.run()["state"],"completed")
+        # A natural private thought is valid, but is never portable or sent.
+        with self.agent.store() as db:
+            receipt, = db.execute("SELECT state,scope,text FROM agent_model_runs")
+            self.assertEqual(tuple(receipt),("completed","private",private))
         with TemporaryDirectory() as directory:
             archive=Path(directory)/"copy"
             self.agent.export(archive)
@@ -1840,7 +1845,7 @@ class Mailbox(TestCase):
             self.assertEqual(data["local_observations"][0]["text"],item["text"])
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                    consider=[dict(id=data["local_observations"][0]["id"],retain=True)])),(40,12)
-        with patch.object(agent_models,"complete",side_effect=choose):
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose):
             self.assertEqual(self.agent.run()["state"],"completed")
         self.assertFalse(self.sent)
 
@@ -1894,11 +1899,12 @@ class Mailbox(TestCase):
             observed.extend(row["id"] for row in items)
             if len(observed)==1:
                 if paid_failure:
-                    return "invalid JSON",(40,12)
+                    return agent_models.NativeTurn("",dict(id="bad",name="manage_observations",
+                                                            arguments={"defer":[]})),(40,12)
                 if unknown:
                     raise OSError("Synthetic lost zero-priced model receipt.")
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",consider=[])),(40,12)
-        with patch.object(agent_models,"complete",side_effect=consider) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=consider) as model:
             self.assertEqual(attention.wake(a),"ready")
             with a.store() as db:
                 original_goal=db.execute("SELECT id FROM goals WHERE state='loop_ready'").fetchone()[0]

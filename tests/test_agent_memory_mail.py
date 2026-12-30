@@ -3,10 +3,11 @@ import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_arrival, agent_arrival_mail as inbox, agent_inference, agent_memory
+from studio import agent_arrival, agent_arrival_mail as inbox, agent_inference, agent_memory, agent_models
 from studio import org_store
 from tests.borrowed_fixture import setup_fixture
 from tests import strict_schema
+from tests.native_work_fixture import reflection_fields,actual_functions
 from tests import test_agent_mail_context as mail
 
 
@@ -67,7 +68,7 @@ class OwnerMemory(TestCase):
                 cards = json.loads(prompt)["your_memory"]["reminders"]
                 numbers = {r["thought"]:r["number"] for r in cards}
                 prior = [r["number"] for r in cards if r.get("thought")==f"My approach after visit {revision-1}."]
-                fields = options["schema"]["properties"]["reflection"]["properties"]
+                fields = reflection_fields(options)
                 self.assertNotIn("aspect",fields); self.assertNotIn("parents",fields)
                 draft = dict(topic="Access", insight=f"My approach after visit {revision}.", summary="",
                              importance="high", feeling="", performance=None, replaces=prior[0] if prior else 0,
@@ -109,7 +110,7 @@ class OwnerMemory(TestCase):
         offered=[]
         def identity_model(route,prompt,**kw):
             cards=json.loads(prompt)["your_memory"]["reminders"]
-            fields=kw["schema"]["properties"]["reflection"]["properties"]
+            fields=reflection_fields(kw)
             numbers={c.get("thought"):c["number"] for c in cards}
             refs=[numbers["I checked the Magnolia compiler."],numbers["The new check informs my working view."]]
             self.assertNotIn("aspect",fields); self.assertNotIn("parents",fields)
@@ -170,7 +171,7 @@ class OwnerMemory(TestCase):
         def proposal(route,prompt,**options):
             cards=json.loads(prompt)["your_memory"]["reminders"]
             numbers={r["thought"]:r["number"] for r in cards}
-            fields=options["schema"]["properties"]["reflection"]["properties"]
+            fields=reflection_fields(options)
             self.assertNotIn("aspect",fields); self.assertNotIn("parents",fields)
             offered.append([numbers[x] for x in lessons])
             draft=dict(topic="Access",insight="I should plan the route.",summary="",importance="high",
@@ -261,7 +262,7 @@ class OwnerMemory(TestCase):
         self.assertEqual(packet["message"],message)
         self.assertNotIn("Magnolia",str(packet))
         self.assertNotIn("Olivine",str(packet))
-        self.assertTrue(packet["your_memory"]["your_previous_replies"])
+        self.assertTrue(any(row["speaker"]=="you" for row in packet["your_memory"]["recent_dialogue"]))
         lesson,=actor.reflections("compiler")
         self.assertEqual(lesson["events"],[current])
         self.assertEqual(actor.open_observations([key])["items"],[])
@@ -466,12 +467,11 @@ class OwnerMemory(TestCase):
         self.model.return_value = offer("I'd keep the new schedule.")
         self.wake()
         turn = self.packet()
-        received = turn["your_memory"]["recent_dialogue"]
-        sent = turn["your_memory"]["your_previous_replies"]
-        self.assertEqual(len(received), 1)
-        self.assertNotIn("entrance", str(received))
-        self.assertLess(received[0]["id"], sent[0]["id"])
-        history = received + sent
+        history=turn["your_memory"]["recent_dialogue"]
+        self.assertNotIn("your_previous_replies",turn["your_memory"])
+        self.assertEqual(len(history),2)
+        self.assertNotIn("entrance",str(history[0]))
+        self.assertLess(history[0]["id"],history[1]["id"])
         self.assertEqual([line["speaker"] for line in history], ["owner","you"])
         self.assertEqual([line["basis"] for line in history],
                          ["participant statement", "your past words only"])
@@ -483,7 +483,9 @@ class OwnerMemory(TestCase):
     def test_first_fresh_case_reopens_signed_original_and_only_the_operator_sees_the_lesson(self):
         first = self.teach()
         c = self.c
-        strict_schema.check(self.model.call_args.kwargs["schema"])
+        self.assertIsNone(self.model.call_args.kwargs["schema"])
+        for schema in actual_functions(self.model.call_args.kwargs).values():
+            strict_schema.check(schema)
         self.assertEqual(c.actor.reflections("compiler")[0]["events"],[first])
         second = self.ask("What did we decide for the compiler?")
         self.model.return_value = offer("Magnolia is the target.", used=[2])
@@ -941,7 +943,7 @@ class OwnerMemory(TestCase):
             request=str(self.model.call_args)
             private.append(request)
             self.assertIn("your_memory",request)
-            self.assertIn("history",self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"])
+            self.assertIn("local_recall",actual_functions(self.model.call_args.kwargs))
         self.assertTrue(any("Olivine" in request for request in private))
         for text in (self.secret,"Olivine"):
             self.assertNotIn(text,str(self.c.requests("deliver")))
@@ -952,7 +954,8 @@ class OwnerMemory(TestCase):
         self.model.return_value = offer()
         self.wake()
         self.ask("Find the compiler decision.")
-        self.model.side_effect = [offer("Magnolia",action="history",lesson="Discard this preliminary guess."),
+        self.model.side_effect = [(agent_models.NativeTurn("Discard this preliminary guess.",dict(id="review-history",name="read_studio_history",
+                                      arguments={"selector":"Magnolia"})),(20,15)),
                                   mail.decision("answer","The target was Magnolia.")]
         self.wake("ready")
         self.assertFalse(self.c.actor.reflections())
@@ -976,7 +979,8 @@ class OwnerMemory(TestCase):
 
     def test_pages_do_not_persist_private_observations_even_when_the_model_wants_to(self):
         self.ask("Please check the current work.")
-        self.model.side_effect = [offer("",action="worklog",lesson="A guess about their private work."),
+        self.model.side_effect = [(agent_models.NativeTurn("A guess about their private work.",dict(id="read-worklog",name="read_worklog",
+                                      arguments={"selector":""})),(20,15)),
                                   mail.decision("answer","I checked the task list.")]
         self.wake("ready")
         self.wake()

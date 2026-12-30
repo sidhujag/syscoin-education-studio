@@ -52606,7 +52606,7 @@ for(const width of [320,1180])for(const mode of ["long","short","removed","failu
  if(mode==="long"&&width===320){await p.emulateMedia({forcedColors:"active",colorScheme:"dark"});await reader.evaluate(e=>e.style.setProperty("font-size",2*parseFloat(getComputedStyle(e).fontSize)+"px","important"));}
  if(mode==="short"){assert.equal(await reader.getAttribute("tabindex"),null);await p.keyboard.press("Tab");assert.ok(await save.evaluate(e=>e===document.activeElement));assert.deepEqual(files,[]);assert.deepEqual(posts,[]);return;}
  await p.waitForFunction(()=>{const e=document.querySelector('.shelf-work [role=region]');return e?.tabIndex===0;});
- assert.equal(await reader.getAttribute("aria-label"),"Text for "+state.rows[0].work.title);await p.keyboard.press("Tab");
+ const w=state.rows[0].work;assert.equal(await reader.getAttribute("aria-label"),"Text for "+w.title+" · Work #"+w.id+" · Revision "+w.version);await p.keyboard.press("Tab");
  const before=await reader.evaluate(e=>({focus:e===document.activeElement,visible:e.matches(":focus-visible"),y:e.scrollTop,limit:e.scrollHeight-e.clientHeight,outer:document.querySelector("#side-shared").scrollTop}));
  assert.ok(before.focus&&before.visible&&before.limit>0,JSON.stringify(before));
  const marked=await p.screenshot({animations:"disabled"});await reader.evaluate(e=>e.style.setProperty("outline-style","none","important"));const bare=await p.screenshot({animations:"disabled"});await reader.evaluate(e=>e.style.removeProperty("outline-style"));
@@ -54702,6 +54702,136 @@ test("Task reader · retain the exact visible key of a matching task "+width+" "
  }
  assert.deepEqual([...new Set(queries)],items.map(c=>c.key));
  assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+});
+
+// Independent synthetic mounted confirmation-pair/overflow evidence, no real grant.
+for(const jobs of [1,3])test("Independent CPU supplemental quoted prompt "+jobs,async t=>{
+ const f=await independentCPU(t,{width:320}),{p,box,compute,actor,server,posts}=f;
+ const second={actor:"external-two",name:"Ada to submit up to "+jobs+" numeric job"+(jobs===1?"":"s")+" on Red",scope:"b".repeat(64)};
+ actor.name="Ada";server.label="Red to submit up to "+jobs+" numeric job"+(jobs===1?"":"s")+" on Blue";
+ const other={...server,slot:"worker-blue",label:"Blue"};compute.actors.push(second);compute.hosts.push(other);
+ await p.click("#hosting-refresh");await box.locator('option[value="external-two"]').waitFor({state:"attached"});if(!await box.evaluate(el=>el.open))await box.locator(":scope > summary").click();
+ const select=box.locator("select"),allow=box.getByRole("button",{name:"Grant CPU access"});
+ const prompts=[];
+ for(const [a,h] of [[actor,server],[second,other]]){
+   await select.first().selectOption(a.actor);await select.last().selectOption(h.slot);
+   await box.getByLabel("Job limit").fill(String(jobs));await box.getByLabel("Minutes").fill("10");
+   p.once("dialog",d=>{prompts.push(d.message());return d.dismiss()});await allow.click();
+ }
+ assert.equal(prompts.length,2);assert.notEqual(...prompts);assert.ok(prompts[0].includes(JSON.stringify(actor.name))&&prompts[0].includes(JSON.stringify(server.label)));assert.ok(prompts[1].includes(JSON.stringify(second.name))&&prompts[1].includes(JSON.stringify(other.label)));assert.deepEqual(posts,[]);
+});
+for(const [width,dir] of [[320,"ltr"],[320,"rtl"],[568,"ltr"],[1180,"ltr"]])test("Independent CPU supplemental long labels "+width+" "+dir,async t=>{
+ const f=await independentCPU(t,{width}),{p,box,compute,actor,posts}=f;
+ actor.actor="member-"+"1".repeat(32);actor.name="Sam";const second={actor:"member-"+"2".repeat(32),name:"Sam\u115f",scope:"b".repeat(64)};compute.actors.push(second);
+ await p.evaluate(d=>document.documentElement.dir=d,dir);
+ await p.click("#hosting-refresh");await box.locator('option[value="'+second.actor+'"]').waitFor({state:"attached"});if(!await box.evaluate(el=>el.open))await box.locator(":scope > summary").click();
+ const select=box.locator("select").first();await select.selectOption(second.actor);await select.focus();
+ const selected=await select.evaluate(e=>({text:e.selectedOptions[0].text,body:document.documentElement.scrollWidth,width:innerWidth,r:e.getBoundingClientRect().toJSON(),label:e.parentElement.getBoundingClientRect().toJSON(),focused:e===document.activeElement,outline:getComputedStyle(e).outlineOffset,overflow:getComputedStyle(e.parentElement).overflow}));
+ console.log("CPU_LONG_LABEL",JSON.stringify({width,dir,selected}));
+ assert.ok(selected.text.includes(second.actor)&&selected.focused&&selected.body<=selected.width&&selected.r.left>=0&&selected.r.right<=selected.width&&selected.r.left>=selected.label.left-.5&&selected.r.right<=selected.label.right+.5,JSON.stringify(selected));
+ assert.ok((await box.innerText()).includes(selected.text));assert.equal(selected.outline,"-3px");assert.equal(selected.overflow,"clip");
+ second.name="Jay";await p.click("#hosting-refresh");await p.waitForFunction(()=>document.querySelector("#peer-compute select").selectedOptions[0]?.text==="Jay");assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale,dir] of [[320,180,3,"ltr"],[320,180,3,"rtl"],[568,180,3,"ltr"],[568,180,3,"rtl"],[1180,180,3,"ltr"],[1180,180,3,"rtl"],[1180,180,2,"ltr"],[1180,760,1,"ltr"]])test("Direct duplicate identity composer aperture "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width:1180});
+ const members=handlers.snapshot().members,eng=members.find(m=>m.id==="eng"),dev=members.find(m=>m.id==="dev-1");
+ Object.assign(eng,{name:"Alex Reed",role:"Reviewer",sector:"engineering",independent:true,portrait:null});Object.assign(dev,{name:eng.name,role:eng.role,sector:eng.sector,independent:true,portrait:null});
+ handlers.messages=member=>({member,items:[{id:81,member_id:member,body:"Fictional conversation.",created_at:now}]});
+ await open();await p.click("#team-people");await p.locator('#people [data-member="eng"]').press("Enter");await p.waitForSelector("#messages article");
+ assert.ok(await p.isHidden("#rail-toggle")&&await p.isHidden("#chat-side")&&await p.isHidden("#meet-notice")&&await p.isHidden("#meet-bar"));
+ assert.equal(await p.locator("#chat-member-key").textContent(),"eng");assert.equal(await p.getAttribute("#profile-toggle","aria-describedby"),"chat-member-key");
+ await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ const draft=p.locator("#draft");await draft.focus();await p.keyboard.type("BM");
+ const state=await draft.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),pos=elementPlacement(e),r=e.getBoundingClientRect(),s=getComputedStyle(e),post=document.getElementById("post"),z=post.getBoundingClientRect(),clip=pos.clip,inside=Math.min(r.bottom,clip.bottom)-Math.max(r.top,clip.top),canvas=document.createElement("canvas"),ctx=canvas.getContext("2d");ctx.font=s.font;const m=ctx.measureText(e.value),key=document.getElementById("chat-member-key"),q=new Range();q.selectNodeContents(key);const boxes=[...q.getClientRects()].filter(b=>b.width>0&&b.height>0);return {focus:e===document.activeElement,value:e.value,selection:[e.selectionStart,e.selectionEnd],rect:r.toJSON(),clip,inside,full:pos.full,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),font:s.font,lh:parseFloat(s.lineHeight),glyph:m.actualBoundingBoxAscent+m.actualBoundingBoxDescent,post:{rect:z.toJSON(),full:elementPlacement(post)?.full,hit:post.contains(document.elementFromPoint(z.left+z.width/2,z.top+z.height/2))},header:document.querySelector(".chat-head").getBoundingClientRect().height,chat:document.getElementById("chat").getBoundingClientRect().height,key:{text:key.textContent,description:document.getElementById("profile-toggle").getAttribute("aria-describedby"),boxes:boxes.map(b=>({rect:b.toJSON(),hit:key.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))}))}};});
+ console.log("DUPLICATE_PLAIN_COMPOSER",JSON.stringify({width,height,scale,dir,state}));assert.equal(state.value,"BM");assert.deepEqual(state.selection,[2,2]);
+ assert.ok(state.focus&&state.hit&&state.full&&state.inside+.5>=state.lh&&state.post.full&&state.post.hit&&state.key.boxes.length&&state.key.boxes.every(b=>b.hit),JSON.stringify(state));
+ for(let i=0;i<6&&!(await p.locator("#post").evaluate(el=>el===document.activeElement));i++)await p.keyboard.press("Tab");
+ const send=await p.locator("#post").evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),{full,rect:r}=elementPlacement(e);return {focused:e===document.activeElement,full,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};});
+ assert.ok(send.focused&&send.full&&send.hit,JSON.stringify(send));assert.equal(await draft.inputValue(),"BM");assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale,long=false] of [[1180,181,2],[1180,200,2],[1180,220,2],[1180,240,2],[1180,181,3],[1180,200,3],[1180,220,3],[1180,240,3],[600,180,2],[640,180,2],[600,180,3],[640,180,3],[1180,180,2,true],[1180,180,3,true],[600,180,3,true],[640,180,3,true],[1180,760,1,true]])test("Direct duplicate identity composer seams "+[width,height,scale,long].join(" "),async t=>{
+ const dir="ltr";const {p,open,handlers,posts}=await portal(t,{width:1180});
+ const members=handlers.snapshot().members,eng=members.find(m=>m.id==="eng"),dev=members.find(m=>m.id==="dev-1");
+ Object.assign(eng,{name:"Alex Reed",role:"Reviewer",sector:"engineering",independent:true,portrait:null});Object.assign(dev,{name:eng.name,role:eng.role,sector:eng.sector,independent:true,portrait:null});
+ const id=long?"operations-review-member-001":"eng";if(long){eng.id=id;dev.id="operations-review-member-002";dev.manager_id=id;}
+ handlers.messages=member=>({member,items:[{id:81,member_id:member,body:"Fictional conversation.",created_at:now}]});
+ await open();await p.click("#team-people");await p.locator('#people [data-member="'+id+'"]').press("Enter");await p.waitForSelector("#messages article");
+ assert.ok(await p.isHidden("#rail-toggle")&&await p.isHidden("#chat-side")&&await p.isHidden("#meet-notice")&&await p.isHidden("#meet-bar"));
+ assert.equal(await p.locator("#chat-member-key").textContent(),id);assert.equal(await p.getAttribute("#profile-toggle","aria-describedby"),"chat-member-key");
+ await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ const draft=p.locator("#draft");await draft.focus();await p.keyboard.type("BM");
+ const state=await draft.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),pos=elementPlacement(e),r=e.getBoundingClientRect(),s=getComputedStyle(e),post=document.getElementById("post"),z=post.getBoundingClientRect(),clip=pos.clip,inside=Math.min(r.bottom,clip.bottom)-Math.max(r.top,clip.top),canvas=document.createElement("canvas"),ctx=canvas.getContext("2d");ctx.font=s.font;const m=ctx.measureText(e.value),key=document.getElementById("chat-member-key"),q=new Range();q.selectNodeContents(key);const boxes=[...q.getClientRects()].filter(b=>b.width>0&&b.height>0);return {focus:e===document.activeElement,value:e.value,selection:[e.selectionStart,e.selectionEnd],rect:r.toJSON(),clip,inside,full:pos.full,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),font:s.font,lh:parseFloat(s.lineHeight),glyph:m.actualBoundingBoxAscent+m.actualBoundingBoxDescent,post:{rect:z.toJSON(),full:elementPlacement(post)?.full,hit:post.contains(document.elementFromPoint(z.left+z.width/2,z.top+z.height/2))},header:document.querySelector(".chat-head").getBoundingClientRect().height,chat:document.getElementById("chat").getBoundingClientRect().height,key:{text:key.textContent,description:document.getElementById("profile-toggle").getAttribute("aria-describedby"),boxes:boxes.map(b=>({rect:b.toJSON(),hit:key.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))}))}};});
+ const name=await p.locator("#person").evaluate(e=>{const q=new Range(),n=e.firstChild,box=e.getBoundingClientRect(),glyphs=[];for(const m of n.data.matchAll(/\S/gu)){q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const r=q.getBoundingClientRect();glyphs.push({full:r.width>0&&r.height>0&&r.left>=box.left-.5&&r.right<=box.right+.5&&r.top>=box.top-.5&&r.bottom<=box.bottom+.5,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))});}return {text:e.textContent,rect:box.toJSON(),count:glyphs.length,full:glyphs.filter(g=>g.full).length,hit:glyphs.filter(g=>g.hit).length};});
+ console.log("DUPLICATE_SEAM",JSON.stringify({width,height,scale,long,state,name}));assert.equal(name.text,"Alex Reed");assert.ok(name.count>0&&name.full===name.count&&name.hit===name.count,JSON.stringify(name));assert.equal(state.value,"BM");assert.deepEqual(state.selection,[2,2]);
+ assert.ok(state.focus&&state.hit&&state.full&&state.inside+.5>=state.lh&&state.post.full&&state.post.hit&&state.key.boxes.length&&state.key.boxes.every(b=>b.hit),JSON.stringify(state));
+ for(let i=0;i<6&&!(await p.locator("#post").evaluate(el=>el===document.activeElement));i++)await p.keyboard.press("Tab");
+ const send=await p.locator("#post").evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),{full,rect:r}=elementPlacement(e);return {focused:e===document.activeElement,full,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};});
+ assert.ok(send.focused&&send.full&&send.hit,JSON.stringify(send));assert.equal(await draft.inputValue(),"BM");assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,key,dir] of [[320,180,false,"ltr"],[560,180,false,"ltr"],[561,180,false,"ltr"],[568,180,false,"rtl"],[1180,240,false,"ltr"],[1180,200,true,"ltr"],[800,200,true,"rtl"],[561,200,true,"ltr"]])test("Direct duplicate generated identity reading and editing "+[width,height,key,dir].join(" "),async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width:1180});const members=handlers.snapshot().members,eng=members.find(m=>m.id==="eng"),dev=members.find(m=>m.id==="dev-1");
+ const id="member-0123456789abcdef0123456789abcdef";Object.assign(eng,{id,name:"Alex Reed",role:"Reviewer",sector:"engineering",independent:true,portrait:null});Object.assign(dev,{id:"member-0123456789abcdef0123456789abcdee",name:eng.name,role:eng.role,sector:eng.sector,independent:true,portrait:null,manager_id:id});
+ handlers.messages=member=>({member,items:[{id:81,member_id:member,body:"Fictional conversation.",created_at:now}]});
+ await open();await p.click("#team-people");await p.locator('#people [data-member="'+id+'"]').press("Enter");await p.waitForSelector("#messages article");
+ assert.ok(await p.isHidden("#rail-toggle")&&await p.isHidden("#chat-side")&&await p.isHidden("#meet-notice")&&await p.isHidden("#meet-bar"));await p.setViewportSize({width,height:key?760:height});
+ await p.evaluate(dir=>{document.documentElement.dir=dir;const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));},dir);
+ const draft=p.locator("#draft");await draft.focus();await p.keyboard.type("B");
+ if(key){await p.evaluate(height=>{Object.defineProperties(visualViewport,{height:{configurable:true,value:height},offsetTop:{configurable:true,value:0}});visualViewport.dispatchEvent(new Event("resize"));},height);await p.waitForFunction(()=>document.getElementById("detail").classList.contains("keyboard"));}
+ const composer=()=>p.evaluate(async()=>{const {elementPlacement}=await import("/ui.js"),d=document.getElementById("detail"),e=document.getElementById("draft"),post=document.getElementById("post"),f=elementPlacement(e),g=elementPlacement(post),r=f.rect,z=g.rect,b=d.getBoundingClientRect();return {value:e.value,selection:[e.selectionStart,e.selectionEnd],draftFocus:e===document.activeElement,sendFocus:post===document.activeElement,full:f.full&&g.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))&&post.contains(document.elementFromPoint(z.x+z.width/2,z.y+z.height/2)),inside:Math.min(r.bottom,f.clip.bottom)-Math.max(r.top,f.clip.top),line:parseFloat(getComputedStyle(e).lineHeight),frame:b.toJSON(),scroll:d.scrollTop,limit:d.scrollHeight-d.clientHeight};});
+ await p.keyboard.type("M");const before=await composer();assert.ok(before.draftFocus&&before.full&&before.hit&&before.inside+.5>=before.line&&before.frame.bottom<=height+.5,JSON.stringify(before));assert.equal(before.value,"BM");assert.deepEqual(before.selection,[2,2]);
+ const lineRects=()=>p.evaluate(async()=>{const {elementPlacement}=await import("/ui.js"),d=document.getElementById("detail"),b=d.getBoundingClientRect();return ["person","chat-member-key"].flatMap(id=>{const e=document.getElementById(id),n=e.firstChild,clip=elementPlacement(e)?.clip||{top:b.top,bottom:b.bottom,left:b.left,right:b.right};const rows=[];for(const m of n.data.matchAll(/\S/gu)){const q=new Range();q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const r=q.getBoundingClientRect();let row=rows.find(x=>Math.abs(x.top-r.top)<1);if(!row){row={id,top:r.top,bottom:r.bottom,clip,rects:[]};rows.push(row);}row.rects.push({full:r.width>0&&r.height>0&&r.left>=clip.left-.5&&r.right<=clip.right+.5&&r.top>=clip.top-.5&&r.bottom<=clip.bottom+.5,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))});}return rows;});});
+ const wheel=async(delta)=>{const b=await p.locator("#detail").boundingBox();const d=await composer();await p.mouse.move(b.x+3,b.y+Math.min(8,b.height/2));await p.evaluate(({from,dir})=>{const port=document.getElementById("detail");window.duplicateWheel=false;port.addEventListener("wheel",e=>{if(e.isTrusted&&Math.sign(e.deltaY)===dir)port.addEventListener("scrollend",event=>{if(event.isTrusted&&dir*(port.scrollTop-from)>0)window.duplicateWheel=true;},{once:true});},{once:true,passive:true});},{from:d.scroll,dir:Math.sign(delta)});await p.mouse.wheel(0,delta);await p.waitForFunction(()=>duplicateWheel);};
+ const lines=await lineRects();let read=0;for(let i=0;i<lines.length;i++){
+  let line=(await lineRects())[i];if(!line.rects.every(r=>r.full&&r.hit)){const delta=line.top<line.clip.top?Math.floor(line.top-line.clip.top)-2:Math.ceil(line.bottom-line.clip.bottom)+2;await wheel(delta);line=(await lineRects())[i];}assert.ok(line.rects.length&&line.rects.every(r=>r.full&&r.hit),JSON.stringify(line));read++;
+ }
+ assert.equal(await p.locator("#chat-member-key").textContent(),id);assert.equal(await p.locator("#person").textContent(),"Alex Reed");assert.equal(await p.getAttribute("#profile-toggle","aria-describedby"),"chat-member-key");
+ const chosen=await composer();assert.ok(chosen.draftFocus&&chosen.value==="BM");assert.deepEqual(chosen.selection,[2,2]);await p.clock.fastForward(4100);const retained=await composer();assert.equal(retained.scroll,chosen.scroll);assert.ok(retained.draftFocus&&retained.value==="BM");
+ await p.keyboard.type("X");const after=await composer();console.log("DUPLICATE_GENERATED",JSON.stringify({width,height,key,dir,read,before,chosen,retained,after}));assert.ok(after.draftFocus&&after.full&&after.hit&&after.inside+.5>=after.line&&after.frame.bottom<=height+.5,JSON.stringify(after));assert.equal(after.value,"BMX");assert.deepEqual(after.selection,[3,3]);
+ for(let i=0;i<6&&!(await p.locator("#post").evaluate(e=>e===document.activeElement));i++)await p.keyboard.press("Tab");const send=await composer();assert.ok(send.sendFocus&&send.full&&send.hit,JSON.stringify(send));assert.equal(await draft.inputValue(),"BMX");assert.deepEqual(posts,[]);
+});
+
+for(const [width,dir,len] of [[320,"ltr",39],[561,"rtl",38],[568,"ltr",39],[1180,"rtl",39]])test("Corrected direction · active draft "+width,async t=>{
+ const scale=3;
+ const {p,open,handlers,posts}=await portal(t,{width:1180});
+ const members=handlers.snapshot().members,eng=members.find(m=>m.id==="eng"),dev=members.find(m=>m.id==="dev-1");
+ Object.assign(eng,{name:"Alex Reed",role:"Reviewer",sector:"engineering",independent:true,portrait:null});Object.assign(dev,{name:eng.name,role:eng.role,sector:eng.sector,independent:true,portrait:null});
+ const prefix=len===39?"member-":"human-",id=prefix+"abed20c593ba45cc830c247f0efa65d1";
+ eng.id=id;dev.id=prefix+"abed20c593ba45cc830c247f0dfa65d1";dev.manager_id=id;
+ handlers.messages=member=>({member,items:[{id:81,member_id:member,body:"Fictional conversation.",created_at:now}]});
+ await open();await p.click("#team-people");await p.locator('#people [data-member="'+id+'"]').press("Enter");await p.waitForSelector("#messages article");
+ assert.ok(await p.isHidden("#rail-toggle")&&await p.isHidden("#chat-side")&&await p.isHidden("#meet-notice")&&await p.isHidden("#meet-bar"));
+ assert.equal(await p.locator("#chat-member-key").textContent(),id);assert.equal(await p.getAttribute("#profile-toggle","aria-describedby"),"chat-member-key");
+ await p.setViewportSize({width,height:760});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ const draft=p.locator("#draft");await draft.focus();await p.keyboard.type("BM");
+ await p.evaluate(()=>{
+  Object.defineProperty(visualViewport,"height",{configurable:true,value:180});
+  visualViewport.dispatchEvent(new Event("resize"));
+ });
+ await p.waitForSelector("#detail.keyboard");
+ await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+ const key=p.locator("#chat-member-key");
+ const inspect=()=>p.evaluate(async()=>{
+  const {elementPlacement}=await import("/ui.js"),q=id=>document.getElementById(id),k=q("chat-member-key"),e=q("draft");
+  const r=q("detail").getBoundingClientRect(),rect=k.getBoundingClientRect();
+  return {rr:[r.y,r.bottom,q('detail').scrollTop,q('detail').scrollHeight],dpos:[e.getBoundingClientRect().top,e.getBoundingClientRect().bottom],focusVisible:e.matches(':focus-visible'),height:r.height,raw:k.textContent,label:k.getAttribute("aria-label"),tab:k.tabIndex,shown:k.innerText.trim(),scroll:k.scrollWidth-k.clientWidth,
+   collapsed:!!k.firstElementChild&&getComputedStyle(k.firstElementChild).display==="none",focus:document.activeElement?.id,
+   full:elementPlacement(e)?.full,send:elementPlacement(q("post"))?.full,hit:k.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2))};
+ });
+ const state=await inspect();console.log("APERTURE",width,JSON.stringify(state));
+
+ await p.waitForTimeout(500);const settled=await inspect();
+ await p.keyboard.press("ArrowLeft");await p.waitForTimeout(180);const nav=await inspect();
+ await p.keyboard.type("z");const typed=await inspect();
+ console.log("COLD_DRAFT",JSON.stringify({width,state,settled,nav,typed}));
+ assert.ok(typed.full&&typed.focus==="draft"&&typed.raw===id);
+ assert.equal(await draft.inputValue(),dir==="rtl"?"BMz":"BzM");assert.deepEqual(posts,[]);
+ assert.ok(settled.full&&settled.focus==="draft"&&nav.full,JSON.stringify({settled,nav}));
 });
 for(const [width,height,scale,dir] of [[320,340,1,"ltr"],[1180,340,1,"ltr"],[320,180,2,"ltr"],[320,180,2,"rtl"],[1180,240,2,"ltr"],[1180,240,2,"rtl"]])for(const mode of scale===1?["failure","update and removal"]:["update and removal"])
 test("Calendar manual tag keyboard selection · "+width+"x"+height+" "+scale+"x "+dir+" "+mode,async t=>{

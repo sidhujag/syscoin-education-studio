@@ -209,7 +209,7 @@ class Recipient(TestCase):
     def test_owner_structured_turn_does_not_change_and_addressed_group_can_choose(self):
         self.f.owner()
         with patch.object(agent_models, "complete", return_value=(
-                json.dumps(dict(action="answer",text="Confirmed.")), (12,4))):
+                agent_models.NativeTurn("Confirmed."), (12,4))):
             self.assertEqual(self.f.wake(mail_tools=True, mail_policy=self.policy), "completed")
         self.policy.assert_not_called()
         self.f.group_question()

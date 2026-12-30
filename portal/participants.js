@@ -33,14 +33,13 @@ function status(){
   const el=node("div","ph-notice");el.setAttribute("role","status");
   return el;
 }
-function time(seconds,shortTime){
-  const date=new Date(seconds*1000),el=node("time");
+function time(seconds,shortTime,el=node("time")){
+  const date=new Date(seconds*1000);
   el.dateTime=date.toISOString();el.title=date.toLocaleString();
   el.textContent=shortTime(date);
   return el;
 }
 function warning(event){event.preventDefault();event.returnValue="";}
-const dayLabel=new Intl.DateTimeFormat([], {weekday:"short",month:"short",day:"numeric",year:"numeric"});
 const visual=/^(?:image\/(?:jpeg|gif|png|webp)|video\/(?:mp4|quicktime|webm))$/;
 function previews(post){
   if(post?.member_id!=="owner"||!Array.isArray(post.previews)||post.previews.length>4)return [];
@@ -535,18 +534,20 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(event?.detail===0)focusNavigation(base);
     return true;
   }
-  function inspect(next){
+  function inspect(next,event){
     const same=detail&&detail.type===next.type&&detail.id===next.id&&detail.key===next.key&&detail.thread===next.thread;
     if(same&&!menu)return;
     if(!same){
       if(apps()?.leave(side)===false)return;
       if(detail)stack.push(detail);
+      else if(!compact.matches&&event?.detail===0&&list.contains(event.currentTarget))
+        next.directoryReturn=event.currentTarget.dataset.anchor;
       detail=next;
     }
     menu=false;layout();
     focusNavigation(side.querySelector(".ph-head button"));
   }
-  function back(){
+  function back(event){
     if(apps()?.leave(side)===false)return;
     const leaving=detail;
     detail=stack.pop()||null;
@@ -554,6 +555,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // view. Use the channel heading and its existing progress or retry.
     if(detail?.type==="people"&&!main.room){detail=null;stack=[];}
     layout();
+    // A desktop keyboard reader came from the still-visible Search list.
+    // Resolve its exact current row after a passive reorder or removal.
+    if(!detail&&!compact.matches&&event?.detail===0&&leaving?.directoryReturn&&sidebar.getClientRects().length){
+      const row=[...list.querySelectorAll("button[data-anchor]")].find(row=>row.dataset.anchor===leaving.directoryReturn);
+      focusNavigation(row||input);
+      return;
+    }
     // While membership is being checked, People is absent and the
     // composer's controls are hidden. The channel heading survives the read.
     const pane=detail||main;
@@ -639,7 +647,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     return pending;
   }
   function memberButton(person,names=directoryNames){
-    const b=button("ph-member","",()=>inspect(info("person",person.id)));
+    const b=button("ph-member","",event=>inspect(info("person",person.id),event));
     b.dataset.anchor="member:"+person.id;
     const copy=node("span","ph-text");
     const detail=line(person.role||"Agent",names.get(person.id).suffix);
@@ -648,7 +656,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     return b;
   }
   function taskButton(item){
-    const b=button("ph-task","",()=>inspect({...info("task"),key:item.key}));
+    const b=button("ph-task","",event=>inspect({...info("task"),key:item.key},event));
     b.dataset.anchor="task:"+item.key;
     const names=workerNames(item).filter(Boolean).map(memberDisplayName);
     b.append(node("span","ph-label",taskState(item.state)),node("strong","",item.title),
@@ -974,7 +982,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const entry={el,id,thread,type:"chat",update,sync,stopResume,appChanged(){snapshot=appRevision=null;update();}};
     const write=composer(entry);
     entry.watch=fields=>{write.watch(fields);fields.set(note,fitPendingFeed);};
-    let snapshot,appRevision,retryEarlier=false,headerVersion,position,serial=0,items=[],before,loading,people={},labels,drawn=new Map();
+    let snapshot,appRevision,retryEarlier=false,headerVersion,position,serial=0,items=[],before,loading,people={},labels,displayZone,drawn=new Map();
     feed.tabIndex=0;feed.setAttribute("aria-label",thread?"Thread messages":"Channel messages");
     const memberCount=()=>1+entry.room.members.length+entry.room.people.length;
     function identifyHeading(header){
@@ -1179,6 +1187,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const answers=apps()?.rememberResponses(feed);
       const rows=thread||items.length?[write.skip]:[],next=new Map();
       const shortTime=shortTimeFormatter();
+      // Format each successful draw in the current local timezone. Keep
+      // existing message nodes when only their local timestamp changes.
+      const dayLabel=new Intl.DateTimeFormat([], {weekday:"short",month:"short",day:"numeric",year:"numeric"});
+      const zone=dayLabel.resolvedOptions().timeZone,changedZone=displayZone!==zone;
+      displayZone=zone;
       function keep(key,version,create){
         const prior=drawn.get(key);
         const cell=prior?.version===version?prior:{version,row:create()};
@@ -1192,6 +1205,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           post.reply&&name(post.reply.member_id)]);
         keep(post.id,version,()=>postRow(post,original,shortTime));
         const row=next.get(post.id).row;
+        if(changedZone&&drawn.get(post.id)?.row===row)time(post.created_at,shortTime,row.querySelector(".ph-meta>time"));
         paintPortrait(row.firstChild,portrait(post.member_id,entry.room));
         if(app_card)apps()?.updateCard(row,app_card);
       }

@@ -130,6 +130,12 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
   const resultFocus=searchResultFocus(taskQuery,
     ()=>!busy&&currentSearch()&&root.querySelector(".task-card:enabled"),
     ()=>busy&&currentSearch()&&request);
+  // A newer reader gesture supersedes a pending Down even when it does not
+  // blur the search field. Embedded Work scrolls in the document itself.
+  for(const type of ["wheel","touchstart","pointerdown"])
+    (embedded?document:dialog||root).addEventListener(type,e=>{
+      if(e.isTrusted)resultFocus.cancel();
+    },{capture:true,passive:true});
   // Keep the one list search field mounted through page reads. An older
   // read or passive refresh must not replace a newer draft or its caret.
   function render(...children){

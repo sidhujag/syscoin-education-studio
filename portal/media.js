@@ -509,7 +509,16 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
       if(readOnly)button.ariaLabel="Try again · "+(action??=button.ariaLabel);
     }
     const full=()=>original??=load(false).catch(error=>{original=null;throw error;});
-    if(readOnly)frame.original=full;
+    if(readOnly){
+      frame.original=full;
+      // A retained shelf entry can get a new local time without losing the
+      // retry state or replacing its player or original attachment.
+      frame.setOpenLabel=value=>{
+        const retry=action!==undefined&&button.ariaLabel==="Try again · "+action;
+        if(action!==undefined)action=value;
+        button.ariaLabel=(retry?"Try again · ":"")+value;
+      };
+    }
     button.onclick=async()=>{
       if(opening||!valid())return;
       // A WebKit tap can leave focus on the dialog instead of its photo.

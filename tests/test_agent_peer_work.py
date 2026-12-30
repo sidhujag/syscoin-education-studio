@@ -200,6 +200,19 @@ class Recovery(Workers):
         self.assertEqual(kinds(self.report(1, "ask")), ["model"])
         self.assertFalse(self.published())
 
+    def test_local_study_scores_the_exact_text_once_after_restart(self):
+        self.start()
+        answer="\tα β\n"
+        self.approve(1,"literal",[dict(input="known",output=answer)],share=False,batches=0)
+        with patch.object(agent_models,"complete",return_value=(answer,(8,3))) as model:
+            with patch.object(work.Study,"finish",side_effect=Interrupted),self.assertRaises(Interrupted):
+                self.tick(1)
+            result=self.finish(1,"literal")
+            self.assertEqual(result["answers"],{"0":answer})
+            self.assertEqual(model.call_count,1)
+            self.assertEqual(result["model_calls"],1)
+            self.assertFalse(self.published())
+
     def test_local_answer_rejoins_the_receipt_after_exit_before_checkpoint(self):
         self.start()
         cases = [dict(input="known", output="known")]

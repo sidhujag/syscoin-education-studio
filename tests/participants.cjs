@@ -5879,3 +5879,113 @@ for(const [width,height,scale,dir,touch] of [[1180,180,2,"ltr",false],[1180,180,
  assert.equal(await main.locator("textarea").count(),1);
  await noParticipantWrites(p);
 });
+
+for(const kind of ["member","task"])for(const mode of ["same","reordered","removed"])
+test("Desktop participant Search Back restores the exact root result · "+kind+" "+mode,async t=>{
+ const p=await mount(t,1180,undefined,{height:480});
+ const draft=typed(p,"Message #Release planning");
+ await draft.fill("An unsent thought");
+ await p.evaluate(async()=>{
+   fixture.info.members.push(...Array.from({length:20},(_,i)=>({id:"reader-"+i,name:"Reading member "+i,role:"Educational reviewer"})));
+   fixture.info.tasks.push(...Array.from({length:20},(_,i)=>({key:"peer:"+(100+i),title:"Reading task "+i,state:"open",workers:[],links:[]})));
+   await home.refresh();
+ });
+ const sidebar=p.locator(".ph-sidebar"),search=sidebar.getByRole("searchbox"),side=p.locator(".ph-side");
+ const anchor=kind==="member"?"member:reader-10":"task:peer:110",row=sidebar.locator('[data-anchor="'+anchor+'"]');
+ await search.fill("Reading");
+ const placement=locator=>locator.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();
+   return {focused:el===document.activeElement,full:elementPlacement(el)?.full,
+     hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+ });
+ await row.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ assert.deepEqual(await placement(row),{focused:true,full:true,hit:true});
+ await p.keyboard.press("Enter");
+ const back=side.getByRole("button",{name:"Back",exact:true});await back.waitFor();
+ assert.ok(await back.evaluate(e=>e===document.activeElement));
+ if(mode!=="same")await p.evaluate(async ({kind,mode})=>{
+   const rows=kind==="member"?fixture.info.members:fixture.info.tasks;
+   const at=rows.findIndex(row=>kind==="member"?row.id==="reader-10":row.key==="peer:110");
+   const [item]=rows.splice(at,1);
+   if(mode==="reordered")rows.push(item);
+   await home.refresh();
+ },{kind,mode});
+ await back.press("Enter");await side.waitFor({state:"hidden"});
+ const actual=await p.evaluate(()=>({anchor:document.activeElement.dataset.anchor??null,
+   label:document.activeElement.getAttribute("aria-label"),cls:document.activeElement.className}));
+ const target=mode==="removed"?search:row;
+ console.log("ROOT_SEARCH_BACK",JSON.stringify({kind,mode,actual}));
+ assert.deepEqual(await placement(target),{focused:true,full:true,hit:true},JSON.stringify(actual));
+ if(mode==="removed")assert.equal(await row.count(),0);
+ assert.equal(await search.inputValue(),"Reading");
+ assert.equal(await draft.inputValue(),"An unsent thought");
+ await noParticipantWrites(p);
+});
+
+for(const [width,opening,returning] of [[320,"keyboard","keyboard"],[1180,"pointer","keyboard"],[1180,"keyboard","pointer"]])
+test("Participant root Search Back retains compact and pointer navigation · "+[width,opening,returning].join(" "),async t=>{
+ const p=await mount(t,width,undefined,{height:480});
+ await menu(p,width);
+ const sidebar=p.locator(".ph-sidebar"),search=sidebar.getByRole("searchbox"),side=p.locator(".ph-side");
+ await search.fill("engineer");
+ const row=sidebar.locator('[data-anchor="member:ana"]');
+ if(opening==="keyboard")await row.press("Enter");else await row.click();
+ const back=side.getByRole("button",{name:"Back",exact:true});await back.waitFor();
+ if(returning==="keyboard")await back.press("Enter");else await back.click();
+ await side.waitFor({state:"hidden"});
+ assert.ok(await p.locator(".ph-main .ph-people").evaluate(el=>el===document.activeElement));
+ assert.equal(await sidebar.locator(".ph-search input").inputValue(),"engineer");
+ if(width===320)assert.ok(await sidebar.isHidden());
+ await noParticipantWrites(p);
+});
+
+// An already-open channel must keep one consistent local calendar after a
+// browser timezone change, including a cached message and its next update.
+for(const width of [320,1180])test("Participant channel local dates after a timezone change "+width,async t=>{
+  const p=await mount(t,width);
+  const first=42,second=43,at=Date.parse("2027-01-17T00:30:00Z")/1000;
+  // Keep all existing data before the distinctive date and use a real
+  // channel refresh to install the final original message before the switch.
+  await p.evaluate(async({first,at})=>{
+    fixture.messages[1].find(m=>m.id===first).created_at=at;
+    fixture.info.channels[0].revision++;
+    await home.refresh("chat");
+  },{first,at});
+  const beforeRow=p.locator(".ph-main [data-message='"+first+"'] time");
+  await beforeRow.waitFor();
+  const expected=()=>p.evaluate(({at})=>{
+    const options={weekday:"short",month:"short",day:"numeric",year:"numeric"};
+    const short={hour:"numeric",minute:"2-digit"};
+    const one=new Date(at*1000),two=new Date((at+60)*1000);
+    return {heading:new Intl.DateTimeFormat([],options).format(one),times:[one,two].map(date=>date.toLocaleTimeString([],short)),titles:[one,two].map(date=>date.toLocaleString()),zone:Intl.DateTimeFormat().resolvedOptions().timeZone};
+  },{at});
+  const before=await expected();
+  const measure=()=>p.evaluate(({first,second})=>{
+    const feed=document.querySelector(".ph-main .ph-feed"),row=id=>feed.querySelector("[data-message='"+id+"'] time");
+    const rows=[row(first),row(second)];
+    return {headings:[...feed.querySelectorAll(".ph-day")].map(e=>e.textContent),times:rows.map(e=>e?.textContent),titles:rows.map(e=>e?.title),dateTimes:rows.map(e=>e?.dateTime)};
+  },{first,second});
+  const initial=await measure();assert.ok(initial.headings.includes(before.heading));assert.equal(initial.times[0],before.times[0]);
+  await beforeRow.evaluate(e=>{window._timezoneOriginalTime=e;window._timezoneOriginalRow=e.closest("[data-message]");});
+  const draft=typed(p,"Message #Release planning");await draft.fill("Retain my fictional draft");
+  const client=await p.context().newCDPSession(p);
+  const west=await p.evaluate(at=>new Intl.DateTimeFormat([], {weekday:"short",month:"short",day:"numeric",year:"numeric",timeZone:"America/Los_Angeles"}).format(new Date(at*1000)),at);
+  await client.send("Emulation.setTimezoneOverride",{timezoneId:before.heading===west?"UTC":"America/Los_Angeles"});
+  const after=await expected();assert.notEqual(after.heading,before.heading);assert.notEqual(after.times[0],before.times[0]);
+  await p.evaluate(async({second,at})=>{
+    fixture.add(1,second,"kai","Fictional timezone followup");
+    fixture.messages[1].find(m=>m.id===second).created_at=at+60;
+    await home.refresh("chat");
+  },{second,at});
+  await p.getByText("Fictional timezone followup",{exact:true}).waitFor();
+  const actual=await measure();console.log("PARTICIPANT_TZ",JSON.stringify({width,before,initial,after,actual}));
+  assert.ok(actual.headings.includes(after.heading),"Day header uses current local timezone");
+  assert.ok(!actual.headings.includes(before.heading),"Stale former-zone day heading must not survive");
+  assert.deepEqual(actual.times,after.times,"Both existing and new rows use current local time");
+  assert.deepEqual(actual.titles,after.titles);assert.deepEqual(actual.dateTimes,[new Date(at*1000).toISOString(),new Date((at+60)*1000).toISOString()]);
+  assert.ok(await beforeRow.evaluate(e=>e===window._timezoneOriginalTime&&e.closest("[data-message]")===window._timezoneOriginalRow),"Existing message and timestamp nodes remain attached");
+  assert.equal(await draft.inputValue(),"Retain my fictional draft");
+  assert.ok(await draft.evaluate(e=>e===document.activeElement),"Current draft retains keyboard focus");
+  assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").length),0);
+  await client.detach();
+});

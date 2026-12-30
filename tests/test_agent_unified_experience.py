@@ -1036,8 +1036,21 @@ class UnifiedExperience(TestCase):
             if lost:
                 with self.assertRaises(TimeoutError):
                     agent_arrival_mail.idle(self.agent,lose,mail_tools=True)
-                self.assertFalse(any(text in r.get("text","") for r in self.agent.history("Quince")["personal"]["items"]))
+                # The actual paid words are private experience even before
+                # the original outward acknowledgement has arrived. They do
+                # not yet assert a delivered chat or authorize a new send.
+                draft, = [r for r in self.agent.history("Quince")["personal"]["items"] if text in r.get("text","")]
+                self.assertTrue(draft["id"].startswith("model:"))
+                with self.agent.store() as db:
+                    own_draft = agent_recall.exact_record(db, draft["id"], self.agent)
+                    self.assertEqual((own_draft["source_kind"], own_draft["audience"]), ("authored_text", "agent_private"))
+                    self.assertIn(text, own_draft["text"])
+                    draft_pin = agent_recall.record_pin(db, draft["id"], self.agent)
+                    self.assertTrue(draft_pin)
+                    self.assertIsNone(db.execute("SELECT reply FROM arrival_outgoing WHERE event=?", (event,)).fetchone()[0])
                 self.agent=Agent(self.slot)
+                with self.agent.store() as db:
+                    self.assertEqual(agent_recall.record_pin(db, draft["id"], self.agent), draft_pin)
                 self.assertEqual(agent_arrival_mail.idle(self.agent,self.transport,mail_tools=True),"idle")
             else:
                 self.assertEqual(agent_arrival_mail.idle(self.agent,self.transport,mail_tools=True),"completed")
@@ -1059,8 +1072,11 @@ class UnifiedExperience(TestCase):
             original=agent_recall.record_pin(db,ident,self.agent)
             self.assertTrue(original)
             self.assertFalse(any(text in r[0] for r in db.execute("SELECT text FROM agent_model_runs")))
-        # Only an exact own committed receipt can supply this content. Neither
-        # participant history nor replay ever declassifies the isolated answer.
+            if lost:
+                self.assertEqual(agent_recall.record_pin(db, draft["id"], self.agent), draft_pin)
+                self.assertIn(text, agent_recall.exact_record(db, draft["id"], self.agent)["text"])
+        # Only the exact signed outgoing observation establishes the actual chat.
+        # Neither participant history nor replay declassifies the isolated answer.
         self.assertNotIn(text,str(self.agent.history("Quince",person="owner",transport=self.transport)["studio"]))
         self.catch()
         for kind in ("receipt","delivered"):
@@ -1078,6 +1094,8 @@ class UnifiedExperience(TestCase):
         self.assertEqual(self.agent.open_observations([ident]),{"items":[]})
         self.assertEqual(agent_arrival.call(self.agent,"poll",dict(receipt=event,checksum=agent_store.digest(payload)),self.transport)["result"]["event"],sent)
         self.assertEqual(self.agent.open_observations([ident]),{"items":[]})
+        if lost:
+            self.assertEqual(self.agent.open_observations([draft["id"]]), {"items": []})
 
     def test_receipt_observation_and_ordinary_replay_share_one_exact_pin(self):
         from studio import agent_recall
@@ -1518,7 +1536,7 @@ class UnifiedExperience(TestCase):
             self.assertEqual(route,ROUTE)
             packet=json.loads(prompt)
             rows=packet["local_observations"]
-            self.assertIn("reflection",kw["schema"]["properties"])
+            self.assertIn("remember_reflection",actual_functions(kw))
             self.assertIn(UNKNOWN,prompt)
             self.assertTrue(all(row.get("source") for row in rows))
             for text in (DM,CORRECTION,CAPTION,EMAIL,CALLBACK):
@@ -1691,7 +1709,14 @@ class UnifiedExperience(TestCase):
         with self.agent.store(write=True) as db:
             row,=db.execute("SELECT request,data FROM agent_pending_insights").fetchall()
             before=json.loads(row["data"])
+            # The settled model step has proposed a private lesson. Its
+            # local observation disposition has not committed yet.
             self.assertEqual(before["draft"]["insight"],insight)
+            self.assertFalse(self.agent.reflections("Pending call lesson"))
+            receipt_sql="""SELECT state,digest,usage_ref,inputs,outputs,cost,dispatches
+                           FROM agent_model_runs WHERE request_id=?"""
+            receipt=tuple(db.execute(receipt_sql,(row["request"],)).fetchone())
+            self.assertEqual(receipt[0],"completed")
             # Unrelated valid source-bound draft stays byte-for-byte intact.
             note=db.execute("SELECT id,text FROM memories").fetchone()
             unrelated=json.dumps(dict(scope="personal",draft=dict(topic="Unrelated",insight="Independent draft.",
@@ -1702,13 +1727,18 @@ class UnifiedExperience(TestCase):
         with cold.store() as db:
             current=agent_memory.pending(db,row["request"])
             self.assertEqual(current,dict(before,draft={k:before["draft"][k] for k in ("parents","origins")}))
+            self.assertFalse(cold.reflections("Pending call lesson"))
             self.assertNotIn(insight.encode(),db.serialize())
             self.assertEqual(db.execute("SELECT data FROM agent_pending_insights WHERE request='independent'").fetchone()[0],unrelated)
-            self.assertEqual(db.execute("SELECT state FROM agent_model_runs WHERE request_id=?",(row["request"],)).fetchone()[0],"completed")
+            self.assertEqual(tuple(db.execute(receipt_sql,(row["request"],)).fetchone()),receipt)
         with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture) as model:
             self.assertEqual(cold.run(goal=goal)["state"],"completed")
             model.assert_not_called()
         self.assertFalse(cold.reflections("Pending call lesson"))
+        with cold.store() as db:
+            self.assertIsNone(agent_memory.pending(db,row["request"]))
+            self.assertNotIn(insight.encode(),db.serialize())
+            self.assertEqual(tuple(db.execute(receipt_sql,(row["request"],)).fetchone()),receipt)
 
     def test_discard_earlier_iteration_source_erases_later_pending_lesson(self):
         self.earlier_iteration_source_erasure(during_inference=False)
@@ -1875,11 +1905,21 @@ class UnifiedExperience(TestCase):
             self.assertEqual(recalled["thought"],titles[other])
             self.assertNotIn(other,prompt)
             self.assertEqual(recalled["who"],"claimed sender: "+senders[other])
-            for private in (DM,CAPTION,GROUP,CORRECTION,NOTE,LESSON):
+            # The same private mind sees its current recent experience.
+            # None of this source context enters the actual email reply offer.
+            recent={r["text"]:r for r in memory["recent_observations"]}
+            for text,source,audience in ((DM,"studio_chat","direct"),
+                    (CORRECTION,"studio_chat","group"),(CAPTION,"studio_calls","private_call")):
+                self.assertEqual((recent[text]["source"],recent[text]["audience"],recent[text]["direction"]),
+                                 (source,audience,"incoming"))
+            self.assertNotIn(row["id"],{item["id"] for item in memory["recent_observations"]})
+            for private in (GROUP,NOTE,LESSON):
                 self.assertNotIn(private,prompt)
-            fields=kw["schema"]["properties"]
-            self.assertEqual(fields["mail_reply"]["properties"]["id"]["enum"],["",row["id"]])
-            self.assertEqual(fields["consider"]["items"]["properties"]["id"]["enum"],[row["id"]])
+            fields=actual_functions(kw)
+            for private in (DM,CAPTION,GROUP,CORRECTION,NOTE,LESSON):
+                self.assertNotIn(private,str((packet,fields)))
+            self.assertEqual(fields["reply_email"]["properties"]["id"]["enum"],[row["id"]])
+            self.assertEqual(fields["manage_observations"]["properties"]["discard"]["items"]["enum"],[row["id"]])
             for private in (other,titles[other],ids[other],*senders.values()):
                 self.assertNotIn(private,str((packet,fields)))
             answer="Use the Spruce example." if current==EMAIL else "Use the Willow example."

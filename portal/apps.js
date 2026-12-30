@@ -1875,7 +1875,9 @@ export function createApps(host){
   }
   function directory(v,token){
     if(v.author){
-      main.append(button("Find everything",()=>push({kind:"directory",title:"Find in Studio",searchOnOpen:true}),"ap-link"));
+      const everything=button("Find everything",()=>push({kind:"directory",title:"Find in Studio",searchOnOpen:true}),"ap-link");
+      everything.dataset.returnKey="find-everything";
+      main.append(everything);
       return browse(v,token);
     }
     const nav=div("segments");
@@ -2158,10 +2160,15 @@ export function createApps(host){
     if(hit.description&&(kind!=="operation"||hit.description!==hit.name))
       main.append(node("p","ap-reading",hit.description));
     if(kind==="person"&&host.owner&&host.openPerson){
-      if(Array.isArray(hit.evidence)&&hit.evidence.length)main.append(heading("Verified shared work"),...hit.evidence.map(item=>
-        row(item.title,line(evidenceLabels[item.status],operatorGroupEvidence(item.checks,item.uses)),
-          ()=>push({kind:"match",title:"Evidence",ref:{kind:item.reference.split(":")[0],id:item.reference,version:item.version}}))));
-      main.append(button("Published references",()=>push(findView(id)),"ap-link"));
+      if(Array.isArray(hit.evidence)&&hit.evidence.length)main.append(heading("Verified shared work"),...hit.evidence.map(item=>{
+        const entry=row(item.title,line(evidenceLabels[item.status],operatorGroupEvidence(item.checks,item.uses)),
+          ()=>push({kind:"match",title:"Evidence",ref:{kind:item.reference.split(":")[0],id:item.reference,version:item.version}}));
+        entry.dataset.returnKey=JSON.stringify(["evidence",item.reference,item.version]);
+        return entry;
+      }));
+      const references=button("Published references",()=>push(findView(id)),"ap-link");
+      references.dataset.returnKey="published-references";
+      main.append(references);
       const contact=contactAction(id,token,{ref,profile:true,cls:"ap-primary",labelNode:label});
       if(contact.length)bar.append(...contact);
       else main.append(hint("This published contributor is not currently in the Team."));
@@ -3436,11 +3443,21 @@ export function createApps(host){
       box.append(hint(c.destination?.thread.startsWith("owner:")?c.audience:line(c.author,c.audience)));
     }
     const notice=status(),options=[],time=node("small","",when(c.updated));
-    if(livePoll&&c.choices?.length){
+    const pollChoices=(livePoll&&c.choices||[]).map((label,id)=>({id,label}));
+    // Keep the exact voting index; only distinguish labels a reader cannot tell apart.
+    const pollMarks=identitySuffixes(pollChoices,a=>a.label,a=>"Option "+(a.id+1));
+    const pollLabel=index=>line(authoredDisplayName(c.choices[index]),pollMarks.get(index));
+    if(pollChoices.length){
       const opts=div("choices");
       c.choices.forEach((title,index)=>{
-        const b=button("",()=>vote(c.choice===index?null:index),"ap-choice");
-        b.append(node("span","",title),node("strong"));
+        const b=button("",()=>vote(c.choice===index?null:index),"ap-choice"),choice=node("span");
+        const mark=pollMarks.get(index);
+        if(mark){
+          const name=authoredDisplayName(title);
+          if(name)choice.append(node("bdi","",name)," · ");
+          const marker=node("bdi","",mark);marker.dir="ltr";choice.append(marker);
+        }else choice.textContent=title;
+        b.append(choice,node("strong"));
         b.dataset.returnKey="vote:"+c.event+":"+index;
         options.push(b);opts.append(b);
       });
@@ -3482,12 +3499,12 @@ export function createApps(host){
         setButtonDestination(b,JSON.stringify([c.stamp,selected,disabled]));
         b.lastChild.textContent=c.counts[index];
         b.ariaPressed=String(selected);
-        b.ariaLabel=line(c.choices[index],String(c.counts[index])+" votes",selected?"Withdraw vote":"Vote",source);
+        b.ariaLabel=line(pollLabel(index),String(c.counts[index])+" votes",selected?"Withdraw vote":"Vote",source);
         b.ariaDisabled=String(disabled);
       }
       notice.textContent="";
       if(job?.pending)notice.textContent="Saving vote…";
-      else if(changed)notice.textContent="Poll changed. "+(c.choice==null?"No vote is selected.":"Your current choice is "+c.choices[c.choice]+".");
+      else if(changed)notice.textContent="Poll changed. "+(c.choice==null?"No vote is selected.":"Your current choice is "+pollLabel(c.choice)+".");
       else if(job){
         const retry=button("Retry same vote",()=>vote(job.body.choice,job),"ap-link");
         retry.ariaDescription=source;

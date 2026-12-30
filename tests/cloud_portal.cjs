@@ -54437,3 +54437,42 @@ for(const width of [320,1180])for(const via of ["discussion","chat"])test("Team 
  assert.deepEqual(posts.filter(({op})=>op==="seen").map(({body})=>body),via==="chat"?[{thread:"group:7",through:44}]:[]);
  assert.ok(observed.focused);assert.equal(observed.label,"‹ Back to Knowledge");
 });
+
+for(const width of [568,1180])for(const height of [180,240])for(const scale of [1,3])test("Chat task reader · short enlarged line aperture "+[width,height,scale].join(" "),async t=>{
+ const {p,kept,posts,card}=await taskChat(t,1180);card.title="Fictional task";
+ await p.click(".linked-task");const title=p.locator("#side-work .task-title");await title.waitFor();
+ await p.setViewportSize({width,height});
+ await p.evaluate(scale=>{
+  const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
+  els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },scale);
+ const measured=await title.evaluate(el=>{
+  const d=document.getElementById("detail"),pane=document.getElementById("side-work"),head=d.querySelector(".chat-head"),close=document.getElementById("side-close");
+  const r=e=>e.getBoundingClientRect().toJSON(),b=pane.getBoundingClientRect(),top=b.top+pane.clientTop,bottom=Math.min(innerHeight,top+pane.clientHeight);
+  function clip(el){let t=0,b=innerHeight,l=0,r=innerWidth;for(let a=el.parentElement;a;a=a.parentElement){const z=a.getBoundingClientRect(),s=getComputedStyle(a);if(s.overflowY!=="visible"){t=Math.max(t,z.top+a.clientTop);b=Math.min(b,z.top+a.clientTop+a.clientHeight)}if(s.overflowX!=="visible"){l=Math.max(l,z.left+a.clientLeft);r=Math.min(r,z.left+a.clientLeft+a.clientWidth)}}return {t,b,l,r};}
+  const chars=[...el.textContent.matchAll(/\S/gu)].map(m=>m.index),n=el.firstChild,positions=[];
+  for(const i of chars){const range=new Range();range.setStart(n,i);range.setEnd(n,i+1);let g=range.getBoundingClientRect();pane.scrollTop+=g.top+g.height/2-(top+bottom)/2;g=range.getBoundingClientRect();const c=clip(el);positions.push({h:g.height,full:g.width>0&&g.height>0&&g.top>=c.t-.5&&g.bottom<=c.b+.5&&g.left>=c.l-.5&&g.right<=c.r+.5,hit:el.contains(document.elementFromPoint(g.left+g.width/2,g.top+g.height/2))});}
+  return {classes:d.className,rail:document.getElementById("rail-toggle").hidden,dialog:r(d),heading:r(head),side:r(pane),aperture:bottom-top,scroll:pane.scrollHeight,close:r(close),count:positions.length,full:positions.filter(g=>g.full).length,hit:positions.filter(g=>g.hit).length,glyph:positions[0]};
+ });
+ console.log("CHAT_TASK_READER_APERTURE",JSON.stringify({width,height,scale,measured}));
+ assert.ok(measured.count>0&&measured.full===measured.count&&measured.hit===measured.count,JSON.stringify(measured));
+ const close=p.locator("#side-close");await close.focus();await composerTarget(p,"#side-close");await close.press("Enter");await p.waitForSelector("#side-work",{state:"hidden"});await kept();assert.deepEqual(posts,[]);
+});
+for(const [width,height,scale,dir] of [[568,180,3,"ltr"],[1180,180,3,"ltr"],[1180,240,3,"rtl"],[1180,180,1,"ltr"],[1180,760,1,"ltr"]])test("Chat Shared reader · short enlarged line aperture "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,kept,posts,handlers,reads}=await taskChat(t,1180);
+ const source=handlers.briefing;handlers.briefing=(...args)=>{const v=source(...args);return {...v,work:{...v.work,body:"Fictional reading"}};};
+ await p.click("#open-shared");await p.getByRole("tab",{name:"Files",exact:true}).click();
+ await p.locator(".shelf-work summary").press("Enter");const text=p.locator(".shelf-document>span");await text.waitFor();
+ assert.equal(await text.textContent(),"Fictional reading");await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ const measured=await text.evaluate(el=>{
+  const pane=document.getElementById("side-shared"),inner=el.parentElement,d=document.getElementById("detail"),head=d.querySelector(".chat-head");
+  function clip(el){let t=0,b=innerHeight,l=0,r=innerWidth;for(let a=el.parentElement;a;a=a.parentElement){const z=a.getBoundingClientRect(),s=getComputedStyle(a);if(s.overflowY!=="visible"){t=Math.max(t,z.top+a.clientTop);b=Math.min(b,z.top+a.clientTop+a.clientHeight)}if(s.overflowX!=="visible"){l=Math.max(l,z.left+a.clientLeft);r=Math.min(r,z.left+a.clientLeft+a.clientWidth)}}return {t,b,l,r};}
+  const r=document.createRange(),n=el.firstChild,positions=[];
+  for(const m of n.data.matchAll(/\S/gu)){r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);let g=r.getBoundingClientRect(),box=inner.getBoundingClientRect();inner.scrollTop+=g.top+g.height/2-(box.top+inner.clientTop+inner.clientHeight/2);g=r.getBoundingClientRect();box=pane.getBoundingClientRect();pane.scrollTop+=g.top+g.height/2-(box.top+pane.clientTop+pane.clientHeight/2);g=r.getBoundingClientRect();const c=clip(el);positions.push({h:g.height,full:g.width>0&&g.height>0&&g.top>=c.t-.5&&g.bottom<=c.b+.5&&g.left>=c.l-.5&&g.right<=c.r+.5,hit:el.contains(document.elementFromPoint(g.left+g.width/2,g.top+g.height/2)),clip:c});}
+  return {head:head.getBoundingClientRect().height,pane:pane.clientHeight,inner:inner.clientHeight,count:positions.length,full:positions.filter(g=>g.full).length,hit:positions.filter(g=>g.hit).length,glyph:positions[0]};
+ });
+ console.log("CHAT_SHARED_READER_APERTURE",JSON.stringify({width,height,scale,dir,measured}));
+ assert.ok(measured.count>0&&measured.full===measured.count&&measured.hit===measured.count,JSON.stringify(measured));
+ const close=p.locator("#side-close");await close.focus();await composerTarget(p,"#side-close");await close.press("Enter");await p.waitForSelector("#side-shared",{state:"hidden"});assert.equal(reads.filter(op=>op==="briefing").length,1);await kept();assert.deepEqual(posts,[]);
+});

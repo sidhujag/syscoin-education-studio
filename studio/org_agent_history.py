@@ -448,7 +448,7 @@ def anchors(db, now, actor, event, ids, *, pending_after=None):
     size = len(encode(items).encode())
     if size > 54000:
         raise store.Conflict("Choose fewer messages for this recall.")
-    # Exact references and speech take precedence. An unusually full lookup
+    # Exact references take precedence. An unusually full lookup
     # can omit the optional context, but must never change its source stamp.
     if recent and size + len(b',"earlier":') + len(encode(recent).encode()) <= 54000:
         found[event]["earlier"] = recent

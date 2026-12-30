@@ -80,6 +80,8 @@ def native_fixture(result, kw):
         calls.append(dict(id="fixture-publish",name="publish_reviewed_asset",arguments=dict(choice=action)))
     elif action=="answer":
         prose=body
+        if selected!="keep" and "prefer_next_model" in functions:
+            calls.append(dict(id="fixture-route",name="prefer_next_model",arguments=dict(route_effort=selected)))
     elif action in ("clarify","decline"):
         name,key=("request_input","question") if action=="clarify" else ("stop_goal","reason")
         calls.append(dict(id="fixture-action",name=name,arguments={key:body}))

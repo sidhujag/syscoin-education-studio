@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from studio import agent_apps, agent_arrival, agent_cloud, agent_models, app_mcp, app_native, org_apps
 from tests.borrowed_fixture import setup_fixture
+from tests.native_work_fixture import actual_functions
 from tests import strict_schema
 from tests import test_studio_apps as fixtures
 
@@ -43,13 +44,25 @@ class Following(TestCase):
         return dict(summary="17 units in stock.", data={"sku": args["sku"], "available": 17})
 
     def model(self, route, prompt, **options):
-        packet, schema = json.loads(prompt), options["schema"]
-        strict_schema.check(schema)
-        self.prompts.append(packet)
-        self.options.append(schema["properties"]["action"]["enum"])
+        functions = actual_functions(options)
+        self.assertIsNone(options["schema"])
+        for schema in functions.values():
+            strict_schema.check(schema)
+        self.prompts.append(json.loads(prompt))
+        choices = functions["select_app_operation"]["properties"]["choice"]["enum"] if "select_app_operation" in functions else []
+        self.options.append(choices)
         action, text = self.steps.pop(0)
-        self.assertIn(action, self.options[-1])
-        return json.dumps(dict(action=action, text=text)), (9, 6)
+        if action == "answer":
+            return agent_models.NativeTurn(text), (9, 6)
+        if action == "app_updates":
+            name, arguments = "read_app_updates", {}
+        elif action == "call":
+            name, arguments = "call_app", dict(arguments_json=text)
+        else:
+            self.assertIn(action, choices)
+            name, arguments = "select_app_operation", dict(choice=action, query=text)
+        self.assertIn(name, functions)
+        return agent_models.NativeTurn("", dict(id="app-form", name=name, arguments=arguments)), (9, 6)
 
     def post(self):
         f = self.f

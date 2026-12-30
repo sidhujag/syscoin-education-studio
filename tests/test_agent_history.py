@@ -5,6 +5,7 @@ from unittest import TestCase
 from studio import agent_history, model, org_knowledge
 from tests.borrowed_fixture import setup_fixture
 from tests import strict_schema
+from tests.native_work_fixture import actual_functions
 from tests import test_agent_mail_context as mail
 
 
@@ -69,10 +70,10 @@ class History(TestCase):
         c.model.side_effect = [mail.decision("history",options),
                                mail.decision("answer","I was checking the compiler.")]
         self.assertEqual(c.wake(cold=True),"ready")
-        schema = c.model.call_args.kwargs["schema"]
+        schema = actual_functions(c.model.call_args.kwargs)["read_studio_history"]
         strict_schema.check(schema)
-        self.assertTrue(model._matches(dict(action="history",text=options),schema))
-        self.assertFalse(model._matches(dict(action="history",text=dict(options,actor="coordinator")),schema))
+        self.assertTrue(model._matches(dict(selector=options),schema))
+        self.assertFalse(model._matches(dict(selector=dict(options,actor="coordinator")),schema))
         self.assertEqual(c.wake(cold=True),"completed")
         prompt = json.loads(c.model.call_args.args[1])
         self.assertEqual([m["text"] for m in prompt["page"]["items"]],["I am checking the compiler."])

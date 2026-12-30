@@ -1,4 +1,4 @@
-import { $, node, button, ownedReader, watchReaderScroll, localTimestamp as date, identitySuffixes, line, trimUnicodeWhitespace } from "./ui.js";
+import { $, node, button, ownedReader, watchReaderScroll, localTimestamp as date, statusText, identitySuffixes, line, trimUnicodeWhitespace } from "./ui.js";
 
 // Each existing measure has its own sample unit. Withdrawals are people
 // even on question-level measures, not omitted or withdrawn questions.
@@ -93,7 +93,7 @@ function form(title,save){
 export function communityPanel(api){
   const root=$("community"),panel=$("community-panel");
   let account,seq=0,busy=false,last="",retry=null,checked=0;
-  const readingProjects=new WeakSet(),readerRows=new WeakMap(),carriedMotion=new WeakSet();
+  const readingProjects=new WeakSet(),readerRows=new WeakMap(),carriedMotion=new WeakSet(),memberActions=new WeakMap();
   const baselineContexts=new WeakMap();
   const info=node("p"),readInfo=node("p");
   info.setAttribute("role","status");readInfo.setAttribute("role","status");
@@ -122,6 +122,7 @@ export function communityPanel(api){
   const projectMotion=watchReaderScroll({events:document,scrollEvents:window,focused:()=>{
     if(!account||root.hidden||!root.open||panel.inert)return null;
     const summary=document.activeElement,box=summary?.parentElement;
+    if(memberActions.has(summary)&&panel.contains(summary))return summary;
     return box?.parentElement===panel&&box.dataset.project&&projectSummary(box)===summary?summary:null;
   },position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
   function projectReading(boxes,focused,motionOwner){
@@ -231,7 +232,8 @@ export function communityPanel(api){
       if(payload)retry=null;
       const phase=data.projects.map(p=>[data.now<p.initial_end,data.now<p.end,
         p.members.some(m=>m.first_action&&data.now>=m.first_action+86400)]);
-      const tag=JSON.stringify([data.can_invite,data.projects,phase]);
+      const format=Intl.DateTimeFormat([], {hour:"numeric"}).resolvedOptions();
+      const tag=JSON.stringify([data.can_invite,data.projects,phase,format]);
       // Both successful read and contribution responses contain the fresh
       // projects view. Clear only the obsolete read warning. If its
       // confirmation was the focused control, return to the read launcher.
@@ -308,6 +310,10 @@ export function communityPanel(api){
     field(f,"Approved viewer email","email",254);
     f.append(go);box.append(f);return box;
   }
+  function memberAction(control,p,m,action,post=null){
+    memberActions.set(control,{project:String(p.id),key:JSON.stringify([p.id,m.id,m.revision,action,post?.id])});
+    return control;
+  }
   function participation(box,p,m,send,now){
     if(m.state==="invited"){
       if(now<p.initial_end){
@@ -315,9 +321,9 @@ export function communityPanel(api){
         f.dataset.key="join-"+m.id;
         f.append(node("small","","Optional. The owner sees your contributions. Studio shares case topics with its AI team and measures outcomes in aggregate. You can withdraw."));
         field(f,"Credit name, optional","credit",60,null,false);
-        f.append(go);box.append(f);
+        f.append(memberAction(go,p,m,"join"));box.append(f);
       }
-      box.append(button("Decline",()=>send("decline")));
+      box.append(memberAction(button("Decline",()=>send("decline")),p,m,"decline"));
       return;
     }
     if(now<p.initial_end){
@@ -326,10 +332,10 @@ export function communityPanel(api){
       field(f,"Your contribution","action",0,{question:"Question",proposal:"Proposal"});
       field(f,"Leave out personal details and account data.","body",800);
       field(f,"Public GitHub issue or pull request, X post or canonical Reddit comment link (optional)","source",500,null,false);
-      f.append(go);box.append(f);
+      f.append(memberAction(go,p,m,"contribute"));box.append(f);
     }else if(m.first_action&&now<p.end&&!m.returned){
       const from=Math.max(p.initial_end,m.first_action+86400);
-      if(now>=from)box.append(button("I returned to this project",()=>send("return",{confirmed:true})));
+      if(now>=from)box.append(memberAction(button("I returned to this project",()=>send("return",{confirmed:true})),p,m,"return"));
       else box.append(node("small","","Return from "+date(from)));
     }
     if(m.returned)box.append(node("small","needed","Return recorded"));
@@ -357,17 +363,19 @@ export function communityPanel(api){
         f.append(go);part.append(f);
       }else if(!owner&&post.state==="replied"){
         const buttons=node("div","buttons");
-        buttons.append(button("That resolved it",()=>send("resolve",{post:post.id})),
-          button("I still need help",()=>send("reopen",{post:post.id})));
+        buttons.append(memberAction(button("That resolved it",()=>send("resolve",{post:post.id})),p,m,"resolve",post),
+          memberAction(button("I still need help",()=>send("reopen",{post:post.id})),p,m,"reopen",post));
         part.append(buttons);
       }
       box.append(part);
     }
-    if(m.state==="active"||owner&&m.state==="invited")
-      box.append(button(owner?"Remove invitation":"Withdraw",()=>{
+    if(m.state==="active"||owner&&m.state==="invited"){
+      const remove=button(owner?"Remove invitation":"Withdraw",()=>{
         if(confirm("Remove participation, posts, credit and outcomes from this project?"))
           send(owner?"revoke":"withdraw");
-      },"quiet"));
+      },"quiet");
+      box.append(owner?remove:memberAction(remove,p,m,"withdraw"));
+    }
     return box;
   }
   function draw({owner,can_invite,projects,now},sent,passive=false,motionOwner=null){
@@ -381,6 +389,10 @@ export function communityPanel(api){
     // Carry a draft only to the same form, topic and audience. The account's
     // whole panel is cleared when the user or permission changes.
     const forms=new Map(),focused=document.activeElement;
+    const action=passiveReader&&document.hasFocus()&&panel.contains(focused)&&memberActions.get(focused);
+    const actionMoved=action&&(motionOwner===focused||carriedMotion.has(focused));
+    const bounds=action&&focused.getBoundingClientRect();
+    const actionReveal=action&&!actionMoved&&bounds.top>=0&&bounds.bottom<=innerHeight;
     for(const box of panel.querySelectorAll("[data-key]")){
       if(sent?.action==="invite"&&box.dataset.key===(sent.project||"new"))continue;
       if(["proposal","question"].includes(sent?.action)&&box.dataset.key==="post-"+sent.member)continue;
@@ -431,7 +443,15 @@ export function communityPanel(api){
       if(readOnly&&account?.role==="viewer"){
         const projection=JSON.stringify(p);
         readerRows.set(box,projection);
-        if(prior&&readerRows.get(prior)===projection&&prior.isEqualNode(box)){children.push(prior);continue;}
+        if(prior&&readerRows.get(prior)===projection){
+          // A new local format changes only the projected dates when the
+          // exact project and its current disambiguated summary agree.
+          if(projectSummary(prior).isEqualNode(projectSummary(box))){
+            const old=prior.querySelectorAll(":scope > small");
+            box.querySelectorAll(":scope > small").forEach((label,i)=>{if(old[i])statusText(old[i],label.textContent);});
+          }
+          if(prior.isEqualNode(box)){children.push(prior);continue;}
+        }
       }
       children.push(box);
     }
@@ -464,6 +484,19 @@ export function communityPanel(api){
       });
     }
     restoreProjectReading(reading);
+    // The passive read may replace an unchanged authorized contribution
+    // action while another project changed. Only its exact current revision
+    // can regain focus; changed/removed actions return to a neutral reader.
+    if(action&&!root.hidden&&root.open&&document.activeElement===document.body){
+      const same=[...panel.querySelectorAll("button")].filter(b=>memberActions.get(b)?.key===action.key);
+      const boxes=projectBoxes().filter(box=>box.dataset.project===action.project);
+      const target=same.length===1?same[0]:boxes.length===1?projectSummary(boxes[0]):refreshControl();
+      restoreFocus(target,document.body,actionReveal);
+      if(same.length===1&&actionMoved&&document.activeElement===target){
+        carriedMotion.add(target);
+        target.addEventListener("blur",()=>carriedMotion.delete(target),{once:true});
+      }
+    }
   }
   function sync(user){
     if(!user){if(account)clear();return;}

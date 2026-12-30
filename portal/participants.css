@@ -129,7 +129,10 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   padding-inline:.2em;white-space:nowrap;line-height:1.25
 }
 /* A single oversized grapheme must not consume the name or the rail width. */
-#participant-home .ph-list button.ph-member .ph-text>strong{overflow:clip;text-overflow:ellipsis;overflow-clip-margin:.125em}
+#participant-home .ph-list button.ph-member .ph-text>strong{overflow-x:clip;text-overflow:ellipsis}
+@supports (overflow-clip-margin:.125em){
+ #participant-home .ph-list button.ph-member .ph-text>strong{overflow:clip;overflow-clip-margin:.125em}
+}
 #participant-home .ph-member strong{font-size:15px;font-weight:500}
 #participant-home .ph-member>small{margin-inline-start:auto}
 #participant-home .ph-head{

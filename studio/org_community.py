@@ -241,7 +241,7 @@ def _change(db, now, data, user, owner, viewers):
     _record(db,now,m,data,op)
 
 
-def _observations(db, p, now, *, members=None):
+def _observations(db, p, now, *, members=None, questions=None):
     if members is None:
         members = list(db.execute("SELECT * FROM org_community_members WHERE project=%s", (p["id"],)))
     start = p["started"]
@@ -250,9 +250,10 @@ def _observations(db, p, now, *, members=None):
     withdrawn = sum(m["state"] in ("withdrawn","revoked") and m["updated"]<=now for m in members)
     if not active and not withdrawn:
         return
-    questions = list(db.execute("""SELECT q.* FROM org_community_posts q JOIN org_community_members m
-        ON q.author=m.id WHERE m.state='active' AND m.project=%s AND q.kind='question' AND m.updated<=%s""",
-        (p["id"],now)))
+    if questions is None:
+        questions = list(db.execute("""SELECT q.* FROM org_community_posts q JOIN org_community_members m
+            ON q.author=m.id WHERE m.state='active' AND m.project=%s AND q.kind='question' AND m.updated<=%s""",
+            (p["id"],now)))
     last = max(m["updated"] for m in members if m["updated"]<=now)
 
     def metric(name, numerator, denominator, missing, people, until, **extra):
@@ -289,8 +290,30 @@ def _observations(db, p, now, *, members=None):
 
 def evidence(db, now):
     """Current, replaceable aggregate snapshots. Never join to AI roles or their simulations."""
-    return [entry for p in db.execute("SELECT * FROM org_community_projects WHERE started<=%s ORDER BY id", (now,))
-            for entry in _observations(db,p,now)]
+    if not db.repeatable_snapshot:
+        return [entry for p in db.execute("SELECT * FROM org_community_projects WHERE started<=%s ORDER BY id", (now,))
+                for entry in _observations(db,p,now)]
+    projects=list(db.execute("SELECT * FROM org_community_projects WHERE started<=%s ORDER BY id", (now,)))
+    result=[]
+    # The same MVCC snapshot makes batching safe. Bound each group of keys
+    # and read only fields that contribute to aggregate evidence, never prose.
+    for start in range(0,len(projects),128):
+        batch=projects[start:start+128]
+        members={p["id"]:[] for p in batch}
+        for row in db.execute("""SELECT project,state,updated,first_action,returned
+            FROM org_community_members WHERE project=ANY(%s::text[])""", (list(members),)):
+            members[row["project"]].append(row)
+        questions={key:[] for key,rows in members.items()
+                   if any(m["state"]=="active" and m["updated"]<=now for m in rows)}
+        if questions:
+            for row in db.execute("""SELECT m.project,q.author,q.decided,q.confirmed,q.repeated
+                FROM org_community_posts q JOIN org_community_members m ON q.author=m.id
+                WHERE m.state='active' AND m.project=ANY(%s::text[]) AND q.kind='question' AND m.updated<=%s""",
+                (list(questions),now)):
+                questions[row["project"]].append(row)
+        for p in batch:
+            result.extend(_observations(db,p,now,members=members[p["id"]],questions=questions.get(p["id"],[])))
+    return result
 
 
 def _view(db, now, user, owner, viewers):

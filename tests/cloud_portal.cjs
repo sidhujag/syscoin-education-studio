@@ -56961,3 +56961,44 @@ test("Email suggestion · passive Dismiss focus "+mode+" at "+width,async t=>{
  if(mode==="newer"){assert.equal(await draft.inputValue(),"Keep this fictional note");assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);}
  assert.equal(reads.filter(op=>op==="assembly").length,n+1);assert.deepEqual(posts,[]);
 });
+
+for(const dir of ["ltr","rtl"])for(const mode of ["stationary","newer"])
+test("Knowledge filter · current visible keyboard category on rotation "+dir+" "+mode,async t=>{
+ const {p,box,strip,filter,reads,posts,scripts}=await passiveKnowledgeFilters(t,1180,340,2);
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ const notes=filter("writing"),guides=filter("guide"),search=p.locator("#knowledge-search");
+ await notes.focus();await p.keyboard.press("Tab");
+ const exact=await guides.elementHandle(),before=await filterPosition(guides);
+ assert.ok(before.focus&&before.keyboard&&before.visible&&before.max===0,JSON.stringify(before));
+ if(mode==="newer"){await search.focus();assert.ok(await search.evaluate(e=>e===document.activeElement));}
+ const n=reads.filter(op=>op==="knowledge").length;
+ await resizeViewport(p,320,340);await p.clock.runFor(160);
+ const after=await filterPosition(guides);
+ console.log("KNOWLEDGE_FILTER_ROTATE",JSON.stringify({dir,mode,before,after}));
+ assert.ok(await exact.evaluate(e=>e.isConnected));
+ if(mode==="stationary")assert.ok(after.focus&&after.keyboard&&after.visible&&after.max>0,JSON.stringify(after));
+ else assert.ok(await search.evaluate(e=>e===document.activeElement));
+ assert.equal(after.resultScroll,before.resultScroll);assert.equal(after.y,before.y);
+ assert.equal(await filter("").getAttribute("aria-pressed"),"true");assert.equal(await guides.getAttribute("aria-pressed"),"false");
+ assert.equal(reads.filter(op=>op==="knowledge").length,n);assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
+});
+
+for(const dir of ["ltr","rtl"])test("Knowledge filter · parked horizontal reader stays put on rotation "+dir,async t=>{
+ const {p,strip,filter,reads,posts,scripts}=await passiveKnowledgeFilters(t,320,340,2);
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ const notes=filter("writing"),guides=filter("guide");
+ await notes.focus();await p.keyboard.press("Tab");const start=await filterPosition(guides);
+ assert.ok(start.focus&&start.keyboard&&start.visible&&start.max>0&&Math.abs(start.scroll)>0,JSON.stringify(start));
+ const point=await strip.boundingBox();await p.mouse.move(point.x+point.width/2,point.y+point.height/2);
+ await strip.evaluate(e=>{window.parkFilterWheel=new Promise(resolve=>e.addEventListener("wheel",event=>{
+   if(event.isTrusted)e.addEventListener("scrollend",()=>resolve(true),{once:true});
+ },{once:true,passive:true}));});
+ await p.mouse.wheel(dir==="ltr"?-1000:1000,0);await p.waitForFunction(()=>window.parkFilterWheel);
+ const before=await filterPosition(guides),count=reads.filter(op=>op==="knowledge").length;
+ assert.ok(before.focus&&!before.visible&&before.scroll===0,JSON.stringify(before));
+ await resizeViewport(p,340,340);await p.clock.runFor(160);const after=await filterPosition(guides);
+ console.log("KNOWLEDGE_FILTER_PARKED_ROTATE",JSON.stringify({dir,start,before,after}));
+ assert.ok(after.focus&&after.keyboard&&!after.visible&&after.max>0&&after.scroll===0,JSON.stringify(after));
+ assert.equal(after.resultScroll,before.resultScroll);assert.equal(after.y,before.y);
+ assert.equal(await filter("").getAttribute("aria-pressed"),"true");assert.equal(reads.filter(op=>op==="knowledge").length,count);assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
+});

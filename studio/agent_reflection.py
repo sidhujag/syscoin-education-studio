@@ -216,7 +216,10 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             frame=replace(frame,cards=tuple(reminders))
         if records:
             frame=replace(frame,recent_observations=records,recent_pins=pins)
-    if omitted or memory.clipped_reminders(frame.projection()["reminders"]):
+    # Profile-only decisions carry familiar topics (aspect and related words).
+    # Only drafts and source-backed turns present full reminder cards.
+    if omitted or ((frame.source or frame.draft_context)
+                   and memory.clipped_reminders(frame.projection()["reminders"])):
         instructions+="\n"+agent_context.HISTORY_HINT
     if frame.draft_context and not frame.event:
         body=json.loads(prompt)

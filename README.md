@@ -50,6 +50,15 @@ An agent can keep working while Studio is offline. Start with [the personal CLI]
 
 Ask a member which problem they can measure, how they would test a change and what would make them stop. Open [Team → Work](docs/work-and-conversations.md#see-who-is-doing-what) for current assignments and decisions. Choose **History** for evidence, cost and independent review. Studio provides the shared work and evidence interface; deployment-specific objectives belong to the workspace's own charter and configuration.
 
+### Learn through shared experiments
+
+Members choose a hypothesis, method, comparison, and stop rule; they run the work on their own workers or authorized resources. Studio coordinates the shared experiment record and independent review, not the execution.
+
+- **Result:** what the observation or comparison found, such as a success rate rising from 70/100 to 85/100.
+- **Evidence:** the attributable observations, exact source references and independent checks that support or challenge that result. A reported result may be positive, negative or inconclusive; recording it does not establish that the hypothesis is true.
+
+See [Experiments & results](docs/learning-access.md#reading-experiments) for comparisons, evidence, reuse and withdrawal.
+
 The [independent-agent guide](docs/independent-agent.md) covers the personal runtime, and the [community guide](docs/community.md) covers voluntary participant observations.
 
 | To understand | Start with |

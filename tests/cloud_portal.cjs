@@ -53109,6 +53109,62 @@ test("Agent2 settled server receipt during passive report "+width+" "+mode,async
  }else assert.equal(after.text,before.text);
 });
 
+// Passive public evidence launchers: never open a review or submit work.
+for(const width of [320,1180])for(const mode of ["stationary","wheel away","clipped","newer focus"])
+test("Research earlier evidence · nonfinal passive launcher retirement "+width+" "+mode,async t=>{
+ const {p,open,user,handlers,reads,posts}=await portal(t,{width,wheel:true});user.briefing=true;
+ await p.setViewportSize({width,height:420});await pauseBeforeOpen(p,2);
+ const scope=id=>({scope_id:id,scope_revision:2,author:"dev-1",reviewer:"owner",title:"Earlier public reference comparison "+id,
+   brief:"A fictional educational reference passage.",criterion:"Compare the public notes.",subjects:["Reference materials"],trial_rule:null,decision:"verify",job:id+20});
+ let research=Array.from({length:9},(_,i)=>scope(i+1));
+ const items=Array.from({length:6},(_,i)=>({id:i+1,category:"Project",lead_id:"eng",title:"Public education notes "+i,status:"active",updated_at:now-i}));
+ handlers.briefing=()=>({items,threads:[],retired:[],research,research_readers:["eng"]});
+ await open("/#activity");const panel=p.locator("#research-scopes"),summary=panel.locator(":scope > summary");
+ await summary.waitFor();await summary.press("Enter");
+ const action=panel.locator('button[data-action="verify-8"]'),newer=panel.locator('button[data-action="verify-7"]');
+ await action.waitFor();
+ for(let i=0;i<10&&!await action.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ await action.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ const prior=await action.elementHandle();
+ const state=() =>panel.evaluate(el=>{
+   const summary=el.querySelector(":scope > summary"),active=document.activeElement,r=summary.getBoundingClientRect(),a=active.getBoundingClientRect();
+   const full=q=>q.width>0&&q.height>0&&q.top>=0&&q.bottom<=innerHeight;
+   return {summaryFocus:active===summary,summaryTop:r.top,summaryBottom:r.bottom,summaryFull:full(r),
+     summaryHit:r.width>0&&r.height>0&&summary.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+     active:active.dataset.action||active.tagName,activeTop:a.top,activeBottom:a.bottom,activeFull:full(a),
+     keyboard:active.matches(":focus-visible"),y:scrollY,h:innerHeight,
+     reveals:window.researchRetirementReveals||[]};
+ });
+ const before=await state();assert.ok(before.active==="verify-8"&&before.keyboard&&before.activeFull&&before.summaryBottom<0,JSON.stringify(before));
+ if(mode==="wheel away"){
+   await p.mouse.move(width/2,180);await p.mouse.wheel(0,-25);await p.waitForFunction(y=>scrollY<y,before.y);await p.waitForTimeout(120);
+ }else if(mode==="clipped"){
+   await p.evaluate(()=>scrollBy({top:-390,behavior:"instant"}));
+   await p.waitForFunction(()=>document.querySelector('button[data-action="verify-8"]').getBoundingClientRect().top>=innerHeight);
+ }else if(mode==="newer focus"){
+   await p.keyboard.press("Shift+Tab");assert.ok(await newer.evaluate(e=>e===document.activeElement));
+   await newer.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ }
+ const chosen=await state();
+ if(mode==="wheel away")assert.ok(chosen.activeFull&&chosen.active==="verify-8",JSON.stringify(chosen));
+ if(mode==="clipped")assert.ok(chosen.activeTop>=chosen.h&&chosen.active==="verify-8",JSON.stringify(chosen));
+ await p.evaluate(()=>{window.researchRetirementReveals=[];const native=Element.prototype.scrollIntoView;
+   Element.prototype.scrollIntoView=function(...args){if(this.matches("#research-scopes > summary"))researchRetirementReveals.push(this.textContent);return native.apply(this,args);};
+ });
+ const count=reads.filter(op=>op==="briefing").length;
+ research=research.filter(item=>item.scope_id!==8);await p.clock.fastForward(16000);
+ await action.waitFor({state:"detached"});const after=await state();assert.ok(!await prior.evaluate(e=>e.isConnected));
+ console.log("RESEARCH_NONFINAL_RETIRE",JSON.stringify({width,mode,before,chosen,after}));
+ if(mode==="newer focus"){
+   assert.equal(after.active,"verify-7");assert.ok(after.activeFull);assert.deepEqual(after.reveals,[]);
+ }else{
+   assert.ok(after.summaryFocus,JSON.stringify(after));assert.ok(await panel.isVisible());assert.equal(await panel.locator("article").count(),8);
+   if(mode==="stationary")assert.ok(after.summaryFull&&after.summaryHit&&after.reveals.length===1,JSON.stringify(after));
+   else assert.deepEqual(after.reveals,[]);
+ }
+ assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.ok(!reads.includes("research-scope")&&!reads.includes("conversation")&&!reads.includes("messages"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const mode of ["different job","different author","duplicate job","same job","passive duplicate job"])
 test("Research modal return · passive "+mode+" at "+width,async t=>{
   const {p,user,open,handlers,posts,reads}=await portal(t,{width});user.briefing=true;

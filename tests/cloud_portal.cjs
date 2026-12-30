@@ -56961,3 +56961,34 @@ test("Email suggestion · passive Dismiss focus "+mode+" at "+width,async t=>{
  if(mode==="newer"){assert.equal(await draft.inputValue(),"Keep this fictional note");assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);}
  assert.equal(reads.filter(op=>op==="assembly").length,n+1);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["legal","overlimit","control","trim","nel"])test("Owner decision Unicode draft · "+mode+" at "+width,async t=>{
+ const {p,open,handlers,posts,items,receipt,dialog}=await decisionFixture(t,width);
+ handlers.decision=()=>{if(posts.length===1)return "drop";items.pop();return receipt;};
+ await open("/#activity");
+ const origin=p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true}),field=dialog.locator("textarea"),send=dialog.getByRole("button",{name:"Send decision",exact:true});
+ await origin.press("Enter");await field.waitFor();
+ const qualifier="𐐀".repeat(1184)+" Do not release.",raw=mode==="legal"?"  "+qualifier+"  ":mode==="overlimit"?"a".repeat(1201):mode==="control"?"Keep it internal.\x01 Do not release.":mode==="trim"?"  \ufeffPreserve this direction.\ufeff  ":"\u0085  Preserve this direction.  \u0085";
+ await field.focus();await p.keyboard.insertText(raw);
+ const value=await field.inputValue();
+ if(mode==="overlimit"||mode==="control"){
+   assert.ok(value===raw&&await send.isDisabled(),JSON.stringify({valueLength:value.length,rawLength:raw.length,enabled:await send.isEnabled()}));
+   assert.equal(await field.getAttribute("aria-invalid"),"true");
+   const error=mode==="overlimit"?"Use up to 1200 characters for your answer.":"Use plain text for your answer.";
+   await dialog.getByText(error,{exact:true}).waitFor();
+   await dialog.getByRole("button",{name:"Later",exact:true}).click();await dialog.waitFor({state:"detached"});assert.deepEqual(posts,[]);
+   await origin.press("Enter");await field.waitFor();assert.equal(await field.inputValue(),raw);assert.ok(await send.isDisabled());await dialog.getByText(error,{exact:true}).waitFor();
+   await field.press("ControlOrMeta+a");await p.keyboard.insertText("Hold the build.");
+   assert.ok(await send.isEnabled());assert.equal(await field.getAttribute("aria-invalid"),null);
+   assert.equal(await dialog.getByText(error,{exact:true}).count(),0);assert.deepEqual(posts,[]);
+   await dialog.getByRole("button",{name:"Later",exact:true}).click();await dialog.waitFor({state:"detached"});assert.deepEqual(posts,[]);return;
+ }
+ const expected=mode==="legal"?qualifier:mode==="trim"?"\ufeffPreserve this direction.\ufeff":"Preserve this direction.";
+ assert.ok(await send.isEnabled());
+ await dialog.getByRole("button",{name:"Later",exact:true}).click();await dialog.waitFor({state:"detached"});assert.deepEqual(posts,[]);
+ await origin.press("Enter");await field.waitFor();assert.equal(await field.inputValue(),value);assert.ok(await send.isEnabled());
+ await send.click();await dialog.getByText(/No confirmation/).waitFor();assert.equal(await field.inputValue(),value);
+ assert.equal(posts.length,1);assert.ok(posts[0].body.body===expected&&value===raw,JSON.stringify({mode,authoredPoints:[...raw].length,authoredUnits:raw.length,storedPoints:[...value].length,sentPoints:[...posts[0].body.body].length,sentSuffix:posts[0].body.body.slice(-16),expectedPoints:[...expected].length}));
+ assert.deepEqual(posts[0],{op:"decision",body:{request_id:posts[0].body.request_id,version:7,event_id:13,revision:18,member_id:"eng",work_id:22,work_version:3,body:expected}});
+ await send.click();await dialog.waitFor({state:"detached"});assert.deepEqual(posts,[posts[0],posts[0]]);
+});

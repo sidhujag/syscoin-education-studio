@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft,guardChatActions} from "./chat.js";
-import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,matchesMember,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter} from "./ui.js";
+import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,matchesMember,memberSearchText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter} from "./ui.js";
 
 const paths={
   mention:"M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8",
@@ -33,7 +33,6 @@ function status(){
   const el=node("div","ph-notice");el.setAttribute("role","status");
   return el;
 }
-function normalize(text){return text.normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase();}
 function time(seconds,shortTime){
   const date=new Date(seconds*1000),el=node("time");
   el.dateTime=date.toISOString();el.title=date.toLocaleString();
@@ -697,7 +696,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
   }
   function directory(){
-    const term=input.value.trim(),q=normalize(term),match=(...texts)=>normalize(texts.join(" ")).includes(q);
+    const term=input.value.trim(),q=memberSearchText(term),match=(...texts)=>memberSearchText(texts.join(" ")).includes(q);
     const channels=overview.channels.filter(g=>match(g.title)),members=overview.members.filter(p=>matchesMember(p,term));
     const tasks=q?(overview.tasks||[]).filter(t=>match(t.title,t.state,taskState(t.state))):[];
     // A filtered-out namesake can affect a visible label. Include names of

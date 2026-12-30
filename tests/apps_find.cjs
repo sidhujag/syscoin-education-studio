@@ -2628,3 +2628,72 @@ test("Find contributor · formerly visible launcher restores after narrow resize
    assert.ok(calls.every(d=>["catalog","discover","knowledge"].includes(d.action)));
  }finally{held.resolve();duplicate.resolve();}
 });
+
+for(const width of [320,1180])for(const mode of ["parked","stationary","newer"])test("Find field · resize respects current reader "+width+" "+mode,async t=>{
+ const {wheelReader}=require("./support/draft_reader.cjs");
+ const {p,panel,directory,find,pick,search,calls}=await mount(t,width,430,false,false,15000);
+ const sample=()=>search.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js");
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   const reader=el.closest(".ap-scroll"),rect=elementPlacement(el),active=document.activeElement,current=elementPlacement(active);
+   return {focus:el===active,visible:rect.visible,full:rect.full,hit:el.contains(document.elementFromPoint(rect.rect.x+rect.rect.width/2,rect.rect.y+rect.rect.height/2)),scroll:reader.scrollTop,max:reader.scrollHeight-reader.clientHeight,aperture:reader.clientHeight,
+     active:active===el?"search":active.closest(".ap-row")?.textContent,currentFull:current?.full,
+     currentHit:active.contains(document.elementFromPoint(current.rect.x+current.rect.width/2,current.rect.y+current.rect.height/2)),
+     value:el.value,selection:[el.selectionStart,el.selectionEnd,el.selectionDirection]};
+ });
+ await directory();await find();await pick("Release helper").waitFor();
+ await search.focus();await search.evaluate(el=>el.setSelectionRange(1,4,"backward"));
+ const start=await sample();assert.ok(start.focus&&start.full&&start.hit,JSON.stringify(start));
+ if(mode!=="stationary"){
+   const pane=panel.locator(".ap-scroll");await wheelReader(p,pane,10000);
+   const parked=await sample();assert.ok(parked.focus&&!parked.visible&&parked.scroll>0,JSON.stringify(parked));
+ }
+ const newer=mode==="newer"?panel.locator(".ap-row").last():null;
+ if(newer){await newer.focus();assert.ok(await newer.evaluate(el=>el===document.activeElement));}
+ const pane=panel.locator(".ap-scroll");
+ const landmark=mode==="parked"?await panel.locator(".ap-row").nth(await panel.locator(".ap-row").evaluateAll(rows=>{
+   const pane=rows[0].closest(".ap-scroll").getBoundingClientRect(),middle=pane.top+pane.height/2;
+   const distances=rows.map(e=>{const r=e.getBoundingClientRect();return r.bottom<=pane.top||r.top>=pane.bottom?Infinity:Math.max(0,r.top-middle,middle-r.bottom);});
+   return distances.indexOf(Math.min(...distances));
+ })).elementHandle():null;
+ const mark=async()=>landmark?.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),r=elementPlacement(e);
+   const y=(Math.max(r.rect.top,r.clip.top)+Math.min(r.rect.bottom,r.clip.bottom))/2;
+   const x=(Math.max(r.rect.left,r.clip.left)+Math.min(r.rect.right,r.clip.right))/2;
+   const pane=e.closest(".ap-scroll"),offset=r.rect.top-pane.getBoundingClientRect().top;
+   return {connected:e.isConnected,visible:r.visible,hit:e.contains(document.elementFromPoint(x,y)),text:e.textContent,
+     offset,contentOffset:offset+pane.scrollTop};
+ });
+ const before=await sample(),beforeMark=await mark(),count=calls.length;
+ assert.ok(before.value==="release"&&before.currentFull=== (mode!=="parked"),JSON.stringify(before));
+ if(landmark)assert.ok(beforeMark.connected&&beforeMark.visible&&beforeMark.hit,JSON.stringify(beforeMark));
+ if(mode==="parked")assert.ok(before.focus&&!before.visible&&before.scroll>0,JSON.stringify(before));
+ await p.setViewportSize({width,height:410});
+ const after=await sample(),afterMark=await mark();
+ console.log("FIND_FIELD_RESIZE",JSON.stringify({width,mode,before,after,beforeMark,afterMark}));
+ assert.equal(after.active,before.active);assert.equal(after.focus,before.focus);
+ assert.equal(after.value,before.value);assert.deepEqual(after.selection,before.selection);assert.equal(calls.length,count);
+ if(mode==="parked"){
+   // Native layout anchoring may retain the raw scroll offset (WebKit)
+   // or compensate for the exact content's fractional reflow (Chromium).
+   // Both keep this same visible, hittable reader landmark; neither may
+   // scroll back to the offscreen input. Bound the measured layout change
+   // by the actual aperture change, independent of the scroll offset.
+   const layoutDelta=afterMark.contentOffset-beforeMark.contentOffset;
+   const apertureDelta=Math.abs(after.aperture-before.aperture);
+   const clamp=y=>Math.max(0,Math.min(after.max,y));
+   const raw=clamp(before.scroll),anchored=clamp(before.scroll+layoutDelta);
+   assert.ok(Math.abs(layoutDelta)<=apertureDelta+1,JSON.stringify({before,after,beforeMark,afterMark}));
+   assert.ok(!after.visible&&after.scroll>=Math.min(raw,anchored)-1&&after.scroll<=Math.max(raw,anchored)+1,
+      JSON.stringify({before,after,raw,anchored}));
+   assert.ok(afterMark.connected&&afterMark.visible&&afterMark.hit&&afterMark.text===beforeMark.text&&
+      Math.abs(afterMark.offset-beforeMark.offset)<=Math.abs(layoutDelta)+Math.abs(raw-before.scroll)+1,
+      JSON.stringify({beforeMark,afterMark,layoutDelta}));
+   // A new edit, rather than resizing or passive reading, resumes editing.
+   await p.keyboard.insertText("X");
+   const editing=await sample();assert.ok(editing.focus&&editing.full&&editing.hit&&editing.value==="rXase",JSON.stringify(editing));
+ }
+ else assert.ok(after.currentFull&&after.currentHit,JSON.stringify(after));
+ if(newer)assert.ok(await newer.evaluate(el=>el===document.activeElement));
+ assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
+});

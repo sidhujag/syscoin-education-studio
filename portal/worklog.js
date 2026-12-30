@@ -1701,9 +1701,15 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
   const inside=()=>current()&&identity===thread()&&modal.open;
   const standing=$("profile-standing");
   let pendingReview,nextReview=0;
-  function clearStanding(){
+  function clearStanding(passive=false){
+    const active=document.activeElement;
+    const prior=passive&&document.hasFocus()&&inside()&&panel==="profile"&&standing.contains(active)?active:null;
     pendingReview?.abort();pendingReview=null;nextReview=0;
     standing.hidden=true;standing.replaceChildren();
+    // A current Profile may lose its reviews during a passive session
+    // update. Keep the reader, not another task or the previous account.
+    if(prior&&[prior,document.body,modal].includes(document.activeElement))
+      targets.profile.focus({preventScroll:true});
   }
   function showStanding(report){
     const title=node("h3","","Reviews and credit");
@@ -2017,7 +2023,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       if(!current())return hide();
       if(person)labelTasks();
       if(panel==="profile"&&person){
-        if(session().standing!==true)clearStanding();
+        if(session().standing!==true)clearStanding(true);
         // Reuse the regular overview poll. A coalesced work hint also
         // supersedes a read begun before the change.
         else if(inside()&&(workChanged||(!pendingReview&&Date.now()>=nextReview)))loadStanding(person,true);

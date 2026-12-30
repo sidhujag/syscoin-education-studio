@@ -53535,3 +53535,28 @@ for(const width of [320,1180])for(const mode of ["newer focus","reader scroll","
  assert.equal(await p.inputValue("#draft"),"Keep this draft.");
  assert.deepEqual(requests("message"),[]);
 });
+
+for(const [width,height,dir,forcedColors,colorScheme] of [[320,180,"ltr","none","dark"],[320,240,"rtl","active","light"],[568,220,"ltr","active","dark"],[1180,340,"rtl","none","dark"],[1180,340,"ltr","active","light"]])test("Knowledge detail reader · visible keyboard focus indicator "+[width,height,dir,forcedColors,colorScheme].join(" "),async t=>{
+ const {rasterChange}=require("./support/static_raster.cjs");
+ const {p,item,posts}=await libraryDesk(t,width);
+ item.body=Array.from({length:38},(_,i)=>"Fictional reference passage "+(i+1)+": compare the earlier and later reading.").join("\n");
+ await p.emulateMedia({forcedColors,colorScheme});
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.locator("#top-knowledge").press("Enter");
+ const card=p.locator('[data-item="method:2"]');await card.waitFor();
+ await card.press("Enter");
+ const reader=p.locator("#knowledge-detail");await reader.getByRole("heading",{name:item.title,exact:true}).waitFor();
+ await p.setViewportSize({width,height});
+ const measure=()=>reader.evaluate(e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return {focus:e===document.activeElement,focusVisible:e.matches(":focus-visible"),style:s.outlineStyle,width:parseFloat(s.outlineWidth),offset:parseFloat(s.outlineOffset),rect:[r.x,r.y,r.width,r.height],y:e.scrollTop,range:e.scrollHeight-e.clientHeight}});
+ const before=await measure();assert.ok(before.focus&&before.focusVisible&&before.range>0,JSON.stringify(before));
+ assert.ok(before.style==="solid"&&before.width>=2&&before.offset<=-2,"The keyboard-focused reader needs an inset visible focus indicator: "+JSON.stringify(before));
+ const marked=await p.screenshot({animations:"disabled"});
+ await reader.evaluate(e=>e.style.setProperty("outline-style","none","important"));
+ const bare=await p.screenshot({animations:"disabled"});
+ await reader.evaluate(e=>e.style.removeProperty("outline-style"));
+ const ring=await rasterChange(p,bare,marked);assert.ok(ring.sameSize&&ring.changed>3&&ring.maxRGB>2,JSON.stringify(ring));
+ const after=await measure();assert.deepEqual(after.rect,before.rect);assert.equal(after.y,before.y);assert.ok(after.focus);
+ await p.keyboard.press("PageDown");
+ await p.waitForFunction(()=>document.getElementById("knowledge-detail").scrollTop>0);
+ assert.ok((await measure()).focus);assert.deepEqual(posts,[]);
+});

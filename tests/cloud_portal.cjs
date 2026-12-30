@@ -5151,6 +5151,44 @@ for(const [width,height] of [[320,340],[1180,420]])for(const mode of ["wheel or 
   assert.deepEqual(await p.evaluate(()=>resourceReveals),[]);assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["visible","wheel away","newer focus","failure"])test("Resources · later status focus after explicit read "+width+" "+mode,async t=>{
+ const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width,wheel:mode==="wheel away"});await p.setViewportSize({width,height:340});await pauseAfterSetup(p);
+ handlers.resource=()=>{throw Error("Unexpected mutation");};
+ const refresh=p.locator("#resource-refresh"),status=p.locator("#resource-status");await refresh.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const started=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve());handlers.resources=async()=>{started.resolve();await held.promise;return mode==="failure"?{status:503,error:"Synthetic unavailable"}:inventory;};
+ const before=reads.filter(x=>x==="resources").length;await p.keyboard.press("Enter");await started.promise;await p.waitForSelector("#resource-refresh:disabled");assert.ok(await status.evaluate(el=>el===document.activeElement));
+ // Native focus leaves the temporary status and returns on explicit reader click.
+ await p.keyboard.press("Tab");assert.notEqual(await p.evaluate(()=>document.activeElement.id),"resource-status");
+ await status.click();assert.ok(await status.evaluate(el=>el===document.activeElement));
+ const geo=()=>p.evaluate(()=>{const e=document.activeElement,r=e.getBoundingClientRect(),s=document.querySelector("#resource-status");return {active:e.id||e.tagName,text:e.textContent.slice(0,100),rect:r.toJSON(),hit:r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),statusText:s.textContent,statusTab:s.getAttribute("tabindex"),y:scrollY};});
+ const pending=await geo();assert.ok(pending.hit&&pending.statusText,JSON.stringify(pending));
+ if(mode==="wheel away"){
+  // A prior click may still dispatch scrollend. Wait for the complete trusted
+  // outward wheel while the response is held, not merely an earlier scroll event.
+  await p.evaluate(()=>{
+    window.resourceStatusMotion={wheel:false,end:null,target:Math.min(scrollY+260,document.scrollingElement.scrollHeight-innerHeight)};
+    document.addEventListener("wheel",e=>{if(e.isTrusted&&e.deltaY>0)window.resourceStatusMotion.wheel=true;},{passive:true});
+    document.addEventListener("scrollend",e=>{if(e.isTrusted&&window.resourceStatusMotion.wheel)window.resourceStatusMotion.end=scrollY;});
+  });
+  await p.mouse.move(5,160);await p.mouse.wheel(0,260);
+  await p.waitForFunction(()=>{const m=window.resourceStatusMotion;return m.wheel&&scrollY===m.target&&(!("onscrollend" in document)||m.end===scrollY);},null,{polling:20});
+  assert.ok((await geo()).y>pending.y+100&&!(await geo()).hit);
+ }else if(mode==="newer focus"){
+  await p.locator("#prefs").focus();assert.equal((await geo()).active,"prefs");
+ }
+ const chosen=await geo();await p.evaluate(()=>{window.resourceReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.id==="resource-refresh")resourceReveals.push(this.id);return original.apply(this,args);};});
+ held.resolve();await p.waitForSelector("#resource-refresh:enabled");
+ await p.waitForFunction(mode=>document.querySelector("#resource-status").textContent===(mode==="failure"?"Synthetic unavailable":""),mode);
+ await p.waitForTimeout(200);
+ const after=await geo();console.log("TWELFTH_RESOURCE_STATUS",JSON.stringify({width,mode,pending,chosen,after}));assert.equal(reads.filter(x=>x==="resources").length,before+1);assert.deepEqual(posts,[]);
+ if(mode==="visible")assert.ok(after.active==="resource-refresh"&&after.hit&&after.rect.top>=0&&after.rect.bottom<=340,JSON.stringify(after));
+ else if(mode==="wheel away"){assert.equal(after.active,"resource-refresh");assert.ok(!after.hit&&Math.abs(after.y-chosen.y)<=1,JSON.stringify({chosen,after}));}
+ else if(mode==="newer focus")assert.equal(after.active,"prefs");
+ else assert.ok(after.active==="resource-status"&&after.hit&&after.statusText==="Synthetic unavailable",JSON.stringify(after));
+ assert.deepEqual(await p.evaluate(()=>resourceReveals),[]);
+});
+
+
 for(const [width,height,nextWidth,nextHeight] of [[1180,420,320,340],[568,320,320,240]])for(const mode of ["stationary","real wheel","real wheel after","canceled wheel after","newer focus"])test("Resources · owned pending resize "+mode+" at "+width+"x"+height+"→"+nextWidth+"x"+nextHeight,async t=>{
   const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});await p.setViewportSize({width,height});
   const refresh=p.locator("#resource-refresh"),status=p.locator("#resource-status"),count=reads.filter(op=>op==="resources").length;

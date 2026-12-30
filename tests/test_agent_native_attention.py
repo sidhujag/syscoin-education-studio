@@ -46,6 +46,52 @@ class NativeAttention(TestCase):
             self.assertNotIn(thought,exported)
             self.assertNotIn('Local consideration complete.',exported)
 
+    def test_chat_attention_uses_same_private_context_without_widening_selected_page(self):
+        import json
+        from tests.received_speech_fixture import received,SPEECH
+        f=self.fresh()
+        call=received(f.agent)
+        prompts=[]
+        def choose(payload,functions):
+            prompts.append((json.loads(payload['messages'][-1]['content']),functions))
+            return 'I considered the available context privately.',[]
+        packets=self.complete(f,choose)
+        ordinary=f.agent.goal('An independent worksheet',text='Review the available evidence.')
+        self.assertEqual(f.agent.run(goal=ordinary,route=ROUTE)['state'],'completed')
+        old=[row for row in prompts[-1][0]['your_memory']['recent_observations'] if row['id']==call]
+        self.assertEqual(len(old),1)
+        self.assertIn(SPEECH,str(old[0]))
+        f.agent.continuation(dict(route=ROUTE,effort='low',steps=4,budget_micros=0,
+                    observation_sources=['studio_chat'],observation_wake=True))
+        self.assertEqual(attention.wake(f.agent),'ready')
+        result=f.agent.run()
+        self.assertEqual((result['state'],result['text']),('completed',''))
+        packet,functions=prompts[-1]
+        page={row['id'] for row in packet['local_observations']}
+        self.assertEqual({row['source'] for row in packet['local_observations']},{'studio_chat'})
+        offer=functions['manage_observations']['properties']['discard']['items']['enum']
+        self.assertEqual(set(offer),page)  # Context does not authorize another disposition.
+        recent=packet['your_memory']['recent_observations']
+        self.assertTrue(page.isdisjoint(row['id'] for row in recent))
+        selected=[row for row in recent if row['id']==call]
+        self.assertEqual(selected,old)  # same identity, recorded source, speaker, audience and text
+        # A reminder may refer to the exact selected page, but not duplicate its body.
+        for card in packet['your_memory']['reminders']:
+            if card.get('source_id') in page and card.get('kind')=='observation':
+                self.assertNotIn('thought',card)
+            self.assertTrue(page.isdisjoint(item['id'] for item in card.get('sources',())))
+        self.assertTrue(f.agent.open_observations([call])['items'][0]['pending'])
+        self.assertEqual(len(packets),2)
+        self.assertFalse(f.delivered)
+        # An explicitly discarded cross-channel source is ineligible on the next
+        # attention turn just as it is for ordinary work or conversation.
+        f.agent.consume_observations([call],retain=False)
+        self.assertEqual(attention.wake(f.agent),'ready')
+        self.assertEqual(f.agent.run()['state'],'completed')
+        self.assertNotIn(SPEECH,str(prompts[-1][0]))
+        self.assertFalse(f.agent.open_observations([call])['items'])
+        self.assertEqual(len(packets),3)
+
     def test_native_local_attention_can_recall_within_original_allowance(self):
         f=self.fresh()
         f.agent.continuation(dict(route=ROUTE,effort='low',steps=4,budget_micros=0,

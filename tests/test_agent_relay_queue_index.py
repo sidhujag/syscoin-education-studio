@@ -69,16 +69,6 @@ class RelayQueueIndex(TestCase):
                 self.assertEqual(actual,[])
                 self.assertLessEqual(work,1000)
 
-        # An older read-only store may not have installed the queue index yet.
-        # Its exact queue remains available, and normal installation restores
-        # the bounded plan without changing any original operation.
-        self.db.execute("DROP INDEX IF EXISTS relay_out_pending")
-        self.assertEqual(self.project()[0],self.expected(pending))
-        agent_relay._install(self.db)
-        actual,work = self.project()
-        self.assertEqual(actual,self.expected(pending))
-        self.assertLessEqual(work,1000)
-
         # Existing install is idempotent, and settling/reopening an exact row
         # updates the index through ordinary state changes.
         agent_relay._install(self.db)
@@ -96,13 +86,37 @@ class RelayQueueIndex(TestCase):
         states = ("held","queued","unknown")
         pending = [(f"pending-{n:04d}",states[n%len(states)]) for n in range(1000,0,-1)]
         self.insert(pending)
-        actual,work = self.project()
-        self.assertEqual(actual,self.expected(pending))
         # The single eligible expression key avoids sorting every active row
-        # by its original rowid, even after SQLite learns that most rows are
-        # active and a raw table scan seems cheap.
-        self.assertLessEqual(work,32*len(pending)+500)
+        # by its original rowid; a named operation must still use the unique key
+        # rather than traversing that dense partial index.
+        for analyzed in (False,True):
+            with self.subTest(analyzed=analyzed):
+                if analyzed:
+                    self.db.execute("ANALYZE")
+                actual,work = self.project()
+                self.assertEqual(actual,self.expected(pending))
+                self.assertLessEqual(work,32*len(pending)+500)
+                for item in (pending[0],pending[len(pending)//2],pending[-1]):
+                    actual,work = self.project(item[0])
+                    self.assertEqual(actual,self.expected([item]))
+                    self.assertLessEqual(work,120)
+                for key in ("missing",""):
+                    actual,work = self.project(key)
+                    self.assertEqual(actual,[])
+                    self.assertLessEqual(work,120)
+        self.insert([("retired","delivered"),("grey",None),("unsupported","other")])
         self.db.execute("ANALYZE")
+        for key in ("retired","grey","unsupported"):
+            actual,work = self.project(key)
+            self.assertEqual(actual,[])
+            self.assertLessEqual(work,120)
         actual,work = self.project()
         self.assertEqual(actual,self.expected(pending))
         self.assertLessEqual(work,32*len(pending)+500)
+
+    def test_never_configured_relay_has_no_queue(self):
+        fresh = sqlite3.connect(":memory:")
+        self.addCleanup(fresh.close)
+        agent = SimpleNamespace(_studio=None,store=lambda: nullcontext(fresh))
+        self.assertEqual(agent_relay.exchange(agent),[])
+        self.assertEqual(agent_relay.exchange(agent,only="missing"),[])

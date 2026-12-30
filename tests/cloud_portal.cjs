@@ -58918,3 +58918,26 @@ test("Learning recent confirmation · "+view+" "+mode+" at "+width,async t=>{
   assert.equal(after.linkFull,false,"Do not yank a deliberately parked reader to confirmation");
  }
 });
+
+// Fieldsets disable editing controls, not their nested readable disclosures.
+// A current invoice reader must not be mistaken for a retired draft control.
+for(const [width,height,scale] of [[320,340,1],[1180,340,1],[320,340,2],[1180,240,3]])
+test("Learning recent confirmation · readable invoice disclosure at "+[width,height,scale].join(" "),async t=>{
+ const {p,inspect,posts,reads}=await learningPage(t,width,"activity");await p.setViewportSize({width,height});
+ await inspect("Faster first transfer");await inspect("Add observation");
+ const form=p.locator('#experiments [data-study-id="7"] form:has([name=numerator])'),reader=form.locator("summary").filter({hasText:"Shared invoice or allocation"}),
+   field=form.locator("[name=source_ref]"),link=p.locator('#experiments a:has-text("Confirm with Google")');
+ await field.fill("Keep this synthetic reference");await field.focus();
+ await reader.evaluate((el,scale)=>{const base=parseFloat(getComputedStyle(el).fontSize);el.style.setProperty("font-size",base*scale+"px","important");el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});},scale);
+ const state=()=>reader.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();return {focus:el===document.activeElement,full:elementPlacement(el)?.full,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),disabled:el.matches(":disabled"),open:el.parentElement.open,y:scrollY};});
+ const before=await state();assert.ok(before.focus&&before.full&&before.hit&&!before.disabled,JSON.stringify(before));
+ const count=reads.filter(x=>x==="learning").length;
+ await p.clock.fastForward(302000);await link.waitFor();assert.ok(await field.isDisabled());
+ const after=await state();console.log("LEARNING_EXPIRY_STILL_READABLE",JSON.stringify({width,height,scale,before,after}));
+ assert.ok(after.focus&&!after.disabled&&after.open===before.open,JSON.stringify(after));
+ assert.equal(await field.inputValue(),"Keep this synthetic reference");
+ // Native disclosure activation still works while editing remains retired.
+ await p.keyboard.press("Enter");assert.equal((await state()).open,!before.open);
+ assert.ok((await state()).focus);assert.ok(await field.isDisabled());
+ assert.equal(reads.filter(x=>x==="learning").length,count);assert.deepEqual(posts,[]);
+});

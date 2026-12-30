@@ -98,7 +98,7 @@ nav button[aria-current],#workspace-work[aria-current],.segments button[aria-pre
  :is(#participant-home,.ap-panel) .ap-btn.ap-segment[aria-pressed=true],
  #knowledge-filters button[aria-pressed=true],
  .ap-member-option[aria-selected=true]>*,
- :is(#mentions,.mention-menu) button[aria-selected=true],
+ :is(#mentions,.mention-menu,.ph-choices) button[aria-selected=true],
  .shelf-tabs .shelf-tab[aria-selected=true]{text-decoration:underline 2px ButtonText;text-underline-offset:.2em}
  /* The fields suppress their own outline. A system Highlight can be
     translucent, so draw two solid pixels just inside the border. */
@@ -163,6 +163,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 .initiative strong{font-size:17px;line-height:1.35;letter-spacing:-.02em}
 .initiative .buttons{flex-wrap:wrap;gap:7px}
 .initiative button{padding:7px 12px;font-size:13px}
+@media(any-pointer:coarse){#initiatives .initiative>.buttons>button{min-width:44px;min-height:44px}}
 .initiative .needed{color:var(--mint)}
 .trace{min-width:0;overflow-wrap:anywhere}
 .trace summary{cursor:pointer;color:var(--mint);font-size:14px}

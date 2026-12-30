@@ -651,6 +651,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   function memberButton(person,names=directoryNames){
     const b=button("ph-member","",event=>inspect(info("person",person.id),event));
     b.dataset.anchor="member:"+person.id;
+    // Keep the exact member name distinct from the descriptive role. Native
+    // name-from-content can collapse different name/role boundaries.
+    b.ariaLabel=memberDisplayName(names.get(person.id).label);
+    b.setAttribute("aria-description",memberDisplayName(person.role||"Agent"));
     const copy=node("span","ph-text");
     const detail=line(person.role||"Agent",names.get(person.id).suffix);
     copy.append(setMemberName(node("strong"),person.name),node("small","",memberDisplayName(detail)));

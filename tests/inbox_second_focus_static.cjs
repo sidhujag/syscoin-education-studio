@@ -10,6 +10,15 @@ const useWebKit=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;
 before(async()=>browser=await(useWebKit?webkit:chromium).launch(useWebKit?{}:{executablePath:process.env.CHROME_PATH}));
 after(()=>browser?.close());
 const tab=reverse=>(process.platform==="darwin"&&useWebKit?"Alt+":"")+(reverse?"Shift+":"")+"Tab";
+// Playwright down/up takes a single key; hold modifiers separately.
+async function holdTab(page,alternate=false){
+  if(alternate||process.platform==="darwin"&&useWebKit)await page.keyboard.down("Alt");
+  await page.keyboard.down("Tab");
+}
+async function releaseTab(page,alternate=false){
+  await page.keyboard.up("Tab");
+  if(alternate||process.platform==="darwin"&&useWebKit)await page.keyboard.up("Alt");
+}
 async function setup(t,requests,width,height,scale,dir,withoutFocus=false){
   const p=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:"block",reducedMotion:"reduce"});
   t.after(()=>p.close());await p.route("**/*",r=>{requests.push(r.request().url());return r.abort()});
@@ -65,7 +74,7 @@ for(const dir of ['ltr','rtl'])test('Candidate second focus geometry '+dir,async
  assert.ok(full(a),JSON.stringify(a));
  await p.keyboard.press(tab(false));await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));const b=await geometry(p,1);usable(b);console.log('SECOND_CANDIDATE',JSON.stringify({dir,a,b}));assert.ok(full(b),JSON.stringify(b));
  await p.keyboard.press(tab(true));await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));const c=await geometry(p,0);usable(c);assert.ok(full(c),JSON.stringify(c));
- await p.keyboard.down(tab(false));await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));const before=await geometry(p,1),list=await p.locator('#inbox-items').boundingBox();await p.mouse.move(list.x+list.width/2,Math.max(1,Math.min(117,list.y+list.height/2)));await p.mouse.wheel(0,55);await p.waitForTimeout(200);const parked=await geometry(p,1);await p.keyboard.up(tab(false));await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));const after=await geometry(p,1);console.log('PARK_CANDIDATE',JSON.stringify({dir,before,parked,after}));assert.ok(parked.focus&&after.focus);assert.notDeepEqual(parked.scroll,before.scroll);assert.deepEqual(parked.scroll,after.scroll);assert.deepEqual(requests,[]);
+ await holdTab(p);await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));const before=await geometry(p,1),list=await p.locator('#inbox-items').boundingBox();await p.mouse.move(list.x+list.width/2,Math.max(1,Math.min(117,list.y+list.height/2)));await p.mouse.wheel(0,55);await p.waitForTimeout(200);const parked=await geometry(p,1);await releaseTab(p);await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));const after=await geometry(p,1);console.log('PARK_CANDIDATE',JSON.stringify({dir,before,parked,after}));assert.ok(parked.focus&&after.focus);assert.notDeepEqual(parked.scroll,before.scroll);assert.deepEqual(parked.scroll,after.scroll);assert.deepEqual(requests,[]);
 });
 
 for(const dir of ['ltr','rtl'])test('Candidate complete second ink '+dir,async t=>{
@@ -82,16 +91,61 @@ for(const dir of ['ltr','rtl'])test('Candidate ordinary focus exact parity '+dir
 });
 
 for(const dir of ['ltr','rtl'])test('Candidate newer exact focus retires held Tab '+dir,async t=>{
- const requests=[],p=await setup(t,requests,568,118,3,dir);await p.keyboard.down(tab(false));await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));const g=await geometry(p,1);usable(g);
+ const requests=[],p=await setup(t,requests,568,118,3,dir);await holdTab(p);await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));const g=await geometry(p,1);usable(g);
  await p.locator('#inbox-items .lineitem').nth(1).evaluate(e=>{const fresh=e.cloneNode(true);e.replaceWith(fresh);fresh.focus({preventScroll:true});});
- const before=await geometry(p,1);await p.keyboard.up(tab(false));await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));const after=await geometry(p,1);assert.ok(before.focus&&after.focus);assert.deepEqual(before.scroll,after.scroll);assert.deepEqual(requests,[]);
+ const before=await geometry(p,1);await releaseTab(p);await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));const after=await geometry(p,1);assert.ok(before.focus&&after.focus);assert.deepEqual(before.scroll,after.scroll);assert.deepEqual(requests,[]);
 });
 for(const dir of ['ltr','rtl'])test('Candidate pointer owns a held Tab row '+dir,async t=>{
- const requests=[],p=await setup(t,requests,568,118,3,dir);await p.keyboard.down(tab(false));await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ const requests=[],p=await setup(t,requests,568,118,3,dir);await holdTab(p);await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
  const before=await geometry(p,1);usable(before);
  const pt={x:(Math.max(before.row[0],before.port.left)+Math.min(before.row[0]+before.row[2],before.port.right))/2,y:(Math.max(before.row[1],before.port.top)+Math.min(before.row[1]+before.row[3],before.port.bottom))/2};
  assert.ok(await p.evaluate(pt=>document.querySelectorAll('#inbox-items .lineitem')[1].contains(document.elementFromPoint(pt.x,pt.y)),pt));
  await p.mouse.click(pt.x,pt.y);const parked=await geometry(p,1);
- await p.keyboard.up(tab(false));await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));const after=await geometry(p,1);
+ await releaseTab(p);await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));const after=await geometry(p,1);
  console.log('POINTER_TAB',JSON.stringify({dir,before,parked,after}));assert.deepEqual(after.scroll,parked.scroll);assert.deepEqual(requests,[]);
+});
+
+for(const dir of ['ltr','rtl'])test('Candidate native Alt Tab traversal '+dir,async t=>{
+ const requests=[],p=await setup(t,requests,568,118,3,dir),old=await setup(t,requests,568,118,3,dir,true);
+ const settled=page=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ const initial=await geometry(p,0);usable(initial);usable(await geometry(old,0));
+ const full=g=>g.glyph[0][1]>=g.port.top-.5&&g.glyph[0][1]+g.glyph[0][3]<=g.port.bottom+.5;
+ // Native navigation is browser/platform dependent. Establish whether it
+ // actually traverses in the same inert reader without the focus binding.
+ await old.keyboard.press("Alt+Tab");await settled(old);
+ const nativeForward=(await geometry(old,1)).focus;
+ await p.keyboard.press("Alt+Tab");await settled(p);
+ if(!nativeForward){
+   assert.deepEqual(await geometry(p,0),await geometry(old,0));
+   assert.deepEqual(await geometry(p,1),await geometry(old,1));
+   console.log("ALT_NATIVE_NO_TRAVERSAL",dir);assert.deepEqual(requests,[]);return;
+ }
+ const b=await geometry(p,1);usable(b);assert.ok(full(b),JSON.stringify(b));
+ const tall=await setup(t,requests,568,640,3,dir);await tall.keyboard.press("Alt+Tab");await settled(tall);
+ const reference=await geometry(tall,1);usable(reference);
+ await tall.locator('#inbox-items .lineitem strong').nth(1).evaluate((e,prev)=>{e.scrollIntoView({block:'center',behavior:'instant'});const r=new Range();r.selectNodeContents(e);const q=r.getBoundingClientRect();e.style.transform='translate('+((prev[0]%1)-(q.x%1))+'px,'+((prev[1]%1)-(q.y%1))+'px)'},b.glyph[0]);
+ const cur=await ink(p,1),ref=await ink(tall,1);assert.ok(cur.count>0&&cur.miss===0&&ref.miss===0);assert.deepEqual(cur.mask,ref.mask);
+ await old.keyboard.press("Alt+Shift+Tab");await settled(old);
+ const nativeReverse=(await geometry(old,0)).focus;
+ await p.keyboard.press("Alt+Shift+Tab");await settled(p);
+ if(nativeReverse){const c=await geometry(p,0);usable(c);assert.ok(full(c),JSON.stringify(c));}
+ else{const c=await geometry(p,1);usable(c);assert.deepEqual(c.scroll,b.scroll);}
+ console.log("ALT_NATIVE_TRAVERSAL",JSON.stringify({dir,nativeForward,nativeReverse,ink:cur.count,reference:ref.count}));
+ assert.deepEqual(requests,[]);
+});
+
+for(const dir of ['ltr','rtl'])test('Candidate native Alt Tab relinquishes reader '+dir,async t=>{
+ const requests=[],p=await setup(t,requests,568,118,3,dir),settled=()=>p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ const first=await geometry(p,0);usable(first);
+ await holdTab(p,true);await settled();const before=await geometry(p,1);
+ if(!before.focus){await releaseTab(p,true);await settled();assert.deepEqual(await geometry(p,0),first);assert.deepEqual(requests,[]);return;}
+ usable(before);const list=await p.locator("#inbox-items").boundingBox();
+ await p.mouse.move(list.x+list.width/2,Math.max(1,Math.min(117,list.y+list.height/2)));await p.mouse.wheel(0,55);await p.waitForTimeout(200);
+ const parked=await geometry(p,1);await releaseTab(p,true);await settled();const after=await geometry(p,1);
+ assert.ok(parked.focus&&after.focus);assert.notDeepEqual(parked.scroll,before.scroll);assert.deepEqual(parked.scroll,after.scroll);
+ await p.keyboard.press("Alt+Shift+Tab");await settled();usable(await geometry(p,0));
+ await holdTab(p,true);await settled();usable(await geometry(p,1));
+ await p.locator("#inbox-items .lineitem").nth(1).evaluate(e=>{const fresh=e.cloneNode(true);e.replaceWith(fresh);fresh.focus({preventScroll:true});});
+ const newer=await geometry(p,1);await releaseTab(p,true);await settled();const released=await geometry(p,1);
+ assert.ok(newer.focus&&released.focus);assert.deepEqual(newer.scroll,released.scroll);assert.deepEqual(requests,[]);
 });

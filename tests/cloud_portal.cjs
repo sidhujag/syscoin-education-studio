@@ -1726,6 +1726,26 @@ for(const width of [320,1180])for(const mode of ["withdrawn","replacement","surv
  console.log("WORK_DECISION_RETURN",JSON.stringify({width,mode,after}));assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const origin of ["Work Inbox","Chats shortcut"])test("Inbox decision withdrawn launcher returns to visible current Inbox "+width+" "+origin,async t=>{
+ let p,posts,items,dialog,launcher,fallback;
+ if(origin==="Work Inbox"){
+   const f=await decisionFixture(t,width);({p,posts,items,dialog}=f);
+   await p.setViewportSize({width,height:300});await f.open("/#activity");const inbox=p.locator("#open-inbox");await inbox.press("Enter");
+   launcher=p.locator('#inbox-items [data-thread="decision:13"]');await launcher.waitFor();fallback=inbox;await launcher.press("Enter");
+ }else{
+   const f=await chatDesk(t,width);({p,posts}=f);const {handlers,user}=f;user.briefing=true;
+   const item={category:"Decision",id:13,revision:18,lead_id:"eng",status:"needs_decision",title:"Fictional decision",question:"Can we release?",recommendation:"Keep internal.",updated_at:now,work_id:22,work_version:3};items=[item];
+   handlers.inbox=()=>items.length?{unread:1,latest:[{thread:"decision:13",id:18,kind:"decision",sender:"eng",title:item.title,count:1}]}:{unread:0,latest:[]};
+   const snapshot=handlers.snapshot;handlers.snapshot=()=>({...snapshot(),inbox:handlers.inbox()});
+   handlers.briefing=(_member,_before,_job,q)=>q.get("item")==="decision:13"?{...item,work:{title:"Build",body:"Synthetic evidence"}}:{items,threads:[],retired:[]};
+   await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await f.start();launcher=p.locator('[data-inbox="decision:13"]:visible');await launcher.waitFor();fallback=p.locator("#rail-inbox");dialog=p.getByRole("dialog",{name:"Owner decision"});await launcher.press("Enter");
+ }
+ await dialog.getByRole("textbox").fill("Fictional unsent note");const active=await p.evaluate(()=>({id:document.activeElement.id,dialog:document.activeElement.closest("dialog")?.id}));items.pop();await p.clock.fastForward(16000);await dialog.getByText(/no longer current/).waitFor();await launcher.waitFor({state:"detached"});
+ const later=dialog.getByRole("button",{name:"Later"});await later.press("Enter");await dialog.waitFor({state:"detached"});
+ const after=await fallback.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect(),g=elementPlacement(e);return{focus:e===document.activeElement,full:g?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),active:document.activeElement.id||document.activeElement.tagName,dialogs:[...document.querySelectorAll("dialog[open]")].map(d=>d.id)};});
+ console.log("INBOX_DECISION_RETURN",JSON.stringify({width,origin,active,after,posts}));assert.deepEqual(posts,[]);assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));
+});
+
 // WebKit rounds adjacent glyph ranges out to whole pixels. Compare their
 // physical order, requiring each midpoint to clear the other glyph's box.
 function periodFollowsNumber({number,period},rtl){
@@ -30358,6 +30378,31 @@ for(const width of [320,1180])for(const mode of ["unrelated Work","changed threa
 });
 
 
+for(const width of [320,1180])for(const newer of [false,true])
+test("History passive recovery · "+(newer?"newer focus":"retired focus")+" at "+width,async t=>{
+  const {p,items,data,handlers,posts,reads}=await passiveCurrentBriefing(t,width);
+  let collapse=false,fail=false;
+  data.more_projects=true;
+  handlers.briefing=(_,before,job,q)=>Number(q.get("project_page")||1)===2?
+    {...data,items:collapse?[]:[{...items[0],id:99,title:"Older project"}],more_projects:false}:
+    fail?{status:503,error:"Unavailable"}:data;
+  await passiveBriefingTick(p);await p.locator("#show-more").press("Enter");
+  await p.locator('#initiatives [data-key="Project-99"]').waitFor();
+  await p.setViewportSize({width,height:420});await enterHistory(p);
+  const row=p.locator('#conversations [data-thread="dm:eng"]'),retry=p.locator("#history-retry");
+  await row.waitFor();await row.focus();
+  collapse=true;fail=true;await passiveBriefingTick(p);await retry.waitFor();
+  const focused=b=>b.evaluate(e=>e===document.activeElement);
+  assert.ok(await focused(retry));
+  const target=newer?p.locator("#history-close"):p.locator('#chat-filter [aria-pressed="true"]');
+  if(newer)await target.focus();
+  fail=false;await passiveBriefingTick(p);await row.waitFor();
+  assert.equal(await retry.count(),0);assert.ok(await focused(target));
+  assert.ok(await target.evaluate(e=>{const r=e.getBoundingClientRect();
+    return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("History passive recovery after failed Work page fallback at "+width,async t=>{
  const {p,threads,items,project,data,handlers,posts,reads}=await passiveCurrentBriefing(t,width);
  let collapse=false,fail=false;
@@ -30819,6 +30864,27 @@ for(const width of [320,1180])for(const mode of ["saved","auth","denied","lost r
  assert.deepEqual(posts.map(r=>r.body.revision),mode==="lost readback"?[undefined,0,undefined]:[undefined,0]);assert.equal(posts[1].body.member,"eng");assert.equal(await p.inputValue("#draft"),"Retain this DM.");
  const full=g=>g.id&&g.hit&&(g.id==="meet-video-status"?g.textInside:g.top>=g.paneTop&&g.bottom<=g.paneBottom);
  assert.ok(pending.id==="meet-video-status"&&pending.focusVisible&&full(pending)&&(!reading||reading.id==="meet-video-status"&&full(reading))&&full(after)&&!after.disabled,JSON.stringify({pending,reading,after}));
+});
+
+for(const [width,height] of [[320,340],[568,300]])test("Profile disclosure · Tab reaches a displaced action at "+width,async t=>{
+ const {p,posts}=await meetProfile(t,{width:width===568?390:width,independent:true});
+ await p.setViewportSize({width,height});
+ const panel=p.locator("#meet-video"),camera=p.locator("#meet-camera"),save=p.locator("#meet-video-save");
+ await panel.locator("summary").press("Enter");await camera.waitFor();await camera.press("Space");
+ await nextAction(p);assert.ok(await p.locator("#meet-present").evaluate(e=>e===document.activeElement));
+ // Reflow between focus and release without resizing Save or the pane.
+ await save.evaluate(button=>button.addEventListener("keyup",()=>{
+  const el=document.getElementById("meet-video-options");
+  const sizes=[el,...el.querySelectorAll("*")].map(node=>[node,parseFloat(getComputedStyle(node).fontSize)]);
+  for(const [node,size] of sizes)node.style.setProperty("font-size",size*3+"px","important");
+ },{once:true}));
+ await nextAction(p);
+ const state=await save.evaluate(async e=>{
+  const {elementPlacement}=await import("/ui.js"),{rect,full}=elementPlacement(e);
+  return {focus:e===document.activeElement,full,hit:e.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2))};
+ });
+ assert.ok(state.focus&&state.full&&state.hit,JSON.stringify(state));
+ assert.deepEqual(posts.map(r=>r.body.action),["visuals"]);
 });
 
 for(const [width,height] of [[320,340],[568,300]])test("Meet video enlarged keyboard · saved at "+width,async t=>{

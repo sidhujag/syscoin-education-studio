@@ -421,9 +421,9 @@ class Personal:
                 if binding is None:
                     raise _Wait("help", agent_discovery.RECORD_HELP)
                 value.update(binding)
-            if following == "done" and row["phase"] == "answer":
+            if following == "done" and row["phase"] in ("answer","summarize"):
                 from . import agent_memory
-                receipt = agent_memory.work_receipt(db, self.goal, row["step"], "answer", step.key, receipt)
+                receipt = agent_memory.work_receipt(db, self.goal, row["step"], row["phase"], step.key, receipt)
             db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
                        (self.goal, row["step"], row["phase"], encode(value), encode(receipt), now()))
             db.execute("""UPDATE goals SET step=step+1, phase=?, state=?, reason='', result=?

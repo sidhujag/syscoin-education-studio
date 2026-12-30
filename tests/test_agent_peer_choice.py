@@ -105,6 +105,14 @@ class Decisions(workers.Workers):
         self.assertEqual(self.report(0,"package")["answers"],{})
         self.assertEqual(self.models.call_count,1)
 
+    def test_reflection_with_incidental_space_cannot_submit_an_answer(self):
+        from studio.agent_peer_choice import _Options
+        offer=_Options({"answer":None},{},{},0,0,"study")
+        turn=agent_models.NativeTurn("  ",dict(name="remember_reflection",arguments={"topic":"approach"}))
+        self.assertEqual(offer.native_unpack(turn)[1],{"action":"wait"})
+        closed=_Options({"finish":None},{},{},0,0,"study")
+        self.assertNotIn("submit_study_answer",{f["name"] for f in closed.native_contract()})
+
     def test_only_explicit_local_reflection_without_answer_waits_without_false_completion(self):
         self.study(public=False,calls=3,batches=0)
         agent=self.team.reopen(0);agent.memory(enabled=True)

@@ -3,8 +3,8 @@ from heapq import merge
 from itertools import islice
 import json
 
-from . import agent_history, org_chat, org_chat_cleanup, org_chat_sources, org_dialogue, org_group_sources
-from . import org_peer_access, org_peer_dialogue as dialogue, org_people, org_review_links
+from . import agent_history, org_chat, org_chat_cleanup, org_chat_sources, org_dialogue
+from . import org_peer_access, org_peer_dialogue as dialogue, org_people
 from . import org_store as store, org_task_threads
 from .agent_store import digest, encode
 
@@ -49,7 +49,6 @@ def _room(db, actor, group, *, wire=False):
         rooms = {row["id"]: dict(row) for row in db.execute("""SELECT g.id,g.title FROM org_chat_groups g
             JOIN org_chat_members c ON c.group_id=g.id WHERE c.member_id=%s"""+
             org_chat_cleanup.exclude_closed(db,"g.id")+scope, args)}
-        org_group_sources.mask(db, rooms)
         # Explicit participant history uses the current communication text
         # boundary, just as unfiltered wire replay does. The exact per-event
         # authoring, placement and branch checks still run in _items; scoped

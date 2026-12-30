@@ -220,14 +220,14 @@ class Mail(TestCase):
         self.assertEqual([m["id"] for m in self.messages()], [unrelated])
         self.assertEqual(len(self.history()), 1)
 
-    def test_consumed_held_and_wrong_recipient(self):
+    def test_consumed_simulated_and_wrong_recipient(self):
         first, second = self.owner(), self.owner("What version?")
         other = self.owner("Another person's DM.", member_id="engineering")
         messages = self.messages()
         self.assertEqual([m["id"] for m in messages], [first, second])
         with store.database(self.path, write=True) as db:
             db.execute("UPDATE org_events SET unread=0 WHERE id=%s", (first,))
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (second, self.now+100))
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)", (second,))
         self.assertEqual(self.messages(), [])
         for key in (first, second, other):
             data = dict(event=key, body="Hello", source=messages[0]["source"])
@@ -259,25 +259,6 @@ class Mail(TestCase):
         self.assertIn("shared_work",snapshot)
         self.assertFalse(any(m.get("independent") for m in snapshot["members"]))
 
-    def test_withdrawal_after_last_read_and_after_delivery(self):
-        event = self.owner()
-        def hold_before_commit(request):
-            if request["action"] == "deliver":
-                with store.database(self.path, write=True) as db:
-                    db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (event, self.now+300))
-            return self.exchange(request)
-        self.assertRaises(ValueError, mail.run_one, self.agent, hold_before_commit)
-        self.assertEqual(len(self.history()), 1)
-        with store.database(self.path, write=True) as db:
-            db.execute("DELETE FROM org_held_events WHERE event_id=%s", (event,))
-        sent = mail.run_one(self.agent, self.exchange)["reply"]
-        with store.database(self.path, write=True) as db:
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (sent, self.now+300))
-        self.reopen()
-        self.assertRaises(ValueError, mail.deliver, self.agent, event, "Build 2 failed.", self.exchange)
-        self.assertEqual(len(self.history()), 2)
-        with self.agent.store() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0], 1)
 
     def test_private_handoff_does_not_export_its_owner_origin(self):
         original = self.owner("The Cypress budget is 0.250 SYS.", member_id="engineering")
@@ -399,7 +380,7 @@ class Mail(TestCase):
         mail.deliver(self.agent, event, "Checked again after restart.", self.exchange, source=request["source"])
         self.assertEqual(self.history()[-1]["body"], "Checked again after restart.")
 
-    def test_reply_link_does_not_share_unaddressed_posts_or_restore_held_text(self):
+    def test_reply_link_does_not_share_unaddressed_posts_or_restore_prior_stay(self):
         room = self.room()
         unrelated = self.ask(room, "@Mika Soren A different task about Ginkgo.")
         self.action("group_message", group_id=room, revision=1, body="@Leo Grey Any thoughts?",
@@ -416,8 +397,8 @@ class Mail(TestCase):
                             reply_to=first)["event_id"]
         request, = self.messages()
         self.assertIn("chairs", request["quote"]["text"])
-        with store.database(self.path, write=True) as db:
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (first, self.now+30))
+        self.action("remove_group", group_id=room, revision=1, members=[self.actor])
+        self.action("add_group", group_id=room, revision=2, members=[self.actor])
         self.assertEqual(self.messages(), [])
         self.assertRaises(ValueError, mail.deliver, self.agent, event, "Twelve.", self.exchange)
 
@@ -566,12 +547,6 @@ class Mail(TestCase):
         request, = self.messages()
         self.assertEqual(request["id"], post["event_id"])
         self.assertNotIn("Private decision", str(request))
-        with store.database(self.path, write=True) as db:
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (origin, self.now+30))
-        self.assertRaises(ValueError, mail.deliver, self.agent, request["id"], "Early.", self.exchange)
-        self.assertEqual(self.messages(), [])
-        with store.database(self.path, write=True) as db:
-            db.execute("DELETE FROM org_held_events WHERE event_id=%s", (origin,))
         sent = mail.deliver(self.agent, request["id"], "Build checked.", self.exchange)["result"]["event"]
         with store.database(self.path) as db:
             waiting, = org_replies.pending(db, self.now, actor="engineering")

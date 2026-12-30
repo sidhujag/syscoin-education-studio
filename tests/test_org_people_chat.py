@@ -242,7 +242,7 @@ class HumanChat(TestCase):
         dm = self.t.owner(body="Private message")["event_id"]
         held = self.post("Update", "update", revision=3)["event_id"]
         with self.p.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (held, self.p.now+90))
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)",(held,))
         for target in (old, cross, dm, held):
             with self.subTest(target=target), self.assertRaises(store.Conflict):
                 self.post(actor=guest, revision=3, reply_to=target)

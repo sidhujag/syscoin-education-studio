@@ -5,7 +5,7 @@ import re
 import struct
 import unicodedata
 
-from . import org_chat_cleanup, org_discussions, org_group_sources, org_groups
+from . import org_chat_cleanup, org_discussions, org_groups
 
 
 _SIZE = 48
@@ -93,7 +93,6 @@ def _rooms(db, before, *, limit=None):
     rows = db.execute(query, args)
     while batch := rows.fetchmany(_SIZE+1):
         rooms = {row["id"]:dict(row) for row in batch}
-        org_group_sources.mask(db, rooms)
         yield from rooms.values()
 
 

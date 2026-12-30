@@ -6,7 +6,7 @@ must not create schemas, grant access, run a tool, wake a worker or dispatch a c
 import re
 
 from . import cloud_learning, org_decisions, org_dispatch, org_grants
-from . import org_outcome_costs, org_pods, org_reviews
+from . import org_outcome_costs, org_pods
 from . import org_peer_methods, org_store
 
 
@@ -50,10 +50,6 @@ def _decisions(db, actor):
             tool,version FROM agent_tool_decisions WHERE actor=%s
             AND decision IN ('checked','rejected','reject','endorse','approve')
             ORDER BY id DESC LIMIT 6""", (actor,)))
-    if org_reviews.installed(db):
-        decisions.extend(dict(row) for row in db.execute("""SELECT at,'assessment' kind,outcome action
-            FROM org_assessments WHERE manager=%s AND outcome IN ('continue','waiting','support','escalate','advance')
-            ORDER BY at DESC,id DESC LIMIT 6""", (actor,)))
     return sorted(decisions, key=lambda d: d["at"], reverse=True)[:6]
 
 
@@ -164,11 +160,6 @@ def _attention(db, actor, now, view):
     requests = sum(item["lead_id"] == actor for item in org_decisions.owner_requests(db, now))
     if requests:
         yield f"Owner decisions · {requests}. Open Work to review and answer."
-    if org_reviews.installed(db) and org_reviews._reassess(db, actor):
-        yield "An award needs reassessment. Ask the manager to verify current evidence."
-    if db.table_exists("org_sessions") and db.execute("""
-            SELECT 1 FROM org_sessions WHERE actor=%s AND state IN ('unknown','unresolved')""", (actor,)).fetchone():
-        yield "Task status unconfirmed. Check the session receipt before starting a replacement."
 
 
 def view(db, swarm, member, now):

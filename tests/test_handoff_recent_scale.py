@@ -228,7 +228,10 @@ class HandoffHistory(TestCase):
             self.assertTrue(question["earlier"][0]["quoted"])
             self.assertEqual(question["earlier"][0]["text"],"Use the amber revision identifier.")
         with w.db(write=True) as db:
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(quoted,w.now+1))
+            # A genuinely private exchange remains unavailable to shared
+            # history even when a later message quotes its original ID.
+            from studio import org_personal
+            org_personal.isolate(db,quoted,{})
         with w.db() as db:
             question,=org_agent_history.anchors(db,w.now,actor,event,[event])
             self.assertNotIn("earlier",question)

@@ -98,7 +98,7 @@ class Preview(TestCase):
         self.assertIn("data", self.fetch(event=fresh))
         self.reads.clear()
         with store.database(self.path, write=True) as db:
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (self.root, NOW+5))
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)",(self.root,))
         self.assertNotIn("previews", json.dumps(self.read()))
         for event in (hidden, child, self.root, fresh):
             self.assertRaises(store.Conflict, self.fetch, event=event)

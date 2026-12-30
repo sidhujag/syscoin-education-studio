@@ -228,20 +228,20 @@ class NativeApps(TestCase):
                 return self.api(action="share",**target,source=raw,destination=destination,mode="form",
                                 stamp=preview["stamp"],request_id=request)["item"]["event"]
             older=share(a,"form_range_first_0001")
-            held=share(b,"form_range_held_0002")
+            simulated=share(b,"form_range_simulated_0002")
             newer=share(a,"form_range_invalid_0003")
             with self.workspace.org_database(write=True) as db:
                 db.execute("UPDATE org_events SET body='Edited public message' WHERE id=%s",(newer,))
-                db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(held,160))
+                db.execute("INSERT INTO org_simulated_events VALUES(%s)",(simulated,))
             with self.workspace.org_database() as db:
                 hub=self.service.apps.read()
                 view=org_app_chat._View(db,100,hub,self.human)
                 ranges=list(org_app_chat.org_app_heads.ranges(db,thread,"owner",target["app"],target["revision"],0))
-                self.assertEqual({row["source"]:row["event_head"] for row in ranges},{a:newer,b:held})
+                self.assertEqual({row["source"]:row["event_head"] for row in ranges},{a:newer,b:simulated})
                 # The newest raw A is invalid; the latest proof-valid B is
-                # held. A's head lies above the B cutoff but older A remains.
+                # simulated. A's head lies above the B cutoff but older A remains.
                 self.assertIsNone(next(org_app_chat._rows(db,"c.event=%s",(newer,)),None))
-                self.assertIsNone(view.card(next(org_app_chat._rows(db,"c.event=%s",(held,)))))
+                self.assertIsNone(view.card(next(org_app_chat._rows(db,"c.event=%s",(simulated,)))))
                 self.assertEqual(view.card(next(org_app_chat._rows(db,"c.event=%s",(older,))))["event"],older)
                 self.assertTrue(org_app_chat._visible_form(view,thread,"owner",target["app"],target["revision"],0,newer))
                 expected=org_app_chat.stamp(db,100,hub,self.human,self.room)

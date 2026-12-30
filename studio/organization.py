@@ -42,9 +42,6 @@ def _modify(db, ctl, data, now, *, validate_previews=None,directory_text=None):
         raise Conflict("The first coordinator must accept your Shared work invitation before you can send work.")
     if action=="chat_seen":
         return org_chat.seen(db,data)
-    if action=="research_scope":
-        from . import org_research
-        return org_research.owner(db,now,data)
     if action=="decision":
         from . import org_decisions
         return org_decisions.owner_answer(db,now,data)

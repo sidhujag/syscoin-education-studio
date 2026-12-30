@@ -182,7 +182,7 @@ class GuideMethods(TestCase):
         result=self.adopt(3)
         inputs=org_lineage.Inputs()
         self.assertEqual(self.lookup(inputs=inputs)[0]["revision"],3)
-        org_guides.remember(self.db,99,inputs.guides)
+        self.assertTrue(inputs.current(self.db,self.t.now))
         self.assertNotIn("Never include",str(self.lookup()))
         org_knowledge.withdraw(self.db,two,now=self.t.now)
         self.t.finish_write()
@@ -192,7 +192,7 @@ class GuideMethods(TestCase):
         with store.database(self.t.path) as self.db:
             self.assertEqual(self.db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             self.assertEqual(self.lookup()[0]["revision"],2)
-            self.assertFalse(org_guides.session_current(self.db,dict(id=99,actor="rpc"),self.t.now))
+            self.assertFalse(inputs.current(self.db,self.t.now))
             self.assertEqual(studies.get(self.db,self.t.now,result["id"])["status"],"withdrawn")
         self.db=self.t.start_write()
         org_knowledge.supersede(self.db,one,title="Replaced",body="New findings.",source=guides.URL,now=self.t.now)

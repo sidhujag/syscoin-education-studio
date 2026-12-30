@@ -472,9 +472,8 @@ def _shared_search(db,who,query,now,index,*,prepared=None):
         vector=index.query(query) if index else None
     rows=org_knowledge.search(db,query,sector=who["sector"],member_id=who["id"],only_scope="shared",
                              vector=vector,limit=6)
-    hidden=org_lineage.Inputs().filter(db,now,"note",[r["id"] for r in rows])
     results={"matches":[dict(title=r["title"],body=r["body"][:650]) for r in rows
-                         if r["id"] not in hidden and org_readers.visible(who,r["title"],r["body"])
+                         if org_readers.visible(who,r["title"],r["body"])
                          and org_meet_memory.safe_body(r["title"]) and org_meet_memory.safe_body(r["body"])]}
     if people:=org_directory.lookup(db,query):
         results["people"]=people

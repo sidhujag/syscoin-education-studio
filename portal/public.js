@@ -16,22 +16,33 @@ export function projectAccounts({members,visible}){
     return watchReaderScroll({events:document,scrollEvents:window,focused,
       position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
   }
+  function readerPosition(summary,motion){
+    return {placement:summary===motion?null:elementPlacement(summary),position:scrollY};
+  }
   function focusedReceipt(motion){
     const summary=document.activeElement;
     if(!summary?.matches("#project-receipts > details > summary"))return;
     const key=summary.parentElement.dataset.channelReceipt;
-    if(key)return {key,placement:summary===motion?null:elementPlacement(summary)};
+    if(key)return {key,...readerPosition(summary,motion)};
   }
-  function showReceiptFocus(target,same,placement,from=null){
+  function showReceiptFocus(target,same,reader,from=null){
     const active=document.activeElement;
     // A summary may remain active until the browser processes its hidden
     // ancestor. Permit only that exact hidden prior element, not newer focus.
     if(active!==target&&active!==document.body&&(!from||active!==from||active.getClientRects().length))return;
     if(!target?.getClientRects().length)return;
-    if(active!==target)target.focus({preventScroll:true});
-    if(!placement?.full)return;
-    // Preserve a visible receipt's reading position, not an intentionally
-    // clipped or offscreen focus. A retired identity uses the safe heading.
+    const replacing=active!==target;
+    if(replacing)target.focus({preventScroll:true});
+    if(document.activeElement!==target)return;
+    const {placement,position}=reader;
+    if(!placement?.full){
+      // A reflow can move the viewport even when focus itself does not.
+      // Restore only an owned replacement, never reveal an offscreen reader.
+      if(replacing&&scrollY!==position)scrollTo({top:position,behavior:"instant"});
+      return;
+    }
+    // Preserve a visible receipt's reading position. A retired identity
+    // uses the safe heading.
     if(same&&scrollY)scrollBy(0,target.getBoundingClientRect().top-placement.rect.top);
     const after=target.getBoundingClientRect();
     if(after.top<0||after.bottom>innerHeight){
@@ -48,9 +59,9 @@ export function projectAccounts({members,visible}){
   }
   function reset(motion){
     const previous=document.activeElement;
-    const follow=visible()&&(focusedReceipt(motion)||previous===section.querySelector(":scope > summary")&&{placement:previous===motion?null:elementPlacement(previous)});
+    const follow=visible()&&(focusedReceipt(motion)||previous===section.querySelector(":scope > summary")&&readerPosition(previous,motion));
     readOnlyMark=null;section.open=false;section.hidden=true;list.replaceChildren();
-    if(follow)showReceiptFocus($("resources").querySelector(":scope > summary"),false,follow.placement,previous);
+    if(follow)showReceiptFocus($("resources").querySelector(":scope > summary"),false,follow,previous);
   }
   function draw(data,motion){
     const channels=data?.channels||[];
@@ -132,7 +143,7 @@ export function projectAccounts({members,visible}){
     if(focused&&visible()&&section.open){
       const matches=[...list.children].filter(row=>row.dataset.channelReceipt===focused.key);
       const same=matches.length===1&&matches[0].querySelector(":scope > summary");
-      showReceiptFocus(same||section.querySelector(":scope > summary"),!!same,focused.placement);
+      showReceiptFocus(same||section.querySelector(":scope > summary"),!!same,focused);
     }
   }
   function update(data){if(data&&section.hidden)draw(data);}

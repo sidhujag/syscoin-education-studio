@@ -121,14 +121,13 @@ def read(service):
 
 
 def _report(service, db, cipher):
-    from . import org_compute, org_store
+    from . import org_store
     result = _inventory(db,cipher)
     with org_store.database(service.swarm.db_path) as org:
         from . import org_fleet
         now=int(time.time())
         from . import org_public
         result["public"] = org_public.view(org,now)
-        result["compute"] = org_compute.overview(org,now)
         revisions={key:server["revision"] for key,server in result["servers"].items()}
         for item in org_fleet.inventory(org,now,revisions=revisions):
             if item["slot"] in result["servers"]:

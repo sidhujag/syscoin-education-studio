@@ -1,7 +1,7 @@
 """Read one current member's review evidence for the owner's profile panel."""
 import re
 
-from . import org_coord_events, org_guides, org_peer_access as access, org_peers, org_reviews, org_store as store
+from . import org_coord_events, org_guides, org_peer_access as access, org_peers, org_store as store
 
 
 def _work(scope, member):
@@ -64,16 +64,7 @@ def view(db, member, now):
     adopters = org_guides.adopters(db, now).get(member, ())
     scope = access.Scope(db, now, "owner", owner=True, read_only=True) if access.active(db) else None
     result = dict(member=member, as_of=now, work=_work(scope, member),
-                  reputation=len(adopters), assessment=None, advances=0, reassessment=0)
+                  reputation=len(adopters))
     if scope and (placed := org_coord_events.placement(db, member, scope, capture=True)):
         result["joined_at"] = placed["placed"]
-    if org_reviews.installed(db):
-        review = db.execute("""SELECT manager,outcome,at FROM org_assessments
-            WHERE actor=%s AND manager=%s ORDER BY id DESC LIMIT 1""", (member, person["parent_id"])).fetchone()
-        if review:
-            result["assessment"] = dict(review)
-        # Count supported awards, excluding appointments and withdrawn proof.
-        for row in db.execute(f"""SELECT {org_reviews.supported(db)} FROM org_advances
-                WHERE actor=%s AND milestone IS NOT NULL""", (member,)):
-            result["advances" if row[0] else "reassessment"] += 1
     return result

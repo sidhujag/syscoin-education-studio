@@ -92,7 +92,7 @@
 #peer-counts button{min-height:38px;padding:6px 10px;margin-left:6px}
 @media(any-pointer:coarse){#peer-counts button{min-width:44px;min-height:44px}}
 #peer-counts .peer-flag:hover{background:#654431}
-#knowledge .kb-card strong{font-size:16px;line-height:1.32;color:#edf6f1;letter-spacing:-.018em;font-weight:600;margin:10px 0 5px}
+#knowledge .kb-card strong{unicode-bidi:plaintext;font-size:16px;line-height:1.32;color:#edf6f1;letter-spacing:-.018em;font-weight:600;margin:10px 0 5px}
 #knowledge .kb-card:hover strong{color:var(--accent)}
 @media(forced-colors:active){
   /* System colors may erase the current card fill and border. Mark only its title. */
@@ -114,7 +114,7 @@
 #knowledge.kb-selected #knowledge-detail{display:block}
 #knowledge.kb-selected .kb-browser{flex:0 0 41%;border-right:1px solid var(--line)}
 #knowledge.kb-selected #knowledge-list{grid-template-columns:1fr}
-#knowledge-detail h3{font-size:clamp(21px,3cqw,28px);line-height:1.2;margin:12px 0 8px;letter-spacing:-.035em}
+#knowledge-detail h3{unicode-bidi:plaintext;font-size:clamp(21px,3cqw,28px);line-height:1.2;margin:12px 0 8px;letter-spacing:-.035em}
 #knowledge h4{font-weight:600;font-size:16px;margin:0 0 10px}
 .kb-intro{margin-bottom:16px;position:static;background:transparent;border:0;padding:0;backdrop-filter:none;overflow-wrap:anywhere}
 .kb-intro small{margin-top:3px}

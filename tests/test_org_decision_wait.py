@@ -1,5 +1,5 @@
 """Prior explicit owner questions preserve wall-clock wait and authority scope."""
-from tests import historical_hosted_receipts as archived
+from tests import shared_receipt_fixture as archived
 from unittest import TestCase
 from studio import cloud_briefing, org_decisions, org_store as store, org_work
 from tests import test_org_decisions as route
@@ -56,7 +56,7 @@ class OwnerWait(TestCase):
         f.now=first_answer+30*store.DAY
         self.assertEqual(self.wait()["answered_30d"],1)
 
-    def test_superseded_work_and_withdrawn_review_do_not_prove_an_answer(self):
+    def test_superseded_and_simulated_work_do_not_prove_an_answer(self):
         f=self.f
         self.question(draft=True)
         card,=self.route.work()
@@ -64,11 +64,10 @@ class OwnerWait(TestCase):
             change=org_work.prepare(dict(BRIEF,revision_of=card["work_id"]),{})
             org_work.save(db,f.now,store.member(db,"engineering"),change,[])
         self.assertFalse(self.route.work())
-        self.question("marketing")
+        self.question("marketing",draft=True)
         other,=self.route.work()
         with store.database(f.path,write=True) as db:
-            _,source=archived.reviewed(db,f.now,"engineering",events=[other["id"]])
-            archived.withdraw_review(db,f.now,source)
+            db.execute("INSERT INTO org_simulated_work VALUES(%s)",(other["work_id"],))
         self.assertEqual(self.wait()["superseded_30d"],1)
         self.assertEqual(self.wait()["unavailable"],1)
         self.assertEqual(self.wait()["answered_30d"],0)
@@ -149,13 +148,12 @@ class OwnerWait(TestCase):
         self.assertFalse(self.wait()["history"])
 
 
-    def test_owner_ask_with_paused_evidence_is_never_answered(self):
-        self.question()
+    def test_owner_ask_with_simulated_work_is_never_answered_after_reopen(self):
+        self.question(draft=True)
         f=self.f
         card,=self.route.work()
         with store.database(f.path,write=True) as db:
-            _,source=archived.reviewed(db,f.now,"engineering",events=[card["id"]])
-            archived.withdraw_review(db,f.now,source)
+            db.execute("INSERT INTO org_simulated_work VALUES(%s)",(card["work_id"],))
         f.restart()
         self.assertFalse(self.route.work())
         self.assertEqual(self.wait()["answered_30d"],0)

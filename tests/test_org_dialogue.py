@@ -1,6 +1,5 @@
 """Offline checks of historical conversations. No inference, services or account data."""
 
-from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 
 from studio import org_chat as chat, org_dialogue, org_store as store
@@ -113,13 +112,13 @@ class Dialogue(TestCase):
         self.assertTrue(self.rows("auxpow")[0]["simulated"])
         self.assertNotIn("Private campaign",str(self.rows(reader)))
 
-    def test_lineage_held_and_work_material_never_enters_dialogue(self):
+    def test_private_inferred_and_work_material_never_enters_dialogue(self):
         linked = self.send("protocol","auxpow","Scoped brief.")
-        held = self.send("protocol","auxpow","Deferred brief.")
+        inferred = self.send("protocol","auxpow","Inferred brief.")
         snapshot = self.rows("auxpow")
-        _,source=archived.reviewed(self.db,self.now,"protocol",events=[linked])
-        archived.withdraw_review(self.db,self.now,source)
-        self.db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(held,self.now+60))
+        from studio import org_personal
+        org_personal.isolate(self.db,linked,{})
+        self.db.execute("UPDATE org_chat_log SET inferred=1 WHERE event_id=%s",(inferred,))
         self.assertFalse(org_dialogue.current(self.db,"auxpow",snapshot,self.now))
         self.send("protocol","auxpow","An attachment.",work_id=1)
         self.send("owner","auxpow","Look at Work #6.",kind="message")

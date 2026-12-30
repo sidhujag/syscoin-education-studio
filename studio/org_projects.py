@@ -107,9 +107,6 @@ def _record(db, project, now, actor, kind, body, work_id=None, *, assigned=False
             notification = store.event(db, now, actor or "studio", "project", title,
                                        f"Project #{key} ({status})\n{body}", peer=lead,
                                        notify=True, work_id=attachment)
-            if kind!="create":
-                from . import org_project_sources
-                org_project_sources.notice(db,key,notification,title)
     elif notification and work_id:
         # Unopened invitations point to the current evidence. Preserve receipts
         # for work that was already delivered, and all explicit handoffs.

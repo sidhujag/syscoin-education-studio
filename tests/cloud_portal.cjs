@@ -8441,7 +8441,16 @@ test("Channel picker reader and recovery · "+mode+" "+failure+" at "+width+"x"+
    // Natural flow removes the old overflowing form edge. Rotate to the
    // actual native end where a genuine outward wheel has no movement.
    await p.setViewportSize({width:568,height:300});await p.waitForTimeout(150);
-   const edge=await geometry();assert.ok(edge.hit&&edge.full,JSON.stringify(edge));assert.equal(edge.y,edge.max);
+   let edge=await geometry();
+   // Font metrics can make the natural end taller than the old offset.
+   // Increase only the viewport enough to clamp naturally; the roster also
+   // grows with height, so sample again rather than assigning scrollTop.
+   for(let i=0;i<4&&edge.y<edge.max;i++){
+     const height=p.viewportSize().height+Math.ceil(3*(edge.max-edge.y+1));
+     await p.setViewportSize({width:568,height});await p.waitForTimeout(150);
+     edge=await geometry();
+   }
+   assert.ok(edge.max>0&&edge.hit&&edge.full,JSON.stringify(edge));assert.equal(edge.y,edge.max);
    if(mode!=="boundary stationary"){
      await dialog.evaluate(el=>{window.groupBoundaryInput=[];el.addEventListener("wheel",e=>groupBoundaryInput.push({trusted:e.isTrusted,delta:e.deltaY}),{passive:false});});
      await outerWheel(mode==="boundary inward"?-1:10000);
@@ -29231,11 +29240,14 @@ for(const size of [100,301])for(const width of [320,1180])test("Team projection 
     roster.push({id,name:"Lead "+i,sector:"engineering",manager_id:"coordinator",role:"Lead",independent:true});
     for(let j=0;j<9&&roster.length<size;j++)roster.push({id:id+"-"+j,name:"Member "+i+" "+j,sector:"engineering",manager_id:id,role:"Contributor",independent:true});
   }
+  assert.equal(roster.length,size);
   const child=roster.find(p=>p.id==="lead-0-0");
   child.activity_status={source:"reported",state:"working",at:now,expires:now+20};
   const started=performance.now();
   await open();await p.click("#team-people");await p.waitForSelector("#people [data-member="+roster.at(-1).id+"]");
   const openMs=performance.now()-started;
+  const expected=roster.map(m=>m.id).sort(),actual=()=>p.locator("#people > button[data-member]").evaluateAll(rows=>rows.map(r=>r.dataset.member).sort());
+  assert.deepEqual(await actual(),expected);
   await p.locator('#filters [data-group=""]').focus();
   await p.evaluate(()=>{
     const roots=["people","branches","root","filters"];
@@ -29252,6 +29264,7 @@ for(const size of [100,301])for(const width of [320,1180])test("Team projection 
     reads:reads.slice(prior),...stats}));
   assert.deepEqual(stats,{added:0,removed:0,same:true,filterFocus:true});
   assert.deepEqual(reads.slice(prior),["session","snapshot"]);
+  assert.deepEqual(await actual(),expected);
   // An actual status change must still paint, preserving filter selection/focus.
   roster[1].activity_status={source:"reported",state:"working",at:now,expires:now+120};
   await p.clock.fastForward(5200);
@@ -34256,7 +34269,7 @@ for(const width of [320,1180])for(const mode of ["stationary","wheel","raw","fir
  const {p,card,contact,handlers,posts,reads,item}=await peerAuthorFixture(t,width,"long key");
  await p.setViewportSize({width,height:340});
  await contact.evaluate(el=>{el.style.setProperty("font-size","32px","important");el.focus({preventScroll:true});scrollBy(0,el.getBoundingClientRect().bottom-innerHeight+1);});
- const geometry=()=>contact.evaluate(el=>{const r=el.getBoundingClientRect(),range=new Range();range.selectNodeContents(el);return {y:scrollY,focus:el===document.activeElement,top:r.top,bottom:r.bottom,height:innerHeight,glyphs:[...range.getClientRects()].map(g=>({top:g.top,bottom:g.bottom,hit:el.contains(document.elementFromPoint((g.left+g.right)/2,(g.top+g.bottom)/2))}))};});
+ const geometry=()=>contact.evaluate(el=>{const r=el.getBoundingClientRect(),range=new Range();range.selectNodeContents(el);return {y:scrollY,focus:el===document.activeElement,top:r.top,bottom:r.bottom,height:innerHeight,glyphs:[...range.getClientRects()].filter(g=>g.width>0&&g.height>0).map(g=>({top:g.top,bottom:g.bottom,hit:el.contains(document.elementFromPoint((g.left+g.right)/2,(g.top+g.bottom)/2))}))};});
  const before=await geometry();assert.ok(before.focus&&before.top>=0&&before.bottom<=before.height,JSON.stringify(before));
  const original=await contact.elementHandle(),snapshot=handlers.snapshot,started=Promise.withResolvers(),held=Promise.withResolvers();
  t.after(()=>held.resolve());handlers.snapshot=async()=>{started.resolve();await held.promise;return snapshot();};
@@ -34272,7 +34285,7 @@ for(const width of [320,1180])for(const mode of ["stationary","wheel","raw","fir
  const after=await geometry(),reveals=await p.evaluate(()=>peerContactReveals);console.log("PEER_CONTACT_PASSIVE",JSON.stringify({width,mode,before,chosen,after,reveals}));
  assert.ok(await original.evaluate(el=>el.isConnected));assert.ok(after.focus);
  // Match elementPlacement.full: the border may be a fractional pixel outside.
- if(mode==="stationary")assert.ok(after.top>=-.5&&after.bottom<=after.height+.5&&after.glyphs.every(g=>g.hit&&g.top>=0&&g.bottom<=after.height),JSON.stringify(after));
+ if(mode==="stationary")assert.ok(after.top>=-.5&&after.bottom<=after.height+.5&&after.glyphs.length>0&&after.glyphs.every(g=>g.hit&&g.top>=0&&g.bottom<=after.height),JSON.stringify(after));
  else assert.deepEqual(reveals,[]);
  assert.equal(reads.filter(op=>op==="messages").length,n);assert.equal(reads.filter(op=>op==="peers").length,peerReads);assert.deepEqual(posts,[]);
 });
@@ -37514,12 +37527,25 @@ for(const [width,height,scale] of [[320,340,2],[568,300,2],[1180,760,1]])test(`W
   assert.equal(await scope.getByText("No plan details reported",{exact:true}).count(),1);
   assert.equal(await first.locator(".task-report-text").first().getAttribute("dir"),"auto");
   assert.ok(await reports.evaluateAll(nodes=>nodes.every(el=>[el,...el.querySelectorAll("dt,dd,span")].every(n=>n.scrollWidth<=n.clientWidth+1))),"Current reported facts must wrap inside the pane");
-  const glyphOverflow=await reports.evaluateAll(nodes=>nodes.flatMap(el=>[...el.querySelectorAll("dt,dd")].flatMap(n=>{
-    const box=n.getBoundingClientRect(),range=new Range();range.selectNodeContents(n);
-    return [...range.getClientRects()].filter(r=>r.width&&r.height&&(r.left<box.left-.5||r.right>box.right+.5))
-      .map(r=>({text:n.textContent,box:[box.left,box.right],glyph:[r.left,r.right]}));
+  // pre-wrap can hang an invisible trailing space at the line boundary.
+  // Measure the authored glyphs rather than that whitespace advance.
+  const glyphOverflow=()=>reports.evaluateAll(nodes=>nodes.flatMap(el=>[...el.querySelectorAll("dt,dd")].flatMap(n=>{
+    const box=n.getBoundingClientRect(),range=new Range(),walker=document.createTreeWalker(n,NodeFilter.SHOW_TEXT),overflow=[];
+    for(let text=walker.nextNode();text;text=walker.nextNode())for(const m of text.data.matchAll(/\S/gu)){
+      range.setStart(text,m.index);range.setEnd(text,m.index+m[0].length);
+      for(const r of range.getClientRects())if(r.width&&r.height&&(r.left<box.left-.5||r.right>box.right+.5))
+        overflow.push({text:n.textContent,glyphText:m[0],box:[box.left,box.right],glyph:[r.left,r.right]});
+    }
+    return overflow;
   })));
-  assert.deepEqual(glyphOverflow,[],"Authored and labelled text fragments must fit their own cells");
+  assert.deepEqual(await glyphOverflow(),[],"Authored and labelled glyphs must fit their own cells");
+  const blocker=first.locator("dd").nth(3).locator(".task-report-text");
+  const priorStyle=await blocker.evaluate(el=>{const before=el.style.cssText;el.style.setProperty("white-space","nowrap","important");el.style.setProperty("overflow-wrap","normal","important");return before;});
+  try{
+    const clipped=await glyphOverflow();
+    assert.ok(clipped.some(r=>r.text===blockers&&/\S/u.test(r.glyphText)),"An actual non-whitespace glyph overflow must fail the oracle");
+  }finally{await blocker.evaluate((el,prior)=>el.style.cssText=prior,priorStyle);}
+  assert.deepEqual(await glyphOverflow(),[],"Restored authored glyphs must fit their own cells");
   assert.equal(await reports.locator("button,a,input").count(),0);assert.doesNotMatch(await scope.innerText(),/Unshared body must not appear/);
   const before=reads.filter(op=>op==="worklog").length;withdrawn=true;
   const refresh=scope.getByRole("button",{name:"Refresh",exact:true});await refresh.focus();await refresh.press("Enter");

@@ -12,7 +12,7 @@ from tests import test_agent_mail_context as mail
 
 def offer(reply="I'll check that.", *, topic="compiler", lesson="", used=(), action="answer", importance="normal", feeling="", performance=None):
     return json.dumps(dict(action=action,text=reply,reflection=dict(topic=topic,insight=lesson,feeling=feeling,performance=performance,
-                      summary=lesson[:50],used=list(used),parents=[],importance=importance))), (20,15)
+                      summary=lesson[:50],used=list(used),importance=importance))), (20,15)
 
 
 class OwnerMemory(TestCase):
@@ -55,10 +55,7 @@ class OwnerMemory(TestCase):
         with self.c.actor.store(write=True) as db:
             agent_inference.grant(db,self.c.actor.actor,route="llama:test",private=True,calls=20)
         progress = []
-        earlier=set()
         for revision, reports in enumerate(editions):
-            novel=not earlier.intersection(reports)
-            earlier.update(reports)
             lessons = []
             for description in reports:
                 self.ask(description)
@@ -69,19 +66,19 @@ class OwnerMemory(TestCase):
             def proposal(route, prompt, **options):
                 cards = json.loads(prompt)["your_memory"]["reminders"]
                 numbers = {r["thought"]:r["number"] for r in cards}
-                prior = [r["number"] for r in cards if r.get("aspect")=="identity"]
+                prior = [r["number"] for r in cards if r.get("thought")==f"My approach after visit {revision-1}."]
                 fields = options["schema"]["properties"]["reflection"]["properties"]
-                self.assertEqual("identity" in fields["aspect"]["enum"],novel)
-                draft = dict(topic="Access", insight=f"My approach after visit {revision}." if novel else "", summary="",
-                             importance="high", aspect="identity" if novel else "lesson", feeling="", performance=None, replaces=prior[0] if novel and prior else 0,
-                             used=[], parents=[numbers[x] for x in lessons])
+                self.assertNotIn("aspect",fields); self.assertNotIn("parents",fields)
+                draft = dict(topic="Access", insight=f"My approach after visit {revision}.", summary="",
+                             importance="high", feeling="", performance=None, replaces=prior[0] if prior else 0,
+                             used=[])
                 return json.dumps(dict(action="answer", text="I can review access.",
                                        reflection={k:draft[k] for k in fields})), (21,13)
             self.model.side_effect = proposal
             self.wake()
             self.model.side_effect = None
             active, = [r for r in self.c.actor.reflections(limit=50)
-                       if r.get("aspect")=="identity" and not r["revised"]]
+                       if r["insight"]==f"My approach after visit {revision}." and not r["revised"]]
             progress.append(active)
         return progress
 
@@ -93,10 +90,15 @@ class OwnerMemory(TestCase):
         report="Review the Magnolia compiler."
         goal=(actor.goal(report,context="private") if objective_only else
               actor.goal("Magnolia compiler",text=report,context="private"))
-        self.model.return_value=json.dumps(dict(text="Compiler checked.",reflection=dict(
-            topic="Magnolia compiler",insight="I checked the Magnolia compiler.",summary="",importance="high",
-            aspect="lesson",feeling="",performance=None,used=[],parents=[]))),(20,15)
+        from tests.native_work_fixture import native_fixture
+        def work(route,prompt,**kw):
+            answer=json.dumps(dict(text="Compiler checked.",reflection=dict(
+                topic="Magnolia compiler",insight="I checked the Magnolia compiler.",summary="",importance="high",
+                feeling="",performance=None,used=[])))
+            return native_fixture((answer,(20,15)),kw)
+        self.model.side_effect=work
         self.assertEqual(actor.run(goal=goal)["state"],"completed")
+        self.model.side_effect=None
         event=self.ask(report if duplicate else "Magnolia compiler" if title_match else "Magnolia compiler needs a new check.")
         self.model.return_value=offer(topic="Magnolia compiler",lesson="The new check informs my working view.",importance="high")
         self.wake()
@@ -109,18 +111,20 @@ class OwnerMemory(TestCase):
             cards=json.loads(prompt)["your_memory"]["reminders"]
             fields=kw["schema"]["properties"]["reflection"]["properties"]
             numbers={c.get("thought"):c["number"] for c in cards}
-            parents=[numbers["I checked the Magnolia compiler."],numbers["The new check informs my working view."]]
-            offered.append("identity" in fields["aspect"]["enum"])
+            refs=[numbers["I checked the Magnolia compiler."],numbers["The new check informs my working view."]]
+            self.assertNotIn("aspect",fields); self.assertNotIn("parents",fields)
+            offered.append(refs)
             draft=dict(topic="Magnolia approach",insight="My working view changed.",summary="",importance="high",
-                       aspect="identity",feeling="",performance=None,parents=parents,used=[],replaces=0)
+                       feeling="",performance=None,used=refs,replaces=0)
             return json.dumps(dict(action="answer",text="I can review that.",reflection={k:draft[k] for k in fields})),(20,15)
         self.model.side_effect=identity_model
         count=self.model.call_count
         self.wake()
         self.model.side_effect=None
         self.assertEqual(self.model.call_count,count+1)
-        self.assertEqual(any(r.get("aspect")=="identity" for r in self.c.actor.reflections(limit=10)),not duplicate)
-        self.assertEqual(offered,[not duplicate])
+        learned,=[r for r in self.c.actor.reflections(limit=10) if r["topic"]=="Magnolia approach"]
+        self.assertIn(goal,learned["work"]); self.assertIn(event,learned["events"])
+        self.assertEqual(len(offered[0]),2)
         packet=self.packet()
         self.assertIn("The new check informs my working view.",str(packet))
         self.assertIn("I checked the Magnolia compiler.",str(packet))
@@ -167,10 +171,11 @@ class OwnerMemory(TestCase):
             cards=json.loads(prompt)["your_memory"]["reminders"]
             numbers={r["thought"]:r["number"] for r in cards}
             fields=options["schema"]["properties"]["reflection"]["properties"]
-            offered.append("identity" in fields["aspect"]["enum"])
+            self.assertNotIn("aspect",fields); self.assertNotIn("parents",fields)
+            offered.append([numbers[x] for x in lessons])
             draft=dict(topic="Access",insight="I should plan the route.",summary="",importance="high",
-                       aspect="identity" if offered[-1] else "lesson",feeling="",performance=None,
-                       replaces=0,used=[],parents=[numbers[x] for x in lessons])
+                       feeling="",performance=None,
+                       replaces=0,used=offered[-1])
             return json.dumps(dict(action="answer",text="I can review access.",
                                    reflection={k:draft[k] for k in fields})),(21,13)
         self.model.side_effect=proposal
@@ -179,10 +184,9 @@ class OwnerMemory(TestCase):
         history={i["id"]:i["body"] for i in self.f.history()}
         self.assertEqual(tuple(history[e] for e in events),reports)
         reopened=Agent(self.c.actor.path).reflections(limit=50)
-        identities=[r for r in reopened if r.get("aspect")=="identity"]
-        self.assertEqual((offered,bool(identities)),([distinct],distinct))
-        if distinct:
-            self.assertEqual(identities[0]["events"],events+[question])
+        learned,=[r for r in reopened if r["insight"]=="I should plan the route."]
+        self.assertEqual(len(offered[0]),2)
+        self.assertEqual(learned["events"],events+[question])
 
     def test_exact_signed_report_is_one_identity_experience(self):
         self._owner_report_independence("The west ramp is open.",False)
@@ -199,10 +203,11 @@ class OwnerMemory(TestCase):
     def test_distinct_signed_prose_remains_independent_identity_evidence(self):
         self._owner_report_independence("The south ramp is open.",True)
 
-    def test_reissued_reports_do_not_change_a_disposition_twice(self):
+    def test_reconsidered_reports_can_change_a_private_view(self):
         reports = ["The west ramp is open.", "The north door still sticks."]
         first, replay = self.grow([reports, reports[::-1]])
-        self.assertEqual(first["id"], replay["id"])
+        self.assertNotEqual(first["id"],replay["id"])
+        self.assertEqual(replay["replaces"],first["id"])
 
     def test_signed_experiences_span_more_than_one_page_and_remain_revocable(self):
         places = ["annex", "library", "garage", "archive"]
@@ -219,7 +224,7 @@ class OwnerMemory(TestCase):
         context = self.packet()["your_memory"]
         cited, = [line for line in context["recent_dialogue"] if line.get("quoted")]
         self.assertEqual((cited["id"], cited["text"]), (first, "The ramp to the annex has been inspected."))
-        identity, = [r for r in context["reminders"] if r.get("aspect")=="identity"]
+        identity, = [r for r in context["reminders"] if r.get("thought")==versions[-1]["insight"]]
         with self.c.actor.store() as db:
             origins=json.loads(db.execute("SELECT origins FROM agent_insights WHERE id=?",
                 (identity["source_id"].removeprefix("reflection:"),)).fetchone()[0])
@@ -610,7 +615,7 @@ class OwnerMemory(TestCase):
         def proposal(position, index):
             body, usage = offer(reply="Let's compare the evidence.", lesson=position)
             data = json.loads(body)
-            data["reflection"].update(aspect="view", replaces=index)
+            data["reflection"].update(replaces=index)
             return json.dumps(data), usage
 
         self.ask()
@@ -638,7 +643,7 @@ class OwnerMemory(TestCase):
         self.model.return_value = offer("Ready for review.")
         self.wake()
         cards = self.packet()["your_memory"]["reminders"]
-        self.assertEqual([c["thought"] for c in cards if c.get("aspect")], [active["insight"]])
+        self.assertEqual([c["thought"] for c in cards if c.get("source_kind")=="reflection"], [active["insight"]])
         self.assertNotIn(active["insight"], str(self.f.history()))
         self.f.group_question()
         self.model.return_value = mail.decision("answer","Let's check the results.")

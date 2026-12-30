@@ -436,7 +436,7 @@ def _assignment(row, spec, invited, seen, recheck):
         return
     # No other commitments, roster, unrelated discussion or manager actions.
     offers = {k:v for k,v in task["offers"].items() if k in ("submit","update","decline")}
-    brief = {k:row[k] for k in ("id","title","body","expected")}
+    brief = {k:row[k] for k in ("id","title","body","expected","audience")}
     brief["task"] = dict(state=mine["state"],body=mine["body"],offers=offers)
     for field in ("assignment_note","previous_submission","revision_note","progress","progress_source"):
         if field in mine:

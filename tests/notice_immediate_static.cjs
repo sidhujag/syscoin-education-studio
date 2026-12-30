@@ -35,7 +35,7 @@ function geometry(){
  const a=document.querySelector("#alert"),b=document.activeElement,r=b.getBoundingClientRect(),row=b.closest(".delivery-notice")?.getBoundingClientRect(),panel=a.getBoundingClientRect(),x=r.x+r.width/2;
  return {focus:b.matches(".dismiss-notice"),text:b.closest(".delivery-notice")?.innerText,button:[r.top,r.bottom],row:row&&[row.top,row.bottom],rows:[...a.querySelectorAll(".delivery-notice")].map(e=>{const box=e.getBoundingClientRect();return [box.top,box.bottom]}),panel:[panel.top,panel.bottom],clip:[Math.max(panel.top+a.clientTop,0),Math.min(panel.top+a.clientTop+a.clientHeight,innerHeight)],
   full:row&&row.top>=panel.top&&row.bottom<=panel.bottom&&r.top>=panel.top+5&&r.bottom<=panel.bottom-5&&[r.top+2,r.bottom-2].every(y=>document.elementFromPoint(x,y)===b),
-  hit:[r.top+2,r.bottom-2].every(y=>document.elementFromPoint(x,y)===b),max:a.scrollHeight-a.clientHeight,scroll:a.scrollTop,page:scrollY,workTop:document.querySelector("#workspace").getBoundingClientRect().top};
+  hit:[r.top+2,r.bottom-2].every(y=>document.elementFromPoint(x,y)===b),flow:a.classList.contains("delivery-flow"),max:a.scrollHeight-a.clientHeight,scroll:a.scrollTop,page:scrollY,workTop:document.querySelector("#workspace").getBoundingClientRect().top};
 }
 async function change(p,offline){
  return p.evaluate(offline=>{if(offline){document.querySelector("#alert").dataset.offline="true";window._testNotice.notice("Connection interrupted. The last update may be stale. Reconnecting…")}else window._testNotice.clearOfflineNotice();return window._testGeometry()},offline);
@@ -141,4 +141,28 @@ for(const dir of ["ltr","rtl"])for(const edge of ["bound","warning"])test("Stick
   assert.deepEqual(clear.writes,[],"no visible delivery means no fabricated anchor");assert.deepEqual(actual,reference);
  }
  assert.equal(clear.settled.page,prior.page);assert.ok(clear.settled.focus);
+});
+
+// A genuine reader gesture can precede a deferred observer even before any
+// connection warning. Neither a same-mode reflow nor its next frame owns it.
+for(const dir of ["ltr","rtl"])for(const resize of [false,true])test("New sticky wheel owns focus before warning and same-mode observers "+dir+" "+resize,async t=>{
+ const p=await mount(t,dir,false,true);
+ if(resize){await settle(p);await stable(p);}
+ const before=await p.evaluate(geometry);assert.ok(before.focus&&before.hit&&!before.flow&&before.scroll>=180,JSON.stringify(before));
+ await p.evaluate(()=>{window._motion={wheel:[],scroll:[],writes:[]};const panel=document.querySelector("#alert"),scroll=Object.getOwnPropertyDescriptor(Element.prototype,"scrollTop");
+  Object.defineProperty(Element.prototype,"scrollTop",{...scroll,set(v){if(this===panel)window._motion.writes.push([scroll.get.call(this),v]);return scroll.set.call(this,v)}});
+  panel.addEventListener("wheel",e=>window._motion.wheel.push({trusted:e.isTrusted,delta:e.deltaY}),{passive:true});
+  panel.addEventListener("scroll",e=>window._motion.scroll.push({trusted:e.isTrusted,y:panel.scrollTop}),{passive:true});
+ });
+ await p.mouse.move(284,(before.panel[0]+before.panel[1])/2);await p.mouse.wheel(0,-180);
+ await p.waitForFunction(old=>window._motion.scroll.some(e=>e.trusted&&e.y<old-100),before.scroll);
+ await stable(p);const parked=await p.evaluate(geometry);
+ const motion=await p.evaluate(()=>window._motion);assert.ok(motion.wheel.some(e=>e.trusted&&e.delta<0)&&motion.scroll.some(e=>e.trusted&&e.y<before.scroll-100),JSON.stringify(motion));
+ if(resize)await p.setViewportSize({width:568,height:482});
+ await settle(p);await stable(p);await settle(p);const after=await p.evaluate(geometry),final=await p.evaluate(()=>window._motion);
+ console.log("STICKY_MOTION "+JSON.stringify({dir,resize,before,parked,after,motion,final}));
+ assert.ok(parked.focus&&!parked.hit&&!parked.flow&&parked.scroll<before.scroll-100,JSON.stringify({parked,motion}));
+ assert.ok(after.focus&&!after.hit&&!after.flow&&after.text===parked.text,JSON.stringify(after));
+ assert.equal(after.scroll,parked.scroll);assert.equal(after.page,parked.page);assert.deepEqual(final.writes,[],"no authored reveal after confirmed wheel");
+ await p.keyboard.press("Shift+Tab");assert.ok((await p.evaluate(geometry)).hit);await p.keyboard.press("Tab");assert.ok((await p.evaluate(geometry)).hit);
 });

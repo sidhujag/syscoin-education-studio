@@ -53858,22 +53858,50 @@ for(const width of [320,568])test(`Chats rail · enlarged outer-clipped result r
  assert.deepEqual(reveals,[]);assert.ok(Math.abs(after.scroll-Math.min(before.scroll,after.max))<=1&&Math.abs(after.outer-Math.min(before.outer,after.outerMax))<=1,JSON.stringify({before,after}));
 });
 
-for(const [width,scale,dir,authored,rtl] of [[320,2,"ltr","مرحبا 12.5!",true],[320,2,"rtl","English 78.9?",false],[1180,1,"ltr","שלום 10.2!",true],[1180,1,"rtl","English 78.9?",false]])test("Work task title · authored punctuation in card and reader "+[width,scale,dir].join(" "),async t=>{
+for(const [width,scale,dir,authored,rtl,wrapped] of [
+ [320,2,"ltr","שלום 1!",true,false],[320,2,"rtl","Hi 2?",false,false],
+ [1180,1,"ltr","שלום 10.2!",true,false],[1180,1,"rtl","English 78.9?",false,false],
+ [320,2,"ltr","שלום עולם שלום עולם שלום עולם שלום 12.5!",true,true],
+ [320,2,"rtl","Hello world Hello world Hello world Hello 78.9?",false,true]
+])test("Work task title · authored punctuation in card and reader "+[width,scale,dir,wrapped?"wrapped":"one line"].join(" "),async t=>{
  const {p,open,handlers,posts}=await chatDesk(t,width),original=handlers.worklog;
  handlers.worklog=(...args)=>{const d=original(...args);return d.card?{...d,card:{...d.card,title:authored}}:{...d,items:d.items.map(card=>({...card,title:authored}))};};
  await p.setViewportSize({width,height:540});await open();await p.evaluate(dir=>document.documentElement.dir=dir,dir);
  await p.click("#workspace-work");const root=p.locator("#directory-work"),card=root.locator(".task-card");await card.waitFor();
  const measure=async locator=>{
    if(scale===2)await locator.evaluate(e=>e.style.setProperty("font-size",2*parseFloat(getComputedStyle(e).fontSize)+"px","important"));
-   return locator.evaluate(el=>{const n=el.firstChild,r=document.createRange(),box=el.getBoundingClientRect(),chars=[];
-     for(let i=0;i<n.length;i++){if(/\S/.test(n.data[i])){r.setStart(n,i);r.setEnd(n,i+1);const b=r.getBoundingClientRect();chars.push({left:b.left,right:b.right,top:b.top,width:b.width,height:b.height});}}
+   return locator.evaluate(el=>{const n=el.firstChild,r=document.createRange(),box=el.getBoundingClientRect();
+     function glyphs(){
+       const chars=[];let valid=true;
+       for(let i=0;i<n.length;i++)if(/\S/.test(n.data[i])){
+         r.setStart(n,i);r.setEnd(n,i+1);
+         const rects=[...r.getClientRects()].filter(b=>b.width>0&&b.height>0);
+         if(rects.length!==1){valid=false;continue;}
+         const b=rects[0];chars.push({left:b.left,right:b.right,top:b.top,bottom:b.bottom,height:b.height});
+       }
+       const sameLine=(a,b)=>Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>.5*Math.min(a.height,b.height);
+       const last=chars.at(-1),words=chars.slice(0,-1).filter(c=>last&&sameLine(c,last));
+       const terminal=!!last&&words.length>0&&sameLine(chars.at(-2),last);
+       return {positive:valid&&chars.length>=2,singleLine:!!last&&chars.every(c=>sameLine(c,last)),
+         contained:chars.every(c=>c.left>=box.left-.5&&c.right<=box.right+.5),
+         peers:words.length,left:terminal&&last.right<=Math.min(...words.map(c=>c.left))+1,
+         right:terminal&&last.left>=Math.max(...words.map(c=>c.right))-1};
+     }
      const text=n.data,selection=getSelection();selection.setBaseAndExtent(n,n.length,n,0);const selected=selection.toString(),backward=selection.anchorNode===n&&selection.anchorOffset===n.length&&selection.focusNode===n&&selection.focusOffset===0;selection.removeAllRanges();
-     const last=chars.at(-1),words=chars.slice(0,-1);
-     return {text,selected,backward,positive:chars.every(c=>c.width>0&&c.height>0),singleLine:chars.every(c=>Math.abs(c.top-last.top)<1),contained:chars.every(c=>c.left>=box.left-.5&&c.right<=box.right+.5),left:last.right<=Math.min(...words.map(c=>c.left))+1,right:last.left>=Math.max(...words.map(c=>c.right))-1};
+     const actual=glyphs(),prior=el.style.getPropertyValue("unicode-bidi"),priority=el.style.getPropertyPriority("unicode-bidi");
+     el.style.setProperty("unicode-bidi","normal","important");const wrong=glyphs();
+     if(prior)el.style.setProperty("unicode-bidi",prior,priority);else el.style.removeProperty("unicode-bidi");
+     return {text,selected,backward,actual,wrong,restored:glyphs()};
    });
  };
  const list=await measure(card.locator(":scope>strong"));await card.focus();await p.keyboard.press("Enter");const heading=root.locator(".task-title");await heading.waitFor();assert.ok(await heading.evaluate(el=>document.activeElement===el));
  const detail=await measure(heading);
- for(const item of [list,detail]){assert.equal(item.text,authored);assert.equal(item.selected,authored);assert.ok(item.backward&&item.positive&&item.singleLine&&item.contained,JSON.stringify({width,dir,item}));}
- assert.deepEqual([rtl?list.left:list.right,rtl?detail.left:detail.right],[true,true],JSON.stringify({width,dir,list,detail}));assert.deepEqual(posts,[]);
+ for(const item of [list,detail]){
+   assert.equal(item.text,authored);assert.equal(item.selected,authored);
+   assert.ok(item.backward&&item.actual.positive&&item.actual.contained&&item.actual.peers>0&&item.actual.singleLine===!wrapped,JSON.stringify({width,dir,wrapped,item}));
+   assert.equal(rtl?item.actual.left:item.actual.right,true,JSON.stringify({width,dir,wrapped,item}));
+   assert.deepEqual(item.restored,item.actual);
+   if(!wrapped){assert.ok(item.wrong.positive&&item.wrong.peers>0&&item.wrong.singleLine,JSON.stringify(item));assert.equal(rtl?item.wrong.left:item.wrong.right,false,JSON.stringify({width,dir,item}));}
+ }
+ assert.deepEqual(posts,[]);
 });

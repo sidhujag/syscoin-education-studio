@@ -324,7 +324,9 @@ and no other placement can read it. A revoked or changed original source cannot 
 for a new submission. An exact committed response receipt remains valid after expiry.
 For a lost acknowledgment, retry the exact source, card offer and attachment; the signed
 own receipt may include `observation.card_content` while ordinary event replay
-still uses the existing attachment pointer. A private owner card stays in that
+still uses the existing attachment pointer. On replay the author can match a
+committed reply to the exact request using the optional `reply_checksum`.
+Other readers never receive this field. A private owner card stays in that
 owner DM and is never spoken or mirrored to a call or Meet. The option is
 unavailable during a voice session, for a Meet-routed or media-bearing owner
 request, or while shared-card permission is paused (ordinary text remains

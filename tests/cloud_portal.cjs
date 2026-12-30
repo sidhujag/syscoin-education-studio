@@ -57218,8 +57218,20 @@ test(`Meet passive lost visit · natural warning rotation ${width}x${height} ${d
  if(!oversized)assert.equal(seen.size,first.count,JSON.stringify(first));
  for(let i=0;i<80&&seen.size<state.count&&state.scroll<state.max-.5;i++){
   const x=Math.max(state.clip.left+4,Math.min(state.clip.right-4,state.warning.left+state.warning.width/2)),y=Math.max(state.clip.top+4,Math.min(state.clip.bottom-4,state.warning.top+Math.min(state.warning.height,60)/2));
-  const old=state.scroll;await p.mouse.move(x,y);await p.mouse.wheel(0,Math.min(42,Math.max(18,(state.clip.bottom-state.clip.top)/4)));
-  try{await p.waitForFunction(old=>document.getElementById("detail").scrollTop>old+.5,old,{timeout:1000});}catch{break;}
+  const old=state.scroll,delta=Math.min(42,Math.max(18,(state.clip.bottom-state.clip.top)/4)),target=Math.min(state.max,old+delta);
+  await p.locator("#detail").evaluate((d,{old,delta,target})=>{
+   window.naturalMeetWheel=[];window.naturalMeetEnd=null;
+   d.addEventListener("wheel",e=>{
+    window.naturalMeetWheel.push({trusted:e.isTrusted,delta:e.deltaY});
+    if(e.isTrusted&&e.deltaY===delta)d.addEventListener("scrollend",function end(event){
+     if(!event.isTrusted||event.target!==d||d.scrollTop<=old+.5||Math.abs(d.scrollTop-target)>1)return;
+     window.naturalMeetEnd=d.scrollTop;d.removeEventListener("scrollend",end);
+    });
+   },{once:true,capture:true,passive:true});
+  },{old,delta,target});
+  await p.mouse.move(x,y);await p.mouse.wheel(0,delta);
+  await p.waitForFunction(({old,target})=>{const d=document.getElementById("detail");return window.naturalMeetEnd!==null&&d.scrollTop>old+.5&&Math.abs(d.scrollTop-target)<=1&&d.scrollTop===window.naturalMeetEnd;},{old,target});
+  assert.deepEqual(await p.evaluate(()=>window.naturalMeetWheel),[{trusted:true,delta}]);
   state=await observe();state.chars.forEach(i=>seen.add(i));
  }
  assert.equal(seen.size,state.count,JSON.stringify({first,state,seen:seen.size}));

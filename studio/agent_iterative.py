@@ -604,6 +604,77 @@ class Choice(agent_decisions.Choices):
         return selection
 
 
+def _question(db, agent, goal, step, value, usage):
+    """A real settled request for input, never an inferred conversational label."""
+    request=agent_local.decision_key(agent.identity,goal,step)
+    receipt=ai.receipt(db,agent.actor,request)
+    if (receipt and receipt["state"]=="completed" and
+            (receipt.get("proposal") or {}).get("action")=="clarify" and
+            value.get("action")=="clarify" and receipt["text"]==value.get("text") and
+            usage.get("usage_ref")==receipt["usage_ref"]):
+        return "provided:"+digest([request,receipt["usage_ref"],receipt["plan_digest"]])
+
+
+def _provided_note(db, key, goal, step):
+    return db.execute("""SELECT text,created FROM memories m WHERE id=? AND provenance=?
+        AND NOT EXISTS(SELECT 1 FROM selected s WHERE s.ref=m.id AND s.kind='memory'
+          AND s.state IN ('withdrawing','withdrawn'))""",(key,f"goal-input:{goal}:{step}")).fetchone()
+
+
+def provide(db, agent, row, evidence, selection):
+    """Answer the exact outstanding local question without replacing its original goal."""
+    from . import agent_store, agent_recall
+    saved=policy(db,row["id"])
+    config=json.loads(saved["config"]) if saved else {}
+    if (selection is not None or not saved or not row["step"] or row["lease"]
+            or config.get("assignment") or config.get("local_attention")
+            or agent_public_scope.scope(db,row["id"]) or not db.execute(
+                "SELECT 1 FROM originated WHERE goal=?",(row["id"],)).fetchone()
+            or agent_store._reservations(db) and db.execute(
+                "SELECT 1 FROM reserved_goals WHERE goal=?",(row["id"],)).fetchone()):
+        raise ValueError("Choose an unanswered local question.")
+    prior=db.execute("SELECT value,receipt FROM checkpoints WHERE goal=? AND step=? AND phase='iterate'",
+                     (row["id"],row["step"]-1)).fetchone()
+    key=prior and _question(db,agent,row["id"],row["step"]-1,json.loads(prior[0]),json.loads(prior[1]))
+    if not key:
+        raise ValueError("Choose an unanswered local question.")
+    evidence=text(evidence,59000)
+    if not agent_recall._safe(key,evidence):
+        raise ValueError("Use plain evidence. Keep credentials out of agent data.")
+    if note:=_provided_note(db,key,row["id"],row["step"]-1):
+        if note["text"]==evidence:
+            return  # Idempotent replay of the same answer, no additional work.
+        raise ValueError("This question already received different evidence.")
+    if (row["state"]!="help" or saved["offer"] or
+            ai.receipt(db,agent.actor,agent_local.decision_key(agent.identity,row["id"],row["step"]))):
+        raise ValueError("Choose an unanswered local question.")
+    db.execute("INSERT INTO memories VALUES(?,?,?,?)",
+               (key,evidence,f"goal-input:{row['id']}:{row['step']-1}",agent_local.now()))
+    if row["step"]>=config["steps"]:
+        db.execute("UPDATE goals SET state='held',reason=? WHERE id=?",
+                   ("Evidence retained; the original goal has no remaining authorized steps.",row["id"]))
+    else:
+        db.execute("UPDATE goals SET state=?,reason='' WHERE id=?",(READY,row["id"]))
+
+
+def _provided(db, agent, row, *, before=None):
+    """Mandatory current answers to this goal's actual earlier questions."""
+    history=agent_public_scope.history(db,row["id"])
+    for step,raw,usage in db.execute("""SELECT step,value,receipt FROM checkpoints
+            WHERE goal=? AND phase='iterate' AND step<? ORDER BY step""",(row["id"],row["step"] if before is None else before)):
+        if history and history["end"] is not None and history["begin"]<=step<=history["end"]:
+            continue
+        value=json.loads(raw)
+        if value.get("action")!="clarify":
+            continue
+        key=_question(db,agent,row["id"],step,value,json.loads(usage))
+        note=key and _provided_note(db,key,row["id"],step)
+        if not note:
+            raise _Wait("held","The original supplied evidence is no longer available.")
+        yield dict(source=key,source_kind="provided_input",origin="external",who="operator",
+                   audience="agent_private",at=note["created"],step=step,question=value["text"],text=note["text"])
+
+
 def _source_value(row):
     value = json.loads(row["arguments"])
     return row["brief"] if value is None else value
@@ -854,6 +925,11 @@ class Iterative(agent_local.Personal):
         values, observations, assets, observed, created = _source(db, row, self.agent.actor, cards,public)
         if not public:
             from . import agent_recall
+            if not config.get("assignment") and not config.get("local_attention"):
+                for item in _provided(db,self.agent,row):
+                    position=next((i for i,prior in enumerate(observations)
+                        if prior["source"].startswith("result:") and int(prior["source"].partition(":")[2])>item["step"]),len(observations))
+                    observations.insert(position,item)
             ids=[agent_recall.work_observation_id(self.goal,n) for n, in db.execute(
                 "SELECT step FROM checkpoints WHERE goal=? AND phase='iterate' AND CASE WHEN json_valid(value) "
                 "THEN json_type(value,'$.assistant_text')='text' ELSE 0 END ORDER BY step", (self.goal,))]
@@ -1498,7 +1574,12 @@ class Iterative(agent_local.Personal):
                     usage=dict(usage,memory_context=pin)
                 if "standing" in config:
                     usage = dict(usage,standing=True)
-                choices, _, route, effort, _ = self._offer(db, step)
+                choices, packet, route, effort, _ = self._offer(db, step)
+                from . import agent_recall
+                supplied={item["source"]:agent_recall.record_pin(db,item["source"],current_work=True)
+                          for item in json.loads(packet).get("observations",()) if item.get("source_kind")=="provided_input"}
+                if supplied:
+                    usage=dict(usage,provided_inputs=supplied)
                 return_route,return_effort=route,effort
                 if choices.local_ids:
                     page=json.loads(saved["offer"])["local_observations"]

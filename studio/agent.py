@@ -481,7 +481,11 @@ class Agent:
     def provide(self, goal, text, *, selection=None):
         """Supply missing evidence for an unanswered local question."""
         with self.store(write=True) as db:
-            row=db.execute("""SELECT id,phase,step,brief FROM goals
+            from . import agent_iterative
+            iterative=db.execute("SELECT * FROM goals WHERE id=? AND phase='iterate'",(goal,)).fetchone()
+            if iterative:
+                return agent_iterative.provide(db,self,iterative,text,selection)
+            row=db.execute("""SELECT id,phase,step,brief,state,reason FROM goals
                     WHERE id=? AND state='help' AND lease='' AND (phase='answer'
                         OR (memories='[]' AND
                             ((phase='plan' AND arguments='null')
@@ -489,6 +493,9 @@ class Agent:
             # SQLite trim only removes spaces; use the same whitespace rule
             # as the ordinary text input validation for an empty brief.
             if not row or (row["phase"] != "answer" and row["brief"].strip()):
+                raise ValueError("Choose a question that needs evidence.")
+            previous=agent_local.settled_decision(row,agent_local.latest_decision(db,goal))
+            if previous and previous["action"]=="decline":
                 raise ValueError("Choose a question that needs evidence.")
             # The receipt can commit before the goal moves out of help.
             # Replacing its input would make cold recovery answer a new brief

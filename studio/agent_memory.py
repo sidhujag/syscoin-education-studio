@@ -2044,7 +2044,10 @@ def _current_parent(db, origins, memo):
 def _context_sources(db, cards, recent):
     """Keep deliberate references, direct exposures and their original sources distinct."""
     recent = recent or {}
-    if len(cards) + len(recent) > ITERATION_CONTEXT_INPUTS:
+    # The 7+12 ambient window does not count explicit evidence already
+    # carried by the original request. All input pins share the existing
+    # actual source-reference bound.
+    if len(cards) + len(recent) > agent_history.MAX_REFERENCES:
         return None
     leaves = agent_recall.context_origins(db, recent)
     if leaves is None:
@@ -2159,11 +2162,19 @@ def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links
         if not 0 <= end <= agent_iterative._MAX_STEPS:
             return None
         identity,actor = db.execute("SELECT identity,actor FROM person").fetchone()
-        saved = {r["step"]:json.loads(r["receipt"]).get("memory_context")
-                 for r in db.execute("""SELECT step,receipt FROM checkpoints
-                    WHERE goal=? AND phase='iterate' AND step<?""", (goal,end))}
+        receipts = {r["step"]:json.loads(r["receipt"]) for r in db.execute("""SELECT step,receipt
+                    FROM checkpoints WHERE goal=? AND phase='iterate' AND step<?""",(goal,end))}
+        saved = {n:receipt.get("memory_context") for n,receipt in receipts.items()}
         pins = {}
         sources = {k:{} for k in ("parents","notes","observations","local_records","recent","studio_reads")}
+        # Explicit operator evidence is a direct input, independent of the
+        # optional memory settings. Join its exact pins into the same receipt
+        # lineage so later recall/learning follows the original source.
+        for receipt in receipts.values():
+            for key,pin in receipt.get("provided_inputs",{}).items():
+                if not isinstance(pin,str) or sources["local_records"].get(key,pin)!=pin:
+                    return None
+                sources["local_records"][key]=pin
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone():
             for n,request,raw,retired in db.execute("""SELECT step,request,sources,retired FROM agent_iteration_context
                          WHERE goal=? AND step<? ORDER BY step""", (goal,end)):

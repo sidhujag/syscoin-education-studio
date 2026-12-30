@@ -3757,7 +3757,8 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     historyFailed();
     learning.lock();
     if(view==="settings")waitForSettings();
-    text("sync",lastWorkspaceUpdate?"Reconnecting… · Last updated "+lastWorkspaceUpdate:"Reconnecting…");
+    const freshness=lastWorkspaceUpdate?"Reconnecting… · Last updated "+lastWorkspaceUpdate:"Reconnecting…",sync=$("sync");
+    if(sync.childNodes.length!==1||sync.firstChild.nodeType!==Node.TEXT_NODE||sync.firstChild.data!==freshness)text("sync",freshness);
     const retryFocus=takeWorkRetry();
     $("alert").dataset.offline="true";notice(lastWorkspaceUpdate?
       "Connection interrupted. The last update may be stale. Reconnecting…":

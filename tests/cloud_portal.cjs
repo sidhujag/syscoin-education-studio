@@ -25166,6 +25166,31 @@ test("Work intent · closing a disclosure before the roster cancels its read",as
   assert.deepEqual(reads.filter(n=>["worklog","learning","peers"].includes(n)),["peers"]);
 });
 
+for(const width of [320,1180])for(const reopen of [true,false])test("Work intent · cold peer "+(reopen?"reopen":"close")+" before roster at "+width,async t=>{
+  const page=await portal(t,{width}),{p,open,posts,reads}=page,gate=coldWork(page);
+  await open("/#activity");
+  const head=p.locator("#peers > summary"),panel=p.locator("#peers");
+  await head.press("Enter");await p.waitForSelector("#peers[open][aria-busy=true]");
+  const sections=()=>reads.filter(op=>["worklog","learning","peers"].includes(op));
+  assert.deepEqual(sections(),[]);
+  await head.evaluate(e=>{
+    const d=e.parentElement;window.coldPeerClicks=[];
+    e.addEventListener("click",event=>coldPeerClicks.push([event.isTrusted,d.open]));
+  });
+  if(reopen)await head.dblclick();else await head.press("Enter");
+  assert.deepEqual(await p.evaluate(()=>coldPeerClicks),reopen?[[true,true],[true,false]]:[[true,true]]);
+  await p.waitForSelector(reopen?"#peers[open][aria-busy=true]":"#peers:not([open]):not([aria-busy])");
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  assert.deepEqual(sections(),[]);
+  gate.team();gate.finish();
+  await p.waitForSelector("#activity:not([aria-busy])");
+  if(reopen)await panel.filter({hasText:"Peer work will appear"}).waitFor();
+  assert.deepEqual(sections(),reopen?["peers"]:[]);
+  assert.equal(await panel.evaluate(e=>e.open),reopen);
+  assert.ok(await head.evaluate(e=>e===document.activeElement));
+  assert.deepEqual(posts,[]);
+});
+
 test("Work intent · leaving cancels an open request even on a late roster response",async t=>{
   const page=await portal(t),{p,open,reads}=page,gate=coldWork(page);
   await open("/#activity");

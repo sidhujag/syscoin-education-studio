@@ -87,9 +87,10 @@ class Standing(TestCase):
         self.approve(steps=3)
         goal = self.a.goal("A problem to reconsider.")
         def model(route,prompt,**kw):
-            options = kw["schema"]["properties"]["action"]["enum"]
+            self.assertIsNone(kw["schema"])
             if self.provider.call_count==1:
-                self.assertIn("pause",options)
+                self.assertIn("pause", fixture.tool_options(kw, "choice"))
+                self.assertIn(B + "/low", fixture.tool_options(kw, "next"))
                 return self.response("pause","Try a second view on the next poll.",next=B+"/low")
             self.assertEqual(route,B)
             self.assertEqual(json.loads(prompt)["previous_decision"]["action"],"pause")
@@ -121,9 +122,9 @@ class Standing(TestCase):
                               loop=dict(route=B,effort="low",steps=1,budget_micros=0))
         def model(route,prompt,**kw):
             self.assertEqual(route,B)
-            self.assertEqual(kw["schema"]["properties"]["next"]["enum"],["keep"])
-            self.assertNotIn("reconsider",kw["schema"]["properties"]["action"]["enum"])
-            self.assertNotIn("pause",kw["schema"]["properties"]["action"]["enum"])
+            self.assertIsNone(kw["schema"])
+            # The last step offers neither another operation nor a route change.
+            self.assertEqual({t["name"] for t in kw["functions"]}, {"request_input", "stop_goal"})
             return self.response("answer","Within the allowance.")
         self.provider.side_effect=model
         self.assertEqual(self.a.run(goal=smaller)["text"],"Within the allowance.")

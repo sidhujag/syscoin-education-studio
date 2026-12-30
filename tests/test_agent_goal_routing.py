@@ -119,7 +119,8 @@ class Routing(TestCase):
         self.w.f.remote.request.assert_not_called()
 
     def test_invalid_preference_replays_answer_and_never_changes_model(self):
-        for choice in ("openai:somewhere/low", paid.CHEAP + "/high", None, {"action": "propose"}):
+        # The native preference is a string. JSON-looking labels stay literal.
+        for choice in ("openai:somewhere/low", paid.CHEAP + "/high", "null", '{"action": "propose"}'):
             self.w.reply(choice)
             goal = self.a.goal(paid.OBJECTIVE, text=paid.LOG)
             original = self.a.run(goal=goal, decide=True)
@@ -134,18 +135,44 @@ class Routing(TestCase):
         with self.a.store() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM agent_model_preferences").fetchone()[0], 1)
 
+    def invalid_call(self, name, arguments, text="stdio"):
+        # Preserve even unoffered operations and extra arguments on the wire.
+        result = choices.http.response()
+        result["output"][-1]["content"][0]["text"] = text
+        result["output"].append(dict(type="function_call", call_id="invalid-call", status="completed",
+                                     name=name, arguments=json.dumps(arguments)))
+        self.w.f.remote.getresponse.return_value = choices.http.reply(result)
+
+    def test_malformed_preference_types_fail_once_without_changing_model(self):
+        for choice in (None, {"action": "propose"}):
+            self.invalid_call("prefer_next_model", dict(route_effort=choice))
+            goal = self.a.goal(paid.OBJECTIVE, text=paid.LOG)
+            result = self.a.run(goal=goal, decide=True)
+            self.assertEqual(result["state"], "failed", choice)
+            self.assertNotIn("next", result)
+            self.assertEqual(Agent(self.a.path).run(goal=goal, decide=True)["state"], "failed")
+            self.assertEqual(self.w.delivery(goal)["charges"], 1)
+        self.assertEqual(self.w.f.remote.request.call_count, 2)
+        with self.a.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_preferences").fetchone()[0], 1)
+
     def test_invalid_actions_and_private_data_still_fail(self):
-        for fields in ({"action": "ask:member"}, {"action": "propose"}, {"text": " "},
-                       {"line": 1}, {"preference_held": True}, {"next": paid.KEY}):
-            result = dict(dict(action="answer", text="stdio", next="unknown"), **fields)
-            self.w.f.remote.getresponse.return_value = choices.http.reply(choices.http.response(result))
+        for name, arguments, text in (
+                ("work_tool", dict(choice="ask:member", text="stdio", next="unknown"), ""),
+                ("work_tool", dict(choice="propose", text="stdio", next="unknown"), ""),
+                ("prefer_next_model", dict(route_effort="unknown"), " "),
+                ("prefer_next_model", dict(route_effort="unknown", line=1), "stdio"),
+                ("prefer_next_model", dict(route_effort="unknown", preference_held=True), "stdio"),
+                ("prefer_next_model", dict(route_effort=paid.KEY), "stdio")):
+            self.invalid_call(name, arguments, text)
             goal = self.a.goal(paid.OBJECTIVE, text=paid.LOG)
             answer = self.a.run(goal=goal, decide=True)
-            self.assertEqual(answer["state"], "failed", fields)
+            self.assertEqual(answer["state"], "failed", name)
             self.assertNotIn(paid.KEY, str(answer))
-        self.w.reply("unknown")
+        self.invalid_call("prefer_next_model", dict(route_effort="unknown"))
         goal = self.a.goal(paid.OBJECTIVE, text=paid.LOG)
         self.assertEqual(agent_decisions.decide(self.a, goal, allow_preference=False)["state"], "failed")
+        self.assertEqual(self.w.f.remote.request.call_count, 7)
 
     def test_structured_failure_cannot_be_requeued_as_an_ordinary_paid_run(self):
         goal = self.a.goal(paid.OBJECTIVE, text=paid.LOG)

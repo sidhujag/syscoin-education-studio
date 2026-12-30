@@ -45,6 +45,7 @@ class IndependentMail(TestCase):
             self.assertFalse(store.settings(db)["enabled"])
         self.assertEqual(agent_arrival.receipt(self.a)["state"],"submitted")
         p.sent.clear()
+        return send
 
     def owner(self, action="message", **fields):
         self.p.now += 1
@@ -105,7 +106,10 @@ class IndependentMail(TestCase):
             return self.fleet.tick(["agent"],peers={"agent":self.p.exchange},
                                    mail=True,mail_tools=priced)["agent"]
 
-        with patch.object(agent_models, "complete", return_value=("Public build checked.", (5,3))) as model:
+        def answer(route,prompt,**kw):
+            text="Public build checked."
+            return (agent_models.NativeTurn(text) if kw.get("functions") else text),(5,3)
+        with patch.object(agent_models, "complete", side_effect=answer) as model:
             # A deliberate single mail invocation still honours the first route.
             self.assertEqual(mail.run_one(self.a, self.p.exchange,mail_tools=priced)["state"], "held")
             model.assert_not_called()

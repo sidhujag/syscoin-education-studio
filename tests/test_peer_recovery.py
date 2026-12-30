@@ -10,6 +10,12 @@ from studio.cloud_usage import Usage
 from tests.test_agent_peer_work import BLIND, TRAIN, Interrupted, Workers, diagnostic, kinds, pilot
 
 
+def study_operation(choice):
+    """Use a native call for an operation and plain assistant text for an answer."""
+    return agent_models.NativeTurn("", dict(id="study-choice", name="study_operation",
+                                             arguments=dict(choice=choice)))
+
+
 def structured(agent):
     with agent.store(write=True) as db:
         agent_inference.grant(db,agent.actor,route="llama:offline",private=True,calls=5)
@@ -40,7 +46,7 @@ class Attempts(Workers):
             self.assertTrue(finish.wait(10))
             if unknown:
                 raise TimeoutError
-            return json.dumps(dict(action="answer",answer="parser")),Usage((13,7),{},cost_micros=3)
+            return agent_models.NativeTurn("parser"),Usage((13,7),{},cost_micros=3)
 
         def refresh(packet):
             response = self.transport(packet)
@@ -86,7 +92,7 @@ class Attempts(Workers):
                                 private=True,input_rate=10,output_rate=5,calls=3,budget_micros=50000)
         reader.prefer(route)
         self.approve(1,"cost",[diagnostic("parser")],choose=True,allow_paid=True)
-        answer = json.dumps(dict(action="answer",answer="parser")),(6,3)
+        answer = agent_models.NativeTurn("parser"),(6,3)
         with patch.object(agent_models,"complete",return_value=answer) as model:
             first = self.finish(1,"cost")
             self.assertIsNone(first["cost_micros"])
@@ -105,7 +111,7 @@ class Attempts(Workers):
         with patch.object(work.time,"time_ns",return_value=100) as clock:
             work.approve(reader,operation="watch",objective=self.team.goal,topic=pilot.TOPIC,
                          cases=BLIND[:1],calls=3,batches=0,choose=True,share=True,transport=self.transport)
-            wait = json.dumps(dict(action="wait",answer="")),Usage((8,2),{},cost_micros=0)
+            wait = study_operation("wait"),Usage((8,2),{},cost_micros=0)
             with patch.object(agent_models,"complete",return_value=wait) as model:
                 self.assertEqual(self.tick(1),"waiting")
                 self.assertEqual(model.call_count,1)
@@ -142,7 +148,7 @@ class Attempts(Workers):
         work.approve(self.team.reopen(0),operation="monitor",objective=self.team.goal,
                      topic=pilot.TOPIC,cases=BLIND[:1],calls=2,batches=0,choose=True,
                      share=True,transport=self.transport)
-        reply = json.dumps(dict(action="wait",answer="")),Usage((11,7),{},cost_micros=0)
+        reply = study_operation("wait"),Usage((11,7),{},cost_micros=0)
         with patch.object(agent_models,"complete",return_value=reply) as model:
             states = [work.advance(self.team.reopen(0),transport=self.transport,distinguish_wait=True)
                       for _ in range(3)]
@@ -219,7 +225,7 @@ class SharedHost(Workers):
             packet = json.loads(prompt)
             usable = packet["candidates"][action]["checked_here"]
             choice = action if usable or packet["batches_left"]>1 else "wait"
-            return json.dumps(dict(action=choice,answer="")),Usage((12,6),{},cost_micros=0)
+            return study_operation(choice),Usage((12,6),{},cost_micros=0)
 
         with patch.object(agent_models,"complete",side_effect=decide) as model:
             approve("birch",BLIND,1)
@@ -303,7 +309,7 @@ class Evidence(Workers):
             work.approve(reader,operation=key,objective=self.team.goal,topic=pilot.TOPIC,cases=[diagnostic(key)],
                          checks=checks,calls=3,batches=2,choose=True,share=True,transport=self.transport)
         action = "try_"+str(self.target)
-        reply = json.dumps(dict(action=action,answer="")),Usage((12,6),{},cost_micros=0)
+        reply = study_operation(action),Usage((12,6),{},cost_micros=0)
         with patch.object(agent_models,"complete",return_value=reply) as model:
             for _ in range(12):
                 if self.tick(1)=="idle":
@@ -349,7 +355,7 @@ class Evidence(Workers):
         self.approve(1,"sibling",[diagnostic("birch")],choose=True)
         def choose(route,prompt,**kw):
             action = next((a for a in json.loads(prompt)["candidates"] if a.startswith("try_")),"wait")
-            return json.dumps(dict(action=action,answer="")),Usage((12,6),{},cost_micros=0)
+            return study_operation(action),Usage((12,6),{},cost_micros=0)
         with patch.object(agent_models,"complete",side_effect=choose):
             for _ in range(4):
                 if work.advance(self.team.reopen(1),operation="sibling",transport=self.transport)!="ready":
@@ -470,7 +476,7 @@ class Evidence(Workers):
         def choose(route,prompt,**kwargs):
             action = "try_"+str(self.target)
             self.assertTrue(json.loads(prompt)["candidates"][action]["checked_here"])
-            return json.dumps(dict(action=action,answer="")),Usage((15,8),{},cost_micros=0)
+            return study_operation(action),Usage((15,8),{},cost_micros=0)
         with patch.object(agent_models,"complete",side_effect=choose):
             for key,checks in (("fresh",None),("extra",[diagnostic("copper"),diagnostic("steel")])):
                 self.approve(1,key,[diagnostic(key)],choose=True,checks=checks,batches=1)

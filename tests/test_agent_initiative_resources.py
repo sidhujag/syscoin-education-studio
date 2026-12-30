@@ -4,6 +4,7 @@ import json
 from threading import Event
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,actual_functions,openai_reply
 
 from studio import agent_arrival, agent_cloud, agent_inference as ai, agent_initiative as initiative
 from studio import agent_models, agent_resources, agent_shared, org_peer_compute
@@ -23,7 +24,7 @@ class Signed(TestCase):
         self.p = placements.Placement()
         self.addCleanup(self.p.doCleanups)
         self.p.setUp()
-        self.model = self.enterContext(patch.object(agent_models,"complete"))
+        self.model = self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture))
 
     def seat(self, rank="staff"):
         p = self.p
@@ -48,7 +49,7 @@ class Signed(TestCase):
         def complete(route,prompt,**options):
             page = json.loads(prompt)
             entry, = (e for e in page["services"] if e["method"]==method)
-            self.assertIn("use_"+entry["key"],options["schema"]["properties"]["action"]["enum"])
+            self.assertIn("use_"+entry["key"],actual_functions(options)["board_action"]["properties"]["choice"]["enum"])
             return json.dumps(choice(request(entry["key"],arguments))),(43,22)
         self.model.side_effect = complete
 
@@ -88,7 +89,7 @@ class Signed(TestCase):
         self.assertIn("[10,4]",packet["service_result"])
         self.assertEqual(packet["service_purpose"],cpu.PURPOSE)
         self.assertNotIn("services",packet)
-        self.assertEqual(set(self.model.call_args.kwargs["schema"]["required"]),set(board.SKIP))
+        self.assertEqual(set(actual_functions(self.model.call_args.kwargs)["board_action"]["required"]),{"choice","title","text"})
         for _ in range(3):
             self.assertEqual(self.wake(resources=True),"waiting")
         sent, = (p["data"] for p in self.p.sent if p["data"].get("action")=="submit")
@@ -458,7 +459,7 @@ class Choices(TestCase):
         self.assertEqual(self.wake(),"ready")
         packet, actions = self.wire()
         self.assertTrue(packet["team_only"])
-        self.assertEqual(set(actions),{"decline_1","accept_1","skip"})
+        self.assertEqual(set(actions),{"decline_1","accept_1"})
         self.assertNotIn("services",packet)
         self.assertNotIn("service_result",packet)
         self.answer(board.SKIP)
@@ -566,12 +567,13 @@ class Choices(TestCase):
         self.grant(paid=True)
         self.approve(allow_paid=True)
         self.use.return_value = dict(state="held")
-        self.remote.getresponse.return_value = board.http.reply(board.http.response(USE))
+        self.remote.getresponse.side_effect=lambda:board.http.reply(openai_reply(self.remote,USE))
         self.assertEqual(self.wake(),"ready")
         self.assertEqual(self.wake(),"waiting")
-        fmt = json.loads(self.remote.request.call_args.kwargs["body"])["text"]["format"]
+        tools=json.loads(self.remote.request.call_args.kwargs["body"])["tools"]
+        fmt=next(t for t in tools if t["name"]=="board_action")
         self.assertTrue(fmt["strict"])
-        self.assertEqual(set(fmt["schema"]["required"]),set(USE))
-        self.assertIn("use_estimate",fmt["schema"]["properties"]["action"]["enum"])
+        self.assertEqual(set(fmt["parameters"]["required"]),{"choice","title","text"})
+        self.assertIn("use_estimate",fmt["parameters"]["properties"]["choice"]["enum"])
         self.assertEqual(self.status()["last"],"held")
         self.remote.request.assert_called_once()

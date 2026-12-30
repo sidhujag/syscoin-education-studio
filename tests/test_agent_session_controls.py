@@ -554,18 +554,23 @@ class Owner(_Wire,TestCase):
                 if "resources" in packet:
                     method = "managed_sandbox" if original else "sandbox_steer"
                     offer, = (row for row in packet["resources"] if row["method"]==method)
-                    decision = dict(action=offer["key"],text=base.PURPOSE,
-                                    arguments=base.ARGS if original else dict(text=UPDATE))
+                    name, arguments = "use_resource", dict(choice=offer["key"],purpose=base.PURPOSE,
+                        arguments_json=json.dumps(base.ARGS if original else dict(text=UPDATE)))
                 elif "receipt" in packet:
                     self.assertEqual(packet["receipt"]["state"],"succeeded")
                     if original:
                         self.assertEqual(packet["receipt"]["response"],self.answer)
                     else:
                         self.assertIn("queued",packet["receipt"]["summary"])
-                    decision = dict(text=self.answer if original else "I queued your correction.")
+                    text=self.answer if original else "I queued your correction."
+                    return http.reply(http.response(output=[dict(type="message",role="assistant",
+                        status="completed",content=[dict(type="output_text",text=text)])]))
                 else:
-                    decision = dict(action="resources",text="")
-                return http.reply(http.response(decision))
+                    name, arguments = "list_resources", {}
+                self.assertIn(name,{tool["name"] for tool in body["tools"]})
+                self.assertNotIn("text",body)
+                return http.reply(http.response(output=[dict(type="function_call",status="completed",
+                    call_id="session-control-"+str(len(calls)),name=name,arguments=json.dumps(arguments))]))
             except Exception as exc:
                 errors.append(repr(exc))
                 raise

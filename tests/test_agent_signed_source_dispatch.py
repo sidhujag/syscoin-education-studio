@@ -18,6 +18,7 @@ from studio import agent_arrival as wire, agent_arrival_mail as mail, agent_infe
 from studio import agent_local, agent_mail_context, agent_store, client_provider
 from studio.agent import Agent
 from tests import provider_fixtures as http
+from tests.native_work_fixture import openai_reply
 
 ROUTE = "openai:source-proof-fixture"
 KEY = "synthetic-source-proof-credential"
@@ -41,7 +42,7 @@ class SourceDispatch(TestCase):
         self.grant()
         self.a.prefer(ROUTE)
         self.http = self.enterContext(patch.object(client_provider,"HTTPSConnection")).return_value
-        self.http.getresponse.side_effect = lambda: http.reply(http.response(self.choice))
+        self.http.getresponse.side_effect = lambda: http.reply(openai_reply(self.http,self.choice))
         self.packet, self.delivered, self.previews = [], [], [JPEG,OTHER]
         self.choice = dict(action="answer",text="Checked.")
         self.page, self.group, self.allowed = None, False, True

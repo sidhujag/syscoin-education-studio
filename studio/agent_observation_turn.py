@@ -640,6 +640,26 @@ def dispositions(ids,value):
     return value
 
 
+def managed_ids(ids,discard,defer):
+    def selected(value):
+        if (not isinstance(value,(list,tuple)) or any(type(k) is not str or k not in ids for k in value)
+                or len(set(value))!=len(value)):
+            raise ValueError("Choose only distinct offered local observations.")
+        return list(value)
+    discard,defer=selected(discard),selected(defer)
+    if set(discard).intersection(defer):
+        raise ValueError("Choose either discard or defer for one source.")
+    return discard,defer
+
+
+def finish(db,agent,page,discard=(),defer=()):
+    """Close an actually considered page; existing sources remain recorded by default."""
+    ids={item["id"] for item in page["items"]}
+    discard,defer=map(set,managed_ids(ids,discard,defer))
+    apply(db,agent,page,[dict(id=item["id"],retain=item["id"] not in discard)
+                         for item in page["items"] if item["id"] not in defer])
+
+
 def apply(db,agent,page,value):
     """Commit disposition with the confirmed decision checkpoint; no wire call."""
     if not current(db,agent,page):
@@ -903,17 +923,16 @@ def queue(db,agent,run,key,*,automatic=False):
     if old.get("source",fresh["source"])!=fresh["source"]:
         return None
     base=json.loads(loop._standing(db)["config"])
-    # A plain consideration is one decision. An explicitly granted native
-    # app continuation uses the same standing steps and budget, only if
-    # selected by the model. The isolated replyable email page stays plain.
-    spec=dict(route=run["route"],effort=run["effort"],steps=1,budget_micros=base["budget_micros"],
+    # A natural consideration ends in one turn unless the actor chooses an
+    # approved read. Reuse the existing standing step and spend allowances.
+    spec=dict(route=run["route"],effort=run["effort"],steps=base["steps"],budget_micros=base["budget_micros"],
               observation_sources=base["observation_sources"])
     from . import agent_studio_turn
     caps=agent_studio_turn.capabilities(base)
     if ("changes" in caps and base["steps"]>=2
             and base.get("studio_scope")==agent_studio_turn.scope(db)
             and "studio_chat" in sources(base)):
-        spec.update(steps=2,studio_actions=["channels","changes"])
+        spec.update(studio_actions=["channels","changes"])
     if ("channels" in caps and base["steps"]>=3
             and base.get("studio_scope")==agent_studio_turn.scope(db)
             and current(db,agent,bound,pending=True)
@@ -932,7 +951,7 @@ def queue(db,agent,run,key,*,automatic=False):
                   attention_source=fresh["source"])
     if automatic:
         config["attention_automatic"]=True
-    if spec["steps"]>=3 and spec.get("studio_actions"):
+    if spec["steps"]>=2:
         if not current(db,agent,bound,pending=True):
             return None
         config["attention_pin"]=bound

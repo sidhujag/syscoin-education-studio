@@ -126,6 +126,15 @@ class NativeTurn(NamedTuple):
     call: dict | tuple | None = None
 
 
+# These actual actor-local functions are independently optional. They never
+# authorize a second external/tool effect, and must be offered for this turn.
+_OPTIONAL_LOCAL_FUNCTIONS=frozenset(("remember_reflection","manage_observations"))
+
+
+def _parallel_functions(functions):
+    return any(t["name"] in _OPTIONAL_LOCAL_FUNCTIONS for t in functions)
+
+
 def native_turn(text, call, functions):
     """Normalize completed native calls; never execute or infer an operation from prose."""
     from .client_provider import _unique
@@ -142,8 +151,9 @@ def native_turn(text, call, functions):
         if not isinstance(call["name"],str) or call["name"] not in offered:
             raise ValueError("Function not offered.")
         ids.append(call["id"]);names.append(call["name"])
-    if len(set(ids))!=len(ids) or len(calls)>1 and (len(calls)!=2 or len(set(names))!=2 or "remember_reflection" not in names):
-        raise ValueError("Only one work action and its optional local reflection can share a turn.")
+    if (len(set(ids))!=len(ids) or len(set(names))!=len(names)
+            or sum(name not in _OPTIONAL_LOCAL_FUNCTIONS for name in names)>1):
+        raise ValueError("Only one actual operation and distinct offered optional local memory actions can share a turn.")
     valid=[]
     for call in calls:
         args=call["arguments"]
@@ -154,8 +164,8 @@ def native_turn(text, call, functions):
                 raise ValueError("Invalid function arguments.")
             json.dumps(args,ensure_ascii=False,allow_nan=False).encode("utf-8")
         except (KeyError,TypeError,ValueError,RecursionError):
-            if call["name"]=="remember_reflection":
-                continue  # A malformed optional private lesson is not a task failure.
+            if call["name"] in _OPTIONAL_LOCAL_FUNCTIONS:
+                continue  # Invalid optional local memory cannot mutate or cancel independent valid work.
             raise
         valid.append(dict(call,arguments=args))
     if not valid and not text.strip():
@@ -241,7 +251,7 @@ def generated(*, provider, name, key, port, instructions, prompt, effort, limit,
             data.update(system=instructions)
         if functions:
             data["tools"]=[dict(name=t["name"],description=t["description"],input_schema=t["parameters"]) for t in functions]
-            data["tool_choice"]=dict(type="auto",disable_parallel_tool_use=not any(t["name"]=="remember_reflection" for t in functions))
+            data["tool_choice"]=dict(type="auto",disable_parallel_tool_use=not _parallel_functions(functions))
         path = claude._PATH
     elif provider == "llama" and effort == "low" and not key and type(port) is int and 1 <= port <= 65535:
         if instructions:
@@ -263,7 +273,7 @@ def generated(*, provider, name, key, port, instructions, prompt, effort, limit,
         if functions:
             data["tools"]=[dict(type="function",function={k:v for k,v in t.items() if k not in ("type","strict")}) for t in functions]
             data["tool_choice"]="auto"
-            data["parallel_tool_calls"]=any(t["name"]=="remember_reflection" for t in functions)
+            data["parallel_tool_calls"]=_parallel_functions(functions)
         path = "/v1/chat/completions"
     else:
         raise model.StepError(errors._CONFIG, unspent=True)
@@ -405,7 +415,7 @@ def complete(route, prompt, *, effort, key="", port=0, limit=1024, instructions=
         if schema:
             payload["text"] = {"format": dict(type="json_schema", name="next_step", schema=schema, strict=True)}
         if functions:
-            payload.update(tools=list(functions),tool_choice="auto",parallel_tool_calls=any(t["name"]=="remember_reflection" for t in functions))
+            payload.update(tools=list(functions),tool_choice="auto",parallel_tool_calls=_parallel_functions(functions))
         raw = _json(payload).encode()
         if not key or key.encode() in raw or len(raw) > model.MAX_REQUEST_BYTES + 65536 * len(previews):
             raise model.StepError("Check the approved model settings.", unspent=True)

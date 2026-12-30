@@ -32,6 +32,10 @@
   width:44px;height:44px;flex:none;padding:0;color:var(--ap-note);
 }
 :is(#participant-home,.ap-panel) .ap-icon:is([aria-pressed=true],[data-panel-control=unpin]){color:var(--ap-accent);background:#20392e}
+@media(forced-colors:active){
+  /* The same pin command glyph needs a shape cue when system colors erase its fill. */
+  :is(#participant-home,.ap-panel) .ap-pin[data-panel-control=unpin] svg{fill:currentColor}
+}
 :is(#participant-home,.ap-panel,.ap-card) .ap-btn.ap-primary{
   background:var(--ap-accent);color:#102d20;font-weight:650;border-color:transparent;
 }

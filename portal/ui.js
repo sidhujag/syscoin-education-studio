@@ -703,7 +703,7 @@ export function identitySuffixes(items,nameOf,identityOf,{initial=new Map(),rese
     for(const [variant,group] of groups.entries())for(const [key,indices] of group){
       if(variant===0&&held.has(key))for(const i of indices)if(held.get(key)!==current[i].id)collisions.add(i);
       // Repeated rows of the same exact destination are not ambiguous.
-      if(key&&new Set(indices.map(i=>current[i].id)).size===1)continue;
+      if(key&&(indices.length===1||new Set(indices.map(i=>current[i].id)).size===1))continue;
       const plain=indices.filter(i=>!suffixes.has(current[i].id));
       for(const i of plain.length?plain:indices)collisions.add(i);
     }

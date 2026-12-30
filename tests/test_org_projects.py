@@ -103,11 +103,10 @@ class OrganizationProjects(TestCase):
         self.assertEqual(self.board()[0]["status"], "paused")
 
     def test_new_assignment_wakes_only_the_new_lead_and_retries_dont_duplicate_it(self):
-        self.db.execute("UPDATE org_minds SET next_at=%s", (self.now+7200,))
         key = self.decide("engineering",title="Compatibility")
         self.assertFalse(self.db.execute("SELECT id FROM org_events WHERE kind='project'").fetchall())
         self.decide("engineering",key,lead="protocol")
-        self.assertEqual(self.person("protocol")["next_at"],self.now)
+        self.assertEqual([tuple(r) for r in self.db.execute("SELECT peer_id,unread FROM org_events WHERE kind='project'")],[("protocol",1)])
         self.decide("protocol",key,body="One fixture pending.")
         self.decide("engineering",key,lead="protocol",status="active")
         self.decide("engineering",key,lead="engineering-team")

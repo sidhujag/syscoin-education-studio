@@ -3,6 +3,7 @@ import json
 import os
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,actual_functions
 
 from studio import agent_inference, agent_local, agent_models, agent_studio_turn, app_native, org_apps, org_store
 from studio.agent import Agent
@@ -37,7 +38,7 @@ class Turn(TestCase):
         self.agent.continuation(dict(route=ROUTE,effort="low",steps=13,budget_micros=0,
                                      studio_actions=["apps","channels","changes"]))
         self.wire=self.enterContext(patch.object(agent_studio_turn,"transport",return_value=f.exchange))
-        self.model=self.enterContext(patch.object(agent_models,"complete"))
+        self.model=self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture))
         memory=self.agent.remember("Personal note, not an app argument.")
         self.agent.memory(enabled=True,core=[memory])
         self.seen=[]
@@ -73,13 +74,13 @@ class Turn(TestCase):
         self.assertEqual(self.step(goal)["state"],"ready")
         def answer(route,prompt,**kw):
             data=json.loads(prompt)
-            self.assertIn("reflection",kw["schema"]["properties"])
+            self.assertIn("remember_reflection",actual_functions(kw))
             self.assertIn("Personal note",str(data["your_memory"]))
             self.assertEqual(data["studio_observations"][-1]["result"]["data"]["count"],42)
             self.assertNotIn("forest-quartz-7",str(self.seen))
             return json.dumps(dict(action="answer",text="42",next="keep",reflection=dict(
                 topic="Oak measurement",insight="Measurements may change; check the source again if needed.",
-                summary="",importance="normal",parents=[],used=[]))),(25,9)
+                summary="",importance="normal",used=[]))),(25,9)
         self.assertEqual(self.step(goal,answer)["text"],"42")
         self.assertEqual(self.calls,[{"batch":"forest-quartz-7"}])
         self.assertFalse(self.f.calls)  # no external MCP provider invocation
@@ -727,7 +728,7 @@ class ChannelCard(TestCase):
                          ("respond" if packet.get("studio_observations") else "card")),None)
             answer=dict(action=chosen or "answer",text="" if chosen else "Responded.",next="keep")
             return json.dumps(answer),(40,12)
-        provider=self.enterContext(patch.object(agent_models,"complete",side_effect=select))
+        provider=self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=select))
         self.assertEqual(Agent(bob.path).run(goal=goal,steps=1)["state"],"ready")
         # A card inspection is an unpaid read even if this goal authorizes
         # a later exact response. Lose the read answer after Studio handled it.
@@ -801,7 +802,7 @@ class ContactPreference(TestCase):
         with self.agent.store(write=True) as db:
             agent_inference.grant(db,self.agent.actor,route=ROUTE,private=True,calls=30,payer="own")
         self.agent.prefer(ROUTE)
-        self.models=self.enterContext(patch.object(agent_models,"complete"))
+        self.models=self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture))
         self.agent.continuation(dict(route=ROUTE,effort="low",steps=13,budget_micros=0,studio_actions=["channels","changes"]))
         team.sent.clear()
 
@@ -965,7 +966,7 @@ class ContactPreference(TestCase):
             return json.dumps(dict(action=key,text=dict(member=self.target,mode="muted"),next="keep",
                 consider=[dict(id=packet["local_observations"][0]["id"],retain=True)],
                 reflection=dict(topic="Atlas checksum",insight="Check Atlas checksum.",summary="Verify the checksum.",
-                                importance="normal",aspect="lesson",feeling=""))),(50,14)
+                                importance="normal",feeling=""))),(50,14)
         self.models.side_effect=choose
         self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"ready")
         self.assertEqual(self.agent.reflections("Atlas checksum"),[])
@@ -1016,7 +1017,7 @@ class ContactPreference(TestCase):
             return json.dumps(dict(action=key,text=dict(member=self.target,mode="muted"),next="keep",
                 consider=[dict(id=item["id"],retain=True) for item in packet["local_observations"]],
                 reflection=dict(topic="Notification experience",insight="I prefer a quieter work period.",summary="Quiet notifications.",
-                    importance="normal",aspect="lesson",feeling="",performance=None))),(30,8)
+                    importance="normal",feeling="",performance=None))),(30,8)
         self.models.side_effect=preference
         self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"ready")
         self.assertEqual(self.agent.reflections("Notification experience"),[])
@@ -1044,7 +1045,7 @@ class ContactPreference(TestCase):
             return json.dumps(dict(action=key,text=dict(member=self.target,mode="blocked"),next="keep",
                 consider=[dict(id=packet["local_observations"][0]["id"],retain=True)],
                 reflection=dict(topic="Quartz manifest",insight="Read Quartz first.",summary="Review manifest.",
-                                importance="normal",aspect="lesson",feeling=""))),(50,14)
+                                importance="normal",feeling=""))),(50,14)
         self.models.side_effect=choose
         self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"ready")
         # The exact originally offered peer is no longer an active placement.
@@ -1142,28 +1143,27 @@ class AssignedStudio(TestCase):
             f.approve()
         def choose(route,prompt,**kw):
             packet=json.loads(prompt)
-            fields=kw["schema"]["properties"]
-            actions=fields["action"]["enum"]
+            fields=(kw.get("schema") or {}).get("properties",{})
+            actions=fields.get("action",{}).get("enum",[])
             if "accept_1" in actions:
                 value=peers.decision("accept","I can investigate.")
             elif "work_1" in actions:
                 value=dict(action="work_1",title="",text="Consider current services.")
             elif not packet.get("studio_observations"):
                 key=next(k for k,v in packet["methods"].items() if v["name"]=="services")
-                value=dict(action=key,text="",next="keep",delivery="retain")
+                return assignments.work_tool(key),(30,8)
             else:
                 observed=packet["studio_observations"][-1]
                 self.assertEqual(observed["kind"],"services")
                 self.assertNotIn("grant",observed["result"])
                 if mode=="nonempty":
                     self.assertTrue(observed["result"]["services"])
-                    self.assertIn("retain",fields["delivery"]["enum"])
-                    self.assertIn("submit",fields["delivery"]["enum"])
-                    value=dict(action="answer",text="Private service details retained.",next="keep",delivery="retain")
+                    self.assertIn("submit",actual_functions(kw)["task_update"]["properties"]["step"]["enum"])
+                    return agent_models.NativeTurn("Private service details retained."),(30,8)
                 else:
                     self.assertEqual(observed,dict(source="studio_tool",audience="agent_private",kind="services",result=dict(services=[],after="")))
-                    self.assertIn("submit",fields["delivery"]["enum"])
-                    value=dict(action="answer",text="Local result verified.",next="keep",delivery="submit")
+                    self.assertIn("submit",actual_functions(kw)["task_update"]["properties"]["step"]["enum"])
+                    return assignments.task_update("Local result verified."),(30,8)
             return json.dumps(value),(30,8)
         assigned.model.side_effect=choose
         assigned.start()
@@ -1255,8 +1255,8 @@ class AssignedStudio(TestCase):
         progress=dict(peer_participation.unknown_progress(),evidence_outstanding="Independent validation")
         def choose(route,prompt,**kw):
             packet=json.loads(prompt)
-            fields=kw["schema"]["properties"]
-            actions=fields["action"]["enum"]
+            fields=(kw.get("schema") or {}).get("properties",{})
+            actions=fields.get("action",{}).get("enum",[])
             if "accept_1" in actions:
                 value=peers.decision("accept","I can investigate.")
             elif "work_1" in actions:
@@ -1269,16 +1269,15 @@ class AssignedStudio(TestCase):
                 for entry in observed:
                     self.assertEqual((entry["source"],entry["audience"]),("studio_tool","agent_private"))
                 if mode=="browse" and observed and observed[-1]["kind"]=="describe":
-                    self.assertIn("submit",fields["delivery"]["enum"])
-                    value=dict(action="answer",text=body,next="keep",delivery="submit")
+                    self.assertIn("submit",actual_functions(kw)["task_update"]["properties"]["step"]["enum"])
+                    return assignments.task_update(body),(30,8)
                 elif observed and observed[-1]["kind"]=="call":
                     self.assertNotEqual(mode,"withdraw")
-                    self.assertIn("retain",fields["delivery"]["enum"])
-                    self.assertIn("submit",fields["delivery"]["enum"])
+                    self.assertIn("submit",actual_functions(kw)["task_update"]["properties"]["step"]["enum"])
                     self.assertEqual(observed[-1]["result"]["data"]["rows"],18)
-                    value=(dict(action="answer",text="Retain the private count.",next="keep",delivery="retain")
-                           if mode=="retain" else dict(action="answer",text=dict(body=body,progress=progress)
-                                                       if mode=="update" else body,next="keep",delivery=mode))
+                    if mode=="retain":
+                        return agent_models.NativeTurn("Retain the private count."),(30,8)
+                    return assignments.task_update(body,step=mode,progress=progress if mode=="update" else None),(30,8)
                 else:
                     self.assertIn(step,names)
                     key=next(k for k,v in packet["methods"].items() if v["name"]==step)
@@ -1288,9 +1287,9 @@ class AssignedStudio(TestCase):
                         self.assertEqual(packet["methods"][key]["selection"],"arguments")
                         contract=packet["methods"][key]["contract"]
                         self.assertEqual(contract["required"],["query"])
-                        self.assertIn(contract,fields["text"]["anyOf"])
+                        self.assertIn(contract,actual_functions(kw)["work_tool"]["properties"]["text"]["anyOf"])
                         text={"query":"release checklist"}
-                    value=dict(action=key,text=text,next="keep",delivery="retain")
+                    return assignments.work_tool(key,text),(30,8)
             return json.dumps(value),(30,8)
         assigned.model.side_effect=choose
         goal=assigned.start()
@@ -1392,7 +1391,7 @@ class ObservationStudio(TestCase):
         self.event=f.post(self.room,"Please investigate the count. Private source phrase.")
         self.assertEqual(agent_messages.catch_up(self.agent,f.team.exchange),"caught_up")
         self.assertEqual(attention.wake(self.agent),"ready")
-        self.model=self.enterContext(patch.object(agent_models,"complete"))
+        self.model=self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture))
         self.seen=[]
 
     def choose(self,name):
@@ -1440,7 +1439,7 @@ class ObservationStudio(TestCase):
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                 consider=[dict(id=item["id"],retain=True) for item in packet["local_observations"]],
                 reflection=dict(topic="Verified count inquiry",insight="Use the available Measurement catalogue to investigate the count.",
-                    summary="Investigate the count using the available catalogue.",importance="normal",aspect="lesson",feeling="",performance=None))),(30,8)
+                    summary="Investigate the count using the available catalogue.",importance="normal",feeling="",performance=None))),(30,8)
         self.model.side_effect=finish
         result=Agent(self.agent.path).run(steps=1)
         self.assertEqual(result["state"],"completed")
@@ -1557,7 +1556,7 @@ class ObservationStudio(TestCase):
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                 consider=[dict(id=ident,retain=True) for ident in source_ids],
                 reflection=dict(topic="Measurement experience",insight="The observed measurement was 42 at the time of that inquiry.",
-                    summary="Historical observation of the measurement.",importance="normal",aspect="lesson",feeling="",performance=None))),(30,8)
+                    summary="Historical observation of the measurement.",importance="normal",feeling="",performance=None))),(30,8)
         self.model.side_effect=finish
         result=Agent(self.agent.path).run(steps=1)
         self.assertEqual(result["state"],"completed")
@@ -1582,7 +1581,7 @@ class ObservationStudio(TestCase):
         self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"ready")
         self.model.side_effect=lambda *a,**k:(json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",consider=[],
             reflection=dict(topic="Deferred observation",insight="A lesson without retaining the original source.",summary="Do not retain.",
-                importance="normal",aspect="lesson",feeling="",performance=None))),(30,8))
+                importance="normal",feeling="",performance=None))),(30,8))
         self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"completed")
         self.assertEqual(self.agent.reflections("Deferred observation"),[])
         with self.agent.store() as db:

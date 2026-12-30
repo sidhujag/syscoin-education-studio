@@ -107,6 +107,44 @@ class ChannelStateUpdates(TestCase):
             self.assertEqual(set(coord.recipients(db,p.now,event,placed)),remaining)
             self.assertEqual(set(coord.recipients(db,p.now,event,prior)),remaining)
 
+    def test_signed_dm_and_mention_do_not_lock_retired_scheduler_row(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from tests.test_agent_chat import Channels
+        f=Channels()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        room=f.create()
+        f.join(room,f.ada,f.bob)
+        p=f.team
+        bob=f.ids["Bob"]
+        view=f.ada.chat.get(room)
+        pool=p.path.pool
+
+        def committed(operation):
+            # Exact real signed endpoints, each on its own PG transaction.
+            # The bound detects a lock dependency, not wall-clock speed.
+            with pool.connection() as pg:
+                pg.execute("SET LOCAL lock_timeout='2s'")
+                return operation()
+
+        with patch.object(cloud_updates,"publish") as publish, ThreadPoolExecutor(max_workers=1) as worker:
+            with pool.connection() as held:
+                original=held.execute("SELECT xmin::text FROM org_minds WHERE id=%s FOR UPDATE",(bob,)).fetchone()[0]
+                dm=worker.submit(committed,lambda:f.ada.post(bob,"Current signed DM.",operation="scheduler-free-dm",needs_reply=True)).result(timeout=10)
+                note=worker.submit(committed,lambda:f.ada.chat.post(view,"Current signed mention.",operation="scheduler-free-group",mentions=[bob])).result(timeout=10)
+                self.assertEqual(held.execute("SELECT xmin::text FROM org_minds WHERE id=%s",(bob,)).fetchone()[0],original)
+            hints=[call.args[3] for call in publish.call_args_list]
+            self.assertEqual(len(hints),2)
+            self.assertTrue(all(h.get(bob)=="chat" and f.ids["Dan"] not in h for h in hints))
+        events={dm["result"]["event"],note["event_id"]}
+        self.assertEqual({m["id"] for m in f.bob.inbox()["result"]["messages"]},events)
+        self.assertEqual(set(f.bob.event_stamps(sorted(events))),events)
+        self.assertEqual(f.dan.event_stamps(sorted(events)),{})
+        with p.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.execute("""SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema()
+                 AND table_name='org_minds' AND column_name='next_at'""").fetchone())
+
     def test_group_state_changes_refresh_only_current_members(self):
         self._state()
 
@@ -522,7 +560,6 @@ class Updates(TestCase):
         with self.p.db() as db:
             db.execute("UPDATE org_control SET version=version+1")
             db.execute("UPDATE org_arrivals SET serial=serial+1")
-            db.execute("UPDATE org_minds SET next_at=next_at+100")
             db.execute("UPDATE org_members SET role=role")
         self.check()
         with self.p.db() as db:

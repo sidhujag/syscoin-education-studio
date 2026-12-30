@@ -40,7 +40,7 @@ class OwnerMessageVersion(TestCase):
                 # A request that cannot prove this exact text-only stale
                 # integer version must not clear an uncertain receipt.
                 for invalid in (dict(absent,version=True),dict(absent,version=str(version)),
-                                dict(absent,media=[uuid4().hex])):
+                                dict(absent,version=version+2),dict(absent,media=[uuid4().hex])):
                     refused=f.client.post(url,json=invalid,headers=f.headers)
                     self.assertEqual(refused.status_code,409,refused.text)
                     self.assertNotIn("code",refused.json())

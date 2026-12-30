@@ -131,8 +131,8 @@ def act(swarm, data, *, now=None, validate_previews=None):
             # The exact receipt was absent under the writer lock. Only a
             # plain owner message with a stale integer version can safely
             # retire its uncertain retry; media has an additional bind phase.
-            if (type(data.get("version")) is int and data.get("action") in ("message","group_message")
-                    and "media" not in data):
+            if (type(data.get("version")) is int and data["version"] < ctl["version"]
+                    and data.get("action") in ("message","group_message") and "media" not in data):
                 raise OwnerMessageVersionChanged(OwnerMessageVersionChanged.message)
             raise Conflict("The organization changed. Review the latest state before trying again.")
         result=_modify(db,ctl,data,now,validate_previews=validate_previews,directory_text=directory_text)

@@ -34168,6 +34168,61 @@ for(const width of [320,1180])test("Chats rail · same-name current colleagues a
  await rowB.click();await p.waitForSelector("#messages:has-text('Hello from dev-1')");assert.deepEqual(posts,[]);
 });
 
+// Local filtering must not rebuild identities for the whole roster on
+// each keystroke. The current overview already projected these labels.
+for(const width of [320,1180])test("Chats rail · local filters reuse the current display labels at "+width,async t=>{
+ const {p,start,handlers,reads,posts}=await chatDesk(t,width);
+ const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1");
+ Object.assign(eng,{name:"Local Label Sample",role:"Reviewer",sector:"education",portrait:null});
+ Object.assign(dev,{name:eng.name,role:"Planner",sector:eng.sector,portrait:null});
+ roster.push(...Array.from({length:96},(_,i)=>({id:"label-sample-"+i,name:(i<60?"Other sample ":"Outside page sample ")+i,role:"Reviewer",sector:"education"})));
+ await start();await pauseAfterSetup(p);
+ const query=p.locator("#rail-search"),rows=p.locator("#rail-dms [data-thread]");
+ const rowA=p.locator('#rail-dms [data-thread="dm:eng"]'),rowB=p.locator('#rail-dms [data-thread="dm:dev-1"]');
+ const ids=()=>rows.evaluateAll(els=>els.map(e=>e.dataset.thread));
+ const labels=()=>Promise.all([rowA,rowB].map(row=>row.locator(".rail-contact-detail").innerText()));
+ assert.deepEqual(await labels(),["Reviewer · education","Planner · education"]);
+ const before=reads.length;
+ await p.evaluate(()=>{
+  const normalize=String.prototype.normalize;let count=0;
+  String.prototype.normalize=function(form){
+   if(form==="NFC"&&String(this).startsWith("Outside page sample "))count++;
+   return normalize.call(this,form);
+  };
+  window.stopOffpageLabelCount=()=>{String.prototype.normalize=normalize;return count;};
+ });
+ let count;
+ try{
+  // These names are never on this local page, even after clearing the query.
+  for(const term of ["Local Label","local label sample","dev-1","no matching sample",""]){
+   await query.fill(term);
+   if(term==="Local Label"||term==="local label sample"){
+    assert.deepEqual(await ids(),["dm:eng","dm:dev-1"]);
+    assert.deepEqual(await labels(),["Reviewer · education","Planner · education"]);
+   }else if(term==="dev-1"){
+    assert.deepEqual(await ids(),["dm:dev-1"]);
+    assert.equal(await rowB.getAttribute("aria-label"),"Local Label Sample, Planner · education");
+   }else if(term==="no matching sample")assert.deepEqual(await ids(),[]);
+   else assert.equal((await ids()).length,40);
+  }
+ }finally{count=await p.evaluate(()=>stopOffpageLabelCount());}
+ console.log("RAIL_LABEL_WORK",JSON.stringify({width,offpageNormalizations:count,localReads:reads.length-before}));
+ assert.equal(reads.length,before);assert.equal(count,0,"Do not reproject offpage display names while filtering");
+ // A new overview, unlike local filtering, supplies a new display map.
+ await rowA.scrollIntoViewIfNeeded();await rowA.focus();dev.role=eng.role;
+ await p.clock.fastForward(5200);
+ await p.waitForFunction(()=>document.querySelector('#rail-dms [data-thread="dm:eng"] .rail-contact-detail')?.textContent==="Reviewer · education · eng");
+ assert.deepEqual(await labels(),["Reviewer · education · eng","Reviewer · education · dev-1"]);
+ assert.ok(await rowA.evaluate(e=>e===document.activeElement));
+ await query.fill("dev-1");assert.deepEqual(await ids(),["dm:dev-1"]);
+ assert.equal(await rowB.getAttribute("aria-label"),"Local Label Sample, Reviewer · education · dev-1");
+ await query.fill("");dev.name="Second Local Label";
+ await p.clock.fastForward(5200);await rowA.locator(".rail-contact-detail").waitFor({state:"detached"});
+ assert.equal(await rowB.locator(".rail-name").innerText(),dev.name);
+ assert.equal(await rowB.locator(".rail-contact-detail").count(),0);
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Chats rail · same-role collision follows current roster and preserves exact focused unread identity at "+width,async t=>{
  const {p,start,handlers,reads,posts}=await chatDesk(t,width);
  const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1");

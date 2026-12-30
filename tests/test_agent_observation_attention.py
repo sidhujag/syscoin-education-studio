@@ -48,7 +48,7 @@ class Attention(TestCase):
 
     def choices(self,kw):
         if kw.get("functions"):
-            tool=next((t for t in kw["functions"] if t["name"]=="work_tool"),None)
+            tool=next((t for t in kw["functions"] if t["name"] in ("work_tool","board_action")),None)
             return tool["parameters"]["properties"]["choice"]["enum"] if tool else []
         return kw["schema"]["properties"]["action"]["enum"]
 
@@ -60,7 +60,7 @@ class Attention(TestCase):
             self.assertNotIn(SECRET,prompt)
             self.assertIn("local_attention",self.choices(kw))
             # Public initiative's schema and local ordinary Choice differ.
-            if "title" in fields:
+            if "title" in fields or "board_action" in actual_functions(kw):
                 return json.dumps(dict(action="local_attention",title="",text="")),(30,8)
             return self.choice("local_attention")
         self.assertIsNone(kw["schema"])

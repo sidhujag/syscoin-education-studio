@@ -128,6 +128,13 @@ class UnifiedReflection(TestCase):
         self.agent.consume_observations([event],retain=False)
         self.assertEqual(self.agent.reflections("Atlas compiler"),[])
 
+    def test_explicit_use_only_reflection_survives_unrelated_local_discard(self):
+        first="Check the Atlas compiler checksum first."
+        self.lesson("Atlas compiler checksum 4.",thought=first)
+        self.lesson("Atlas compiler routine update.",thought="",expected=first,retain=False)
+        row,=self.agent.reflections("Atlas compiler")
+        self.assertEqual((row["insight"],row["uses"]),(first,1))
+
     def test_unretained_new_source_cannot_commit_a_new_synthesis(self):
         first="Check the Atlas compiler checksum first."
         self.lesson("Atlas compiler checksum 4.",thought=first)

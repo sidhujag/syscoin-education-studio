@@ -574,12 +574,15 @@ def _model_observations(db,agent=None,*,only=None,recent=None,memo=None):
             return
         where+=" AND request_id IN (SELECT value FROM json_each(?))"
         args.append(agent_store.encode(keys))
-    sql="SELECT rowid,request_id,objective,started,text,proposed FROM agent_model_runs WHERE "+where
+    # Expose only the committed own text and its original private source
+    # references, not the operation's arguments or other inference metadata.
+    sql=("SELECT rowid,request_id,objective,started,text,"
+         "json_extract(proposed,'$.own_context') AS source FROM agent_model_runs WHERE "+where)
     if recent is not None:
         sql+=" ORDER BY started DESC,rowid DESC"
     count=0
     for row in db.execute(sql,args):
-        source=json.loads(row["proposed"])["own_context"]
+        source=json.loads(row["source"])
         leaves={k:v for k,v in source.items() if k not in ("parents","recent")}
         if not _safe(row["request_id"],row["objective"],row["text"]) or not agent_memory._valid(db,leaves,memo):
             continue

@@ -1,4 +1,4 @@
-import { $, node, text, waitTime, showProgress, watchReaderScroll, ownedReader, setButtonDestination, identitySuffixes, line } from "./ui.js";
+import { $, node, text, waitTime, showProgress, watchReaderScroll, ownedReader, setButtonDestination, identitySuffixes, line, selectedChildRange } from "./ui.js";
 import { storyboardPanel, storyboardSelection } from "./storyboard.js";
 
 const labels={
@@ -12,7 +12,21 @@ const labels={
   unknown:"Checking provider receipt",limit:"Session budget reached",rejected:"Provider declined"
 };
 
-const waitHistoryProjection=new WeakMap();
+const waitHistoryProjection=new WeakMap(),waitHistoryRows=new WeakMap();
+function selectedHistory(panel,history){
+  const rows=selectedChildRange(panel,row=>waitHistoryRows.has(row));
+  if(!rows.length)return [];
+  const old=[...panel.children].filter(row=>waitHistoryRows.has(row)),prior=rows.map(row=>waitHistoryRows.get(row));
+  const ids=new Set(prior.map(([id])=>id)),at=history.findIndex(([id])=>id===prior[0][0]);
+  // Keep the passage only while it remains unique, contiguous and unchanged,
+  // including every decision between the endpoints.
+  if(at<0||ids.size!==rows.length||
+     old.filter(row=>ids.has(waitHistoryRows.get(row)[0])).length!==rows.length||
+     history.filter(([id])=>ids.has(id)).length!==rows.length||
+     JSON.stringify(history.slice(at,at+rows.length))!==JSON.stringify(prior))return [];
+  return rows;
+}
+
 export function decisionWait(info,now,memberName){
   const panel=$("owner-wait");
   if(!info||!(info.open||info.history.length)){
@@ -35,9 +49,9 @@ export function decisionWait(info,now,memberName){
   if(info.superseded_30d)stats.push(info.superseded_30d+" superseded");
   const history=info.history.map(row=>{
     const label="Decision #"+row.id;
-    if(row.status!=="answered")return [label+" · "+(row.status==="superseded"?"Superseded":"Unavailable")];
+    if(row.status!=="answered")return [row.id,label+" · "+(row.status==="superseded"?"Superseded":"Unavailable")];
     const via=row.route==="direct"?"direct":"via the coordinator";
-    return [label+" · "+memberName(row.lead_id)+" · "+via+" · "+row.title,
+    return [row.id,label+" · "+memberName(row.lead_id)+" · "+via+" · "+row.title,
       "Answered in "+waitTime(row.wait_seconds)+" · "+new Date(row.answered_at*1000).toLocaleString()];
   });
   // Other Work reads need not replace unchanged historical report content.
@@ -45,14 +59,22 @@ export function decisionWait(info,now,memberName){
   let summary=panel.firstChild;
   if(!summary||waitHistoryProjection.get(panel)!==projection){
     if(!summary){summary=node("summary");panel.append(summary);}
-    for(const child of [...panel.childNodes])if(child!==summary)child.remove();
-    panel.append(node("small","","Past 30 days · "+stats.join(" · ")),
-      node("small","","Time starts when a member asks you directly or the coordinator refers the question to you."));
-    if(info.unavailable)panel.append(node("small","",info.unavailable+" unavailable · Excluded from answer times"));
-    for(const [headline,detail] of history){
+    // Rebuild around the selected nodes. Moving them would clear the range.
+    const selected=selectedHistory(panel,history);
+    const retained=new Set(selected.map(row=>waitHistoryRows.get(row)[0]));
+    for(const child of [...panel.childNodes])if(child!==summary&&!selected.includes(child))child.remove();
+    let before=selected[0]||null;
+    const add=child=>panel.insertBefore(child,before);
+    add(node("small","","Past 30 days · "+stats.join(" · ")));
+    add(node("small","","Time starts when a member asks you directly or the coordinator refers the question to you."));
+    if(info.unavailable)add(node("small","",info.unavailable+" unavailable · Excluded from answer times"));
+    for(const row of history){
+      const [key,headline,detail]=row;
+      if(retained.has(key)){before=null;continue;}
       const line=node("small","",headline);
       if(detail)line.append(node("br"),document.createTextNode(detail));
-      panel.append(line);
+      waitHistoryRows.set(line,row);
+      add(line);
     }
     waitHistoryProjection.set(panel,projection);
   }

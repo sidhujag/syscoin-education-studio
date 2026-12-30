@@ -48,7 +48,7 @@ class NativePrivateNarration(TestCase):
                         prior=body["previous_action_text"]
                         self.assertTrue(prior["excerpt"])
                         self.assertIn("WILLOW-7195",prior["text"])
-                        self.assertIn(agent_context.HISTORY_HINT,kw["instructions"])
+                        self.assertEqual(kw["instructions"].count(agent_context.HISTORY_HINT),1)
                         self.assertNotIn(initial_private,prompt)
                     call=dict(id="resource",name="use_resource",arguments=dict(choice=entry["key"],
                               purpose="Calibration check",arguments_json="{}"))
@@ -60,7 +60,7 @@ class NativePrivateNarration(TestCase):
                 self.assertTrue(prior["excerpt"])
                 self.assertIn(" … ",prior["text"])
                 self.assertIn(marker,prior["text"])
-                self.assertIn(agent_context.HISTORY_HINT,kw["instructions"])
+                self.assertEqual(kw["instructions"].count(agent_context.HISTORY_HINT),1)
                 self.assertNotIn(private,prompt)
                 self.assertEqual(prior["source_id"],key)
                 self.assertLessEqual(len(prompt.encode()),64000)
@@ -180,7 +180,7 @@ class NativePrivateNarration(TestCase):
             self.assertEqual(len(prompt.encode()),62990)
             self.assertNotIn("previous_action_text",body)
             self.assertNotIn("your_memory",body)
-            self.assertEqual(agent_context.HISTORY_HINT in kw["instructions"],source=="eligible")
+            self.assertEqual(kw["instructions"].count(agent_context.HISTORY_HINT),int(source=="eligible"))
             self.assertNotIn("local_recall",{t["name"] for t in kw.get("functions",())})
             if "resources" in body:
                 self.assertEqual(body["resources"],actual)
@@ -348,7 +348,7 @@ class NativePrivateNarration(TestCase):
             self.assertEqual(packet["previous_action_text"]["source_id"],ident)
             self.assertTrue(packet["previous_action_text"]["excerpt"])
             self.assertIn("ORIOLE-7561",packet["previous_action_text"]["text"])
-            self.assertIn(agent_context.HISTORY_HINT,kw["instructions"])
+            self.assertEqual(kw["instructions"].count(agent_context.HISTORY_HINT),1)
             self.assertNotIn(prose,prompt)
             self.assertLessEqual(len(prompt.encode()),64000)
             return agent_models.NativeTurn("The build check passed."),(30,10)

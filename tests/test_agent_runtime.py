@@ -1,4 +1,5 @@
 """Real personal stores, inference, restarts and optional sandbox execution."""
+from tests.provide_fixture import current_question
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from importlib.util import find_spec
@@ -290,10 +291,10 @@ class Personal(TestCase):
         self.assertEqual(self.person.run()["state"], "help")
         self.assertFalse(self.person.inspect()["checkpoints"])
         with redirect_stdout(StringIO()):
-            self.assertEqual(agent.main(["--db", str(self.file), "provide", key, LOG]), 0)
+            self.assertEqual(agent.main(["--db", str(self.file), "provide", key, LOG, "--question-id", current_question(self.person,key)]), 0)
         self.assertEqual(self.person.run()["text"], LOG.splitlines()[1])
         with self.assertRaises(ValueError):
-            self.person.provide(key, "overwrite")
+            self.person.provide(key, "overwrite", question_id=current_question(self.person, key))
 
     def test_confirmed_failure_only_gets_new_attempt_by_explicit_retry(self):
         key = self.person.goal(QUESTION, text=LOG)
@@ -402,8 +403,9 @@ class ProvideReceiptRecovery(TestCase):
             self.assertEqual(before[1],("","help","answer",0,""))
             self.assertEqual((before[2]["state"],before[2]["text"]),("completed",old))
             self.assertFalse(before[3])
+            self.assertNotIn("question_id",next(g for g in self.cold().inspect()["goals"] if g["id"]==goal))
             with self.assertRaisesRegex(ValueError,"Recover the original model receipt"):
-                self.cold().provide(goal,LOG)
+                self.cold().provide(goal,LOG, question_id=before[0])
             self.assertEqual(self.proof(goal),before)
             self.assertEqual(self.cold().run(goal=goal)["text"],old)
             model.assert_called_once()
@@ -424,8 +426,9 @@ class ProvideReceiptRecovery(TestCase):
             before=self.proof(goal)
             self.assertEqual(before[1],("","help","answer",0,""))
             self.assertEqual(before[2]["state"],"unknown")
+            self.assertNotIn("question_id",next(g for g in self.cold().inspect()["goals"] if g["id"]==goal))
             with self.assertRaisesRegex(ValueError,"Recover the original model receipt"):
-                self.cold().provide(goal,LOG)
+                self.cold().provide(goal,LOG, question_id=before[0])
             self.assertEqual(self.proof(goal),before)
             self.assertEqual(self.cold().run(goal=goal)["state"],"unknown")
             verified="Authenticated answer to the original question."
@@ -438,8 +441,9 @@ class ProvideReceiptRecovery(TestCase):
     def test_no_receipt_and_prior_completed_clarification_allow_providing_evidence(self):
         self.grant()
         goal=self.a.goal(QUESTION,text="Package identity needs more evidence.")
-        answer=dict(action="clarify",text="Supply the build log.",next="keep")
-        with patch.object(agent_models,"complete",return_value=(json.dumps(answer),(20,5))) as model:
+        answer=agent_models.NativeTurn("",dict(id="request-input",name="request_input",
+                                           arguments=dict(question="Supply the build log.")))
+        with patch.object(agent_models,"complete",return_value=(answer,(20,5))) as model:
             choice=self.a.run(goal=goal,route=self.route,decide=True)
             self.assertEqual(choice["state"],"help")
             model.assert_called_once()
@@ -453,7 +457,7 @@ class ProvideReceiptRecovery(TestCase):
         # Neither this other goal's receipt nor the clarification at an older
         # step belongs to the exact answer input we are supplying now.
         for pending in (other,goal):
-            self.cold().provide(pending,LOG)
+            self.cold().provide(pending,LOG, question_id=current_question(self.cold(), pending))
             self.assertEqual(self.cold().run(goal=pending,route="bm25:passages")["text"],LOG.splitlines()[1])
         with self.a.store() as db:
             self.assertEqual(agent_inference.receipt(db,self.a.actor,old_key),original)

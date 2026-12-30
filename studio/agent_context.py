@@ -18,6 +18,13 @@ PRIVATE=("work","reflection")
 SHARED=("studio_chat","studio_callbacks")
 
 
+def with_history_hint(instructions, incomplete):
+    """A short excerpt and a clipped background window share one lookup hint."""
+    if incomplete and HISTORY_HINT not in instructions:
+        return instructions+"\n"+HISTORY_HINT
+    return instructions
+
+
 class LocalPin(NamedTuple):
     """An actor-local result, its shared observations and its local receipt stamps."""
     stamp: str

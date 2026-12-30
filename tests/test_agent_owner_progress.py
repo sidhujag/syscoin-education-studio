@@ -1,4 +1,5 @@
 """Local progress in private signed owner prompts, using isolated synthetic workers."""
+from tests.provide_fixture import current_question
 from importlib.util import find_spec
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
@@ -46,7 +47,7 @@ class Progress(TestCase):
         self.assertEqual(status["latest"]["phase"], "answer")
         self.assertEqual(status["latest"]["step"], 0)
         self.assertIsNone(status["latest"]["last_checkpoint"])
-        self.a.provide(held, "Source-only canary X, with someone else's quote.")
+        self.a.provide(held, "Source-only canary X, with someone else's quote.", question_id=current_question(self.a, held))
         with patch("studio.agent_models.complete", complete):
             self.assertEqual(self.a.run(goal=held, route="local:extractive")["state"], "completed")
         status = self.ask()

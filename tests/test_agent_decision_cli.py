@@ -1,4 +1,5 @@
 """Headless policy using the real CLI, isolated agent stores and offline adapters."""
+from tests.provide_fixture import current_question
 from contextlib import redirect_stdout
 from io import StringIO
 import json
@@ -327,7 +328,7 @@ class Headless(TestCase):
         goal = self.a.goal(Q)
         held = self.run_cli("--route", MODEL, status=1)
         self.assertEqual(self.run_cli("--goal", goal, status=1), held)
-        self.agent().provide(goal, LOG)
+        self.agent().provide(goal, LOG, question_id=current_question(self.agent(), goal))
         self.assertIn("stdio", self.run_cli()["text"])
         self.h.reply("ask:coordinator")
         self.a.goal(Q, text=LOG)
@@ -422,7 +423,7 @@ class Headless(TestCase):
         self.h.reply("clarify", "Which log?")
         goal = self.a.goal(Q, examples=CASES)
         self.assertEqual(self.run_cli("--route", MODEL, status=1)["state"], "help")
-        self.agent().provide(goal, LOG, selection=source_ref.records(LOG, by_format=True))
+        self.agent().provide(goal, LOG, selection=source_ref.records(LOG, by_format=True), question_id=current_question(self.agent(), goal))
         self.assertEqual(self.run_cli("--steps", "4")["text"], "stdio")
         self.h.llama.request.assert_called_once()
 
@@ -523,7 +524,7 @@ class Headless(TestCase):
         goal = self.a.goal(Q, examples=CASES) if learn else self.a.goal(Q, tool="not-installed")
         first = self.run_cli("--route", MODEL, status=1)
         self.assertEqual(first, self.run_cli("--goal", goal, status=1))
-        self.agent().provide(goal, LOG)
+        self.agent().provide(goal, LOG, question_id=current_question(self.agent(), goal))
         if learn:
             method = self.run_cli("--goal", goal)["method"]
             self.agent().rollback_tool(method["id"], method["version"], reason="Review method.")

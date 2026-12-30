@@ -478,10 +478,14 @@ class Agent:
             return agent_tools.rollback(db, self.actor, tool_id, version,
                                         now=agent_local.now(), reason=reason)
 
-    def provide(self, goal, text, *, selection=None):
+    def provide(self, goal, text, *, question_id, selection=None):
         """Supply missing evidence for an unanswered local question."""
         with self.store(write=True) as db:
-            row=db.execute("""SELECT id,phase,step,brief FROM goals
+            from . import agent_iterative
+            candidate=db.execute("SELECT * FROM goals WHERE id=?",(goal,)).fetchone()
+            if candidate and agent_iterative.iterative_goal(db,candidate):
+                return agent_iterative.provide(db,self,candidate,text,question_id,selection)
+            row=db.execute("""SELECT id,phase,step,brief,state,reason FROM goals
                     WHERE id=? AND state='help' AND lease='' AND (phase='answer'
                         OR (memories='[]' AND
                             ((phase='plan' AND arguments='null')
@@ -497,6 +501,8 @@ class Agent:
             if db.execute("""SELECT 1 FROM agent_model_runs WHERE actor=? AND request_id=?
                     AND state IN ('completed','unknown')""",(self.actor,key)).fetchone():
                 raise ValueError("Recover the original model receipt before replacing its evidence.")
+            if not question_id or question_id!=agent_local.question_id(db,self,row):
+                raise ValueError("Choose the exact unanswered question that needs evidence.")
             db.execute("UPDATE goals SET brief=?,state='ready',reason='' WHERE id=?",(plain(text,59000),goal))
             if selection is not None:
                 from . import source_ref
@@ -506,6 +512,7 @@ class Agent:
                 _input(db, goal, selection)
             from . import agent_relay
             agent_relay.clear_policy(db, goal)
+            return dict(goal=goal,state="ready")
 
     def retry(self, goal, *, local_only=False):
         """Only a confirmed failed model call can yield a new attempt."""
@@ -597,6 +604,8 @@ class Agent:
                             goal["request_id"] = key
                     if goal["state"] == "decision_retry":
                         goal["state"] = "ready"
+                if key:=agent_local.question_id(db,self,goal):
+                    goal["question_id"]=key
                 claimed=bool(goal.pop("lease"))
                 if goal["deadline"] > agent_local.now() and goal["state"] != "completed":
                     if claimed:

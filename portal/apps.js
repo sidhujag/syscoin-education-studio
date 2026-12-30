@@ -3844,6 +3844,8 @@ export function createApps(host){
   }
   return {open,find,shared,catalog,card,updateQuestion,refresh,active:()=>!!current(),escape,close,clear,hasDraft,rememberResponses,needsResponseCheck,canReplace,canDiscard,
     tracksSettings:field=>!!settingsReader&&body.contains(field)&&field===document.activeElement,
+    keepsDirectoryReader:field=>directoryView(current())&&field===directorySearch()&&
+      directoryReader?.element===field&&!directoryReader.full,
     relocateFocus(focus,setup){
       // The dialog briefly blurs on a dock change. Preserve the current
       // reader only for the synchronous transfer of this same control.

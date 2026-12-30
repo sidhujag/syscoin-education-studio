@@ -543,6 +543,33 @@ def waiting(db, row):
                           and json.loads(last["value"]).get("action") == "ask"))
 
 
+def _question_destination(port, question):
+    return (port and port[:3] == (question["workspace"], question["actor"], question["revision"])
+            and json.loads(port[3]).get(question["peer"]) == question["target"])
+
+
+def answered_question(db, agent, row):
+    """A manual answer can use only the current peer question already answered."""
+    if row["reason"] != _STATUS["answered"]:
+        return None
+    port = audience(db)
+    if not port or agent._audience != port:
+        return None
+    saved = db.execute("SELECT value FROM checkpoints WHERE goal=? AND step=? AND phase='decision'",
+                       (row["id"], row["step"] - 1)).fetchone()
+    decision = json.loads(saved[0]) if saved else {}
+    if decision.get("action") != "ask":
+        return None
+    operation = decision["operation"]
+    question = db.execute("SELECT * FROM relay_out WHERE operation=?", (operation,)).fetchone()
+    if (not question or question["kind"] != "question" or question["state"] != "answered"
+            or question["peer"] != decision["peer"] or not _question_destination(port, question)):
+        return None
+    answer = _reply(db, *port[:2], operation, question["peer"])
+    if answer and answer["kind"] == "reply":
+        return operation
+
+
 def _refresh_goals(db, agent, *, observed=()):
     """Project each outstanding ask, including older manual-only checkpoints."""
     from . import agent_store
@@ -558,8 +585,7 @@ def _refresh_goals(db, agent, *, observed=()):
         question = db.execute("SELECT * FROM relay_out WHERE operation=?", (operation,)).fetchone()
         if not question:
             continue
-        active = (port and port[:3] == (question["workspace"], question["actor"], question["revision"])
-                  and json.loads(port[3]).get(question["peer"]) == question["target"])
+        active = _question_destination(port, question)
         answer = active and _reply(db, *port[:2], operation, decision["peer"])
         status = question["state"]
         if not active or status in ("answered", "declined") and not answer:

@@ -1,4 +1,5 @@
 """Personal storage after real signed mail, with a simulated inference provider."""
+from tests.provide_fixture import current_question
 import json
 from unittest import TestCase
 from unittest.mock import patch
@@ -228,7 +229,7 @@ class PlainMail(TestCase):
         self.t.owner(body="Which build?")
         self.assertEqual(self.t.wake(), "help")
         goal, = self.a.inspect()["goals"]
-        self.a.provide(goal["id"], ANSWER)
+        self.a.provide(goal["id"], ANSWER, question_id=current_question(self.a, goal["id"]))
         self.assertEqual(self.t.wake(), "held")
         self.assertEqual(mail.run_one(self.a,self.p.exchange)["state"], "delivered")
         self.assertEqual(self.a.inspect()["goals"][0]["result"], ANSWER)

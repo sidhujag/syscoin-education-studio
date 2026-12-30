@@ -53784,3 +53784,29 @@ for(const width of [820,860])for(const scale of [1,2,3])for(const dir of ["ltr",
  assert.ok(states.every(s=>s.font===13*scale&&s.markFonts.every(f=>f===10*scale)&&s.focus&&s.ring&&s.marks.length===2&&s.marks.every(m=>!m.portrait)&&s.names.map(n=>n.text).join(" ")==="Mo & Wu"&&s.names.every(n=>n.parts.length>0&&n.parts.every(g=>g.full))),JSON.stringify(states));
  assert.ok(posts.every(post=>post.op==="apps"));
 });
+
+for(const width of [320,1180])for(const mode of ["newer reader","retiring cancel","current editor"])
+test("Quoted message hold · preserve current owner intent "+mode+" "+width,async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,width);
+ let held=false;
+ handlers.messages=member=>({member,items:[
+   {id:78,member_id:member,body:held?"On hold":"Original quoted message",created_at:now-1,...(held?{held:true}:{})},
+   {id:79,member_id:member,body:"Separate current reading context",created_at:now}]});
+ await open();await p.locator("#show-chats").press("Enter",{timeout:15000});
+ const entry=p.locator('#rail-dms [data-thread="dm:eng"]');await entry.waitFor({timeout:15000});await entry.press("Enter",{timeout:15000});await p.waitForSelector("#messages [data-message='79']",{timeout:15000});
+ await chooseMessageAction(p,78,"Quote in chat");
+ const draft=p.locator("#draft");await draft.fill("Keep this unsent draft unchanged.");await draft.evaluate(e=>e.setSelectionRange(5,15,"backward"));
+ const other=p.locator("#messages [data-message='79'] .message-more"),cancel=p.getByRole("button",{name:"Cancel reply",exact:true});
+ const target=mode==="newer reader"?other:mode==="retiring cancel"?cancel:draft;
+ await target.evaluate(e=>{e.scrollIntoView({block:"nearest",behavior:"instant"});e.focus({preventScroll:true});});
+ assert.ok(await target.evaluate(e=>e===document.activeElement));
+ const prior=await draft.evaluate(e=>({value:e.value,start:e.selectionStart,end:e.selectionEnd,direction:e.selectionDirection}));
+ held=true;await p.clock.fastForward(5200);await p.waitForSelector("#messages :text-is('On hold')");await p.waitForSelector("#quote",{state:"hidden"});
+ const state=await draft.evaluate(e=>({value:e.value,start:e.selectionStart,end:e.selectionEnd,direction:e.selectionDirection,active:document.activeElement.id||document.activeElement.className}));
+ console.log("QUOTE_HOLD_OWNER",JSON.stringify({width,mode,prior,state}));
+ const expected=mode==="newer reader"?other:draft;
+ assert.ok(await expected.evaluate(e=>e===document.activeElement),"Passive quote withdrawal should keep a newer focus, only recover the removed Cancel");
+ assert.deepEqual({value:state.value,start:state.start,end:state.end,direction:state.direction},prior);
+ assert.match(await p.textContent("#receipt"),/quoted message is on hold.*draft is still here/i);
+ assert.deepEqual(posts,[]);
+});

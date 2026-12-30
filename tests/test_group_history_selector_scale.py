@@ -68,6 +68,62 @@ class Selection:
             db.execute("ROLLBACK TO old")
             db.execute("RELEASE old")
 
+    def test_broad_history_skips_empty_current_membership_intervals(self):
+        f = self.f
+        actor = f.ids["Bob"]
+        room, first = self.room("Selected channel", "broad-first")
+        second = f.ada.chat.post(f.ada.chat.get(room), "Second observation.",
+                                 operation="broad-second")["event_id"]
+        old_room, previous = self.room("Earlier stay", "broad-previous")
+        f.bob.chat.leave(f.bob.chat.get(old_room), operation="broad-leave")
+        f.join(old_room, f.ada, f.bob, "broad-rejoin")
+        hidden_room, hidden = self.room("Unjoined room", "broad-hidden", join=False)
+        hidden = f.ada.chat.post(f.ada.chat.get(hidden_room), "Hidden observation.",
+                                 operation="broad-never-joined")["event_id"]
+
+        def sample():
+            with store.database(f.team.path) as db:
+                who = db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",
+                                 (actor,)).fetchone()
+                reads = (
+                    lambda: history.page(db, f.team.now, actor, "", wire=True),
+                    lambda: history.page(db, f.team.now, actor, "", before=second, wire=True),
+                    lambda: history.events(db, f.team.now, who, dict(after=0, limit=20)),
+                    lambda: history.events(db, f.team.now, who, dict(after=first, limit=20)),
+                    lambda: history.events(db, f.team.now, who, dict(after=hidden, limit=20)),
+                )
+                result = []
+                for read in reads:
+                    sql = []
+                    with measured(db, sql=sql):
+                        value = read()
+                    result.append((value, sum("%(stream_thread)s" in q for q in sql)))
+                return result
+
+        baseline = sample()
+        self.assertEqual([r["id"] for r in baseline[0][0]["items"] if r["kind"] == "group"], [second, first])
+        self.assertEqual([r["id"] for r in baseline[1][0]["items"] if r["kind"] == "group"], [first])
+        self.assertTrue({first, second}.issubset({r["id"] for r in baseline[2][0]["events"]}))
+        self.assertNotIn(first, {r["id"] for r in baseline[3][0]["events"]})
+        for result, _ in baseline:
+            self.assertFalse({previous, hidden}.intersection(r["id"] for r in result.get("items", result.get("events", []))))
+        self.assertEqual(f.bob.history(), baseline[0][0])
+        self.assertEqual(f.bob.events(after=0), baseline[2][0])
+
+        with f.team.db() as db:
+            base = db.execute("SELECT max(id) FROM org_chat_groups").fetchone()[0]
+            db.executemany("INSERT INTO org_chat_groups(id,title,creator,created_at) VALUES(%s,%s,%s,%s)",
+                [(base+i+1, f"Empty current room {i}", f.ids["Ada"], f.team.now) for i in range(2000)])
+            advance_identity(db, "org_chat_groups")
+            db.executemany("INSERT INTO org_chat_members VALUES(%s,%s,0,0)",
+                           [(base+i+1, actor) for i in range(2000)])
+        large = sample()
+        self.assertEqual([r for r,_ in large], [r for r,_ in baseline])
+        self.assertEqual([n for _,n in large], [n for _,n in baseline])
+        print("BROAD_CURRENT_GROUP_STREAMS", [n for _,n in baseline], [n for _,n in large], flush=True)
+        self.assertEqual(f.bob.history(), baseline[0][0])
+        self.assertEqual(f.bob.events(after=0), baseline[2][0])
+
     def test_exact_group_source_rejects_noncanonical_thread_spelling(self):
         f=self.f
         room,event=self.room("Canonical room","canonical")

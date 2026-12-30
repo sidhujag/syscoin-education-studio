@@ -207,7 +207,7 @@ async function measure(browser, width, height, scale, hiddenText = [], paint = n
           bottom:Math.ceil(Math.max(...original.text.map(r=>r[1]+r[3]))-original.box[1])+2};
         const change=await rasterChange(page,wrapped,blank,region);
         ink.push({id:label.id,change});
-        if(!change.sameSize||change.alphaChanged||change.changed<8||change.insideMaxRGB<32||change.outsideMaxRGB>2)
+        if(!change.sameSize||change.alphaChanged||change.insideChanged<8||change.insideMaxRGB<32||change.outsideMaxRGB>2)
           violations.push(label.id+" has no isolated visible text ink");
         restoredRaster(await rasterChange(page,before,await shot()));
       }

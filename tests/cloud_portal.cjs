@@ -56961,3 +56961,42 @@ test("Email suggestion · passive Dismiss focus "+mode+" at "+width,async t=>{
  if(mode==="newer"){assert.equal(await draft.inputValue(),"Keep this fictional note");assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);}
  assert.equal(reads.filter(op=>op==="assembly").length,n+1);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["legal","nel","feff","overlimit","control","clear-nel","feffonly"])test(`Role guidance exact Unicode payload · ${mode} ${width}`,async t=>{
+ const {p,handlers,scope,posts}=await guidanceChat(t,width);
+ handlers["role-brief"]=body=>({role_brief:scope.current={...body,text:body.text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu,""),revision:body.revision+1}});
+ const qualifier="𐐀".repeat(784)+" Do not release.",expected=mode==="legal"?qualifier:mode==="nel"?"Preserve this direction.":"\ufeffPreserve this direction.\ufeff";
+ const raw=mode==="legal"?"  "+qualifier+"  ":mode==="nel"?"\u0085  "+expected+"  \u0085":mode==="overlimit"?"a".repeat(801):mode==="control"?"Keep direction.\x01":mode==="clear-nel"?"\u0085":mode==="feffonly"?"\ufeff":"  "+expected+"  ";
+ await p.fill("#draft","Keep an unrelated fictional DM");
+ const field=p.locator("#role-brief"),save=p.locator("#role-save");
+ if(mode==="clear-nel"){await field.fill("Current guidance.");await save.click();await p.waitForSelector("#role-note:text-is(\'Saved.\')");await field.fill("");}
+ await field.focus();await p.keyboard.insertText(raw);
+ const drafted=await field.inputValue();
+ if(mode==="overlimit"||mode==="control"){
+  assert.ok(drafted===raw&&await save.isDisabled(),JSON.stringify({draft:[...drafted].length,raw:[...raw].length}));
+  assert.equal(await field.getAttribute("aria-invalid"),"true");
+  const error=mode==="overlimit"?"Use up to 800 characters for role guidance.":"Use plain text for role guidance.";
+  await p.getByText(error,{exact:true}).waitFor();assert.deepEqual(posts,[]);
+  await p.clock.fastForward(4100);assert.equal(await field.inputValue(),raw);assert.ok(await save.isDisabled());
+  await field.fill("Corrected guidance.");assert.ok(await save.isEnabled());assert.equal(await field.getAttribute("aria-invalid"),null);assert.deepEqual(posts,[]);
+  await p.locator("#role-reset").click();assert.equal(await field.inputValue(),"");assert.ok(await save.isDisabled());return;
+ }
+ const normalized=mode==="clear-nel"?"":mode==="feffonly"?"\ufeff":expected,status=mode==="clear-nel"?"Guidance cleared.":"Saved.";
+ assert.ok(await save.isEnabled());assert.equal(await save.innerText(),mode==="clear-nel"?"Clear guidance":"Save guidance");
+ await save.click();await p.waitForFunction(()=>/Saved\.|Guidance cleared\.|unconfirmed/.test(document.querySelector("#role-note").textContent));
+ assert.equal(posts.length,mode==="clear-nel"?2:1);
+ const sent=posts.at(-1).body;assert.ok(drafted===raw&&sent.text===normalized&&scope.current.text===normalized,JSON.stringify({mode,draftedPoints:[...drafted].length,rawPoints:[...raw].length,sentPoints:[...sent.text].length,expectedPoints:[...normalized].length,suffix:sent.text.slice(-16)}));
+ assert.deepEqual(sent,{member:"eng",assignment:"assignment-1",revision:mode==="clear-nel"?1:0,text:normalized});
+ assert.equal(await p.locator("#role-note").textContent(),status);
+ assert.equal(await p.inputValue("#draft"),"Keep an unrelated fictional DM");
+});
+
+for(const width of [320,1180])test(`Role guidance exact Unicode payload · normalized retry ${width}`,async t=>{
+ const {p,handlers,scope,posts}=await guidanceChat(t,width);
+ let lose=true;handlers["role-brief"]=body=>{if(lose){lose=false;return "drop";}return {role_brief:scope.current={...body,revision:body.revision+1}};};
+ const raw="\u0085  \ufeffReview it once.\ufeff  \u0085",expected="\ufeffReview it once.\ufeff",field=p.locator("#role-brief"),save=p.locator("#role-save");
+ await field.focus();await p.keyboard.insertText(raw);await save.click();await p.waitForSelector("#role-note:has-text('unconfirmed')");
+ assert.equal(await field.inputValue(),raw);assert.deepEqual(posts,[{op:"role-brief",body:{member:"eng",assignment:"assignment-1",revision:0,text:expected}}]);
+ await save.click();await p.waitForSelector("#role-note:text-is('Saved.')");
+ assert.deepEqual(posts,[posts[0],posts[0]]);assert.equal(scope.current.revision,1);assert.equal(scope.current.text,expected);
+});

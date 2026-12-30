@@ -6803,3 +6803,49 @@ for(const width of [320,1180])for(const kind of ["list","detail"])test("Public T
  assert.equal(after.state.scroll,expected,JSON.stringify({ideal,expected,after,beforeWheel,away,returned}));
  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),Array(18).fill("channel-list"));await noParticipantWrites(p);
 });
+
+// A terminal fictional Earlier page read can withdraw the current message
+// reader. Retire only its actual keyboard-owned pager to the named feed.
+for(const width of [320,1180])for(const mode of ["404","409","success","newer"])
+test("Participant earlier page · refused pager reader "+width+" "+mode,async t=>{
+ const p=await mount(t,width,"UTC",{height:480}),main=p.locator(".ph-main"),feed=main.locator(".ph-feed");
+ const earlier=button(main,"Earlier messages"),notice=main.locator(".ph-chat > .ph-notice"),draft=main.locator("textarea");
+ await earlier.waitFor();const original=await earlier.elementHandle();
+ await earlier.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ const placement=locator=>locator.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect(),g=elementPlacement(el);
+   return {focused:el===document.activeElement,keyboard:el.matches(":focus-visible"),full:g?.full,visible:g?.visible,
+     hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),outer:scrollY,inner:el.closest(".ph-feed")?.scrollTop};
+ });
+ const before=await placement(earlier);assert.ok(before.focused&&before.keyboard&&before.full&&before.hit,JSON.stringify(before));
+ await p.evaluate(()=>{fixture.calls.length=0;fixture.wait=true;fixture.release=null;});
+ await p.keyboard.press("Enter");await p.waitForFunction(()=>typeof fixture.release==="function");
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+ let search;
+ if(mode==="newer"){
+   await menu(p,width);search=p.getByRole("searchbox");
+   await search.fill("Release");await search.evaluate(el=>el.setSelectionRange(1,5,"backward"));
+   const current=await placement(search);assert.ok(current.focused&&current.full&&current.hit,JSON.stringify(current));
+ }
+ await p.evaluate(mode=>{fixture.channelError=mode==="success"?null:mode==="404"?404:409;fixture.release();},mode);
+ if(mode==="success"){
+   await feed.locator('[data-message="1"]').waitFor();assert.ok(await feed.evaluate(el=>el===document.activeElement));
+   assert.ok(await draft.isVisible());
+ }else{
+   await notice.getByText("This conversation is no longer available.",{exact:true}).waitFor({state:mode==="newer"&&width===320?"attached":"visible"});
+   assert.ok(await draft.isHidden());assert.equal(await feed.locator("[data-message]").count(),0);
+   const actual=await p.evaluate(()=>({active:document.activeElement.className||document.activeElement.tagName,
+      label:document.activeElement.getAttribute("aria-label")||"",note:document.querySelector(".ph-main .ph-chat > .ph-notice")?.textContent}));
+   console.log("PARTICIPANT_EARLIER_REFUSAL",JSON.stringify({width,mode,before,actual}));
+   if(mode==="newer"){
+     assert.deepEqual(await search.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection,el===document.activeElement]),["Release",1,5,"backward",true]);
+   }else{
+     assert.equal(actual.label,"Channel messages");assert.ok(await feed.evaluate(el=>el===document.activeElement));
+     const status=await placement(notice);assert.ok(status.full&&status.hit,JSON.stringify(status));
+     await p.keyboard.press("Enter");assert.ok(await feed.evaluate(el=>el===document.activeElement));
+   }
+ }
+ assert.equal(await original.evaluate(el=>el.isConnected),false);
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null,c.query])),[["channel-read",null,"&member=group:1&before=3"]]);
+ await noParticipantWrites(p);
+});

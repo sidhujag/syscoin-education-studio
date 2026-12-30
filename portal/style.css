@@ -214,6 +214,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
   #shared-activity .lineitem>.avatar{grid-row:1/span 2}
 }
 /* A narrow card may occur in a wider two-column layout or with enlarged text. */
+#shared-activity .lineitem .copy{text-align:start}
 #shared-activity>.panel{container:shared-activity-card / inline-size}
 @container shared-activity-card (max-width:14em){
   #shared-activity .lineitem{display:grid;grid-template-columns:minmax(0,1fr);gap:4px 13px;align-items:start}
@@ -465,7 +466,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #quiet-list small{display:block}
 .initiative .trace p{margin:4px 0 10px;white-space:pre-wrap}
 .count{padding:2px 6px;border-radius:1rem;background:var(--mint);color:#10251c;margin-left:5px;font-size:12px;font-weight:700}
-#chat-inbox{width:min(470px,95vw);max-height:85dvh;overflow:auto;overflow-wrap:anywhere;padding:22px}
+#chat-inbox{width:min(470px,95vw);max-width:calc(100vw - 24px);max-height:85dvh;overflow:auto;overflow-wrap:anywhere;padding:22px}
 #chat-inbox .row{justify-content:space-between}
 #chat-inbox h2{margin:0}
 @media(any-pointer:coarse){#inbox-close,#inbox-notify{min-width:44px;min-height:44px}}
@@ -1075,10 +1076,10 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 @media(any-pointer:coarse){:is(#mentions,.mention-menu) button{min-height:44px}}
 .membership{color:var(--muted);font-size:12px;text-align:center;margin:10px auto;max-width:90%;line-height:1.45}
 .quote{display:flex;align-items:center;justify-content:space-between;gap:10px;border:none;
- background:#0c171754;text-align:left;border-radius:10px;padding:6px 9px;margin:2px 0 8px;max-width:100%}
+ background:#0c171754;text-align:start;border-radius:10px;padding:6px 9px;margin:2px 0 8px;max-width:100%}
 #quote{border-radius:10px;margin:0 0 4px}
 #quote .icon{flex:none}
-.quoted{display:grid;gap:1px;flex:1;font-size:13px;border-left:2px solid #82d3a6;padding-left:9px;color:#c8dbd2}
+.quoted{display:grid;gap:1px;flex:1;font-size:13px;border-inline-start:2px solid #82d3a6;padding-inline-start:9px;color:#c8dbd2}
 .quoted strong{color:var(--mint);font-weight:550}
 .quoted span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .frames,#attachments{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0}
@@ -1176,7 +1177,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #ssh .consent{display:flex;gap:9px}
 #server-state{overflow-wrap:anywhere}
 .storyboard{display:grid;gap:.75rem;padding:.9rem 0;border-block:1px solid var(--hair);margin:1rem 0}
-.storyboard ol{margin:0;padding-left:1.4rem}
+.storyboard ol{margin:0;padding-inline-start:1.4rem}
 .storyboard li::marker{color:var(--mint);font-size:13px}
 .storyboard :is(small,p){margin:0}
 .storyboard li>p{unicode-bidi:plaintext}
@@ -2868,10 +2869,14 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   border:0;border-radius:0;background:none;box-shadow:none;padding-block:4px
 }
 #directory.team-operating :where(#team-map,#people) .person{
-  display:grid;grid-template-columns:32px minmax(0,1fr);gap:2px 8px;
+  display:grid;grid-template-columns:max-content minmax(0,1fr);gap:2px 8px;
   border:0;background:transparent;box-shadow:none;text-align:start;padding:4px;min-height:48px
 }
 #directory.team-operating :where(#team-map,#people) .avatar{width:32px;height:32px;font-size:12px}
+#directory.team-operating :where(#team-map,#people) .avatar:not([data-portrait]){
+  width:max-content;min-width:max(32px,1.5em);max-width:min(8rem,max(3em,25cqi));height:auto;aspect-ratio:1;white-space:nowrap;overflow-x:clip;line-height:1.4;padding-inline:max(0px,calc(.25em - 3px));
+  border-radius:clamp(8px,calc(40px - 2em),16px)
+}
 #directory.team-operating :where(#team-map,#people) .person .copy{display:flex;flex-direction:column;gap:0}
 #directory.team-operating :where(#team-map,#people) :is(.copy>*,.task-jump>span,.report-summary){unicode-bidi:plaintext}
 #directory.team-operating :where(#team-map,#people) .copy strong{font-size:15px}
@@ -2897,12 +2902,12 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #directory.team-operating .person-task-label{font-size:12px;margin:0;font-weight:400}
 #directory.team-operating :where(#team-map,#people) :is(.person,.task-jump):hover:enabled{background:#233f34}
 @container team-row (min-width:20rem){
-  #directory.team-operating :where(#team-map,#people) .person{grid-template-columns:32px minmax(0,1fr) minmax(0,7.5rem)}
+  #directory.team-operating :where(#team-map,#people) .person{grid-template-columns:max-content minmax(0,1fr) minmax(0,min(7.5rem,25%))}
   #directory.team-operating :where(#team-map,#people) .time{grid-column:3}
 }
 @container team-row (min-width:40rem){
   #directory.team-operating .directory-contact{grid-template-columns:minmax(0,57%) minmax(0,1fr)}
-  #directory.team-operating :where(#team-map,#people) .person{grid-template-columns:32px minmax(0,1fr) minmax(0,32%)}
+  #directory.team-operating :where(#team-map,#people) .person{grid-template-columns:max-content minmax(0,1fr) minmax(0,32%)}
 }
 @container team-row (min-width:60rem){
   #directory.team-operating :where(#team-map,#people) .person .copy{flex-flow:row wrap;align-items:baseline}

@@ -5151,6 +5151,44 @@ for(const [width,height] of [[320,340],[1180,420]])for(const mode of ["wheel or 
   assert.deepEqual(await p.evaluate(()=>resourceReveals),[]);assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["visible","wheel away","newer focus","failure"])test("Resources · later status focus after explicit read "+width+" "+mode,async t=>{
+ const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width,wheel:mode==="wheel away"});await p.setViewportSize({width,height:340});await pauseAfterSetup(p);
+ handlers.resource=()=>{throw Error("Unexpected mutation");};
+ const refresh=p.locator("#resource-refresh"),status=p.locator("#resource-status");await refresh.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const started=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve());handlers.resources=async()=>{started.resolve();await held.promise;return mode==="failure"?{status:503,error:"Synthetic unavailable"}:inventory;};
+ const before=reads.filter(x=>x==="resources").length;await p.keyboard.press("Enter");await started.promise;await p.waitForSelector("#resource-refresh:disabled");assert.ok(await status.evaluate(el=>el===document.activeElement));
+ // Native focus leaves the temporary status and returns on explicit reader click.
+ await p.keyboard.press("Tab");assert.notEqual(await p.evaluate(()=>document.activeElement.id),"resource-status");
+ await status.click();assert.ok(await status.evaluate(el=>el===document.activeElement));
+ const geo=()=>p.evaluate(()=>{const e=document.activeElement,r=e.getBoundingClientRect(),s=document.querySelector("#resource-status");return {active:e.id||e.tagName,text:e.textContent.slice(0,100),rect:r.toJSON(),hit:r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),statusText:s.textContent,statusTab:s.getAttribute("tabindex"),y:scrollY};});
+ const pending=await geo();assert.ok(pending.hit&&pending.statusText,JSON.stringify(pending));
+ if(mode==="wheel away"){
+  // A prior click may still dispatch scrollend. Wait for the complete trusted
+  // outward wheel while the response is held, not merely an earlier scroll event.
+  await p.evaluate(()=>{
+    window.resourceStatusMotion={wheel:false,end:null,target:Math.min(scrollY+260,document.scrollingElement.scrollHeight-innerHeight)};
+    document.addEventListener("wheel",e=>{if(e.isTrusted&&e.deltaY>0)window.resourceStatusMotion.wheel=true;},{passive:true});
+    document.addEventListener("scrollend",e=>{if(e.isTrusted&&window.resourceStatusMotion.wheel)window.resourceStatusMotion.end=scrollY;});
+  });
+  await p.mouse.move(5,160);await p.mouse.wheel(0,260);
+  await p.waitForFunction(()=>{const m=window.resourceStatusMotion;return m.wheel&&scrollY===m.target&&(!("onscrollend" in document)||m.end===scrollY);},null,{polling:20});
+  assert.ok((await geo()).y>pending.y+100&&!(await geo()).hit);
+ }else if(mode==="newer focus"){
+  await p.locator("#prefs").focus();assert.equal((await geo()).active,"prefs");
+ }
+ const chosen=await geo();await p.evaluate(()=>{window.resourceReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.id==="resource-refresh")resourceReveals.push(this.id);return original.apply(this,args);};});
+ held.resolve();await p.waitForSelector("#resource-refresh:enabled");
+ await p.waitForFunction(mode=>document.querySelector("#resource-status").textContent===(mode==="failure"?"Synthetic unavailable":""),mode);
+ await p.waitForTimeout(200);
+ const after=await geo();console.log("TWELFTH_RESOURCE_STATUS",JSON.stringify({width,mode,pending,chosen,after}));assert.equal(reads.filter(x=>x==="resources").length,before+1);assert.deepEqual(posts,[]);
+ if(mode==="visible")assert.ok(after.active==="resource-refresh"&&after.hit&&after.rect.top>=0&&after.rect.bottom<=340,JSON.stringify(after));
+ else if(mode==="wheel away"){assert.equal(after.active,"resource-refresh");assert.ok(!after.hit&&Math.abs(after.y-chosen.y)<=1,JSON.stringify({chosen,after}));}
+ else if(mode==="newer focus")assert.equal(after.active,"prefs");
+ else assert.ok(after.active==="resource-status"&&after.hit&&after.statusText==="Synthetic unavailable",JSON.stringify(after));
+ assert.deepEqual(await p.evaluate(()=>resourceReveals),[]);
+});
+
+
 for(const [width,height,nextWidth,nextHeight] of [[1180,420,320,340],[568,320,320,240]])for(const mode of ["stationary","real wheel","real wheel after","canceled wheel after","newer focus"])test("Resources · owned pending resize "+mode+" at "+width+"x"+height+"→"+nextWidth+"x"+nextHeight,async t=>{
   const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});await p.setViewportSize({width,height});
   const refresh=p.locator("#resource-refresh"),status=p.locator("#resource-status"),count=reads.filter(op=>op==="resources").length;
@@ -29216,6 +29254,40 @@ for(const changed of ["revision","revoked","moved"])test("Email invitation · ba
 });
 
 
+for(const width of [320,1180])test("Email invitation · matching masked addresses and reference prefixes at "+width,async t=>{
+ const first={...pendingEmail,ref:"a".repeat(32)},second={...pendingEmail,ref:"a".repeat(31)+"b"};
+ const other={...pendingEmail,ref:"a".repeat(31)+"c",masked:"m•••@e•••.invalid"};
+ const f=await emailPage(t,{width,invites:[first,other,second]}),{p,email,posts}=f;
+ const rows=p.locator("#email-invitations article");await rows.nth(2).waitFor();
+ const labels=[first,other,second].map(item=>item.masked+" · "+(item===other?item.ref.slice(0,8):item.ref));
+ assert.deepEqual(await rows.locator("strong").allTextContents(),labels);
+ for(const action of ["Reissue","Revoke"])for(const label of labels)
+   assert.equal(await rows.getByRole("button",{name:action+" invitation for "+label,exact:true}).count(),1);
+ const revoke=rows.getByRole("button",{name:"Revoke invitation for "+labels[2],exact:true});
+ let prompt;p.once("dialog",d=>{prompt=d.message();return d.dismiss();});await revoke.press("Enter");
+ assert.equal(prompt,"Revoke the invitation for "+labels[2]+"?");assert.deepEqual(posts,[]);
+ email.invites=[second,first,other];await p.locator("#hosting-refresh").press("Enter");
+ await rows.first().getByText(labels[2],{exact:true}).waitFor();
+ f.submit=()=>{second.state="revoked";second.revision++;return f.submitReceipt();};
+ p.once("dialog",d=>d.accept());await revoke.press("Enter");await rows.first().getByText(/Revoked/).waitFor();
+ assert.deepEqual(emailWrites(posts),[{action:"email_revoke",ref:second.ref,revision:1}]);
+ assert.equal(first.state,"pending");assert.ok(await rows.evaluateAll(es=>es.every(e=>e.scrollWidth<=e.clientWidth+1)));
+});
+
+for(const width of [320,1180])test("Email invitation · exact masked action names at "+width,async t=>{
+ const first={...pendingEmail,ref:"1".repeat(32)},second={...pendingEmail,ref:"2".repeat(32)},terminal={...pendingEmail,ref:"3".repeat(32),state:"claimed",revision:2};
+ const {p,posts}=await emailPage(t,{width,invites:[first,second,terminal]});
+ const rows=p.locator("#email-invitations article");await rows.nth(2).waitFor();assert.equal(await rows.count(),3);
+ const observed=await rows.evaluateAll(es=>es.map(e=>({label:e.querySelector("strong").textContent,actions:[...e.querySelectorAll("button")].map(b=>({visible:b.textContent,name:b.getAttribute("aria-label")}))})));
+ const ax=await Promise.all((await rows.all()).map(e=>e.ariaSnapshot()));console.log("INVITE_ACTION_IDENTITY",JSON.stringify({width,observed,ax}));
+ const labels=[first,second,terminal].map(i=>i.masked+" · "+i.ref.slice(0,8));assert.deepEqual(observed.map(r=>r.label),labels);
+ for(const i of [0,1]){assert.deepEqual(observed[i].actions,["Reissue","Revoke"].map(visible=>({visible,name:visible+" invitation for "+labels[i]})));for(const {name} of observed[i].actions)assert.ok(ax[i].includes(name));}
+ assert.deepEqual(observed[2].actions,[]);
+ const reissue=rows.nth(1).getByRole("button",{name:"Reissue invitation for "+labels[1],exact:true}),revoke=rows.nth(1).getByRole("button",{name:"Revoke invitation for "+labels[1],exact:true});
+ await reissue.focus();await p.keyboard.press("Tab");assert.ok(await revoke.evaluate(e=>{const r=e.getBoundingClientRect();return e===document.activeElement&&e.matches(":focus-visible")&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+ assert.ok(!(await p.textContent("body")).includes(inviteAddress));assert.deepEqual(posts,[]);
+});
+
 for(const [width,mode,scale=1] of [
   ...[320,1180].flatMap(width=>["submit","suggestion","draft input","newer focus","changed proposal"].map(mode=>[width,mode])),
   ...["wheel","return to disabled action","removed proposal","reopen","expired","viewer"].map(mode=>[320,mode]),
@@ -53034,36 +53106,74 @@ test("Channel People receipt identifies the exact "+action+" target at "+width,a
   else assert.equal(posts[0].body.name,other.name);
 });
 
-for(const width of [320,1180])test("Email invitation · matching masked addresses and reference prefixes at "+width,async t=>{
- const first={...pendingEmail,ref:"a".repeat(32)},second={...pendingEmail,ref:"a".repeat(31)+"b"};
- const other={...pendingEmail,ref:"a".repeat(31)+"c",masked:"m•••@e•••.invalid"};
- const f=await emailPage(t,{width,invites:[first,other,second]}),{p,email,posts}=f;
- const rows=p.locator("#email-invitations article");await rows.nth(2).waitFor();
- const labels=[first,other,second].map(item=>item.masked+" · "+(item===other?item.ref.slice(0,8):item.ref));
- assert.deepEqual(await rows.locator("strong").allTextContents(),labels);
- for(const action of ["Reissue","Revoke"])for(const label of labels)
-   assert.equal(await rows.getByRole("button",{name:action+" invitation for "+label,exact:true}).count(),1);
- const revoke=rows.getByRole("button",{name:"Revoke invitation for "+labels[2],exact:true});
- let prompt;p.once("dialog",d=>{prompt=d.message();return d.dismiss();});await revoke.press("Enter");
- assert.equal(prompt,"Revoke the invitation for "+labels[2]+"?");assert.deepEqual(posts,[]);
- email.invites=[second,first,other];await p.locator("#hosting-refresh").press("Enter");
- await rows.first().getByText(labels[2],{exact:true}).waitFor();
- f.submit=()=>{second.state="revoked";second.revision++;return f.submitReceipt();};
- p.once("dialog",d=>d.accept());await revoke.press("Enter");await rows.first().getByText(/Revoked/).waitFor();
- assert.deepEqual(emailWrites(posts),[{action:"email_revoke",ref:second.ref,revision:1}]);
- assert.equal(first.state,"pending");assert.ok(await rows.evaluateAll(es=>es.every(e=>e.scrollWidth<=e.clientWidth+1)));
+// Independent actual mounted QA only; no source extraction or application patch.
+for(const [width,surface,modes] of [[320,"timeline",["clock offscreen"]],[1180,"jobs",["clock offscreen"]]])for(const mode of modes)test("Independent owner activity mounted · "+width+" "+surface+" "+mode,async t=>{
+ const {p,handlers,open,reads,posts}=await portal(t,{width,wheel:true});
+ const snapshot=handlers.snapshot();snapshot.activity=Array.from({length:24},(_,i)=>({id:100+i,member_id:i%2?"eng":"dev-1",kind:"work",at:now-59}));
+ snapshot.projects=Array.from({length:24},(_,i)=>({id:200+i,lead_id:i%2?"eng":"dev-1",title:"Fictional current project "+i,status:"in_review",updated_at:now-59}));snapshot.cases=[];handlers.snapshot=()=>snapshot;
+ await pauseBeforeOpen(p,2);await p.setViewportSize({width,height:340});await open("/#activity");
+ const section=p.locator("#"+surface),key=surface==="timeline"?"event:110":"project:210",row=section.locator('[data-shared-row="'+key+'"]');await row.waitFor();
+ await row.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const measure=()=>row.evaluate(el=>{const r=el.getBoundingClientRect();return {focused:el===document.activeElement,active:document.activeElement.id||document.activeElement.dataset.sharedRow,top:r.top,bottom:r.bottom,y:scrollY,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),age:el.lastElementChild.textContent,member:el.dataset.member,title:el.querySelector("strong").textContent,name:el.querySelector(".copy small").textContent};});
+ const initial=await measure();assert.ok(initial.focused&&initial.hit&&initial.top>=0&&initial.bottom<=340&&initial.age==="Just now",JSON.stringify(initial));
+ const old=await row.elementHandle(),originals=await section.locator(".lineitem").elementHandles(),count=reads.filter(op=>op==="snapshot").length;
+ if(mode==="clock offscreen"){
+   await p.evaluate(()=>{window.ownerClockWheel=false;window.ownerClockEnd=false;window.addEventListener("wheel",e=>window.ownerClockWheel=e.isTrusted,{once:true,capture:true,passive:true});window.addEventListener("scrollend",()=>window.ownerClockEnd=true,{once:true});});
+   const b=await row.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,650);
+   await p.waitForFunction(y=>scrollY>y+100&&window.ownerClockEnd,initial.y,{polling:20});
+   assert.ok(await p.evaluate(()=>ownerClockWheel));const parked=await measure();assert.ok(parked.focused&&!parked.hit&&parked.bottom<0,JSON.stringify(parked));
+ }
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>pending.resolve(snapshot));handlers.snapshot=()=>{started.resolve();return pending.promise;};
+ const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot"),previous=await p.textContent("#sync"),tick=p.clock.fastForward(5200);await started.promise;
+ if(mode==="newer focus"){await p.locator("#work-back").focus();assert.equal(await p.evaluate(()=>document.activeElement.id),"work-back");}
+ const chosen=await measure();snapshot.now=now+2;
+ if(mode==="metadata"){
+   if(surface==="timeline")snapshot.members.find(m=>m.id==="dev-1").name="Changed fictional member";
+   else snapshot.projects[10].title="Changed fictional project";
+ }
+ if(mode==="target change"){
+   if(surface==="timeline")snapshot.activity[10].member_id="coordinator";
+   else snapshot.projects[10].lead_id="coordinator";
+ }
+ pending.resolve(snapshot);await tick;await (await response).finished();await p.waitForFunction(v=>document.getElementById("sync").textContent.startsWith("Updated")&&document.getElementById("sync").textContent!==v,previous);
+ const after=await measure(),retained=(await Promise.all(originals.map(el=>el.evaluate(e=>e.isConnected)))).filter(Boolean).length;
+ console.log("OWNER_CLOCK_MOUNTED",JSON.stringify({width,surface,mode,initial,chosen,after,retained}));
+ assert.equal(after.age,"1m ago");assert.equal(reads.filter(op=>op==="snapshot").length,count+1);assert.deepEqual(posts,[]);
+ if(mode==="metadata"){
+   assert.equal(await old.evaluate(el=>el.isConnected),false);assert.equal(after.member,chosen.member);assert.ok(after.focused&&after.hit&&after.top>=0&&after.bottom<=340);assert.equal(surface==="timeline"?after.name:after.title,surface==="timeline"?"Changed fictional member":"Changed fictional project · in review");
+ }else if(mode==="target change"){
+   assert.equal(await old.evaluate(el=>el.isConnected),false);assert.equal(after.member,"coordinator");assert.equal(after.active,surface==="timeline"?"shared-recent-heading":"shared-jobs-heading");
+ }else{
+   assert.equal(retained,24);assert.ok(await old.evaluate(el=>el.isConnected));assert.equal(after.y,chosen.y);assert.equal(after.active,chosen.active);assert.equal(after.hit,chosen.hit);assert.equal(after.member,chosen.member);assert.equal(after.title,chosen.title);
+ }
 });
 
-for(const width of [320,1180])test("Email invitation · exact masked action names at "+width,async t=>{
- const first={...pendingEmail,ref:"1".repeat(32)},second={...pendingEmail,ref:"2".repeat(32)},terminal={...pendingEmail,ref:"3".repeat(32),state:"claimed",revision:2};
- const {p,posts}=await emailPage(t,{width,invites:[first,second,terminal]});
- const rows=p.locator("#email-invitations article");await rows.nth(2).waitFor();assert.equal(await rows.count(),3);
- const observed=await rows.evaluateAll(es=>es.map(e=>({label:e.querySelector("strong").textContent,actions:[...e.querySelectorAll("button")].map(b=>({visible:b.textContent,name:b.getAttribute("aria-label")}))})));
- const ax=await Promise.all((await rows.all()).map(e=>e.ariaSnapshot()));console.log("INVITE_ACTION_IDENTITY",JSON.stringify({width,observed,ax}));
- const labels=[first,second,terminal].map(i=>i.masked+" · "+i.ref.slice(0,8));assert.deepEqual(observed.map(r=>r.label),labels);
- for(const i of [0,1]){assert.deepEqual(observed[i].actions,["Reissue","Revoke"].map(visible=>({visible,name:visible+" invitation for "+labels[i]})));for(const {name} of observed[i].actions)assert.ok(ax[i].includes(name));}
- assert.deepEqual(observed[2].actions,[]);
- const reissue=rows.nth(1).getByRole("button",{name:"Reissue invitation for "+labels[1],exact:true}),revoke=rows.nth(1).getByRole("button",{name:"Revoke invitation for "+labels[1],exact:true});
- await reissue.focus();await p.keyboard.press("Tab");assert.ok(await revoke.evaluate(e=>{const r=e.getBoundingClientRect();return e===document.activeElement&&e.matches(":focus-visible")&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
- assert.ok(!(await p.textContent("body")).includes(inviteAddress));assert.deepEqual(posts,[]);
+for(const width of [320,1180])for(const mode of ["visible","newer focus","newer during reload"])test("Shared Media · confirmed removal preserves reader "+mode+" at "+width,async t=>{
+ const {p,handlers,open,posts}=await portal(t,{width});await p.setViewportSize({width,height:640});
+ const raw=silence().buffer,id="a".repeat(32),clip={id:9,member_id:"owner",body:"Release review.",created_at:now,media:[{id,mime:"audio/wav",size:raw.length}]};
+ handlers.messages=member=>({member,items:[clip]});
+ const reloading=Promise.withResolvers(),reload=Promise.withResolvers();t.after(()=>reload.resolve());
+ handlers.thread_files=async thread=>{
+   if(!clip.media&&mode==="newer during reload"){reloading.resolve();await reload.promise;}
+   return {thread,category:"media",items:clip.media?[clip]:[],before:0};
+ };
+ handlers.media=()=>({data:raw.toString("base64")});
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve());
+ handlers["remove-media"]=async()=>{started.resolve();await held.promise;delete clip.media;return {ok:true};};
+ await open();await p.click("#branches button");await p.locator("#messages .preview").press("Enter");await p.waitForSelector("#messages audio[src]");
+ p.once("dialog",d=>d.accept());await p.locator("#messages .delete-file").press("Enter");await started.promise;
+ if(!await p.locator("#open-shared").isVisible())await p.locator("#chat-tools").press("Enter");await p.locator("#open-shared").press("Enter");
+ const target=p.locator("#side-shared .shelf-save"),tab=p.locator('.shelf-tab[data-category="media"]'),close=p.locator("#side-close");await target.waitFor();await target.focus();
+ const before=await mediaPagerFocus(p);assert.ok(before.full&&before.hit,JSON.stringify(before));
+ if(mode==="newer focus")await close.focus();
+ held.resolve();await target.waitFor({state:"detached"});
+ if(mode==="newer during reload"){
+   await reloading.promise;
+   assert.ok(await p.locator(".shelf-panel").evaluate(e=>e===document.activeElement));
+   await close.focus();reload.resolve();
+ }
+ await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ const after=await mediaPagerFocus(p);console.log("SHARED_HELD_REMOVE_FOCUS",JSON.stringify({width,mode,before,after}));
+ assert.deepEqual(posts.filter(r=>r.op==="remove-media").map(r=>r.body),[{id,event_id:9,confirm:true}]);
+ assert.ok(await (mode==="visible"?tab:close).evaluate(e=>e===document.activeElement)&&after.full&&after.hit,JSON.stringify(after));
 });

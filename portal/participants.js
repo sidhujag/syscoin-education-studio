@@ -493,6 +493,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     main=detail=overview=directoryVersion=null;directoryNames.clear();directoryNameFields=null;directoryMembers.clear();channelLabels.clear();taskMarks.clear();stack=[];menu=false;pages=[];wanted=[];
     drafts.clear();checkingDrafts=false;input.value="";
     for(const el of [root,base,side,identity,list,notice])el.replaceChildren();
+    notice.removeAttribute("tabindex");
     window.removeEventListener("beforeunload",warning);
     compact.removeEventListener("change",layout);
     detailOnly.removeEventListener("change",handoffDetailFocus);
@@ -1861,9 +1862,15 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       next=cursor?await api("channel-list",null,"&before="+encodeURIComponent(cursor)):await api("channel-list");
     }catch(error){
       if(serial!==readNumber||!isCurrent(visit))return;
+      const active=document.activeElement,owned=root.contains(active),reveal=owned&&elementPlacement(active)?.full;
       closePreview();
       if([401,403].includes(error.status)){
         clear();root.append(notice);notice.textContent="This workspace is unavailable.";
+        // Only the retired workspace's current keyboard stop belongs to
+        // this terminal notice. A newer outside focus remains current.
+        if(owned&&document.activeElement===document.body){
+          notice.tabIndex=-1;focusNavigation(notice,!!reveal);
+        }
       }else if(!notice.querySelector("button")){
         // Keep the same retry through failed polls. The warning takes
         // space from the panes and can clip a previously visible control.

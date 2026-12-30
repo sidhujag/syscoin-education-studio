@@ -30097,6 +30097,95 @@ for(const width of [320,1180])test("History pager removal · empty older page re
   assert.equal(reads.filter(op=>op==="briefing").length,before+2);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["unrelated Work","changed thread","Work page fallback","History reopen"])test("History native selected preview · "+mode+" at "+width,async t=>{
+ const {p,threads,items,project,data,handlers,posts,reads}=await passiveCurrentBriefing(t,width);
+ let collapse=false;
+ if(mode==="Work page fallback"){
+   data.more_projects=true;
+   handlers.briefing=(_,before,job,q)=>Number(q.get("project_page")||1)===2?{...data,items:collapse?[]:[{...items[0],id:99,title:"Older project"}],more_projects:false}:data;
+   await passiveBriefingTick(p);
+   const more=p.locator("#show-more");await p.waitForFunction(()=>{const b=document.getElementById("show-more");return !b.hidden&&b.textContent==="More projects";});await more.press("Enter");
+   await p.locator('#initiatives [data-key="Project-99"]').waitFor();assert.equal(await p.locator("#initiatives-title").innerText(),"Work updates · page 2");
+ }
+ await p.setViewportSize({width,height:480});
+ const previewText="Fictional current preview words";
+ threads[0].preview=previewText;await passiveBriefingTick(p);await enterHistory(p);
+ const row=p.locator('#conversations [data-thread="dm:eng"]'),preview=row.locator(".copy small");await preview.waitFor();
+ assert.equal(await preview.textContent(),previewText);await preview.scrollIntoViewIfNeeded();
+ const glyphs=await preview.evaluate(e=>{const n=e.firstChild,r=new Range(),rect=i=>{r.setStart(n,i);r.setEnd(n,i+1);const b=r.getBoundingClientRect();return {x:b.left,y:b.top+b.height/2,right:b.right,hit:e.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2))}};return {first:rect(0),last:rect(8),style:getComputedStyle(e).userSelect};});
+ assert.ok(glyphs.first.hit&&glyphs.last.hit&&Math.abs(glyphs.first.y-glyphs.last.y)<1,JSON.stringify(glyphs));
+ await p.evaluate(()=>{window.historyDrag=[];for(const type of ["pointerdown","pointerup","pointermove"])document.addEventListener(type,e=>historyDrag.push({type,trusted:e.isTrusted,buttons:e.buttons}),{capture:true});});
+ await p.mouse.move(glyphs.first.x+.5,glyphs.first.y);await p.mouse.down();await p.mouse.move(glyphs.last.right-.5,glyphs.last.y,{steps:10});t.after(()=>p.mouse.up().catch(()=>{}));
+ const select=()=>preview.evaluate(el=>{const s=getSelection();return {text:s.toString(),owns:el.contains(s.anchorNode)&&el.contains(s.focusNode),range:s.rangeCount,open:document.getElementById("chat-history").open,focus:document.activeElement?.id||document.activeElement?.dataset?.thread,scroll:document.getElementById("chat-history").scrollTop};});
+ const before=await select(),input=await p.evaluate(()=>historyDrag);console.log("HISTORY_DRAG_BEFORE",JSON.stringify({width,glyphs,before,pointer:input}));
+ assert.ok(before.owns&&before.text.includes("Fictional")&&before.range===1&&before.open&&input.some(x=>x.type==="pointermove"&&x.buttons===1&&x.trusted),JSON.stringify(before));
+ const oldRow=await row.elementHandle(),oldPreview=await preview.elementHandle(),count=reads.filter(op=>op==="briefing").length;
+ if(mode==="unrelated Work"){items[0].title="Fresh unrelated Work title";items[0].revision=2;}
+ else if(mode==="Work page fallback")collapse=true;
+ else if(mode==="changed thread")threads[0].preview="Replacement current preview";
+ if(mode==="History reopen"){
+   await p.mouse.move(5,5);await p.mouse.up();await p.keyboard.press("Escape");await p.locator("#chat-history").waitFor({state:"hidden"});
+   assert.equal(await oldRow.evaluate(e=>e.isConnected),false);await enterHistory(p);
+ }else await passiveBriefingTick(p);
+ if(mode==="unrelated Work")await project.getByText("Fresh unrelated Work title",{exact:true}).waitFor({state:"attached"});
+ else if(mode==="Work page fallback"){await project.waitFor({state:"attached"});assert.equal(await p.locator("#initiatives-title").innerText(),"Work updates");}
+ else if(mode==="changed thread")await preview.getByText("Replacement current preview",{exact:true}).waitFor();
+ await preview.waitFor();
+ const after=await select(),identity={row:await oldRow.evaluate(e=>e.isConnected),preview:await oldPreview.evaluate(e=>e.isConnected)};
+ console.log("HISTORY_DRAG_AFTER",JSON.stringify({width,before,after,identity,reads:reads.filter(op=>op==="briefing").length-count,posts}));
+ assert.equal(reads.filter(op=>op==="briefing").length,count+(mode==="Work page fallback"?2:1));assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+ if(mode!=="History reopen"){await p.mouse.move(5,5);await p.mouse.up();}
+ if(mode==="unrelated Work"||mode==="Work page fallback")assert.ok(identity.row&&identity.preview&&after.owns&&after.text===before.text&&after.open,JSON.stringify({before,after,identity}));else {assert.ok(!identity.row&&!identity.preview&&!after.owns&&!after.text.includes("Fictional")&&after.open,JSON.stringify({before,after,identity}));assert.equal(await preview.textContent(),mode==="History reopen"?previewText:"Replacement current preview");}
+});
+
+
+for(const width of [320,1180])for(const newer of [false,true])
+test("History passive recovery · "+(newer?"newer focus":"retired focus")+" at "+width,async t=>{
+  const {p,items,data,handlers,posts,reads}=await passiveCurrentBriefing(t,width);
+  let collapse=false,fail=false;
+  data.more_projects=true;
+  handlers.briefing=(_,before,job,q)=>Number(q.get("project_page")||1)===2?
+    {...data,items:collapse?[]:[{...items[0],id:99,title:"Older project"}],more_projects:false}:
+    fail?{status:503,error:"Unavailable"}:data;
+  await passiveBriefingTick(p);await p.locator("#show-more").press("Enter");
+  await p.locator('#initiatives [data-key="Project-99"]').waitFor();
+  await p.setViewportSize({width,height:420});await enterHistory(p);
+  const row=p.locator('#conversations [data-thread="dm:eng"]'),retry=p.locator("#history-retry");
+  await row.waitFor();await row.focus();
+  collapse=true;fail=true;await passiveBriefingTick(p);await retry.waitFor();
+  const focused=b=>b.evaluate(e=>e===document.activeElement);
+  assert.ok(await focused(retry));
+  const target=newer?p.locator("#history-close"):p.locator('#chat-filter [aria-pressed="true"]');
+  if(newer)await target.focus();
+  fail=false;await passiveBriefingTick(p);await row.waitFor();
+  assert.equal(await retry.count(),0);assert.ok(await focused(target));
+  assert.ok(await target.evaluate(e=>{const r=e.getBoundingClientRect();
+    return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("History passive recovery after failed Work page fallback at "+width,async t=>{
+ const {p,threads,items,project,data,handlers,posts,reads}=await passiveCurrentBriefing(t,width);
+ let collapse=false,fail=false;
+ data.more_projects=true;
+ handlers.briefing=(_,before,job,q)=>Number(q.get("project_page")||1)===2?
+   {...data,items:collapse?[]:[{...items[0],id:99,title:"Older project"}],more_projects:false}:fail?{status:503,error:"Unavailable"}:data;
+ await passiveBriefingTick(p);await p.waitForFunction(()=>{const b=document.getElementById("show-more");return !b.hidden&&b.textContent==="More projects";});
+ await p.locator("#show-more").press("Enter");await p.locator('#initiatives [data-key="Project-99"]').waitFor();
+ assert.equal(await p.locator("#initiatives-title").innerText(),"Work updates · page 2");
+ await enterHistory(p);const row=p.locator('#conversations [data-thread="dm:eng"]');await row.waitFor();
+ const old=await row.elementHandle(),count=reads.filter(op=>op==="briefing").length;
+ collapse=true;fail=true;await passiveBriefingTick(p);
+ const retry=p.locator("#history-retry");await retry.waitFor({timeout:4000});
+ assert.equal(await old.evaluate(e=>e.isConnected),false);assert.equal(await row.count(),0);
+ assert.equal(reads.filter(op=>op==="briefing").length,count+2);const failed=await retry.elementHandle();
+ fail=false;await passiveBriefingTick(p);await project.waitFor({state:"attached"});
+ assert.equal(await p.locator("#initiatives-title").innerText(),"Work updates");
+ await row.waitFor({timeout:4000});assert.equal(await row.locator(".copy small").textContent(),threads[0].preview);
+ assert.equal(await failed.evaluate(e=>e.isConnected),false);assert.equal(await retry.count(),0);
+ assert.equal(reads.filter(op=>op==="briefing").length,count+3);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const mode of ["visible","clipped","offscreen"])
 test("History passive row removal · "+mode+" reader viewport at "+width,async t=>{
   const {p,open,handlers,reads,posts}=await chatDesk(t,width,{wheel:true});

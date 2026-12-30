@@ -801,6 +801,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const markers=identitySuffixes(discussions,d=>d.name,d=>"Message #"+d.id);
     return discussions.map(({id,room,name})=>({id,room,label:line(name,markers.get(id))}));
   }
+  const taskAnchorFractions=new WeakMap();
   function renderInfo(){
     const {el,type,id,key}=this;
     const person=member(id),item=task(key),group=type==="people"&&main?.room;
@@ -905,6 +906,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       // Removed/replaced targets and a reader at the top keep the existing
       // position/focus fallback.
       const anchors=new Map(),retained=new Set(rows);
+      // Native scrollTop can round a fractional row movement. Carry only
+      // that remainder through the same parked reader and same aperture;
+      // a real scroll, different focus, page or geometry starts afresh.
+      const aperture=()=>{const r=current.getBoundingClientRect();return [innerWidth,innerHeight,current.clientWidth,current.clientHeight,r.top,r.bottom].join("/");};
+      const priorFraction=taskAnchorFractions.get(current),beforeAperture=aperture();
+      taskAnchorFractions.delete(current);
       if(owned&&!visibleFocus&&offset>0&&retained.has(active)){
         const top=Math.max(0,b.top+current.clientTop),bottom=Math.min(innerHeight,b.top+current.clientTop+current.clientHeight);
         for(const row of current.children){
@@ -922,7 +929,14 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       current.scrollTop=offset||0;
       if(anchors.size){
         const moves=[...anchors].map(([row,top])=>row.getBoundingClientRect().top-top).sort((a,b)=>a-b);
-        current.scrollTop+=moves[Math.floor(moves.length/2)];
+        const base=current.scrollTop,afterAperture=aperture();
+        const carry=priorFraction?.active===active&&priorFraction.scroll===offset&&base===offset&&
+          priorFraction.aperture===beforeAperture&&afterAperture===beforeAperture?priorFraction.residual:0;
+        const ideal=base+moves[Math.floor(moves.length/2)]+carry,max=Math.max(0,current.scrollHeight-current.clientHeight);
+        const bounded=Math.max(0,Math.min(max,ideal));current.scrollTop=bounded;
+        const actual=current.scrollTop,residual=ideal-actual;
+        if(ideal===bounded&&actual>0&&actual<max&&Math.abs(residual)<=1)
+          taskAnchorFractions.set(current,{active,scroll:actual,aperture:afterAperture,residual});
       }
       if(owned&&[active,document.body].includes(document.activeElement)){
         const target=rows.find(row=>row.dataset.anchor===active.dataset.anchor)||el.querySelector("#ph-current");

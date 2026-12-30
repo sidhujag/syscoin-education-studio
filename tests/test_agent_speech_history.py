@@ -60,8 +60,11 @@ class Speech(TestCase):
                 self.assertNotIn(other,[r["id"] for r in expected])
                 w.wake()
                 memory=w.packet()["your_memory"]
-                rows=memory.get("recent_dialogue",[])+memory.get("your_previous_replies",[])
-                self.assertEqual(sorted((r["id"],r["text"],r.get("quoted")) for r in rows),[(r["id"],r["text"],r.get("quoted")) for r in expected])
+                rows=memory.get("recent_dialogue",[])
+                self.assertNotIn("your_previous_replies",memory)
+                self.assertEqual([(r["id"],r["text"],r.get("quoted")) for r in rows],[(r["id"],r["text"],r.get("quoted")) for r in expected])
+                self.assertEqual([r["speaker"] for r in rows],["owner","you","owner","you"])
+                self.assertEqual([r["basis"] for r in rows],["participant statement","your past words only"]*2)
                 unquoted=w.ask(query)
                 prior=context(unquoted)["earlier"]
                 self.assertIn(event,[r["id"] for r in prior])

@@ -8,6 +8,7 @@ from studio.agent import Agent
 from studio import agent_inference, agent_iterative, agent_recall, agent_store, client_agentmail
 from tests import test_agent_mail_one_brain as mail
 from tests.borrowed_fixture import setup_fixture
+from tests.native_work_fixture import NativeMemoryFixture
 
 
 class MailLinks(TestCase):
@@ -95,7 +96,7 @@ class MailLinks(TestCase):
         def choose(route,prompt,**kw):
             kw["before_post"]()
             return json.dumps(dict(action="reconsider",text=selector,next="keep",reflection=mail.lesson("",""))),(40,12)
-        with patch.object(mail.agent_models,"complete",side_effect=choose):
+        with patch.object(mail.agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose):
             self.assertEqual(self.agent.run(goal=goal,steps=1)["state"],"ready")
         def answer(route,prompt,**kw):
             item,=[v["record"] for v in json.loads(prompt)["your_memory"]["reminders"] if v.get("kind")=="history"]
@@ -104,7 +105,7 @@ class MailLinks(TestCase):
                 self.agent.mailbox.read(purpose=mail.PURPOSE)
             kw["before_post"]()
             return json.dumps(dict(action="answer",text="Reviewed.",next="keep",reflection=mail.lesson("",""))),(40,12)
-        with patch.object(mail.agent_models,"complete",side_effect=answer) as model:
+        with patch.object(mail.agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=answer) as model:
             with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("After inference")):
                 with self.assertRaisesRegex(RuntimeError,"After inference"):
                     self.agent.run(goal=goal,steps=1)

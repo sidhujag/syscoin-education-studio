@@ -12,6 +12,7 @@ from tests.activity_fixture import track_activity_reporters
 from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_worker_mail, test_agent_memory_mail
 from tests.test_agent_mail_context import decision
+from tests.native_work_fixture import NativeMemoryFixture, actual_functions
 
 
 ANSWER = "The build can be reviewed."
@@ -32,7 +33,7 @@ class ReceiptChecks:
             getattr(agent.path,"file",agent.path)==file)
         f.private_model()
         agent_arrival.call(f.a, "status", {}, f.p.exchange)
-        self.model = self.enterContext(patch.object(agent_models, "complete",
+        self.model = self.enterContext(patch.object(agent_models, "complete", new_callable=NativeMemoryFixture,
             return_value=test_agent_memory_mail.offer(ANSWER, lesson=LESSON)))
 
     def cold(self):
@@ -228,9 +229,10 @@ class ReceiptChecks:
         attempted=[]
         result=self.wake(send=lambda packet:self.intercept_lookup(attempted,packet))
         self.assertEqual(result,"failed")
-        actions=self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"]
-        self.assertFalse({"worklog","task","search","thread","resources","apps"} & set(actions))
-        self.assertIn("history",actions)  # typed local memory, not a Studio read
+        functions=actual_functions(self.model.call_args.kwargs)
+        self.assertFalse({"read_worklog","read_task","search_conversations","read_conversation",
+                          "list_resources","search_apps","read_studio_history"} & functions.keys())
+        self.assertIn("local_recall",functions)  # typed local memory, not a Studio read
         self.assertFalse(attempted)
         self.assertFalse(self.optional_lookups())
         self.assertFalse(any(r["action"]=="deliver" for r in self.f.p.sent))

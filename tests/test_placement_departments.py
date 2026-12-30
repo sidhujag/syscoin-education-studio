@@ -4,6 +4,7 @@ from io import StringIO
 import json
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,actual_functions
 
 from studio import agent_arrival, agent_models, agent_peers, agent_placement, org_formation, org_grants
 from studio import org_shared_work, org_store as store, org_team_plan, org_roster, org_knowledge
@@ -83,7 +84,7 @@ class Departments(TestCase):
                                                 "--calls", "1", "--approve", "--review"]), 0)
         self.assertTrue(json.loads(out.getvalue())["standing"])
         self.assertNotIn("planned_departments", team.preview()["packet"]["rules"])
-        with patch.object(agent_models, "complete") as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture) as model:
             self.assertEqual(agent_placement.idle(team.agent, team.exchange), "idle")
             with team.db() as db:
                 org_team_plan.replace(db, PLANNED)
@@ -96,7 +97,7 @@ class Departments(TestCase):
                 packet = json.loads(prompt)
                 self.assertEqual(packet["rules"]["planned_departments"], PLANNED)
                 self.assertEqual(packet["rules"]["sectors"], ["studio", FIRST])
-                self.assertEqual(opts["schema"]["required"], ["placements"])
+                self.assertEqual(actual_functions(opts)["place_members"]["required"], ["placements"])
                 person, = packet["applications"]
                 row = place(person["application"], sector="revision des versions", rank="manager")
                 return json.dumps(dict(placements=[row])), (20, 31)
@@ -121,7 +122,7 @@ class Departments(TestCase):
             person, = json.loads(prompt)["applications"]
             return json.dumps(dict(placements=[place(person["application"])])), (21, 24)
         with patch.object(agent_peers.Client, "placements", old_preview), \
-                patch.object(agent_models, "complete", side_effect=choose) as model:
+                patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose) as model:
             self.assertEqual(agent_placement.idle(team.agent, team.exchange), "completed")
             model.assert_called_once()
         key = agent_arrival.call(member, "status", {}, team.exchange)["member"]
@@ -149,10 +150,10 @@ class Departments(TestCase):
         def choose(route, prompt, **opts):
             packet = json.loads(prompt)
             self.assertEqual(packet["rules"]["sectors"], ["studio"])
-            self.assertEqual(opts["schema"]["properties"]["placements"]["items"]["properties"]["sector"],
+            self.assertEqual(actual_functions(opts)["place_members"]["properties"]["placements"]["items"]["properties"]["sector"],
                              {"type":"string"})
             return json.dumps(chart(packet)), (17, 25)
-        with patch.object(agent_models, "complete", side_effect=choose) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose) as model:
             self.assertEqual(agent_placement.idle(team.agent, team.exchange), "completed")
             model.assert_called_once()
         team.agent = Agent(team.agent.path)

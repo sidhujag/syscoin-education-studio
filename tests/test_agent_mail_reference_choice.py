@@ -9,6 +9,7 @@ from studio import agent_arrival as wire, agent_arrival_mail, agent_mail_outbox,
 from studio.agent import Agent
 from tests import test_agent_iterative_mail_open as mail, test_agent_owner_unified as owner
 from tests.borrowed_fixture import setup_fixture
+from tests.native_work_fixture import actual_functions
 
 
 class MailReferenceChoice(TestCase):
@@ -36,8 +37,13 @@ class MailReferenceChoice(TestCase):
         return agent_arrival_mail.idle(Agent(self.box.slot),send or self.dm.send,mail_tools=True)
 
     def offered(self):
-        options=self.box.model.call_args.kwargs["schema"]["properties"]["text"]["anyOf"]
-        return any("mailbox" in option.get("properties",{}) for option in options)
+        options=self.box.model.call_args.kwargs
+        self.assertIsNone(options["schema"])
+        functions=actual_functions(options)
+        self.assertIn("local_recall",functions)
+        if "mailbox_read" in functions:
+            self.assertEqual(functions["mailbox_read"],agent_mailbox.READ_SCHEMA)
+        return "mailbox_read" in functions
 
     def select(self):
         self.assertEqual(self.wake("history",dict(mailbox=self.box.ident,offset=0)),"ready")

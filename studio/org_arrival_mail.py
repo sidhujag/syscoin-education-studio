@@ -861,6 +861,23 @@ def install(db):
     db.execute("CREATE INDEX IF NOT EXISTS org_arrival_mail_event ON org_arrival_mail(event)")
 
 
+
+def replay_reply_checksums(db, applicant, items):
+    """Supply an existing exact reply identity only to its own signed actor."""
+    own={item["id"]:item for item in items if item.get("sender")==applicant["member"]
+         and type(item.get("reply_to")) is int}
+    if not own or not _installed(db,"org_arrival_mail"):
+        return
+    operations={f"reply:{item['reply_to']}" for item in own.values()}
+    for operation,event,checksum in db.execute("""SELECT operation,event,checksum FROM org_arrival_mail
+        WHERE applicant=%s AND operation IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb))""",
+        (applicant["id"],store.compact(sorted(operations)))):
+        # A group post or handoff may have the same parent and text without
+        # being this exact committed automatic reply.
+        if event in own and operation==f"reply:{own[event]['reply_to']}":
+            own[event]["reply_checksum"]=checksum
+
+
 def preference(db, applicant, target, mode):
     if mode not in ("normal","muted","blocked"):
         raise ValueError("Choose normal, muted or blocked direct messages.")

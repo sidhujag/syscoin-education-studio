@@ -17,6 +17,11 @@ def report(*, requested=False, blocker="Read permission missing.", next_action="
                 intervention=dict(when="Help with the missing permission.",requested=requested))
 
 
+def help_reply(action,title,body):
+    return agent_models.NativeTurn("",dict(id="help-reply",name="board_action",
+        arguments=dict(choice=action,title=title,text=body)))
+
+
 class Progress(TestCase):
     setUp=fixture.Tasks.setUp
     post=fixture.Tasks.post
@@ -36,7 +41,7 @@ class Progress(TestCase):
         agent_initiative.volunteer(self.p.agent,operation="reviews",objective=fixture.placement.GOAL,
                                    focus="Review commitments",calls=calls,transport=self.p.exchange,oversee=oversee)
         self.model=self.enterContext(patch.object(agent_models,"complete",
-            return_value=(json.dumps(dict(action="skip",title="",text="")),(20,10))))
+            return_value=(agent_models.NativeTurn("No board action needed."),(20,10))))
 
     def wake(self):
         return agent_initiative.idle(Agent(self.p.agent.path),self.p.exchange)
@@ -286,12 +291,14 @@ class Progress(TestCase):
         requested=self.update(self.bob,report(requested=True))
         action=f"reply_{self.key}"
         body="I can help locate the permission owner; please share the missing access details."
-        self.model.return_value=json.dumps(dict(action=action,title="Help with access",text=body)),(20,10)
+        self.model.return_value=help_reply(action,"Help with access",body),(20,10)
         self.assertEqual(self.wake(),"ready")
         prompt=self.model.call_args.args[1]
         packet=json.loads(prompt)
         self.assertTrue(packet["team_only"])
         self.assertIn(action,agent_initiative._actions(prompt))
+        board, = (t for t in self.model.call_args.kwargs["functions"] if t["name"]=="board_action")
+        self.assertIn(action,board["parameters"]["properties"]["choice"]["enum"])
         self.assertIn("Help with the missing permission.",prompt)
         member=self.bob.sync()["actor"]
         self.assertEqual(next(c["help_id"] for c in self.view(self.aster)["commitments"]
@@ -305,7 +312,7 @@ class Progress(TestCase):
         self.assertEqual(self.wake(),"waiting")
         self.assertEqual(self.model.call_count,2)
         self.update(self.bob,report(requested=True,blocker="A second permission is missing."))
-        self.model.return_value=json.dumps(dict(action="skip",title="",text="")),(20,10)
+        self.model.return_value=agent_models.NativeTurn("No board action needed."),(20,10)
         self.assertEqual(self.wake(),"ready")
         self.assertEqual(self.wake(),"waiting")
         self.assertEqual(self.model.call_count,3)
@@ -321,7 +328,7 @@ class Progress(TestCase):
         self.assertEqual(self.wake(),"waiting")
         requested=self.update(self.bob,report(requested=True))
         body="I can help find the permission owner."
-        reply=json.dumps(dict(action=f"reply_{self.key}",title="Permission help",text=body)),(20,10)
+        reply=help_reply(f"reply_{self.key}","Permission help",body),(20,10)
         def choose(route,prompt,**kwargs):
             self.assertIn(f"reply_{self.key}",agent_initiative._actions(prompt))
             self.update(self.bob,report(requested=not withdraw,next_action="Compare the second profile."))
@@ -511,7 +518,7 @@ class PersonalProgress(TestCase):
         self.assertEqual(event["progress"],progress)
         self.assertEqual(event["step"],"update")
         self.assertEqual(self.model.call_count,3)
-        self.model.return_value=json.dumps(dict(action="skip",title="",text="")),(30,8)
+        self.model.return_value=agent_models.NativeTurn("No board action needed."),(30,8)
         self.assertEqual(self.wake(),"ready")
         self.assertEqual(self.wake(),"waiting")
         self.assertEqual(self.model.call_count,4)

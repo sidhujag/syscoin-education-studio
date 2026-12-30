@@ -13,6 +13,7 @@ from studio import org_agent_history, org_knowledge, org_store as store, org_voi
 from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_memory_mail as mail, test_independent_voice as calls
 from tests.test_agent_mail_context import decision
+from tests.native_work_fixture import actual_functions
 from tests import test_meet_queue as queue, meet_fixtures as attendance
 
 
@@ -176,7 +177,7 @@ class VoiceMail(TestCase):
         packet=self.worker.packet()
         audience=packet["reply_audience"]
         self.assertEqual(audience,dict(channel="Meet",reference=self.chat()["meet"]["reference"]))
-        self.assertIn("answer_meet",self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"])
+        self.assertIn("reply_meet",actual_functions(self.model.call_args.kwargs))
         self.assertNotIn("delivery",self.worker.c.requests("deliver")[-1])
         with self.p.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_meet_chat WHERE message=%s",(private["id"],)).fetchone())

@@ -32,6 +32,22 @@ class Archive(TestCase):
         instance.setUp()
         return instance
 
+    def assert_compacted(self, rows):
+        for row in rows:
+            self.assertEqual(row["text"],"")
+            if row["proposed"] is None:
+                continue
+            # Source-only alias metadata preserves the original own identity;
+            # no selectors, body, raw effect arguments or pending draft survive.
+            proposal=json.loads(row["proposed"])
+            self.assertEqual(set(proposal),{"own_context","own_reply","mail_compacted"})
+            self.assertIs(proposal["mail_compacted"],True)
+            self.assertIsInstance(proposal["own_context"],dict)
+            alias=proposal["own_reply"]
+            self.assertEqual(set(alias),{"id","stamp"})
+            self.assertTrue(alias["id"].startswith("studio_chat:"))
+            self.assertTrue(agent_arrival._hex(alias["stamp"],64))
+
     def test_terminal_private_answer_keeps_receipt_and_memory_across_restart_and_export(self):
         x = self.fixture(memory.OwnerMemory)
         c = x.c
@@ -51,7 +67,7 @@ class Archive(TestCase):
         x.wake("idle")
         after = runs(c.actor)
         self.assertEqual(audit(after), audit(before))
-        self.assertEqual([(r["text"], r["proposed"]) for r in after], [("", None)])
+        self.assert_compacted(after)
         with c.actor.store() as db:
             delivery, = c.requests("deliver")
             source, checksum, reply = db.execute("SELECT source,checksum,reply FROM arrival_outgoing").fetchone()
@@ -70,7 +86,7 @@ class Archive(TestCase):
             for text in (QUESTION, ANSWER, "Favor concise compiler evidence."):
                 self.assertNotIn(text, path.read_text())
             restored = Agent.restore(Path(folder) / "fresh", path)
-            self.assertEqual(runs(restored), after)
+            self.assertEqual(runs(restored), [dict(row,text="",proposed=None) for row in after])
         x.model.assert_called_once()
 
     def test_held_draft_survives_until_exact_pre_send_recovery(self):
@@ -181,7 +197,7 @@ class Archive(TestCase):
         self.assertEqual(c.wake(cold=True), "idle")
         after = runs(c.actor)
         self.assertEqual(audit(before), audit(after))
-        self.assertEqual([(row["text"], row["proposed"]) for row in after], [("", None)] * 3)
+        self.assert_compacted(after)
         self.assertEqual([row["request_id"].partition(":")[0] for row in after],
                          ["mail-choose", "mail-memory", "mail-memory"])
         self.assertEqual(len(c.requests("deliver")), 1)
@@ -203,6 +219,40 @@ class Archive(TestCase):
                 (delivery["source"], agent_store.digest(delivery), history[-1]["id"]))
             self.assertFalse(db.execute("SELECT 1 FROM agent_pending_insights").fetchone())
         self.assertEqual(c.model.call_count, 3)
+
+    def test_signed_group_replay_identifies_only_exact_reply_operation(self):
+        from studio import agent_chat
+        c=self.fixture(mail.Context)
+        c.actor.memory(enabled=True)
+        thread,event=c.f.group_question()
+        c.model.return_value=mail.decision("answer",ANSWER)
+        def lose(packet):
+            response=c.p.exchange(packet)
+            if packet["action"]=="deliver":
+                raise TimeoutError("Lost exact reply acknowledgment")
+            return response
+        self.assertEqual(c.wake(cold=True,send=lose),"check slot")
+        with c.actor.store() as db:
+            outbox=db.execute("SELECT checksum,reply FROM arrival_outgoing WHERE event=?",(event,)).fetchone()
+            self.assertIsNone(outbox["reply"])
+        # An independent actual group post can repeat the same words and
+        # quote the same parent. It is not the original reply operation.
+        client=agent_chat.Client(c.actor,c.p.exchange)
+        other=client.post(client.get(int(thread.partition(":")[2])),ANSWER,
+                          operation="distinct-signed-post",reply_to=event)["event_id"]
+        replay=[item for item in agent_messages.events(c.actor,c.p.exchange,after=event)["events"]
+                if item.get("sender")==c.f.member and item.get("reply_to")==event]
+        self.assertEqual(len(replay),2)
+        repeated,=[item for item in replay if item["id"]==other]
+        original,=[item for item in replay if item["id"]!=other]
+        self.assertNotIn("reply_checksum",repeated)
+        self.assertEqual(original["reply_checksum"],outbox["checksum"])
+        self.assertEqual(original["text"],repeated["text"])
+        self.assertEqual(agent_messages.catch_up(c.actor,c.p.exchange),"caught_up")
+        with c.actor.store() as db:
+            self.assertIsNone(db.execute("SELECT reply FROM arrival_outgoing WHERE event=?",(event,)).fetchone()[0])
+        self.assertEqual(c.wake(cold=True),"idle")
+        c.model.assert_called_once()
 
     def test_local_history_pages_compact_only_after_delivery(self):
         self._local_pages()
@@ -252,7 +302,7 @@ class Archive(TestCase):
         self._lookup_feeling(True)
 
     def test_local_history_compaction_does_not_sweep_another_turn(self):
-        from studio import agent_inference
+        from studio import agent_inference, agent_recall
         c = self.fixture(mail.Context)
         c.actor.memory(enabled=True)
         with c.actor.store(write=True) as db:
@@ -285,11 +335,38 @@ class Archive(TestCase):
             turn(QUESTION)
         unrelated = runs(c.actor)
         self.assertEqual(len(unrelated), 3)
-        self.assertTrue(all(row["text"] for row in unrelated))
+        self.assertTrue(all(row["text"] or row["proposed"] for row in unrelated))
+        key = "model:" + unrelated[2]["request_id"]
+        with c.actor.store() as db:
+            pin = agent_recall.record_pin(db, key, c.actor, current_work=True)
+            self.assertTrue(pin)
+            first = db.execute("SELECT reference,event,reply,source,checksum FROM arrival_outgoing").fetchone()
+        # Isolate the first turn's own signed replay before creating the
+        # second request. It can replace its paid body with an exact link.
+        self.assertEqual(agent_messages.catch_up(c.actor, c.p.exchange), "caught_up")
+        settled = runs(c.actor)
+        self.assertEqual(settled[:2], unrelated[:2])
+        self.assertEqual(audit(settled), audit(unrelated))
+        before = json.loads(unrelated[2]["proposed"])
+        after = json.loads(settled[2]["proposed"])
+        self.assertEqual(settled[2]["text"], "")
+        self.assertEqual(after["own_context"], before["own_context"])
+        self.assertEqual(after["own_reply"]["stamp"], before["own_reply"]["stamp"])
+        with c.actor.store() as db:
+            self.assertEqual(archive.reply_words(db, c.actor, after["own_reply"]), (ANSWER, True))
+            self.assertEqual(agent_recall.record_pin(db, key, c.actor, current_work=True), pin)
         turn("Please check the other earlier notes.")
         rows = runs(c.actor)
-        self.assertEqual(rows[:3], unrelated)
-        self.assertEqual([(row["text"], row["proposed"]) for row in rows[3:]], [("", None)] * 3)
+        self.assertEqual(rows[:3], settled)
+        self.assertNotEqual(after["own_reply"]["id"], json.loads(rows[-1]["proposed"])["own_reply"]["id"])
+        self.assert_compacted(rows[3:])
+        with c.actor.store(write=True) as db:
+            self.assertEqual(agent_recall.record_pin(db, key, c.actor, current_work=True), pin)
+            self.assertTrue(archive.compact(db, *first))
+            self.assertEqual(agent_recall.record_pin(db, key, c.actor, current_work=True), pin)
+        later = runs(c.actor)
+        self.assert_compacted(later[:3])
+        self.assertEqual(later[3:], rows[3:])
         self.assertEqual(c.wake(cold=True), "idle")
         self.assertEqual(len(c.requests("deliver")), 2)
         self.assertEqual(c.model.call_count, 6)
@@ -304,7 +381,7 @@ class Archive(TestCase):
         x.wake("ready")
         self.assertIn("Magnolia", runs(x.c.actor)[-1]["proposed"])
         x.wake()
-        self.assertEqual([(r["text"], r["proposed"]) for r in runs(x.c.actor)], [("", None)] * 3)
+        self.assert_compacted(runs(x.c.actor))
         with x.c.actor.store() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM arrival_reads WHERE length(evidence)=64").fetchone()[0], 1)
         x.model.side_effect = None
@@ -355,7 +432,14 @@ class Archive(TestCase):
         after = runs(agent)
         self.assertEqual(audit(after[:-1]), audit(pending))
         self.assertEqual([r["text"] for r in after], [""] * len(x.calls))
-        self.assertEqual([json.loads(r["proposed"]) for r in after if r["proposed"]], [dict(operation=operation)])
+        self.assertEqual([json.loads(r["proposed"]) for r in after[:-1] if r["proposed"]], [dict(operation=operation)])
+        self.assert_compacted(after[-1:])
+        answer=json.loads(after[-1]["proposed"])
+        self.assertEqual(answer["own_reply"]["stamp"],agent_store.digest(ANSWER))
+        self.assertNotIn("Coordinate the release.",after[-1]["proposed"])
+        with agent.store() as db:
+            self.assertEqual(archive.reply_words(db,agent,answer["own_reply"]),(ANSWER,True))
+            self.assertEqual(db.serialize().count(ANSWER.encode()),1)
         with x.f.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0], 1)
 
@@ -448,7 +532,7 @@ class Archive(TestCase):
                 self.assertEqual(db.execute("SELECT text FROM agent_model_runs").fetchone()[0], ANSWER)
             archive.compact(db, *exact)
             archive.compact(db, *exact)
-            self.assertEqual(tuple(db.execute("SELECT text,proposed FROM agent_model_runs").fetchone()), ("", None))
+            self.assert_compacted(db.execute("SELECT text,proposed FROM agent_model_runs").fetchall())
             self.assertTrue(db.execute("SELECT blocked FROM arrival_reads").fetchone()[0])
         self.assertEqual(c.wake(cold=True), "idle")
         c.model.assert_called_once()

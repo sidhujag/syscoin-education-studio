@@ -107,18 +107,22 @@ class ResourceContracts(TestCase):
         from studio.agent_resource_turn import _Use
 
         def contract(**entry):
-            guide, schema = _Use({"choice": entry}, {}, {}, 0, 0, "scope").contract()
-            return guide, schema["properties"]["arguments"]
+            offer=_Use({"choice":entry},{},{},0,0,"scope")
+            tool,=offer.native_contract()
+            self.assertEqual(tool["name"],"use_resource")
+            self.assertEqual(tool["parameters"]["properties"]["choice"]["enum"],["choice"])
+            return offer.native_instructions(),tool["parameters"]["properties"]["arguments_json"]
 
         generic = contract(kind="host", server="Host", method="capacity")
         for kind, method in (agent_shared.SANDBOX, agent_shared.STEER, agent_shared.PLAN, agent_shared.INVITE):
             with self.subTest(method=method):
                 self.assertEqual(contract(kind="host", server="Host", method=method), generic)
                 self.assertEqual(contract(method=method), generic)
-                self.assertIn("anyOf", contract(kind=kind, method=method)[1])
+                self.assertNotEqual(contract(kind=kind, method=method)[0],generic[0])
+                self.assertEqual(contract(kind=kind, method=method)[1],generic[1])
         self.assertIn("paid sandbox", contract(kind="local", method="managed_sandbox", paid=True)[0])
         host, _ = agent_shared._offer("launch_workers", "Workers", dict(kind="host"), server="Host")
-        self.assertIn("people", contract(**host)[1]["anyOf"][1]["properties"])
+        self.assertIn("people array",contract(**host)[0])
         for method in ("launch_workers", "plan_departments", "invite", "managed_sandbox",
                        "sandbox_status", "sandbox_steer", "sandbox_cancel", "reference_guides", "calculate"):
             service, _ = agent_shared._offer(method, "Read", dict(kind="service"), server="Host")

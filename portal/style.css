@@ -1331,6 +1331,9 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .learn fieldset label:not(.consent){display:grid;gap:5px}
 .learn fieldset .consent{display:flex;gap:9px;margin:0}
 .learn fieldset button{justify-self:start}
+/* A long native option can extend beyond a correctly sized select in WebKit. */
+#peer-compute fieldset label:has(>select){overflow:clip}
+#peer-compute select:focus-visible{outline-offset:-3px}
 /* Keep the fixed footer when it fits, but retain a readable body and
    native outer scrolling when enlarged text or a short screen cannot fit it. */
 .review-editor{--inset:clamp(16px,4vw,26px);padding:0;overflow:auto;overscroll-behavior:contain;scroll-padding:4px}

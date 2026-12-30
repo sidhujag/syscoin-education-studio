@@ -55979,3 +55979,40 @@ test("CPU passive historical reader · "+width+" "+kind+" "+mode,async t=>{
  else{if(!(kind==="job"&&mode==="removed"))assert.ok(await inspect.isEnabled());assert.ok(await revoke.isEnabled());}
  assert.equal(reads.filter(n=>n==="assembly").length,count+1);assert.deepEqual(posts,[]);
 });
+for(const width of [320,1180])for(const mode of ["SSH input","SSH cancel","provider input","provider check","removal control","current Refresh","newer outside"])
+test("Settings resource expiry retires only current edit focus · "+width+" "+mode,async t=>{
+ const {p,user,inventory,posts,reads}=await resourcesPage(t,{width});p.setDefaultTimeout(10000);
+ await p.setViewportSize({width,height:440});
+ const refresh=p.locator("#resource-refresh"),editor=p.locator("#ssh"),label=p.locator("#ssh-label"),key=p.locator("#compute-key");
+ const opensEditor=mode.startsWith("SSH")||mode==="newer outside";
+ let target=refresh;
+ if(opensEditor){
+  await p.locator("#ssh-open").press("Enter");await label.waitFor();await label.fill("Fictional unsaved server label");
+  target=mode==="SSH cancel"?p.locator("#ssh-cancel"):mode==="newer outside"?p.locator("#prefs"):label;
+ }else if(mode==="provider input"){
+  await key.fill("fictional-unsaved-value");target=key;
+ }else if(mode==="provider check"||mode==="removal control"){
+  const slot=await p.inputValue("#provider");
+  Object.assign(inventory.providers[slot],{configured:true,revision:1,hint:"••••test"});
+  await refresh.click();
+  target=p.locator(mode==="provider check"?"#compute-check":"#compute-remove");await target.waitFor();
+ }
+ await target.focus();await target.scrollIntoViewIfNeeded();
+ const geo=el=>el.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),at=elementPlacement(e),r=at?.rect;
+  return {same:e===document.activeElement,full:!!at?.full,hit:!!r&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),disabled:!!e.disabled};});
+ const before=await geo(target);assert.ok(before.same&&before.full&&before.hit&&!before.disabled,JSON.stringify(before));
+ const prior=await target.elementHandle(),count=reads.filter(op=>op==="resources").length;
+ user.fresh_until=now-1;await p.clock.fastForward(5300);await p.waitForSelector("#reauth");
+ if(opensEditor)await editor.waitFor({state:"hidden"});
+ if(mode!=="newer outside"&&mode!=="current Refresh")await p.waitForFunction(el=>el.disabled||!el.getClientRects().length,prior);
+ const next=mode==="newer outside"?target:refresh,after=await geo(next);
+ console.log("RESOURCE_EXPIRY_FOCUS",JSON.stringify({width,mode,before,after,actual:await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id}))}));
+ assert.ok(after.same&&after.full&&after.hit&&!after.disabled,JSON.stringify(after));
+ assert.ok(await prior.evaluate(e=>e.isConnected));
+ if(opensEditor){
+  assert.ok(await editor.isHidden());assert.equal(await label.inputValue(),"");
+  assert.equal(await p.inputValue("#ssh-key"),"");assert.equal(await p.inputValue("#ssh-phrase"),"");
+ }
+ assert.equal(await key.inputValue(),"");
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="resources").length,count);
+});

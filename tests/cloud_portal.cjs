@@ -12009,6 +12009,102 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["success",
  assert.equal(posts.length,mode==="unknown retry"?2:1);
 });
 
+for(const width of [320,1180])for(const mode of ["unchanged","changed","saved"])test("Learning observation save retains only the newer unchanged study reader · "+mode+" at "+width,async t=>{
+ const {p,inspect,posts,handlers,response,reads}=await learningPage(t,width,"activity");
+ await p.setViewportSize({width,height:340});await inspect("Faster first transfer");await inspect("Add observation");
+ await p.fill('[name=numerator]',"2");await p.fill('[name=denominator]',"10");await p.fill('[name=source_ref]',"cohort-es-04");
+ const submit=p.locator('#experiments button:text-is("Record observation")'),message=p.locator("#experiments .learn-message");
+ await submit.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const held=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning_action=b=>{started.resolve(b);return held.promise;};
+ p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");const body=await started.promise;
+ assert.ok(await message.evaluate(el=>el===document.activeElement));
+ const study=p.locator('#experiments [data-study-id="'+(mode==="saved"?7:8)+'"]'),summary=study.locator(":scope > summary");
+ await summary.focus();if(!await study.evaluate(el=>el.open))await p.keyboard.press("Enter");
+ await summary.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ const state=()=>summary.evaluate(el=>({focused:document.activeElement===el,open:el.parentElement.open,
+   top:el.getBoundingClientRect().top,hit:el.contains(document.elementFromPoint(el.getBoundingClientRect().x+4,el.getBoundingClientRect().top+4))}));
+ const before=await state();assert.ok(before.focused&&before.open&&before.hit,JSON.stringify(before));
+ const count=reads.filter(x=>x==="learning").length,data=response(body);
+ if(mode==="changed")data.studies=data.studies.map(item=>item.id===8?{...item,revision:item.revision+1,reason:"The latest comparison changed."}:item);
+ held.resolve(data);await message.getByText(/Observation recorded/).waitFor();
+ const after=await state();
+ if(mode==="unchanged")assert.ok(after.focused&&after.open&&after.hit&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+ else{
+   assert.ok(!after.open&&!after.focused,JSON.stringify({before,after}));
+   if(mode==="changed"){await summary.click();assert.match(await study.innerText(),/The latest comparison changed/);}
+   else assert.equal(await study.locator("details[open]").count(),0);
+ }
+ assert.deepEqual(posts.map(r=>r.op),["learning_action"]);assert.equal(reads.filter(x=>x==="learning").length,count);
+});
+
+for(const [width,mode] of [[320,"passage"],[1180,"passage"],[320,"departed"],[1180,"newer focus"],[1180,"fractional"]])
+test("Learning unchanged study · preserve exact visible passage "+mode+" at "+width,async t=>{
+ const {p,inspect,posts,handlers,response,reads}=await learningPage(t,width,"activity");
+ await p.setViewportSize({width,height:340});await inspect("Faster first transfer");await inspect("Add observation");
+ await p.fill('[name=numerator]',"2");await p.fill('[name=denominator]',"10");await p.fill('[name=source_ref]',"cohort-es-04");
+ const submit=p.locator('#experiments button:text-is("Record observation")'),message=p.locator("#experiments .learn-message");
+ await submit.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const held=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning_action=b=>{started.resolve(b);return held.promise;};
+ p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");const body=await started.promise;
+ const count=reads.filter(x=>x==="learning").length;
+ const study=p.locator('#experiments [data-study-id="8"]'),summary=study.locator(":scope > summary");
+ const state=()=>study.evaluate(el=>{
+  const summary=el.querySelector(":scope > summary"),r=summary.getBoundingClientRect();
+  const rows=[...el.querySelectorAll(":scope > dl > dt,:scope > dl > dd")].map((e,i)=>{
+    const r=e.getBoundingClientRect();return {i,text:e.textContent,top:r.top,bottom:r.bottom,
+      hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+  });
+  return {focus:document.activeElement===summary,open:el.open,top:r.top,bottom:r.bottom,
+    hit:summary.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY,rows};
+ });
+ let before;
+ try{
+  await summary.focus();if(!await study.evaluate(el=>el.open))await p.keyboard.press("Enter");
+  if(mode==="fractional"){
+    const rule='#experiments [data-study-id="8"] > summary';
+    const style=css=>p.evaluate(css=>{
+      const sheet=new CSSStyleSheet();sheet.replaceSync(css);
+      document.adoptedStyleSheets=[...document.adoptedStyleSheets,sheet];
+    },css);
+    await style(rule+'{font-size:150%;line-height:1.35}');
+    // Real enlarged layout with a fractional lower edge within the existing
+    // half-pixel placement tolerance; do not round the measured geometry.
+    const padding=await summary.evaluate(el=>{
+      const bottom=el.getBoundingClientRect().bottom,frac=bottom-Math.floor(bottom);
+      return parseFloat(getComputedStyle(el).paddingBottom)+(1.25-frac)%1;
+    });
+    await style(rule+'{padding-bottom:'+padding+'px}');
+    await summary.evaluate(el=>scrollBy({top:Math.floor(el.getBoundingClientRect().bottom-innerHeight),behavior:"instant"}));
+  }else{
+    await summary.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+    await p.keyboard.press("PageDown");await p.waitForTimeout(500);
+    if(mode==="departed"||mode==="newer focus")await p.evaluate(mode=>{
+      if(mode==="newer focus")document.querySelector("#experiments > summary").focus({preventScroll:true});
+      scrollTo({top:0,behavior:"instant"});
+    },mode);
+  }
+  before=await state();
+ }finally{held.resolve(response(body));}
+ await message.getByText(/Observation recorded/).waitFor();
+ const after=await state(),marker=before.rows.find(r=>r.hit&&r.top>=0&&r.bottom<=340);
+ const next=marker&&after.rows.find(r=>r.i===marker.i&&r.text===marker.text);
+ console.log("LEARNING_STUDY_PASSAGE",JSON.stringify({width,mode,before:{focus:before.focus,top:before.top,bottom:before.bottom,y:before.y},after:{focus:after.focus,top:after.top,bottom:after.bottom,y:after.y},marker,next}));
+ if(mode==="passage"){
+  assert.ok(before.focus&&before.open&&before.top<0&&marker,JSON.stringify(before));
+  assert.ok(after.focus&&after.open&&next?.hit&&Math.abs(next.top-marker.top)<=1,JSON.stringify({marker,next}));
+ }else if(mode==="fractional"){
+  assert.ok(before.focus&&before.open&&before.hit&&before.bottom>340&&before.bottom<=340.5,JSON.stringify(before));
+  assert.ok(after.focus&&after.open&&after.hit&&Math.abs(after.top-before.top)<=1&&after.bottom<=340.5,JSON.stringify(after));
+ }else if(mode==="departed"){
+  assert.ok(before.focus&&before.open&&before.top>=340&&before.y===0&&!marker,JSON.stringify(before));
+  assert.ok(after.focus&&after.open&&after.top>=340&&after.y===0,JSON.stringify(after));
+ }else{
+  assert.ok(!before.focus&&before.open&&!marker,JSON.stringify(before));
+  assert.ok(!after.focus&&!after.open&&await p.locator("#experiments > summary").evaluate(el=>el===document.activeElement),JSON.stringify(after));
+ }
+ assert.deepEqual(posts.map(r=>r.op),["learning_action"]);assert.equal(reads.filter(x=>x==="learning").length,count);
+});
+
 for(const [width,height] of [[320,240],[1180,240]])for(const mode of ["definite refusal","conflict","offscreen","wheel","wheel return","newer refocus"])test("Learning observation keyboard reader · "+mode+" at "+width+"x"+height,async t=>{
  const {p,handlers,inspect,posts,reads}=await learningPage(t,width,"activity");
  await p.setViewportSize({width,height});await inspect("Faster first transfer");await inspect("Add observation");

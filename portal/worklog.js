@@ -1295,7 +1295,16 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       // and the thread response. Recheck the focused result after both.
       if(checkedChannel&&document.activeElement===status)revealStatus();
       else followStatus(status.querySelector("button"));
+      // A wrapping status shrinks the log before the resize observer runs.
+      // Keep the focused control visible without moving a scrolled-away reader.
+      const active=document.activeElement;
+      const visible=active!==log&&log.contains(active)&&!active.closest(":popover-open")&&elementPlacement(active)?.full;
       status.textContent=message;
+      if(visible){
+        const next=elementPlacement(active);
+        if(next&&next.rect.height<=next.clip.bottom-next.clip.top&&next.rect.bottom>next.clip.bottom)
+          log.scrollTop+=Math.ceil(next.rect.bottom-next.clip.bottom);
+      }
     }
   }
   function clearPage(){

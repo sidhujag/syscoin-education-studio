@@ -17306,8 +17306,8 @@ test("Shared work · reopening in another client retires an earlier pause receip
   assert.equal(posts.length,1);
 });
 
-async function taskChat(t,width=1180,long=false,duplicate=false){
-  const shell=await portal(t,{width});
+async function taskChat(t,width=1180,long=false,duplicate=false,{wheel=false}={}){
+  const shell=await portal(t,{width,wheel});
   const {p,open,handlers}=shell;
   const names={owner:"Owner",eng:"Sam","dev-1":"Alex Reed",coordinator:"Aster"};
   const key="peer:31",title="Reproduce the wallet sync delay on Android";
@@ -17671,8 +17671,8 @@ for(const width of [320,390,1180]){
   });
 }
 // Independent passive Links index probes: no link activation or external requests.
-async function passiveLinkIndex(t,width,mode,{height=760,long=false}={}){
-  const f=await taskChat(t,width),{p,handlers}=f;
+async function passiveLinkIndex(t,width,mode,{height=760,long=false,wheel=false}={}){
+  const f=await taskChat(t,width,false,false,{wheel}),{p,handlers}=f;
   await p.setViewportSize({width,height});await pauseAfterSetup(p);const source=handlers.thread_files;
   const item=(id,url)=>({id,member_id:"eng",created_at:now-id,links:[url]});
   const page=(thread,items,before=0)=>({thread,category:"links",items,before});
@@ -19625,6 +19625,60 @@ async function channelFixture(t,width,live=false,options={}){
   }
   return {...setup,state,enter};
 }
+
+for(const mode of ["DM","channel","discussion"])
+test("Chat · retained message times and day dividers follow a zone change in "+mode,async t=>{
+  if(browser.browserType().name()!=="chromium"){t.skip("Changing the native time zone requires Chromium CDP");return;}
+  const direct=mode==="DM",discussion=mode==="discussion";
+  const fixture=direct?await chatDesk(t,1180):await channelFixture(t,discussion?1180:320);
+  const {p,posts,user}=fixture,cdp=await p.context().newCDPSession(p);
+  const change=timezoneId=>cdp.send("Emulation.setTimezoneOverride",{timezoneId});
+  await change("UTC");
+  user.fresh_until=now+900;user.expires_at=now+3600;
+  await p.clock.setSystemTime((now+120)*1000);
+  const items=direct?[4,5].map(id=>({id,member_id:"coordinator",body:"Note "+id})):fixture.state.roots;
+  items[0].created_at=now-360;items[1].created_at=now+60;
+  if(direct){
+    fixture.handlers.messages=member=>({member,items,directions:{4:{task:1,status:"queued"}}});
+    await fixture.start();await p.click(fixture.aster);
+  }else{
+    await fixture.enter();
+    if(discussion)await p.click("#messages .thread-summary");
+  }
+  const pane=discussion?".discussion-list":"#messages";
+  const first=p.locator(pane+" [data-message='4'] .message-byline > time");
+  await first.waitFor();
+  if(discussion)await p.waitForSelector(".discussion-list [data-message='12']");
+  const draft=p.locator(discussion?"#discussion-draft":"#draft");
+  await draft.fill("Keep this draft");
+  const original=await first.elementHandle(),instant=await first.getAttribute("datetime");
+  const suffix=direct?" · Task #1 · Queued":"";
+  for(const [zone,count,locale] of [["UTC",1],["UTC",1,"fr-FR"],["America/Los_Angeles",2],["Asia/Tokyo",1]]){
+    if(locale){
+      await cdp.send("Emulation.setLocaleOverride",{locale:locale.replace("-","_")});
+      assert.equal(await p.evaluate(()=>Intl.DateTimeFormat().resolvedOptions().locale),locale);
+      await p.clock.fastForward(6500);
+    }else if(zone!=="UTC"){
+      if(zone==="Asia/Tokyo")items.push({id:13,member_id:items[0].member_id,body:"More",created_at:now+90});
+      await change(zone);await p.clock.fastForward(6500);
+      if(zone==="Asia/Tokyo"&&!discussion)await p.waitForSelector("#messages [data-message='13']");
+    }
+    await p.waitForFunction(({pane,suffix})=>[...document.querySelectorAll(pane+" .message-byline > time")].every(el=>{
+      const d=new Date(el.dateTime),label=el.closest("article").dataset.message==="4"?suffix:"";
+      return el.title===d.toLocaleString()&&el.ariaLabel===el.title+label&&
+        el.textContent===d.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})+label;
+    }),{pane,suffix});
+    assert.ok(await original.evaluate((el,iso)=>el.isConnected&&el.dateTime===iso,instant));
+    if(!discussion){
+      const dates=await p.evaluate(()=>[...new Set([...document.querySelectorAll("#messages .message-byline > time")]
+        .map(el=>new Date(el.dateTime).toLocaleDateString([],{month:"short",day:"numeric",year:"numeric"})))]);
+      assert.equal(dates.length,count);
+      assert.deepEqual(await p.locator("#messages .message-day").allTextContents(),dates);
+    }
+    assert.ok(await draft.evaluate(el=>document.activeElement===el&&el.value==="Keep this draft"));
+  }
+  assert.deepEqual(posts,[]);
+});
 
 for(const rail of [true,false])for(const scroll of [false,true])
 test("Chat zoom · "+(rail?"contact":"thread")+(scroll?" respects a reader scroll":" stays visible after Tab"),async t=>{
@@ -56828,7 +56882,19 @@ test(`Community passive viewport · retired reader exact surviving marker ${widt
  assert.ok(initial.focus&&initial.top>=0&&initial.bottom<=340,JSON.stringify(initial));
  let marker;
  if(mode!=="stationary retirement"){
-  await p.evaluate(()=>{window.communityRetireWheel=false;window.communityRetireEnd=false;window.addEventListener("wheel",e=>{if(e.isTrusted)communityRetireWheel=true;},{once:true,capture:true,passive:true});function end(e){if(e.isTrusted&&communityRetireWheel){communityRetireEnd=true;window.removeEventListener("scrollend",end);}}document.addEventListener("scrollend",end,{once:true});});
+  await p.evaluate(y=>{
+    window.communityRetireWheel=false;window.communityRetireEnd=false;
+    window.addEventListener("wheel",e=>{
+      if(e.isTrusted&&e.deltaY>0)window.communityRetireWheel=true;
+    },{once:true,capture:true,passive:true});
+    // The initial scrollIntoView can finish after this listener is armed.
+    // Only consume the completion of the reader's actual downward scroll.
+    document.addEventListener("scrollend",function end(e){
+      if(!e.isTrusted||e.target!==document||!window.communityRetireWheel||scrollY<=y)return;
+      document.removeEventListener("scrollend",end);
+      window.communityRetireEnd=true;
+    });
+  },initial.y);
   await p.mouse.move(width/2,170);await p.mouse.wheel(0,220);
   await p.waitForFunction(y=>window.communityRetireWheel&&window.communityRetireEnd&&scrollY>y,initial.y);
   const chosen=await passiveProjectGeometry(target);assert.ok(chosen.focus&&chosen.bottom<0&&chosen.y>initial.y,JSON.stringify(chosen));
@@ -56970,6 +57036,169 @@ test("Email suggestion · passive Dismiss focus "+mode+" at "+width,async t=>{
  assert.equal(reads.filter(op=>op==="assembly").length,n+1);assert.deepEqual(posts,[]);
 });
 
+for(const [width,height,scale,mode] of [
+  [320,180,2,"retired"],[320,240,3,"retired"],[1180,180,2,"retired"],[1180,240,3,"retired"],
+  ...[[320,180,2],[1180,240,3]].flatMap(([w,h,s])=>["wheel","rebound","programmatic","newer","unchanged"].map(m=>[w,h,s,m]))
+])test("Shared Links · native partial entry retirement "+[width,height,scale,mode].join(" "),async t=>{
+  const {p,tab,state,posts,kept}=await passiveLinkIndex(t,width,"ready",{height,long:true,wheel:mode==="wheel"||mode==="rebound"});
+  const pane=p.locator("#side-shared");
+  await pane.evaluate((el,scale)=>{
+    const es=[el,...el.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));
+    es.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+  },scale);
+  await tab.focus();
+  const placement=()=>p.evaluate(async()=>{
+    const {elementPlacement}=await import("/ui.js"),a=document.activeElement,r=a.getBoundingClientRect(),g=elementPlacement(a),root=document.querySelector("#side-shared"),b=g?.clip;
+    const top=b&&Math.max(r.top,b.top),bottom=b&&Math.min(r.bottom,b.bottom);
+    return {id:a.id,cls:a.className,event:a.closest(".shelf-entry")?.dataset.event,focus:a.matches(":focus-visible"),full:!!g?.full,
+      visible:!!g?.visible,hit:top<bottom&&a.contains(document.elementFromPoint(r.x+r.width/2,(top+bottom)/2)),top:r.top,bottom:r.bottom,clip:b,scroll:root.scrollTop,max:root.scrollHeight-root.clientHeight};
+  });
+  let before;
+  // Reach a later oversized link by actual Tab, no artificial pane scroll.
+  for(let i=0;i<20;i++){
+    await p.keyboard.press("Tab");before=await placement();
+    if(before.cls==="shelf-link"&&Number(before.event)<=75&&before.visible&&before.hit&&!before.full)break;
+  }
+  assert.ok(before?.cls==="shelf-link"&&before.visible&&before.hit&&!before.full&&before.focus,JSON.stringify(before));
+  const event=Number(before.event),old=await p.locator(`.shelf-entry[data-event="${event}"] .shelf-link`).elementHandle();
+  if(mode==="wheel"||mode==="rebound"){
+    const point=await pane.evaluate(el=>{
+      const r=el.getBoundingClientRect();return {x:r.x+r.width/2,y:(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2};
+    });
+    await p.mouse.move(point.x,point.y);
+    await pane.evaluate(el=>{
+      window.sharedPartialWheel=[];
+      el.addEventListener("wheel",e=>{if(e.isTrusted)sharedPartialWheel.push(e.deltaY);},{capture:true,passive:true});
+    });
+    const start=before.scroll;
+    const move=async(delta,want,events)=>{
+      await p.mouse.wheel(0,delta);
+      // Native smooth wheel delivery can outlast the virtual poll clock.
+      // Await the exact displacement and trusted wheel before sampling.
+      await p.waitForFunction(({want,events})=>document.querySelector("#side-shared").scrollTop===want&&
+        JSON.stringify(sharedPartialWheel)===JSON.stringify(events),{want,events});
+    };
+    await move(40,start+40,[40]);
+    if(mode==="rebound")await move(-40,start,[40,-40]);
+    before=await placement();assert.ok(before.event===String(event)&&before.focus&&before.visible&&!before.full,JSON.stringify(before));
+  }else if(mode==="programmatic"){
+    await pane.evaluate(el=>el.scrollTop+=15);const moved=await placement();
+    assert.ok(moved.scroll>before.scroll&&moved.visible&&!moved.full,JSON.stringify(moved));before=moved;
+  }
+  const prior=state.first,read=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="thread_files");
+  if(mode==="newer"){
+    const pending=state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
+    t.after(()=>pending.response.resolve({thread:"dm:eng",category:"links",items:state.rows,before:0}));
+    const tick=p.clock.fastForward(16000);await pending.started.promise;
+    await p.locator("#side-close").focus();
+    state.held=null;state.rows=state.rows.filter(row=>row.id!==event);
+    pending.response.resolve({thread:"dm:eng",category:"links",items:state.rows,before:0});await tick;
+  }else{
+    if(mode!=="unchanged")state.rows=state.rows.filter(row=>row.id!==event);
+    await p.clock.fastForward(16000);
+  }
+  await read;await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  if(mode!=="unchanged")await p.waitForFunction(el=>!el.isConnected,old);
+  const after=await placement();
+  console.log("SHARED_PARTIAL_TAB",JSON.stringify({width,height,scale,mode,before,after}));
+  if(mode==="retired")assert.ok(after.id==="side-shared-page-links"&&after.focus&&after.full&&after.hit,JSON.stringify(after));
+  else if(mode==="newer")assert.equal(after.id,"side-close");
+  else if(mode==="unchanged"){
+    assert.ok(await old.evaluate(el=>el.isConnected&&el===document.activeElement));assert.equal(after.scroll,before.scroll);
+  }else{
+    assert.equal(after.id,"side-shared-page-links");assert.ok(after.focus&&!after.visible&&Math.abs(after.scroll-before.scroll)<=1,JSON.stringify({before,after}));
+  }
+  if(mode!=="newer")assert.equal(state.first,prior+1);
+  assert.deepEqual(posts,[]);await kept();
+});
+
+for(const width of [320,1180])for(const [timezoneId,edited] of [["America/Los_Angeles",false],["Pacific/Kiritimati",true]])test(`Chat · exact thread time across local midnight ${width} ${timezoneId}`,async t=>{
+ const {p,enter,posts,reads,state,user,handlers}=await channelFixture(t,width,false,{timezoneId});
+ // 08:00 UTC is 00:00 in LA and 22:00 in Kiritimati. Keep authority
+ // current in both browser zones while traversing the next civil midnight.
+ const midnight=timezoneId==="America/Los_Angeles"?now:now+7200;
+ user.fresh_until=midnight+300;user.expires_at=midnight+3600;
+ await p.clock.setSystemTime((midnight-90)*1000);
+ for(const [i,x] of [...state.roots,...state.replies].entries())x.created_at=midnight-360+i;
+ const latest=state.replies.at(-1).created_at;
+ state.roots.unshift({id:1,member_id:"eng",body:"Earlier fictional subject",created_at:midnight-180000});
+ state.replies.unshift({id:2,member_id:"eng",body:"Earlier fictional reply",created_at:midnight-179900,reply_to:1});
+ if(edited){const read=handlers.conversation;handlers.conversation=(...args)=>{const data=read(...args);for(const item of data.items)if(item.discussion?.root===4)item.discussion={...item.discussion,edited:true};return data;};}
+ await enter();const summary=p.locator('#messages .thread-summary[data-root="4"]'),stamp=summary.locator("time"),earlier=p.locator('#messages .thread-summary[data-root="1"] time');
+ const expected=await p.evaluate(at=>{const d=new Date(at*1000);return {short:d.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"}),day:d.toLocaleDateString([],{month:"short",day:"numeric"}),today:new Date().toDateString(),reply:d.toDateString()};},latest);
+ assert.equal(expected.today,expected.reply);const prefix=edited?"· Updated ":"· Last reply ";assert.equal(await stamp.innerText(),prefix+expected.short);
+ await summary.locator("..").locator(".message-more").focus();await p.keyboard.press("Tab");assert.ok(await summary.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const original=await summary.elementHandle(),time=await stamp.elementHandle(),old=await earlier.elementHandle(),oldText=await earlier.innerText();
+ await p.evaluate(({time,old})=>{window.dayProbe={recent:0,old:0,text:time.firstChild,datetime:time.dateTime,title:time.title};for(const [node,key] of [[time,"recent"],[old,"old"]])new MutationObserver(records=>dayProbe[key]+=records.length).observe(node,{characterData:true,childList:true,subtree:true});},{time,old});
+ const count=()=>reads.filter(x=>x==="conversation").length;let before=count();await p.clock.fastForward(5500);await p.waitForTimeout(100);assert.ok(count()>before);assert.equal(await p.evaluate(()=>dayProbe.recent+dayProbe.old),0);assert.equal(await stamp.innerText(),prefix+expected.short);
+ before=count();await p.clock.fastForward(120000);await p.waitForFunction(d=>new Date().toDateString()!==d,expected.today);await p.waitForTimeout(100);assert.ok(count()>before);
+ assert.equal(await stamp.innerText(),prefix+expected.day);assert.equal(await earlier.innerText(),oldText);
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));assert.ok(await old.evaluate(el=>el.isConnected));
+ assert.deepEqual(await time.evaluate(el=>({connected:el.isConnected,text:el.firstChild===dayProbe.text,receipt:el.dateTime===dayProbe.datetime&&el.title===dayProbe.title,old:dayProbe.old,recent:dayProbe.recent})),{connected:true,text:true,receipt:true,old:0,recent:1});assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const change of ["zone","locale"])
+test(`Chat · exact thread time across same-day local ${change} change ${width}`,async t=>{
+ if(browser.browserType().name()!=="chromium"){t.skip("Native changing time zone requires Chromium CDP");return;}
+ const {p,enter,posts,reads,state,user,handlers}=await channelFixture(t,width);
+ const cdp=await p.context().newCDPSession(p);
+ const localeOnly=change==="locale",initial=localeOnly?"UTC":"America/Los_Angeles";
+ await cdp.send("Emulation.setTimezoneOverride",{timezoneId:initial});
+ if(localeOnly)await cdp.send("Emulation.setLocaleOverride",{locale:"en_US"});
+ const midnight=now,edited=width===1180;
+ user.fresh_until=midnight+300;user.expires_at=midnight+3600;
+ await p.clock.setSystemTime((midnight-90)*1000);
+ for(const [i,x] of [...state.roots,...state.replies].entries())x.created_at=midnight-360+i;
+ state.roots.unshift({id:1,member_id:"eng",body:"Earlier fictional subject",created_at:midnight-180000});
+ state.replies.unshift({id:2,member_id:"eng",body:"Earlier fictional reply",created_at:midnight-179900,reply_to:1});
+ if(edited){const read=handlers.conversation;handlers.conversation=(...args)=>{const data=read(...args);for(const item of data.items)if(item.discussion?.root===4)item.discussion={...item.discussion,edited:true};return data;};}
+ await enter();const summary=p.locator('#messages .thread-summary[data-root="4"]'),stamp=summary.locator("time"),earlier=p.locator('#messages .thread-summary[data-root="1"] time');
+ const project=()=>p.evaluate(()=>{
+  const day=new Date().toDateString(),{locale,timeZone:zone}=Intl.DateTimeFormat().resolvedOptions();
+  const labels=[...document.querySelectorAll('#messages .thread-summary > time')].map(el=>{
+   const d=new Date(el.dateTime),prefix=el.closest("[data-root]").dataset.root==="4"&&el.textContent.startsWith("· Updated")?"· Updated ":"· Last reply ";
+   return {label:prefix+(d.toDateString()===day?d.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"}):d.toLocaleDateString([],{month:"short",day:"numeric"})),title:d.toLocaleString()};
+  });return {day,zone,locale,labels};
+ });
+ const before=await project();assert.equal(before.zone,initial);
+ if(localeOnly)assert.equal(before.locale,"en-US");
+ await summary.locator("..").locator(".message-more").focus();await p.keyboard.press("Tab");assert.ok(await summary.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const original=await summary.elementHandle(),time=await stamp.elementHandle(),old=await earlier.elementHandle();
+ await p.evaluate(({time,old})=>{window.zoneProbe=[time,old].map(node=>({node,text:node.firstChild,receipt:node.dateTime,changes:[]}));for(const record of zoneProbe)new MutationObserver(records=>record.changes.push(...records.map(r=>r.attributeName||r.type))).observe(record.node,{characterData:true,childList:true,subtree:true,attributes:true});},{time,old});
+ const actual=()=>p.evaluate(()=>[...document.querySelectorAll('#messages .thread-summary > time')].map(el=>({label:el.textContent,title:el.title})));
+ const count=()=>reads.filter(x=>x==="conversation").length;
+ const pulse=async()=>{const prior=count();await p.clock.fastForward(5500);await p.waitForTimeout(100);assert.ok(count()>prior);};
+ assert.deepEqual(await actual(),before.labels);await pulse();
+ assert.deepEqual(await p.evaluate(()=>zoneProbe.map(r=>r.changes)),[[],[]]);
+ if(localeOnly)await cdp.send("Emulation.setLocaleOverride",{locale:"fr_FR"});
+ else await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"Pacific/Honolulu"});
+ const after=await project();assert.equal(after.zone,localeOnly?"UTC":"Pacific/Honolulu");assert.equal(after.day,before.day);
+ assert.equal(after.locale,localeOnly?"fr-FR":before.locale);
+ assert.notDeepEqual(after.labels,before.labels);await pulse();assert.deepEqual(await actual(),after.labels);
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+ assert.deepEqual(await p.evaluate(()=>zoneProbe.map(r=>({retained:r.node.isConnected&&r.node.firstChild===r.text&&r.node.dateTime===r.receipt,changes:r.changes.slice().sort()}))),[{retained:true,changes:["characterData","title"]},{retained:true,changes:localeOnly?["characterData","title"]:["title"]}]);
+ await p.evaluate(()=>zoneProbe.forEach(r=>r.changes.length=0));await pulse();assert.deepEqual(await actual(),after.labels);
+ assert.deepEqual(await p.evaluate(()=>zoneProbe.map(r=>r.changes)),[[],[]]);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test(`Chat · exact thread time stationary across same-zone DST ${width}`,async t=>{
+ const {p,enter,posts,reads,state,user}=await channelFixture(t,width,false,{timezoneId:"America/Los_Angeles"});
+ const transition=Date.UTC(2027,2,14,10)/1000;
+ user.fresh_until=transition+300;user.expires_at=transition+3600;
+ await p.clock.setSystemTime((transition-90)*1000);
+ for(const [i,x] of [...state.roots,...state.replies].entries())x.created_at=transition-360+i;
+ await enter();const summary=p.locator('#messages .thread-summary[data-root="4"]'),stamp=summary.locator("time");
+ const before=await p.evaluate(()=>({date:new Date().toDateString(),offset:new Date().getTimezoneOffset(),zone:Intl.DateTimeFormat().resolvedOptions().timeZone}));
+ await summary.locator("..").locator(".message-more").focus();await p.keyboard.press("Tab");assert.ok(await summary.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const original=await summary.elementHandle(),time=await stamp.elementHandle();
+ await p.evaluate(node=>{window.dstProbe={node,text:node.firstChild,receipt:node.dateTime,title:node.title,label:node.textContent,changes:0};new MutationObserver(records=>dstProbe.changes+=records.length).observe(node,{characterData:true,childList:true,subtree:true,attributes:true});},time);
+ const count=()=>reads.filter(x=>x==="conversation").length,prior=count();await p.clock.fastForward(120000);await p.waitForTimeout(100);assert.ok(count()>prior);
+ const after=await p.evaluate(()=>({date:new Date().toDateString(),offset:new Date().getTimezoneOffset(),zone:Intl.DateTimeFormat().resolvedOptions().timeZone}));
+ assert.equal(after.date,before.date);assert.equal(after.zone,before.zone);assert.notEqual(after.offset,before.offset);
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+ assert.deepEqual(await p.evaluate(()=>({retained:dstProbe.node.isConnected&&dstProbe.node.firstChild===dstProbe.text&&dstProbe.node.dateTime===dstProbe.receipt&&dstProbe.node.title===dstProbe.title&&dstProbe.node.textContent===dstProbe.label,changes:dstProbe.changes})),{retained:true,changes:0});assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const role of ["owner","viewer"])for(const mode of ["stationary","parked","newer","removed"])
 test("Community active project · passive disclosure focus "+[width,role,mode].join(" "),async t=>{
  const {p,open,user,handlers,posts,reads}=await portal(t,{role,width,wheel:mode==="parked"});user.community=true;
@@ -57085,6 +57314,89 @@ for(const width of [320,1180])test("Community active project · newly appearing 
  assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["legal","overlimit","control","trim","nel"])test("Owner decision Unicode draft · "+mode+" at "+width,async t=>{
+ const {p,open,handlers,posts,items,receipt,dialog}=await decisionFixture(t,width);
+ handlers.decision=()=>{if(posts.length===1)return "drop";items.pop();return receipt;};
+ await open("/#activity");
+ const origin=p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true}),field=dialog.locator("textarea"),send=dialog.getByRole("button",{name:"Send decision",exact:true});
+ await origin.press("Enter");await field.waitFor();
+ const qualifier="𐐀".repeat(1184)+" Do not release.",raw=mode==="legal"?"  "+qualifier+"  ":mode==="overlimit"?"a".repeat(1201):mode==="control"?"Keep it internal.\x01 Do not release.":mode==="trim"?"  \ufeffPreserve this direction.\ufeff  ":"\u0085  Preserve this direction.  \u0085";
+ await field.focus();await p.keyboard.insertText(raw);
+ const value=await field.inputValue();
+ if(mode==="overlimit"||mode==="control"){
+   assert.ok(value===raw&&await send.isDisabled(),JSON.stringify({valueLength:value.length,rawLength:raw.length,enabled:await send.isEnabled()}));
+   assert.equal(await field.getAttribute("aria-invalid"),"true");
+   const error=mode==="overlimit"?"Use up to 1200 characters for your answer.":"Use plain text for your answer.";
+   await dialog.getByText(error,{exact:true}).waitFor();
+   await dialog.getByRole("button",{name:"Later",exact:true}).click();await dialog.waitFor({state:"detached"});assert.deepEqual(posts,[]);
+   await origin.press("Enter");await field.waitFor();assert.equal(await field.inputValue(),raw);assert.ok(await send.isDisabled());await dialog.getByText(error,{exact:true}).waitFor();
+   await field.press("ControlOrMeta+a");await p.keyboard.insertText("Hold the build.");
+   assert.ok(await send.isEnabled());assert.equal(await field.getAttribute("aria-invalid"),null);
+   assert.equal(await dialog.getByText(error,{exact:true}).count(),0);assert.deepEqual(posts,[]);
+   await dialog.getByRole("button",{name:"Later",exact:true}).click();await dialog.waitFor({state:"detached"});assert.deepEqual(posts,[]);return;
+ }
+ const expected=mode==="legal"?qualifier:mode==="trim"?"\ufeffPreserve this direction.\ufeff":"Preserve this direction.";
+ assert.ok(await send.isEnabled());
+ await dialog.getByRole("button",{name:"Later",exact:true}).click();await dialog.waitFor({state:"detached"});assert.deepEqual(posts,[]);
+ await origin.press("Enter");await field.waitFor();assert.equal(await field.inputValue(),value);assert.ok(await send.isEnabled());
+ await send.click();await dialog.getByText(/No confirmation/).waitFor();assert.equal(await field.inputValue(),value);
+ assert.equal(posts.length,1);assert.ok(posts[0].body.body===expected&&value===raw,JSON.stringify({mode,authoredPoints:[...raw].length,authoredUnits:raw.length,storedPoints:[...value].length,sentPoints:[...posts[0].body.body].length,sentSuffix:posts[0].body.body.slice(-16),expectedPoints:[...expected].length}));
+ assert.deepEqual(posts[0],{op:"decision",body:{request_id:posts[0].body.request_id,version:7,event_id:13,revision:18,member_id:"eng",work_id:22,work_version:3,body:expected}});
+ await send.click();await dialog.waitFor({state:"detached"});assert.deepEqual(posts,[posts[0],posts[0]]);
+});
+
+for(const [width,height,scale] of [[320,240,3],[1180,240,3]])test("Shared Links · modeled delayed native Tab placement "+width,async t=>{
+  const {p,state,posts,kept}=await passiveLinkIndex(t,width,"ready",{height,long:true});
+  const pane=p.locator("#side-shared"),target=p.locator('.shelf-entry[data-event="75"] .shelf-link'),prior=p.locator('.shelf-entry[data-event="76"] .shelf-jump');
+  await pane.evaluate((el,scale)=>{
+    const es=[el,...el.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));
+    es.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+  },scale);
+  await prior.focus();
+  const start=await target.evaluate(async a=>{
+    const pane=a.closest("#side-shared"),{elementPlacement}=await import("/ui.js");
+    a.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+    const center=pane.scrollTop;pane.scrollTop=center-40;
+    const before=pane.scrollTop,place=elementPlacement(a);
+    window.delayedShelfTab={before,center,trace:[]};
+    document.addEventListener("keydown",e=>{
+      if(e.isTrusted&&e.key==="Tab")delayedShelfTab.trace.push(["down",pane.scrollTop,e.target.className]);
+    },{capture:true,once:true});
+    document.addEventListener("keyup",e=>{
+      if(!e.isTrusted||e.key!=="Tab"||document.activeElement!==a)return;
+      // Chromium settles native Tab before keyup here. Model the delayed
+      // browser default ordering by restoring the exact pre-Tab offset
+      // in capture, then applying that same target's center after keyup.
+      delayedShelfTab.trace.push(["native",pane.scrollTop]);
+      pane.scrollTop=before;delayedShelfTab.trace.push(["pre-keyup",pane.scrollTop]);
+    },{capture:true,once:true});
+    return {before,center,partial:place.visible&&!place.full};
+  });
+  assert.ok(start.partial&&start.center-start.before===40,JSON.stringify(start));
+  await p.keyboard.press("Tab");assert.ok(await target.evaluate(a=>a===document.activeElement&&a.matches(":focus-visible")));
+  const position=await target.evaluate(async a=>{
+    const pane=a.closest("#side-shared"),{elementPlacement}=await import("/ui.js");
+    delayedShelfTab.trace.push(["post-keyup",pane.scrollTop]);
+    a.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+    const place=elementPlacement(a),r=a.getBoundingClientRect(),clip=place.clip;
+    delayedShelfTab.trace.push(["delayed-center",pane.scrollTop]);
+    return {scroll:pane.scrollTop,partial:place.visible&&!place.full,hit:a.contains(document.elementFromPoint(r.x+r.width/2,(Math.max(r.top,clip.top)+Math.min(r.bottom,clip.bottom))/2)),trace:delayedShelfTab.trace};
+  });
+  assert.deepEqual(position.trace[0],["down",start.before,"shelf-jump"]);assert.deepEqual(position.trace[2],["pre-keyup",start.before]);
+  assert.equal(position.scroll,start.center);assert.ok(position.partial&&position.hit,JSON.stringify(position));
+  const old=await target.elementHandle(),count=state.first;
+  state.rows=state.rows.filter(row=>row.id!==75);
+  const read=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="thread_files");
+  await p.clock.fastForward(16000);await read;await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  await p.waitForFunction(el=>!el.isConnected,old);
+  const landing=p.locator('.shelf-tab[data-category="links"]'),after=await landing.evaluate(async a=>{
+    const {elementPlacement}=await import("/ui.js"),r=a.getBoundingClientRect(),g=elementPlacement(a);
+    return {focus:a===document.activeElement&&a.matches(":focus-visible"),full:g.full,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),scroll:a.closest("#side-shared").scrollTop};
+  });
+  console.log("SHARED_DELAYED_TAB_ORDER",JSON.stringify({width,start,position,after}));
+  assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));assert.equal(state.first,count+1);assert.deepEqual(posts,[]);await kept();
+});
+
 for(const width of [320,1180])for(const mode of ["decline","resolve","reopen","withdraw","join","contribute","return","revision","removed-post","removed-project","wheel same","wheel retired","wheel rebound","wheel refocus","newer","newer-pending"])test("Community authorized viewer action passive update "+width+" "+mode,async t=>{
  const {p,user,handlers,open,posts,reads}=await portal(t,{role:"viewer",width,wheel:mode.startsWith("wheel ")});user.community=true;
  const invited=["decline","join"].includes(mode),a={id:901,revision:3,state:invited?"invited":"active",credit:"",first_action:mode==="return"?now-2*86400:now-60,posts:invited||mode==="return"?[]:[{id:71,ticket:51,kind:"question",body:"Fictional first question.",reply:"Fictional reply.",state:"replied",created:now-50}]};
@@ -57108,9 +57420,10 @@ for(const width of [320,1180])for(const mode of ["decline","resolve","reopen","w
  let before=await measure();assert.equal(before.project,"first");assert.ok(before.hit);
  if(mode.startsWith("wheel ")){
    const initial=before.y,move=async delta=>{
-     await p.evaluate(()=>{window.communityActionWheel=[];window.communityActionEnd=[];window.addEventListener("wheel",e=>communityActionWheel.push([e.isTrusted,e.deltaY]),{once:true,capture:true});document.addEventListener("scrollend",e=>communityActionEnd.push([e.isTrusted,scrollY]),{once:true});});
+     await p.evaluate(()=>{window.communityActionWheel=[];window.communityActionEnd=[];window.addEventListener("wheel",e=>communityActionWheel.push([e.isTrusted,e.deltaY]),{once:true,capture:true});window.communityActionEndSample=e=>communityActionEnd.push([e.isTrusted,scrollY]);document.addEventListener("scrollend",communityActionEndSample);});
      const y=(await measure()).y+delta;await p.mouse.move(5,170);await p.mouse.wheel(0,delta);
      await p.waitForFunction(y=>Math.abs(scrollY-y)<=1&&communityActionEnd.some(([trusted,at])=>trusted&&Math.abs(at-y)<=1),y);
+     await p.evaluate(()=>document.removeEventListener("scrollend",communityActionEndSample));
      assert.deepEqual(await p.evaluate(()=>communityActionWheel),[[true,delta]]);
    };
    await move(20);
@@ -57223,4 +57536,128 @@ for(const width of [320,1180])for(const change of ["zone","locale"])test("Commun
  assert.ok(await original.evaluate(e=>!e.isConnected));assert.equal(await box.locator("[name=body]").inputValue(),"Unsent fictional draft.");
  const current=await target.elementHandle();await passiveCommunityPulse(p);assert.ok(await current.evaluate(e=>e.isConnected&&e===document.activeElement));assert.deepEqual(await schedule(),after);
  assert.equal(reads.filter(op=>op==="community").length,n+3);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const [action,mode] of [
+ ["invite","same"],["answer","same"],["revoke","same"],["new","same"],["new","baseline same"],
+ ["answer","revision"],["answer","answered"],["revoke","revision"],["revoke","removed"],
+ ["invite","closed"],["invite","authority"],["new","authority"],["new","baseline retired"],
+ ["answer","newer"],["invite","newer pending"],["answer","wheel same"],["answer","wheel revision"],["answer","wheel refocus"]
+])test("Community authorized owner action passive update "+width+" "+action+" "+mode,async t=>{
+ const {p,user,handlers,open,posts,reads}=await portal(t,{width,wheel:mode.startsWith("wheel ")});user.community=true;
+ const make=(id,n)=>({id,label:"Fictional project "+id,kind:"general",brief:"Fictional owner notes "+id,start:now-100,initial_end:now+604700,end:now+1209500,evidence:[],members:[{id:n,state:"active",revision:2,credit:"Reader",first_action:now-40,returned:0,posts:[{id:n*10,ticket:n,kind:"question",body:"Fictional question "+id,state:"pending",reply:"",source:"",created:now-30}]}]});
+ const projects=[make("first",1),make("second",2)],priorProject={id:"prior",label:"Earlier cohort",kind:"general",brief:"Earlier reading",start:now-1210000,initial_end:now-605200,end:now-400,members:[],evidence:[]};
+ if(mode.startsWith("baseline "))projects.push(priorProject);
+ let can_invite=true,clock=now;
+ const fresh=()=>({owner:true,can_invite,now:clock,projects});handlers.community=fresh;
+ await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),first=panel.locator(action==="new"?':scope > [data-key="new"]':'[data-project="first"]'),summary=first.locator(":scope > summary");
+ await summary.click();if(action==="invite")await first.getByText("Invite one more viewer",{exact:true}).click();
+ const target=first.getByRole("button",{name:action==="invite"||action==="new"?"Invite in Studio":action==="answer"?"Share reply":"Remove invitation",exact:true}).first();
+ const field=action==="invite"||action==="new"?first.locator('input[name="email"]').first():first.locator('textarea[name="body"]').first();
+ const draft=action==="answer"?"Fictional unsent answer":"reader@example.invalid";
+ if(action==="new"){await first.locator('[name="label"]').fill("Fictional new project");await first.locator('[name="brief"]').fill("Fictional unsent description");if(mode.startsWith("baseline "))await first.locator('[name="baseline"]').selectOption("prior");}
+ const previous=action==="revoke"?first.getByRole("button",{name:"Share reply",exact:true}):field;
+ if(action!=="revoke")await field.fill(draft);
+ await previous.focus();await p.keyboard.press("Tab");
+ assert.ok(await target.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+ const old=await target.elementHandle(),measure=()=>p.evaluate(()=>{const e=document.activeElement,r=e.getBoundingClientRect();return {text:e.tagName==="BODY"?"":e.textContent,tag:e.tagName,id:e.id,y:scrollY,project:e.closest("[data-project]")?.dataset.project,hit:r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),focusVisible:e.matches(":focus-visible")};});
+ let before=await measure();assert.ok(before.hit&&before.focusVisible,JSON.stringify(before));
+ if(mode.startsWith("wheel ")){
+   await p.evaluate(()=>{window.ownerWheel=[];window.ownerWheelEnd=[];window.addEventListener("wheel",e=>ownerWheel.push([e.isTrusted,e.deltaY]),{once:true,capture:true});window.ownerWheelEndSample=e=>ownerWheelEnd.push([e.isTrusted,scrollY]);document.addEventListener("scrollend",ownerWheelEndSample);});
+   const y=before.y+20;await p.mouse.move(5,170);await p.mouse.wheel(0,20);
+   await p.waitForFunction(y=>Math.abs(scrollY-y)<=1&&ownerWheelEnd.some(([trusted,at])=>trusted&&Math.abs(at-y)<=1),y);
+   await p.evaluate(()=>document.removeEventListener("scrollend",ownerWheelEndSample));
+   assert.deepEqual(await p.evaluate(()=>ownerWheel),[[true,20]]);
+   if(mode==="wheel refocus"){await p.keyboard.press("Shift+Tab");assert.ok(await previous.evaluate(e=>e===document.activeElement));await p.keyboard.press("Tab");}
+   before=await measure();assert.ok(before.hit&&before.focusVisible);
+ }
+ const outside=p.locator("#work-back"),count=reads.filter(x=>x==="community").length;
+ if(mode==="newer"){await outside.focus();assert.ok(await outside.evaluate(e=>e===document.activeElement));}
+ const pending=mode==="newer pending"?Promise.withResolvers():null,started=pending&&Promise.withResolvers();let tick;
+ if(pending){handlers.community=()=>{started.resolve();return pending.promise;};tick=p.clock.fastForward(23000);await started.promise;await outside.focus();assert.ok(await outside.evaluate(e=>e===document.activeElement));}
+ const other=projects[1].members[0];other.posts.push({id:21,ticket:3,kind:"question",state:"pending",body:"New fictional question",reply:"",source:"",created:now-1});other.revision++;
+ const current=projects[0].members[0];
+ if(["revision","wheel revision","wheel refocus"].includes(mode)){current.posts.push({id:11,ticket:4,kind:"question",state:"pending",body:"Another current question",reply:"",source:"",created:now});current.revision++;}
+ if(mode==="answered"){current.posts[0].state="replied";current.posts[0].reply="An owner answer from another client";current.revision++;}
+ if(mode==="removed")projects[0].members=[];
+ if(mode==="closed")clock=projects[0].initial_end;
+ if(mode==="authority")can_invite=false;
+ if(mode==="baseline retired")projects.pop();
+ if(pending){handlers.community=fresh;pending.resolve(fresh());await tick;}else await passiveCommunityPulse(p);
+ await p.waitForFunction(e=>!e.isConnected,old);
+ const after=await measure();
+ assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
+ if(mode.startsWith("newer"))assert.equal(after.id,"work-back");
+ else if(action==="new"&&["authority","baseline retired"].includes(mode))assert.ok(await panel.getByRole("button",{name:"Refresh projects"}).evaluate(e=>e===document.activeElement),JSON.stringify(after));
+ else if(["revision","answered","removed","closed","authority","wheel revision","wheel refocus"].includes(mode))assert.ok(await summary.evaluate(e=>e===document.activeElement),JSON.stringify(after));
+ else assert.ok(await target.evaluate(e=>e===document.activeElement),JSON.stringify(after));
+ if(["wheel same","wheel revision"].includes(mode))assert.equal(after.y,before.y,JSON.stringify({before,after}));else if(!mode.startsWith("newer"))assert.ok(after.hit&&after.focusVisible,JSON.stringify(after));
+ if(action!=="revoke"&&!["answered","closed","authority"].includes(mode))assert.equal(await field.inputValue(),draft);
+ if(action==="new"&&mode!=="authority"){
+   assert.equal(await first.locator('[name="label"]').inputValue(),"Fictional new project");
+   assert.equal(await first.locator('[name="brief"]').inputValue(),"Fictional unsent description");
+   assert.equal(await first.locator('[name="baseline"]').inputValue(),mode==="baseline same"?"prior":"");
+ }
+});
+
+// A small real reader move can leave a decision fully visible. A passive
+// revision/withdrawal retires its exact keyboard stop, not the reader's place.
+for(const [width,mode] of [...[320,1180].flatMap(width=>["changed","removed","stationary","same","newer"].map(mode=>[width,mode])),[320,"refocus"],[320,"clipped"]])
+test("Team decision · passive retirement after reader gesture "+width+" "+mode,async t=>{
+ const {p,board,ready,question,cards,data,handlers,posts,reads}=await boardDesk(t,width,{wheel:true});
+ const second={...question,id:41,revision:46,title:"Second fictional question"},
+       third={...question,id:42,revision:47,title:"Third fictional question"};
+ Object.assign(data.decisions,{count:3,items:[question,second,third]});
+ await ready();await p.setViewportSize({width,height:480});await pauseAfterSetup(p);
+ await board.locator('[data-board-action="decisions-expand"]').press("Enter");
+ const prior=board.locator('[data-decision-id="42"]'),previous=board.locator('[data-decision-id="41"]'),
+       neutral=p.locator("#team-work"),outside=p.locator("#team-people");
+ await previous.focus();await nextAction(p);
+ await prior.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ const measure=locator=>locator.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();return {
+   focus:el===document.activeElement,keyboard:el.matches(":focus-visible"),full:elementPlacement(el)?.full,
+   hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,y:scrollY};});
+ const start=await measure(prior);assert.ok(start.focus&&start.keyboard&&start.full&&start.hit&&start.y>20,JSON.stringify(start));
+ if(mode!=="stationary"){
+   const delta=mode==="clipped"?380:20,target=Math.min(start.y+delta,await p.evaluate(()=>document.scrollingElement.scrollHeight-innerHeight));
+   await p.evaluate(({delta,target})=>{window.teamRetireWheel=[];window.teamRetireEnd=[];
+     window.addEventListener("wheel",e=>teamRetireWheel.push([e.isTrusted,e.deltaY]),{once:true});
+     // A native focus/scrollIntoView may leave an earlier scrollend queued.
+     // Wait for the document's actual settled wheel, not that earlier event.
+     document.addEventListener("scrollend",e=>{
+       if(e.isTrusted&&e.target===document&&Math.abs(scrollY-target)<=1&&
+          teamRetireWheel.some(([trusted,dy])=>trusted&&dy===delta))
+         teamRetireEnd.push([e.isTrusted,scrollY]);
+     },{capture:true,passive:true});
+   },{delta,target});
+   await p.mouse.move(width/2,240);await p.mouse.wheel(0,delta);
+   await p.waitForFunction(target=>Math.abs(scrollY-target)<=1&&teamRetireEnd.some(([trust,at])=>trust&&Math.abs(at-target)<=1),target);
+   assert.deepEqual(await p.evaluate(()=>teamRetireWheel),[[true,delta]]);
+   assert.notEqual(target,start.y);
+   if(mode==="refocus"){await p.keyboard.press("Shift+Tab");assert.ok(await previous.evaluate(el=>el===document.activeElement));await nextAction(p);}
+ }
+ const chosen=await measure(prior);
+ assert.ok(chosen.focus&&chosen.keyboard&&(mode==="clipped"?!chosen.full:chosen.full&&chosen.hit),JSON.stringify({start,chosen,mode}));
+ const marker=()=>board.evaluate(el=>[...el.querySelectorAll(".team-card,.board-decision")].filter(row=>row!==document.activeElement&&row.dataset.decisionId!=="42").map(row=>({id:row.dataset.decisionId||row.dataset.taskKey,top:row.getBoundingClientRect().top,bottom:row.getBoundingClientRect().bottom})).find(r=>r.bottom>0&&r.top<innerHeight));
+ const anchor=await marker();assert.ok(anchor,JSON.stringify({chosen,anchor}));
+ if(["changed","removed","clipped"].includes(mode))assert.ok(!(await measure(neutral)).full,"Neutral launcher was already visible before the passive read");
+ const count=reads.filter(op=>op==="team-board").length,privateReads=reads.filter(op=>["briefing","conversation","messages","worklog"].includes(op));
+ const original=handlers["team-board"],entered=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve());
+ handlers["team-board"]=async(...args)=>{entered.resolve();await held.promise;return original(...args);};
+ await p.clock.fastForward(5200);await entered.promise;
+ if(mode==="newer"){await outside.focus();assert.ok((await measure(outside)).focus);}
+ if(mode==="removed"){data.decisions.items.splice(2,1);data.decisions.count--;}
+ else if(mode!=="same"){third.revision++;}
+ cards[0].update="Updated progress.";
+ handlers["team-board"]=original;held.resolve();
+ await board.getByText(cards[0].update,{exact:true}).waitFor();await p.waitForSelector("#team-board:not([aria-busy])");
+ const expected=mode==="same"?prior:mode==="newer"?outside:neutral,after=await measure(expected);
+ const retained=await board.evaluate((el,id)=>{const row=[...el.querySelectorAll(".team-card,.board-decision")].find(row=>(row.dataset.decisionId||row.dataset.taskKey)===id);return row&&{top:row.getBoundingClientRect().top,bottom:row.getBoundingClientRect().bottom};},anchor.id);
+ console.log("TEAM_DECISION_READER_RETIRE",JSON.stringify({width,mode,start,chosen,anchor,after,retained}));
+ assert.ok(after.focus,JSON.stringify(after));
+ if(["changed","removed","clipped","same"].includes(mode))assert.ok(retained&&Math.abs(retained.top-anchor.top)<=1,JSON.stringify({anchor,retained,after}));
+ else assert.ok(after.full&&after.hit,JSON.stringify(after));
+ assert.equal(reads.filter(op=>op==="team-board").length,count+1);assert.deepEqual(reads.filter(op=>["briefing","conversation","messages","worklog"].includes(op)),privateReads);
+ assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
 });

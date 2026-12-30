@@ -1359,8 +1359,13 @@ export const localTimestamp=seconds=>new Date(seconds*1000).toLocaleString();
 // Share lazy native short-time formatting for one synchronous reader draw.
 export function shortTimeFormatter(){
   const options={hour:"numeric",minute:"2-digit"};
-  let format;
-  return date=>Number.isFinite(date.getTime())?(format??=new Intl.DateTimeFormat([],options).format)(date):date.toLocaleTimeString([],options);
+  let clock;
+  const current=()=>clock??=new Intl.DateTimeFormat([],options);
+  const format=date=>Number.isFinite(date.getTime())?current().format(date):date.toLocaleTimeString([],options);
+  // Retained rows share the same locale, calendar, hour cycle and zone
+  // as a newly drawn row. The current DST offset is not a format change.
+  format.key=()=>JSON.stringify(current().resolvedOptions());
+  return format;
 }
 export const calendarDate=(seconds,utc=false)=>seconds?new Date(seconds*1000).toLocaleDateString(undefined,{
   month:"short",day:"numeric",year:"numeric",timeZone:utc?"UTC":undefined}):"";

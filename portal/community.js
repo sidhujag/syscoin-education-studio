@@ -93,7 +93,7 @@ function form(title,save){
 export function communityPanel(api){
   const root=$("community"),panel=$("community-panel");
   let account,seq=0,busy=false,last="",retry=null,checked=0;
-  const readingProjects=new WeakSet(),readerRows=new WeakMap(),carriedMotion=new WeakSet(),memberActions=new WeakMap();
+  const readingProjects=new WeakSet(),readerRows=new WeakMap(),carriedMotion=new WeakSet(),projectActions=new WeakMap();
   const baselineContexts=new WeakMap();
   const info=node("p"),readInfo=node("p");
   info.setAttribute("role","status");readInfo.setAttribute("role","status");
@@ -122,7 +122,7 @@ export function communityPanel(api){
   const projectMotion=watchReaderScroll({events:document,scrollEvents:window,focused:()=>{
     if(!account||root.hidden||!root.open||panel.inert)return null;
     const summary=document.activeElement,box=summary?.parentElement;
-    if(memberActions.has(summary)&&panel.contains(summary))return summary;
+    if(projectActions.has(summary)&&panel.contains(summary))return summary;
     return box?.parentElement===panel&&box.dataset.project&&projectSummary(box)===summary?summary:null;
   },position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
   function projectReading(boxes,focused,motionOwner){
@@ -308,10 +308,12 @@ export function communityPanel(api){
       baselineContexts.set(baseline,baselineContext(baseline,projectNames));
     }
     field(f,"Approved viewer email","email",254);
+    projectActions.set(go,{project:project?String(project.id):"",
+      key:JSON.stringify(["invite",project?.id,project?.label,project?.brief]),baseline:f.elements.namedItem("baseline")});
     f.append(go);box.append(f);return box;
   }
   function memberAction(control,p,m,action,post=null){
-    memberActions.set(control,{project:String(p.id),key:JSON.stringify([p.id,m.id,m.revision,action,post?.id])});
+    projectActions.set(control,{project:String(p.id),key:JSON.stringify([p.id,m.id,m.revision,action,post?.id])});
     return control;
   }
   function participation(box,p,m,send,now){
@@ -360,7 +362,7 @@ export function communityPanel(api){
         });
         f.dataset.key="reply-"+post.id+"-"+post.state;
         field(f,"Reply visible to this contributor","body",1200);
-        f.append(go);part.append(f);
+        f.append(memberAction(go,p,m,"answer",post));part.append(f);
       }else if(!owner&&post.state==="replied"){
         const buttons=node("div","buttons");
         buttons.append(memberAction(button("That resolved it",()=>send("resolve",{post:post.id})),p,m,"resolve",post),
@@ -374,7 +376,7 @@ export function communityPanel(api){
         if(confirm("Remove participation, posts, credit and outcomes from this project?"))
           send(owner?"revoke":"withdraw");
       },"quiet");
-      box.append(owner?remove:memberAction(remove,p,m,"withdraw"));
+      box.append(memberAction(remove,p,m,owner?"revoke":"withdraw"));
     }
     return box;
   }
@@ -389,7 +391,7 @@ export function communityPanel(api){
     // Carry a draft only to the same form, topic and audience. The account's
     // whole panel is cleared when the user or permission changes.
     const forms=new Map(),focused=document.activeElement;
-    const action=passiveReader&&document.hasFocus()&&panel.contains(focused)&&memberActions.get(focused);
+    const action=passive&&document.hasFocus()&&panel.contains(focused)&&projectActions.get(focused);
     const actionMoved=action&&(motionOwner===focused||carriedMotion.has(focused));
     const bounds=action&&focused.getBoundingClientRect();
     const actionReveal=action&&!actionMoved&&bounds.top>=0&&bounds.bottom<=innerHeight;
@@ -488,7 +490,10 @@ export function communityPanel(api){
     // action while another project changed. Only its exact current revision
     // can regain focus; changed/removed actions return to a neutral reader.
     if(action&&!root.hidden&&root.open&&document.activeElement===document.body){
-      const same=[...panel.querySelectorAll("button")].filter(b=>memberActions.get(b)?.key===action.key);
+      const same=[...panel.querySelectorAll("button")].filter(b=>{
+        const current=projectActions.get(b);
+        return current?.key===action.key&&current.baseline?.value===action.baseline?.value;
+      });
       const boxes=projectBoxes().filter(box=>box.dataset.project===action.project);
       const target=same.length===1?same[0]:boxes.length===1?projectSummary(boxes[0]):refreshControl();
       restoreFocus(target,document.body,actionReveal);

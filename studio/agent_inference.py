@@ -1310,7 +1310,10 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         if (not isinstance(answer, str) or (not answer.strip() and not native_mode) or _unsafe(answer) or any(k in answer for k in keys)
                 or len(answer.encode()) > 64000 or counts[1] > output_limit):
             raise ValueError
-        state, reason, text = "completed", "", answer.strip()
+        # A literal result is data. Retain it once in the same paid receipt
+        # so retries score the same value without copying it into a proposal.
+        text = answer if native_mode and getattr(personal, "literal_text", False) else answer.strip()
+        state, reason = "completed", ""
     except model.StepError as exc:
         counts = exc.usage
         if accounts and exc.wait:

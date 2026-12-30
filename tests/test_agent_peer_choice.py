@@ -74,6 +74,37 @@ class Decisions(workers.Workers):
             self.assertEqual(agent_inference.receipt(db,agent.actor,row["request_id"])["proposal"],{"action":"answer"})
         self.assertIn("package",str(agent.history("package")))
 
+    def test_exact_answers_use_one_receipt_across_restart_and_accept_explicit_empty_strings(self):
+        values=[" result ","\tα β\n","","  "]
+        self.study(public=False,calls=len(values),batches=0,
+                   cases=[dict(input=str(i),output=v) for i,v in enumerate(values)])
+        pending=iter(values)
+        def answer(route,prompt,**kw):
+            value=next(pending)
+            self.assertIn("submit_study_answer",{f["name"] for f in kw["functions"]})
+            if value.strip():
+                return agent_models.NativeTurn(value),(17,12)
+            return agent_models.NativeTurn("",dict(id="answer",name="submit_study_answer",
+                                                   arguments=dict(value=value))),(17,12)
+        self.models.side_effect=answer
+        with patch.object(work.Study,"finish",side_effect=workers.Interrupted),self.assertRaises(workers.Interrupted):
+            self.tick(0)
+        result=self.finish(0,"package")
+        self.assertEqual(result["answers"],{str(i):v for i,v in enumerate(values)})
+        self.assertEqual(self.models.call_count,len(values))
+        with self.team.reopen(0).store() as db:
+            rows=db.execute("SELECT text,proposed FROM agent_model_runs WHERE state='completed' ORDER BY rowid").fetchall()
+            self.assertEqual([r["text"] for r in rows],values)
+            for row in rows:
+                self.assertNotIn("answer",json.loads(row["proposed"]))
+
+    def test_extra_whitespace_does_not_score_as_an_exact_match(self):
+        self.study(public=False,calls=1,batches=0)
+        self.choose("answer: package ")
+        self.tick(0)
+        self.assertEqual(self.report(0,"package")["answers"],{})
+        self.assertEqual(self.models.call_count,1)
+
     def test_only_explicit_local_reflection_without_answer_waits_without_false_completion(self):
         self.study(public=False,calls=3,batches=0)
         agent=self.team.reopen(0);agent.memory(enabled=True)

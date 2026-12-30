@@ -587,7 +587,14 @@ const noticePageMotion=watchReaderScroll({events:document,scrollEvents:window,fo
   position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
 const noticePanelMotion=watchReaderScroll({events:$("alert"),focused:noticeFocus,
   position:()=>$("alert").scrollTop,limit:()=>Math.max(0,$("alert").scrollHeight-$("alert").clientHeight)});
-const noticeSize=new ResizeObserver(revealNoticeFocus);
+// Defer layout writes until outside ResizeObserver delivery. Coalesce
+// multiple updated boxes; read the current focus and reader motion then.
+let noticeFrame=null;
+const noticeSize=new ResizeObserver(()=>{
+  if(noticeFrame===null)noticeFrame=requestAnimationFrame(()=>{
+    noticeFrame=null;revealNoticeFocus();
+  });
+});
 noticeSize.observe($("workspace-notice"));
 noticeSize.observe($("alert"),{box:"border-box"});
 $("alert").addEventListener("focusin",revealNoticeFocus);

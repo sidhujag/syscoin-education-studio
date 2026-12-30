@@ -849,3 +849,16 @@ for(const width of [320,1180])for(const kind of ["blank","collision"])for(const 
  await page.locator(".ap-json summary").press("Enter");assert.deepEqual(JSON.parse(await page.textContent(".ap-json pre")),data);
  assert.deepEqual(await page.evaluate(()=>actions),["shared","catalog"]);
 });
+
+for(const width of [320,1180])for(const [dir,rtl,value] of [["rtl",false,"Result 5!"],["ltr",true,"مرحبا 12.5!"],["ltr",true,"שלום 10.2!"]])for(const shape of ["facts","list","table"])
+ test("Factual scalar punctuation direction "+[width,dir,value,shape].join(" "),async t=>{
+  const data=shape==="facts"?{observation:value,nested:{count:5}}:shape==="list"?[value,"neutral"]:{columns:["Finding","Count"],rows:[[value,5]]},p=await mount(t,width,{summary:"Fictional measurements",data});
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  const field=p.locator(shape==="facts"?".ap-result>.ap-values>dd":shape==="list"?".ap-result>.ap-items>li":".ap-result tbody td").first();await field.scrollIntoViewIfNeeded();
+  const geometry=await field.evaluate(el=>{const n=el.firstChild,rx=i=>{const r=new Range();r.setStart(n,i);r.setEnd(n,i+1);const a=r.getBoundingClientRect();return {x:a.x,width:a.width,top:a.top,height:a.height,hit:el.contains(document.elementFromPoint(a.x+a.width/2,a.y+a.height/2))}};return {value:el.textContent,first:rx(0),last:rx(n.length-1),bidi:getComputedStyle(el).unicodeBidi,align:getComputedStyle(el).textAlign,dir:getComputedStyle(el).direction}});
+  assert.equal(geometry.value,value);assert.equal(geometry.dir,dir);assert.equal(geometry.align,shape==="table"?"start":"left");
+  assert.ok(geometry.first.width>0&&geometry.last.width>0&&geometry.first.height>0&&geometry.last.height>0&&geometry.first.hit&&geometry.last.hit&&Math.abs(geometry.first.top-geometry.last.top)<1,JSON.stringify(geometry));
+  assert.ok(rtl?geometry.last.x<geometry.first.x:geometry.last.x>geometry.first.x,JSON.stringify(geometry));
+  if(shape==="facts"){const nested=p.locator(".ap-result>.ap-values>dd").nth(1);assert.notEqual(await nested.evaluate(el=>getComputedStyle(el).unicodeBidi),"plaintext");}
+  await p.locator(".ap-json summary").click();assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+ });

@@ -171,11 +171,11 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
         left=Math.max(b.left,clip.left),right=Math.min(b.right,clip.right);
       if(top>=bottom||left>=right||!row.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2)))continue;
       const thread=row.dataset.thread,key=readingMarks.get(row);
-      if(key!==undefined&&rows.filter(el=>el.dataset.thread===thread).length===1)markers.push({thread,key,top:b.top,clipTop:clip.top});
+      if(key!==undefined&&rows.filter(el=>el.dataset.thread===thread).length===1)markers.push({thread,key,top:b.top,clipTop:clip.top,centered:row.contains(document.elementFromPoint((clip.left+clip.right)/2,(clip.top+clip.bottom)/2))});
     }
     return markers;
   }
-  function restoreReadingMarker(rows,markers){
+  function restoreReadingMarker(rows,markers,preferCenter=false){
     const retained=[];
     for(const anchor of markers){
       const matches=rows.filter(row=>row.dataset.thread===anchor.thread);
@@ -189,7 +189,8 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     // Old screen coordinates can then leave an unchanged reading row wholly
     // clipped. Keep the relative window instead when its central exact marker is lost.
     const clip=readingClip(),shift=clip.top-anchor.clipTop;
-    const middle=retained[Math.floor(retained.length/2)].row,r=middle.getBoundingClientRect(),
+    const central=preferCenter&&retained.find(item=>item.anchor.centered);
+    const middle=(central||retained[Math.floor(retained.length/2)]).row,r=middle.getBoundingClientRect(),
       top=Math.max(r.top,clip.top),bottom=Math.min(r.bottom,clip.bottom),
       left=Math.max(r.left,clip.left),right=Math.min(r.right,clip.right);
     if(Math.abs(shift)>1&&(top>=bottom||left>=right||
@@ -320,7 +321,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     notice.hidden=hidden;
     if(!dialog.open||document.activeElement!==active)return;
     if(wasVisible)reveal(prior);
-    else if(markers.length)restoreReadingMarker([...list.querySelectorAll("button[data-thread]")],markers);
+    else if(markers.length)restoreReadingMarker([...list.querySelectorAll("button[data-thread]")],markers,true);
   }
   function update(inbox){
     if(!owner())return;

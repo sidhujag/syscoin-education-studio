@@ -297,8 +297,9 @@ export function sizeChat({resize}){
   const autoFull=()=>desktop.matches&&modal.dataset.side==="knowledge"&&!modal.classList.contains("sized");
   function syncSize(){
     const full=autoFull()||modal.classList.contains("maximized");
-    if(expand.getAttribute("aria-pressed")===String(full))return;
-    expand.setAttribute("aria-pressed",String(full));
+    if(expand.dataset.maximized===String(full))return;
+    // Maximize/Restore names are explicit commands, not a fixed-name toggle.
+    expand.dataset.maximized=String(full);
     expand.dataset.tool=full?"Restore":"Maximize";
     expand.title=expand.ariaLabel=full?"Restore chat":"Maximize chat";
   }

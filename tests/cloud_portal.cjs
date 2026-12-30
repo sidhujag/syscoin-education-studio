@@ -53784,3 +53784,43 @@ for(const width of [820,860])for(const scale of [1,2,3])for(const dir of ["ltr",
  assert.ok(states.every(s=>s.font===13*scale&&s.markFonts.every(f=>f===10*scale)&&s.focus&&s.ring&&s.marks.length===2&&s.marks.every(m=>!m.portrait)&&s.names.map(n=>n.text).join(" ")==="Mo & Wu"&&s.names.every(n=>n.parts.length>0&&n.parts.every(g=>g.full))),JSON.stringify(states));
  assert.ok(posts.every(post=>post.op==="apps"));
 });
+
+for(const width of [320,1180])test("Task linked discussions · exact message references distinguish same visible context "+width,async t=>{
+ const {p,handlers,posts,reads,kept}=await taskChat(t,width),base=handlers.worklog;
+ const prefix="Fictional reading context for the task. ".repeat(8);
+ let items;
+ handlers.worklog=(...args)=>{
+   const data=base(...args);if(!args[3].has("item"))return data;
+   if(!items){const [first,other]=data.links.items;const original={...first,body:prefix+"North"};
+     items=[original,{...original,id:91},{...original,id:92,body:prefix+"South"},other];}
+   return {...data,links:{...data.links,items}};
+ };
+ await p.locator(".linked-task").press("Enter");
+ const scope=p.locator("#side-work"),rows=scope.locator(".task-conversation");await rows.nth(3).waitFor();
+ const observe=()=>rows.evaluateAll(es=>es.map(e=>({source:e.dataset.source,visible:e.textContent,mark:e.querySelector(".task-source-id")?.textContent||"",sample:e.querySelector(".task-sample").textContent})));
+ const before=await observe(),ax=await Promise.all((await rows.all()).map(row=>row.ariaSnapshot()));
+ console.log("TASK_DISCUSSION_EXACT",JSON.stringify({width,before,ax}));
+ assert.deepEqual(before.map(r=>r.source),["dm:eng:81","dm:eng:91","dm:eng:92","group:2:57"]);
+ assert.equal(new Set(ax).size,4,"Each exact linked message needs a distinct accessible name");
+ assert.deepEqual(before.map(r=>r.mark),["Message #81","Message #91","Message #92",""]);
+ assert.equal(before[0].sample,before[1].sample);assert.notEqual(before[1].sample,before[2].sample);
+ for(let i=0;i<3;i++){
+   const row=rows.nth(i),mark=row.locator(".task-source-id");assert.match(ax[i],new RegExp(before[i].mark));
+   await mark.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+   assert.ok(await mark.evaluate(async e=>{
+     const {elementPlacement}=await import("/ui.js"),place=elementPlacement(e),n=e.firstChild,owner=e.closest("button"),r=e.getBoundingClientRect();const glyphs=[];
+     for(let j=0;j<n.length;j++){if(/\s/u.test(n.data[j]))continue;const q=new Range();q.setStart(n,j);q.setEnd(n,j+1);const g=q.getBoundingClientRect();
+       glyphs.push(g.width>0&&g.height>0&&g.left>=Math.max(r.left,place.clip.left)-.5&&g.right<=Math.min(r.right,place.clip.right)+.5&&g.top>=Math.max(r.top,place.clip.top)-.5&&g.bottom<=Math.min(r.bottom,place.clip.bottom)+.5&&owner.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)));}
+     return glyphs.length===n.data.replace(/\s/g,"").length&&glyphs.every(Boolean);
+   }),"Exact message reference must remain physically readable outside the clamped preview");
+ }
+ const chosen=scope.locator('.task-conversation[data-source="dm:eng:91"]');await chosen.focus();
+ assert.ok(await chosen.evaluate(e=>e===document.activeElement));
+ const count=reads.filter(op=>op==="worklog").length;
+ items=[items[1],items[0],items[2],items[3]];
+ await p.clock.fastForward(16000);
+ await p.waitForFunction(()=>document.querySelector("#side-work .task-conversation")?.dataset.source==="dm:eng:91");
+ assert.ok(await chosen.evaluate(e=>e===document.activeElement));assert.equal(await chosen.locator(".task-source-id").textContent(),"Message #91");
+ assert.ok(reads.filter(op=>op==="worklog").length>count);
+ assert.deepEqual(posts,[]);await kept();
+});

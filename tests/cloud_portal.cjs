@@ -1492,6 +1492,33 @@ for(const width of [320,1180])test("Community passive selection · unrelated upd
   assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
   assert.equal(await panel.locator("form,input,textarea,select").count(),0);
 });
+for(const width of [320,1180])for(const dir of ["ltr","rtl"])for(const repair of [false,true])test("Community section heading selection · "+[width,dir,repair].join(" "),async t=>{
+  const {p,projects,panel,posts,reads}=await passiveCommunityRead(t,width);
+  const heading=p.locator("#community > summary");
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  const before=await heading.evaluate((el,repair)=>{
+    if(repair)el.textContent="Old fictional heading";
+    const text=el.firstChild;window.__communitySelectedHeading=text;
+    getSelection().setBaseAndExtent(text,11,text,0);
+    return {text:getSelection().toString(),anchor:getSelection().anchorOffset,focus:getSelection().focusOffset};
+  },repair);
+  assert.equal(before.anchor,11);assert.equal(before.focus,0);assert.equal(before.text.length,11);
+  const count=reads.filter(op=>op==="community").length;
+  projects[0].brief="Unrelated heading selection refresh";
+  await passiveCommunityPulse(p);
+  await panel.getByText("Unrelated heading selection refresh",{exact:true}).waitFor({state:"attached"});
+  const after=await heading.evaluate(el=>({label:el.textContent,same:el.firstChild===window.__communitySelectedHeading,
+    connected:window.__communitySelectedHeading.isConnected,anchor:getSelection().anchorNode===el.firstChild,
+    focus:getSelection().focusNode===el.firstChild,anchorOffset:getSelection().anchorOffset,focusOffset:getSelection().focusOffset,
+    text:getSelection().toString()}));
+  console.log("COMMUNITY_HEADING_SELECTION",JSON.stringify({width,dir,repair,before,after}));
+  assert.equal(after.label,"Community projects");
+  if(repair){assert.equal(after.same,false);assert.equal(after.connected,false);}
+  else{assert.ok(after.same&&after.connected&&after.anchor&&after.focus,JSON.stringify(after));
+    assert.equal(after.anchorOffset,before.anchor);assert.equal(after.focusOffset,before.focus);assert.equal(after.text,before.text);}
+  assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
+  assert.equal(await panel.locator("form,input,textarea,select").count(),0);
+});
 for(const width of [320,1180])for(const mode of ["changed","removed","duplicate","reordered","newer selection"])test("Community passive selection · "+mode+" uses current exact reading identity at "+width,async t=>{
   const {p,projects,panel,summary,handlers,posts,reads}=await passiveCommunityRead(t,width);
   await summary(5).press("Enter");await summary(8).press("Enter");

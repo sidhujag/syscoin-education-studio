@@ -56530,3 +56530,33 @@ for(const [which,width,target] of [["work",840,"#draft"],["work",320,"#messages"
  if(target==="#side-close"||width>840)assert.ok(result.source,JSON.stringify(result));
  else assert.ok(result.hidden&&result.active==="chat-side"&&result.full&&result.hit,JSON.stringify(result));
 });
+
+for(const width of [320,1180])for(const mode of ["retired above marker","stationary retirement","newer focus"])
+test(`Community passive viewport · retired reader exact surviving marker ${width} ${mode}`,async t=>{
+ const {p,projects,panel,summary,posts,reads}=await passiveCommunityRead(t,width,{wheel:true});
+ const target=summary(5),refresh=panel.locator("[data-community-refresh]");
+ await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const initial=await passiveProjectGeometry(target),original=await target.elementHandle(),count=reads.filter(op=>op==="community").length;
+ assert.ok(initial.focus&&initial.top>=0&&initial.bottom<=340,JSON.stringify(initial));
+ let marker;
+ if(mode!=="stationary retirement"){
+  await p.evaluate(()=>{window.communityRetireWheel=false;window.communityRetireEnd=false;window.addEventListener("wheel",e=>{if(e.isTrusted)communityRetireWheel=true;},{once:true,capture:true,passive:true});function end(e){if(e.isTrusted&&communityRetireWheel){communityRetireEnd=true;window.removeEventListener("scrollend",end);}}document.addEventListener("scrollend",end,{once:true});});
+  await p.mouse.move(width/2,170);await p.mouse.wheel(0,220);
+  await p.waitForFunction(y=>window.communityRetireWheel&&window.communityRetireEnd&&scrollY>y,initial.y);
+  const chosen=await passiveProjectGeometry(target);assert.ok(chosen.focus&&chosen.bottom<0&&chosen.y>initial.y,JSON.stringify(chosen));
+  marker=await panel.evaluate(el=>{for(const row of el.querySelectorAll(":scope > [data-project] > summary")){const r=row.getBoundingClientRect();if(r.top>=0&&r.bottom<=innerHeight&&r.width>0&&r.height>0&&row.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))return {id:row.parentElement.dataset.project,text:row.textContent,top:r.top,height:r.height,y:scrollY};}return null;});
+  assert.ok(marker&&Number(marker.id.slice(8))>5,JSON.stringify(marker));
+  if(mode==="newer focus")await panel.locator(`[data-project="${marker.id}"] > summary`).focus();
+ }
+ projects.splice(5,1);await passiveCommunityPulse(p);await target.waitFor({state:"detached"});
+ const active=await p.evaluate(()=>({id:document.activeElement?.dataset,self:document.activeElement?.matches("[data-community-refresh]"),project:document.activeElement?.parentElement?.dataset.project,y:scrollY}));
+ assert.ok(await original.evaluate(el=>!el.isConnected));
+ if(marker){
+  const next=await panel.locator(`[data-project="${marker.id}"] > summary`).evaluate(el=>{const r=el.getBoundingClientRect();return {text:el.textContent,top:r.top,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  console.log("COMMUNITY_RETIRED_MARKER",JSON.stringify({width,mode,initial,marker,active,next}));
+  assert.equal(next.text,marker.text);assert.ok(next.hit,JSON.stringify({marker,next}));
+  if(mode==="retired above marker"){assert.ok(active.self);assert.ok(Math.abs(next.top-marker.top)<=1,JSON.stringify({marker,next,active}));}
+  else assert.equal(active.project,marker.id);
+ }else{const after=await passiveProjectGeometry(refresh);assert.ok(after.focus&&after.top>=0&&after.bottom<=340,JSON.stringify(after));}
+ assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
+});

@@ -152,7 +152,11 @@ def _sources(db, *, titles=False):
     attachments = "SELECT work_id FROM org_projects WHERE work_id IS NOT NULL"
     if _installed(db, "org_chat_update_work"):
         attachments += " UNION SELECT work_id FROM org_chat_update_work"
-    yield f"SELECT 'work:'||id,created_at{title('title')} FROM org_work WHERE id IN ({attachments}) AND (%(who)s='' OR member_id=%(who)s)"
+    # Retired attached revisions cannot produce a current Work card. Filter
+    # their metadata before opening cards, which still recheck every source.
+    yield f"""SELECT 'work:'||w.id,w.created_at{title('w.title')} FROM org_work w
+        WHERE w.id IN ({attachments}) AND (%(who)s='' OR w.member_id=%(who)s)
+        AND NOT EXISTS (SELECT 1 FROM org_work n WHERE n.root=w.root AND n.version>w.version)"""
 
 def cards(db, now, member="", *, before=None, limit=20, search=""):
     if member != "":

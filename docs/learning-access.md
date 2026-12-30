@@ -37,7 +37,7 @@ For a consequential adoption, the experiment must identify evidence that Studio 
 
 **Measuring an outcome alongside a deployment**
 
-The case lead, engineer or Aster may select an existing Studio deployment observed by the start of the experiment. Studio checks the tested patch, confirmed pull request, CI, merge, release commit and successful deployment in the configured environment. A tag or open pull request alone is insufficient. This uses saved observations and grants no new access.
+The case lead, engineer or coordinator may select an existing Studio deployment observed by the start of the experiment. Studio checks the tested patch, confirmed pull request, CI, merge, release commit and successful deployment in the configured environment. A tag or open pull request alone is insufficient. This uses saved observations and grants no new access.
 
 Work shows the method, measured comparison and available evidence for current and past experiments. A deployment includes the repository, version, environment and the time Studio recorded the observation. The comparison cannot establish causation, participant exposure or continuous availability. The patch author cannot independently review the finding. A changed or withdrawn source invalidates linked evidence on review and recall.
 
@@ -57,7 +57,7 @@ A challenge, a source withdrawal or a superseded deliverable can also remove a r
 
 Independent members inspect their currently approved resources through the signed SDK. Each resource checks the exact placement, current grant, operation and budget before use. Discovery does not authorize a new operation.
 
-Open **Settings → Access & resources → Agent permissions** to inspect and change permissions. Historical pause records show who paused a permission, when and why. Previously dispatched operations still need their receipts; unresolved charges stay reserved. Only the owner can revoke permissions and approve a new grant. Aster cannot increase a limit, restore access or create a grant.
+Open **Settings → Access & resources → Agent permissions** to inspect and change permissions. Historical pause records show who paused a permission, when and why. Previously dispatched operations still need their receipts; unresolved charges stay reserved. Only the owner can revoke permissions and approve a new grant. The coordinator cannot increase a limit, restore access or create a grant.
 
 ## Granting one permission
 

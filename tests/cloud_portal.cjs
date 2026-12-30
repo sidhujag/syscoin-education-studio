@@ -53677,3 +53677,110 @@ for(const width of [320,390])for(const scale of [1,2,3])for(const dir of ["ltr",
  assert.ok(results.every(s=>s.body<=s.view&&s.visible.every(b=>b.full&&b.hit&&b.glyphs.length===1)),JSON.stringify(results));
  assert.deepEqual(posts,[]);
 });
+
+for(const [width,height] of [[320,340],[568,320],[1180,340]])test("Independent Work Inbox · status failure preserves focused row "+width,async t=>{
+ const {p,open,handlers,posts,reads}=await inboxFixture(t,width,{wheel:true});
+ const latest=Array.from({length:24},(_,i)=>({thread:"group:"+(i+1),id:100-i,title:"Fictional review "+(i+1),sender:"eng",count:1,kind:"mention"}));
+ handlers.inbox=()=>({unread:latest.length,latest});
+ await open("/#activity");await p.setViewportSize({width,height});await p.locator("#open-inbox").press("Enter");
+ const list=p.locator("#inbox-items"),row=list.locator('[data-thread="group:10"]'),prior=list.locator('[data-thread="group:9"]'),stale=p.locator("#inbox-stale");
+ await row.waitFor();await pauseAfterSetup(p);
+ await prior.focus();await p.keyboard.press("Tab");
+ const geometry=()=>row.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),pl=elementPlacement(e),l=document.querySelector("#inbox-items"),d=document.querySelector("#chat-inbox");return {active:e===document.activeElement,full:pl.full,visible:pl.visible,rect:{top:pl.rect.top,bottom:pl.rect.bottom},clip:{top:pl.clip.top,bottom:pl.clip.bottom},hit:e.contains(document.elementFromPoint(pl.rect.x+pl.rect.width/2,pl.rect.y+pl.rect.height/2)),y:l.scrollTop,outer:d.scrollTop};});
+ let before=await geometry();
+ // Make the previously keyboard-focused choice fully visible at the lower
+ // reading edge, not already clipped, without leaving the native row focus.
+ await row.evaluate(e=>{const l=document.querySelector("#inbox-items"),d=document.querySelector("#chat-inbox"),r=e.getBoundingClientRect(),b=l.getBoundingClientRect();l.scrollTop+=r.bottom-Math.min(b.bottom,d.getBoundingClientRect().bottom-d.clientTop)+4;});
+ before=await geometry();assert.ok(before.active&&before.full&&before.hit,JSON.stringify(before));
+ const old=await row.elementHandle(),base=handlers.briefing;
+ handlers.briefing=()=>({status:503,error:"Synthetic Work unavailable"});
+ await p.clock.fastForward(16000);await stale.waitFor();await p.waitForTimeout(100);
+ const failed=await geometry();
+ console.log("PASS24_INBOX_STALE",JSON.stringify({width,height,before,failed}));
+ assert.ok(await old.evaluate(e=>e.isConnected&&e===document.activeElement));
+ assert.ok(failed.full&&failed.hit,JSON.stringify({before,failed}));
+ // Recovery with unchanged row identities retires the warning.
+ handlers.briefing=base;await p.clock.fastForward(16000);await stale.waitFor({state:"hidden"});
+ const after=await geometry();assert.ok(await old.evaluate(e=>e.isConnected&&e===document.activeElement));assert.ok(after.full&&after.hit,JSON.stringify({before,failed,after}));
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+});
+
+for(const width of [320,1180])test("Independent Work Inbox · reconnect preserves actual wheel reader marker "+width,async t=>{
+ const {p,open,handlers,posts,reads}=await inboxFixture(t,width,{wheel:true});await p.setViewportSize({width,height:340});
+ const latest=Array.from({length:48},(_,i)=>({thread:"group:"+(i+1),id:150-i,title:"Fictional review "+(i+1),sender:"eng",count:1,kind:"mention"}));
+ handlers.inbox=()=>({unread:latest.length,latest});
+ await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#open-inbox");
+ const list=p.locator("#inbox-items"),close=p.locator("#inbox-close"),stale=p.locator("#inbox-stale");
+ assert.ok(await close.evaluate(e=>e===document.activeElement));
+ const point=await list.evaluate(e=>{const r=e.getBoundingClientRect(),d=e.closest("dialog").getBoundingClientRect();return {x:r.x+r.width/2,y:(Math.max(0,r.top,d.top)+Math.min(innerHeight,r.bottom,d.bottom))/2};});
+ await p.evaluate(()=>{window.pass24Wheel=false;window.pass24End=false;const list=document.querySelector("#inbox-items");list.addEventListener("wheel",e=>{if(e.isTrusted)pass24Wheel=true;},{capture:true,passive:true});list.addEventListener("scrollend",e=>{if(e.isTrusted&&pass24Wheel&&list.scrollTop>100)pass24End=true;});});
+ await p.mouse.move(point.x,point.y);await p.mouse.wheel(0,750);await p.waitForFunction(()=>pass24End);
+ const before=await list.evaluate(e=>{const r=e.getBoundingClientRect(),d=e.closest("dialog").getBoundingClientRect(),clip={top:Math.max(0,r.top,d.top),bottom:Math.min(innerHeight,r.bottom,d.bottom)},x=r.x+r.width/2,y=(clip.top+clip.bottom)/2,n=document.elementFromPoint(x,y)?.closest("[data-thread]");return {clip,x,y,thread:n?.dataset.thread,top:n?.getBoundingClientRect().top,scroll:e.scrollTop};});
+ assert.ok(before.thread&&before.scroll>100,JSON.stringify(before));const marker=list.locator('[data-thread="'+before.thread+'"]'),original=await marker.elementHandle();
+ const base=handlers.briefing;handlers.briefing=()=>({status:503,error:"Fictional Work temporarily unavailable"});
+ await p.clock.fastForward(16000);await stale.waitFor();await p.waitForTimeout(100);
+ const inspect=()=>marker.evaluate((e,b)=>{const l=e.closest("#inbox-items"),r=e.getBoundingClientRect(),d=l.closest("dialog").getBoundingClientRect(),lb=l.getBoundingClientRect(),clip={top:Math.max(0,lb.top,d.top),bottom:Math.min(innerHeight,lb.bottom,d.bottom)};return {top:r.top,hit:e.contains(document.elementFromPoint(b.x,b.y)),clip,scroll:l.scrollTop,active:document.activeElement.id};},before);
+ const after=await inspect();console.log("PASS24_INBOX_STALE_MARK",JSON.stringify({width,before,after}));assert.ok(await original.evaluate(e=>e.isConnected));assert.equal(after.active,"inbox-close");assert.ok(before.y>=after.clip.top&&before.y<after.clip.bottom,JSON.stringify({before,after}));
+ assert.ok(after.hit&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+ handlers.briefing=base;await p.clock.fastForward(16000);await stale.waitFor({state:"hidden"});const recovered=await inspect();assert.ok(recovered.hit&&Math.abs(recovered.top-before.top)<=1,JSON.stringify({before,recovered}));assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+});
+
+for(const width of [320,1180])for(const mode of ["top","closed","newer wheel"])test("Independent Work Inbox · reconnect reader control "+mode+" "+width,async t=>{
+ const {p,open,handlers,posts,reads}=await inboxFixture(t,width,{wheel:true});await p.setViewportSize({width,height:340});
+ const latest=Array.from({length:48},(_,i)=>({thread:"group:"+(i+1),id:150-i,title:"Fictional review "+(i+1),sender:"eng",count:1,kind:"mention"}));
+ handlers.inbox=()=>({unread:latest.length,latest});
+ await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#open-inbox");
+ const list=p.locator("#inbox-items"),close=p.locator("#inbox-close"),stale=p.locator("#inbox-stale");
+ const wheel=async delta=>{
+   const prior=await list.evaluate(e=>e.scrollTop);
+   const point=await list.evaluate(e=>{const r=e.getBoundingClientRect(),d=e.closest("dialog").getBoundingClientRect();return {x:r.x+r.width/2,y:(Math.max(0,r.top,d.top)+Math.min(innerHeight,r.bottom,d.bottom))/2};});
+   await list.evaluate((e,{prior,delta})=>{window.pass24Wheel=false;window.pass24End=false;e.addEventListener("wheel",ev=>{if(ev.isTrusted&&Math.sign(ev.deltaY)===Math.sign(delta))pass24Wheel=true;},{once:true,capture:true,passive:true});function finish(ev){if(ev.isTrusted&&pass24Wheel&&Math.abs(e.scrollTop-prior)>100){pass24End=true;e.removeEventListener("scrollend",finish)}}e.addEventListener("scrollend",finish);},{prior,delta});
+   await p.mouse.move(point.x,point.y);await p.mouse.wheel(0,delta);await p.waitForFunction(()=>pass24End);
+ };
+ const mark=()=>list.evaluate(e=>{const r=e.getBoundingClientRect(),d=e.closest("dialog").getBoundingClientRect(),clip={top:Math.max(0,r.top,d.top),bottom:Math.min(innerHeight,r.bottom,d.bottom)},x=r.x+r.width/2,y=(clip.top+clip.bottom)/2,n=document.elementFromPoint(x,y)?.closest("[data-thread]");return {clip,x,y,thread:n?.dataset.thread,top:n?.getBoundingClientRect().top,scroll:e.scrollTop};});
+ const retained=async b=>{const after=await list.locator('[data-thread="'+b.thread+'"]').evaluate((e,b)=>({top:e.getBoundingClientRect().top,hit:e.contains(document.elementFromPoint(b.x,b.y)),active:document.activeElement.id}),b);assert.ok(after.hit&&Math.abs(after.top-b.top)<=1&&after.active==="inbox-close",JSON.stringify({b,after}));};
+ assert.ok(await close.evaluate(e=>e===document.activeElement));
+ if(mode!=="top")await wheel(750);
+ const base=handlers.briefing,started=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve());
+ handlers.briefing=async()=>{started.resolve();await held.promise;return {status:503,error:"Fictional Work temporarily unavailable"};};
+ const tick=p.clock.fastForward(16000);await started.promise;
+ if(mode==="closed"){
+   await p.keyboard.press("Escape");await p.locator("#chat-inbox").waitFor({state:"hidden"});
+   const outside=p.locator("#work-back");await outside.focus();const y=await p.evaluate(()=>scrollY);
+   held.resolve();await tick;await p.waitForFunction(()=>document.querySelector("#alert").dataset.offline==="true");
+   assert.ok(await outside.evaluate(e=>e===document.activeElement));assert.equal(await p.evaluate(()=>scrollY),y);
+ }else{
+   if(mode==="newer wheel")await wheel(260);
+   const selected=await mark();held.resolve();await tick;await stale.waitFor();
+   if(mode==="top"){assert.equal(await list.evaluate(e=>e.scrollTop),0);}
+   else await retained(selected);
+   const y=await list.evaluate(e=>e.scrollTop);
+   // A repeated failure with unchanged notice must not touch the viewport.
+   await p.clock.fastForward(16000);await p.waitForTimeout(100);assert.equal(await list.evaluate(e=>e.scrollTop),y);
+   if(mode==="newer wheel")await wheel(260);
+   const recovery=await mark();handlers.briefing=base;await p.clock.fastForward(16000);await stale.waitFor({state:"hidden"});
+   if(mode==="top")assert.equal(await list.evaluate(e=>e.scrollTop),0);
+   else await retained(recovery);
+ }
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+});
+
+for(const width of [820,860])for(const scale of [1,2,3])for(const dir of ["ltr","rtl"])test("Marker Team owner short identities "+width+" "+scale+" "+dir,async t=>{
+ const {p,ready,board,cards,members,posts}=await boardDesk(t,width,{rasterScreenshot:true});
+ const owners=members.filter(m=>["eng","dev-1"].includes(m.id));owners[0].name="Mo";owners[1].name="Wu";for(const m of owners)delete m.portrait;
+ for(const c of cards){c.assignees=["eng","dev-1"];c.assignee_count=2;}
+ await p.setViewportSize({width,height:760});await pauseBeforeOpen(p,2);await ready();
+ await p.evaluate(d=>document.documentElement.dir=d,dir);
+
+ const states=[];
+ for(const lane of ["ready","working","review","done"]){
+   const card=board.locator('[data-lane="'+lane+'"] .team-card').first();await card.evaluate((e,s)=>{const owner=e.querySelector(".team-owner");owner.style.fontSize=13*s+"px";for(const mark of owner.querySelectorAll(".avatar"))mark.style.fontSize=10*s+"px";},scale);await card.focus();await card.evaluate(e=>e.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"}));
+   const state=await card.evaluate(e=>{const r=e.getBoundingClientRect(),owner=e.querySelector(".team-owner"),faces=owner.querySelector(".team-faces"),b=owner.querySelector("b"),o=owner.getBoundingClientRect(),q=b.getBoundingClientRect(),f=faces.getBoundingClientRect(),full=(g,a)=>g.width>0&&g.height>0&&g.left>=a.left-.5&&g.right<=a.right+.5&&g.top>=a.top-3&&g.bottom<=a.bottom+3;
+     const names=[...b.querySelectorAll("bdi")].map(n=>{const box=n.getBoundingClientRect(),text=n.firstChild,parts=[];for(let i=0;i<text.length;i++){if(!/\S/u.test(text.data[i]))continue;const range=new Range();range.setStart(text,i);range.setEnd(text,i+1);const g=range.getBoundingClientRect();parts.push({text:text.data[i],rect:g.toJSON(),full:full(g,box)&&full(g,q)&&full(g,o)&&full(g,r)&&g.left>=0&&g.right<=innerWidth&&g.top>=0&&g.bottom<=innerHeight&&e.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2))});}return{text:n.textContent,box:box.toJSON(),parts};});
+     return {font:parseFloat(getComputedStyle(owner).fontSize),markFonts:[...faces.querySelectorAll(".avatar")].map(a=>parseFloat(getComputedStyle(a).fontSize)),id:e.dataset.taskKey,focus:e===document.activeElement,ring:e.matches(":focus-visible"),card:r.toJSON(),owner:o.toJSON(),faces:f.toJSON(),marks:[...faces.querySelectorAll(".avatar")].map(a=>({text:a.innerText,portrait:a.dataset.portrait||null,rect:a.getBoundingClientRect().toJSON()})),nameBox:q.toJSON(),names};});
+   states.push({lane,...state});
+ }
+ console.log("MARKER_OWNER",JSON.stringify({width,scale,dir,states}));
+ assert.ok(states.every(s=>s.font===13*scale&&s.markFonts.every(f=>f===10*scale)&&s.focus&&s.ring&&s.marks.length===2&&s.marks.every(m=>!m.portrait)&&s.names.map(n=>n.text).join(" ")==="Mo & Wu"&&s.names.every(n=>n.parts.length>0&&n.parts.every(g=>g.full))),JSON.stringify(states));
+ assert.ok(posts.every(post=>post.op==="apps"));
+});

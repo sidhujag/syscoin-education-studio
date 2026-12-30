@@ -112,6 +112,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     function button(action,title,question){
       const b=node("button",action==="email_revoke"?"danger":"",title);
       b.type="button";
+      b.ariaLabel=title+" invitation for "+label;
       invitationAction.set(b,{ref:item.ref,revision:item.revision,action});
       b.onclick=()=>{
         if(ready()&&source===mail()&&confirm(question))

@@ -586,6 +586,11 @@ def _store_observations(db,scope,items,*,replay=False):
     db.execute(f"""CREATE INDEX IF NOT EXISTS arrival_observations_recent ON arrival_observations
         (workspace,reference,member,({OBSERVATION_CARD}),({OBSERVATION_TIME}),observed,event)
         WHERE payload IS NOT NULL""")
+    # The scheduler reads the oldest bounded body page repeatedly. Index
+    # only unprocessed local copies so each approved source can stream it.
+    db.execute(f"""CREATE INDEX IF NOT EXISTS arrival_observations_pending_order ON arrival_observations
+        (workspace,reference,member,({OBSERVATION_CARD}),({OBSERVATION_TIME}),observed,event)
+        WHERE payload IS NOT NULL AND pending=1""")
     now=int(time.time())
     for item in items:
         key=item["id"]

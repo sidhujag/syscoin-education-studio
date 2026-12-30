@@ -3465,7 +3465,6 @@ function drawMessages(list,auth=session){
       if(item.reply?.id===id||item.answers?.includes(id))remaining.delete(item.member_id);
     }
     if(list.group)for(const id of remaining)if(!list.group.members.includes(id))remaining.delete(id);
-    for(const id of paused)remaining.delete(id);
     // A busy group may have moved the entire exchange onto an older page.
     // The current window can no longer establish who is still expected to reply.
     if(thread&&list.before&&id<list.before)remaining.clear();

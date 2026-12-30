@@ -27715,6 +27715,21 @@ async function waitingChannel(t,width=320){
   return {p,handlers,posts,receipt,post,revise,answer};
 }
 
+test("Channel replies · only matching answers clear each waiting name",async t=>{
+  const {p,handlers,post,posts,answer,receipt}=await waitingChannel(t);
+  handlers["group-message"]=body=>post(body,["eng","dev-1"]);
+  await p.fill("#draft","@Sam @Alex Reed Can you both check Monday?");
+  await p.press("#draft","Enter");
+  await p.waitForSelector("#messages [data-message='14']");
+  assert.equal(await receipt(),"Waiting for Sam, Alex Reed.");
+  await p.fill("#draft","Keep this next note.");
+  await answer(13,"eng");assert.equal(await receipt(),"Waiting for Sam, Alex Reed.");
+  await answer(14,"dev-1");assert.equal(await receipt(),"Waiting for Sam.");
+  await answer(14,"eng");assert.equal(await receipt(),"");
+  assert.equal(await p.inputValue("#draft"),"Keep this next note.");
+  assert.equal(posts.length,2);
+});
+
 for(const mode of ["same responder","typed mention","no responder","lost receipt","return during save","other tab"])
 test("Edit message · channel wait after "+mode,async t=>{
   const {p,handlers,posts,receipt,post,revise,answer}=await waitingChannel(t);

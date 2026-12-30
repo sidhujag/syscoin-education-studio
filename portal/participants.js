@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft,guardChatActions} from "./chat.js";
-import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,matchesMember,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter} from "./ui.js";
+import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,memberMatcher,memberSearchText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter} from "./ui.js";
 
 const paths={
   mention:"M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8",
@@ -33,7 +33,6 @@ function status(){
   const el=node("div","ph-notice");el.setAttribute("role","status");
   return el;
 }
-function normalize(text){return text.normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase();}
 function time(seconds,shortTime){
   const date=new Date(seconds*1000),el=node("time");
   el.dateTime=date.toISOString();el.title=date.toLocaleString();
@@ -324,11 +323,19 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   const member=id=>directoryMembers.get(id);
   // Use the whole authorized directory for collisions, even in a filtered
   // list or a channel with only one of two equally named members.
-  let directoryNames=new Map();
+  let directoryNames=new Map(),directoryNameFields;
   function memberLabels(guests=[],reserved=[]){
     const people=[owner,...overview.members,...guests];
     const marks=identitySuffixes(people,p=>p.name,p=>p.id,{reserved});
     return new Map(people.map(p=>[p.id,{label:line(p.name,marks.get(p.id)),suffix:marks.get(p.id)}]));
+  }
+  // The default directory labels depend only on these ordered raw names.
+  // Guests and reserved labels still get their own current projection.
+  function refreshDirectoryNames(){
+    const members=overview.members;
+    if(directoryNameFields?.length===members.length&&members.every(({id,name},i)=>
+      Object.is(id,directoryNameFields[i][0])&&Object.is(name,directoryNameFields[i][1])))return;
+    directoryNames=memberLabels();directoryNameFields=members.map(({id,name})=>[id,name]);
   }
   const workerNames=task=>task.workers.map(id=>directoryNames.get(id)?.label);
   const portraits=portraitPicker({api,refresh,members:()=>overview.members,person:id=>
@@ -471,7 +478,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     apps()?.workspace(null);
     ++epoch;++readNumber;
     closePreview();document.removeEventListener("visibilitychange",checkPreview);
-    main=detail=overview=directoryVersion=null;directoryNames.clear();directoryMembers.clear();channelLabels.clear();stack=[];menu=false;pages=[];wanted=[];
+    main=detail=overview=directoryVersion=null;directoryNames.clear();directoryNameFields=null;directoryMembers.clear();channelLabels.clear();stack=[];menu=false;pages=[];wanted=[];
     drafts.clear();checkingDrafts=false;input.value="";
     for(const el of [root,base,side,identity,list,notice])el.replaceChildren();
     window.removeEventListener("beforeunload",warning);
@@ -697,8 +704,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
   }
   function directory(){
-    const term=input.value.trim(),q=normalize(term),match=(...texts)=>normalize(texts.join(" ")).includes(q);
-    const channels=overview.channels.filter(g=>match(g.title)),members=overview.members.filter(p=>matchesMember(p,term));
+    const term=input.value.trim(),q=memberSearchText(term),match=(...texts)=>memberSearchText(texts.join(" ")).includes(q);
+    const channels=overview.channels.filter(g=>match(g.title)),members=overview.members.filter(memberMatcher(term));
     const tasks=q?(overview.tasks||[]).filter(t=>match(t.title,t.state,taskState(t.state))):[];
     // A filtered-out namesake can affect a visible label. Include names of
     // workers on matching tasks even when those members are themselves hidden.
@@ -1821,7 +1828,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const revealRetry=retryFocused&&elementPlacement(document.activeElement)?.full;
     notice.replaceChildren();space.hidden=false;
     overview=next;pages=path;directoryMembers=new Map(overview.members.map(p=>[p.id,p]));
-    directoryNames=memberLabels();channelLabels=channelDisambiguators(overview.channels);
+    refreshDirectoryNames();channelLabels=channelDisambiguators(overview.channels);
     apps()?.workspace({space,sidebar,side,list});
     // If a channel disappears, no stale posts, queued sends or thread previews survive.
     for(const key of drafts.keys())if(!channel(Number(key.split(":")[0])))forget(key);

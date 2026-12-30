@@ -5,7 +5,7 @@ const fs=require("node:fs"),path=require("node:path"),{chromium}=require("playwr
 const portal=path.resolve(__dirname,"../portal"),read=name=>fs.readFileSync(path.join(portal,name),"utf8");
 const css=read("style.css"),source=read("inbox.js"),ui=read("ui.js");
 const helpers=source.slice(source.indexOf("  function scrollBounds("),source.indexOf("  function updateCounts("));
-const status=source.slice(source.indexOf("  function stale("),source.indexOf("  function update(inbox)"));
+const status=source.slice(source.indexOf("  let noticeRead="),source.indexOf("  function update(inbox)"));
 const tracker=ui.slice(ui.indexOf("export function watchReaderScroll"),ui.indexOf("// A surviving focused")).replace("export function","function");
 const code=helpers+status+";return {stale,readingClip};";
 const markup=read("index.html").match(/<dialog id="chat-inbox"[\s\S]*?<\/dialog>/)[0];
@@ -13,7 +13,7 @@ let browser;
 before(async()=>browser=await chromium.launch({executablePath:process.env.CHROME_PATH}));
 after(()=>browser?.close());
 for(const [width,height] of [[320,180],[320,340],[568,320],[1180,340]])
-for(const mode of ["stationary","newer"])
+for(const mode of (height===180?["stationary","newer","return","changed"]:["stationary","newer"]))
 test("Detached reader warning round trip "+[width,height,mode].join(" "),async t=>{
   const p=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>p.close());
   const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});
@@ -29,7 +29,7 @@ test("Detached reader warning round trip "+[width,height,mode].join(" "),async t
     const {stale,readingClip}=new Function("$","dialog","list","readingMarks","rowMotion","listReader",code)($,dialog,list,readingMarks,rowMotion,listReader);
     dialog.showModal();$("inbox-close").focus();
     const focused=rows[9];focused.focus();focused.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
-    window.localStatus=stale;
+    window.localStatus=stale;window.localChanged=key=>readingMarks.set(rows.find(r=>r.dataset.thread===key),"changed");
     window.localRead=()=>{
       const clip=readingClip(),x=(clip.left+clip.right)/2,y=(clip.top+clip.bottom)/2;
       const hit=document.elementFromPoint(x,y)?.closest("[data-thread]");
@@ -47,7 +47,7 @@ test("Detached reader warning round trip "+[width,height,mode].join(" "),async t
   async function wheel(delta){
     const start=await read();
     await p.mouse.move(start.x,start.y);await p.mouse.wheel(0,delta);
-    await p.waitForFunction(y=>localRead().scroll>y+100,start.scroll);
+    await p.waitForFunction(({y,delta})=>Math.sign(delta)*(localRead().scroll-y)>100,{y:start.scroll,delta});
     await p.waitForFunction(y=>Math.abs(localRead().scroll-y)<1,start.scroll+delta);
     await settle();
   }
@@ -55,10 +55,13 @@ test("Detached reader warning round trip "+[width,height,mode].join(" "),async t
   assert.ok(before.marker&&before.moved&&before.active==="item9",JSON.stringify(before));
   await p.evaluate(()=>localStatus(true));await settle();const warning=await read();
   const retained=await marker(before.marker);
-  assert.ok(retained.visible&&Math.abs(retained.top-before.top)<=1,JSON.stringify({before,warning,retained}));
+  const outside=before.y<warning.clip.top||before.y>=warning.clip.bottom;
+  assert.ok(retained.visible&&(Math.abs(retained.top-before.top)<=1||outside&&Math.abs((retained.top-warning.clip.top)-(before.top-before.clip.top))<=1),JSON.stringify({before,warning,retained}));
   await p.evaluate(()=>localStatus(true));await settle();assert.equal((await read()).scroll,warning.scroll);
-  if(mode==="newer")await wheel(260);
-  const chosen=mode==="newer"?await read():before;
+  if(mode==="newer"||mode==="return")await wheel(260);
+  if(mode==="return")await wheel(-260);
+  if(mode==="changed")await p.evaluate(key=>localChanged(key),warning.marker);
+  const chosen=mode==="stationary"?before:await read();
   await p.evaluate(()=>localStatus(false));await settle();const recovered=await read(),position=await marker(chosen.marker);
   assert.equal(recovered.active,"item9");assert.ok(position.visible&&Math.abs(position.top-chosen.top)<=1,JSON.stringify({before,warning,chosen,recovered,position}));
   if(mode==="stationary")assert.ok(Math.abs(recovered.scroll-before.scroll)<=1,JSON.stringify({before,recovered}));

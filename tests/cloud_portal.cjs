@@ -26010,6 +26010,42 @@ for(const [width,height] of [[320,340],[390,370]])test("Knowledge · short viewp
   assert.equal(await p.inputValue("#draft"),"Check first.");
 });
 
+for(const width of [320,1180])for(const mode of ["detail","search"])
+test("Knowledge · held Escape does not leave the reader after "+mode+" at "+width,async t=>{
+  const {p,posts,handlers,item}=await libraryDesk(t,width),queries=[];
+  const record={...item,task_key:"",status:"reference",evidence:[]};
+  handlers.knowledge=(_member,before,_job,q)=>{
+    queries.push([q.get("search")||"",q.get("item")||"",before||""]);
+    return q.has("item")?{item:record}:{items:[record],before:"",total:1,disputed:0};
+  };
+  await p.fill("#draft","Keep this draft.");await p.locator("#top-knowledge").press("Enter");
+  const box=p.locator("#knowledge"),search=box.locator("#knowledge-search"),detail=box.locator("#knowledge-detail"),
+    card=box.locator('[data-item="'+record.key+'"]');
+  await card.waitFor();
+  if(mode==="detail"){await card.press("Enter");await detail.locator("h3").waitFor();}
+  else{await pauseAfterSetup(p);await search.fill("release");await p.clock.fastForward(200);await card.waitFor();}
+  await p.evaluate(()=>{window.knowledgeEscapes=[];document.addEventListener("keydown",e=>{
+    if(e.key==="Escape")knowledgeEscapes.push({repeat:e.repeat,trusted:e.isTrusted});
+  },true);});
+  await p.keyboard.down("Escape");
+  if(mode==="detail")await detail.waitFor({state:"hidden"});else await card.waitFor();
+  assert.ok(await box.isVisible());assert.ok(await (mode==="detail"?card:search).evaluate(e=>e===document.activeElement));
+  if(mode==="search")assert.equal(await search.inputValue(),"");
+  const before=queries.length;
+  try{await p.keyboard.down("Escape");}finally{await p.keyboard.up("Escape");}
+  const repeated=await box.evaluate(e=>({open:e.open,active:document.activeElement.id||document.activeElement.dataset.item||document.activeElement.tagName,visible:!!e.getClientRects().length}));
+  console.log("KNOWLEDGE_HELD_ESCAPE",JSON.stringify({width,mode,repeated,keys:await p.evaluate(()=>knowledgeEscapes),queries}));
+  assert.deepEqual(await p.evaluate(()=>knowledgeEscapes),[{repeat:false,trusted:true},{repeat:true,trusted:true}]);
+  assert.equal(queries.length,before);assert.deepEqual(posts,[]);
+  assert.ok(repeated.open&&repeated.visible,JSON.stringify(repeated));
+  assert.ok(await (mode==="detail"?card:search).evaluate(e=>e===document.activeElement));
+  // A new physical press still exits the currently visible results.
+  await p.keyboard.press("Escape");await box.waitFor({state:"hidden"});
+  assert.deepEqual(await p.evaluate(()=>knowledgeEscapes),[{repeat:false,trusted:true},{repeat:true,trusted:true},{repeat:false,trusted:true}]);
+  assert.deepEqual(queries,mode==="detail"?[["","",""],["",record.key,""]]:[["","",""],["release","",""],["","",""]]);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
+});
+
 test("Knowledge · Escape from the composer keeps the edited selection and quoted message",async t=>{
   const {p,posts}=await libraryDesk(t,880);
   await chooseMessageAction(p,78,"Quote in chat");await p.fill("#draft","Patch");

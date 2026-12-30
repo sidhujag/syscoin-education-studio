@@ -733,7 +733,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(e.key!=="Escape")return;
     e.stopPropagation();e.preventDefault();
     // Keep the native dialog cancel from closing a composing search.
-    if(e.isComposing||e.keyCode===229)return;
+    if(e.repeat||e.isComposing||e.keyCode===229)return;
     if(key)toResults();
     else if(e.target===search&&search.value){search.value="";load();}
     else close();

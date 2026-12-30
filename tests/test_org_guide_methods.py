@@ -172,6 +172,45 @@ class GuideMethods(TestCase):
         self.assertFalse(any(c.get("verified_study") for c in self.lookup()))
         self.assertEqual(self.reputation(),0)
 
+    def test_guide_verdicts_reuse_coordinator_only_in_a_repeatable_snapshot(self):
+        from studio import org_roster
+
+        first=self.adopt(1)
+        self.card("share",0,title="Another network guide")
+        second=self.adopt(1,artifact="guide:2/v:1")
+        original_report=studies._report
+        original_coordinator=org_roster.coordinator
+
+        def sample(db, *, key=None):
+            direct=depth=0
+            def coordinator(*args,**kwargs):
+                nonlocal direct
+                if not depth:
+                    direct+=1
+                return original_coordinator(*args,**kwargs)
+            def report(*args,**kwargs):
+                nonlocal depth
+                depth+=1
+                try:
+                    return original_report(*args,**kwargs)
+                finally:
+                    depth-=1
+            with patch.object(org_roster,"coordinator",coordinator), patch.object(studies,"_report",report):
+                result=org_guides._methods(db,self.t.now,adopters=True,key=key)
+            return result,direct
+
+        # A write scope cannot reuse a potentially changing reporting root.
+        self.assertFalse(self.db.repeatable_snapshot)
+        expected,reads=sample(self.db)
+        self.assertEqual(reads,2)
+        self.assertEqual({verdict[0]["id"] for verdict in expected.values()}, {first["id"],second["id"]})
+        self.assertEqual(sample(self.db,key=999999),({},0))
+        self.t.finish_write()
+        with store.database(self.t.path) as db:
+            self.assertTrue(db.repeatable_snapshot)
+            self.assertEqual(sample(db), (expected,1))
+            self.assertEqual(sample(db,key=999999),({},0))
+
     def test_member_standing_only_reprojects_that_authors_current_guide_trials(self):
         first=self.adopt(1)
         self.card("trial_revision",1,summary="Fresh candidate text")

@@ -29,20 +29,20 @@ for(const width of [320,1180])test('Knowledge native Unicode exact title search 
 });
 for(const width of [320,1180])test('Knowledge native codepoint cap, controls and composition '+width,async t=>{
  const p=await setup(t,width),field=p.locator('#knowledge-search'),status=p.locator('#knowledge-status');
- const read=()=>p.evaluate(()=>calls.slice()),identity=await field.elementHandle(),exact=String.fromCodePoint(0x20000).repeat(127)+'X',over=exact+'Y';
+ const read=()=>p.evaluate(()=>calls.slice()),identity=await field.elementHandle(),exact=String.fromCodePoint(0x20000).repeat(239)+'X',over=exact+'Y';
  const settle=()=>p.waitForTimeout(350);
  await field.focus();await p.keyboard.insertText('\u00a0'+exact+'\u0085');
  assert.equal(await field.inputValue(),'\u00a0'+exact+'\u0085');await p.waitForFunction(q=>calls.some(r=>r.search===q),exact);assert.equal(await field.getAttribute('aria-invalid'),null);
  await p.locator('#knowledge-list .kb-card').first().waitFor();let prior=await read();
  await field.selectText();await p.keyboard.insertText(over);assert.equal(await field.inputValue(),over);
- await status.getByText('Use up to 128 characters for knowledge search.',{exact:true}).waitFor();assert.equal(await field.getAttribute('aria-invalid'),'true');
+ await status.getByText('Use up to 240 characters for knowledge search.',{exact:true}).waitFor();assert.equal(await field.getAttribute('aria-invalid'),'true');
  await field.press('Enter');await field.press('ArrowDown');assert.ok(await field.evaluate(e=>e===document.activeElement));
  await p.getByRole('button',{name:'Refresh',exact:true}).click();await settle();assert.deepEqual(await read(),prior);assert.equal(await field.inputValue(),over);
  for(const control of ['\u000b','\u000c']){
    await field.focus();await field.selectText();await p.keyboard.insertText(control+'topic'+control);
    await status.getByText('Use plain text for knowledge search.',{exact:true}).waitFor();await field.press('Enter');await settle();assert.deepEqual(await read(),prior);
  }
- const meaningful='\ufeff'+String.fromCodePoint(0x20000).repeat(127);
+ const meaningful='\ufeff'+String.fromCodePoint(0x20000).repeat(239);
  await field.selectText();await p.keyboard.insertText(meaningful);await p.waitForFunction(q=>calls.some(r=>r.search===q),meaningful);assert.equal(await field.getAttribute('aria-invalid'),null);
  await p.locator('#knowledge-list .kb-card').first().waitFor();prior=await read();
  await field.focus();await field.selectText();const cdp=await p.context().newCDPSession(p);

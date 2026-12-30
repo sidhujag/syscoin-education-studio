@@ -1377,16 +1377,12 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         if updated.rowcount and state == "completed":
             app_lookup = bool(frame and personal and request_id.startswith("mail-choose:") and
                               proposal and selection.get("action") == "apps")
-            # A goal already stages its lesson until the local checkpoint
-            # settles the chosen sources. Only standalone turns learn here.
-            standalone=bool(not goal and native_mode and selection and "own_context" in selection)
-            agent_memory.stage(db, request_id, frame, None if standalone else reflection, app_lookup=app_lookup,
+            own=bool(native_mode and selection and "own_context" in selection)
+            agent_memory.stage(db, request_id, frame, reflection, app_lookup=app_lookup,
                                iteration=goal if task=="decision" else "",bind_context=bind_context,
-                               learn=("native_reflection" if frame and frame.event and native_mode and reflection is not None
+                               learn=("native_reflection" if (own or frame and frame.event) and native_mode and reflection is not None
                                       else selection["action"] if frame and frame.event and proposal
                                       and selection.get("action") in ("answer","remember","read") else ""),now=now)
-            if standalone and frame and reflection is not None:
-                agent_memory.remember_model(db,request_id,frame,reflection,now)
         receipt = _record(db, actor, request_id)
         # An operator can stop and explicitly recover a lease while this
         # original provider call is in flight. Settle its retired assignment

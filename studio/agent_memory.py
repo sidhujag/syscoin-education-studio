@@ -2118,8 +2118,17 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration="", bind_con
         return
     pin=_iteration_context_stage(db,iteration,request,frame)
     views=frame.perspectives()
-    if frame.event and frame.source and learn:
-        candidate=frame.candidate(db,draft)
+    if learn and (frame.source or not frame.event):
+        if frame.event:
+            candidate=frame.candidate(db,draft)
+        else:
+            # The model's own private choice already settled. Record it once
+            # while preparing the same exposure proof as a conversation.
+            candidate=_model_candidate(db,request,frame,draft)
+            if candidate is not None:
+                _delivery_cues(db,request,dict(revision=frame.revision,**_reflection_cues(db,draft)))
+            draft=None
+            candidate=candidate or {}
         if learn=="remember" and not candidate.get("topic") and json.loads(frame.source).get("apps"):
             candidate=dict(topic="Studio app",insight="Check the matching app again for current information.",
                            summary="",used=[],importance=1,parents=[],
@@ -2130,7 +2139,7 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration="", bind_con
         _remember(db,key,frame.learning_scope,candidate,now)
         compact(db,now)
         if candidate.get("replaces") and db.execute(
-                "SELECT 1 FROM agent_insights WHERE id=?",(key,)).fetchone():
+                "SELECT 1 FROM agent_insights WHERE id=? AND prior=?",(key,candidate["replaces"])).fetchone():
             views=[k for k in views if k!=candidate["replaces"]]
     if frame.draft_context or not frame.source and (pin or bind_context):
         context=dict(scope="personal",revision=frame.revision,draft={},recall=(),check="",
@@ -2157,7 +2166,7 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration="", bind_con
         if not attention.origins_current(db,observation_source):
             return
         context=dict(scope="personal",revision=frame.revision,draft=candidate,recall=(),check="",
-                     observation_source=observation_source,perspectives=frame.perspectives())
+                     observation_source=observation_source,perspectives=views)
         db.execute("INSERT OR IGNORE INTO agent_pending_insights(request,data,event) VALUES(?,?,0)",
                    (request,encode(context)))
         return
@@ -2255,18 +2264,22 @@ def _reflection_cues(db,draft):
     return context
 
 
-def remember_model(db,request,frame,draft,now):
-    """An explicitly selected reflection on an actual committed non-goal turn."""
-    if not frame.current(db):
-        return
+def _model_candidate(db,request,frame,draft):
+    """Use the committed private choice and its original source dispositions."""
     run=db.execute("""SELECT proposed FROM agent_model_runs WHERE actor=(SELECT actor FROM person)
         AND request_id=? AND state='completed' AND json_type(proposed,'$.own_context')='object'""",(request,)).fetchone()
     if not run:
         return
     candidate=replace(frame,scope="personal",source=frame.source or encode({})).candidate(db,draft)
-    _remember(db,digest(["reflection",request]),"personal",candidate,now)
-    _delivery_cues(db,request,dict(revision=frame.revision,**_reflection_cues(db,draft)))
-    compact(db,now)
+    if candidate.get("topic") and (discarded:=json.loads(run[0]).get("discard")):
+        # A synthesis must not reinforce a parent on the strength of an
+        # original source this same model explicitly chose to discard. Retain
+        # the original receipt, but not that synthesis or its use credit.
+        sources={item["id"] for page in candidate["origins"].get("observations",{}).values()
+                 for item in page["items"]}
+        if not sources.isdisjoint(discarded):
+            candidate=_draft_proof(candidate)
+    return candidate
 
 
 def _remember(db, key, scope, draft, now):

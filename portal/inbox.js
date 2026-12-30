@@ -163,7 +163,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
   function cancelTabVisit(){tabVisit?.abort();tabVisit=null;}
   dialog.addEventListener("keydown",event=>{
     cancelTabVisit();
-    if(!event.isTrusted||event.key!=="Tab"||event.altKey||event.ctrlKey||event.metaKey)return;
+    if(!event.isTrusted||event.key!=="Tab"||event.ctrlKey||event.metaKey)return;
     const from=event.target,visit=tabVisit=new AbortController(),options={capture:true,passive:true,signal:visit.signal};
     for(const type of ["wheel","touchstart","pointerdown","close"])dialog.addEventListener(type,cancelTabVisit,options);
     window.addEventListener("blur",cancelTabVisit,{signal:visit.signal});

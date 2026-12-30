@@ -1960,7 +1960,7 @@ for(const width of [320,1180])test("Find current people · enlarged long identit
  assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
 });
 
-for(const width of [320,1180])for(const mode of ["stationary","wheel","wheel return","raw","clipped","newer","blur refocus"])test("Find current people · focused contact reader after passive collision at "+width+" "+mode,async t=>{
+for(const width of [320,1180])for(const mode of ["stationary","wheel","wheel before","wheel return","raw","clipped","newer","blur refocus"])test("Find current people · focused contact reader after passive collision at "+width+" "+mode,async t=>{
  const {p,panel,directory,find,button,state,rows,calls}=await mount(t,width,340,false,true);
  const first=state.members.find(m=>m.id==="sam"),hit=rows.find(r=>r.id==="sam");first.id=hit.id="education-curriculum-research-001";
  await p.clock.fastForward(16000);await p.click("#team-people");await p.waitForSelector('#people [data-member="'+first.id+'"]');await directory();await find();
@@ -1972,12 +1972,15 @@ for(const width of [320,1180])for(const mode of ["stationary","wheel","wheel ret
  const before=await placement();const full=before.top>=before.clipTop-.5&&before.bottom<=before.clipBottom+.5;
  assert.ok(before.focused&&(mode==="clipped"?!full:full),JSON.stringify(before));
  const waiting=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());state.snapshotHook=()=>{waiting.resolve();return release.promise;};
- const prior=calls.length;await p.clock.fastForward(16000);await waiting.promise;
+ const prior=calls.length;
+ const poll=async()=>{await p.clock.fastForward(16000);await waiting.promise;};
+ if(mode!=="wheel before")await poll();
  if(mode.startsWith("wheel")){
    const bounds=await pane.boundingBox();await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await p.mouse.wheel(0,12);
    await p.waitForFunction(y=>document.querySelector(".apps-host .ap-scroll").scrollTop>y,before.y);await p.waitForTimeout(180);
    if(mode.endsWith("return")){const y=await pane.evaluate(el=>el.scrollTop);await p.mouse.wheel(0,before.y-y);await p.waitForFunction(y=>document.querySelector(".apps-host .ap-scroll").scrollTop===y,before.y);await p.waitForTimeout(180);}
  }
+ if(mode==="wheel before")await poll();
  if(mode==="raw")await pane.evaluate(el=>el.scrollTop+=12);
  if(mode==="newer"||mode==="blur refocus"){
    await panel.getByLabel("Find in Studio").focus();if(mode==="blur refocus")await handle.evaluate(el=>el.focus({preventScroll:true}));

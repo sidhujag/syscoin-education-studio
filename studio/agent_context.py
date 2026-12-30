@@ -370,6 +370,9 @@ def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_e
             omitted = True
             continue
         selected.append(item)
+        # A source adapter can already have excerpted a valid selected row.
+        # The later byte pack need not trim it again for this view to be incomplete.
+        omitted |= item["body"].get("excerpt") is True
         used.update(needed)
     # A missing preview indicates a gap only if this turn could have read
     # the original. It never consumes a prompt slot or a receipt.

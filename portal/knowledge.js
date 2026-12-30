@@ -1,4 +1,4 @@
-import { $, node, text, memberDisplayName, citation, showProgress, evidenceLabel, releaseUsage, inReview, reviewProgress, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog, identitySuffixes } from "./ui.js";
+import { $, node, text, memberDisplayName, citation, showProgress, evidenceLabel, releaseUsage, inReview, reviewProgress, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog, identitySuffixes, trimUnicodeWhitespace, selectedChildRange } from "./ui.js";
 
 const kinds=[["","All"],["tool","Tools & skills"],["writing","Notes"],["guide","Guides"]];
 const kindName={method:"Note",tool:"Tool",note:"Note",guide:"Guide"};
@@ -107,7 +107,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const scroll=$("knowledge-results"),open=$("open-knowledge"),launch=$("rail-knowledge");
   let kind="",key="",before="",session,read,pick,timer,target,returnFocus,restoreFocus,composing=false;
   // The input's existing limit is measured in Unicode codepoints, not UTF-16.
-  const searchText=()=>search.value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu,"");
+  const searchText=()=>trimUnicodeWhitespace(search.value);
   function searchProblem(){
     const problem=/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(search.value)?
       "Use plain text for knowledge search.":[...searchText()].length>128?"Use up to 128 characters for knowledge search.":"";
@@ -365,6 +365,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     }catch{feedback.textContent="Select and copy this reference — "+reference(item);}
   }
   function draw(item,sourceVersion){
+    const previous=displayed;
     displayed=item;
     const title=node("h3","",item.title),intro=node("div","kb-intro");
     const version=item.scope==="Public guide"?"Version "+(item.version||"unknown"):revision(item);
@@ -452,12 +453,27 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       if(session)act("Cite in draft",cite);
       act("Copy reference",copy);
     }
-    detail.replaceChildren(intro,actions,feedback,node("p","kb-text",item.body||item.summary));
-    if(item.example)detail.append(node("pre","kb-example",item.example));
+    const parts=[intro,actions,feedback,node("p","kb-text",item.body||item.summary)];
+    if(item.example)parts.push(node("pre","kb-example",item.example));
     // For a public guide the introductory UTC date is the source check date.
     const showSourceDate=item.scope!=="Public guide";
-    if(item.source||(showSourceDate&&item.checked))detail.append(source(item,showSourceDate));
-    if(item.release||item.status!=="reference")detail.append(evidence(item));
+    if(item.source||(showSourceDate&&item.checked))parts.push(source(item,showSourceDate));
+    if(item.release||item.status!=="reference")parts.push(evidence(item));
+    // A passive metadata update can replace facts and actions while the
+    // current record's exact prose is being selected. Keep only that
+    // unchanged passage attached; never carry a different revision or action.
+    const same=previous&&["key","kind","revision","version"].every(field=>previous[field]===item[field]);
+    const rows=same?selectedChildRange(detail,row=>row.matches(".kb-text,.kb-example")):[];
+    const selected=rows.length===1&&rows[0];
+    const passage=selected&&parts.find(row=>row.tagName===selected.tagName&&row.className===selected.className&&row.isEqualNode(selected));
+    if(passage){
+      for(const row of [...detail.children])if(row!==selected)row.remove();
+      let before=selected;
+      for(const row of parts){
+        if(row===passage){before=null;continue;}
+        detail.insertBefore(row,before);
+      }
+    }else detail.replaceChildren(...parts);
   }
   const get=(params,controller)=>api("knowledge",null,"&"+new URLSearchParams(params),false,controller.signal);
   async function inspect(id,from,top,loaded){

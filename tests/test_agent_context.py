@@ -69,6 +69,29 @@ class AgentContextTests(TestCase):
         self.assertEqual(agent_context.pack(entries,budget=budget),(entries,False))
 
 
+    def test_call_history_fits_wire_bytes_and_only_excerpts_admitted_prose(self):
+        spoken=dict(role="user",content="First shipment. "+"Numbered crates are checked. "*48+"End shipment.")
+        original=[dict(spoken,_chat_source=7,_chat_complete=True)]
+        pending=[dict(spoken,_chat_event=7,_chat_complete=True)]
+        budget=len(encode([spoken]).encode())
+        for group in (original,pending):
+            self.assertEqual(agent_context.pack([(0,group)],budget=budget),([(0,group)],False))
+        # The original is retained locally; only this packed historical
+        # presentation may omit its middle and must not deduplicate a quote.
+        fitted,pressure=agent_context.pack([(0,original)],budget=700)
+        self.assertTrue(pressure)
+        row=fitted[0][1][0]
+        self.assertEqual(row["_chat_source"],7)
+        self.assertNotIn("_chat_complete",row)
+        self.assertIn(" … ",row["content"])
+        self.assertEqual(original,[dict(spoken,_chat_source=7,_chat_complete=True)])
+        self.assertLessEqual(len(encode([agent_context.call_input(row)]).encode()),700)
+        multipart=[dict(role="user",content=spoken["content"][:600],_chat_source=7),
+                   dict(role="user",content=spoken["content"][600:],_chat_source=7,_chat_complete=True)]
+        for group in (pending,multipart):
+            self.assertEqual(agent_context.pack([(0,group)],budget=700),([],True))
+
+
     def test_busy_thread_preserves_other_recent_conversations_then_fills_by_time(self):
         group=observation(1,"group:5")
         meet=observation(2,None,source="meet_calls")

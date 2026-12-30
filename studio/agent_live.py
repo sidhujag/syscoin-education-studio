@@ -351,7 +351,8 @@ class Grant:
             for card in frame.cards:
                 kind=card["view"]["source_kind"]
                 key=card["view"]["source_id"]
-                if agent_context.projected_ids((card,)) & exclude:
+                card=agent_context.without_presented(card,exclude)
+                if not card:
                     continue
                 if kind=="note":
                     if self.context=="private":

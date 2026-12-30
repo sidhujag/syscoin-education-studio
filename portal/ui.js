@@ -1,5 +1,15 @@
 export const $ = id => document.getElementById(id);
 export const text = (id,value) => { $(id).textContent=value; };
+// Match Python strip for supported plain text (raw forbidden controls are
+// validated by the caller). Only scan the two edges: an interior run of
+// spaces can be arbitrarily long and must not backtrack as a suffix.
+export function trimUnicodeWhitespace(value){
+  const space=/\p{White_Space}/u;
+  let start=0,end=value.length;
+  while(start<end&&space.test(value[start]))start++;
+  while(end>start&&space.test(value[end-1]))end--;
+  return value.slice(start,end);
+}
 // Enter acts immediately. WebKit can keep a Space press armed across
 // blur and refocus, even when another action ran in between.
 const heldSpace=new WeakSet();
@@ -385,6 +395,21 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
       return false;
     },
     reset(){intent=motion=touch=lastScroll=null;viewport=position();},close(){guard.abort();}};
+}
+
+// A current native text selection belongs to consecutive direct children.
+// Callers decide which children and current values are eligible for reuse.
+export function selectedChildRange(parent,accepts){
+  const selection=document.getSelection();
+  if(!document.hasFocus()||selection?.rangeCount!==1||selection.isCollapsed||
+     (document.activeElement!==document.body&&!parent.contains(document.activeElement)))return [];
+  // Native Range endpoints are ordered, even for a backward selection.
+  const range=selection.getRangeAt(0),children=[...parent.children];
+  const start=children.findIndex(row=>row.contains(range.startContainer));
+  const end=children.findIndex(row=>row.contains(range.endContainer));
+  if(start<0||end<start)return [];
+  const rows=children.slice(start,end+1);
+  return rows.every(accepts)?rows:[];
 }
 
 // A surviving focused control may gain a longer current identity during a

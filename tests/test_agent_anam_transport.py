@@ -631,7 +631,11 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
                         break
                     await asyncio.sleep(.04)
                 self.assertTrue(changed)
-                self.assertEqual(context,"")
+                self.assertNotIn(secret,context)
+                bodies=json.loads(context[context.index("[{"):])
+                self.assertEqual([(body["source"],body["audience"],body["sender"],body["text"])
+                                  for body in bodies],
+                                 [("studio_chat","direct","owner","Independent private owner source.")])
             from studio.agent_studio_turn import read_current
             self.assertTrue(await asyncio.to_thread(read_current,self.grant.observer_current,self.grant.current))
             await until(lambda:channel.readyState=="open")

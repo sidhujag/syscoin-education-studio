@@ -1,4 +1,4 @@
-import { $, node, text, waitTime, showProgress, watchReaderScroll, ownedReader, setButtonDestination, identitySuffixes, line } from "./ui.js";
+import { $, node, text, waitTime, showProgress, watchReaderScroll, ownedReader, setButtonDestination, identitySuffixes, line, selectedChildRange } from "./ui.js";
 import { storyboardPanel, storyboardSelection } from "./storyboard.js";
 
 const labels={
@@ -14,15 +14,9 @@ const labels={
 
 const waitHistoryProjection=new WeakMap(),waitHistoryRows=new WeakMap();
 function selectedHistory(panel,history){
-  const selection=document.getSelection();
-  if(!document.hasFocus()||selection?.rangeCount!==1||selection.isCollapsed||
-     (document.activeElement!==document.body&&!panel.contains(document.activeElement)))return [];
-  // The browser orders range endpoints even for a backward selection.
-  const range=selection.getRangeAt(0),old=[...panel.children].filter(row=>waitHistoryRows.has(row));
-  const start=old.findIndex(row=>row.contains(range.startContainer));
-  const end=old.findIndex(row=>row.contains(range.endContainer));
-  if(start<0||end<start)return [];
-  const rows=old.slice(start,end+1),prior=rows.map(row=>waitHistoryRows.get(row));
+  const rows=selectedChildRange(panel,row=>waitHistoryRows.has(row));
+  if(!rows.length)return [];
+  const old=[...panel.children].filter(row=>waitHistoryRows.has(row)),prior=rows.map(row=>waitHistoryRows.get(row));
   const ids=new Set(prior.map(([id])=>id)),at=history.findIndex(([id])=>id===prior[0][0]);
   // Keep the passage only while it remains unique, contiguous and unchanged,
   // including every decision between the endpoints.

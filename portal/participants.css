@@ -364,7 +364,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 }
 @media (any-pointer:coarse){
   #participant-home .ph-search input{min-height:44px}
-  #participant-home .ph-pages .ph-inline,#participant-home>.ph-notice>button{min-width:44px;min-height:44px}
+  #participant-home .ph-pages .ph-inline,#participant-home>.ph-notice>button,#participant-home .ph-content>button.ph-link{min-width:44px;min-height:44px}
   #participant-home>.ph-notice:has(>button){
     display:flex;align-items:center;gap:8px;padding-block:4px;flex:none;max-height:none;line-height:1.2;
   }

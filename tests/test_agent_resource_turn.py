@@ -123,6 +123,62 @@ class Resources(TestCase):
         self.assertTrue(any(row.get("source_kind")=="authored_text" and prose in row["text"]
                            for row in self.f.agent.history("available capacity")["personal"]["items"]))
 
+    def _forget_during_connection(self, *, keep_other):
+        from studio import agent_local, agent_memory, agent_observation_turn
+        from studio.agent import Agent
+
+        self.assertEqual(self.h.sweep(), "idle")
+        self.f.agent.memory(enabled=True)
+        if keep_other:
+            with self.f.agent.store(write=True) as db:
+                self.assertTrue(agent_memory._remember(db, "independent", "personal",
+                    dict(topic="Available capacity", insight="Check the current roster first.",
+                         importance=2, summary="", parents=[], origins={}), agent_local.now()))
+        event = self.ask("How much capacity is still available?")
+        prepared = []
+
+        def model(route, prompt, **kw):
+            body = json.loads(prompt)
+            if "resources" in body:
+                reminders = body["your_memory"]["reminders"]
+                fields = actual_functions(kw)["remember_reflection"]["properties"]
+                prepared.append(([r["number"] for r in reminders], fields))
+                if len(prepared) == 1:
+                    worker = Agent(self.f.agent.path)
+                    with worker.store() as db:
+                        ident = next(r["id"] for r in agent_observation_turn.iter_observations(
+                            db, worker, ["studio_chat"]) if r["source_id"] == event)
+                    worker.consume_observations([ident], retain=False)
+            kw["before_post"]()
+            if "resources" in body or "receipt" in body:
+                return self.model_answer(route, prompt, **kw)
+            fields = actual_functions(kw)["remember_reflection"]["properties"]
+            draft = dict(topic="Available capacity", insight="Take a fresh measurement.",
+                         importance="high", summary="", feeling="", performance=None, used=[], replaces=0)
+            calls = (dict(id="list", name="list_resources", arguments={}),
+                     dict(id="learn", name="remember_reflection", arguments={k:draft[k] for k in fields}))
+            return agent_models.NativeTurn("I will check.", calls), (60, 35)
+
+        self.model.side_effect = model
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(self.wake(), "waiting")
+        original, rebuilt = prepared
+        visible, fields = rebuilt
+        self.assertEqual(original[0], [1, 2] if keep_other else [1])
+        self.assertEqual(visible, [2] if keep_other else [])
+        self.assertEqual(fields.get("used", {}).get("items", {}).get("enum", []), visible)
+        self.assertEqual(fields.get("replaces", {}).get("enum"), [0, 2] if keep_other else None)
+        self.assertEqual("used" in fields, keep_other)
+        self.assertEqual(self.h.sweep(), "completed")
+        self.assertEqual(self.wake(), "completed")
+        self.assertEqual(self.answers(), [self.result])
+
+    def test_rebuilt_request_preserves_the_surviving_reminder_number(self):
+        self._forget_during_connection(keep_other=True)
+
+    def test_rebuilt_request_omits_empty_reminder_choices(self):
+        self._forget_during_connection(keep_other=False)
+
     def test_current_capacity_reply_across_cold_starts(self):
         self.assertEqual(self.h.sweep(),"idle")
         self.ask("Can we take on a few more people?")

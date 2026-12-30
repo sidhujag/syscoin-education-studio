@@ -1238,7 +1238,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             """The local preflight removed retired context before dispatch."""
 
         def check_admission():
-            nonlocal prompt,reprojection,prior
+            nonlocal prompt,reprojection,prior,functions
             refresh=False
             try:
                 with _write(store) as tx:
@@ -1285,6 +1285,13 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                                     for field in ("recent_observations","reminders","familiar_topics"):
                                         if field in parent:
                                             parent[field]=remaining(parent[field])
+                                reminders=body.get("your_memory",{}).get("reminders")
+                                if frame and reminders is not None and len(reminders)!=len(frame.cards):
+                                    # Match the actual offered references without renumbering survivors.
+                                    _,reflection=agent_reflection._contract(tx,frame.cards,frame.learning_scope,
+                                        visible={item["number"] for item in reminders})
+                                    functions=tuple(dict(f,parameters=reflection) if f["name"]=="remember_reflection"
+                                                    else f for f in functions)
                                 prompt=_json(body)
                                 refresh=True
             except Exception:

@@ -52606,7 +52606,7 @@ for(const width of [320,1180])for(const mode of ["long","short","removed","failu
  if(mode==="long"&&width===320){await p.emulateMedia({forcedColors:"active",colorScheme:"dark"});await reader.evaluate(e=>e.style.setProperty("font-size",2*parseFloat(getComputedStyle(e).fontSize)+"px","important"));}
  if(mode==="short"){assert.equal(await reader.getAttribute("tabindex"),null);await p.keyboard.press("Tab");assert.ok(await save.evaluate(e=>e===document.activeElement));assert.deepEqual(files,[]);assert.deepEqual(posts,[]);return;}
  await p.waitForFunction(()=>{const e=document.querySelector('.shelf-work [role=region]');return e?.tabIndex===0;});
- assert.equal(await reader.getAttribute("aria-label"),"Text for "+state.rows[0].work.title);await p.keyboard.press("Tab");
+ const w=state.rows[0].work;assert.equal(await reader.getAttribute("aria-label"),"Text for "+w.title+" · Work #"+w.id+" · Revision "+w.version);await p.keyboard.press("Tab");
  const before=await reader.evaluate(e=>({focus:e===document.activeElement,visible:e.matches(":focus-visible"),y:e.scrollTop,limit:e.scrollHeight-e.clientHeight,outer:document.querySelector("#side-shared").scrollTop}));
  assert.ok(before.focus&&before.visible&&before.limit>0,JSON.stringify(before));
  const marked=await p.screenshot({animations:"disabled"});await reader.evaluate(e=>e.style.setProperty("outline-style","none","important"));const bare=await p.screenshot({animations:"disabled"});await reader.evaluate(e=>e.style.removeProperty("outline-style"));
@@ -54702,4 +54702,33 @@ test("Task reader · retain the exact visible key of a matching task "+width+" "
  }
  assert.deepEqual([...new Set(queries)],items.map(c=>c.key));
  assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+});
+
+// Independent synthetic mounted confirmation-pair/overflow evidence, no real grant.
+for(const jobs of [1,3])test("Independent CPU supplemental quoted prompt "+jobs,async t=>{
+ const f=await independentCPU(t,{width:320}),{p,box,compute,actor,server,posts}=f;
+ const second={actor:"external-two",name:"Ada to submit up to "+jobs+" numeric job"+(jobs===1?"":"s")+" on Red",scope:"b".repeat(64)};
+ actor.name="Ada";server.label="Red to submit up to "+jobs+" numeric job"+(jobs===1?"":"s")+" on Blue";
+ const other={...server,slot:"worker-blue",label:"Blue"};compute.actors.push(second);compute.hosts.push(other);
+ await p.click("#hosting-refresh");await box.locator('option[value="external-two"]').waitFor({state:"attached"});if(!await box.evaluate(el=>el.open))await box.locator(":scope > summary").click();
+ const select=box.locator("select"),allow=box.getByRole("button",{name:"Grant CPU access"});
+ const prompts=[];
+ for(const [a,h] of [[actor,server],[second,other]]){
+   await select.first().selectOption(a.actor);await select.last().selectOption(h.slot);
+   await box.getByLabel("Job limit").fill(String(jobs));await box.getByLabel("Minutes").fill("10");
+   p.once("dialog",d=>{prompts.push(d.message());return d.dismiss()});await allow.click();
+ }
+ assert.equal(prompts.length,2);assert.notEqual(...prompts);assert.ok(prompts[0].includes(JSON.stringify(actor.name))&&prompts[0].includes(JSON.stringify(server.label)));assert.ok(prompts[1].includes(JSON.stringify(second.name))&&prompts[1].includes(JSON.stringify(other.label)));assert.deepEqual(posts,[]);
+});
+for(const [width,dir] of [[320,"ltr"],[320,"rtl"],[568,"ltr"],[1180,"ltr"]])test("Independent CPU supplemental long labels "+width+" "+dir,async t=>{
+ const f=await independentCPU(t,{width}),{p,box,compute,actor,posts}=f;
+ actor.actor="member-"+"1".repeat(32);actor.name="Sam";const second={actor:"member-"+"2".repeat(32),name:"Sam\u115f",scope:"b".repeat(64)};compute.actors.push(second);
+ await p.evaluate(d=>document.documentElement.dir=d,dir);
+ await p.click("#hosting-refresh");await box.locator('option[value="'+second.actor+'"]').waitFor({state:"attached"});if(!await box.evaluate(el=>el.open))await box.locator(":scope > summary").click();
+ const select=box.locator("select").first();await select.selectOption(second.actor);await select.focus();
+ const selected=await select.evaluate(e=>({text:e.selectedOptions[0].text,body:document.documentElement.scrollWidth,width:innerWidth,r:e.getBoundingClientRect().toJSON(),label:e.parentElement.getBoundingClientRect().toJSON(),focused:e===document.activeElement,outline:getComputedStyle(e).outlineOffset,overflow:getComputedStyle(e.parentElement).overflow}));
+ console.log("CPU_LONG_LABEL",JSON.stringify({width,dir,selected}));
+ assert.ok(selected.text.includes(second.actor)&&selected.focused&&selected.body<=selected.width&&selected.r.left>=0&&selected.r.right<=selected.width&&selected.r.left>=selected.label.left-.5&&selected.r.right<=selected.label.right+.5,JSON.stringify(selected));
+ assert.ok((await box.innerText()).includes(selected.text));assert.equal(selected.outline,"-3px");assert.equal(selected.overflow,"clip");
+ second.name="Jay";await p.click("#hosting-refresh");await p.waitForFunction(()=>document.querySelector("#peer-compute select").selectedOptions[0]?.text==="Jay");assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));assert.deepEqual(posts,[]);
 });

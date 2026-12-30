@@ -35,20 +35,19 @@ DISCLOSURE = (" You are reasoning privately using your own source-labelled conte
               + client_dialogue.MEMORY_DISCRETION)
 
 
-def _contract(db,cards, scope=None):
-    """Offer references to actual reminders only. A first turn has no IDs to invent."""
-    guide = GUIDE
+def _contract(db, cards, scope=None, *, visible=None):
+    """Reminder numbers refer to the original frame, even after a local discard."""
     fields = {k:v for k,v in _FIELDS.items() if k not in ("used", "replaces")}
-    revisable = [i for i, card in enumerate(cards, 1)
-                 if card.get("key") and card.get("scope",scope)==scope]
+    numbers = [i for i in range(1, len(cards)+1) if visible is None or i in visible]
+    revisable = [i for i in numbers
+                 if cards[i-1].get("key") and cards[i-1].get("scope", scope)==scope]
     if revisable:
-        fields["replaces"] = dict(type="integer", enum=[0, *revisable])
-        guide += ("\nIf your own earlier reflection has changed, use replaces for its number. "
-                  "Otherwise use 0. The prior reflection remains in your history.")
-    if cards:
-        fields["used"] = dict(type="array", items=dict(type="integer", enum=list(range(1, len(cards)+1))))
-        guide += "\nList only reminder numbers you used in used. Use [] if none."
-    return guide, dict(type="object", properties=fields, required=list(fields), additionalProperties=False)
+        fields["replaces"] = dict(type="integer", enum=[0, *revisable],
+            description="Number of your earlier reflection to revise, or 0 for none. The prior reflection stays in your history.")
+    if numbers:
+        fields["used"] = dict(type="array", items=dict(type="integer", enum=numbers),
+            description="List only reminder numbers you used. Use [] if none.")
+    return GUIDE, dict(type="object", properties=fields, required=list(fields), additionalProperties=False)
 
 
 def _recent(db,route,*,exclude_events=(),exclude=(),profile_only=False,reminders=None):

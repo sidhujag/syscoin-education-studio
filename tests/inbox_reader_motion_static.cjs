@@ -3,8 +3,7 @@
 const {before,after,test}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
 const {chromium}=require("playwright-core"),read=f=>fs.readFileSync(path.resolve(__dirname,"../portal",f),"utf8"),ui=read("ui.js"),src=read("inbox.js"),css=read("style.css");
 function extract(source,name){const m=new RegExp("^(?:export )?function "+name+"\\(","m").exec(source),a=m?.index,b=source.indexOf("\n}",a);assert.ok(a>=0&&b>a,name);return source.slice(a,b+2).replace("export function","function");}
-const display=ui.match(/^export (const memberDisplayName=.*)$/m)[1];
-const common=display+"\n"+["node","watchReaderScroll","setMemberName"].map(n=>extract(ui,n)).join("\n")+"\nconst $=id=>document.getElementById(id),text=(id,value)=>{$(id).textContent=value};\n"+extract(src,"decisionLabel");
+const common=ui.replace(/\bexport /g,"")+"\n"+extract(src,"decisionLabel");
 const start=src.indexOf("  function scrollBounds("),end=src.indexOf("  function seen()",start);assert.ok(start>=0&&end>start);
 const presentation=src.slice(start,end).replace("button.onclick=()=>jump(row);","button.onclick=()=>window.forbidden++;");
 const extra=src.match(/  const rowMotion=new WeakSet\(\),listReader=watchReaderScroll\([\s\S]*?\n\s*\}\);/)?.[0]||"";

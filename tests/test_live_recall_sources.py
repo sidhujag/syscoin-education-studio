@@ -172,6 +172,33 @@ class RecallSources(TestCase):
             self.assertEqual(text.count("Independent current private owner source."),1)
             self.assertEqual(text.count(other),1)
 
+    def test_packed_excerpt_follows_its_source_through_late_withdrawal(self):
+        from studio.agent_context import HISTORY_HINT
+        room=self.f.room()
+        self.f.dm("Independent current private owner source.")
+        self.f.post(room,"Shipping note. "+"確認申請。"*211+" Confirm the destination.")
+        agent_messages.catch_up(self.agent,self.f.team.exchange)
+        pins=agent_call_memory.ContextPins()
+        current=agent_call_memory.live_context(self.grant,seen=pins)
+        owner,group=pins.bodies
+        self.assertFalse(owner.get("excerpt"))
+        self.assertTrue(group["excerpt"])
+        parts=list(pins.native_parts(current))
+        self.assertEqual(["".join(text for text,_,keys in parts if row["id"] in keys).count(HISTORY_HINT)
+                          for row in pins.bodies],[0,1])
+        self.grant.media=True
+        live=SimpleNamespace(private_input_context=None)
+        relay=agent_live_sdk._Relay(self.grant,live,None,set(),"fixture",worker=object())
+        asyncio.run(relay.refresh_context())
+        initial=live.private_input_context("",set())[0]
+        self.assertIn("Shipping note.",initial)
+        self.assertEqual(initial.count(HISTORY_HINT),1)
+        self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1)
+        self.assert_owner_only(live,group["id"],owner["id"])
+        final=live.private_input_context("",set())[0]
+        self.assertNotIn("Shipping note.",final)
+        self.assertNotIn(HISTORY_HINT,final)
+
     def test_renderer_cache_rechecks_group_at_each_actual_provider_turn(self):
         room,event,key,other=self.shared()
         self.grant.media=True

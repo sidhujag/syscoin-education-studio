@@ -1239,9 +1239,10 @@ function listRow(key,p,title,when){
 // its index in the newly sorted list.
 const sharedRowsRendered=new Map(),viewerSharedMarks=new WeakMap();
 function sharedAge(row,at){
-  const age=row.lastElementChild,label=elapsed(at);
-  if(age.textContent===label)return false;
-  age.textContent=label;return true;
+  // Keep the same text node when it is the reader's scroll anchor.
+  const age=row.lastElementChild.firstChild,label=elapsed(at);
+  if(age.data===label)return false;
+  age.data=label;return true;
 }
 // The public viewer rows have no mutable controls. Reuse exact unchanged
 // display projections and update the relative time independently.

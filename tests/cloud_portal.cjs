@@ -53165,7 +53165,7 @@ test("Channel People receipt identifies the exact "+action+" target at "+width,a
 });
 
 // Independent actual mounted QA only; no source extraction or application patch.
-for(const [width,surface,modes] of [[320,"timeline",["clock offscreen"]],[1180,"jobs",["clock offscreen"]]])for(const mode of modes)test("Independent owner activity mounted · "+width+" "+surface+" "+mode,async t=>{
+for(const [width,surface,modes] of [[320,"timeline",["clock offscreen","clock return"]],[1180,"jobs",["clock offscreen"]]])for(const mode of modes)test("Independent owner activity mounted · "+width+" "+surface+" "+mode,async t=>{
  const {p,handlers,open,reads,posts}=await portal(t,{width,wheel:true});
  const snapshot=handlers.snapshot();snapshot.activity=Array.from({length:24},(_,i)=>({id:100+i,member_id:i%2?"eng":"dev-1",kind:"work",at:now-59}));
  snapshot.projects=Array.from({length:24},(_,i)=>({id:200+i,lead_id:i%2?"eng":"dev-1",title:"Fictional current project "+i,status:"in_review",updated_at:now-59}));snapshot.cases=[];handlers.snapshot=()=>snapshot;
@@ -53175,25 +53175,35 @@ for(const [width,surface,modes] of [[320,"timeline",["clock offscreen"]],[1180,"
  const measure=()=>row.evaluate(el=>{const r=el.getBoundingClientRect();return {focused:el===document.activeElement,active:document.activeElement.id||document.activeElement.dataset.sharedRow,top:r.top,bottom:r.bottom,y:scrollY,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),age:el.lastElementChild.textContent,member:el.dataset.member,title:el.querySelector("strong").textContent,name:el.querySelector(".copy small").textContent};});
  const initial=await measure();assert.ok(initial.focused&&initial.hit&&initial.top>=0&&initial.bottom<=340&&initial.age==="Just now",JSON.stringify(initial));
  const old=await row.elementHandle(),originals=await section.locator(".lineitem").elementHandles(),count=reads.filter(op=>op==="snapshot").length;
- if(mode==="clock offscreen"){
+ async function wheel(distance){
    // The initial centering scroll can still deliver its own scrollend.
    // Only measure after the trusted wheel has actually moved this page.
-   await p.evaluate(y=>{
+   await p.evaluate(direction=>{
+     const y=scrollY;
      window.ownerClockWheel=false;window.ownerClockEnd=false;
-     window.addEventListener("wheel",e=>{window.ownerClockWheel=e.isTrusted;},{once:true,capture:true,passive:true});
+     window.addEventListener("wheel",e=>{window.ownerClockWheel=e.isTrusted&&Math.sign(e.deltaY)===direction;},{once:true,capture:true,passive:true});
      function settled(e){
-       if(!e.isTrusted||!window.ownerClockWheel||scrollY<=y+100)return;
+       if(!e.isTrusted||!window.ownerClockWheel||direction*(scrollY-y)<=100)return;
        window.ownerClockEnd=true;window.removeEventListener("scrollend",settled);
      }
      window.addEventListener("scrollend",settled);
-   },initial.y);
-   const b=await row.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,650);
-   await p.waitForFunction(y=>scrollY>y+100&&window.ownerClockEnd,initial.y,{polling:20});
-   assert.ok(await p.evaluate(()=>ownerClockWheel));const parked=await measure();assert.ok(parked.focused&&!parked.hit&&parked.bottom<0,JSON.stringify(parked));
+   },Math.sign(distance));
+   await p.mouse.wheel(0,distance);
+   await p.waitForFunction(()=>window.ownerClockEnd,null,{polling:20});
+   assert.ok(await p.evaluate(()=>ownerClockWheel));
+ }
+ if(mode==="clock offscreen"||mode==="clock return"){
+   const b=await row.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await wheel(650);
+   const parked=await measure();assert.ok(parked.focused&&!parked.hit&&parked.bottom<0,JSON.stringify(parked));
  }
  const pending=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>pending.resolve(snapshot));handlers.snapshot=()=>{started.resolve();return pending.promise;};
  const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot"),previous=await p.textContent("#sync"),tick=p.clock.fastForward(5200);await started.promise;
  if(mode==="newer focus"){await p.locator("#work-back").focus();assert.equal(await p.evaluate(()=>document.activeElement.id),"work-back");}
+ if(mode==="clock return"){
+   // Read back a few events while the snapshot is in flight, with focus still offscreen.
+   await p.mouse.move(width/2,170);await wheel(-180);
+   const back=await measure();assert.ok(back.focused&&!back.hit&&back.bottom<0,JSON.stringify(back));
+ }
  const chosen=await measure();snapshot.now=now+2;
  if(mode==="metadata"){
    if(surface==="timeline")snapshot.members.find(m=>m.id==="dev-1").name="Changed fictional member";

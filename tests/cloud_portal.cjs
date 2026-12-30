@@ -54833,3 +54833,41 @@ for(const [width,dir,len] of [[320,"ltr",39],[561,"rtl",38],[568,"ltr",39],[1180
  assert.equal(await draft.inputValue(),dir==="rtl"?"BMz":"BzM");assert.deepEqual(posts,[]);
  assert.ok(settled.full&&settled.focus==="draft"&&nav.full,JSON.stringify({settled,nav}));
 });
+
+for(const width of [320,1180])test("Community selected distinct cohort · keyboard, failed refresh and exact retry at "+width,async t=>{
+ const {p,open,user,handlers,posts}=await portal(t,{width});user.community=true;
+ const ids=["ad04ae41865f4c9c83ad5c3b4bbc27f8","bf28612b3ffc42949ad35a4ab231df0c"];
+ let projects=ids.map((id,i)=>({id,label:"W".repeat(79)+(i?"Y":"X"),kind:"general",brief:"Ordinary feedback.",
+  start:now-1210000,initial_end:now-605200,end:now-400,members:[],evidence:[]}));
+ const fresh=()=>({owner:true,can_invite:true,now,projects});handlers.community=fresh;
+ await open("/#activity");await p.click("#community > summary");const panel=p.locator("#community-panel");
+ await panel.getByText("Start an opt-in project",{exact:true}).click();
+ const select=panel.locator('select[name="baseline"]'),context=panel.locator(".community-baseline-context"),
+  draft=panel.locator('[name="label"]'),refresh=panel.getByRole("button",{name:"Refresh projects",exact:true});
+ await draft.fill("Fictional unsent draft");await select.focus();
+ const state=async(id)=>{
+  assert.equal(await select.inputValue(),id);
+  if(!id){assert.ok(await context.isHidden());assert.equal(await context.textContent(),"");assert.equal(await select.getAttribute("aria-describedby"),null);return;}
+  const option=await select.evaluate(e=>e.selectedOptions[0].label);
+  assert.ok(option.startsWith(projects.find(row=>row.id===id).label));
+  assert.equal(await context.textContent(),"Selected cohort · "+option);
+  assert.ok(await context.isVisible());assert.equal(await select.getAttribute("aria-describedby"),"community-baseline-context");
+  assert.equal(await draft.inputValue(),"Fictional unsent draft");
+ };
+ await state("");
+ await p.keyboard.press("ArrowDown");await state(ids[0]);
+ await p.keyboard.press("ArrowDown");await state(ids[1]);
+ assert.ok(await select.evaluate(el=>el===document.activeElement));
+ handlers.community=()=>({status:503,error:"Unavailable"});
+ await refresh.focus();await p.keyboard.press("Enter");
+ await panel.getByText(/Could not refresh projects/).waitFor();
+ await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+ await state(ids[1]);
+ handlers.community=fresh;projects=projects.slice().reverse();
+ const old=await select.elementHandle();await refresh.focus();await p.keyboard.press("Enter");
+ await p.waitForFunction(el=>!el.isConnected,old);
+ await state(ids[1]);assert.deepEqual(await select.locator("option").evaluateAll(es=>es.map(e=>e.value)),["",...ids.slice().reverse()]);
+ projects=projects.filter(row=>row.id!==ids[1]);const retired=await select.elementHandle();await refresh.focus();await p.keyboard.press("Enter");
+ await p.waitForFunction(el=>!el.isConnected,retired);await state("");
+ assert.equal(await draft.inputValue(),"Fictional unsent draft");assert.deepEqual(posts,[]);
+});

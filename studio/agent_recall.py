@@ -144,19 +144,23 @@ def _iteration_receipt(db, goal, memo, *, learned=False, experience=False):
             return
         value, usage = json.loads(checkpoint["value"]), json.loads(checkpoint["receipt"])
         proposal = json.loads(run["proposed"] or "null")
+        expected_fields={"action","next"}
+        if config.get("assignment") and isinstance(proposal,dict):
+            if "task_update" in proposal:
+                from . import agent_assignment
+                agent_assignment.selected_update(proposal["task_update"],config["assignment"]["deliveries"])
+                expected_fields.add("task_update")
+            if proposal.get("reflected") is True:
+                expected_fields.add("reflected")
         if (run["state"] != "completed" or run["kind"] != "ordinary" or run["scope"] != "private"
                 or run["delegate"] or run["check_id"] or run["plan_digest"] or run["payer"] != config["payer"]
                 or run["objective"] != client_expenses.objective_id(row["objective"])
                 or run["route"] != saved["route"] or run["effort"] != saved["effort"]
                 or run["route"] not in config["routes"]
                 or not isinstance(proposal,dict)
-                or set(proposal) != ({"action","next","delivery"} | ({"progress"} if "progress" in proposal else set())
-                                    if config.get("assignment") else {"action","next"})
-                or config.get("assignment") and proposal.get("delivery") not in
-                   ("retain", *config["assignment"]["deliveries"],
-                    *(["update_continue"] if "update" in config["assignment"]["deliveries"] else []))
+                or set(proposal) != expected_fields
                 or proposal["action"] != "answer" or value != dict(proposal,text=run["text"])
-                or run["text"] != row["result"] or not run["text"]
+                or run["text"] != row["result"] or not (run["text"] or proposal.get("task_update") or proposal.get("reflected") is True)
                 or any(usage.get(k)!=run[k] for k in ("route","effort","usage_ref"))):
             return
         # A committed learned conclusion keeps its immutable original

@@ -656,32 +656,31 @@ class Boundaries(TestCase):
         original=f.model.side_effect
         seen=[]
         def model(route,prompt,**kw):
-            fields=kw["schema"]["properties"]
-            if "delivery" not in fields:
+            if not kw.get("functions"):
                 return original(route,prompt,**kw)
+            self.assertIsNone(kw["schema"])
             body=json.loads(prompt)
             self.assertIn("your_memory",body)
-            self.assertIn("retain",fields["delivery"]["enum"])
-            self.assertIn("reflection",fields)  # private lesson, not ordinary portable evidence
-            self.assertIn("task-only",kw["instructions"])
+            names={t["name"] for t in kw["functions"]}
+            self.assertIn("task_update",names)
+            self.assertIn("remember_reflection",names)
             reminders=body["your_memory"]["reminders"]
             card,=[c for c in reminders if c.get("source_id")==key]
             self.assertEqual((card["source_kind"],card["origin"],card["who"]),("note","internal","self"))
             self.assertIn(note,str(card))
             seen.append(body)
             if len(seen)==1:
-                self.assertIn("query",str(fields["text"]))
-                return json.dumps(dict(action="reconsider",text=dict(query="",cursor="",open=[archive]),
-                                       next="keep",delivery="retain",reflection=memories.lesson("",""))),(93,17)
+                return assigned.work_tool("reconsider",dict(query="",cursor="",open=[archive])),(93,17)
             if len(seen)==2:
                 record,=[c for c in reminders if c.get("source_id")==archive and c.get("kind")=="history"]
                 self.assertEqual((record["source_kind"],record["origin"],record["who"]),("note","internal","self"))
                 self.assertIn(archive_text,str(record))
-            raw,usage=original(route,prompt,**kw)
-            answer=json.loads(raw)
-            answer["reflection"]=memories.lesson("Workshop hinge", "Check the original input before doubling."
-                if answer["action"]=="answer" else "", summary="Inspect the input first." if answer["action"]=="answer" else "")
-            return json.dumps(answer),usage
+            turn,usage=original(route,prompt,**kw)
+            if turn.call["name"]=="task_update":
+                private=assigned.reflection_call(kw,memories.lesson("Workshop hinge","Check the original input before doubling.",
+                                                              summary="Inspect the input first."))
+                return assigned.agent_models.NativeTurn(turn.call["arguments"]["body"],(turn.call,private)),usage
+            return turn,usage
         f.model.side_effect=model
         goal=f.start()
         with f.agent.store() as db:
@@ -775,11 +774,12 @@ class Boundaries(TestCase):
         original=f.model.side_effect
         seen=[]
         def model(route,prompt,**kw):
-            if "delivery" not in kw["schema"]["properties"]:
+            if not kw.get("functions"):
                 return original(route,prompt,**kw)
             self.assertIn(private,str(json.loads(prompt)["your_memory"]))
             seen.append(prompt)
-            return json.dumps(dict(action="answer",text="My private analysis stays local.",next="keep",delivery="retain",reflection=memories.lesson("Copper hinge","Retain my private inspection lesson."))),(93,17)
+            reflection=assigned.reflection_call(kw,memories.lesson("Copper hinge","Retain my private inspection lesson."))
+            return assigned.agent_models.NativeTurn("My private analysis stays local.",reflection),(93,17)
         f.model.side_effect=model
         goal=f.start()
         before=f.history()

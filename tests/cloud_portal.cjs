@@ -53538,7 +53538,7 @@ for(const width of [320,1180])for(const mode of ["newer focus","reader scroll","
 
 for(const [width,height,dir,forcedColors,colorScheme] of [[320,180,"ltr","none","dark"],[320,240,"rtl","active","light"],[568,220,"ltr","active","dark"],[1180,340,"rtl","none","dark"],[1180,340,"ltr","active","light"]])test("Knowledge detail reader · visible keyboard focus indicator "+[width,height,dir,forcedColors,colorScheme].join(" "),async t=>{
  const {rasterChange}=require("./support/static_raster.cjs");
- const {p,item,posts}=await libraryDesk(t,width);
+ const {p,item,posts}=await libraryDesk(t,width,false,{rasterScreenshot:true});
  item.body=Array.from({length:38},(_,i)=>"Fictional reference passage "+(i+1)+": compare the earlier and later reading.").join("\n");
  await p.emulateMedia({forcedColors,colorScheme});
  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
@@ -53684,7 +53684,7 @@ test(`Community passive viewport · restored replacement ${mode} at ${width}`,as
 
 for(const [width,height,scale,dir,forcedColors,colorScheme,mode] of [[320,180,2,"ltr","none","dark","renew"],[320,180,2,"rtl","active","dark","renew"],[320,240,2,"ltr","active","light","renew"],[320,180,3,"ltr","none","dark","add"],[320,180,3,"rtl","active","dark","add"],[1180,340,1,"ltr","none","dark","renew"]])test("Channel People · oversized keyboard button focus paint "+[width,height,scale,dir,forcedColors,mode].join(" "),async t=>{
  const {rasterChange}=require("./support/static_raster.cjs");
- const {p,enter,user,posts}=await channelFixture(t,width);
+ const {p,enter,user,posts}=await channelFixture(t,width,false,{rasterScreenshot:true});
  if(mode==="renew")user.fresh_until=now-1;
  await enter();
  if(!await p.locator("#manage-group").isVisible())await p.locator("#chat-tools").press("Enter");

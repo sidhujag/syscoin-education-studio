@@ -149,12 +149,18 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   }
   // These controls survive both the route snapshot and the later board
   // redraw. Follow a fully visible action only while its reader stays put.
-  function retainAction(){
+  function retainAction(previouslyVisible=null){
     const el=focusedAction();
     if(!el||motion.snapshot()===el)return;
     const before=elementPlacement(el);
     if(before?.full)return ()=>{
       if(focusedAction()===el&&el.getClientRects().length)align(el,before.rect.top);
+    };
+    // An exact History launcher can be clipped by the new viewport before
+    // its breakpoint moves it. Reuse this reader's existing motion guard.
+    if(previouslyVisible===el)return ()=>{
+      if(focusedAction()===el&&el.getClientRects().length&&!elementPlacement(el)?.full)
+        el.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     };
   }
   function reflow(){

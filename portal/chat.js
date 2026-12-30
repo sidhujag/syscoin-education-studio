@@ -191,13 +191,19 @@ function measureDraft(value,style,visit){
   }finally{lines.remove();}
 }
 
-export function draftReader(input){
-  let layout,reading,top,tabEntry;
+export function draftReader(input,reveal){
+  let layout,reading,top,tabEntry,scrollPending=false;
   // A page key can keep scrolling past the next edit. The edit can
   // itself emit scrollend before the keyboard animation finishes.
   let pageKey,following,navigation;
   function stopFollowing(){
     navigation=pageKey=null;following?.close();following=null;
+  }
+  function followCaret(move){
+    if(navigation!==move||move.defaultPrevented||document.activeElement!==input)return;
+    reading=null;
+    if(input.scrollHeight>input.clientHeight)fit();
+    reveal?.();
   }
   input.addEventListener("keydown",e=>{
     if(!e.isTrusted||e.isComposing)return;
@@ -210,13 +216,14 @@ export function draftReader(input){
     // reader is still holding the key.
     if(!["Home","End","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(e.key))return;
     navigation=e;
-    requestAnimationFrame(()=>{
-      if(navigation!==e)return;
-      navigation=null;
-      if(!e.defaultPrevented&&document.activeElement===input&&input.scrollHeight>input.clientHeight){
-        reading=null;fit();
-      }
-    });
+    requestAnimationFrame(()=>followCaret(e));
+  });
+  // WebKit can finish scrolling the native caret after the first paint.
+  // Only finish the same move. A wheel, pointer or edit ends its ownership.
+  input.addEventListener("keyup",e=>{
+    if(!e.isTrusted||e.isComposing||navigation?.key!==e.key)return;
+    followCaret(navigation);
+    navigation=null;
   });
   input.addEventListener("wheel",stopFollowing,{passive:true});
   input.addEventListener("blur",stopFollowing);
@@ -243,6 +250,7 @@ export function draftReader(input){
   }
   // Ignore native clamping during reflow and our own scroll restoration.
   function scrolled(){
+    scrollPending=false;
     if(top===input.scrollTop||!input.value||changed())return;
     top=input.scrollTop;
     reading={end:activeEnd(),length:input.value.length,top};
@@ -286,18 +294,23 @@ export function draftReader(input){
     }else if(y<pad+line)input.scrollTop=0;
     else if(y>total-bottom-line)input.scrollTop=total-height;
     else if(y-line/2<top||y+line/2>top+height)input.scrollTop=Math.round(y-height/2);
+    if(top!==input.scrollTop)scrollPending=true;
     top=input.scrollTop;
   }
-  function reset(){stopFollowing();reading=layout=tabEntry=null;}
+  function reset(){stopFollowing();reading=layout=tabEntry=null;scrollPending=false;}
   // Rapid reflow can restore the dimensions between observer samples
   // but leave a different scroll offset. An intentional scroll updates top.
   function resize(){
-    if(!layout||!changed()&&top===input.scrollTop)return;
+    // The browser may coalesce our write with a newer reader scroll.
+    // Wait for its actual position before treating an unchanged layout
+    // as a resize clamp. A real size change still takes effect immediately.
+    if(!layout||!changed()&&(top===input.scrollTop||scrollPending))return;
     const clamped=input.scrollTop<Math.min(top,input.scrollHeight-input.clientHeight);
     fit();
     return clamped;
   }
   function edit(){
+    navigation=null;
     if(pageKey&&!pageKey.defaultPrevented&&document.activeElement===input){
       following=watchComposer(input,()=>document.activeElement===input?input:null);
       pageKey=null;

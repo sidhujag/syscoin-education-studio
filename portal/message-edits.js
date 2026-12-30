@@ -44,7 +44,12 @@ export function messageEdits({api,draftReader,scope,sameAudience,confirmed,size,
   const history=$("message-history"),versions=$("edit-versions"),more=$("versions-more");
   const restoreDraft=$("edit-restore");
   let active,returning,interrupted,changeLabel;
-  const draft=draftReader(field);
+  const draft=draftReader(field,revealEditor);
+  function revealEditor(){
+    const place=elementPlacement(field);
+    if(place&&!place.full&&place.rect.height<=place.clip.bottom-place.clip.top)
+      field.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+  }
   new ResizeObserver(draft.resize).observe(field);
   draft.keepTabSelection(dialog,()=>active);
   // The composer also carries delivery and audience updates. Retire only
@@ -266,6 +271,7 @@ export function messageEdits({api,draftReader,scope,sameAudience,confirmed,size,
   };
   field.oninput=()=>{
     draft.edit();
+    revealEditor();
     if(active){active.refusal="";active.draft=null;}
     controls();
   };

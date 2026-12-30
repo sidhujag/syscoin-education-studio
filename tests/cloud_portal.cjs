@@ -58197,3 +58197,41 @@ for(const width of [320,1180])for(const mode of ["FEFF prefix","FEFF only","raw 
    assert.equal(posts.length,1);assert.equal(posts[0].body.usage_ref,validRef);assert.ok(question.includes(validRef));
  }
 });
+
+// A blocked navigation is not a new conversation. Its existing status
+// should be readable in the current dialog without retargeting keyboard focus.
+for(const [width,height] of [[320,340],[1180,340],[320,640],[1180,640]])
+test("Inbox blocked navigation · actual refusal feedback "+width+"x"+height,async t=>{
+ const {p,start,handlers,posts,reads,rail,aster}=await chatDesk(t,width);
+ const target={thread:"decision:10",id:99,kind:"decision",sender:"eng",title:"Review the fictional evidence",count:1};
+ const other=Array.from({length:9},(_,i)=>({thread:"group:"+(100+i),id:98-i,kind:"mention",sender:"eng",title:"Fictional channel "+i,count:1}));
+ handlers.inbox=()=>({unread:10,latest:[target,...other]});
+ await start();await p.click(aster);await p.waitForSelector("#messages article");
+ await p.setViewportSize({width,height});await pauseAfterSetup(p);
+ const draft=p.locator("#draft");await draft.fill("Keep this exact unfinished private draft.");await draft.evaluate(el=>el.setSelectionRange(5,16,"backward"));
+ await rail();await p.click("#rail-inbox");
+ const dialog=p.locator("#chat-inbox"),row=dialog.locator('[data-thread="decision:10"]'),hint=p.locator("#inbox-hint");
+ await row.waitFor();await row.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ const rowGeometry=()=>row.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();return {
+   focus:el===document.activeElement,keyboard:el.matches(":focus-visible"),full:elementPlacement(el)?.full,
+   hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const before=await rowGeometry();assert.ok(before.focus&&before.keyboard&&before.full&&before.hit,JSON.stringify(before));
+ const geometry=()=>hint.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js"),place=elementPlacement(el),n=el.firstChild,q=new Range(),glyphs=[];
+   if(n?.nodeType===Node.TEXT_NODE)for(let i=0;i<n.length;i++){if(/\s/u.test(n.data[i]))continue;q.setStart(n,i);q.setEnd(n,i+1);const r=q.getBoundingClientRect(),clip=place.clip;
+     glyphs.push({positive:r.width>0&&r.height>0,full:r.top>=clip.top-.5&&r.bottom<=clip.bottom+.5&&r.left>=clip.left-.5&&r.right<=clip.right+.5,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))});
+   }
+   return {text:el.textContent,full:place?.full,scroll:el.closest("dialog").scrollTop,list:document.querySelector("#inbox-items").scrollTop,
+    total:glyphs.length,positive:glyphs.filter(g=>g.positive).length,visible:glyphs.filter(g=>g.full&&g.hit).length};
+ });
+ const initial=await geometry(),n=reads.filter(op=>["briefing","conversation","worklog"].includes(op)).length;
+ await p.keyboard.press("Enter");await p.waitForFunction(()=>document.querySelector("#inbox-hint").textContent==="Finish the current conversation before opening this message.");
+ const after=await geometry(),focused=await rowGeometry();
+ console.log("INBOX_BLOCKED_CURRENT_FEEDBACK",JSON.stringify({width,height,before,initial,after,focused}));
+ assert.ok(after.total>0&&after.positive===after.total&&after.visible===after.total,JSON.stringify({initial,after}));
+ assert.ok(focused.focus&&focused.keyboard);assert.equal(await dialog.evaluate(el=>el.open),true);
+ assert.equal(await p.textContent("#person"),"Aster");
+ assert.deepEqual(await draft.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]),["Keep this exact unfinished private draft.",5,16,"backward"]);
+ assert.equal(reads.filter(op=>["briefing","conversation","worklog"].includes(op)).length,n);
+ assert.deepEqual(posts,[]);
+});

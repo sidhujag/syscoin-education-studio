@@ -34015,8 +34015,8 @@ for(const mode of ['wheel','wheel offscreen','held added','held removed'])test(`
 });
 
 
-async function pausedPermissionFocus(t,width){
- const page=await learningPage(t,width,"settings"),{p,handlers,config,inspect}=page;
+async function pausedPermissionFocus(t,width,{wheel=false}={}){
+ const page=await learningPage(t,width,"settings",()=>{},{wheel}),{p,handlers,config,inspect}=page;
  await inspect("New permission");const draft=p.locator('#service-permission [name="evidence"]');await draft.fill("Keep the exact permission draft");
  const shared=config.shared_work;shared.enabled=false;const {host}=hostingFixture(handlers);
  host.slot="faucet";host.state="waiting";
@@ -34026,7 +34026,7 @@ async function pausedPermissionFocus(t,width){
  return {...page,draft,shared,host,action};
 }
 for(const width of [320,1180])for(const mode of ["retired","newer focus","reader wheel"])test("Paused permission CTA · current retirement preserves "+mode+" at "+width,async t=>{
- const {p,draft,shared,action,reads,posts}=await pausedPermissionFocus(t,width);
+ const {p,draft,shared,action,reads,posts}=await pausedPermissionFocus(t,width,{wheel:mode==="reader wheel"});
  await action.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
  const measured=()=>action.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,full:r.top>=0&&r.bottom<=innerHeight,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY};});
  const before=await measured();assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
@@ -57005,10 +57005,18 @@ test("Paused permission draft · passive field focus "+width+" "+mode,async t=>{
  const prior=await field.elementHandle();
  if(mode==="wheel"){
    const target=before.y-12;
-   await p.evaluate(()=>{window.permissionFieldWheel=[];window.permissionFieldEnd=[];window.addEventListener("wheel",e=>permissionFieldWheel.push([e.isTrusted,e.deltaY]),{once:true,capture:true});
-     window.addEventListener("scrollend",e=>permissionFieldEnd.push([e.isTrusted,scrollY]),{once:true});});
+   await p.evaluate(()=>{window.permissionFieldWheel=[];window.permissionFieldEnd=[];window.permissionFieldScroll=[];
+     window.addEventListener("wheel",e=>permissionFieldWheel.push([e.isTrusted,e.deltaY]),{once:true,capture:true});
+     // A prior native Tab/centering scroll can still end before this wheel.
+     // Keep all end witnesses and qualify only the intended trusted wheel.
+     window.addEventListener("scrollend",e=>permissionFieldEnd.push([e.isTrusted,scrollY,permissionFieldWheel.some(([trusted,delta])=>trusted&&delta===-12)]));
+     document.addEventListener("scroll",e=>{if(e.target===document||e.target===document.scrollingElement)permissionFieldScroll.push([e.isTrusted,scrollY]);},{capture:true,passive:true});});
    await p.mouse.move(5,170);await p.mouse.wheel(0,-12);
-   await p.waitForFunction(y=>scrollY===y&&permissionFieldEnd.some(([trusted,at])=>trusted&&at===y),target);
+   try{
+     await p.waitForFunction(y=>scrollY===y&&permissionFieldEnd.some(([trusted,at,intended])=>trusted&&intended&&at===y),target);
+   }finally{
+     console.log("PAUSED_PERMISSION_WHEEL_WITNESS",JSON.stringify({width,target,actual:await p.evaluate(()=>({y:scrollY,wheel:permissionFieldWheel,end:permissionFieldEnd,scroll:permissionFieldScroll}))}));
+   }
    assert.deepEqual(await p.evaluate(()=>permissionFieldWheel),[[true,-12]]);
  }
  const chosen=await measure(field);assert.ok(chosen.focus&&chosen.full&&chosen.hit,JSON.stringify(chosen));

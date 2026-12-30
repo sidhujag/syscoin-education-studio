@@ -52,6 +52,10 @@ const geometry=p=>p.locator(".team-card").evaluate(card=>{
     names:[...label.querySelectorAll("bdi")].map(e=>e.textContent),mark:[...faces.children].map(e=>e.textContent),scroll:document.documentElement.scrollWidth-innerWidth};
 });
 const shot=p=>p.locator(".team-owner").screenshot({scale:"css",animations:"disabled",caret:"hide"});
+function relativeGeometry(g){
+ const r=e=>[e.left-g.card.left,e.top-g.card.top,e.width,e.height];
+ return {card:[g.card.width,g.card.height],owner:r(g.owner),faces:r(g.faces),label:r(g.label),avatars:g.avatars.map(r),names:g.names,mark:g.mark,within:g.within,faceWithin:g.faceWithin,scroll:g.scroll};
+}
 async function positiveMark(p){
   const full=()=>p.screenshot({scale:"css",animations:"disabled",caret:"hide"});
   const region=await p.locator(".team-card").evaluate(e=>{const r=e.getBoundingClientRect();return {left:Math.max(0,r.left),right:Math.min(innerWidth,r.right),top:Math.max(0,r.top),bottom:Math.min(innerHeight,r.bottom)};});
@@ -77,17 +81,26 @@ async function positivePortrait(p){
 for(const [width,height,scale,dir,lane] of [[320,760,3,"ltr","ready"],[320,760,3,"rtl","attention"],[1180,760,1,"rtl","attention"],[568,300,3,"ltr","attention"]])
 test("Board ordinary marks and stock portrait preserve actual paint "+[width,scale,dir,lane].join(" "),async t=>{
   const p=await setup(t,width,height,scale,dir,lane);
-  const pairs=[["W Wide","WW"],["👩‍💻 🧑‍🔬","École Reader"],["م مثال","漢 字"],["W Wide","Other Reader","p01"]];
+  // Check the independently painted stock layer first on a fresh card. A
+  // later text-hide repaint can change a neighboring avatar's rounded-edge
+  // antialiasing even though the photo is physically elsewhere.
+  const pairs=[["W Wide","Other Reader","p01"],["W Wide","WW"],["👩‍💻 🧑‍🔬","École Reader"],["م مثال","漢 字"]];
   for(const [a,b,portrait] of pairs){
     await p.evaluate(people=>make(people),[member(a,portrait),member(b)]);const owner=p.locator(".team-owner");
-    await owner.scrollIntoViewIfNeeded();await positiveMark(p);if(portrait)await positivePortrait(p);const before=await geometry(p),image=await shot(p);
-    if(lane==="attention"){
-      const r1=await p.addStyleTag({content:"[data-lane=attention] .team-owner bdi:not(:only-child){-webkit-line-clamp:3}"});
-      try{
-        assert.deepEqual(await geometry(p),before,"Ordinary R1 Attention name and avatar geometry unchanged");
-        const delta=await rasterChange(p,image,await shot(p));
-        assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.maxRGB<=2,"Ordinary R1 Attention ink unchanged: "+JSON.stringify({a,b,portrait,delta}));
-      }finally{await r1.evaluate(e=>e.remove());}
+    await owner.scrollIntoViewIfNeeded();if(portrait)await positivePortrait(p);await positiveMark(p);
+    // Reference parity is independent of the positive layer mutations.
+    // Recreate the very same source-shaped row before both strict
+    // comparisons, retaining its actual relative geometry and labels.
+    const measured=await geometry(p);
+    await p.evaluate(people=>make(people),[member(a,portrait),member(b)]);
+    await owner.scrollIntoViewIfNeeded();
+    let before=await geometry(p),image=await shot(p);
+    assert.deepEqual(relativeGeometry(before),relativeGeometry(measured),"Independent reference has identical ordinary geometry and labels");
+    if(lane==="attention"&&await compareR1Ordinary(p,before,image)){
+      // Removing the shorter reference may have moved the native outer
+      // scroll. Compare the current complete candidate to the old mark
+      // cap in the same position, not to an obsolete viewport coordinate.
+      before=await geometry(p);image=await shot(p);
     }
     const old=await p.addStyleTag({content:"#team-board .team-owner .team-faces{max-width:none!important} #team-board .team-owner .team-faces .avatar{max-width:none!important;flex:none!important}"});
     await p.locator(".team-face-mark").evaluateAll(es=>es.forEach(e=>e.replaceWith(document.createTextNode(e.textContent))));
@@ -101,12 +114,14 @@ test("Board ordinary marks and stock portrait preserve actual paint "+[width,sca
 for(const [width,height,scale,dir,lane] of [[320,760,1,"ltr","ready"],[320,760,3,"ltr","ready"],[320,760,3,"rtl","attention"],[1180,760,1,"rtl","ready"],[568,300,3,"ltr","attention"]])
 test("Board valid giant marks stay inside their card and leave name space "+[width,scale,dir,lane].join(" "),async t=>{
   const p=await setup(t,width,height,scale,dir,lane);
-  for(const [a,b,portrait] of [[giant,"Sam"],[giant,other],[giant,"Sam","p01"]]){
+  // Keep the stock-image assertion independent of preceding text repaints,
+  // as above; all previous giant/ordinary cases and strict bounds remain.
+  for(const [a,b,portrait] of [[giant,"Sam","p01"],[giant,"Sam"],[giant,other]]){
     await p.evaluate(people=>make(people),[member(a,portrait),member(b)]);
     await p.locator(".team-owner").scrollIntoViewIfNeeded();
     const g=await geometry(p);assert.deepEqual(g.names,[a,"& "+b]);
     assert.ok(g.mark[0].length>30&&g.within&&g.faceWithin&&g.scroll<=1&&g.label.width>=40,JSON.stringify(g));
-    await positiveMark(p);if(portrait)await positivePortrait(p);
+    if(portrait)await positivePortrait(p);await positiveMark(p);
     if(width===320&&scale===3&&lane==="attention"&&portrait){
       const item=p.locator(".team-owner bdi").nth(1),image=await shot(p);
       await item.evaluate(e=>{e.style.overflow="visible";e.style.webkitLineClamp="none";});
@@ -133,28 +148,90 @@ test("Board valid giant marks stay inside their card and leave name space "+[wid
 // exceptionally wide, valid-length fallback names with longer tails.
 const longNames=[Array(15).fill("👩").join("\u200d")+" Longer Name",Array(15).fill("👨").join("\u200d")+" Longer Other"];
 assert.ok(longNames.every(n=>n.length<=64&&[...n].length<=64));
-async function tailRects(p){
- return p.locator(".team-owner bdi").evaluateAll(labels=>labels.map(e=>{
-  const n=e.firstChild,start=n.data.indexOf(" Longer")+1,card=e.closest(".team-card");
-  const cr=card.getBoundingClientRect(),clip={left:Math.max(cr.left,0),right:Math.min(cr.right,innerWidth),top:Math.max(cr.top,0),bottom:Math.min(cr.bottom,innerHeight)};
-  for(let a=e;a&&a!==document.body;a=a.parentElement){
+async function authoredRects(p,marker=""){
+ return p.locator(".team-owner bdi").evaluateAll((labels,marker)=>labels.map(e=>{
+  const n=e.firstChild,start=marker?n.data.indexOf(marker)+1:0,card=e.closest(".team-card");
+  const cr=card.getBoundingClientRect(),r0=e.getBoundingClientRect(),own={left:r0.left+e.clientLeft,right:r0.left+e.clientLeft+e.clientWidth,top:r0.top+e.clientTop,bottom:r0.top+e.clientTop+e.clientHeight};
+  const outerClip={left:Math.max(cr.left,0),right:Math.min(cr.right,innerWidth),top:Math.max(cr.top,0),bottom:Math.min(cr.bottom,innerHeight)};
+  const full=(r,b)=>r.width>0&&r.height>0&&r.left>=b.left-.6&&r.right<=b.right+.6&&r.top>=b.top-.6&&r.bottom<=b.bottom+.6;
+  for(let a=e.parentElement;a&&a!==document.body;a=a.parentElement){
    const s=getComputedStyle(a),r=a.getBoundingClientRect();
-   if(s.overflowX!=="visible"){clip.left=Math.max(clip.left,r.left+a.clientLeft);clip.right=Math.min(clip.right,r.left+a.clientLeft+a.clientWidth);}
-   if(s.overflowY!=="visible"){clip.top=Math.max(clip.top,r.top+a.clientTop);clip.bottom=Math.min(clip.bottom,r.top+a.clientTop+a.clientHeight);}
+   if(s.overflowX!=="visible"){outerClip.left=Math.max(outerClip.left,r.left+a.clientLeft);outerClip.right=Math.min(outerClip.right,r.left+a.clientLeft+a.clientWidth);}
+   if(s.overflowY!=="visible"){outerClip.top=Math.max(outerClip.top,r.top+a.clientTop);outerClip.bottom=Math.min(outerClip.bottom,r.top+a.clientTop+a.clientHeight);}
   }
+  const clip={...outerClip},style=getComputedStyle(e);
+  if(style.overflowX!=="visible"){clip.left=Math.max(clip.left,own.left);clip.right=Math.min(clip.right,own.right);}
+  if(style.overflowY!=="visible"){clip.top=Math.max(clip.top,own.top);clip.bottom=Math.min(clip.bottom,own.bottom);}
   const letters=[];
-  for(let i=start;i<n.length;i++){
-   if(/\s/u.test(n.data[i]))continue;
-   const q=new Range();q.setStart(n,i);q.setEnd(n,i+1);const r=q.getBoundingClientRect();
-   letters.push({char:n.data[i],rect:r.toJSON(),full:r.width>0&&r.height>0&&r.left>=clip.left-.6&&r.right<=clip.right+.6&&r.top>=clip.top-.6&&r.bottom<=clip.bottom+.6,
+  const segments=new Intl.Segmenter(undefined,{granularity:"grapheme"}).segment(n.data.slice(start));
+  for(const {segment,index} of segments){
+   if(/^\s+$/u.test(segment))continue;
+   const q=new Range();q.setStart(n,start+index);q.setEnd(n,start+index+segment.length);const r=q.getBoundingClientRect();
+   letters.push({char:segment,rect:r.toJSON(),full:full(r,clip),outerFull:full(r,outerClip),ownFull:full(r,own),
+    ownVerticalIntersection:r.height>0&&Math.max(r.top,own.top)<Math.min(r.bottom,own.bottom),
+    ownVerticalCenter:r.y+r.height/2>=own.top&&r.y+r.height/2<=own.bottom,
     hit:r.width>0&&r.height>0&&card.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))});
   }
-  return {tail:n.data.slice(start),clip,height:e.clientHeight,scroll:e.scrollHeight,letters};
- }));
+  return {tail:n.data.slice(start),clip,outerClip,height:e.clientHeight,scroll:e.scrollHeight,letters};
+ }),marker);
 }
-async function tailInk(p,tails){
+const tailRects=p=>authoredRects(p," Longer");
+async function compareR1Ordinary(p,before,image){
+  const r1=await p.addStyleTag({content:"[data-lane=attention] .team-owner bdi:not(:only-child){-webkit-line-clamp:3}"});
+  let clipped;
+  try{
+    const reference=await geometry(p),oldLetters=await authoredRects(p);
+    // A compact line can have typographic metrics outside its own box
+    // (e.g. one 53px Range in a 47px line) without losing any ink.
+    // Require native scroll overflow plus a missing/vertically displaced
+    // grapheme, not a partially intersecting font-metric rectangle.
+    const lost=l=>!l.rect.width||!l.rect.height||!l.ownVerticalIntersection||!l.ownVerticalCenter;
+    const genuinelyClipped=t=>t.scroll>t.height+1&&t.letters.length>1&&
+      t.letters.slice(0,-1).some(l=>!lost(l))&&lost(t.letters.at(-1));
+    clipped=oldLetters.some(genuinelyClipped);
+    if(!clipped){
+      assert.deepEqual(reference,before,"Ordinary R1 Attention name and avatar geometry unchanged");
+      const delta=await rasterChange(p,image,await shot(p));
+      assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.maxRGB<=2,"Ordinary R1 Attention ink unchanged: "+JSON.stringify(delta));
+    }else{
+      // R1 can really truncate an otherwise ordinary name on a narrower
+      // font/viewport. Restore all of it without changing the independent
+      // art sizes, authored names or horizontal reading space.
+      assert.deepEqual(reference.names,before.names);assert.deepEqual(reference.mark,before.mark);
+      const stable=g=>({cardWidth:g.card.width,ownerWidth:g.owner.width,facesWidth:g.faces.width,facesHeight:g.faces.height,labelWidth:g.label.width,avatars:g.avatars.map(a=>[a.left-g.card.left,a.width,a.height])});
+      assert.deepEqual(stable(reference),stable(before),"Clipped R1 retains ordinary independent mark/horizontal geometry");
+      assert.ok(before.label.height>=reference.label.height,JSON.stringify({reference,before,oldLetters}));
+    }
+  }finally{await r1.evaluate(e=>e.remove());}
+  if(clipped){
+    await p.locator(".team-owner").scrollIntoViewIfNeeded();
+    const complete=await authoredRects(p);
+    assert.ok(complete.every(t=>t.letters.length&&t.letters.every(l=>l.rect.width>0&&l.rect.height>0&&l.outerFull&&l.hit)),JSON.stringify(complete));
+    if(complete.some(t=>t.scroll>t.height+1||t.letters.some(l=>!l.full))){
+      // A native Range includes font metrics, not only painted ink; emoji
+      // and the first-line ampersand can overhang this box by a pixel.
+      // Do not allow a larger clip tolerance. Prove an independent
+      // unclipped paint produces exactly the same complete ordinary ink.
+      const state=await geometry(p),full=()=>p.screenshot({scale:"css",animations:"disabled",caret:"hide",timeout:120000}),painted=await full();
+      const unclipped=await p.addStyleTag({content:".team-owner bdi{overflow:visible!important}"});
+      try{
+        assert.deepEqual(await geometry(p),state,"Unclipped ordinary reference has identical layout");
+        const delta=await rasterChange(p,painted,await full());
+        assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.maxRGB<=2,"Ordinary painted ink equals independent unclipped reference: "+JSON.stringify(delta));
+      }finally{await unclipped.evaluate(e=>e.remove());}
+    }
+    await tailInk(p,complete,true);
+  }
+  return clipped;
+}
+async function tailInk(p,tails,includeColor=false){
  const full=()=>p.screenshot({scale:"css",animations:"disabled",caret:"hide",timeout:120000}),before=await full();
- const labels=p.locator(".team-owner bdi"),prior=await labels.evaluateAll(es=>es.map(e=>{const old=e.style.cssText;e.style.setProperty("-webkit-text-fill-color","transparent","important");return old;}));
+ const labels=p.locator(".team-owner bdi"),prior=await labels.evaluateAll((es,includeColor)=>es.map(e=>{
+  const old=e.style.cssText;
+  // Visibility preserves the line boxes while hiding colored emoji too;
+  // plain letter-only tails retain the narrower text-fill mutation.
+  e.style.setProperty(includeColor?"visibility":"-webkit-text-fill-color",includeColor?"hidden":"transparent","important");return old;
+ }),includeColor);
  let hidden;try{hidden=await full();}finally{await labels.evaluateAll((es,old)=>es.forEach((e,i)=>e.style.cssText=old[i]),prior);}
  const rects=tails.flatMap(t=>t.letters.map(l=>l.rect));
  const counts=await p.evaluate(async([a,b,rects])=>{
@@ -178,4 +255,19 @@ test("Attention dual wide complete tail ink "+dir+" "+(withQuestion?"question":"
  assert.deepEqual(tails.map(t=>t.tail),["Longer Name","Longer Other"]);
  assert.ok(tails.every(t=>t.letters.length&&t.letters.every(l=>l.full&&l.hit)),JSON.stringify({g,tails}));
  await tailInk(p,tails);await positiveMark(p);
+});
+
+for(const dir of ["ltr","rtl"])
+test("Attention ordinary names retain complete ink at coarse aperture "+dir,{timeout:240000},async t=>{
+ const p=await setup(t,320,760,3,dir,"attention",true,true);
+ for(const second of ["École Reader","École Reader Longer"]){
+  const names=["👩‍💻 🧑‍🔬",second];
+  await p.evaluate(people=>make(people),names.map(n=>member(n)));
+  await p.locator(".team-owner").scrollIntoViewIfNeeded();
+  const g=await geometry(p),image=await shot(p);
+  assert.deepEqual(g.names,[names[0],"& "+second]);
+  assert.ok(g.within&&g.faceWithin&&g.scroll<=1,JSON.stringify(g));
+  const clipped=await compareR1Ordinary(p,g,image);
+  if(second.endsWith(" Longer"))assert.equal(clipped,true,"Pressure must expose genuinely clipped R1 ordinary name");
+ }
 });

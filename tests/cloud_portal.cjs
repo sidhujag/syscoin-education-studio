@@ -56240,6 +56240,49 @@ test("Team decision passive pager focus · "+width+" "+layout+" "+mode,async t=>
 });
 
 
+// Copying a passage must not turn it into a different sequence during a poll.
+for(const width of [320,1180])for(const mode of ["prepend","retry backward","revise middle","insert middle"])
+test("Work decision history · consecutive selection "+mode+" at "+width,async t=>{
+ const {p,open,user,handlers,reads,posts}=await portal(t,{width});user.briefing=true;
+ const project={id:7,category:"Project",lead_id:"eng",title:"Review notes",status:"active",updated_at:now};
+ const decision=(id,title)=>({id,title,status:"answered",route:"direct",lead_id:"eng",wait_seconds:60,answered_at:now-600+id});
+ const a=decision(9,"Monday agenda"),b=decision(8,"Tuesday review"),c=decision(6,"Wednesday release");
+ const owner_wait={open:0,oldest_at:null,answered_30d:3,mean_seconds_30d:60,superseded_30d:0,history:[a,b,c]};
+ let fail=false;
+ handlers.briefing=()=>fail?{status:503,error:"History unavailable"}:{items:[project],threads:[],retired:[],owner_wait};
+ await open("/#activity");
+ const panel=p.locator("#owner-wait"),summary=panel.locator("summary");
+ await summary.press("Enter");await panel.getByText(/Wednesday release/).waitFor();
+ const first=await panel.locator("small").filter({hasText:a.title}).elementHandle();
+ const last=await panel.locator("small").filter({hasText:c.title}).elementHandle();
+ const backward=mode==="retry backward";
+ const state=init=>p.evaluate(({first,last,init,backward})=>{
+   const s=getSelection(),start=first.firstChild,end=last.firstChild;
+   const from=start.data.indexOf("Monday"),to=end.data.indexOf("Wednesday")+9;
+   if(init){
+     s.removeAllRanges();
+     if(backward)s.setBaseAndExtent(end,to,start,from);else s.setBaseAndExtent(start,from,end,to);
+   }
+   return {text:s.toString(),same:first.isConnected&&last.isConnected&&s.anchorNode===(backward?end:start)&&
+     s.focusNode===(backward?start:end)&&s.anchorOffset===(backward?to:from)&&s.focusOffset===(backward?from:to)};
+ },{first,last,init,backward});
+ const original=await state(true),n=reads.filter(op=>op==="briefing").length;
+ assert.ok(original.same);assert.match(original.text,/Monday[\s\S]*Tuesday[\s\S]*Wednesday/);
+ if(backward){
+   fail=true;await passiveBriefingTick(p);assert.deepEqual(await state(false),original);fail=false;
+ }
+ if(mode==="revise middle")b.title="Revised time";
+ else if(mode==="insert middle")owner_wait.history.splice(2,0,decision(7,"Added time"));
+ else owner_wait.history.unshift(decision(10,"Added time"));
+ owner_wait.answered_30d=owner_wait.history.length;
+ await passiveBriefingTick(p);await panel.getByText(/Added time|Revised time/).waitFor();
+ const current=await state(false);
+ if(mode==="prepend"||backward)assert.deepEqual(current,original);
+ else {assert.ok(!current.same);assert.notEqual(current.text,original.text);}
+ assert.ok(await summary.evaluate(el=>el===document.activeElement&&el.parentElement.open));
+ assert.equal(reads.filter(op=>op==="briefing").length,n+(backward?2:1));assert.deepEqual(posts,[]);
+});
+
 // The report polls while a person reads or copies an exact history passage.
 for(const width of [320,1180])for(const mode of ["sibling","reorder","changed","removed"])
 test("Work decision history · exact selected row during "+mode+" at "+width,async t=>{

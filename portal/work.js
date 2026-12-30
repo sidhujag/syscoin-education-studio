@@ -13,6 +13,26 @@ const labels={
 };
 
 const waitHistoryProjection=new WeakMap(),waitHistoryRows=new WeakMap();
+function selectedHistory(panel,history){
+  const selection=document.getSelection();
+  if(!document.hasFocus()||selection?.rangeCount!==1||selection.isCollapsed||
+     (document.activeElement!==document.body&&!panel.contains(document.activeElement)))return [];
+  // The browser orders range endpoints even for a backward selection.
+  const range=selection.getRangeAt(0),old=[...panel.children].filter(row=>waitHistoryRows.has(row));
+  const start=old.findIndex(row=>row.contains(range.startContainer));
+  const end=old.findIndex(row=>row.contains(range.endContainer));
+  if(start<0||end<start)return [];
+  const rows=old.slice(start,end+1),prior=rows.map(row=>waitHistoryRows.get(row));
+  const ids=new Set(prior.map(([id])=>id)),at=history.findIndex(([id])=>id===prior[0][0]);
+  // Keep the passage only while it remains unique, contiguous and unchanged,
+  // including every decision between the endpoints.
+  if(at<0||ids.size!==rows.length||
+     old.filter(row=>ids.has(waitHistoryRows.get(row)[0])).length!==rows.length||
+     history.filter(([id])=>ids.has(id)).length!==rows.length||
+     JSON.stringify(history.slice(at,at+rows.length))!==JSON.stringify(prior))return [];
+  return rows;
+}
+
 export function decisionWait(info,now,memberName){
   const panel=$("owner-wait");
   if(!info||!(info.open||info.history.length)){
@@ -45,26 +65,18 @@ export function decisionWait(info,now,memberName){
   let summary=panel.firstChild;
   if(!summary||waitHistoryProjection.get(panel)!==projection){
     if(!summary){summary=node("summary");panel.append(summary);}
-    // Keep only an exact, still-current selected history row attached when
-    // neighboring history or statistics change. Moving its original DOM
-    // through another parent would clear the native text selection.
-    const selection=document.getSelection(),oldRows=[...panel.children].filter(row=>waitHistoryRows.has(row));
-    let selected=document.hasFocus()&&selection?.rangeCount===1&&!selection.isCollapsed&&
-      (document.activeElement===document.body||panel.contains(document.activeElement))&&
-      oldRows.find(row=>row.contains(selection.anchorNode)&&row.contains(selection.focusNode));
-    const prior=selected&&waitHistoryRows.get(selected),id=prior?.[0];
-    if(!prior||oldRows.filter(row=>waitHistoryRows.get(row)[0]===id).length!==1||
-       history.filter(row=>row[0]===id).length!==1||
-       JSON.stringify(history.find(row=>row[0]===id))!==JSON.stringify(prior))selected=null;
-    for(const child of [...panel.childNodes])if(child!==summary&&child!==selected)child.remove();
-    let before=selected;
+    // Rebuild around the selected nodes. Moving them would clear the range.
+    const selected=selectedHistory(panel,history);
+    const retained=new Set(selected.map(row=>waitHistoryRows.get(row)[0]));
+    for(const child of [...panel.childNodes])if(child!==summary&&!selected.includes(child))child.remove();
+    let before=selected[0]||null;
     const add=child=>panel.insertBefore(child,before);
     add(node("small","","Past 30 days · "+stats.join(" · ")));
     add(node("small","","Time starts when a member asks you directly or the coordinator refers the question to you."));
     if(info.unavailable)add(node("small","",info.unavailable+" unavailable · Excluded from answer times"));
     for(const row of history){
       const [key,headline,detail]=row;
-      if(selected&&key===id){before=null;continue;}
+      if(retained.has(key)){before=null;continue;}
       const line=node("small","",headline);
       if(detail)line.append(node("br"),document.createTextNode(detail));
       waitHistoryRows.set(line,row);

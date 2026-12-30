@@ -1309,7 +1309,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const el=node("div","ph-compose"),box=node("div","ph-box"),draft=node("textarea");
     const note=status(),choices=node("div","ph-choices"),counter=node("small","ph-counter");
     const preview=mentionPreview(choices,draft);
-    choices.id="ph-mentions-"+panel.id+"-"+panel.thread;choices.role="group";choices.ariaLabel="Mention an agent";
+    choices.id="ph-mentions-"+panel.id+"-"+panel.thread;choices.role="listbox";choices.ariaLabel="Mention an agent";
     const send=control("Send message",()=>submit(),"send"),mention=control("Mention an agent",()=>offer(true),"mention");
     mention.classList.add("ph-mention");
     choices.hidden=true;draft.rows=1;
@@ -1507,6 +1507,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       dismiss();reader.reset();discarding=undefined;draft.value="";mentions.clear();key=undefined;counter.textContent="";note.replaceChildren();el.hidden=true;
     }
     const recheck=()=>{if(implicit&&!mentions.ownsCaret(implicit))dismiss();};
+    function selectMention(pick,selected){
+      pick.classList.toggle("ph-selected",selected);
+      pick.setAttribute("aria-selected",String(selected));
+    }
     function offer(explicit=false){
       dismiss();
       const offered=mentions.target();
@@ -1518,12 +1522,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           dismiss();save();draft.focus();
         },"ph-pick");
         pick.id=choices.id+"-option-"+choices.childElementCount;
+        pick.role="option";selectMention(pick,false);
         choices.append(pick);
       }
       choices.hidden=!choices.childElementCount;
       if(!choices.hidden){
         if(confirmed)clearReview();
-        implicit=origin;choices.firstChild.classList.add("ph-selected");
+        implicit=origin;selectMention(choices.firstChild,true);
         preview.show(choices.firstChild,offered.query);
       }
     }
@@ -1559,9 +1564,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           if(e.shiftKey||e.ctrlKey||e.altKey||e.metaKey){dismiss();return;}
           e.preventDefault();
           preview.clear();
-          choices.children[option].classList.remove("ph-selected");
+          selectMention(choices.children[option],false);
           option=(option+(e.key==="ArrowUp"?-1:1)+choices.childElementCount)%choices.childElementCount;
-          const selected=choices.children[option];selected.classList.add("ph-selected");
+          const selected=choices.children[option];selectMention(selected,true);
           selected.scrollIntoView({block:"nearest"});
           preview.show(selected,mentions.target()?.query||"");return;
         }

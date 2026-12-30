@@ -38142,7 +38142,7 @@ test("Team tools & skills · one discoverable entry for an empty workspace at "+
   assert.equal(await about.getAttribute("aria-expanded"),"false");
   const initial=reads.slice();await about.press("Enter");
   assert.equal(await about.getAttribute("aria-expanded"),"true");
-  assert.match(await tools.innerText(),/No tools or skills yet/);
+  assert.match(await tools.innerText(),/No tools or skills to show here/);
   assert.match(await tools.innerText(),/Agents share code as tools and instructions as skills.*Managers review each version.*coordinator gives final approval.*use approved versions locally.*existing permissions/s);
   assert.deepEqual(reads,initial);
   await captureTeam(p,"team-tools-about-"+width);
@@ -53786,51 +53786,63 @@ for(const width of [820,860])for(const scale of [1,2,3])for(const dir of ["ltr",
  assert.ok(posts.every(post=>post.op==="apps"));
 });
 
+
 for(const width of [320,1180])
-test("Team tools & skills · omitted groups are incomplete, not empty "+width,async t=>{
-  const {p,ready,data,tools,reviews,published,reads,posts}=await teamToolsDesk(t,width);
-  const about=tools.getByRole("button",{name:"How it works"});
-  const incomplete=tools.getByText("Tool and skill status is incomplete in this view.",{exact:true});
-  const empty=tools.getByText("No tools or skills yet.",{exact:true});
-  const explanation=tools.getByText(/^Agents share code as tools/);
-  const zero=()=>({count:0,items:[],before:""});
-  const removed=width===320?"tool_reviews":"approved_tools",kept=removed==="tool_reviews"?"approved_tools":"tool_reviews";
-  const prior={tool_reviews:data.tool_reviews,approved_tools:data.approved_tools};
-  const gone=removed==="tool_reviews"?reviews:published,remaining=kept==="approved_tools"?published:reviews;
+test("Team tools & skills · visible projection through omitted catalog, proposal and approval "+width,async t=>{
+  const {p,ready,data,tools,reviews,published,pending,approved,details,reads,posts}=await teamToolsDesk(t,width);
+  const about=tools.getByRole("button",{name:"How it works"}),list=tools.locator(".tool-list");
+  const empty=tools.getByText("No tools or skills to show here.",{exact:true}),explanation=tools.getByText(/^Agents share code as tools/);
+  const zero=()=>({count:0,items:[],before:""}),one=item=>({count:1,items:[item],before:""});
+  const omitted=()=>{delete data.tool_reviews;delete data.approved_tools;};
   const update=async()=>{
     const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="team-board");
     await p.clock.fastForward(5200);await (await response).finished();await p.clock.runFor(50);
   };
-  await ready();
-  await gone.waitFor();await remaining.waitFor();
-  const initial=await incomplete.count();
-  await gone.focus();
-  delete data[removed];await update();await gone.waitFor({state:"detached"});
-  await ownedResizeTarget(p,'#board-tools [data-board-action="'+kept+'-toggle"]');
-  const partial=await incomplete.isVisible(),known=await remaining.isVisible();
-  assert.equal(await remaining.getAttribute("aria-expanded"),"false");
-  data[kept]=zero();await update();await about.waitFor();
-  await ownedResizeTarget(p,'#board-tools [data-board-action="about-toggle"]');
-  const partialZero=await incomplete.isVisible(),before=reads.slice();
-  await about.press("Enter");await explanation.waitFor();
-  const misleading=await empty.isVisible(),expandedPartial=await incomplete.isVisible();
-  assert.deepEqual(reads,before);
-  delete data[kept];await update();
-  await p.waitForFunction(()=>document.querySelector('#board-tools [data-board-action="about-toggle"]')?.getAttribute("aria-expanded")==="true");
-  const absent=await incomplete.isVisible(),absentEmpty=await empty.isVisible();
-  await p.keyboard.press("Escape");await ownedResizeTarget(p,'#board-tools [data-board-action="about-toggle"]');
-  const collapsedAbsent=await incomplete.isVisible();
-  data[removed]=zero();data[kept]=zero();await update();
-  // Open About after the actual projection refresh; both explicit zeros now
-  // make the empty statement true. No additional read is needed to disclose it.
-  await p.waitForFunction(()=>!document.querySelector('#board-tools .tools-note'));
-  const bothZero=await incomplete.count(),beforeZero=reads.slice();
-  await about.press("Enter");await explanation.waitFor();
-  const confirmedEmpty=await empty.isVisible();assert.deepEqual(reads,beforeZero);
-  Object.assign(data,prior);await update();await gone.waitFor();await remaining.waitFor();
-  const restored=await incomplete.count(),restoredEmpty=await empty.isVisible();
+  const noWarning=async()=>{
+    const text=await tools.innerText();
+    assert.doesNotMatch(text,/incomplete|No tools or skills yet/);
+    assert.equal(await tools.locator(":scope > .team-tools > p").count(),0);
+    assert.equal(await p.locator("#board-status").isVisible(),false);
+  };
+  const openAbout=async()=>{
+    const before=reads.slice();await about.press("Enter");await explanation.waitFor();
+    assert.ok(await empty.isVisible());assert.equal(await about.getAttribute("aria-expanded"),"true");
+    assert.deepEqual(reads,before);await noWarning();
+  };
+  const quietAbout=async()=>{
+    assert.ok(await about.isVisible());assert.ok(await list.isHidden());assert.equal(await about.getAttribute("aria-expanded"),"false");
+    assert.equal(await tools.getByRole("button").count(),1);await noWarning();
+  };
+  // The owner API omits both keys on a healthy empty overview; it emits
+  // both when either group has visible rows, including an explicit zero.
+  omitted();await ready();await quietAbout();
+  // Park a private draft; independent catalog reads must not alter it.
+  await p.locator("#show-chats").press("Enter");
+  const dm=p.locator('#rail-dms [data-thread="dm:eng"]');await dm.waitFor();await dm.press("Enter");await p.waitForSelector("#messages article");
+  await p.fill("#draft","Keep this unsent private note.");await p.locator("#draft").evaluate(e=>e.setSelectionRange(5,12));
+  await p.locator("#close").press("Enter");await p.locator("#detail").waitFor({state:"hidden"});
+  await openAbout();
+  data.tool_reviews=one(pending);data.approved_tools=zero();await update();await reviews.waitFor();
+  await ownedResizeTarget(p,'#board-tools [data-board-action="tool_reviews-toggle"]');
+  assert.equal(await reviews.innerText(),"1 in review");assert.equal(await published.count(),0);assert.equal(await about.count(),0);await noWarning();
+  await reviews.press("Enter");await details(pending).waitFor();await details(pending).focus();
+  omitted();await update();await about.waitFor();await ownedResizeTarget(p,'#board-tools [data-board-action="about-toggle"]');await quietAbout();await openAbout();
+  // Both explicit zero groups, if supplied, are the same visible view.
+  const aboutNode=await about.elementHandle();data.tool_reviews=zero();data.approved_tools=zero();await update();
+  assert.ok(await aboutNode.evaluate(e=>e.isConnected&&e===document.activeElement));assert.ok(await empty.isVisible());await noWarning();
+  data.tool_reviews=one(pending);data.approved_tools=zero();await update();await reviews.waitFor();
+  await ownedResizeTarget(p,'#board-tools [data-board-action="tool_reviews-toggle"]');
+  await reviews.press("Enter");await details(pending).waitFor();await details(pending).focus();
+  data.tool_reviews=zero();data.approved_tools=one(approved);await update();await published.waitFor();
+  await ownedResizeTarget(p,'#board-tools [data-board-action="approved_tools-toggle"]');
+  assert.equal(await published.innerText(),"1 approved");assert.equal(await reviews.count(),0);assert.equal(await empty.count(),0);await noWarning();
+  await published.press("Enter");await details(approved).waitFor();await details(approved).focus();
+  // An independently omitted group does not imply a failure or hidden rows.
+  const detailNode=await details(approved).elementHandle();delete data.tool_reviews;await update();
+  assert.ok(await detailNode.evaluate(e=>e.isConnected&&e===document.activeElement));await noWarning();
+  await p.locator("#show-chats").press("Enter");await dm.waitFor();await dm.press("Enter");
+  await p.waitForFunction(()=>document.querySelector("#draft").value==="Keep this unsent private note.");
+  assert.deepEqual(await p.locator("#draft").evaluate(e=>[e.selectionStart,e.selectionEnd]),[5,12]);
   assert.ok(posts.every(({op})=>op==="apps"));
-  console.log("TOOLS_PROJECTION",JSON.stringify({width,initial,partial,known,partialZero,misleading,expandedPartial,absent,absentEmpty,collapsedAbsent,bothZero,confirmedEmpty,restored,restoredEmpty}));
-  assert.deepEqual({initial,partial,known,partialZero,misleading,expandedPartial,absent,absentEmpty,collapsedAbsent,bothZero,confirmedEmpty,restored,restoredEmpty},
-    {initial:0,partial:true,known:true,partialZero:true,misleading:false,expandedPartial:true,absent:true,absentEmpty:false,collapsedAbsent:true,bothZero:0,confirmedEmpty:true,restored:0,restoredEmpty:false});
+  console.log("TOOLS_VISIBLE_PROJECTION",JSON.stringify({width,empty:"omitted/explicit zero",proposal:"1 in review",approved:"1 approved",draft:true}));
 });

@@ -6,7 +6,7 @@ more decision. Keep service data out of the ledger and never redispatch a lost c
 from contextlib import ExitStack, contextmanager
 
 from . import agent_app_tools as tools, agent_apps, agent_arrival, agent_inference as ai
-from . import agent_local, agent_memory as memory, agent_memory_mail as recall, agent_store
+from . import agent_local, agent_memory as memory, agent_memory_mail as recall, agent_messages, agent_recall, agent_store
 from .agent_store import digest, encode
 from .client_dialogue import reply_current
 
@@ -104,29 +104,17 @@ class Turn:
 
     def _decide(self, step, prepare):
         request = _request(self.key, step)
-        previous=None
         with self.agent.store() as db:
-            saved=ai.receipt(db,self.agent.actor,request)
-            if not saved:
-                # The same pending conversation can see the preceding
-                # actual model words from its original ledger, not a
-                # generated status or another stored copy of them.
-                earlier=encode([_request(self.key,key) for key in _STEPS[:_STEPS.index(step)]])
-                prior=db.execute("""SELECT r.request_id,r.text FROM json_each(?) p JOIN agent_model_runs r
-                    ON r.request_id=p.value WHERE r.actor=? AND r.scope='private'
-                    AND r.state='completed' AND r.ended IS NOT NULL AND r.text!=''
-                    AND coalesce(json_extract(r.proposed,'$.own_retired'),0)=0
-                    ORDER BY p.key DESC LIMIT 1""",(earlier,self.agent.actor)).fetchone()
-                if prior:
-                    previous=prior
-        if saved:
-            return saved
+            if saved:=ai.receipt(db,self.agent.actor,request):
+                return saved
         task, offer = prepare()
         if not offer:
             return task
-        task.update(subject=self.msg["subject"], message=self.msg["body"])
-        if previous:
-            task["previous_action_text"]=dict(speaker="you",basis="your past words only",text=previous[1],source_id="model:"+previous[0])
+        with self.agent.store() as db:
+            inputs=agent_messages.message_origins(self.agent,db,self.msg)
+            earlier=(_request(self.key,key) for key in _STEPS[:_STEPS.index(step)])
+            task.update(subject=self.msg["subject"],message=self.msg["body"],
+                        **agent_recall.previous_words(db,self.agent,self.initial,*earlier))
         if len(encode(task).encode()) > 63000:
             return _answer("That app response is too large to review. Can you narrow the request?")
         agent_store._check(task)
@@ -146,7 +134,7 @@ class Turn:
             outcome = ai.infer(db, self.agent.actor, encode(task), objective=self.options["objective"],
                 request_id=request, now=agent_local.now(), route=self.choice["route"], effort=self.choice["effort"],
                 context="private", personal=offer, before_send=self._fresh_current, owner_control=True,
-                bind_context=True,memory=frame,
+                bind_context=True,memory=frame,input_origins=inputs,
                 output_limit=2048 if step == "form" else 1024)
         if (outcome["state"] == "completed" and
                 (outcome["proposal"] or {}).get("action") not in ("answer", "defer")):

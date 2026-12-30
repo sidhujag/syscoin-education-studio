@@ -564,6 +564,16 @@ def observed_origins(agent,db,scope,events):
     return {agent_store.digest(page):page} if pins else {}
 
 
+def message_origins(agent,db,msg):
+    """Remember the exact direct input identity, even after local forgetting."""
+    from . import agent_observation_turn as attention
+    scope=_scope(db)
+    if not scope or not captured(db,agent_arrival._link(db),msg["id"],msg["source"]):
+        return {}
+    ident=attention.qualify("studio_chat",msg["id"],scope,{})
+    return dict(direct_observations={ident:True},observations=observed_origins(agent,db,scope,[msg["id"]]))
+
+
 def _store_observations(db,scope,items,*,replay=False):
     if not items:
         return
@@ -600,6 +610,10 @@ def _store_observations(db,scope,items,*,replay=False):
                             AND member=? AND event=?""",(*scope,key)).fetchone()
         if prior:
             if prior["payload"] is None:
+                # A later exact operation can identify an already forgotten source.
+                from . import agent_mail_archive, agent_memory
+                if link:=agent_mail_archive.settle_words(db,scope,item,checksum=reply_checksum):
+                    agent_memory.forget_observations(db,[link])
                 continue  # The agent explicitly discarded this local copy.
             old=json.loads(prior["payload"])
             if (coordination(old) or coordination(item)) and old!=item:

@@ -439,7 +439,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
     initial = "mail-choose:" + key
     request = _memory_request(key,check) if local_check else ("mail-answer:" if check else "mail-choose:")+key
 
-    from . import agent_app_turn,agent_resource_turn
+    from . import agent_app_turn,agent_resource_turn,agent_messages,agent_recall
     substeps=(*agent_app_turn.requests(key),*agent_resource_turn.requests(key,request))
 
     def substeps_current(db):
@@ -464,6 +464,14 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
                     WHERE reference=? AND event=? AND stamp=? AND evidence=?""",selector).rowcount:
                     clear_memory(db)
         return dict(state=state,event=event)
+
+    def unfinished(receipt, *, block=False):
+        # A model hold before any reservation leaves this turn resumable.
+        # Operation holds without a model receipt keep their existing semantics.
+        state=receipt["state"]
+        if state=="held" and "usage_ref" in receipt and receipt["usage_ref"] is None:
+            return dict(result(state),unspent=True)
+        return result(state,block=block or state=="failed")
 
     def current(db, target=None):
         selected = ai.choose(db,agent.actor,**options,match_structure=True)
@@ -502,7 +510,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         seat = agent_arrival._link(db)["member"]
         receipt = ai.receipt(db,agent.actor,request)
         if check and not local_check:
-            first = ai.receipt(db,agent.actor,"mail-choose:"+key)
+            first = ai.receipt(db,agent.actor,initial)
     if not live:
         return result("held",block=True)
     if receipt and receipt["state"]!="completed":
@@ -540,9 +548,6 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
             with agent.store() as db:
                 local_page,previous=_memory_chain(db,agent,key,check,private_text=private_text,
                                                   mail_route=mail_route,records=None if receipt else records)
-                prior=ai.receipt(db,agent.actor,previous[0])
-                if prior and prior["text"] and not receipt:
-                    prompt["previous_action_text"]=dict(speaker="you",basis="your past words only",text=prior["text"],source_id="model:"+previous[0])
                 # Delivery compacts the page selectors before ordinary cleanup.
                 # Bind every intermediate page to the same exact receipt now.
                 substeps+=tuple(item for item in previous if item!=initial)
@@ -562,8 +567,6 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         if not first or not (lookup:=(first["proposal"] or {}).get("lookup")):
             return result("held",block=True)
         query["lookup"] = lookup
-        if first["text"] and not receipt:
-            prompt["previous_action_text"]=dict(speaker="you",basis="your past words only",text=first["text"],source_id="model:mail-choose:"+key)
         try:
             observed = page(query)
         except agent_arrival.Superseded:
@@ -617,6 +620,9 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
             return True
 
         with agent.store() as db:
+            inputs=agent_messages.message_origins(agent,db,msg)
+            if check:
+                prompt.update(agent_recall.previous_words(db,agent,previous[0] if local_check else initial))
             frame = frame or _draft(db, agent, msg, prompt, agent_local.now(), records=records)
             offer = _offer(db, agent, msg, methods, sender=sender, card=card_choice, pin=digest([key,check]),
                            check=check, local_check=local_check, mail_route=mail_route)
@@ -625,14 +631,12 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
                                peer_reply=msg["sender"]!="owner",
                                request_id=request,now=agent_local.now(),route=choice["route"],
                                effort=choice["effort"],context="private",personal=offer,
-                               before_send=selected,memory=frame,
+                               before_send=selected,memory=frame,input_origins=inputs,
                                owner_control="resources" in methods or "apps" in methods,
                                verify_source=verify_source if attachments or check and not local_check else None,
                                mail_turn=key if local_check else None,**attachments)
         if receipt["state"]!="completed":
-            if receipt["state"]=="held" and receipt.get("usage_ref") is None:
-                return dict(result("held"), unspent=True)
-            return result(receipt["state"],block=receipt["state"]=="failed")
+            return unfinished(receipt)
     # The next private decision can consider its earlier local experience.
     # The actual service operation remains bound to the current request.
     follow = (check and not local_check and not direct_action and (receipt["proposal"] or {}).get("lookup")
@@ -653,7 +657,8 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
             task["page"] = (page(dict(query,lookup=dict(action="resources")))["page"] if follow
                             else prompt["page"])
             receipt = agent_resource_turn.advance(agent,transport,task,choice,options,operation,
-                                                 current=current,verify=verify,
+                                                 current=current,verify=verify,message=msg,
+                                                 previous=(initial,request) if follow else (initial,),
                                                  frame=recall.resume(agent,msg,initial),
                                                  answer=lambda data: recall.answering(
                                                      agent,transport,msg,initial,data),
@@ -666,7 +671,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         if receipt.get("confirmed_wait"):
             return dict(result("waiting"),confirmed_wait=True)
         if receipt["state"]!="completed":
-            return result(receipt["state"],block=receipt["state"] in ("failed","held","unknown"))
+            return unfinished(receipt,block=receipt["state"] in ("held","unknown"))
     app_turn = None
     if (receipt["proposal"] or {}).get("action") in ("apps", "app_updates"):
         if (not apps or not private_text or channel or check or "media" in msg
@@ -683,7 +688,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         except ValueError:
             return result("held", block=True)
         if receipt["state"] != "completed":
-            return result(receipt["state"], block=receipt["state"] == "failed")
+            return unfinished(receipt)
     with agent.store() as db:
         live=current(db) and substeps_current(db)
     if not live:

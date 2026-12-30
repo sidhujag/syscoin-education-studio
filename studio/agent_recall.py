@@ -602,6 +602,16 @@ def _model_observations(db,agent=None,*,only=None,recent=None,memo=None):
             return
 
 
+def previous_words(db,agent,*requests):
+    """Use the newest still-recallable words from the exact earlier steps of this turn."""
+    ids=["model:"+key for key in requests]
+    words={key:fields[-1] for key,_,_,_,fields,_ in _model_observations(db,agent,only=ids)}
+    for key in reversed(ids):
+        if key in words:
+            return dict(previous_action_text=dict(speaker="you",basis="your past words only",text=words[key],source_id=key))
+    return {}
+
+
 def _sources(db, query, limit, agent=None, *, include_observations=True, include_reflections=True,memo=None,only=None,current_work=False):
     from . import agent_observation_turn as attention, agent_memory
     # A previously selected page names exact local IDs. Reopen only those

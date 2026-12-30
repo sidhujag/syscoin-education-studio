@@ -953,7 +953,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
           tools=(), delegate=False, modality="text", allow_external=True, check_id="", kind="ordinary",
           output_limit=1024, before_send=None, plan_digest=None, select_line=False, personal=None,
           goal="", replan=False, memory=None, previews=(), public_visuals=(), owner_control=False, dialogue=False, bind_context=False,
-          verify_source=None, mail_turn=None, peer_reply=False):
+          verify_source=None, mail_turn=None, peer_reply=False, input_origins=None):
     """Reserve once. Repeating a request, including after a crash, only returns its receipt.
 
     A signed personal source verifier must confirm current evidence after
@@ -1359,13 +1359,25 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         if (state == "completed" and goal and functions and not text and not native_effect
                 and not (frame and frame.candidate(db, reflection).get("topic"))):
             state, reason, text, proposal = "failed", agent_outcomes.NO_ANSWER, "", None
+        # The signed live request may outlast its deliberately forgotten
+        # local copy. Settle the actual provider turn and action normally,
+        # but do not turn discarded input into fresh private cognition.
+        input_retired=input_origins is not None and (not input_origins or not agent_memory._valid(db,input_origins))
         if (state=="completed" and native_mode and getattr(personal,"remember_own_text",False)
                 and (text or reflection is not None)):
             # The existing paid model receipt is the canonical own text.
             # Store only exact bounded source references, never another body.
             cards=(*frame.cards,dict(origins=json.loads(frame.source))) if frame and frame.source else frame.cards if frame else ()
             source=agent_memory._context_sources(db,cards,frame.recent_pins) if frame else {}
-            if source is not None:
+            if source is not None or input_origins is not None:
+                source_retired=source is None
+                source=source or {}
+                if input_origins:
+                    source["observations"]=agent_memory._merge_observations(
+                        source.get("observations",{}),input_origins.get("observations",{}))
+                    source["direct_observations"]=input_origins["direct_observations"]
+                if input_retired or source_retired:
+                    selection["own_retired"]=1
                 selection["own_context"]=source
                 proposal=_json(selection)
         # A typed local private effect may retain its arguments only in the
@@ -1387,9 +1399,10 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             # A goal already stages its lesson until the local checkpoint
             # settles the chosen sources. Only standalone turns learn here.
             standalone=bool(not goal and native_mode and selection and "own_context" in selection)
-            agent_memory.stage(db, request_id, frame, reflection, app_lookup=app_lookup,
+            agent_memory.stage(db, request_id, frame, None if input_retired else reflection, app_lookup=app_lookup,
                                iteration=goal if task=="decision" else "",bind_context=bind_context,
-                               learn=("native_reflection" if (standalone or frame and frame.event) and native_mode and reflection is not None
+                               learn=("" if input_retired else "native_reflection"
+                                      if (standalone or frame and frame.event) and native_mode and reflection is not None
                                       else selection["action"] if frame and frame.event and proposal
                                       and selection.get("action") in ("answer","remember","read") else ""),now=now)
         receipt = _record(db, actor, request_id)

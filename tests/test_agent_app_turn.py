@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_app_turn, agent_apps, agent_arrival, agent_cloud, agent_inference, agent_models, agent_worker
-from studio import agent_local, app_mcp, app_native, client_dialogue, org_apps, org_store, organization
+from studio import agent_local, agent_mail_archive, app_mcp, app_native, client_dialogue, org_apps, org_store, organization
 from tests import strict_schema
 from tests.native_mail_fixture import native_mail_fixture
 from tests.native_work_fixture import actual_functions
@@ -206,7 +206,23 @@ class AppTurn(TestCase):
         self.assertTrue(content)
         self.assertNotIn("735", content)
         self.assertNotIn("early guess", content)
-        for r in test_agent_mail_archive.runs(self.agent):
+        # The recorded answer is a link to the exact signed chat event.
+        # No intermediate selector, raw app result or second body survives.
+        rows = test_agent_mail_archive.runs(self.agent)
+        self.assertEqual(len(rows), 4)
+        for r in rows[:-1]:
+            self.assertFalse(r["text"] or r["proposed"])
+        self.assertEqual(rows[-1]["text"], "")
+        saved = json.loads(rows[-1]["proposed"])
+        self.assertEqual(set(saved), {"own_context", "own_reply", "mail_compacted"})
+        self.assertIs(saved["mail_compacted"], True)
+        self.assertEqual(set(saved["own_reply"]), {"id", "stamp"})
+        with self.agent.store() as db:
+            self.assertEqual(agent_mail_archive.reply_words(db, self.agent, saved["own_reply"]),
+                             ("The check passed.", True))
+            portable = agent_inference.export_state(db, self.agent.actor)["agent_model_runs"]
+        self.assertEqual([r["request_id"] for r in portable], [r["request_id"] for r in rows])
+        for r in portable:
             self.assertFalse(r["text"] or r["proposed"])
         self.start()
         self.ready(2)

@@ -1036,8 +1036,21 @@ class UnifiedExperience(TestCase):
             if lost:
                 with self.assertRaises(TimeoutError):
                     agent_arrival_mail.idle(self.agent,lose,mail_tools=True)
-                self.assertFalse(any(text in r.get("text","") for r in self.agent.history("Quince")["personal"]["items"]))
+                # The actual paid words are private experience even before
+                # the original outward acknowledgement has arrived. They do
+                # not yet assert a delivered chat or authorize a new send.
+                draft, = [r for r in self.agent.history("Quince")["personal"]["items"] if text in r.get("text","")]
+                self.assertTrue(draft["id"].startswith("model:"))
+                with self.agent.store() as db:
+                    own_draft = agent_recall.exact_record(db, draft["id"], self.agent)
+                    self.assertEqual((own_draft["source_kind"], own_draft["audience"]), ("authored_text", "agent_private"))
+                    self.assertIn(text, own_draft["text"])
+                    draft_pin = agent_recall.record_pin(db, draft["id"], self.agent)
+                    self.assertTrue(draft_pin)
+                    self.assertIsNone(db.execute("SELECT reply FROM arrival_outgoing WHERE event=?", (event,)).fetchone()[0])
                 self.agent=Agent(self.slot)
+                with self.agent.store() as db:
+                    self.assertEqual(agent_recall.record_pin(db, draft["id"], self.agent), draft_pin)
                 self.assertEqual(agent_arrival_mail.idle(self.agent,self.transport,mail_tools=True),"idle")
             else:
                 self.assertEqual(agent_arrival_mail.idle(self.agent,self.transport,mail_tools=True),"completed")
@@ -1059,8 +1072,11 @@ class UnifiedExperience(TestCase):
             original=agent_recall.record_pin(db,ident,self.agent)
             self.assertTrue(original)
             self.assertFalse(any(text in r[0] for r in db.execute("SELECT text FROM agent_model_runs")))
-        # Only an exact own committed receipt can supply this content. Neither
-        # participant history nor replay ever declassifies the isolated answer.
+            if lost:
+                self.assertEqual(agent_recall.record_pin(db, draft["id"], self.agent), draft_pin)
+                self.assertIn(text, agent_recall.exact_record(db, draft["id"], self.agent)["text"])
+        # Only the exact signed outgoing observation establishes the actual chat.
+        # Neither participant history nor replay declassifies the isolated answer.
         self.assertNotIn(text,str(self.agent.history("Quince",person="owner",transport=self.transport)["studio"]))
         self.catch()
         for kind in ("receipt","delivered"):
@@ -1078,6 +1094,8 @@ class UnifiedExperience(TestCase):
         self.assertEqual(self.agent.open_observations([ident]),{"items":[]})
         self.assertEqual(agent_arrival.call(self.agent,"poll",dict(receipt=event,checksum=agent_store.digest(payload)),self.transport)["result"]["event"],sent)
         self.assertEqual(self.agent.open_observations([ident]),{"items":[]})
+        if lost:
+            self.assertEqual(self.agent.open_observations([draft["id"]]), {"items": []})
 
     def test_receipt_observation_and_ordinary_replay_share_one_exact_pin(self):
         from studio import agent_recall

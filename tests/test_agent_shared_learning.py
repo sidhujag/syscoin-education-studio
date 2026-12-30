@@ -170,5 +170,16 @@ class SharedLearning(TestCase):
         agent_messages.poll(self.w.agent, self.send, observe=True)
         self.w.agent.consume_observations([self.source], retain=False)
         self.assertEqual(self.run_mail(), "completed")
-        self.assertNotIn("remember_reflection", self.offers[0])
+        # The generic optional private tool is not a source or permission.
+        # Even when the simulated model proposes a reflection, a fresh poll
+        # of the same explicitly discarded event cannot restore its lesson.
+        self.assertEqual(len(self.offers), 1)
+        self.assertCountEqual(self.offers[0], ["local_recall", "remember_reflection"])
+        self.assertEqual(self.w.model.call_count, 1)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.w.agent.open_observations([self.source]), {"items": []})
+        self.assertFalse(self.w.agent.reflections("Marigold"))
+        agent_messages.catch_up(self.w.agent, self.send)
+        agent_messages.poll(self.w.agent, self.send, observe=True)
+        self.assertEqual(self.w.agent.open_observations([self.source]), {"items": []})
         self.assertFalse(self.w.agent.reflections("Marigold"))

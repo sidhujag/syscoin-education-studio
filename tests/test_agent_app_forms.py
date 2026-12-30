@@ -4,6 +4,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_apps, agent_arrival, agent_cloud, agent_models, app_mcp, app_native, org_apps
+from studio import agent_inference, agent_mail_archive, agent_recall
 from tests.borrowed_fixture import setup_fixture
 from tests.native_work_fixture import actual_functions
 from tests import strict_schema
@@ -298,7 +299,25 @@ class Following(TestCase):
         self.assertFalse(self.sender.results(self.publisher)["items"])
         runs = self.worker.runs()
         self.assertEqual(len(runs), 4)
-        self.assertFalse(any(r["text"] or r["proposed"] for r in runs))
+        # Only the exact signed answer identity remains; no intermediate
+        # selector, raw app result, executable arguments or duplicate body.
+        self.assertFalse(any(r["text"] for r in runs))
+        final, = [r for r in runs if r["proposed"] is not None]
+        alias = json.loads(final["proposed"])
+        self.assertEqual(set(alias), {"own_context", "own_reply", "mail_compacted"})
+        self.assertIs(alias["mail_compacted"], True)
+        self.assertIsInstance(alias["own_context"], dict)
+        self.assertEqual(set(alias["own_reply"]), {"id", "stamp"})
+        self.assertTrue(alias["own_reply"]["id"].startswith(f"studio_chat:{self.worker.history()[-1]['id']}:"))
+        agent = self.worker.a
+        with agent.store() as db:
+            self.assertEqual(agent_mail_archive.reply_words(db, agent, alias["own_reply"]), ("17 units.", True))
+            original = agent_recall.exact_record(db, "model:" + final["request_id"], agent)
+            self.assertEqual(original["source_kind"], "authored_text")
+            self.assertIn("17 units.", original["text"])
+            portable = agent_inference.export_state(db, agent.actor)["agent_model_runs"]
+            self.assertCountEqual([r["request_id"] for r in portable], [r["request_id"] for r in runs])
+            self.assertFalse(any(r["text"] or r["proposed"] for r in portable))
 
     def test_invoke_only_permission_is_private_and_not_a_guided_choice(self):
         self.f.entry["access"][self.f.key] = dict(invoke=["stock_check"], subscribe=True)

@@ -505,6 +505,104 @@ class OwnArchive(TestCase):
         self.assertEqual(item["direction"],"outgoing")
         self.assertEqual([r["text"] for r in f.delivered],[final])
 
+    def forgotten_live_resource(self, *, configured, during):
+        if configured:
+            f=self.fixture()
+            f.agent.memory(enabled=False)
+        else:
+            # A never-configured worker has no optional reflection store.
+            with patch.object(Agent,"memory"):
+                f=self.fixture()
+        f.hide_anchor=True
+        initial="HAZEL-8721: I will inspect the resource offer."
+        selected="WILLOW-2943: I can use the current calibration check."
+        final="BEECH-6125: The calibration check completed."
+        source=attention.qualify("studio_chat",f.msg["id"],f.scope,{})
+        entry,_=agent_shared._offer("calibrate","Calibration check",dict(kind="host"),server="Lab")
+        prompts=[]
+        def model(route,prompt,**kw):
+            prompts.append(prompt)
+            if len(prompts)==1:
+                return agent_models.NativeTurn(initial,dict(id="resources",name="list_resources",arguments={})),(30,10)
+            if len(prompts)==2:
+                self.assertEqual(prompt.count(initial),1 if during else 0)
+                # The current signed operational question still exists; forgetting
+                # a local observation is not a cancellation of that work.
+                self.assertIn(f.question,prompt)
+                if during:
+                    f.agent.consume_observations([source],retain=False)
+                return agent_models.NativeTurn(selected,dict(id="resource",name="use_resource",
+                    arguments=dict(choice=entry["key"],purpose="Calibration check",arguments_json="{}"))),(30,10)
+            self.assertNotIn(selected,prompt)
+            self.assertNotIn(initial,prompt)
+            return agent_models.NativeTurn(final),(30,10)
+        f.model.side_effect=model
+        with patch.object(agent_shared,"menu",return_value=[entry]),patch.object(agent_shared,"use",
+                  return_value=dict(state="succeeded",data=dict(body=RAW))) as use:
+            self.assertEqual(agent_arrival_mail.idle(f.agent,f.send,mail_tools=True,resources=True),"ready")
+            if not during:
+                f.agent.consume_observations([source],retain=False)
+            cold=Agent(f.agent.path)
+            self.assertEqual(agent_arrival_mail.idle(cold,f.send,mail_tools=True,resources=True),"ready")
+            self.assertEqual(agent_arrival_mail.idle(Agent(cold.path),f.send,mail_tools=True,resources=True),"completed")
+            self.assertEqual(len({call.args[5] for call in use.call_args_list}),1)
+        self.assertEqual(f.model.call_count,3)
+        self.assertEqual([r["text"] for r in f.delivered],[final])
+        cold=Agent(f.agent.path)
+        self.assertEqual(agent_messages.catch_up(cold,f.send),"caught_up")
+        for marker in ("HAZEL-8721","WILLOW-2943"):
+            self.assertFalse(cold.history(marker)["personal"]["items"])
+        with cold.store() as db:
+            rows=db.execute("SELECT request_id,text,proposed,state FROM agent_model_runs ORDER BY rowid").fetchall()
+            self.assertEqual([r["state"] for r in rows],["completed"]*3)
+            for row in rows[:2]:
+                proposal=json.loads(row["proposed"])
+                self.assertTrue(proposal["own_retired"])
+                self.assertEqual(proposal["own_context"]["direct_observations"],{source:True})
+                self.assertIsNone(agent_recall.record_pin(db,"model:"+row["request_id"],cold,current_work=True))
+            self.assertFalse(attention.open_ids(db,cold,[source]))
+
+    def test_forgotten_live_input_before_resource_does_not_relearn_or_cancel(self):
+        for configured in (False,True):
+            with self.subTest(configured=configured):
+                self.forgotten_live_resource(configured=configured,during=False)
+
+    def test_forgotten_live_input_during_native_provider_does_not_relearn_or_cancel(self):
+        for configured in (False,True):
+            with self.subTest(configured=configured):
+                self.forgotten_live_resource(configured=configured,during=True)
+
+    def test_forgotten_live_input_does_not_recreate_a_reflection(self):
+        f=self.fixture()
+        f.hide_anchor=True
+        source=attention.qualify("studio_chat",f.msg["id"],f.scope,{})
+        self.assertEqual(agent_messages.catch_up(f.agent,f.send),"caught_up")
+        f.agent.consume_observations([source],retain=False)
+        final="POPLAR-7291: I considered the current live question."
+        lesson="POPLAR-8934: A lesson from the forgotten source."
+        def model(route,prompt,**kw):
+            self.assertIn(f.question,prompt)
+            props=next(x["parameters"]["properties"] for x in kw["functions"] if x["name"]=="remember_reflection")
+            fields=dict(topic="Forgotten live calibration",insight=lesson,summary="",importance="normal",
+                        feeling="",performance=None,used=[],replaces=0)
+            return agent_models.NativeTurn(final,dict(id="reflect",name="remember_reflection",
+                arguments={k:fields[k] for k in props})),(30,10)
+        f.model.side_effect=model
+        self.assertIn(agent_arrival_mail.idle(f.agent,f.send,mail_tools=True),("completed","answered"))
+        self.assertEqual([r["text"] for r in f.delivered],[final])
+        self.assertEqual(f.model.call_count,1)
+        cold=Agent(f.agent.path)
+        self.assertEqual(agent_messages.catch_up(cold,f.send),"caught_up")
+        self.assertFalse(cold.reflections("POPLAR-8934"))
+        with cold.store() as db:
+            row,=db.execute("SELECT request_id,proposed,state FROM agent_model_runs").fetchall()
+            value=json.loads(row["proposed"])
+            self.assertEqual(row["state"],"completed")
+            self.assertTrue(value["own_retired"])
+            self.assertEqual(value["own_context"]["direct_observations"],{source:True})
+            self.assertIsNone(agent_recall.record_pin(db,"model:"+row["request_id"],cold,current_work=True))
+            self.assertFalse(attention.open_ids(db,cold,[source]))
+
     def test_equal_words_with_different_signed_reply_identity_stay_distinct(self):
         final="ASH-1018: Independent repeated text."
         f,cold,_,_=self.app(final,lost=True)

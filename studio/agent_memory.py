@@ -379,6 +379,7 @@ def _receipt_dependencies(db,source,memo):
     """Direct exact source edges, with the original record family intact."""
     from . import agent_observation_turn as attention
     refs=set(source.get("parents",{}))
+    refs.update(source.get("direct_observations",{}))
     refs.update(i["id"] for page in source.get("observations",{}).values() for i in page["items"])
     for pins in (source.get("recent",{}),source.get("local_records",{})):
         for key,stamp in pins.items():
@@ -466,7 +467,8 @@ def _retire_contexts(db, keys, *, withdrawn_goals=(), reflection_only=False):
             reverse[ident].add(digest(["reflection",request]))
             for ref in _receipt_dependencies(db,source,memo):
                 reverse[ref].add(ident)
-    for row in db.execute("SELECT id,parents,origins FROM agent_insights WHERE scope='personal'"):
+    insights=db.execute("SELECT id,parents,origins FROM agent_insights WHERE scope='personal'") if _present(db) else ()
+    for row in insights:
         origins=json.loads(row["origins"])
         source=dict(origins,parents=json.loads(row["parents"]))
         reflection_refs(source)
@@ -526,10 +528,9 @@ def forget(db, key):
 
 
 def forget_observations(db,ids):
-    """Retire only learned material linked to an explicitly discarded local source."""
-    if ids and _present(db):
-        return _retire(db,_retire_contexts(db,set(ids)))
-    return 0
+    """Retire exact authored sources even when the agent never enabled reflections."""
+    keys=_retire_contexts(db,set(ids))
+    return _retire(db,keys) if keys and _present(db) else 0
 
 
 def _strength(row, now):

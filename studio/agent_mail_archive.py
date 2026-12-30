@@ -87,6 +87,7 @@ def settle_words(db, scope, item, *, checksum=None):
     stamp,actor,original_checksum,reply=turn
     keys=(*requests(stamp),*agent_outcomes.mail_children(db,actor,stamp))
     link=attention.qualify("studio_chat",item["id"],scope,{})
+    bound=False
     for row in db.execute("""SELECT request_id,text,proposed FROM agent_model_runs WHERE actor=? AND text!=''
         AND request_id IN (SELECT value FROM json_each(?))
         AND (json_extract(proposed,'$.own_reply.id')=? OR json_extract(proposed,'$.own_reply.checksum')=?)""",
@@ -96,6 +97,7 @@ def settle_words(db, scope, item, *, checksum=None):
         text=row["text"]
         if alias.get("id",link)!=link or alias["stamp"]!=digest(item.get("text")):
             continue
+        bound=bound or "id" not in alias
         alias["id"]=link
         # An observed event establishes cognition's canonical source, not
         # transport settlement. Keep the exact pending outbound body until
@@ -104,6 +106,7 @@ def settle_words(db, scope, item, *, checksum=None):
             text,proposal=_finish_words(db,scope,item["id"],text,proposal)
         db.execute("UPDATE agent_model_runs SET text=?,proposed=? WHERE actor=? AND request_id=?",
                    (text,encode(proposal),actor,row["request_id"]))
+    return link if bound else None
 
 
 def compact(db, reference, event, reply, source, checksum):
@@ -167,9 +170,10 @@ def compact(db, reference, event, reply, source, checksum):
             # Match the exact original dispatch, not its actor-local context.
             receipt = encode(dict(operation="action-" + digest([request, action])))
         alias=(proposal or {}).get("own_reply",{})
-        linked=bool(scope and scope[1]==reference and reply>event and alias.get("checksum")==checksum
-                    and alias.get("stamp")==digest(text) and action and action.get("action")=="answer")
-        keep=bool(text and isinstance(proposal,dict) and isinstance(proposal.get("own_context"),dict))
+        canonical=agent_observation_turn.qualify("studio_chat",reply,scope,{}) if scope and scope[1]==reference and reply>event else None
+        linked=bool(canonical and alias.get("checksum")==checksum and action and action.get("action")=="answer"
+                    and (alias.get("stamp")==digest(text) if text else alias.get("id")==canonical))
+        keep=bool((text or linked) and isinstance(proposal,dict) and isinstance(proposal.get("own_context"),dict))
         if keep:
             # Keep the original own source and no executable arguments.
             # A delivered final answer reopens through its canonical signed
@@ -178,7 +182,7 @@ def compact(db, reference, event, reply, source, checksum):
             saved.update({k:proposal[k] for k in ("own_context","own_retired") if k in proposal})
             saved["mail_compacted"]=True
             if linked:
-                saved["own_reply"]=dict(id=agent_observation_turn.qualify("studio_chat",reply,scope,{}),stamp=alias["stamp"])
+                saved["own_reply"]=dict(id=canonical,stamp=alias["stamp"])
                 text,saved=_finish_words(db,scope,reply,text,saved)
             receipt=encode(saved)
         db.execute("UPDATE agent_model_runs SET text=?,proposed=? WHERE actor=? AND request_id=?",

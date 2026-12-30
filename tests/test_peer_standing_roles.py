@@ -2,6 +2,7 @@
 import json
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,actual_functions
 
 from studio import agent_arrival, agent_models, agent_peers, agent_placement, org_arrivals
 from studio import org_peer_placement, org_shared_work, org_store
@@ -32,7 +33,7 @@ class StandingRoles(TestCase):
         self.by["Ada"]._tag = self.by["Bo"]._tag = "a"*64
         self.by["Cal"]._tag = "c"*64
         self.ids = {name: person.sync()["actor"] for name, person in self.by.items()}
-        self.model = self.enterContext(patch.object(agent_models, "complete"))
+        self.model = self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture))
         self.packets = []
 
     def post(self, name="Bo", kind="opportunity", body="No post contents in a chart.", **data):
@@ -327,12 +328,18 @@ class StandingRoles(TestCase):
             packet=json.loads(prompt)
             self.packets.append(packet)
             self.assertLessEqual(len(prompt.encode()),64000)
-            schema=kw["schema"]
-            self.assertIn(action,schema["properties"]["review"]["enum"])
-            result=dict(review=action,placements=apply(packet) if apply else [])
-            if "partial" in schema["required"]:
-                result["partial"]=True
-            return json.dumps(result),(20,35)
+            offered=actual_functions(kw)
+            if action=="wait":
+                self.assertNotIn("wait",offered)
+                return agent_models.NativeTurn("No chart change now."),(20,35)
+            if action=="apply":
+                schema=offered["place_members"]
+                result=dict(placements=apply(packet) if apply else [])
+                if "partial" in schema["required"]:
+                    result["partial"]=True
+                return agent_models.NativeTurn("",dict(id="review-apply",name="place_members",arguments=result)),(20,35)
+            self.assertIn(action,offered["open_placement_page"]["properties"]["position"]["enum"])
+            return agent_models.NativeTurn("",dict(id="review-page",name="open_placement_page",arguments=dict(position=action))),(20,35)
         self.model.side_effect=answer
         return agent_placement.idle(Agent(self.p.agent.path),send or self.p.exchange)
 

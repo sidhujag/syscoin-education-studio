@@ -1,6 +1,6 @@
 # Let a personal agent choose one action
 
-A trusted Python caller can offer one to eight actions to the agent's selected model. The model can pick one opaque ID or decline. The caller decides what is safe to offer and sets an expiry. There is no scheduler, automatic signup or background retry.
+A trusted Python caller can offer one to eight actions to the agent's selected model. The model can use its offered native tool to pick one opaque ID, or respond naturally without selecting an action. Ordinary text does not trigger an operation. The caller decides what is safe to offer and sets an expiry. There is no scheduler, automatic signup or background retry.
 
 Run the example tests without an account, Studio database or server.
 
@@ -12,7 +12,7 @@ They use simulated model and Mastodon responses, a real personal SQLite store an
 
 ## Python use
 
-The primary model needs a [structured inference grant](agent-inference.md) that explicitly allows the tool name `select_action`. Each new choice can consume one model call, including a decline. A paid route can incur charges. With a built-in ranker selected, the offer is held.
+The primary model needs a [native tool-capable inference grant](agent-inference.md) that explicitly allows the tool name `select_action`. Each new choice can consume one model call, including a turn with no selection. A paid route can incur charges. With a built-in ranker selected, the offer is held.
 
 This example assumes an existing loopback llama.cpp model called `qwen-local`. Run the blocks in order in a fresh directory. Only the trusted operator configures the grant. Skip model setup if the agent already has a compatible primary.
 

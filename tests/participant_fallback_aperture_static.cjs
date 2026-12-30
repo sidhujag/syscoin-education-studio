@@ -17,7 +17,7 @@ function row(label,portrait=false){
     (portrait?' data-portrait="fiction" style="--portrait:linear-gradient(30deg,#acd6ba,#375f4a)"':'')+'>'+initials(label)+
     '</span><span class="ph-text"><strong>'+label+'</strong><small>Example role</small></span></button>';
 }
-const markup=(dir,rows)=>'<html dir="'+dir+'"><style>'+css+'</style><main id="participant-home"><div class="ph-space"><aside class="ph-sidebar"><div class="ph-list">'+rows+'</div></aside></div></main></html>';
+const markup=(dir,rows,overrides="")=>'<html dir="'+dir+'"><style>'+css+overrides+'</style><main id="participant-home"><div class="ph-space"><aside class="ph-sidebar"><div class="ph-list">'+rows+'</div></aside></div></main></html>';
 const enlarge=(p,scale)=>p.evaluate(scale=>{
   const nodes=[...document.querySelectorAll(".ph-member,.ph-member *")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
   nodes.forEach((e,i)=>e.style.fontSize=sizes[i]*scale+"px");
@@ -73,18 +73,24 @@ test("Participant mark bounds and ordinary artwork "+[width,scale,dir].join(" ")
   const p=await browser.newPage({viewport:{width,height:3200},hasTouch:true,offline:true,serviceWorkers:"block"});t.after(()=>p.close());
   const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});
   assert.equal(await p.evaluate(()=>matchMedia("(any-pointer:coarse)").matches),true);
-  await p.setContent(markup(dir,ordinary.map((label,i)=>row(label,i===ordinary.length-1)).join("")));
-  await enlarge(p,scale);
+  // Render each variant before the rows first paint. Toggling clipping
+  // on an already painted row can change rasterization outside the glyph.
+  const rows=ordinary.map((label,i)=>row(label,i===ordinary.length-1)).join("");
+  const render=async overrides=>{
+    await p.setContent(markup(dir,rows,overrides));
+    await enlarge(p,scale);
+  };
+  await render();
   const base=await geometry(p);
   assert.ok(base.rows.every(r=>r.row.bottom<=3200&&r.copy.width>0),JSON.stringify(base));
   const crop=await p.locator(".ph-list").evaluate(e=>{const r=e.getBoundingClientRect(),last=e.lastElementChild.getBoundingClientRect();return {x:Math.ceil(r.left),y:Math.floor(r.top),width:Math.floor(r.width),height:Math.ceil(last.bottom-r.top)}});
   const shot=()=>p.screenshot({clip:crop,scale:"css",animations:"disabled"}),painted=await shot();
   // Reverse only the two aperture declarations. Ordinary glyphs, portrait
   // paint and actual layout must remain pixel-identical to prior behavior.
-  const prior=await p.addStyleTag({content:"#participant-home .ph-list .ph-face:not([data-portrait]){max-width:none} #participant-home .ph-list button.ph-member .ph-text>strong{overflow:visible;text-overflow:clip}"});
+  await render("#participant-home .ph-list .ph-face:not([data-portrait]){max-width:none} #participant-home .ph-list button.ph-member .ph-text>strong{overflow:visible;text-overflow:clip}");
   assert.deepEqual(await geometry(p),base);
   await ordinaryInk(p,painted,await shot(),crop,base.rows);
-  await prior.evaluate(e=>e.remove());
+  await render();
   assert.deepEqual(await geometry(p),base);
   restoredRaster(await rasterChange(p,painted,await shot()));
   // The valid oversized grapheme must not push the name/role beyond the

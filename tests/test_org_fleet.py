@@ -83,7 +83,6 @@ class Incidents(TestCase):
         self.assertEqual((same["peer_id"],same["id"],same["unread"]),("coordinator",original["id"],0))
         with store.database(self.path, write=True) as db:
             new = self.replace_coordinator(db,NOW+31)
-            db.execute("UPDATE org_minds SET next_at=%s WHERE id=%s", (NOW+900,new))
         self.restart()
         self.watch(32)
         self.watch(33)
@@ -92,7 +91,6 @@ class Incidents(TestCase):
                          (new,original["id"],1))
         with store.database(self.path) as db:
             self.assertIn("Testnet RPC",db.execute("SELECT title FROM org_events WHERE id=%s AND peer_id=%s AND unread=1",(original["id"],new)).fetchone()[0])
-            self.assertLessEqual(db.execute("SELECT next_at FROM org_minds WHERE id=%s", (new,)).fetchone()[0], NOW+32)
 
     def test_missing_is_independent_until_verified_health(self):
         self.sample(0, "failed")
@@ -267,20 +265,16 @@ class Incidents(TestCase):
         with store.database(self.path,write=True) as db:
             db.execute("UPDATE org_control SET enabled=0")
             new = self.replace_coordinator(db,NOW+95)
-            db.execute("UPDATE org_minds SET next_at=%s WHERE id=%s",(NOW+900,new))
         self.restart()
         self.watch(110)
         # A paused workspace keeps the old incident records without waking the successor.
         self.assertEqual([(row["id"],row["peer_id"]) for row in self.events(unread=True)],
                          [(key,"coordinator") for key in initial])
         with store.database(self.path,write=True) as db:
-            self.assertEqual(db.execute("SELECT next_at FROM org_minds WHERE id=%s",(new,)).fetchone()[0],NOW+900)
             db.execute("UPDATE org_control SET enabled=1")
         self.watch(111)
         self.watch(112)
         alerts = self.events(unread=True)
         self.assertEqual([(row["id"],row["peer_id"]) for row in alerts],[(key,new) for key in initial])
-        with store.database(self.path) as db:
-            self.assertLessEqual(db.execute("SELECT next_at FROM org_minds WHERE id=%s",(new,)).fetchone()[0],NOW+111)
         self.sample(113,"active")
         self.assertFalse(self.events(unread=True))

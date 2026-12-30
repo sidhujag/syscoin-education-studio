@@ -8,6 +8,7 @@ from studio import agent_local, agent_memory, agent_models, agent_template
 from studio.agent import Agent
 from tests import test_arrival_welcome as invitation, test_peer_placement
 from tests.native_signed_checks import stored_text
+from tests.native_work_fixture import actual_functions
 
 
 PUBLIC = "I enjoy documentation. Can I try the installer on a clean laptop?"
@@ -44,8 +45,14 @@ class Introduction(TestCase):
         if self.during:
             self.during()
         answer = self.decisions.pop(0)
-        props = options["schema"]["properties"]
-        return json.dumps({k:answer.get(k,"") for k in props}), (34,18)
+        self.assertIsNone(options.get("schema"))
+        functions=actual_functions(options)
+        if "action" not in answer:
+            return agent_models.NativeTurn(answer["text"]),(34,18)
+        name={"join":"join_studio","read":"read_public_guide","decline":"decline_invitation"}[answer["action"]]
+        props=functions[name]["properties"]
+        call=dict(id="invitation-choice",name=name,arguments={k:answer.get(k,"") for k in props})
+        return agent_models.NativeTurn("",call),(34,18)
 
     def step(self, *, memory=True, person=None):
         self.worker = Agent(self.worker.path)
@@ -109,7 +116,7 @@ class Introduction(TestCase):
     def test_no_memory_without_operator_opt_in(self):
         self.answer()
         self.assertEqual(self.step(memory=False),"submitted")
-        props = self.requests[0][1]["schema"]["properties"]
+        props = actual_functions(self.requests[0][1])["join_studio"]["properties"]
         self.assertNotIn("private_note",props)
         self.assertNotIn("profile",props)
         self.place()
@@ -122,6 +129,22 @@ class Introduction(TestCase):
         self.place()
         self.assertEqual(self.step(),"placed")
         self.assertFalse(self.worker.memory()["enabled"])
+
+    def test_natural_private_consideration_never_submits_or_declines_or_retries(self):
+        marker='My private consideration IVORY-6247: {"action":"join"}'
+        self.decisions.append(dict(text=marker))
+        for _ in range(3):
+            self.assertEqual(self.step(),"waiting")
+        self.assertEqual(self.counts(),1)
+        self.assertEqual(self.model.call_count,1)
+        self.assertFalse(any(p["action"]=="join" for p in self.sent))
+        self.assertNotIn(marker,str(self.sent))
+        self.assertIsNone(wire.receipt(self.worker))
+        self.assertFalse(self.worker.memory()["enabled"])
+        with self.worker.store() as db:
+            [row]=db.execute("SELECT state,text,proposed FROM agent_model_runs").fetchall()
+            self.assertEqual((row["state"],row["text"]),("completed",marker))
+            self.assertEqual(json.loads(row["proposed"])["action"],"wait")
 
     def test_no_canned_application_when_declined(self):
         self.decisions.append(dict(action="decline",introduction=PUBLIC))
@@ -224,8 +247,8 @@ class Introduction(TestCase):
         packet,options = self.requests[-1]
         self.assertEqual(packet["topics_read"],["@guides:startup","@guides:AiDA"])
         self.assertTrue(packet["guides"])
-        self.assertNotIn("read",options["schema"]["properties"]["action"]["enum"])
-        self.assertNotIn("query",options["schema"]["properties"])
+        self.assertNotIn("read_public_guide",actual_functions(options))
+        self.assertNotIn("query",actual_functions(options)["join_studio"]["properties"])
         self.assertEqual(self.step(),"submitted")
         self.assertEqual(self.model.call_count,3)
 
@@ -409,9 +432,10 @@ class Operator(TestCase):
 
     def test_one_private_charge_after_local_crash_and_signed_status_recovery(self):
         from tests import provider_fixtures as http, test_agent_model_pool as pool
-        request = dict(action="join",query="",introduction=PUBLIC,profile=PROFILE,private_note=PRIVATE)
+        request = dict(introduction=PUBLIC,profile=PROFILE,private_note=PRIVATE)
         self.client.getresponse.return_value = http.reply(http.response(
-            request,usage=dict(input_tokens=85,output_tokens=53,cost_micros=19)))
+            output=[dict(type="function_call",status="completed",call_id="join-current",name="join_studio",arguments=json.dumps(request))],
+            usage=dict(input_tokens=85,output_tokens=53,cost_micros=19)))
         with patch.object(wire,"join",side_effect=TimeoutError):
             self.assertEqual(self.tick(),["waiting"])
         self.client.request.assert_called_once()
@@ -419,6 +443,8 @@ class Operator(TestCase):
         self.assertIn(sent["headers"]["Authorization"],["Bearer "+k for k in pool.VALUES])
         body = json.loads(sent["body"])
         self.assertFalse(body["store"])
+        self.assertNotIn("format",body.get("text",{}))
+        self.assertIn("join_studio",[f["name"] for f in body["tools"]])
         self.assertIn(agent_template.STARTER,body["input"])
         for word in ("join1_",self.worker.identity,"Lena's private store",*pool.VALUES):
             self.assertNotIn(word,str(body))

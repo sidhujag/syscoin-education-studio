@@ -125,9 +125,8 @@ class InventorySnapshot:
         self.assertFalse(self.read([],selected="not-current",expected_paths=0,signed=False)["services"])
         self.assertEqual(f.menu(1)["services"],[])
         with f.w.db() as db:
-            # The retired hosted route never inherits the independent seat's
-            # menu merely because its owner gave this standing permission.
-            self.assertEqual(org_requests.discover(db,f.actor,f.w.now),[])
+            # A current grant alone never confers access without the signed seat binding.
+            self.assertEqual(org_requests.discover(db,f.actor,f.w.now,seat_grant=lambda _:False),[])
 
         f.approve(dict(receipts[2],action="revoke",request_id="inventory-revoke"))
         self.read([target for i,target in enumerate(targets) if i!=2])

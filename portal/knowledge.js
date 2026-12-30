@@ -1,4 +1,4 @@
-import { $, node, text, memberDisplayName, citation, showProgress, evidenceLabel, releaseUsage, inReview, reviewProgress, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog } from "./ui.js";
+import { $, node, text, memberDisplayName, citation, showProgress, evidenceLabel, releaseUsage, inReview, reviewProgress, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog, identitySuffixes } from "./ui.js";
 
 const kinds=[["","All"],["tool","Tools & skills"],["writing","Notes"],["guide","Guides"]];
 const kindName={method:"Note",tool:"Tool",note:"Note",guide:"Guide"};
@@ -111,7 +111,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   let cursors=[];
   const valid=()=>box.open&&allowed()&&session===thread();
   const isDocked=()=>box.parentElement===side;
-  let peek,activeRow,total=0,disputes=0,anchor;
+  let peek,activeRow,total=0,disputes=0,anchor,disputeOrigin=null,returnVisible=false;
   let sourceFocus,readerTransfer,authorContact;
   function sourcePosition(){
     const link=document.activeElement;
@@ -164,8 +164,33 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     text("knowledge-summary",total+(total===1?" result":" results")+" · Studio");
     issues.hidden=!disputes&&kind!=="contested";
     // The changing command name identifies the available action.
-    issues.replaceChildren(icon("question"),kind==="contested"?"Show all":disputes+" disputed");
+    const command=kind==="contested"?(disputeOrigin?"Back to "+disputeOrigin.label:"Show all"):
+      disputes+" disputed"+(kind?" here · View all disputes":"");
+    issues.replaceChildren(icon("question"),command);
   }
+  const cardLabels=new WeakMap();
+  function distinguishCards(){
+    const cards=[...list.querySelectorAll(".kb-card[data-item]")].map(card=>({id:card.dataset.item,card,parts:cardLabels.get(card)}));
+    const marks=identitySuffixes(cards,row=>row.parts.join(" "),row=>row.id,{
+      labels:(row,mark)=>[[...row.parts.slice(0,-1),line(row.parts.at(-1),mark)].join(" ")]
+    });
+    for(const {id,card,parts} of cards){
+      const mark=marks.get(id),meta=card.querySelector(":scope > .kb-meta"),old=meta.querySelector(":scope > .kb-identity");
+      if(mark){
+        const label=(parts.at(-1)?" · ":"")+mark;
+        if(old){if(old.textContent!==label)old.textContent=label;}
+        else meta.append(node("bdi","kb-identity",label));
+      }else old?.remove();
+      for(const action of card.parentElement.querySelectorAll(":scope > .kb-row button")){
+        const label=mark?line(action.textContent,mark):null;
+        if(action.getAttribute("aria-label")!==label){
+          if(label)action.setAttribute("aria-label",label);else action.removeAttribute("aria-label");
+        }
+      }
+    }
+  }
+  const destinationLabel=item=>item.scope==="Field report"?(item.source?"Topic":"Details"):
+    item.task_key||item.source?"Source":"Details";
   function present(b,item){
     if(!b)return;
     const previous=b.dataset.status;
@@ -173,13 +198,24 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       const delta=Number(item?.status==="contested")-Number(previous==="contested");
       summary(total+(kind==="contested"?delta:item?0:-1),disputes+delta);
     }
-    if(!item){b.closest(".kb-entry")?.remove();return;}
+    if(!item){b.closest(".kb-entry")?.remove();distinguishCards();return;}
     b.dataset.status=item.status;
     const content=[badge(item),node("strong","",item.title),node("span","kb-summary",item.summary),facts(item,item.release&&line(revision(item),releaseUsage(item)))];
-    // A fresh detail read can leave the displayed card exactly unchanged.
-    // Keep those text nodes attached so a reader's selection survives.
-    if(content.length!==b.childNodes.length||content.some((el,i)=>!el.isEqualNode(b.childNodes[i])))
+    // A summary is clamped to three lines, so hidden authored tails
+    // cannot reliably distinguish otherwise matching reference labels.
+    cardLabels.set(b,content.filter(el=>!el.classList.contains("kb-summary")).map(el=>el.textContent));
+    // Keep the previous marker in the equality comparison. A fresh read
+    // with unchanged content must not replace a selected card's text.
+    const old=b.querySelector(":scope > .kb-meta > .kb-identity");
+    if(old)content.at(-1).append(old.cloneNode(true));
+    const changed=content.length!==b.childNodes.length||content.some((el,i)=>!el.isEqualNode(b.childNodes[i]));
+    if(changed){
       b.replaceChildren(...content);
+    }
+    const caption=b.parentElement?.querySelector(":scope > .kb-row [data-destination]")?.lastChild;
+    const rename=caption?.nodeType===Node.TEXT_NODE&&caption.data!==destinationLabel(item);
+    if(rename)caption.data=destinationLabel(item);
+    if(list.contains(b)&&(changed||rename))distinguishCards();
   }
   function resolved(b,item){
     // Keep an open dispute filter honest when the underlying review changes
@@ -220,6 +256,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     activeRow=null;
   }
   function resetDetail(){
+    returnVisible=false;
     sourceFocus=authorContact=null;
     resetInline();pick?.abort();key="";detail.replaceChildren();detail.scrollTop=0;
     back.hidden=true;box.classList.remove("kb-selected");
@@ -231,7 +268,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     status.textContent="";more.hidden=first.hidden=counts.hidden=true;before="";target=null;anchor=undefined;cursors=[];
   }
   function close(focus=true,replace=false){
-    reset();search.value="";
+    reset();search.value="";disputeOrigin=null;
     closeDialog(box,returnFocus);
     if(isDocked()){
       home.append(box);
@@ -256,7 +293,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(card?.isConnected&&card.getClientRects().length)
       return card.getBoundingClientRect().top-scroll.getBoundingClientRect().top;
   }
-  function toResults(){
+  function toResults(keyboard=false){
+    const reveal=keyboard&&returnVisible&&innerWidth>=860;
     resetDetail();
     const y=offsetOf(target);
     if(y===undefined){
@@ -268,12 +306,15 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(Number.isFinite(anchor)&&anchor<scroll.clientHeight&&anchor+target.offsetHeight>0)
       scroll.scrollTop+=y-anchor;
     else target.scrollIntoView({block:"nearest"});
+    // Retain a deliberate partial reader anchor. Only an explicitly
+    // keyboard-opened, fully visible desktop card owns a fresh reveal.
+    if(reveal&&!elementPlacement(target)?.full)resultFocus.focus(target);
   }
   function position(from=target){
     // Never replay a long pagination trail on Back. Keep just the page
     // containing the selected result and its immediate predecessor.
     const i=Number(from?.dataset.page||0),start=Math.max(0,i-1);
-    return {kind,term:search.value,key,offset:start?0:scroll.scrollTop,anchor:offsetOf(from)??anchor,
+    return {kind,term:search.value,disputeOrigin,key,offset:start?0:scroll.scrollTop,anchor:offsetOf(from)??anchor,
       path:cursors.slice(start,i+1)};
   }
   const revision=item=>item.revision?"Revision "+item.revision:
@@ -405,17 +446,17 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(item.release||item.status!=="reference")detail.append(evidence(item));
   }
   const get=(params,controller)=>api("knowledge",null,"&"+new URLSearchParams(params),false,controller.signal);
-  async function inspect(id,from,top){
+  async function inspect(id,from,top,loaded){
     if(!valid())return;
     anchor=top??offsetOf(from);
     resetDetail();key=id;target=from;back.hidden=false;
-    const request=pick=new AbortController(),sourceVersion=contact?.version();
+    const request=pick=new AbortController(),sourceVersion=loaded?loaded.sourceVersion:contact?.version();
     target?.setAttribute("aria-current","true");
     box.classList.add("kb-selected");
     detail.replaceChildren(showProgress(node("p","kb-info"),"Opening…","Still opening this record…"));
     detail.focus({preventScroll:true});
     try{
-      const {item}=await get({item:id},request);
+      const {item}=loaded||await get({item:id},request);
       if(!valid()||request!==pick||request.signal.aborted)return;
       if(!item||item.key!==id)throw Error();
       if(resolved(from,item))return;
@@ -430,7 +471,12 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   }
   function card(item,page){
     const entry=node("article","kb-entry"),row=node("div","kb-row"),inline=node("div","kb-inline");
-    const b=button("",()=>inspect(item.key,b),"kb-card");
+    const b=button("",event=>{
+      const reveal=event.detail===0&&innerWidth>=860&&document.activeElement===b&&elementPlacement(b)?.full;
+      const opening=inspect(item.key,b);
+      if(target===b)returnVisible=reveal;
+      return opening;
+    },"kb-card");
     b.dataset.item=item.key;b.dataset.page=page;
     present(b,item);
     entry.append(b,row,inline);
@@ -438,10 +484,22 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     function action(label,symbol,mode){
       const control=button(label,async()=>{
         if(!valid()||!entry.isConnected)return;
+        const openingLabel=control.lastChild?.nodeType===Node.TEXT_NODE?control.lastChild.data:label;
+        // Details opens the exact current reader, not a preliminary inline
+        // read that would fetch the same record once more before displaying it.
+        if(mode==="source"&&openingLabel==="Details")return inspect(item.key,b);
         const closing=control.getAttribute("aria-expanded")==="true";
         resetInline();
         if(closing)return;
-        const request=peek=new AbortController();
+        const request=peek=new AbortController(),sourceVersion=contact?.version();
+        // The source shortcut may become Details while this read is held.
+        // A later focus choice owns the visible reader, not that old action.
+        const openingFocus=document.activeElement;
+        let moved=false;
+        const follows=()=>!moved&&document.activeElement===openingFocus&&
+          [control,box,document.body].includes(openingFocus);
+        const abandon=()=>{moved=true;};
+        if(mode==="source")openingFocus?.addEventListener("blur",abandon,{once:true,signal:request.signal});
         activeRow={control,inline,mode};
         if(mode==="evidence"||mode==="source")control.setAttribute("aria-expanded","true");
         showProgress(inline,"Opening…","Still opening…");
@@ -463,10 +521,16 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
             // A blocked task link shows advice. Let the next click retry
             // the link as soon as the draft saves.
             control.removeAttribute("aria-expanded");
-            jump(current,inline,b);
+            if(follows())jump(current,inline,b);
+            else inline.textContent="Task source checked. Choose "+destinationLabel(current)+" again to open it.";
           }
           else if(current.source)inline.append(source(current));
-          else inspect(current.key,b);
+          else if(follows())
+            inspect(current.key,b,undefined,{item:current,sourceVersion});
+          else{
+            inline.textContent=(openingLabel==="Topic"?"No topic":"No source")+" is now recorded. Open this reference to read its details.";
+            closeInline(control,mode);
+          }
         }catch(e){
           if(!valid()||peek!==request||request.signal.aborted||!entry.isConnected)return;
           if([403,404,409].includes(e.status)){
@@ -480,14 +544,14 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
             }
           }else inline.textContent="Couldn’t load this reference. Try again.";
           closeInline(control,mode);
-        }
+        }finally{openingFocus?.removeEventListener("blur",abandon);}
       },symbol==="cite"?"kb-cite":"");
       if(mode==="evidence")control.setAttribute("aria-expanded","false");
+      if(mode==="source")control.dataset.destination="";
       control.prepend(icon(symbol));row.append(control);
     }
     if(item.release||item.status!=="reference")action("Evidence","down","evidence");
-    action(item.scope==="Field report"?(item.source?"Topic":"Details"):
-      item.task_key||item.source?"Source":"Details","source","source");
+    action(destinationLabel(item),"source","source");
     if(canCite(item))action(session?"Cite":"Copy","cite",session?"cite":"copy");
     return entry;
   }
@@ -654,7 +718,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       const revealStatus=firstRetry&&!pagingFocus&&document.activeElement===status&&
         elementPlacement(status)?.full&&!retained;
       first.hidden=!cursors[0];
-      list.append(...rows);
+      list.append(...rows);distinguishCards();
       const cards=rows.map(row=>row.querySelector("[data-item]"));
       more.hidden=!before;
       summary(data.total??list.childElementCount,data.disputed??list.querySelectorAll(".contested").length);
@@ -711,15 +775,15 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       if(firstRetry||paging){box.removeEventListener("scroll",observe,true);window.removeEventListener("resize",observe);}
     }
   }
-  function filter(value){
-    kind=value;
+  function filter(value,origin=null){
+    kind=value;disputeOrigin=origin;
     for(const b of filters.children)b.setAttribute("aria-pressed",String(b.dataset.kind===kind));
   }
-  function show({kind:type="",term="",key:id="",offset=0,path=[],anchor,restore}={}){
+  function show({kind:type="",term="",disputeOrigin:origin,key:id="",offset=0,path=[],anchor,restore}={}){
     if(!allowed())return;
     session=thread();
     if(!box.open){returnFocus=document.activeElement;restoreFocus=restore;}
-    filter(type);search.value=term;
+    filter(type,origin);search.value=term;
     if(!box.open){
       if(dock(()=>{if(isDocked())close(false,true);})){
         side.append(box);box.show();
@@ -767,16 +831,29 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   more.onclick=()=>load(true);
   $("knowledge-refresh").onclick=()=>load(false,key?{...position(),refresh:true}:null);
   $("knowledge-close").onclick=()=>close();
-  back.onclick=toResults;
+  back.onclick=e=>toResults(e.detail===0);
   top.onclick=launch.onclick=open.onclick=()=>box.open?close():show();
-  issues.onclick=()=>{filter(kind==="contested"?"":"contested");load(false,null,document.activeElement===issues?issues:null);};
-  box.oncancel=e=>{e.preventDefault();if(key)toResults();else close();};
+  issues.onclick=()=>{
+    if(kind==="contested"){
+      const origin=disputeOrigin;
+      filter(origin?.kind||"");
+      if(origin)search.value=origin.term;
+    }else{
+      // Counts describe the current category and query. The disputes view
+      // spans categories, so keep only a transient return to that explicit origin.
+      const label=kind&&kinds.find(([value])=>value===kind)?.[1];
+      const origin=label?{kind,term:search.value,label}:null;
+      filter("contested",origin);
+    }
+    load(false,null,document.activeElement===issues?issues:null);
+  };
+  box.oncancel=e=>{e.preventDefault();if(key)toResults(true);else close();};
   box.onkeydown=e=>{
     if(e.key!=="Escape")return;
     e.stopPropagation();e.preventDefault();
     // Keep the native dialog cancel from closing a composing search.
     if(e.repeat||e.isComposing||e.keyCode===229)return;
-    if(key)toResults();
+    if(key)toResults(true);
     else if(e.target===search&&search.value){search.value="";load();}
     else close();
   };

@@ -1,5 +1,4 @@
 """A settled local choice is not a failed study attempt before its checkpoint."""
-import json
 import os
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
@@ -29,7 +28,7 @@ class ApplyingChoice:
         def report(operation):
             return work.report(f.team.reopen(0),operation)
 
-        choice=json.dumps(dict(action="answer",answer="ready")),Usage((8,3),{},cost_micros=0)
+        choice=agent_models.NativeTurn("ready"),Usage((8,3),{},cost_micros=0)
         prepare("recover")
         with patch.object(agent_models,"complete",return_value=choice) as model:
             with patch.object(work.Study,"finish",side_effect=Interrupted),self.assertRaises(Interrupted):

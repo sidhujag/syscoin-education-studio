@@ -8,6 +8,7 @@ from unittest.mock import patch
 from studio import agent_arrival, agent_cloud, agent_inference, agent_memory_mail, agent_models, agent_online, agent_worker
 from tests import test_agent_memory_mail as memory, test_agent_push as push
 from tests.test_agent_hiring import PARENT
+from tests.native_work_fixture import NativeMemoryFixture, actual_functions
 
 
 class Inbox(TestCase):
@@ -37,7 +38,7 @@ class Inbox(TestCase):
             agent_inference.grant(db, p.agent.actor, route="llama:demo", private=True, calls=4)
         p.agent.prefer("llama:demo")
         self.enterContext(patch.object(agent_cloud, "deployment", side_effect=lambda: nullcontext(p.f.fleet)))
-        self.model = self.enterContext(patch.object(agent_models, "complete",
+        self.model = self.enterContext(patch.object(agent_models, "complete", new_callable=NativeMemoryFixture,
             return_value=memory.offer("Build seven.", lesson=self.lesson)))
         self.sequence = count(1)
         self.inbox = agent_online.Inbox()
@@ -76,9 +77,10 @@ class Inbox(TestCase):
         self.assertIn("Use plain language.", prompt["your_memory"]["profile"])
         note, = prompt["your_memory"]["reminders"]
         self.assertEqual((note["kind"], note["thought"]), ("core", self.core))
-        schema = call.kwargs["schema"]
-        self.assertIn("reflection", schema["required"])
-        self.assertIn("history", schema["properties"]["action"]["enum"])
+        self.assertIsNone(call.kwargs["schema"])
+        functions = actual_functions(call.kwargs)
+        self.assertIn("remember_reflection", functions)
+        self.assertIn("read_studio_history", functions)
         self.assertEqual(sent["action"], "deliver")
         self.assertEqual(sent["data"]["recall"], [event])
         self.assertEqual(sent["data"]["body"], "Build seven.")
@@ -114,19 +116,25 @@ class Inbox(TestCase):
         self.assertIn(passive,[r[0] for r in rows])
         self.model.assert_called_once()
 
-    def test_older_lesson_reopens_both_messages_before_delivery(self):
-        first = self.p.ask("Which Magnolia build passed?")
+    def test_older_lesson_keeps_the_exact_local_source_without_sending_it(self):
+        question = "Which Magnolia build passed?"
+        first = self.p.ask(question)
         self.push()
+        original, = self.p.agent.reflections()
+        self.assertEqual(original["events"], [first])
         second = self.p.ask("Discuss the compiler.")
-        messages = self.push()
-        reads = [m["data"]["recall"] for m in messages if m["action"] == "poll" and "recall" in m["data"]]
-        self.assertEqual(reads, [[second, first], [second, first]])
-        self.assertEqual(messages[-1]["action"], "deliver")
-        self.assertEqual(messages[-1]["data"]["recall"], [second, first])
-        reminders = json.loads(self.model.call_args.args[1])["your_memory"]["reminders"]
-        card, = (r for r in reminders if r["thought"] == self.lesson)
-        self.assertEqual(card["sources"][0]["id"], first)
-        self.assertIn("Magnolia", card["sources"][0]["text"])
+        # The warm worker already saw the signed source. Only the new
+        # question supplies delivery authority, even when an old lesson helps.
+        sent, = self.push()
+        self.assertEqual(sent["action"], "deliver")
+        self.assertEqual(sent["data"]["recall"], [second])
+        self.assertNotIn(question, str(sent))
+        private = json.loads(self.model.call_args.args[1])["your_memory"]
+        card, = (r for r in private["reminders"] if r["thought"] == self.lesson)
+        self.assertEqual(card["source_id"], "reflection:" + original["id"])
+        self.assertIn("studio_chat", card["provenance"])
+        source, = (r for r in private["recent_dialogue"] if r["id"] == first)
+        self.assertEqual((source["speaker"], source["text"]), ("owner", question))
         self.assertEqual(self.model.call_count, 2)
 
     def interrupted(self):
@@ -134,16 +142,18 @@ class Inbox(TestCase):
         # Inference completed, but the outgoing answer has not been staged.
         with patch.object(agent_memory_mail, "sending", side_effect=OSError("Interrupted")):
             self.assertEqual(self.push("check slot"), [])
-        self.assertFalse(self.p.agent.reflections())
+        learned, = self.p.agent.reflections()
+        self.assertEqual((learned["insight"], learned["events"]), (self.lesson, [event]))
         return event
 
     def test_withdrawn_core_blocks_an_interrupted_answer_even_with_a_fresh_push(self):
         self.interrupted()
+        original, = self.p.agent.reflections()
         self.p.agent.memory(core=[])
         for _ in range(2):
             self.assertEqual({m["action"] for m in self.push("held")}, {"poll"})
         self.model.assert_called_once()
-        self.assertFalse(self.p.agent.reflections())
+        self.assertEqual(self.p.agent.reflections(), [original])
 
     def test_unchanged_interrupted_answer_rechecks_and_sends_once_without_new_inference(self):
         event = self.interrupted()
@@ -154,4 +164,5 @@ class Inbox(TestCase):
         self.respond("idle")
         self.assertEqual({m["action"] for m in self.requests()}, {"poll"})
         self.model.assert_called_once()
-        self.assertEqual(self.p.agent.reflections()[0]["insight"], self.lesson)
+        learned, = self.p.agent.reflections()
+        self.assertEqual((learned["insight"], learned["events"]), (self.lesson, [event]))

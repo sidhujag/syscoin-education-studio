@@ -37,6 +37,8 @@ header{border-bottom:1px solid var(--hair);background:#0b1513d9}
 .mast,.row,.intro{justify-content:space-between}
 .mast{min-height:74px}
 .brand{text-decoration:none;color:var(--fg);font-weight:600;font-size:20px;gap:5px;letter-spacing:-.045em}
+/* Wrap whole masthead brand words before enlarged text would fracture. */
+body:not(.team-overview) .mast .brand{flex-wrap:wrap}
 .brand img{margin-right:5px}
 .brand b{color:var(--mint)}
 nav button,.quiet,.segments button{background:transparent;color:var(--muted);border-color:transparent;font-weight:550}
@@ -86,6 +88,9 @@ nav button[aria-current],#workspace-work[aria-current],.segments button[aria-pre
 .roster-toolbar{gap:8px;flex-wrap:wrap}
 .roster-toolbar .search{flex:1;max-width:440px;min-width:min(100%,165px)}
 #directory .roster-mode{margin:0;flex-wrap:nowrap;padding:3px;border:1px solid var(--hair);border-radius:24px}
+/* The inactive board has only Hierarchy and People; wrap complete controls
+   rather than splitting their names at enlarged text sizes. */
+#directory:not(.team-operating) .roster-mode{flex-wrap:wrap;max-width:100%}
 .roster-mode button,.directory-results button{padding:7px 10px;min-height:40px}
 @media(forced-colors:active){
  /* System colors erase the ordinary selected fill. Keep a distinct
@@ -139,7 +144,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 .map .leader strong{font-size:18px}
 #branches,.report-list{display:grid;gap:var(--tree-gap);margin-inline-start:var(--tree-indent);padding-inline-start:var(--tree-indent);padding-top:var(--tree-gap);border-inline-start:1px solid var(--tree-line)}
 .report-branch{min-width:0;position:relative}
-.report-branch::before{content:"";position:absolute;left:calc(-1 * var(--tree-indent));top:23px;width:var(--tree-indent);height:1px;background:var(--tree-line)}
+.report-branch::before{content:"";position:absolute;inset-inline-start:calc(-1 * var(--tree-indent));top:23px;width:var(--tree-indent);height:1px;background:var(--tree-line)}
 .person-structure{display:block;color:var(--muted);font-size:12px;line-height:1.3}
 .report-tree{min-width:0}
 .report-summary{cursor:pointer;color:var(--mint);padding:10px 6px;min-height:44px;display:list-item;overflow-wrap:anywhere}
@@ -250,6 +255,8 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
  main.shell:has(>#alert>#logout){min-height:100dvh;align-content:safe center;padding-block:5px}
 }
 #alert:has(.delivery-notice){position:sticky;top:8px;z-index:4;max-height:45dvh;overflow:auto;box-shadow:0 4px 16px #08131066}
+#alert.delivery-flow:has(.delivery-notice){position:static;max-height:none;overflow:visible}
+#alert.delivery-flow .dismiss-notice{scroll-margin-block:6px}
 .delivery-notice{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 /* Keep the warning beside Dismiss at ordinary sizes, but give enlarged
    text a full reading line instead of fragmenting short words. */
@@ -320,7 +327,9 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #email-joining{margin-block:18px}
 #email-joining label{margin-block:10px 5px}
 #email-invite,.invite-entry{max-width:42rem}
+#email-invite :is(input,button){scroll-margin-block:8px}
 #invite-message-hint{display:block;margin:5px 0 12px}
+#invite-message[aria-invalid="true"]+#invite-message-hint{color:#eccb85}
 .invite-entry{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .invite-entry select{flex:1 1 16rem}
 #email-invitations:not(:empty){margin-top:18px;max-height:24rem;overflow:auto}
@@ -353,7 +362,7 @@ dialog.site-request{width:min(560px,100vw - 24px);max-width:calc(100vw - 24px);m
 .decision-body summary{padding-block:12px;min-height:44px}
 .decision-body .answer{padding:0 0 8px 12px;border-left:2px solid var(--hair)}
 .decision-body label{display:grid;gap:8px;border-top:1px solid var(--hair);padding-top:16px;font-weight:550}
-.decision-body textarea{font-weight:400;padding:10px 12px;max-height:50dvh}
+.decision-body textarea{font-weight:400;padding:10px 12px;min-height:calc(1lh + 22px);max-height:50dvh}
 .site-request [role=status]{white-space:pre-line}
 /* Keep the instruction and actions together. Let a long label wrap
    inside its control instead of pushing the whole action to a new row. */
@@ -372,7 +381,9 @@ dialog.site-request{width:min(560px,100vw - 24px);max-width:calc(100vw - 24px);m
      the actions. Leave room for the entire keyboard focus ring. */
   --action-inset:clamp(6px,20px - .5em,12px);
   max-height:calc(100dvh - 8px);padding:10px;border-radius:14px;
-  padding-block-end:min(10px,var(--action-inset));scroll-padding-block-end:var(--action-inset)}
+  /* Center keyboard focus in the available space even when a wrapped
+     button leaves less spare height than the two scroll insets. */
+  padding-block-end:min(10px,var(--action-inset));scroll-padding-block:var(--action-inset)}
  .site-request [role=status]{line-height:1.25}
  .site-request .buttons button{padding:2px clamp(4px,16px - .45em,10px);line-height:1.18}
  .site-request h2{font-size:24px}
@@ -470,7 +481,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #chat-inbox .row{justify-content:space-between}
 #chat-inbox h2{margin:0}
 @media(any-pointer:coarse){#inbox-close,#inbox-notify{min-width:44px;min-height:44px}}
-#inbox-items{margin:18px 0;max-height:44dvh;overflow:auto}
+#inbox-items{margin:18px 0;max-height:max(44dvh,1lh + 16px);overflow:auto}
 /* Keep the focused full-width row visible inside its clipped scrollport. */
 #inbox-items .lineitem:focus-visible{outline-offset:-2px}
 #inbox-hint{flex:1 1 200px}
@@ -622,6 +633,9 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
  color:inherit;border:0;background:transparent;overflow-wrap:anywhere;font-weight:500}
 /* Leave room for touch rounding at the boundary between commands. */
 .message-actions button+button{margin-block-start:4px}
+.message-actions.message-actions-compact{padding:3px}
+.message-actions-compact button{padding:0;gap:0;line-height:1.1}
+.message-actions-compact button svg{display:none}
 .message-actions svg{color:var(--muted)}
 .message-actions button:is(:hover,:focus-visible){color:var(--fg);background:#263f35;outline-offset:-2px}
 .correction-reference{background:none;border:0;color:var(--mint);padding:4px 0;font-size:12px;text-decoration:underline;text-underline-offset:3px;white-space:nowrap}
@@ -632,7 +646,8 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 .message-dialog h2{font:560 20px/1.25 "Helvetica Neue",system-ui,sans-serif;letter-spacing:-.025em;margin:0}
 .message-dialog button{min-height:44px;min-width:44px}
 #edit-form{display:grid;gap:12px}
-#edit-body{resize:vertical;min-height:64px;max-height:45dvh;line-height:1.45;padding:12px;scroll-margin:8px}
+/* The bordered editor must fit at least one complete enlarged text line. */
+#edit-body{resize:vertical;min-height:max(64px,calc(1lh + 26px));max-height:max(45dvh,calc(1lh + 26px));line-height:1.45;padding:12px;scroll-margin:8px}
 #edit-restore{justify-self:start;color:var(--mint)}
 #edit-note{overflow-wrap:anywhere}
 .edit-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
@@ -648,6 +663,9 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #versions-close{flex:none;font-size:24px}
 @media(max-height:390px){
  dialog.message-dialog{padding:12px 16px}
+ /* A fixed gutter can leave less than a single line above a keyboard.
+    Use the normal dialog allowance whenever it gives the editor more space. */
+ #message-edit{max-height:max(92dvh,100dvh - 24px)}
  #edit-form{gap:7px}
  #edit-body{height:26dvh}
 }
@@ -1051,8 +1069,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
   & #sector{position:absolute;clip-path:inset(50%);width:1px;height:1px;min-block-size:0;overflow:hidden}
  }
 }
-#reply-hold{font-size:13px;line-height:1.35;overflow-wrap:anywhere}
-#receipt:empty,#reply-hold:empty{display:none}
+#receipt:empty{display:none}
 #emoji-tray{position:absolute;bottom:calc(100% + 8px);right:0;background:#1a3129;box-shadow:0 4px 22px #0813109c;
  width:min(100%,428px);padding:0 7px;border:1px solid #436556;display:grid;border-radius:18px;z-index:2;
  /* Allow for color fonts whose emoji advance is wider than one em. */
@@ -1079,6 +1096,10 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
  background:#0c171754;text-align:start;border-radius:10px;padding:6px 9px;margin:2px 0 8px;max-width:100%}
 #quote{border-radius:10px;margin:0 0 4px}
 #quote .icon{flex:none}
+#detail #quote .icon{grid-template:minmax(0,1fr)/minmax(0,1fr)}
+/* Keep the cancel mark centered in its existing hit target as the quote grows. */
+#detail #quote .icon svg{display:block;width:min(1em,calc(100% - 8px));height:auto;aspect-ratio:1;
+ fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round}
 .quoted{display:grid;gap:1px;flex:1;font-size:13px;border-inline-start:2px solid #82d3a6;padding-inline-start:9px;color:#c8dbd2}
 .quoted strong{color:var(--mint);font-weight:550}
 .quoted span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1113,16 +1134,18 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 .frames video{width:320px}
 .preview span{position:absolute;right:9px;bottom:9px;font-size:12px;border-radius:13px;color:white;background:#101e1ae0;padding:3px 9px}
 /* Put Close outside the original, using the longer viewport axis for its space. */
-#photo-view{--photo-tools:56px;padding:var(--photo-tools) 0 0;width:fit-content;border:0;border-radius:16px 16px 0 0;
+#photo-view{font-size:24px;--photo-tools:max(56px,calc(.8em + 12px));padding:var(--photo-tools) 0 0;width:fit-content;border:0;border-radius:16px 16px 0 0;
  background:#0a100e;max-width:96vw;max-height:96dvh;min-width:min(96px,96vw);min-height:min(96px,96dvh)}
 #photo-view[open]{display:grid;place-items:center}
-#photo-close{position:absolute;right:6px;top:6px;width:44px;height:44px;background:#1b3029;color:white}
+#photo-close{position:absolute;right:6px;top:6px;width:max(44px,.8em);height:max(44px,.8em);font-size:inherit;
+ grid-template:minmax(min(1em,48px),1fr)/minmax(0,1fr);background:#1b3029;color:white}
 #photo-full{display:block;max-width:96vw;max-height:min(88dvh,96dvh - var(--photo-tools))}
 @media(orientation:landscape){
  #photo-view{padding:0 var(--photo-tools) 0 0;border-radius:0 16px 16px 0}
  #photo-full{max-width:calc(96vw - var(--photo-tools));max-height:88dvh}
 }
 #group-picker h2{margin:0;font-size:28px}
+#group-close{min-width:.625em;min-height:.625em;grid-template:minmax(0,1fr)/minmax(0,1fr)}
 #group-form{display:flex;flex-direction:column;gap:12px;max-height:77dvh}
 #group-picker:not(:has(#people-form:not([hidden]))) #group-form{max-height:none}
 #group-picker:not(:has(#people-form:not([hidden]))) #group-people{max-height:45dvh}
@@ -1144,12 +1167,22 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
  #group-people .contact label{align-items:flex-start}
 }
 #group-notice:empty,#people-status:empty,#people-list:empty{display:none}
-#group-picker[open]:has(#people-form:not([hidden])){max-height:92dvh;display:grid;grid-template-rows:minmax(0,max-content) minmax(min(120px,40dvh),1fr);overflow:hidden}
+/* Reserve a text-relative full heading line and Close aperture. The outer
+   dialog scrolls only if its two existing reader minima exceed the viewport. */
+#group-picker[open]:has(#people-form:not([hidden])){max-height:92dvh;display:grid;
+ --people-heading-min:max(44px,calc(2.5em + 10px));
+ --people-editor-min:max(min(120px,40dvh),calc(1.6em + 30px));
+ grid-template-rows:minmax(var(--people-heading-min),max-content) minmax(var(--people-editor-min),1fr);
+ overflow-y:auto;overscroll-behavior-y:contain}
 /* A wrapped title or enlarged tabs must not cover the people editor on a
    short screen. Give each its own natural scroll only when necessary. */
-#group-picker[open]:has(#people-form:not([hidden])) #group-form{min-height:0;overflow:auto;overscroll-behavior:contain;padding:5px;margin:-5px -5px 0;scroll-padding:5px}
+#group-picker[open]:has(#people-form:not([hidden])) #group-form{min-height:var(--people-heading-min);max-height:max(77dvh,var(--people-heading-min));overflow:auto;overscroll-behavior:contain;padding:5px;padding-block:max(5px,.32em);margin:-5px -5px 0;scroll-padding:5px;scroll-padding-block:max(5px,.32em)}
 #group-picker[open]:has(#people-form:not([hidden])) #group-notice{display:none}
 #people-form{display:grid;min-height:0;gap:14px;overflow:auto;overscroll-behavior:contain;padding:14px 3px 3px;margin:0 -3px}
+/* Chain each inner reader to the outer dialog only at its boundary. */
+#group-picker[open]:has(#people-form:not([hidden])) :is(#group-form,#people-form){overscroll-behavior-y:auto}
+#group-picker[open]:has(#people-form:not([hidden])) #people-form{min-height:var(--people-editor-min)}
+
 #people-form label,#people-note{margin:0}
 /* A large focused button can fill the People scrollport; keep the ring inside it. */
 #people-form button:focus-visible{outline-offset:-2px}
@@ -1271,7 +1304,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .learn h3{margin:19px 0 8px;color:var(--mint);font-size:14px}
 .learn-item{border-top:1px solid var(--hair);padding:13px 0}
 .learn-item:last-child{padding-bottom:3px}
-.learn-item summary small{display:block;margin:.25rem 0 0 1.1rem}
+.learn-item summary small{display:block;margin:.25rem 0 0;margin-inline-start:1.1rem}
 .learn-item .learn-item{margin-top:14px}
 .learn-item .learn-item summary{color:var(--mint);font-size:14px}
 .learn-item p,.learn-message{margin:10px 0}
@@ -1298,6 +1331,9 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .learn fieldset label:not(.consent){display:grid;gap:5px}
 .learn fieldset .consent{display:flex;gap:9px;margin:0}
 .learn fieldset button{justify-self:start}
+/* A long native option can extend beyond a correctly sized select in WebKit. */
+#peer-compute fieldset label:has(>select){overflow:clip}
+#peer-compute select:focus-visible{outline-offset:-3px}
 /* Keep the fixed footer when it fits, but retain a readable body and
    native outer scrolling when enlarged text or a short screen cannot fit it. */
 .review-editor{--inset:clamp(16px,4vw,26px);padding:0;overflow:auto;overscroll-behavior:contain;scroll-padding:4px}
@@ -1337,7 +1373,6 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .shelf-link{display:block;text-decoration:none}
 .shelf-link:hover strong{text-decoration:underline}
 .shelf-link small,.shelf-work small{display:block;margin-top:3px}
-.shelf-link small{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .shelf-work summary{cursor:pointer;color:var(--mint)}
 .shelf-document{white-space:pre-wrap;max-height:max(32dvh,1lh + 6px);overflow:auto;margin:10px 0;color:var(--fg)}
 .shelf-document>span{display:block;padding:3px;unicode-bidi:plaintext}
@@ -1345,10 +1380,14 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .shelf-work button{padding:6px 10px;font-size:13px}
 .shelf-list[data-category=media]{display:grid;gap:6px;grid-template-columns:repeat(auto-fill,minmax(min(100%,88px),1fr));margin-top:10px}
 .shelf-list[data-category=media] .shelf-entry{padding:0;border:0}
-.shelf-list[data-category=media] .shelf-jump{white-space:normal;overflow-wrap:anywhere;text-overflow:clip;overflow:hidden;text-align:center}
-.shelf-list[data-category=media] .shelf-save{flex:none;width:30px;font-size:18px;color:var(--mint)}
+/* Keep the original date aperture and move an enlarged action glyph
+   below it rather than squeezing the date or changing gallery columns. */
+.shelf-list[data-category=media] .shelf-meta{flex-wrap:wrap}
+.shelf-list[data-category=media] .shelf-jump{flex-basis:calc(100% - 33px);white-space:normal;overflow-wrap:anywhere;text-overflow:clip;overflow:hidden;text-align:center}
+.shelf-list[data-category=media] .shelf-save{flex:none;width:max(30px,calc(1em - 6px));margin-inline-start:auto;font-size:18px;color:var(--mint)}
 @media(any-pointer:coarse){
   .shelf-list[data-category=media]{grid-template-columns:repeat(auto-fill,minmax(min(100%,96px),1fr))}
+  .shelf-list[data-category=media] .shelf-jump{flex-basis:calc(100% - 47px)}
   .thread-shelf :is(button,.shelf-link,summary){min-width:44px;min-height:44px}
 }
 .shelf-list .preview{width:100%;min-width:0;aspect-ratio:1;display:grid;place-items:center;background:var(--bg);border-radius:8px}
@@ -1415,6 +1454,10 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #detail .identity{margin-left:5px}
 :is(#messages,.discussion-list) .linked-task{display:block;max-width:100%;padding:4px 8px;border:1px solid #355548;border-radius:7px;
  color:var(--mint);background:#17362b;margin-top:5px;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+:is(#messages,.discussion-list) .linked-task-identity{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:baseline;text-align:start;white-space:normal}
+.linked-task-identity::before{grid-column:1;grid-row:1}
+.linked-task-title{grid-column:2;grid-row:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.linked-task-key{grid-column:2;grid-row:2;white-space:normal;overflow-wrap:anywhere;color:inherit;font:inherit;text-align:end}
 :is(#messages,.discussion-list) .linked-task::before{content:"↗ ";margin-right:3px}
 :is(#messages,.discussion-list) .mine .linked-task{margin-left:auto}
 /* Mark the linked post and its author together. Keep the keyboard focus
@@ -1444,16 +1487,14 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-filter button{border:1px solid var(--hair);color:var(--muted);border-radius:24px;padding:6px 12px}
 .task-filter [aria-pressed=true]{color:var(--fg);background:#28503f;border-color:#42755f}
 .task-byline{justify-content:space-between;font-size:12px;color:var(--muted)}
-.task-byline time{flex:none;font-variant-numeric:tabular-nums}
+.task-byline time{flex:none;max-width:100%;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .task-byline strong{color:var(--fg);font-size:14px;font-weight:550}
 .task-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(275px,100%),1fr));gap:10px;margin-bottom:14px}
 .task-card{display:flex;text-align:left;flex-direction:column;align-items:stretch;gap:8px;padding:13px;
  background:var(--bg);border-color:#344f45;border-radius:13px}
 .task-card>strong{font-size:15px;font-weight:550;line-height:1.35;flex:1}
 /* Keep authored task punctuation with its own paragraph direction without moving the heading or card layout. */
-.task-title,.task-card>strong{unicode-bidi:plaintext}
-.task-title:dir(ltr){text-align:left}
-.task-title:dir(rtl){text-align:right}
+.task-title,.task-card>strong{unicode-bidi:plaintext;text-align:start}
 .task-card :is(strong,.task-byline span){scroll-margin-block:4px}
 .task-card .task-state,.task-state{font-size:12px;color:#bcf8d8;padding:3px 8px;border-radius:12px;background:#24493b}
 .task-state.closed{color:#c5c9c3;background:#293832}
@@ -1713,7 +1754,9 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  border-radius:9px;font-size:13px;font-weight:500;white-space:nowrap}
 .rail-find{display:flex;align-items:center;flex:none;margin-bottom:4px;border-radius:9px;border:1px solid #3c554c;background:var(--bg)}
 .rail-search{display:flex;flex:1;align-items:center;gap:8px;padding-inline:12px;cursor:text}
-#rail-search{height:40px;padding:0;background:none;border:0;border-radius:0;font-size:15px;outline:none}
+/* Native search controls can clip fallback-script ink even at one line-height. Reserve
+   a larger font-relative editing box while retaining the ordinary tap size. */
+#rail-search{height:max(40px,2.25em);padding:0;background:none;border:0;border-radius:0;font-size:15px;outline:none}
 #rail-search::placeholder,.rail-search svg{color:var(--muted);opacity:1}
 .rail-find:hover,#rail-home:hover:enabled{background:#ffffff0f}
 .rail-find:has(input:focus-visible){outline:2px solid #82ebbe;outline-offset:-2px}
@@ -1745,8 +1788,30 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 .rail-contact-name .rail-name{white-space:normal;overflow-wrap:anywhere}
 .rail-contact-detail{font-size:12px;color:#a2b4ac;line-height:1.35;overflow-wrap:anywhere}
 .rail-link .count{margin-left:auto;flex:none;padding:1px 6px;font-weight:600}
+/* When enlarged text leaves too little room beside an unread badge,
+   let the conversation name use the full row. Wrap the mark and badge
+   again only when their intrinsic widths need more space. */
+@container chat-list (width < 6lh){
+ /* A name must still fit when reading the channel clears its count. */
+ #chat-rail .rail-link>.rail-name{white-space:normal;overflow-wrap:anywhere;text-align:start}
+ #chat-rail .rail-link:has(>.count){flex-wrap:wrap;gap:2px;padding:2px 4px}
+ #chat-rail .rail-link:has(>.count)>:is(.rail-name,.rail-contact-name){
+  order:-1;flex:0 0 100%;min-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:start
+ }
+ #chat-rail .rail-link>.count{margin:0;margin-inline-start:auto}
+ @media(forced-colors:active){
+  #chat-rail .rail-link[aria-current=true]:has(>.count){padding-inline-start:9px}
+ }
+}
 .rail-face{display:grid;place-items:center;flex:none;width:24px;height:24px;border-radius:8px;
  font-size:10px;font-weight:650;color:#99f0c8;background:#234539}
+/* Bound oversized fallback graphemes without changing ordinary portraits. */
+#chat-rail .rail-face:not([data-portrait]){max-width:min(8rem,max(3em,25%));overflow-x:clip}
+#chat-rail .rail-link:has(>.rail-face:not([data-portrait])):has(>.count){
+ flex-wrap:wrap;
+ &>:is(.rail-name,.rail-contact-name){flex:1 1 min(100%,1.5em)}
+ &>.rail-name{text-align:start}
+}
 :is(.rail-face,.avatar)[data-hue="1"]{background:#473553;color:#e8c6ff}
 :is(.rail-face,.avatar)[data-hue="2"]{background:#504024;color:#ffdc99}
 :is(.rail-face,.avatar)[data-hue="3"]{background:#233f51;color:#add8ff}
@@ -1795,7 +1860,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail.with-rail{--rail-width:222px}
  /* Leave room for enlarged text. The narrow rail keeps the labelled magnifier
     when its hint would run under the native clear control. */
- #rail-search{height:max(40px,1.3em)}
+ #rail-search{height:max(40px,2.25em)}
  @container chat-list (width < 5.5lh){
   #rail-search::placeholder{opacity:0}
  }
@@ -1824,6 +1889,18 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #rail-home{width:44px;min-height:44px;justify-content:center}
  #rail-home span{display:none}
 }
+/* Reserve room for the exit only when it shares the rail header. */
+@container chat-list (width < 11lh){
+ .rail-head:has(> #rail-close) #rail-title{flex:none}
+ .rail-head:has(> #rail-close) #rail-home{width:44px;justify-content:center}
+ .rail-head:has(> #rail-close) #rail-home span{display:none}
+ #detail .rail-head #rail-close{margin-inline-start:auto}
+}
+/* If the exit label cannot fit beside the named home icon, use its icon. */
+@container chat-list (width < 5.5lh){
+ #detail .rail-head #rail-close{width:44px;justify-content:center}
+ #rail-close span{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
+}
 @media(max-width:859px){
  #detail[open].rail-only{height:min(94dvh,850px);width:min(96vw,680px)}
  #detail.rail-only>.chat-head,#detail.rail-only>#chat-body,#detail.rail-only>#rail-start{display:none}
@@ -1831,17 +1908,10 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
     row. Keep the logo when both full header labels cannot fit. */
  #chat-rail{flex:1;border:0;scroll-padding-block:1px}
  @container chat-list (width < 11lh){
-  #rail-title{flex:none}
-  #rail-home{width:44px;justify-content:center}
-  #rail-home span{display:none}
-  #detail .rail-head #rail-close{margin-inline-start:auto}
-  #rail-search{height:1lh;line-height:1.2}
+  #rail-search{height:max(40px,2.25em);line-height:1.2}
  }
- /* If even the exit label would wrap, keep the named icon and
-    give the search field room for enlarged text. */
+ /* Give the compact search field room for enlarged text. */
  @container chat-list (width < 5.5lh){
-  #detail .rail-head #rail-close{width:44px;justify-content:center}
-  #rail-close span{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
   #rail-search::placeholder{font-size:min(36px,12cqi);text-size-adjust:100%}
  }
  #detail .rail-head{min-height:60px;margin-bottom:0}
@@ -2787,6 +2857,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  .chat-size::before{content:"";width:11px;height:11px;border-inline-end:2px solid;border-bottom:2px solid;border-end-end-radius:6px}
  .side-size{inset-inline-start:-6px;top:0;bottom:0;width:11px;cursor:col-resize}
  .side-size::before{content:"";width:3px;height:32px;border-radius:2px;background:currentColor}
+ @media(forced-colors:active){.side-size::before{forced-color-adjust:none;background:CanvasText}}
  #detail :is(.chat-size,.side-size):is(:hover,:active,:focus-visible)::before{color:var(--mint)}
 }
 
@@ -2796,7 +2867,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  height:var(--visible-height);max-height:var(--visible-height)
 }
 
-#chat-history{width:min(95vw,720px);height:min(85dvh,620px);padding:0}
+#chat-history{width:min(95vw,720px);max-width:calc(100vw - 24px);height:min(85dvh,620px);padding:0}
 #chat-history>.chats{border:0;margin:0}
 #chat-history .chat-heading{align-items:center}
 #chat-history .chat-heading h2{max-width:100%}
@@ -2855,7 +2926,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #directory.team-operating #branches>.report-branch{
   margin-inline-start:8px;padding-inline-start:var(--tree-indent);border-inline-start:1px solid var(--tree-line)
 }
-#directory.team-operating .report-branch::before{left:auto;inset-inline-start:calc(-1 * var(--tree-indent));top:28px}
+#directory.team-operating .report-branch::before{top:28px}
 #directory.team-operating #branches>.report-branch::before{inset-inline-start:0}
 #directory.team-operating .report-list{gap:0;padding-block:0}
 #directory.team-operating .report-summary{font-size:13px;padding:8px;min-height:36px;border-radius:9px}
@@ -2913,4 +2984,13 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   #directory.team-operating :where(#team-map,#people) .person .copy{flex-flow:row wrap;align-items:baseline}
   #directory.team-operating :where(#team-map,#people) .copy strong{flex-basis:100%}
   #directory.team-operating :where(#team-map,#people) .copy small:has(+.person-structure)::after{content:" · ";white-space:pre}
+}
+
+/* Preserve the exact action name while fitting the visual label to short
+   enlarged profile readers. The tag remains directly below its control. */
+#copy-calendar-tag .compact-calendar-copy{display:none}
+@container chat (height < 8em){
+ #detail[data-side=profile] #copy-calendar-tag{padding-block:2px;line-height:1.25}
+ #detail[data-side=profile] #copy-calendar-tag>span:first-child{display:none}
+ #detail[data-side=profile] #copy-calendar-tag .compact-calendar-copy{display:inline}
 }

@@ -128,7 +128,6 @@ def _notify(db, now, row, notice, issue):
             if event["peer_id"] != target:
                 db.execute("UPDATE org_events SET peer_id=%s,title=%s,unread=1 WHERE id=%s",
                            (target,title,notice))
-                db.execute("UPDATE org_minds SET next_at=least(next_at,%s) WHERE id=%s", (now,target))
             elif event["title"] != title:
                 db.execute("UPDATE org_events SET title=%s WHERE id=%s", (title,notice))
             return notice

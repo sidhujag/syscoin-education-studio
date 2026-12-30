@@ -149,6 +149,53 @@ for(const [w,h] of [[320,568],[390,844],[568,320],[880,760],[1320,856]]){
   });
 }
 
+for(const [width,dir,choices,labels] of [
+  [320,"ltr",["Approve now","Approve  now","Ordinary"],["Approve now · Option 1","Approve  now · Option 2","Ordinary"]],
+  [1180,"rtl",["Café","Cafe\u0301","Café · Option 1"],["Café · Option 1","Cafe\u0301 · Option 2","Café · Option 1 · Option 3"]],
+  [320,"rtl",["\u2800","Proceed","Option 1"],["Option 1","Proceed","Option 1 · Option 3"]]
+])test("Live poll keeps coincident choice labels distinguishable at "+width+" "+dir,async t=>{
+  const p=await mount(t,width,844,{guest:dir==="rtl"});
+  await p.evaluate(({choices,dir})=>{
+    document.documentElement.dir=dir;
+    const slot=document.querySelector("#chat"),card={event:89,app:"build",revision:"r1",name:"Updates",
+      provider:"Workshop",author:"Ari",mode:"live",summary:"Pick one",destination:fx.ctx.destination,
+      audience:"Release · 6 members",stamp:"s1",updated:1800000000,choices,counts:choices.map(()=>0),choice:null};
+    fx.shared=[card];fx.panel.card(slot,structuredClone(card));
+    fx.hook=d=>d.action==="vote"?new Promise(done=>{
+      fx.finish=()=>{
+        const item={...fx.shared[0],choice:d.choice,stamp:d.stamp+"1",counts:choices.map((_,i)=>+(i===d.choice))};
+        fx.shared=[item];done({item});
+      };
+    }):undefined;
+  },{choices,dir});
+  const chat=p.locator("#chat"),detail=p.locator(".apps-host"),source="Workshop · build";
+  const control=(surface,label,n=0,selected=false)=>
+    surface.getByRole("button",{name:label+" · "+n+" votes · "+(selected?"Withdraw vote":"Vote")+" · "+source,exact:true});
+  const assertLabels=async(surface,selected=null)=>{
+    assert.deepEqual(await surface.locator(".ap-choice > span").allTextContents(),labels);
+    for(const [i,label] of labels.entries())
+      assert.equal(await control(surface,label,+(selected===i),selected===i).count(),1);
+  };
+  await assertLabels(chat);
+  await click(p,"Open");
+  await detail.locator(".ap-choice").first().waitFor();
+  await assertLabels(detail);
+  const second=control(detail,labels[1]);
+  await second.focus();await p.keyboard.press("Enter");
+  await chat.getByText("Saving vote…").waitFor();
+  assert.deepEqual((await calls(p,"vote")).map(v=>[v.choice,v.stamp]),[[1,"s1"]]);
+  await p.evaluate(()=>fx.finish());
+  await control(detail,labels[1],1,true).waitFor();
+  await assertLabels(chat,1);await assertLabels(detail,1);
+  assert.deepEqual(await p.evaluate(()=>fx.shared[0].choices),choices);
+  await control(detail,labels[1],1,true).click();
+  await chat.getByText("Saving vote…").waitFor();
+  assert.deepEqual((await calls(p,"vote")).map(v=>[v.choice,v.stamp]),[[1,"s1"],[null,"s11"]]);
+  await p.evaluate(()=>fx.finish());await control(detail,labels[1]).waitFor();
+  await assertLabels(chat);await assertLabels(detail);
+  assert.equal((await calls(p,"call")).length,0);
+});
+
 test("Per-person preferences, following and unpinning stay separate from use",async t=>{
   const p=await mount(t);
   await p.evaluate(()=>{fx.app.enabled=false;fx.open();});

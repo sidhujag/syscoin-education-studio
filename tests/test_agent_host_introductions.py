@@ -1,5 +1,4 @@
 """Signed invitations and real operator slots with synthetic providers."""
-import json
 import os
 from unittest import TestCase
 from unittest.mock import patch
@@ -11,6 +10,7 @@ from studio.agent_store import digest
 from tests import test_agent_host as provider, test_agent_hiring as team, test_agent_resource_turn as turns
 from tests.test_agent_arrival import PROFILE
 from tests.native_signed_checks import stored_text
+from tests.native_work_fixture import actual_functions
 
 
 INTRO = "I like finding overlooked cases and would like to test a fresh build."
@@ -35,13 +35,11 @@ class Personal(TestCase):
         return self.f.load(**dict(dict(self_start=True, grants=[team.LOCAL], memory=True), **changes))
 
     def choose(self, route, prompt, **kw):
-        result = dict(action=self.decision,introduction=INTRO if self.decision=="join" else "")
-        fields = kw["schema"]["properties"]
-        if "query" in fields:
-            result["query"] = "startup" if self.decision=="read" else ""
-        if "profile" in fields:
-            result.update(profile=self.style, private_note=self.note)
-        return json.dumps(result), (73,19)
+        name={"join":"join_studio","read":"read_public_guide","decline":"decline_invitation"}[self.decision]
+        fields=actual_functions(kw)[name]["properties"]
+        values=dict(introduction=INTRO,query="startup",profile=self.style,private_note=self.note)
+        return agent_models.NativeTurn("",dict(id="invite",name=name,
+            arguments={key:values[key] for key in fields})), (73,19)
 
     def info(self):
         return hiring.summary(self.h.provider,self.h.cfg)
@@ -198,7 +196,7 @@ class Personal(TestCase):
         self.assertEqual(self.team(),["submitted"])
         self.assertEqual(self.model.call_count,2)
         self.assertEqual(self.actions("welcome")[-1]["data"],dict(query="@guides:startup"))
-        self.assertNotIn("private_note",self.model.call_args.kwargs["schema"]["properties"])
+        self.assertNotIn("private_note",actual_functions(self.model.call_args.kwargs)["join_studio"]["properties"])
         self.assertEqual(self.actions("join")[0]["identity"],child.identity)
         self.assertEqual(hiring.summary(self.f.agent,self.f.load())["used"],0)
 

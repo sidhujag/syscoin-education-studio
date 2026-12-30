@@ -6,6 +6,7 @@ import os
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,actual_functions
 
 from studio import agent_anam_provision as provision, agent_arrival, agent_models, org_appearance, org_voice_access
 from studio import cloud_voice, client_live, agent_anam_account, agent_cloud
@@ -176,14 +177,14 @@ class Provision(TestCase):
             self.assertEqual(packet["media_preference"],"prefer-live")
             self.assertEqual(packet["organization_objective"],test_appearance.test_peer_placement.GOAL)
             self.assertIn("favor the live identity",kwargs["instructions"])
-            self.assertIn("accept",kwargs["schema"]["properties"]["action"]["enum"])
-            self.assertIn("defer",kwargs["schema"]["properties"]["action"]["enum"])
+            self.assertIn("accept",actual_functions(kwargs)["review_appearance"]["properties"]["choice"]["enum"])
+            self.assertNotIn("defer",actual_functions(kwargs)["review_appearance"]["properties"]["choice"]["enum"])
             self.assertEqual(choice["grant"],self.grant["id"])
             self.assertEqual(choice["operator"],agent_arrival.public_key(self.f.staff))
             self.assertEqual(choice["voice_id"],"voice-approved")
-            self.assertIn("render-0",kwargs["schema"]["properties"]["action"]["enum"])
+            self.assertIn("render-0",actual_functions(kwargs)["review_appearance"]["properties"]["choice"]["enum"])
             return json.dumps({"action":"render-0","text":"Approve this visual and voice."}),(15,30)
-        with patch.object(agent_models,"complete",side_effect=decide) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model:
             self.assertEqual(placement.idle(self.f.team.agent,self.f.team.exchange),"completed")
             model.assert_called_once()
         accepted=self.f.client.status()["candidate"]
@@ -320,7 +321,7 @@ class Provision(TestCase):
             self.assertEqual(body["media_preference"],"prefer-live")
             self.assertEqual(len(body["render_options"]),1)
             return json.dumps({"action":"defer","text":"Need a better suited portrait."}),(15,30)
-        with patch.object(agent_models,"complete",side_effect=decide), patch.object(
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide), patch.object(
               openai,"DefaultHttpxClient",side_effect=AssertionError("No paid renderer on defer")):
             self.assertEqual(placement.idle(self.f.team.agent,self.f.team.exchange),"completed")
             self.assertEqual(self.advance(),"idle")
@@ -337,7 +338,7 @@ class Provision(TestCase):
             self.assertEqual(len(body["render_options"]),1)
             return json.dumps({"action":"accept","text":"Static is suitable for the team."}),(15,30)
         with patch.dict(os.environ,STUDIO_APPEARANCE_MEDIA_PREFERENCE="prefer-static"), patch.object(
-              agent_models,"complete",side_effect=decide), patch.object(
+              agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide), patch.object(
               openai,"DefaultHttpxClient",side_effect=AssertionError("No paid renderer on static accept")):
             self.assertEqual(placement.idle(self.f.team.agent,self.f.team.exchange),"completed")
             self.assertEqual(self.advance(),"idle")
@@ -435,7 +436,7 @@ class Provision(TestCase):
                                  {one["sha256"],two["sha256"],three["sha256"]})
                 self.assertIn("identity drift",kwargs["instructions"])
                 return json.dumps({"action":"revise","text":"This is a different likeness."}),(15,30)
-            with patch.object(agent_models,"complete",side_effect=decide) as model:
+            with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model:
                 self.assertEqual(placement.idle(self.f.team.agent,self.f.team.exchange),"completed")
                 model.assert_called_once()
             self.assertEqual(self.f.client.status()["candidate"]["state"],"revision")
@@ -574,7 +575,7 @@ class Provision(TestCase):
         def decide(route,prompt,**kwargs):
             declare(self.f.client,None)
             return json.dumps({"action":"render-0","text":"Approved original grant."}),(15,30)
-        with patch.object(agent_models,"complete",side_effect=decide) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model:
             self.assertEqual(placement.idle(self.f.team.agent,self.f.team.exchange),"completed")
             model.assert_called_once()
         self.assertEqual(placement.status(self.f.team.agent,"visual")["pending"],"")

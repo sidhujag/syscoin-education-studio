@@ -203,8 +203,8 @@ def act(agent, request_id, objective, options, *, expires, mastodon=None):
     slots = {token_hex(8): o for o in options}
     prompt = encode(dict(objective=objective, options=[
         dict(id=k, action=o.kind, label=o.label) for k, o in slots.items()],
-        instruction="Propose select_action with exactly one listed id as argument or answer to decline. "
-                    "Use 'Selection' for text. Signup and review ask a human. No action has occurred."))
+        instruction="Use the offered tool to propose select_action with exactly one listed id as argument. "
+                    "Ordinary text without a tool selection does not authorize an action. Signup and review ask a human. No action has occurred."))
     with database(agent.path, detached=True) as db:
         receipt = ai.infer(db, agent.actor, prompt, objective=goal, request_id=key, now=now(),
                            route=route, effort=primary["effort"], tools=("select_action",),
@@ -213,7 +213,7 @@ def act(agent, request_id, objective, options, *, expires, mastodon=None):
         return save(receipt["state"], receipt["reason"])
     proposal = receipt["proposal"]
     if not proposal:
-        return save("declined", "The model declined the offer.")
+        return save("declined", "The model selected no action.")
     option = slots.get(proposal["argument"])
     if not option or proposal["action"] != "tool" or proposal["name"] != "select_action":
         return save("held", "No exact offered ID was selected.")

@@ -6,6 +6,7 @@ from uuid import uuid4
 from studio import agent_arrival as wire, agent_live, agent_live_command, agent_live_sdk, agent_memory, agent_models, cloud_voice
 from studio import cloud_operator_live as gateway, org_arrivals, org_shared_work, org_store, organization
 from studio.agent_store import digest
+from tests.native_work_fixture import NativeMemoryFixture
 from tests import test_agent_hiring as hiring, test_agent_memory_mail as mail, test_live_connection as voice
 
 
@@ -19,7 +20,7 @@ class Recall(TestCase):
         call.setUp()
         self.f = call.f
         self.f.agent.prefer(hiring.pool.MODEL)
-        self.model = self.enterContext(patch.object(agent_models,"complete",
+        self.model = self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,
             return_value=mail.offer(lesson=LESSON)))
 
     def ask(self, body, **extra):

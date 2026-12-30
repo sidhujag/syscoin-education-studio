@@ -191,22 +191,43 @@ function measureDraft(value,style,visit){
   }finally{lines.remove();}
 }
 
-export function draftReader(input){
-  let layout,reading,top,tabEntry;
+export function draftReader(input,{reveal,port=input}={}){
+  let layout,reading,top,tabEntry,editScroll=false;
   // A page key can keep scrolling past the next edit. The edit can
   // itself emit scrollend before the keyboard animation finishes.
-  let pageKey,following;
+  let pageKey,following,navigation;
   function stopFollowing(){
-    pageKey=null;following?.close();following=null;
+    navigation=pageKey=null;following?.close();following=null;
+  }
+  function followCaret(move){
+    if(navigation!==move||move.defaultPrevented||document.activeElement!==input)return;
+    reading=null;
+    if(input.scrollHeight>input.clientHeight)fit();
+    reveal?.();
   }
   input.addEventListener("keydown",e=>{
-    if(e.isTrusted&&["PageUp","PageDown","Home","End"].includes(e.key)){
+    if(!e.isTrusted||e.isComposing)return;
+    if(["PageUp","PageDown","Home","End"].includes(e.key)){
       stopFollowing();
       if(input.scrollHeight>input.clientHeight)pageKey=e;
     }
+    // A native caret can be visible while its line is clipped. Fit that
+    // line after the move. A newer scroll takes precedence, even if the
+    // reader is still holding the key.
+    if(!["Home","End","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(e.key))return;
+    navigation=e;
+    requestAnimationFrame(()=>followCaret(e));
   });
+  // WebKit can finish scrolling the native caret after the first paint.
+  // Only finish the same move. A wheel, pointer or edit ends its ownership.
+  input.addEventListener("keyup",e=>{
+    if(!e.isTrusted||e.isComposing||navigation?.key!==e.key)return;
+    followCaret(navigation);
+    navigation=null;
+  });
+  port.addEventListener("wheel",stopFollowing,{passive:true});
   input.addEventListener("blur",stopFollowing);
-  input.addEventListener("pointerdown",stopFollowing);
+  port.addEventListener("pointerdown",stopFollowing);
   input.addEventListener("scrollend",()=>{
     if(!following)return;
     if(following.focused()||document.activeElement!==input)return stopFollowing();
@@ -229,6 +250,7 @@ export function draftReader(input){
   }
   // Ignore native clamping during reflow and our own scroll restoration.
   function scrolled(){
+    editScroll=false;
     if(top===input.scrollTop||!input.value||changed())return;
     top=input.scrollTop;
     reading={end:activeEnd(),length:input.value.length,top};
@@ -274,23 +296,32 @@ export function draftReader(input){
     else if(y-line/2<top||y+line/2>top+height)input.scrollTop=Math.round(y-height/2);
     top=input.scrollTop;
   }
-  function reset(){stopFollowing();reading=layout=tabEntry=null;}
+  function reset(){stopFollowing();reading=layout=tabEntry=null;editScroll=false;}
   // Rapid reflow can restore the dimensions between observer samples
   // but leave a different scroll offset. An intentional scroll updates top.
   function resize(){
-    if(!layout||!changed()&&top===input.scrollTop)return;
+    // A delayed viewport notification can precede the edit's scroll
+    // event. Don't undo a newer reading position in the same layout.
+    if(!layout||!changed()&&(top===input.scrollTop||editScroll))return;
+    editScroll=false;
     const clamped=input.scrollTop<Math.min(top,input.scrollHeight-input.clientHeight);
     fit();
     return clamped;
   }
   function edit(){
+    navigation=null;
     if(pageKey&&!pageKey.defaultPrevented&&document.activeElement===input){
       following=watchComposer(input,()=>document.activeElement===input?input:null);
       pageKey=null;
     }
-    const follow=reading||changed();
+    // Native scrolling can precede the scroll event during an edit.
+    const follow=reading||changed()||top!==input.scrollTop;
     reading=null;
-    if(follow&&document.activeElement===input)fit();
+    if(follow&&document.activeElement===input){
+      const before=input.scrollTop;
+      fit();
+      if(before!==input.scrollTop)editScroll=true;
+    }
   }
   // The caller restores only the same authorized draft. Keep the old
   // wrapping too, in case the window changes while access is checked.
@@ -751,16 +782,35 @@ function messageMenu(article){
     const left=visualViewport.offsetLeft+8,right=left+visualViewport.width-16;
     const top=visualViewport.offsetTop+8,bottom=top+visualViewport.height-16;
     menu.style.maxWidth=Math.max(0,right-left)+"px";
-    const w=menu.offsetWidth;
-    const above=rect.top-top-4,below=bottom-rect.bottom-4;
-    const h=Math.min(menu.scrollHeight+menu.offsetHeight-menu.clientHeight,bottom-top);
+    menu.style.width="";menu.classList.remove("message-actions-compact");
+    let w=menu.offsetWidth;
+    const above=rect.top-top-4,below=bottom-rect.bottom-4,vertical=Math.max(above,below),height=bottom-top;
+    const sideLeft=rect.left-left-4,sideRight=right-rect.right-4;
+    const space=Math.max(sideLeft,sideRight);
+    let h=Math.min(menu.scrollHeight+menu.offsetHeight-menu.clientHeight,height);
+    let side=sideLeft>=w?-1:sideRight>=w?1:0;
     // When there isn't room above or below, keep the trigger exposed.
     // A second tap on it must never choose a command.
-    const beside=Math.max(above,below)<h&&rect.left>=left+w+4;
+    let beside=vertical<h&&!!side;
+    let limit=beside?height:vertical;
+    const commandHeight=()=>Math.max(...[...menu.children].map(b=>b.offsetHeight))+menu.offsetHeight-menu.clientHeight+2;
+    if(commandHeight()>limit&&space>=96){
+      // A full-sized menu can leave less than one command line. Try the
+      // larger physical side with its actual width and retain the user's
+      // text size, dropping only the decorative icons and spare padding.
+      menu.style.width=Math.min(space,right-left)+"px";
+      menu.classList.add("message-actions-compact");
+      if(commandHeight()<=height){
+        w=menu.offsetWidth;h=Math.min(menu.scrollHeight+menu.offsetHeight-menu.clientHeight,height);
+        side=sideLeft>=sideRight?-1:1;beside=true;limit=height;
+      }else{
+        menu.style.width="";menu.classList.remove("message-actions-compact");
+      }
+    }
     const up=below<h&&above>below;
-    const limit=beside?bottom-top:Math.max(above,below);
     menu.style.maxHeight=Math.max(0,limit)+"px";
-    menu.style.left=Math.max(left,Math.min(right-w,beside?rect.left-w-4:rect.right-w))+"px";
+    const x=beside?(side<0?rect.left-w-4:rect.right+4):rect.right-w;
+    menu.style.left=Math.max(left,Math.min(right-w,x))+"px";
     menu.style.top=(beside?Math.max(top,Math.min(bottom-h,rect.top-h/2)):
       up?rect.top-Math.min(limit,h)-4:rect.bottom+4)+"px";
     // A resize or arrow key can leave a command partly clipped. Move only the menu.
@@ -937,6 +987,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   const author=id=>id==="owner"?"You":people.get(id)||name(id);
   let target=null,signature="",active=null,speaking=null,draftVisit;
   const unsent=new Map();
+  let unsentMediaSerial=0;
   const clearFirst=prompt();
   // Remember only references explicitly picked for this draft. A pasted
   // snippet, copied line or ordinary mention remains normal message text.
@@ -1025,7 +1076,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       // Use the row’s line spacing at the label’s text size. Opening
       // the picker or wrapping the label must not change this decision.
       const clear=!input.readOnly&&$("quote").hidden&&$("draft-size").hidden&&$("audience").hidden&&
-        !$("receipt").offsetHeight&&!$("reply-hold").offsetHeight;
+        !$("receipt").offsetHeight;
       const row=getComputedStyle(failure);
       const warning=2*parseFloat(row.lineHeight)*Math.max(1,label/parseFloat(row.fontSize));
       const line=Number(style.getPropertyValue("--file-caption-line"));
@@ -1174,7 +1225,8 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     const strip=$("quote");
     strip.replaceChildren();strip.hidden=!item;
     if(item){
-      const clear=node("button","icon","×");
+      const clear=node("button","icon");
+      clear.append(pathIcon("M5 5l14 14M19 5 5 19"));
       clear.ariaLabel="Cancel reply";clear.type="button";
       clear.onclick=()=>reply(null);
       strip.append(quote(item),clear);
@@ -1310,7 +1362,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     if($("preview-details").open)$("preview-details").close();
   }
   function reset(){
-    sending=null;unsent.clear();cited.clear();
+    sending=null;unsent.clear();unsentMediaSerial=0;cited.clear();
     offered=used=0;question.textContent="";question.hidden=true;
     members=[];people.clear();humanPortraits.clear();closePickers();editor.reset();
     edits.reset();
@@ -1662,7 +1714,10 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     const held=item=>item&&list.items.some(i=>i.id===item.id&&i.held);
     for(const draft of [sending,...unsent.values()])if(held(draft?.quote))draft.quote=null;
     if(held(target)){
-      reply(null);hint("The quoted message is on hold. Your draft is still here.");
+      // A passive hold retires the quote, not the owner's newer reading
+      // or editing focus. Only a focused control in that quote needs a return.
+      reply(null,$("quote").contains(document.activeElement));
+      hint("The quoted message is on hold. Your draft is still here.");
     }else if(target&&list.items.some(i=>i.id===target.id&&(i.superseded||i.superseded_by))){
       // A quote pins its exact event, including across a lost send receipt.
       // Rebinding it to a newer edit would silently create a second delivery.
@@ -1744,6 +1799,20 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
           row.append(head,node("p","bubble",raw||body));
           const recover=node("button","quiet","Restore draft");
           recover.type="button";
+          if(files.length){
+            // Parked copies need the same local file identity as the active
+            // composer. A stable draft number also distinguishes two pastes
+            // with the same authored name, without exposing a request key.
+            const ordinal="Draft "+(++unsentMediaSerial),label=node("p","bubble",ordinal);
+            const names=media.labels(files).map(label=>label.name);
+            for(const name of names){
+              const value=node("bdi","",name);value.dir="auto";label.append(" · ",value);
+            }
+            row.append(label);
+            const context=[ordinal,...names].join(" · ");
+            remove.ariaLabel="Dismiss unsent copy · "+context;
+            recover.ariaLabel="Restore draft · "+context;
+          }
           recover.onclick=()=>{
             if(busy()||!active?.owner||input.readOnly||input.disabled)return;
             if(input.value||target||media.list().length)return clearFirst("Send or clear the current draft first.");

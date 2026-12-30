@@ -8,6 +8,7 @@ from studio import agent_arrival, agent_arrival_mail as mail, agent_inference, a
 from studio.agent import Agent
 from studio.client_dialogue import MAIL_PAGE
 from tests.borrowed_fixture import setup_fixture
+from tests.native_work_fixture import NativeMemoryFixture
 from tests import test_agent_mail_routing as routing, test_agent_worker_mail as worker, test_sdk
 
 
@@ -21,7 +22,7 @@ class MailProgress(TestCase):
         self.grant(10000)
         f.a.prefer(routing.FAST, effort="low")
         self.usage = cloud_usage.Usage((5, 3), {}, cost_micros=1)
-        self.model = self.enterContext(patch.object(agent_models, "complete", return_value=("Checked.", self.usage)))
+        self.model = self.enterContext(patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=("Checked.", self.usage)))
 
     def grant(self, budget):
         with self.f.a.store(write=True) as db:
@@ -186,7 +187,9 @@ class MailProgress(TestCase):
         def ask(body):
             return f.owner("group_message", group_id=room, revision=1, body="@Leo Grey "+body)["event_id"]
 
-        self.grant(66)
+        # Native group reservation is 69 for the short question and 90
+        # for each long one. Leave room for the intervening owner charge.
+        self.grant(80)
         self.model.return_value = json.dumps(dict(action="answer", text="Amber.")), self.usage
         before = [ask(f"Review case {i}.\n" + "word " * 210) for i in range(2*MAIL_PAGE)]
         target = ask("Which release?")
@@ -260,7 +263,9 @@ class StructuredProgress(TestCase):
         fixture = setup_fixture(self, routing.Routing())
         f = fixture.f
         for route in (routing.FAST, routing.CHEAP):
-            fixture.grant(route, budget_micros=134, input_rate=20, output_rate=20)
+            # The native tool contract reserves 141 for the target and
+            # 162 for a long request, on both routes.
+            fixture.grant(route, budget_micros=150, input_rate=20, output_rate=20)
         fixture.agent.prefer(routing.FAST, effort="low", policy="fixed")
         f.inputs = [("answer", "Amber.")]
         before = [f.ask(body=f"Review case {i}.\n" + "word " * 210) for i in range(MAIL_PAGE+1)]

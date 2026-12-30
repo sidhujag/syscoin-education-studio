@@ -148,7 +148,7 @@ class Retry(TestCase):
         a.retry(goal)
         row, = scores(Agent(a.path)).values()
         self.assertEqual((row["task"], totals(row)), ("decision", (1, 1, 1, 0, 1, 0)))
-        answer = json.dumps(dict(action="answer", text=ANSWER, next="keep"))
+        answer = agent_models.NativeTurn(ANSWER)
         with patch.object(agent_models, "complete", return_value=(answer, (8, 2))) as send:
             self.assertEqual(Agent(a.path).run(goal=goal, decide=True)["text"], ANSWER)
             send.assert_called_once()

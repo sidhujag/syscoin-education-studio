@@ -385,8 +385,11 @@ class Accounts(TestCase):
         self.f.grant(self.a, OTHER, private=True, output_rate=10)
         self.a.prefer(MODEL)
         self.a.goal(fixture.PROMPT, text="Linking failed.")
-        self.client.getresponse.side_effect = [reply(BUSY, 503), reply(response(
-            dict(action="answer", text="Linking", next=OTHER+"/low"), usage=USAGE)), success()]
+        choice = response(usage=USAGE)
+        choice["output"][-1]["content"][0]["text"] = "Linking"
+        choice["output"].append(dict(type="function_call", name="prefer_next_model", call_id="change",
+            arguments=json.dumps(dict(route_effort=OTHER+"/low")), status="completed"))
+        self.client.getresponse.side_effect = [reply(BUSY, 503), reply(choice), success()]
         self.assertEqual(self.f.fleet.tick(["alpha"], decide=True), {"alpha":"completed"})
         first, alternate = [c.kwargs["body"] for c in self.client.request.call_args_list]
         self.assertEqual(first, alternate)

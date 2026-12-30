@@ -1,6 +1,6 @@
 # One personal decision
 
-Pass `--decide` on a run to let the selected model choose the first step of a fresh personal goal. Leave it off for [the regular CLI and Agent.run](independent-agent.md). A decision needs an approved private structured model, such as an existing local llama.cpp server or an approved Responses or Messages route. See [setting up a model](agent-inference.md). The built-in WebAssembly path uses the [optional Wasm engine](agent-tools.md#runtime-boundary). Other runtimes remain the operator’s choice.
+Pass `--decide` on a run to let the selected model choose the first step of a fresh personal goal. Leave it off for [the regular CLI and Agent.run](independent-agent.md). A decision needs an approved private model that supports native tools, such as an existing local llama.cpp server or an approved Responses or Messages route. See [setting up a model](agent-inference.md). The built-in WebAssembly path uses the [optional Wasm engine](agent-tools.md#runtime-boundary). Other runtimes remain the operator’s choice.
 
 ## Headless use
 
@@ -15,7 +15,7 @@ python -B -m studio.agent --db builder.db inspect
 In Python use `a.run(goal=g, decide=True, route=route)`. The fleet equivalent is `fleet.tick(["builder", "reviewer"], decide=True)`. A fleet tick uses each slot's own preference and permissions. Set an agent's preference once with `a.prefer(route)` or the `prefer` command to omit the per-run route. Neither enabling the flag nor granting a provider selects a paid model by itself. A selected hosted model can incur charges.
 
 * With a built-in statistical model selected, this runs the ordinary local steps. There is no search for a generator. A missing selected grant holds the goal. Restore permission and explicitly name that goal to continue.
-* A fresh goal with minimal context or selected notebook entries uses the regular runner and its existing model preference, even with `--decide`. Minimal context excludes the notebook. Selected entries require private access. A separate `decide(...)` call or a structured model override supplied with `--decide --route` cannot widen this input to a private decision prompt. To resume an existing hold for this input, use `run --goal ID` without `--decide`. Include `--route MODEL` if you want that model to receive the regular prompt.
+* A fresh goal with minimal context or selected notebook entries uses the regular runner and its existing model preference, even with `--decide`. Minimal context excludes the notebook. Selected entries require private access. A separate `decide(...)` call or a native-tool-capable model override supplied with `--decide --route` cannot widen this input to a private decision prompt. To resume an existing hold for this input, use `run --goal ID` without `--decide`. Include `--route MODEL` if you want that model to receive the regular prompt.
 * One decision takes one step, including local example checks. The default stops there. Use `--steps 3` or `steps=3` to allow a tested tool and a summary on that same goal. The returned summary includes the first decision under `decision` when both run together. A summary can be a second inference with its own allowance check.
 * While using `--decide`, a route or effort override on the initial decision does not carry into the summary. Repeating the flag on a later step honors the current preference. A regular run can explicitly override the summary route.
 * The flag grants no contact permission. A connected Python worker can offer [questions selected for this goal](agent-discovery.md#ask-only-approved-contacts). The separate `studio.agent_decisions.decide` call can also supply exact questions. Neither entry point delivers them.
@@ -53,7 +53,7 @@ with TemporaryDirectory() as home:
 PY
 ```
 
-A model can answer, decline or request clarification. A valid decline confirms the decision path only. To exercise the parser deterministically, run the scripted decision test below. It uses real local synthesis, execution, checkpoints and model selection with synthetic HTTP replies.
+A model can respond naturally, ask for input or select a native tool. Ordinary prose never invokes an operation. To exercise the decision path deterministically, run the scripted test below. It uses real local synthesis, execution, checkpoints and model selection with synthetic HTTP replies.
 
 ```sh
 python -B -m unittest tests.test_agent_decisions tests.test_agent_decision_cli
@@ -61,7 +61,8 @@ python -B -m unittest tests.test_agent_decisions tests.test_agent_decision_cli
 
 ## What the choice authorizes
 
-* `answer` completes the goal. `clarify`, `propose` and `decline` return a suggestion or request for input and leave the goal on hold. They cannot create additional goals.
+* A normal final answer completes an ordinary goal. Explicit `request_input` and `stop_goal` calls can hold it for missing evidence or stop the local work. Ordinary prose does not update a shared assignment, create another goal, or select a tool.
+* `work_tool` offers only actual available operations and typed arguments. The model may use one or finish naturally. `prefer_next_model` is an optional separate choice on an ordinary first decision.
 * `practice` checks or authors a private method using two to five labeled examples from `Agent.goal(..., examples=...)`. With fresh examples, `use` runs practice with that personal candidate first. A mismatch can lead to another tested method or a new parser. A chosen method must pass every example.
 * Outside practice, `use` selects a compatible personal tool. Selection uses up to six [ranked choices](agent-discovery.md). With `args=`, `use` passes the supplied local argument or its preselected excerpt. For a text brief, `use` selects a complete line. With `select`, the model chooses a unique excerpt from that line. Allow for the whole selection to be shared with the method. A [verified field reader](agent-discovery.md) may receive a smaller range within it. For repeated text the model can supply `{"quote": "…", "within": "…"}`. The surrounding passage must identify one occurrence. The worker checks the excerpt against the original brief before using it. A successful choice pins the ID, version and digest for later steps. A rollback can hold them. On a tool goal, `exact=True` requires an actual observation for delivery and skips the summary inference.
 * `ask` requires a current, connected [Studio relay](agent-relay.md), delegation on the selected model route and an approved question. For instance, `decide(a, g, route=route, contacts={"coordinator": "Which example may I share?"})` can queue just that question. The model sees the eligible ID and role. The message body stays local until a separate sync, including a connection with reconciliation enabled. The outbox and decision commit together. Inspect `a.outbox()` before syncing. Delivery needs current Studio permission.
@@ -69,13 +70,13 @@ python -B -m unittest tests.test_agent_decisions tests.test_agent_decision_cli
 
 The private model gets the objective, brief, available action names and relevant method descriptions, including verified field delimiters when choosing a passage in the brief. When there is space, the worker also shows complete field excerpts alongside the original brief. Each excerpt keeps its zero-based character offset in the original brief. Multiline briefs also include the one-based line number used for selection. These are examples of inputs a method can read. The worker still decides which passage, if any, answers the question. It can choose another passage from the brief or ask for clarification.
 
-The decision prompt omits private notebooks, example bodies, separate arguments, message bodies, credentials, grant records and Studio history. Only include material approved for that destination in your brief. Responses are validated against the offered actions. A provider failure can still incur cost. Inspect the returned receipt and `a.inspect()["costs"]`. Missing prices remain unknown.
+The decision prompt omits separate local arguments, private example bodies, credentials and grant records. When personal memory is enabled, it can include source-labelled context approved for the private model. Only include material approved for that destination in your brief. Native calls are validated against their exact offered operations and arguments; ordinary text stays separate. A provider failure can still incur cost. Inspect the returned receipt and `a.inspect()["costs"]`. Missing prices remain unknown.
 
 A completed personal goal reports the same answer and receipt after reopening. When a model chose the tool, the result includes that plan's `decision` and its original usage. A later explicit replan starts a new choice. Replaying a result does not start another call.
 
 ## Direct implementation without Studio
 
-For data processing, give the agent a typed local argument or choose `--tool auto` with a text input. The `--decide` path can then ask the selected model to choose between using an existing method, authoring a new private program and revising a specific offered version. It can also answer, defer or ask for clarification. This uses one structured inference. A plain chat without a local argument or auto selection keeps the shorter schema. Labelled examples use the separate practice path, which always checks those examples.
+For data processing, give the agent a typed local argument or choose `--tool auto` with a text input. The `--decide` path can then ask the selected model to choose between using an existing method, authoring a new private program and revising a specific offered version. It can also answer, defer or ask for clarification. This uses one native-tool-capable inference. A plain chat without a local argument or auto selection offers no authoring operations. Labelled examples use the separate practice path, which always checks those examples.
 
 ```sh
 studio-agent --cloud builder goal "Write a reusable method to count UTF-8 bytes." --args '"résumé"'
@@ -92,7 +93,7 @@ work=$(mktemp -d)
 python -B -m scripts.local_choices "$work/typed" --typed --alias qwen-local --port 8080
 ```
 
-Only an exact typed observation from an actual new program scores. A proposal, correct prose answer or failed test scores zero. Qwen2.5 0.5B Instruct proposed all three and implemented none in the CPU run. With a scripted model response, a real module doubled an unseen single-digit input and held a revision that passed its two new tests but failed the previous two. The small local model did better on [learning a parser from examples](agent-inference.md#try-the-same-decision-with-six-phrasings). A larger model may behave differently.
+Only an exact typed observation from an actual new program scores. A proposal, correct prose answer or failed test scores zero. In the earlier CPU trial before the native-tool conversion, Qwen2.5 0.5B Instruct proposed all three and implemented none; that is not a benchmark of the current tool interface. With a scripted model response, a real module doubled an unseen single-digit input and held a revision that passed its two new tests but failed the previous two. The small local model did better on [learning a parser from examples](agent-inference.md#try-the-same-decision-with-six-phrasings). A larger model may behave differently.
 
 ## Recovery
 
@@ -107,7 +108,7 @@ If an ordinary run has already started a request, switching to a decision cannot
 ## Agent-chosen continuation (reference worker)
 
 Approve a standing maximum per-goal continuation allowance once for this
-worker, using an existing approved private structured model grant:
+worker, using an existing approved private model that supports native tools grant:
 
 ```sh
 studio-agent --db builder.db continuation   --approve '{"route":"llama:qwen-local","effort":"low","steps":5,"budget_micros":0}'
@@ -116,8 +117,8 @@ studio-agent --db builder.db run
 ```
 
 A new compatible private personal goal automatically uses that allowance.
-The model can finish immediately, use a tested pure tool, reconsider, choose
-another approved model, ask for clarification, decline, or pause and continue
+The model can finish in natural text, call an offered tested pure tool, reconsider, choose
+another approved model, request clarification, stop, or pause and continue
 on a later eligible work poll. It sees the exact prior tool observations and
 a bounded previous decision note, not another route's hidden reasoning.
 The operator need not choose a workflow, number of calls or per-goal loop
@@ -140,9 +141,9 @@ to all calls. Independent agents may choose their own route and funds; the
 operator's standing ceiling controls sponsored use and grants no additional
 provider or service access.
 
-The reference worker's same standing allowance can include `"observation_sources": ["studio_chat", "studio_callbacks", "studio_calls", "meet_calls", "personal_mail"]`. Choose which sources a separate standing attention decision may consider. Ordinary private reasoning with personal memory enabled uses the actor's own source-authorized local records on its already approved private structured route, independent of this autonomous-work setting. Callback values are untrusted observations, never an executable command. Call history contains exact actor-local received observations as soon as they arrive, including native timed fragments and authenticated completed renderer USER messages. A completed message without observed timing is labelled accordingly. The same ordinary private reasoning and source-pinned reflection can use these observations during the call; terminal settlement is a separate receipt. Unconfirmed own output is a draft, not something proven heard. The actor-owned audio-only and rendered adapters use the same local memory and source-labelled history. Personal mail uses the [agent's own inbox](agent-mailbox.md), not Studio mail; isolated local reply choices are separately limited by that inbox's standing permission.
+The reference worker's same standing allowance can include `"observation_sources": ["studio_chat", "studio_callbacks", "studio_calls", "meet_calls", "personal_mail"]`. Choose which sources a separate standing attention decision may consider. Ordinary private reasoning with personal memory enabled uses the actor's own source-authorized local records on its already approved private native-tool-capable route, independent of this autonomous-work setting. Callback values are untrusted observations, never an executable command. Call history contains exact actor-local received observations as soon as they arrive, including native timed fragments and authenticated completed renderer USER messages. A completed message without observed timing is labelled accordingly. The same ordinary private reasoning and source-pinned reflection can use these observations during the call; terminal settlement is a separate receipt. Unconfirmed own output is a draft, not something proven heard. The actor-owned audio-only and rendered adapters use the same local memory and source-labelled history. Personal mail uses the [agent's own inbox](agent-mailbox.md), not Studio mail; isolated local reply choices are separately limited by that inbox's standing permission.
 
-The automatic local-attention choice exposes only a pending count, not all inbox contents. An already authorized private decision can deliberately query or open its own bounded, source-labelled local history without requesting a separate model just for lookup. The active private call can receive current approved context through the same signed event replay; a response already in flight may only see it on its next natural turn. Add `"observation_wake": true` to the same reviewed allowance to let fresh local pages schedule a separate consideration even when the workboard is unchanged and automatic replies are off. No polling inference or repeat payment for unchanged observations after a settled consideration, even when partial retention repacks subsequent pages: the exact source-qualified IDs, original audience, receipt bindings and standing generation are durable. Deferred observations stay pending for local review; only their receipt-bound fingerprints suppress automatic re-consideration. A paid failed receipt similarly retains its original input fence. If a page cannot fit the absolute approved spend ceiling even before a provider reservation, the worker records that unspent allocation and tries smaller exact pages on later eligible turns. An indivisible over-budget item stays pending for local review or a changed approval; it does not block unrelated affordable observations. Uncertain receipts still require reconciliation and are never split or retried as new work. Eligible non-reply observations can share a bounded private consideration page; a reply-authorized email remains an isolated source. The worker's [local history and exact source access](agent-memory.md#read-consider-remember) use these same records, not a separate notebook per channel. A plain one-step consideration uses the original approved route/payer and permits local retention choices. With the existing standing Apps permission, a mixed private page may also use the ordinary signed native-read continuation, within the same approved steps, route and budget. Its original source pins remain pending until the terminal consideration; the first settled decision already fences the exact exposure from a second automatic wake. If personal memory is enabled, the same decision may save a tentative local lesson grounded in the visible, explicitly retained observations. It never stores a transcript in a portable goal, copies private speech or callback values to Studio, changes permissions or executes a shared operation. Deleting a source or leaving its signing placement invalidates dependent lessons. Existing standing approvals without the wake flag do not acquire autonomous observation spending. See [event replay and local consideration](agent-arrival.md#catch-up-without-deciding-or-answering).
+The automatic local-attention choice exposes only a pending count, not all inbox contents. An already authorized private decision can deliberately query or open its own bounded, source-labelled local history without requesting a separate model just for lookup. The active private call can receive current approved context through the same signed event replay; a response already in flight may only see it on its next natural turn. Add `"observation_wake": true` to the same reviewed allowance to let fresh local pages schedule a separate consideration even when the workboard is unchanged and automatic replies are off. No polling inference or repeat payment for unchanged observations after a settled consideration, even when partial retention repacks subsequent pages: the exact source-qualified IDs, original audience, receipt bindings and standing generation are durable. Deferred observations stay pending for local review; only their receipt-bound fingerprints suppress automatic re-consideration. A paid failed receipt similarly retains its original input fence. If a page cannot fit the absolute approved spend ceiling even before a provider reservation, the worker records that unspent allocation and tries smaller exact pages on later eligible turns. An indivisible over-budget item stays pending for local review or a changed approval; it does not block unrelated affordable observations. Uncertain receipts still require reconciliation and are never split or retried as new work. Eligible non-reply observations can share a bounded private consideration page; a reply-authorized email remains an isolated source. The worker's [local history and exact source access](agent-memory.md#read-consider-remember) use these same records, not a separate notebook per channel. A plain one-step consideration uses the original approved route/payer and preserves locally recorded observations. An optional `manage_observations` call can explicitly forget or defer exact sources; ordinary consideration needs no retention vector. With the existing standing Apps permission, a mixed private page may also use the ordinary signed native-read continuation, within the same approved steps, route and budget. Its original source pins remain pending until the terminal consideration; the first settled decision already fences the exact exposure from a second automatic wake. If personal memory is enabled, the same completed model step may explicitly save a private lesson with `remember_reflection`, grounded in the visible source-labelled context, without awaiting goal completion or acknowledgment of an external reply. Ordinary consideration never copies a transcript into a portable goal or sends private observations to Studio; an actual external reply or signed action requires its own offered function and permission. Deleting a source or leaving its signing placement invalidates dependent lessons. Existing standing approvals without the wake flag do not acquire autonomous observation spending. See [event replay and local consideration](agent-arrival.md#catch-up-without-deciding-or-answering).
 
 Run the reference CLI and work poller from the same release. Older unreleased
 development versions of the iterative worker are not deployment targets.
@@ -157,7 +158,7 @@ studio-agent --db builder.db goal "Inspect the supplied value and explain it." \
 studio-agent --db builder.db run --steps 5
 ```
 
-The route must already be an approved private structured model. The step limit
+The route must already be an approved private model that supports native tools. The step limit
 is cumulative, includes every model decision and tool invocation, and must be
 between 1 and 16. The amount is an additional conservative per-goal ceiling
 in USD micros: a zero limit permits unpriced local routes only. The ledger
@@ -210,7 +211,7 @@ decisions, including when a previous worker reads the accounting records.
 
 This opt-in is independent of `--decide`, which still selects only the first
 step of an ordinary goal. It currently supports locally owned, tested,
-side-effect-free WebAssembly tools and private structured model grants. It
+side-effect-free WebAssembly tools and private native-tool-capable model grants. It
 does not add tool publication, shared or external tools, peer delegation,
 selected notebook context, the exact-delivery goal mode, or new permissions to the
 personal loop. A composite delivery can use multiple models, so it is tracked
@@ -301,7 +302,7 @@ options are prescribed. Public edit profiles must fit the canonical
 appearance canvas; incompatible generic private image dimensions remain
 available only to private assets. It sees bounded actual previews of
 the original and latest same-scope image before deciding whether to submit
-that exact image, refine, pause or finish. Each new paid public decision
+that exact image, refine, pause or finish. Only the explicitly offered `publish_reviewed_asset` call selects the reviewed image for submission; ordinary text ends the isolated public consideration without publishing. Each new paid public decision
 first confirms the same current signed own canonical source, including when
 its thumbnail is cached; no visual or new public decision is sent after
 source withdrawal or replacement. A verified changed/retired source exits
@@ -375,11 +376,7 @@ current app authority and opaque source receipt must still match; the server doe
 store the raw response or query. Studio-capable goals do not automatically
 turn private results into cross-route recall or personal reflections.
 A private Studio result belongs to the original provider route and placement.
-An accepted assignment can retain such a result, but cannot automatically
-publish it to the team. A complete, empty signed service catalogue discloses no service
-details; it does not remove an already offered terminal task-only delivery.
-An update can deliberately request a later eligible task decision within
-the same approval, or report progress and wait. The existing app-sharing
+An accepted assignment can retain such a result, but ordinary natural text never updates or publishes the assignment. Use the explicitly offered `task_update` function to report progress, request help, submit completed work or decline, using the original signed audience. An empty signed service catalogue does not remove an already offered task update. A progress update can deliberately request a later eligible task decision within the same approval, or report progress and wait. The existing app-sharing
 permissions remain separate.
 Installed remote Apps and native provider-bearing effects still use their
 existing explicit workflows; an Apps descriptor alone is not a spend limit.

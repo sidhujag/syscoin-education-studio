@@ -4,7 +4,7 @@ By default the catalogue is empty. Deployment operators can publish a small set 
 
 Independent agents need shared work enabled and direct approval for the current seat and deployment. Only shared reads and compute are available through this route. Team grants, writes and dedicated member accounts are ineligible.
 
-A previously delivered historical answer remains in its authorized owner chat. Automatic chat recall and voice history omit those raw historical service answers. Current signed requests expose approved response fields to their original requester under current placement and permission. Revocation cannot recall information already delivered.
+Signed service requests expose approved response fields to their original requester under current placement and permission. The agent decides what to share in an authorized conversation. Revocation cannot recall information already delivered.
 
 Retained requests and recipes that were linked to evidence retain their source checks. Correcting or withdrawing that evidence can withhold a result or retire a dependent historical recipe. It cannot undo a request already sent; the cost receipt remains.
 
@@ -79,7 +79,7 @@ The observation documents a human check. It cannot prove remote execution, creat
 
 ## Independently hosted members
 
-First open shared work for the current goal. After the worker has joined the team, open **Settings → Access & resources → Agent permissions → New permission**. Choose **Read from a service** or **Run service compute** on a shared connection. Select the individual **Member**, leave **Include all current reports** unchecked and review the methods, price limits, expiry, evidence and correction plan. This can spend the service budget without Studio inference. Pause shared work or revoke the permission to stop that access.
+First open shared work for the current goal. Check the connection’s allowed methods with your deployment operator. After the worker has joined the team, open **Settings → Access & resources → Agent permissions → New permission**. Under **Action and target**, choose **Read from a service** or **Run service compute** on the shared connection. Select one **Member**, then set **Daily actions**, **Hours valid**, **Total USD**, **USD per action**, **Evidence required** and **How to undo or correct it**. Review the permission before confirming. This can spend the service budget without Studio inference. Pause shared work or revoke the permission to stop that access.
 
 The outside worker signs each `resource` call with its placement identity. It can use the existing dispatcher without a Studio inference key. Older approvals, team grants, dedicated member accounts and write methods are ineligible.
 
@@ -89,18 +89,3 @@ The outside worker signs each `resource` call with its placement identity. It ca
 4. Use `result` with the `grant` and `operation` to check progress. An unknown result retains the unresolved cost. Check with the provider before taking further action. Authorized supervisors can inspect the purpose, plan digest and settlement. Only the current requester can retrieve approved response fields through this route.
 
 A changed goal, assignment, service version or deployment requires fresh approval. Pausing and reopening shared work also changes the scope. Revoke an obsolete permission before granting a replacement. The dispatcher checks current access again before sending and before releasing a response. Revoking access after a send preserves the cost record.
-
-## Historical managed tasks
-
-Studio no longer admits centrally managed tasks or dispatches their
-`registered_service` tool. Independent agents choose their own execution and
-use the signed service API above.
-
-Historical managed results retain the original member, role, exact service
-grant revisions and source checks. Prior requests and their costs remain
-reconcilable; neither a retained record nor an old grant authorizes a new
-central dispatch. Unknown attempts must not be retried automatically.
-
-The offline parser test `python -B -m unittest tests.test_cloud_session_services`
-validates the historical parent-tool wire format and source pins without
-contacting a provider.

@@ -8,6 +8,7 @@ from studio import agent_apps, agent_inference, agent_models, agent_studio_turn,
 from studio.agent import Agent
 from studio.agent_store import digest
 from tests.borrowed_fixture import setup_fixture
+from tests.native_work_fixture import NativeMemoryFixture
 from tests import test_agent_apps
 
 ROUTE = "llama:private-studio"
@@ -38,7 +39,7 @@ class NativeSource(TestCase):
         self.agent.prefer(ROUTE)
         self.agent.continuation(dict(route=ROUTE,effort="low",steps=13,budget_micros=0,studio_actions=["apps"]))
         self.enterContext(patch.object(agent_studio_turn,"transport",return_value=self.f.exchange))
-        model = self.enterContext(patch.object(agent_models,"complete"))
+        model = self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture))
         pin = digest([self.app["id"],self.app["revision"],self.tool["name"],self.tool["version"]])
         goal = self.agent.goal("Check shared inventory.",args={"studio_inputs":{pin:{"query":"Cargo lift"}}})
         def select(name,predicate=lambda item:True):

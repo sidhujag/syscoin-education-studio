@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, channelLabel, showProgress, memberRole, channelDisambiguators, authoredDisplayName, memberDisplayName, setMemberName, matchesMember, avatarInitials, avatarHue, rememberPosition, pathIcon, elementPlacement, searchResultFocus } from "./ui.js";
+import { $, node, text, channelLabel, showProgress, memberRole, channelDisambiguators, authoredDisplayName, memberDisplayName, setMemberName, memberMatcher, avatarInitials, avatarHue, rememberPosition, pathIcon, elementPlacement, searchResultFocus } from "./ui.js";
 import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
@@ -199,9 +199,18 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
   function reconcile(target,desired){
     const keep=new Set(desired);
     for(const child of [...target.children])if(!keep.has(child))child.remove();
-    desired.forEach((item,i)=>{
-      if(target.children[i]!==item)target.insertBefore(item,target.children[i]||null);
-    });
+    // Duplicate node references keep the original indexed behavior.
+    if(keep.size!==desired.length){
+      desired.forEach((item,i)=>{if(target.children[i]!==item)target.insertBefore(item,target.children[i]||null);});
+      return;
+    }
+    // A moved row invalidates the live children index. Walk the same
+    // element boundary directly, preserving the exact insertion order.
+    let current=target.firstElementChild;
+    for(const item of desired){
+      if(item===current)current=current.nextElementSibling;
+      else target.insertBefore(item,current);
+    }
   }
   // Only the existing snapshot supplies unread heads and decision identities.
   // Recent DMs come from the authorized navigation page, never a guessed
@@ -317,8 +326,8 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
   function draw(expander,firstNewRow){
     if(!visible())return;
     const people=roster(),order=new Set([...(page?.recent||[]),...people.keys()]);
-    const term=query.value.trim();
-    const contacts=Array.from(order,id=>people.get(id)).filter(p=>p&&matchesMember(p,term));
+    const term=query.value.trim(),matches=memberMatcher(term);
+    const contacts=Array.from(order,id=>people.get(id)).filter(p=>p&&matches(p));
     const list=contacts.slice(0,limit);
     const labels=memberLabels(),detail=p=>labels.get(p.id)||"";
     const heads=!thread()&&attention?.rows.map(r=>[r,attention.name(r.sender),people.get(r.sender)?.portrait]);
@@ -464,7 +473,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     retry.focus({preventScroll:true});
     load(failed);
   };
-  $("rail-home").onclick=()=>{if(current()&&!blocked(switchReason))team();};
+  $("rail-home").onclick=e=>{if(current()&&!blocked(switchReason))team(!e.detail);};
   const shortcut=$("rail-knowledge"),key=/Mac|iPhone|iPad/.test(navigator.platform)?"⌘ K":"Ctrl K";
   shortcut.querySelector("kbd").textContent=key;
   shortcut.title="Search Knowledge ("+key+")";

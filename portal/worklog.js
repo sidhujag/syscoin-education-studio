@@ -1,4 +1,4 @@
-import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter } from "./ui.js";
+import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, readerBounds, fullyInReader, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
@@ -35,10 +35,11 @@ function responsibleMembers(card){
   return card.work_assignees.filter(id=>participants.has(id));
 }
 const button=(caption,run,cls="task-action")=>control(caption,run,cls);
-function relativeTime(at,now){
+const taskDateOptions={month:"short",day:"numeric",year:"numeric"};
+function relativeTime(at,now,day=null){
   const date=new Date(at*1000),s=Math.max(0,now-at);
   return s<60?"Just now":s<3600?Math.floor(s/60)+"m ago":s<86400?Math.floor(s/3600)+"h ago":
-    s<604800?Math.floor(s/86400)+"d ago":date.toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"});
+    s<604800?Math.floor(s/86400)+"d ago":day&&Number.isFinite(date.getTime())?day(date):date.toLocaleDateString(undefined,taskDateOptions);
 }
 function time(at,now){
   const date=new Date(at*1000),t=node("time","",relativeTime(at,now));
@@ -129,6 +130,12 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
   const resultFocus=searchResultFocus(taskQuery,
     ()=>!busy&&currentSearch()&&root.querySelector(".task-card:enabled"),
     ()=>busy&&currentSearch()&&request);
+  // A newer reader gesture supersedes a pending Down even when it does not
+  // blur the search field. Embedded Work scrolls in the document itself.
+  for(const type of ["wheel","touchstart","pointerdown"])
+    (embedded?document:dialog||root).addEventListener(type,e=>{
+      if(e.isTrusted)resultFocus.cancel();
+    },{capture:true,passive:true});
   // Keep the one list search field mounted through page reads. An older
   // read or passive refresh must not replace a newer draft or its caret.
   function render(...children){
@@ -144,15 +151,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
   const offset=el=>el.getBoundingClientRect().top-(embedded?0:root.getBoundingClientRect().top);
   // Remember a position and an identifier, not the old list or its contents.
   // Only a fresh authorized page can supply the card or source on return.
-  function readingBounds(){
-    const r=root.getBoundingClientRect(),top=embedded?0:r.top+root.clientTop,left=embedded?0:r.left+root.clientLeft;
-    return {top:Math.max(0,top),bottom:Math.min(innerHeight,embedded?innerHeight:top+root.clientHeight),
-      left:Math.max(0,left),right:Math.min(innerWidth,embedded?innerWidth:left+root.clientWidth)};
-  }
-  function fullyVisible(el){
-    const r=el.getBoundingClientRect(),b=readingBounds();
-    return r.width>0&&r.height>0&&r.left>=b.left&&r.right<=b.right&&r.top>=b.top&&r.bottom<=b.bottom;
-  }
+  function readingBounds(){return readerBounds(embedded?null:root);}
+  function fullyVisible(el){return fullyInReader(el,embedded?null:root);}
   function readingFocus(el){
     const r=el.getBoundingClientRect(),b=readingBounds();
     return {fullyVisible:fullyVisible(el),offscreen:r.bottom<=b.top||r.top>=b.bottom,scroll:scroller.scrollTop};
@@ -510,7 +510,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     if(selection)box.append(node("p","task-caption","Link message #"+selection.id+". Links keep existing chat access."));
     if(!data.items.length)box.append(node("p","task-empty",page.search?"No matching tasks. Try a shorter title or exact ID.":
       filter&&!page.path.length&&!data.before?"No assignments or submissions recorded yet.":"No tasks on this page."));
-    const grid=node("div","task-cards");
+    const grid=node("div","task-cards"),projections=[];
     for(const card of data.items){
       const item=button(null,()=>selection?link(card,selection,true,anchor(item),item):
         load({item:card.key,parent:page,anchor:anchor(item)}),"task-card");
@@ -523,7 +523,19 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       if(selection&&card.historical)item.disabled=true;
       if(selection&&!card.historical)item.append(node("span","task-choose","Link here"));
       grid.append(item);
+      if(!page.search){
+        const keyLabel=item.firstElementChild.firstElementChild;
+        const parts=[...item.querySelectorAll(".task-byline > :not(time), :scope > strong, :scope > .task-choose")].map(el=>el.textContent);
+        projections.push({id:card.key,keyLabel,parts});
+      }
     }
+    // Exact task keys distinguish otherwise identical visible task cards.
+    // Relative age can converge during a clock-only read, so it cannot
+    // distinguish a stable task identity. Unique remaining labels stay compact.
+    const marks=identitySuffixes(projections,row=>row.parts.join(" "),row=>row.id,{
+      labels:(row,mark)=>[[line(row.parts[0],mark),...row.parts.slice(1)].join(" ")]
+    });
+    for(const row of projections)if(marks.has(row.id))row.keyLabel.textContent=line(row.parts[0],marks.get(row.id));
     box.append(grid);
     const path=page.path;
     controls(box,path.length?{...page,path:path.slice(0,-1)}:null,
@@ -698,13 +710,13 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     const headingText=node(team?"h2":"h4","task-title",card.title);
     headingText.tabIndex=-1;headingText.dataset.workControl="detail:title:"+card.key;
     if(team){
-      const meta=title(card,now);
+      const meta=title(card,now,true);
       const refresh=nav.querySelector(".task-refresh");
       refresh.title=refresh.ariaLabel="Refresh task";
       refresh.replaceChildren(pathIcon("M20 11a8 8 0 1 0-2 6M20 5v6h-6"));
       nav.classList.add("task-context");
       meta.append(status(card));refresh.before(meta);box.append(headingText);
-    }else box.append(title(card,now),headingText,status(card));
+    }else box.append(title(card,now,true),headingText,status(card));
     currentProgress(box,data);
     box.append(...memberFacts(card,names,contacts));
     if(card.historical)box.append(node("p","task-caption","Previous coordination · record retained. Start fresh work with a current assignment."));
@@ -717,16 +729,27 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     if(data.expected)box.append(node("strong","task-kicker","Expected result"),node("p","task-copy",data.expected));
     sectionHeading(box,"links",team?"Linked discussions":"Discussions");
     if(!links.items.length)box.append(node("p","task-caption",card.historical?"No visible messages linked.":"No linked messages to show. In a chat, open ••• on a message and choose Link to task."));
-    for(const m of links.items){
+    // Age can converge and the three-line preview also clips the author.
+    // Only the conversation title and amendment are always readable.
+    const discussions=links.items.map(m=>({m,id:m.thread+":"+m.id,title:discussionTitle(m),
+      author:team&&m.member_id==="owner"?"You":display(names,m.member_id),
+      amended:m.superseded_by||m.superseded?"Amended · historical discussion":""}));
+    const marks=identitySuffixes(discussions,row=>line(row.title,row.amended),row=>"Message #"+row.m.id,{
+      labels:(row,mark)=>[line(row.title,row.amended,mark)]
+    });
+    for(const {m,id,title,author,amended} of discussions){
       const row=node("div","task-source"),go=button(null,()=>{
         if(root.contains(go)&&page?.item===card.key)load({message:m,parent:page,anchor:anchor(go)});
       },"task-conversation");
-      go.dataset.source=m.thread+":"+m.id;
+      go.dataset.source=id;
       const by=node("div","task-byline");
-      by.append(node("strong","",discussionTitle(m)),time(m.created_at,now));
-      if(m.superseded_by||m.superseded)by.append(node("small","","Amended · historical discussion"));
-      const author=team&&m.member_id==="owner"?"You":display(names,m.member_id);
-      go.append(by,node("span","task-sample",author+" · "+m.body));
+      by.append(node("strong","",title),time(m.created_at,now));
+      if(amended)by.append(node("small","",amended));
+      const mark=marks.get(id);
+      if(mark)by.append(node("small","task-source-id",mark));
+      const sample=node("span","task-sample");
+      sample.append(author+" · ",node("bdi","",String(m.body)));
+      go.append(by,sample);
       row.append(go);
       if(m.explicit){
         const remove=action("Unlink",()=>link(card,m,false,null,remove),"unlink:"+m.thread+":"+m.id,"task-unlink");
@@ -843,7 +866,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     request?.abort();
     const cycle=request=new AbortController();
     const valid=()=>cycle===request&&current();
-    let origin=document.activeElement;
+    let origin=document.activeElement,parkDeparted=false,parkedStatus;
+    const releasePark=()=>{parkDeparted=true;};
     let resultNotice;
     // Direct opens and explicit task retries replace their opener. A tap
     // may leave focus on the dialog. A later focus move still wins.
@@ -872,6 +896,10 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
         progress.tabIndex=-1;
         progress.onkeydown=e=>{if(e.repeat&&e.key===" "&&!e.isComposing&&e.keyCode!==229)e.preventDefault();};
         focusControl(progress,true);origin=progress;
+        if(document.activeElement===progress){
+          parkedStatus=progress;
+          progress.addEventListener("blur",releasePark,{once:true,signal:cycle.signal});
+        }
       }
       signature="";
       pendingReturn=team&&next.item&&at?{page:next,at,target:document.activeElement}:null;
@@ -886,7 +914,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     // Check before rendering either outcome. Removing a focused loading
     // message can itself fire blur and cancel the pending return.
     const ownsFocus=focus=>returning?pendingReturn===returning&&focus===returning.target&&document.hasFocus():
-      focus===origin||focus===document.body;
+      !parkDeparted&&(focus===origin||focus===document.body);
     root.setAttribute("aria-busy","true");
     try{
       // The Knowledge dialog closes on a successful handoff. Capture its
@@ -910,8 +938,10 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       lastRead=Date.now();
       if(mark===signature&&previous===page){
         // A clock-only read has new labels, not a new page or focus target.
+        let format;
+        const day=date=>(format??=new Intl.DateTimeFormat(undefined,taskDateOptions).format)(date);
         if(Number.isFinite(observed))for(const t of root.querySelectorAll("time[data-task-time]")){
-          const label=relativeTime(Number(t.dataset.taskTime),observed);
+          const label=relativeTime(Number(t.dataset.taskTime),observed,day);
           if(t.textContent!==label)t.textContent=label;
         }
         return;
@@ -969,6 +999,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
           position(actions,null,focusPage||!!returning);
       }
     }finally{
+      parkedStatus?.removeEventListener("blur",releasePark);
       if(valid()){
         pendingReturn=null;busy=false;root.removeAttribute("aria-busy");
         // The stable live region reports only this explicit, still-owned
@@ -1833,13 +1864,33 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       if(!links.size&&!row.tasks?.length)continue;
       const active=document.activeElement;
       let next=null;
-      for(const ref of (row.tasks||[]).slice().reverse()){
+      const refs=(row.tasks||[]).map(ref=>({...ref,id:ref.key}));
+      // Distinct authored titles can share the same clipped prefix. Give
+      // every choice in a multi-link message its exact visible destination.
+      const initial=refs.length>1?new Map(refs.map(ref=>[ref.key,ref.key])):new Map();
+      const marks=identitySuffixes(refs,ref=>ref.title,ref=>ref.key,{initial});
+      for(const ref of refs.reverse()){
         const key=row.id+":"+ref.key;
-        const chip=links.get(key)||button(ref.title,()=>postTask(chip,ref.key),"linked-task");
+        const mark=marks.get(ref.key),title=authoredDisplayName(ref.title),label=line(title,mark);
+        const chip=links.get(key)||button(label,()=>postTask(chip,ref.key),"linked-task");
         links.delete(key);
         chip.dataset.workTrigger=key;
-        if(chip.textContent!==ref.title)chip.textContent=ref.title;
-        chip.title="Open task · "+ref.title;
+        if(mark){
+          let titleText=chip.querySelector(":scope > .linked-task-title"),keyText=chip.querySelector(":scope > .linked-task-key");
+          if(!titleText||!keyText){
+            titleText=node("span","linked-task-title",title);keyText=node("small","linked-task-key",mark);
+            chip.replaceChildren(titleText,keyText);
+          }else{
+            if(titleText.textContent!==title)titleText.textContent=title;
+            if(keyText.textContent!==mark)keyText.textContent=mark;
+          }
+          chip.ariaLabel=label;
+        }else{
+          if(chip.firstElementChild||chip.textContent!==label)chip.textContent=label;
+          chip.removeAttribute("aria-label");
+        }
+        chip.classList.toggle("linked-task-identity",!!mark);
+        chip.title="Open task · "+label;
         if(!chip.parentNode||chip.nextSibling!==next)article.insertBefore(chip,next);
         next=chip;
       }

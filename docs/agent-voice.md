@@ -68,7 +68,7 @@ the worker still records the provider's final usage.
    concurrency still applies across all its keys.
 2. The worker signs its public renderer capability and exact approved media
    identity to Studio (public organization/policy terms, face, voice and
-   reviewed image revision; never the key). Aster reviews the exact image
+   reviewed image revision; never the key). The currently signed founder reviews the exact image
    and chooses a compatible offered renderer; it cannot authorize another
    agent's payer or use that agent's credential. The target verifies the
    provider source, records the result locally, and signs readiness. A new

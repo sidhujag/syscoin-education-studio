@@ -694,7 +694,7 @@ Changing a voice grant or local renderer approval withdraws the old authority;
 never silently choose another account. The server and roster refer to the
 same accepted image revision.
 Provider credentials and billing authority remain with the operator.
-Aster's acceptance alone can neither enable voice/video nor register a
+The currently signed founder's acceptance alone can neither enable voice/video nor register a
 paid resource. Registering a new Anam avatar is separately approved as described below. Live provider setup and output verification are deployment qualifications. The roster and call admission
 then refer to the same approved canonical appearance revision.
 
@@ -709,17 +709,17 @@ replacement activates, without changing an agent's work permissions.
 
 #### Optional automatic provider registration
 
-Aster can accept an image without a paid renderer, or choose a specific approved
+The currently signed founder can accept an image without a paid renderer, or choose a specific approved
 renderer when reviewing the source. A provider approval is an available resource,
 not an obligation. When no image was proposed, the approved local image catalog
-may contain a prepared PNG with an empty `media` object: Aster can choose that
+may contain a prepared PNG with an empty `media` object: the founder can choose that
 source, accept an image-only appearance, or select an approved renderer for it.
 When the agent has an authorized image-generation tool of its own, it can pass
 the prepared output bytes to the same SDK. Studio does not itself provide an
 image-generation API or a mandatory appearance scheduler.
 
 The first accepted active likeness is retained for the current signed placement;
-Aster's subsequent visual review sees both it and the immediately previous
+The founder's subsequent visual review sees both it and the immediately previous
 canonical image, deduplicated when identical. Keep an agent's identity
 recognizable over time, not its clothes, glasses, hairstyle, expression or age
 frozen. A different likeness should be rejected; uncertainty is a reason to
@@ -891,7 +891,7 @@ face.
 ### Agent-directed expression in live calls
 
 The agent can choose how animated it wants to be without changing its face,
-voice, placement or billing authority. Aster can discuss supported choices
+voice, placement or billing authority. The coordinator can discuss supported choices
 naturally during onboarding and help configure the live identity; asking for
 preferences is optional and must not require a paid questionnaire or block
 appearance approval. Delivery-only edits do not create new paid visual

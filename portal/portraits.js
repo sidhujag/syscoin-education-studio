@@ -50,13 +50,23 @@ export function portraitPicker({api,refresh,person,members}){
     holding?.close();holding=null;
     if(active){active.close();active.remove();active=null;}
   }
-  function open(id){
+  function open(id,returnTo){
     const initial=person(id);
     if(active||!initial||initial.appearance_managed)return;
     const {name,human}=initial,previous=initial.portrait||"";
     const modal=active=node("dialog","portrait-picker");
     modal.setAttribute("aria-labelledby","portrait-heading");
-    modal.oncancel=e=>{e.preventDefault();if(!pending)close();};
+    // A passive profile change can retire the Settings launcher while the
+    // dialog owns focus. Only its explicit dismissal may recover that
+    // invocation; the exported close remains a teardown without a return.
+    function dismiss(){
+      if(active!==modal||pending)return;
+      close();
+      const opener=returnTo?.opener,focused=document.activeElement;
+      if(opener&&!opener.getClientRects().length&&
+         (focused===document.body||focused===opener||modal.contains(focused)))returnTo.restore();
+    }
+    modal.oncancel=e=>{e.preventDefault();dismiss();};
     const title=node("h2","",human?"Your portrait":name);
     title.id="portrait-heading";
     const head=node("div","portrait-heading"),preview=node("span","portrait-preview",avatarInitials(name));
@@ -67,7 +77,7 @@ export function portraitPicker({api,refresh,person,members}){
     const options=node("div","portrait-options"),choices=node("div","portrait-grid");
     const note=node("small","portrait-note");
     note.setAttribute("role","status");
-    const save=button("Save portrait",submit),cancel=button("Cancel",close);
+    const save=button("Save portrait",submit),cancel=button("Cancel",dismiss);
     const footer=node("div","buttons");
     save.className="primary";save.disabled=true;
     footer.append(cancel,save);
@@ -180,7 +190,12 @@ export function workspacePortraits({api,refresh,owner,state,member}){
   const avatar=node("span","avatar"),name=node("strong"),agent=node("small");
   const who=id=>owner()&&id==="owner"?{id,name:"You",human:true,portrait:state()?.owner_portrait}:member(id);
   const picker=portraitPicker({api,refresh,person:id=>owner()&&who(id),members:()=>state().members});
-  const edit=button("Change portrait",()=>picker.open(select.value));
+  const edit=button("Change portrait",()=>picker.open(select.value,{opener:edit,restore(){
+    if(select.disabled||!select.getClientRects().length)return;
+    select.focus({preventScroll:true});
+    if(document.activeElement===select&&!elementPlacement(select)?.full)
+      select.scrollIntoView({block:"nearest",behavior:"instant"});
+  }}));
   card.id="portraits";
   select.ariaLabel="Choose a profile";
   const row=node("div","portrait-row"),appearanceStatus=node("small");
@@ -204,7 +219,8 @@ export function workspacePortraits({api,refresh,owner,state,member}){
     edit.textContent=p.portrait?"Change portrait":"Choose portrait";
     edit.hidden=!!p.appearance_managed;
     appearanceStatus.hidden=!p.appearance_managed;
-    appearanceStatus.textContent=p.appearance_status||(p.portrait?"Agent-managed appearance":"Awaiting reviewed appearance");
+    const status=p.appearance_status||(p.portrait?"Agent-managed appearance":"Awaiting reviewed appearance");
+    if(appearanceStatus.textContent!==status)appearanceStatus.textContent=status;
   }
   select.onchange=showChoice;
   let signature;
@@ -242,7 +258,10 @@ export function workspacePortraits({api,refresh,owner,state,member}){
       paintPortrait(avatar,null);return;
     }
     profile.dataset.id=p.id;
-    name.textContent=p.name;agent.textContent=p.appearance_managed?(p.appearance_status||(p.portrait?"Agent-managed appearance":"Awaiting reviewed appearance")):"AI agent · "+p.id;
+    // Preserve a selected name or exact ID across an identical profile read.
+    if(name.textContent!==p.name)name.textContent=p.name;
+    const label=p.appearance_managed?(p.appearance_status||(p.portrait?"Agent-managed appearance":"Awaiting reviewed appearance")):"AI agent · "+p.id;
+    if(agent.textContent!==label)agent.textContent=label;
     avatar.textContent=avatarInitials(p.name);
     paintPortrait(avatar,p.portrait);
     change.hidden=!owner()||!!p.appearance_managed;

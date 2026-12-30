@@ -338,7 +338,7 @@ class Handoff(TestCase):
         self.assertEqual([f.wake() for _ in range(3)], ["ready", "ready", "waiting"])
         with patch.object(agent_outcomes, "_SAMPLE_LIMIT", 1):
             f.model.side_effect = None
-            f.model.return_value = '{"action":"answer","text":"Checking."}', (1, 1)
+            f.model.return_value = agent_models.NativeTurn("Checking."), (1, 1)
             for i in range(3):
                 f.ask(f"Check capacity.\nQuick update number {i}?")
                 self.assertEqual(f.wake(), "completed")
@@ -369,12 +369,17 @@ class Handoff(TestCase):
             stamp = agent_store.digest(i)
             request = "mail-answer:" + stamp
             save("mail-choose:" + stamp)
-            save(request, '{"operation":"recorded"}')
+            save(request,agent_store.encode(dict(operation="action-"+agent_store.digest(request))))
             reports.append("mail-result-" + agent_store.digest(request))
-        save("mail-tool:" + agent_store.digest("invalid"), "{")
+        # Current model-ledger expression indexes reject non-JSON on entry.
+        # A well-formed irrelevant proposal still cannot become a report.
+        with self.assertRaisesRegex(sqlite3.OperationalError,"malformed JSON"):
+            save("mail-tool:"+agent_store.digest("invalid"),"{")
+        save("mail-tool:"+agent_store.digest("unrelated"),'{"action":"unrelated"}')
         for request in reversed(reports):
             save(request)
         with patch.object(agent_outcomes, "_SAMPLE_LIMIT", 2):
             turns = list(agent_outcomes.attempts(db, "worker", "task"))
             self.assertEqual([len(a.costs) for _, a in turns], [3, 3])
+            self.assertTrue(all(a.delivered for _,a in turns))
             self.assertEqual(len(agent_outcomes._mail_reports(db, "worker", "task")), 2)

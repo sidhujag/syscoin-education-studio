@@ -166,9 +166,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   border-radius:8px;border-bottom-color:var(--hair);
 }
 #participant-home .ph-task strong{font-size:16px;letter-spacing:-.02em;font-weight:550}
-#participant-home :is(.ph-task>strong,.ph-title){unicode-bidi:plaintext}
-#participant-home .ph-title:dir(ltr){text-align:left}
-#participant-home .ph-title:dir(rtl){text-align:right}
+#participant-home :is(.ph-task>strong,.ph-title){unicode-bidi:plaintext;text-align:start}
 #participant-home .ph-task .ph-label{color:var(--mint)}
 #participant-home .ph-link{color:var(--mint);margin-top:16px;border-color:#3f624f}
 #participant-home .ph-empty{padding:32px 12px;text-align:center;font-size:14px}
@@ -176,6 +174,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
    messages. Keep room for the 44px button and a pixel above and below it. */
 #participant-home .ph-chat:has(.ph-shortcut){overflow:auto}
 #participant-home .ph-feed:has(.ph-shortcut){min-height:46px;padding-top:0}
+#participant-home .ph-feed:has(.ph-skip:focus){min-height:calc(var(--ph-skip-height,44px) + 2px)}
 #participant-home .ph-shortcut{position:sticky;top:0;z-index:1;height:4px;margin-inline:calc(-1 * var(--ph-gutter));pointer-events:none}
 #participant-home .ph-skip{
   position:absolute;inset:1px 8px auto;margin-inline:auto;width:fit-content;max-width:calc(100% - 16px);
@@ -383,7 +382,6 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   #participant-home .ph-chat>.ph-notice>button{
     flex:none;min-width:44px;min-height:44px;max-width:50%;scroll-margin-block:1lh;
   }
-  #participant-home .ph-feed:has(.ph-skip:focus){min-height:calc(var(--ph-skip-height,44px) + 2px)}
   #participant-home .ph-box .ph-control{min-width:44px;min-height:44px}
   #participant-home .ph-box textarea{--field-height:44px;min-width:44px}
 }

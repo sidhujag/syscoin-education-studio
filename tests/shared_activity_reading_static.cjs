@@ -21,6 +21,9 @@ test('Shared reading row '+width+'px '+scale+'× '+dir,async t=>{
       const labels=[...row.querySelectorAll('.copy strong,.copy small, :scope>small')];
       const readings=labels.map(el=>{
         const node=el.firstChild,lines=new Set();let chars=0,full=0,hit=0;
+        const range=new Range();range.selectNodeContents(el);
+        const first=range.getClientRects()[0],bounds=el.getBoundingClientRect();
+        const anchor=el.closest(".copy")?(getComputedStyle(el).direction==="rtl"?bounds.right-first.right:first.left-bounds.left):null;
         for(let i=0;i<node.length;i++){
           if(/\s/.test(node.data[i]))continue;
           const r=new Range();r.setStart(node,i);r.setEnd(node,i+1);
@@ -31,7 +34,7 @@ test('Shared reading row '+width+'px '+scale+'× '+dir,async t=>{
           const at=document.elementFromPoint(g.x+g.width/2,g.y+g.height/2);
           if(at&&(at===el||el.contains(at)))hit++;
         }
-        return {text:el.textContent,chars,full,hit,lines:lines.size};
+        return {text:el.textContent,chars,full,hit,lines:lines.size,anchor};
       });
       const box=row.getBoundingClientRect();
       return {readings,height:box.height,width:box.width};
@@ -41,7 +44,7 @@ test('Shared reading row '+width+'px '+scale+'× '+dir,async t=>{
   assert.equal(result.rows.length,2);
   for(const [i,row] of result.rows.entries()){
     assert.deepEqual(row.readings.map(r=>r.text),['Fictional reading update','Sample reference note',['12m ago','12 min ago'][i]]);
-    for(const label of row.readings)assert.ok(label.chars>0&&label.full===label.chars&&label.hit===label.chars,JSON.stringify({row,label}));
+    for(const label of row.readings)assert.ok(label.chars>0&&label.full===label.chars&&label.hit===label.chars&&(label.anchor===null||Math.abs(label.anchor)<=1),JSON.stringify({row,label}));
     // A short title must not degenerate into one or two characters per line.
     assert.ok(row.readings[0].lines<=8,JSON.stringify(row));
   }

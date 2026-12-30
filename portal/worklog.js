@@ -510,7 +510,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     if(selection)box.append(node("p","task-caption","Link message #"+selection.id+". Links keep existing chat access."));
     if(!data.items.length)box.append(node("p","task-empty",page.search?"No matching tasks. Try a shorter title or exact ID.":
       filter&&!page.path.length&&!data.before?"No assignments or submissions recorded yet.":"No tasks on this page."));
-    const grid=node("div","task-cards");
+    const grid=node("div","task-cards"),projections=[];
     for(const card of data.items){
       const item=button(null,()=>selection?link(card,selection,true,anchor(item),item):
         load({item:card.key,parent:page,anchor:anchor(item)}),"task-card");
@@ -523,7 +523,19 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       if(selection&&card.historical)item.disabled=true;
       if(selection&&!card.historical)item.append(node("span","task-choose","Link here"));
       grid.append(item);
+      if(!page.search){
+        const keyLabel=item.firstElementChild.firstElementChild;
+        const parts=[...item.querySelectorAll(".task-byline > :not(time), :scope > strong, :scope > .task-choose")].map(el=>el.textContent);
+        projections.push({id:card.key,keyLabel,parts});
+      }
     }
+    // Exact task keys distinguish otherwise identical visible task cards.
+    // Relative age can converge during a clock-only read, so it cannot
+    // distinguish a stable task identity. Unique remaining labels stay compact.
+    const marks=identitySuffixes(projections,row=>row.parts.join(" "),row=>row.id,{
+      labels:(row,mark)=>[[line(row.parts[0],mark),...row.parts.slice(1)].join(" ")]
+    });
+    for(const row of projections)if(marks.has(row.id))row.keyLabel.textContent=line(row.parts[0],marks.get(row.id));
     box.append(grid);
     const path=page.path;
     controls(box,path.length?{...page,path:path.slice(0,-1)}:null,

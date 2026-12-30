@@ -53607,3 +53607,32 @@ for(const width of [860,960])for(const dir of ["ltr","rtl"])test("Chats · singl
   assert.ok(label,"single Home must retain its visible, hit-testable Studio wordmark");
   assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,390])for(const scale of [1,2,3])for(const dir of ["ltr","rtl"])test("Team inactive board modes retain entire readable labels "+width+" "+scale+" "+dir,async t=>{
+ const {p,open,posts}=await portal(t,{width});await open();await p.waitForSelector("#team-hierarchy");await pauseAfterSetup(p);
+ await p.setViewportSize({width,height:640});await p.evaluate(d=>document.documentElement.dir=d,dir);
+ const mode=p.locator(".roster-mode");
+ await mode.evaluate((e,s)=>{const nodes=[e,...e.querySelectorAll("*")],sizes=nodes.map(x=>parseFloat(getComputedStyle(x).fontSize));nodes.forEach((x,i)=>x.style.setProperty("font-size",sizes[i]*s+"px","important"));},scale);
+ assert.ok(!await mode.evaluate(e=>e.closest(".team-operating")));
+ const measure=()=>mode.evaluate(e=>{
+   const controls=[...e.querySelectorAll("button")].filter(b=>b.getClientRects().length);
+   return {body:document.documentElement.scrollWidth,view:innerWidth,row:e.getBoundingClientRect().toJSON(),visible:controls.map(b=>{
+     const rect=b.getBoundingClientRect(),range=new Range();range.selectNodeContents(b);
+     const glyphs=[...range.getClientRects()].filter(x=>x.width>0&&x.height>0);
+     const hit=x=>b.contains(document.elementFromPoint(x.x+x.width/2,x.y+x.height/2));
+     return {id:b.id,text:b.innerText,rect:rect.toJSON(),hit:hit(rect),focused:document.activeElement===b,ring:b.matches(":focus-visible"),
+       glyphs:glyphs.map(x=>x.toJSON()),full:glyphs.length>0&&glyphs.every(x=>x.left>=Math.max(0,rect.left)-1&&x.right<=Math.min(innerWidth,rect.right)+1&&x.top>=rect.top-1&&x.bottom<=rect.bottom+1&&hit(x))};
+   })};
+ });
+ await p.locator("#find").focus();
+ const results=[];
+ for(const id of ["team-hierarchy","team-people"]){
+   await p.keyboard.press("Tab");await p.clock.runFor(20);
+   const s=await measure(),focus=s.visible.find(b=>b.id===id);results.push(s);
+   assert.ok(focus.focused&&focus.ring&&focus.hit&&focus.full,JSON.stringify({id,s}));
+ }
+ console.log("TEAM_MODE_LABEL",JSON.stringify({width,scale,dir,results}));
+ assert.deepEqual(results[1].visible.map(b=>b.text),["Hierarchy","People"]);
+ assert.ok(results.every(s=>s.body<=s.view&&s.visible.every(b=>b.full&&b.hit&&b.glyphs.length===1)),JSON.stringify(results));
+ assert.deepEqual(posts,[]);
+});

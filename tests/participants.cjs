@@ -5938,3 +5938,48 @@ test("Participant root Search Back retains compact and pointer navigation · "+[
  if(width===320)assert.ok(await sidebar.isHidden());
  await noParticipantWrites(p);
 });
+
+for(const width of [320,1180])for(const mode of ["composer","message action","thread composer","newer search"])
+test("Participant channel withdrawal keeps neutral focus · "+mode+" at "+width,async t=>{
+ const p=await mount(t,width,"UTC",{height:640});p.setDefaultTimeout(10000);
+ const main=p.locator(".ph-main"),side=p.locator(".ph-side"),draft=main.locator("textarea"),search=p.getByRole("searchbox");
+ const text="Fictional private draft for first channel";
+ await draft.fill(text);await draft.evaluate(e=>e.setSelectionRange(3,10,"backward"));
+ const initial=await draft.elementHandle();
+ let target=draft;
+ if(mode==="message action"){
+  target=main.locator('[data-message="42"] .ph-reply');await target.focus();await target.scrollIntoViewIfNeeded();
+ }else if(mode==="thread composer"){
+  await main.locator('[data-message="40"] .ph-reply').press("Enter");
+  target=side.locator("textarea");await target.waitFor();await target.fill("Fictional thread draft");
+ }
+ const geometry=el=>el.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),at=elementPlacement(e),r=at?.rect;return {active:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:!!at?.full,hit:!!r&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),tag:e.tagName,id:e.id};});
+ const before=await geometry(target);assert.ok(before.active&&before.keyboard&&before.full&&before.hit,JSON.stringify(before));
+ const retired=await target.elementHandle();
+ if(mode==="newer search"){
+  // The authoritative response is held across a later explicit focus.
+  await p.evaluate(()=>{fixture.calls.length=0;fixture.info.channels.shift();fixture.holdDirectory=true;fixture.pendingWithdrawal=home.refresh();});
+  await p.waitForFunction(()=>fixture.releaseDirectory);
+  if(width===320)await button(p,"Workspace").press("Enter");
+  await search.fill("Design");await search.evaluate(e=>e.setSelectionRange(1,4,"backward"));
+  assert.ok(await search.evaluate(e=>e===document.activeElement));
+  await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pendingWithdrawal;});
+ }else await p.evaluate(async()=>{fixture.calls.length=0;fixture.info.channels.shift();await home.refresh();});
+ const heading=main.locator("#ph-current");await heading.waitFor({state:mode==="newer search"&&width===320?"attached":"visible"});
+ assert.equal(await heading.textContent(),"# Design");await main.locator("textarea").waitFor({state:mode==="newer search"&&width===320?"attached":"visible"});
+ assert.equal(await main.locator("textarea").inputValue(),"");
+ assert.ok(!await initial.evaluate(e=>e.isConnected)&&!await retired.evaluate(e=>e.isConnected));
+ assert.equal(await p.evaluate(()=>home.hasDraft()),false);
+ assert.equal(await p.getByText(text,{exact:true}).count(),0);
+ const after=await geometry(mode==="newer search"?search:heading);
+ console.log("PARTICIPANT_WITHDRAW_FOCUS",JSON.stringify({width,mode,before,after,actualFocus:await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id,className:document.activeElement.className}))}));
+ assert.ok(after.active&&after.keyboard&&after.full&&after.hit,JSON.stringify(after));
+ if(mode==="newer search")assert.deepEqual(await search.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),["Design",1,4,"backward"]);
+ else{
+  // The neutral heading must not activate the different channel's editor.
+  await p.keyboard.press("Enter");assert.ok(await heading.evaluate(e=>e===document.activeElement));
+  assert.equal(await main.locator("textarea").inputValue(),"");
+ }
+ await noParticipantWrites(p);
+ assert.ok(!(await p.evaluate(()=>fixture.calls)).some(c=>c.op==="channel-read"&&c.query.includes("group:1")));
+});

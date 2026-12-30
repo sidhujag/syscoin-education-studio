@@ -609,7 +609,7 @@ def _model_observations(db,agent=None,*,only=None,recent=None,memo=None):
 
 
 def previous_words(db,agent,*requests,packet):
-    """Fit the newest exact prior words around the required private packet."""
+    """Return the newest eligible prior view and whether any of it did not fit."""
     from . import agent_context
     ids=["model:"+key for key in requests]
     words={key:fields[-1] for key,_,_,_,fields,_ in _model_observations(db,agent,only=ids)}
@@ -620,14 +620,14 @@ def previous_words(db,agent,*requests,packet):
         def fits(value):
             return len(agent_store.encode(dict(packet,previous_action_text=value)).encode())<=63000
         if fits(view):
-            return dict(previous_action_text=view)
+            return dict(previous_action_text=view),False
         short=agent_context._short(view)
         if short and fits(short):
-            return dict(previous_action_text=short)
+            return dict(previous_action_text=short),True
         # An unexcerptable passage still has its exact local handle if it fits.
         omitted=dict(view,text="",excerpt=True)
-        return dict(previous_action_text=omitted) if fits(omitted) else {}
-    return {}
+        return (dict(previous_action_text=omitted) if fits(omitted) else {}),True
+    return {},False
 
 
 def _sources(db, query, limit, agent=None, *, include_observations=True, include_reflections=True,memo=None,only=None,current_work=False):

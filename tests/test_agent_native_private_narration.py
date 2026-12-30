@@ -100,7 +100,8 @@ class NativePrivateNarration(TestCase):
                     packet["receipt"]='"'*(remaining//2)+"x"*(remaining%2)
                     base=agent_store.encode(packet)
                     self.assertEqual(len(base.encode()),size_in_packet)
-                    projected=agent_recall.previous_words(db,cold,key.removeprefix("model:"),packet=packet)
+                    projected,omitted=agent_recall.previous_words(db,cold,key.removeprefix("model:"),packet=packet)
+                    self.assertTrue(omitted)
                     self.assertEqual(agent_store.encode(packet),base)
                     self.assertLessEqual(len(agent_store.encode(dict(packet,**projected)).encode()),63000)
                     if size_in_packet==62600:
@@ -109,6 +110,111 @@ class NativePrivateNarration(TestCase):
                         self.assertTrue(projected["previous_action_text"]["excerpt"])
                     else:
                         self.assertEqual(projected,{})
+
+    def check_no_handle(self, *, source):
+        """Actual signed menu and report use every required byte, with memory disabled."""
+        from studio import agent_observation_turn as attention
+        f=self.fixture()
+        f.agent.memory(enabled=False)
+        f.hide_anchor=True  # No optional-memory recall accompanies actual outward delivery.
+        prior=("WILLOW-7195: Actual earlier private narration. "*1500)[:63000] if source!="absent" else ""
+        later=("FIR-7196: Actual private operation narration. "*1500)[:63000] if source!="absent" else ""
+        f.model.side_effect=None
+        f.model.return_value=(agent_models.NativeTurn(prior,dict(id="inventory",name="list_resources",arguments={})),(30,400))
+        self.assertEqual(agent_arrival_mail.idle(f.agent,f.send,mail_tools=True,resources=True),"ready")
+        cold=Agent(f.agent.path)
+        with cold.store() as db:
+            first=db.execute("SELECT request_id,text FROM agent_model_runs ORDER BY rowid LIMIT 1").fetchone()
+            ident="model:"+first["request_id"]
+            item=agent_recall.exact_record(db,ident,cold,current_work=True)
+            self.assertEqual(bool(item),source!="absent")
+            if item:
+                self.assertTrue(item["text"].endswith(prior))
+        if source=="withdrawn":
+            signed=attention.qualify("studio_chat",25,f.scope,f.rows[-1])
+            cold.consume_observations([signed],retain=False)
+            with cold.store() as db:
+                self.assertIsNone(agent_recall.exact_record(db,ident,cold,current_work=True))
+        entry,_=agent_shared._offer("calibrate","Calibration check",dict(kind="host"),server="Lab")
+        menu_page=agent_shared.menu_page
+        required={}
+        actual=[]
+        def near_menu(entries,budget,*,query):
+            # Whole realistic small authorized fixture rows, no synthetic
+            # change to production menu packing. Exactly 10 bytes remain.
+            entries=[entry]
+            target=budget-10
+            def used():
+                return len(agent_store.encode(entries).encode())-2
+            n=0
+            while target-used()>400*n:
+                n+=1
+                item,_=agent_shared._offer(f"fixture-{n}","",dict(kind="host",host=f"host-{n}"),server=f"Fixture host {n}")
+                entries.append(item)
+            remaining=target-used()
+            self.assertGreaterEqual(remaining,0)
+            for item in entries[1:]:
+                take=min(remaining,400)
+                item["description"]="x"*take
+                remaining-=take
+            self.assertEqual(remaining,0)
+            self.assertEqual(used(),target)
+            actual.extend(entries)
+            return menu_page(entries,budget,query=query)
+        outcomes=[]
+        calls=[]
+        def use(*args,**kw):
+            calls.append(args[5])
+            if not outcomes:
+                outcome=dict(state="succeeded",data=dict(body=""))
+                packet=dict(required,kind=entry["kind"],method=entry["method"],receipt=outcome)
+                remaining=62990-len(agent_store.encode(packet).encode())
+                self.assertGreater(remaining,60000)
+                outcome["data"]["body"]="x"*remaining
+                outcomes.append(outcome)
+            return outcomes[0]
+        stages=[]
+        def model(route,prompt,**kw):
+            body=json.loads(prompt)
+            stages.append(body)
+            self.assertEqual(len(prompt.encode()),62990)
+            self.assertNotIn("previous_action_text",body)
+            self.assertNotIn("your_memory",body)
+            self.assertEqual(agent_context.HISTORY_HINT in kw["instructions"],source=="eligible")
+            self.assertNotIn("local_recall",{t["name"] for t in kw.get("functions",())})
+            if "resources" in body:
+                self.assertEqual(body["resources"],actual)
+                required.update({k:body[k] for k in ("subject","message","page")})
+                return agent_models.NativeTurn(later,dict(id="resource",name="use_resource",
+                    arguments=dict(choice=entry["key"],purpose="Calibration check",arguments_json="{}"))),(30,400)
+            self.assertEqual(body["receipt"],outcomes[0])
+            return agent_models.NativeTurn("The check completed."),(30,10)
+        f.model.side_effect=model
+        with patch.object(agent_shared,"menu",return_value=[entry]),patch.object(agent_shared,"menu_page",side_effect=near_menu),patch.object(agent_shared,"use",side_effect=use):
+            self.assertEqual(agent_arrival_mail.idle(cold,f.send,mail_tools=True,resources=True),"ready")
+            self.assertEqual(agent_arrival_mail.idle(Agent(cold.path),f.send,mail_tools=True,resources=True),"completed")
+        self.assertEqual(len(stages),2)
+        self.assertEqual(len(set(calls)),1)
+        self.assertEqual([r["text"] for r in f.delivered],["The check completed."])
+        self.assertEqual(f.model.call_count,3)
+        if source=="eligible":
+            with cold.store() as db:
+                for words in (prior,later):
+                    row,=db.execute("SELECT request_id,text FROM agent_model_runs WHERE text=?",(words,)).fetchall()
+                    record=agent_recall.exact_record(db,"model:"+row["request_id"],cold,current_work=True)
+                    self.assertTrue(record["text"].endswith(words))
+                # Omitted prior prose and its handle were never an input.
+                rows=db.execute("SELECT proposed FROM agent_model_runs ORDER BY rowid").fetchall()
+                self.assertNotIn(ident,json.loads(rows[1][0]).get("own_context",{}).get("local_records",{}))
+
+    def test_required_near_full_menu_and_report_disclose_omitted_prior_memory_off(self):
+        self.check_no_handle(source="eligible")
+
+    def test_required_near_full_menu_and_report_do_not_disclose_absent_prior(self):
+        self.check_no_handle(source="absent")
+
+    def test_required_near_full_menu_and_report_do_not_disclose_withdrawn_prior(self):
+        self.check_no_handle(source="withdrawn")
 
     def test_signed_local_read_above_outward_limit(self):
         self.check_private(resource=False,size=1300)

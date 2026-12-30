@@ -141,6 +141,23 @@ def projected_ids(cards, *, complete_only=False):
             and not (complete_only and view.get("excerpt"))}
 
 
+def without_presented(card, presented):
+    """A presented source is not the independent reflection that cites it."""
+    view=card["view"]
+    if view["source_id"] in presented:
+        return None
+    if details:=view.get("sources"):
+        visible=[item for item in details if item["id"] not in presented]
+        if len(visible)!=len(details):
+            view=dict(view)
+            if visible:
+                view["sources"]=visible
+            else:
+                view.pop("sources")
+            return dict(card,view=view)
+    return card
+
+
 def payload(item):
     """Keep the original source labels and evidence, without reply controls."""
     return {k:v for k,v in item["body"].items() if k not in ("reply_allowed","reply_purpose")}
@@ -168,6 +185,15 @@ def _excerpt(text):
         return start+" … "+end
 
 
+_CHAT_HISTORY_FIELDS={"_chat_event","_chat_source","_chat_complete"}
+
+
+def call_input(row):
+    """Project a local call history row onto its actual provider input."""
+    return ({k:v for k,v in row.items() if k not in _CHAT_HISTORY_FIELDS}
+            if isinstance(row,dict) and _CHAT_HISTORY_FIELDS.intersection(row) else row)
+
+
 def _short(value):
     if isinstance(value,dict):
         # Keep sender, audience, timing and the exact reference together.
@@ -177,18 +203,21 @@ def _short(value):
         row=value[0]
         # History exchanges are atomic. No tool inputs, private results,
         # screen frames or pending direct messages become ordinary prose.
-        if (isinstance(row,dict) and row.keys()=={"role","content"} and row["role"] in ("user","assistant")
+        if (isinstance(row,dict) and "_chat_event" not in row
+                and call_input(row).keys()=={"role","content"} and row["role"] in ("user","assistant")
                 and (excerpt:=_excerpt(row["content"]))):
-            return [dict(row,content=excerpt)]
+            short=dict(row,content=excerpt)
+            # A shortened passage is not the complete original source.
+            short.pop("_chat_complete",None)
+            return [short]
 
 
 def _cost(value):
     # Call history groups are flattened into the same input array. Count
     # one separator per row, without charging for their internal brackets.
-    size=len(encode(value).encode())
     if isinstance(value,(tuple,list)):
-        return size-1 if value else 0
-    return size+1
+        return len(encode([call_input(row) for row in value]).encode())-1 if value else 0
+    return len(encode(value).encode())+1
 
 
 def pack(entries,*,budget=3600,limit=None,keep_first=False):

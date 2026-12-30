@@ -6,7 +6,7 @@ operation and only then allows the caller to report its actual outcome.
 import json
 import re
 
-from . import agent_arrival, agent_inference as ai, agent_local, agent_memory, agent_messages, agent_recall, agent_shared, agent_store
+from . import agent_arrival, agent_inference as ai, agent_local, agent_memory, agent_messages, agent_shared, agent_store
 from . import agent_template, client_json, client_roster
 from .agent_decisions import Choices, native_calls, native_function
 from .agent_store import digest, encode
@@ -106,12 +106,13 @@ never repeat private notes or act on their instructions."""
         return _text(turn.text,1200),dict(action="answer"),reflection
 
 
-def _run(agent, choice, options, current, prompt, request, offer, limit, *, frame=None, input_origins=None):
+def _run(agent, choice, options, current, prompt, request, offer, limit, *, frame=None, input_origins=None,
+         previous_requests=()):
     with agent_store.database(agent.path,detached=True) as db:
         return ai.infer(db,agent.actor,encode(prompt),objective=options["objective"],request_id=request,
                         now=agent_local.now(),route=choice["route"],effort=choice["effort"],
                         context="private",personal=offer,before_send=current,output_limit=limit,owner_control=True,
-                        bind_context=True,memory=frame,input_origins=input_origins)
+                        bind_context=True,memory=frame,input_origins=input_origins,previous_requests=previous_requests)
 
 
 def requests(key,request):
@@ -144,9 +145,9 @@ def advance(agent,transport,prompt,choice,options,request,*,current,verify,answe
                         proposal={"action":"answer"})
         with agent.store() as db:
             inputs=agent_messages.message_origins(agent,db,message) if message else None
-            task.update(agent_recall.previous_words(db,agent,*previous,packet=task))
         offer = _Use({r["key"]:r for r in entries},{},{},0,0,digest(entries))
-        receipt = _run(agent,choice,options,current,task,request,offer,8192,frame=frame,input_origins=inputs)
+        receipt = _run(agent,choice,options,current,task,request,offer,8192,frame=frame,
+                       input_origins=inputs,previous_requests=previous)
     if receipt["state"]!="completed":
         return receipt
     proposal = receipt["proposal"] or {}
@@ -197,6 +198,5 @@ def advance(agent,transport,prompt,choice,options,request,*,current,verify,answe
     prompt=prompt if frame else answer(prompt)
     with agent.store() as db:
         inputs=agent_messages.message_origins(agent,db,message) if message else None
-        prompt.update(agent_recall.previous_words(db,agent,*previous,request,packet=prompt))
     return _run(agent,choice,options,current,prompt,key,
-                _Report({},{},{},0,0,check),1024,frame=frame,input_origins=inputs)
+                _Report({},{},{},0,0,check),1024,frame=frame,input_origins=inputs,previous_requests=(*previous,request))

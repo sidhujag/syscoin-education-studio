@@ -93,13 +93,16 @@ def pending(db, now):
     return next((r for r in _pending(db,now) if r["retry_at"]<=now),None)
 
 
-def _routed(db,now,ident=None,*,history=False):
+def _routed(db,now,ident=None,*,history=False,member=None):
     """Each queue row is one owner clock. Coordinator processing time is not owner wait."""
     where=(" AND (e.resolved_at IS NULL OR e.resolved_at>%s)" if history else " AND e.resolved_at IS NULL")
     params=(now-30*store.DAY,) if history else ()
     if ident is not None:
         where+=" AND e.id=%s"
         params+=ident,
+    if member is not None:
+        where+=" AND e.member_id=%s"
+        params+=member,
     rows=db.execute(_QUESTIONS+""" AND e.kind IN ('delegate','owner')
         AND ((q.action='direct' AND e.kind='owner' AND q.answer_id IS NULL)
           OR (q.action='escalate' AND a.member_id IN (SELECT id FROM org_members WHERE rank='coordinator') AND a.kind='decision'
@@ -166,9 +169,9 @@ def _card(db,row,*,work_versions=None):
                 work_version=version,updated_at=row["created_at"] if direct else row["escalated_at"])
 
 
-def owner_requests(db,now,ident=None):
+def owner_requests(db,now,ident=None,*,member=None):
     """Return actionable questions even while stopped. A read never resolves a decision."""
-    rows=list(_routed(db,now,ident))
+    rows=list(_routed(db,now,ident,member=member))
     versions={} if ident is None and _bulk_stable(db,rows) else None
     visible=_visible(db,now,rows,{},work_versions=versions)
     for row in rows:

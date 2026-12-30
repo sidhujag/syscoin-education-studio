@@ -54008,3 +54008,18 @@ for(const [width,scale,dir] of [[320,2,"ltr"],[320,2,"rtl"],[1180,1,"ltr"],[1180
  const restored=await measure();verifyText(restored);assert.deepEqual(order(restored),[true,true,true]);
  assert.equal(reads.filter(op=>op==="briefing").length,1);assert.deepEqual(posts,[]);
 });
+
+for(const [width,height,scale] of [[320,240,2],[568,220,2],[1180,240,2],[1180,480,1]])test("Chats rail · short operation notice uses outer reader "+[width,height,scale].join(" "),async t=>{
+ const {p,start,aster,rail,handlers,posts}=await chatDesk(t,width);
+ const gate=Promise.withResolvers();t.after(()=>gate.resolve({event_id:79}));handlers.message=()=>gate.promise;
+ await start();await p.click(aster);await p.fill("#draft","Check the fictional plan");await p.click("#post");
+ await p.waitForSelector("#receipt:has-text('Sending')");await rail();await p.click("#rail-dms [data-thread='dm:eng']");
+ const notice=p.locator("#rail-notice");assert.match(await notice.innerText(),/Finish the current operation/);
+ await p.setViewportSize({width,height});if(scale===2)await notice.evaluate(el=>el.style.fontSize=parseFloat(getComputedStyle(el).fontSize)*2+"px");
+ await notice.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ const measured=await notice.evaluate(el=>{const r=el.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(el);const glyphs=[...range.getClientRects()].filter(x=>x.width>0&&x.height>0);return {height:r.height,client:el.clientHeight,scroll:el.scrollHeight,max:getComputedStyle(el).maxHeight,shrink:getComputedStyle(el).flexShrink,glyphs:glyphs.length,contained:glyphs.every(x=>x.top>=r.top-.5&&x.bottom<=r.bottom+.5&&x.left>=r.left-.5&&x.right<=r.right+.5)};});
+ console.log("RAIL_NOTICE_FOOTPRINT",JSON.stringify({width,height,scale,measured}));
+ assert.ok(measured.max==="none"&&measured.shrink==="0"&&measured.scroll<=measured.client+1&&measured.glyphs>0&&measured.contained,JSON.stringify(measured));
+ assert.equal(await p.textContent("#person"),"Aster");assert.equal(posts.length,1);
+ gate.resolve({event_id:79});await notice.waitFor({state:"hidden"});assert.equal(await p.textContent("#person"),"Aster");assert.equal(posts.length,1);
+});

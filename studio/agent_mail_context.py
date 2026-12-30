@@ -546,7 +546,10 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
                 if "mailbox" in local_page:
                     local_page=agent_mailbox.read_page(agent,local_page,local_page["purpose"])
                 prompt["local_history"]=local_page
-                frame=recall.resume(agent,msg,initial,local=local_page)
+                # Each selected page extends the immediately preceding
+                # confirmed private frame. Only source IDs are carried; the
+                # current prompt opens just the requested page.
+                frame=recall.resume(agent,msg,previous[0],local=local_page)
             except (OSError,ValueError):
                 return result("held",block=True)
     elif check:

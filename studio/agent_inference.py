@@ -1384,7 +1384,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                                       else selection["action"] if frame and frame.event and proposal
                                       and selection.get("action") in ("answer","remember","read") else ""),now=now)
             if own and frame and reflection is not None:
-                agent_memory.remember_model(db,request_id,frame,reflection,now)
+                agent_memory.remember_model(db,request_id,frame,reflection,now,
+                                            discarded=selection.get("discard",()))
         receipt = _record(db, actor, request_id)
         # An operator can stop and explicitly recover a lease while this
         # original provider call is in flight. Settle its retired assignment

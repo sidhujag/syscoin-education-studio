@@ -17,7 +17,6 @@ from studio import org_formation, org_grants, org_peer_resources, org_peer_servi
 from studio import org_store, organization
 from studio.agent_store import digest
 from tests.peer_workspace import PeerWorkspace, peer_workspace
-from tests.native_work_fixture import NativeMemoryFixture
 from tests.native_pg_metrics import measure_reads,index_exists
 from tests.independent_fixtures import current
 from tests.test_org_requests import PowerLoss, profile
@@ -428,15 +427,19 @@ class SignedServices(TestCase):
             calls.append(packet)
             if len(calls)==1:
                 entry=next(e for e in packet["services"] if e["method"]=="check")
-                value=dict(action="use_"+entry["key"],title=self.request["purpose"],text=json.dumps(self.request["arguments"]))
+                self.assertIsNone(kw["schema"])
+                self.assertIn("board_action",{t["name"] for t in kw["functions"]})
+                value=agent_models.NativeTurn("",dict(id="fixture-service",name="board_action",
+                    arguments=dict(choice="use_"+entry["key"],title=self.request["purpose"],
+                                   text=json.dumps(self.request["arguments"]))))
             else:
                 self.assertEqual(packet["service_result"],f"Request {job} completed.")
                 self.assertNotIn("services",packet)
-                value=dict(action="skip",title="",text="")
-            return json.dumps(value),(20,10)
+                value=agent_models.NativeTurn("Nothing further to do for this receipt.")
+            return value,(20,10)
         with (patch.object(agent_cloud,"deployment",side_effect=lambda:nullcontext(self.w.fleet(0))),
               patch.object(agent_arrival,"https",return_value=self.w.transport),
-              patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose)):
+              patch.object(agent_models,"complete",side_effect=choose)):
             inbox.wake("worker","work")
             self.assertEqual(inbox.respond(argv,inbox.take()),["waiting"])
             self.assertEqual(inbox.take(),{})

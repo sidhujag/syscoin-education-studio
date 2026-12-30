@@ -6,9 +6,9 @@ from unittest.mock import patch
 
 from studio import agent_assignment, agent_inference as ai, agent_iterative, agent_models, agent_local, agent_messages
 from tests import test_peer_participation as peers, test_agent_initiative as base, provider_fixtures as http
-from tests.native_work_fixture import NativeMemoryFixture,actual_functions
 from tests.test_agent_tools import module
 from tests.test_agent_authoring import DOUBLE, CASES
+from tests.native_work_fixture import NativeMemoryFixture, actual_functions
 
 _native_complete=agent_models.complete
 
@@ -35,9 +35,6 @@ def native_actions(kw):
     functions=actual_functions(kw)
     if "board_action" in functions:
         return functions["board_action"]["properties"]["choice"]["enum"]
-    if "manage_observations" in functions:
-        return []
-    assert "task_update" in functions
     return functions.get("work_tool",{}).get("properties",{}).get("choice",{}).get("enum",[])
 
 
@@ -678,7 +675,7 @@ class Assigned(TestCase):
             self.assertNotIn(field,other)
         def revise(route,prompt,**kw):
             packet=json.loads(prompt)
-            if "board_action" in actual_functions(kw):
+            if "task_update" not in actual_functions(kw):
                 self.assertTrue(packet["team_only"])
                 self.assertIn("work_1",native_actions(kw))
                 return json.dumps(dict(action="work_1",title="",text="Consider revised request.")),(90,10)

@@ -2255,7 +2255,7 @@ def _reflection_cues(db,draft):
     return context
 
 
-def remember_model(db,request,frame,draft,now):
+def remember_model(db,request,frame,draft,now,*,discarded=()):
     """An explicitly selected reflection on an actual committed non-goal turn."""
     if not frame.current(db):
         return
@@ -2264,6 +2264,14 @@ def remember_model(db,request,frame,draft,now):
     if not run:
         return
     candidate=replace(frame,scope="personal",source=frame.source or encode({})).candidate(db,draft)
+    if candidate.get("topic") and discarded:
+        # A synthesis must not reinforce a parent on the strength of an
+        # original source this same model explicitly chose to discard. Retain
+        # the original receipt, but not that synthesis or its use credit.
+        sources={item["id"] for page in candidate["origins"].get("observations",{}).values()
+                 for item in page["items"]}
+        if not sources.isdisjoint(discarded):
+            candidate=_draft_proof(candidate)
     _remember(db,digest(["reflection",request]),"personal",candidate,now)
     _delivery_cues(db,request,dict(revision=frame.revision,**_reflection_cues(db,draft)))
     compact(db,now)

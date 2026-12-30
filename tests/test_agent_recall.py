@@ -486,7 +486,7 @@ class Recall(TestCase):
         fresh = self.complete("New fir outcome.", agent=copy)
         self.assertEqual(self.lookup("outcome", agent=copy)["items"][0]["id"], fresh)
 
-    def test_only_named_personal_sources_and_private_experience_columns(self):
+    def test_only_named_personal_sources_no_credential_or_inference_table_reads(self):
         self.complete("Package alder failed.")
         self.agent.remember("Alder is a private build.")
         self.agent.remember("Alder password: sample")
@@ -513,10 +513,12 @@ class Recall(TestCase):
         self.assertFalse({table for table, _ in reads} - {
             "person","memories","goals","originated","selected","checkpoints","agent_tools",
             "agent_tool_versions","sqlite_master","agent_model_runs"})
-        # The agent's own ordinary private experience is a local memory source.
-        self.assertLessEqual({column for table,column in reads if table=="agent_model_runs"},
-            {"ROWID","rowid","request_id","objective","started","text","proposed","actor","state",
-             "kind","scope","delegate","check_id","plan_digest"})
+        # The original committed model text is a named personal source too.
+        # Only its identity, ownership/eligibility, text and own-context JSON
+        # projection may be read, never grants, cost, diagnostics or receipt data.
+        self.assertEqual({column.lower() for table,column in reads if table=="agent_model_runs"}, {
+            "rowid","actor","state","kind","scope","delegate","check_id","plan_digest",
+            "request_id","objective","started","text","proposed"})
         self.assertNotIn(("checkpoints","receipt"), reads)
         self.assertNotIn(("goals","arguments"), reads)
 

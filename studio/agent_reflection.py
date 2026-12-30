@@ -191,7 +191,12 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
         instructions += memory.delivery_hint(db, now)
     if frame and frame.source and not frame.draft_context and (style:=memory.performance(db)) is not None:
         instructions += "\nYour currently chosen public call delivery: " + encode(style)
-    if frame is None and getattr(decision,"conversation",False):
+    if frame is None and (getattr(decision,"conversation",False) or
+                          getattr(decision,"remember_own_text",False)):
+        # Private actor-owned decisions use the same context as other natural
+        # replies. This does not enable conversation tools or broaden the
+        # explicit native operation; external input generation is excluded
+        # before augmentation.
         body=json.loads(prompt)
         if "your_memory" in body:
             # The exact earlier conversation frame was already reopened by

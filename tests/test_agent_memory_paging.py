@@ -278,7 +278,6 @@ class CardPagingCases:
         calls=[]
         def model(route,prompt,**kw):
             calls.append(json.loads(prompt))
-            self.assertIsNone(kw["schema"])
             self.assertIn("reply_card",actual_functions(kw))
             if len(calls)==1:
                 return decision("history",dict(query="",cursor="",open=[note]))

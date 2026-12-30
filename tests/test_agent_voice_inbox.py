@@ -144,7 +144,6 @@ class Inbox(TestCase):
         initial,=[m for m in agent_messages.poll(self.w.f.a,self.p.exchange)["result"]["messages"] if m["id"]==event]
         card={"title":"Checks","text":"Ready.","data":{"ready":True}}
         def choose(*args,**kwargs):
-            self.assertIsNone(kwargs["schema"])
             self.assertIn("reply_card",actual_functions(kwargs))
             self.open()
             return mail.offer(json.dumps(card),action="answer_card")

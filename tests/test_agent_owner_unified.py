@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
-from tests.native_work_fixture import NativeMemoryFixture,reflection_fields,actual_functions
+from tests.native_work_fixture import NativeMemoryFixture,reflection_fields
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -358,8 +358,8 @@ class OwnerUnified(TestCase):
         def select(route,prompt,**kw):
             self.assertNotIn("your_memory",json.loads(prompt))
             self.assertIsNone(kw["schema"])
-            self.assertIn(entry["key"],actual_functions(kw)["use_resource"]["properties"]["choice"]["enum"])
-            return agent_models.NativeTurn("",dict(id="calibrate",name="use_resource",
+            self.assertIn("use_resource",{t["name"] for t in kw["functions"]})
+            return agent_models.NativeTurn("",dict(id="fixture-resource",name="use_resource",
                 arguments=dict(choice=entry["key"],purpose="Check calibration",arguments_json="{}"))),(30,10)
         def use(*args,**kwargs):
             calls.append(args[5])

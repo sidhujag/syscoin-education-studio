@@ -2148,10 +2148,15 @@ export function createApps(host){
     if(hit.description&&(kind!=="operation"||hit.description!==hit.name))
       main.append(node("p","ap-reading",hit.description));
     if(kind==="person"&&host.owner&&host.openPerson){
-      if(Array.isArray(hit.evidence)&&hit.evidence.length)main.append(heading("Verified shared work"),...hit.evidence.map(item=>
-        row(item.title,line(evidenceLabels[item.status],operatorGroupEvidence(item.checks,item.uses)),
-          ()=>push({kind:"match",title:"Evidence",ref:{kind:item.reference.split(":")[0],id:item.reference,version:item.version}}))));
-      main.append(button("Published references",()=>push(findView(id)),"ap-link"));
+      if(Array.isArray(hit.evidence)&&hit.evidence.length)main.append(heading("Verified shared work"),...hit.evidence.map(item=>{
+        const entry=row(item.title,line(evidenceLabels[item.status],operatorGroupEvidence(item.checks,item.uses)),
+          ()=>push({kind:"match",title:"Evidence",ref:{kind:item.reference.split(":")[0],id:item.reference,version:item.version}}));
+        entry.dataset.returnKey=JSON.stringify(["evidence",item.reference,item.version]);
+        return entry;
+      }));
+      const references=button("Published references",()=>push(findView(id)),"ap-link");
+      references.dataset.returnKey="published-references";
+      main.append(references);
       const contact=contactAction(id,token,{ref,profile:true,cls:"ap-primary",labelNode:label});
       if(contact.length)bar.append(...contact);
       else main.append(hint("This published contributor is not currently in the Team."));

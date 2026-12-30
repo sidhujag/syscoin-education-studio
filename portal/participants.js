@@ -495,6 +495,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     main=detail=overview=directoryVersion=null;directoryNames.clear();directoryNameFields=null;directoryMembers.clear();channelLabels.clear();taskMarks.clear();stack=[];menu=false;pages=[];wanted=[];
     drafts.clear();checkingDrafts=false;input.value="";
     for(const el of [root,base,side,identity,list,notice])el.replaceChildren();
+    notice.removeAttribute("tabindex");
     window.removeEventListener("beforeunload",warning);
     compact.removeEventListener("change",layout);
     detailOnly.removeEventListener("change",handoffDetailFocus);
@@ -1862,7 +1863,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(!session()){clear();return;}
     const serial=++readNumber,visit=epoch;
     if(!space.isConnected){
-      root.append(notice,space,viewport);
+      // A retry may already own the neutral status. Do not detach it.
+      if(!notice.isConnected)root.append(notice);
+      root.append(space,viewport);
       showProgress(notice,"Loading workspace…","Still loading workspace…");space.hidden=true;
       compact.addEventListener("change",layout);
       detailOnly.addEventListener("change",handoffDetailFocus);
@@ -1882,9 +1885,16 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       next=cursor?await api("channel-list",null,"&before="+encodeURIComponent(cursor)):await api("channel-list");
     }catch(error){
       if(serial!==readNumber||!isCurrent(visit))return;
+      const active=document.activeElement,owned=root.contains(active),reveal=owned&&elementPlacement(active)?.full;
       closePreview();
       if([401,403].includes(error.status)){
+        retryPane=null;
         clear();root.append(notice);notice.textContent="This workspace is unavailable.";
+        // Only the retired workspace's current keyboard stop belongs to
+        // this terminal notice. A newer outside focus remains current.
+        if(owned&&document.activeElement===document.body){
+          notice.tabIndex=-1;focusNavigation(notice,!!reveal);
+        }
       }else if(!notice.querySelector("button")){
         // Keep the same retry through failed polls. The warning takes
         // space from the panes and can clip a previously visible control.
@@ -1898,9 +1908,14 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
     if(serial!==readNumber||!isCurrent(visit))return;
     if(overview&&next.id!==overview.id){clear();return refresh();}
-    const retryFocused=notice.contains(document.activeElement);
-    const revealRetry=retryFocused&&elementPlacement(document.activeElement)?.full;
-    notice.replaceChildren();space.hidden=false;
+    const beforeRecovery=document.activeElement;
+    // A compact guest header can retire as the workspace becomes visible.
+    // Sample the exact visible focus before that CSS transition.
+    const headerFocus=space.hidden&&beforeRecovery?.closest("body > header")&&
+      elementPlacement(beforeRecovery)?.visible?beforeRecovery:null;
+    const retryFocused=notice.contains(beforeRecovery);
+    const revealRetry=retryFocused&&elementPlacement(beforeRecovery)?.full;
+    notice.replaceChildren();notice.removeAttribute("tabindex");space.hidden=false;
     overview=next;pages=path;directoryMembers=new Map(overview.members.map(p=>[p.id,p]));
     refreshDirectoryNames();channelLabels=channelDisambiguators(overview.channels);
     // Keep exact identity across filtered directory and member-specific task
@@ -1936,9 +1951,17 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const pending=layout();
     // The successful read retires Try again. Return only its own focus
     // to a safe place in the original pane, or a visible one after rotation.
-    if(retryFocused&&document.activeElement===document.body){
+    if(retryFocused&&[document.body,notice].includes(document.activeElement)){
       const pane=[retryPane,side,base,sidebar].find(el=>el?.getClientRects().length);
       focusNavigation(pane===sidebar?input:pane?.querySelector(".ph-heading h2"),!!revealRetry);
+    }
+    // A connected header button may be hidden by compact recovery rather
+    // than removed. Preserve still-visible outside focus and any new stop.
+    if(headerFocus?.isConnected&&!headerFocus.getClientRects().length&&
+       [document.body,headerFocus].includes(document.activeElement)){
+      const heading=[base.querySelector("#ph-current"),side.querySelector(".ph-heading h2")]
+        .find(el=>el?.getClientRects().length);
+      focusNavigation(heading);
     }
     if(returnToChannel&&document.activeElement===document.body)base.focus({preventScroll:true});
     if(withdrawn&&!active.isConnected&&document.activeElement===document.body&&!menu){

@@ -49,7 +49,7 @@ test('Workspace stat text '+width+'px '+scale+'× '+dir+' '+forcedColors,async t
         await label.evaluate(e=>e.style.removeProperty('visibility'));
         // Dash ink can extend past the serif line box. Retain the exact
         // label bounds check, but verify each isolated dash's paint directly.
-        const painted=c=>c.sameSize&&!c.alphaChanged&&(i%2?c.changed>3&&c.insideMaxRGB>32:c.changed>30&&c.insideMaxRGB>32&&c.outsideMaxRGB<=2);
+        const painted=c=>c.sameSize&&!c.alphaChanged&&(i%2?c.changed>3&&c.insideMaxRGB>32:c.insideChanged>30&&c.insideMaxRGB>32&&c.outsideMaxRGB<=2);
         assert.ok(painted(change),JSON.stringify({mode,label:i,change}));
         restoredRaster(await rasterChange(p,before,await shot()));
         if(i===1&&width===320&&scale===3&&dir==='ltr'&&forcedColors==='none'&&mode==='subtree'){

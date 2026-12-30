@@ -1656,13 +1656,47 @@ for(const width of [320,1180])for(const target of ["manual summary","passive sum
  assert.equal(reads.filter(x=>x==="community").length,calls+1);assert.deepEqual(posts,[]);
 });
 
-async function inboxFixture(t,width,{rasterScreenshot=false}={}){
-  const page=await portal(t,{width,rasterScreenshot}),{user,handlers}=page,snapshot=handlers.snapshot;
+async function inboxFixture(t,width,options={}){
+  const page=await portal(t,{width,...options}),{user,handlers}=page,snapshot=handlers.snapshot;
   user.briefing=true;
   handlers.briefing=()=>({items:[],threads:[],retired:[]});
   handlers.snapshot=()=>({...snapshot(),inbox:handlers.inbox()});
   return page;
 }
+
+for(const width of [320,1180])test("Inbox distinguishes exact same-title channels and removes obsolete markers at "+width,async t=>{
+ const {p,open,handlers,posts}=await inboxFixture(t,width);
+ const latest=[{thread:"group:7",id:100,title:"Review",sender:"eng",count:1,kind:"mention"},{thread:"group:25",id:99,title:"Review",sender:"eng",count:1,kind:"mention"}];
+ handlers.inbox=()=>({unread:2,latest});await open("/#activity");await p.click("#open-inbox");
+ const rows=p.locator("#inbox-items button[data-thread]");await rows.nth(1).waitFor();assert.equal(await rows.count(),2);
+ const target=p.locator('#inbox-items button[data-thread="group:25"]');await target.focus();await target.scrollIntoViewIfNeeded();
+ const observe=()=>rows.evaluateAll(es=>es.map(e=>({thread:e.dataset.thread,text:e.innerText,focus:e===document.activeElement,hit:e.contains(document.elementFromPoint(e.getBoundingClientRect().x+e.getBoundingClientRect().width/2,e.getBoundingClientRect().y+e.getBoundingClientRect().height/2))})));
+ const before=await observe(),names=await Promise.all((await rows.all()).map(e=>e.ariaSnapshot()));
+ console.log("INBOX_CHANNEL_IDENTITY",JSON.stringify({width,before,names}));assert.deepEqual(before.map(e=>e.thread),["group:7","group:25"]);assert.ok(before[1].focus&&before[1].hit);
+ assert.match(before[0].text,/Review.*Channel #7/);assert.match(before[1].text,/Review.*Channel #25/);assert.match(names[0],/Channel #7/);assert.match(names[1],/Channel #25/);
+ latest[0].title="Release";await p.clock.fastForward(16000);await p.getByText("Mentioned you in Release",{exact:true}).waitFor();
+ const after=await observe();assert.ok(after[1].focus&&after[1].hit);assert.ok(after.every(e=>!e.text.includes("Channel #")),JSON.stringify(after));assert.match(after[1].text,/Mentioned you in Review/);assert.deepEqual(posts,[]);
+});
+
+
+for(const width of [320,1180])test("Inbox repeated exact destinations retain all labels and distinguish other channels at "+width,async t=>{
+ const {p,open,handlers,posts}=await inboxFixture(t,width);
+ const latest=[{thread:"group:7",id:104,title:"Review",sender:"eng",count:1,kind:"mention"},
+   {thread:"group:7",id:103,title:"Review",sender:"eng",count:1,kind:"mention"},
+   {thread:"group:25",id:102,title:"Review",sender:"eng",count:1,kind:"mention"},
+   {thread:"group:7",id:101,title:"Release",sender:"eng",count:1,kind:"mention"},
+   {thread:"group:30",id:100,title:"Release",sender:"eng",count:1,kind:"mention"}];
+ handlers.inbox=()=>({unread:5,latest});await open("/#activity");await p.click("#open-inbox");
+ const rows=p.locator("#inbox-items button[data-thread]"),target=p.locator('#inbox-items button[data-thread="group:25"]');
+ await rows.nth(4).waitFor();assert.equal(await rows.count(),5);await target.focus();await target.scrollIntoViewIfNeeded();
+ const observe=()=>rows.evaluateAll(es=>es.map(e=>({thread:e.dataset.thread,text:e.innerText,focus:e===document.activeElement,hit:e.contains(document.elementFromPoint(e.getBoundingClientRect().x+e.getBoundingClientRect().width/2,e.getBoundingClientRect().y+e.getBoundingClientRect().height/2))})));
+ const before=await observe();assert.deepEqual(before.map(e=>e.thread),latest.map(r=>r.thread));
+ for(const [i,row] of latest.entries()){assert.ok(before[i].text.includes(row.title)&&before[i].text.includes("Channel #"+row.thread.slice(6)));assert.match(await rows.nth(i).ariaSnapshot(),new RegExp("Channel #"+row.thread.slice(6)));}
+ assert.ok(before[2].focus&&before[2].hit);
+ latest[2].title="Independent";latest[4].title="Different";await p.clock.fastForward(16000);await p.getByText("Mentioned you in Independent",{exact:true}).waitFor();
+ const after=await observe();assert.deepEqual(after.map(e=>e.thread),latest.map(r=>r.thread));assert.ok(after[2].focus&&after[2].hit&&after.every(e=>!e.text.includes("Channel #")),JSON.stringify(after));
+ assert.deepEqual(posts,[]);
+});
 
 async function decisionFixture(t,width){
   const page=await inboxFixture(t,width),{p,handlers}=page;
@@ -1676,6 +1710,21 @@ async function decisionFixture(t,width){
   handlers.briefing=(_member,_before,_job,q)=>q.get("item")==="decision:13"?detail:{items,threads:[],retired:[]};
   return {...page,items,detail,receipt,dialog:p.getByRole("dialog",{name:"Owner decision"})};
 }
+
+
+for(const width of [320,1180])for(const mode of ["withdrawn","replacement","surviving"])test("Work decision · actual dialog return after "+mode+" launcher at "+width,async t=>{
+ const {p,open,dialog,items,posts}=await decisionFixture(t,width);await p.setViewportSize({width,height:300});await open("/#activity");
+ const origin=p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true});const prior=await origin.elementHandle();await origin.press("Enter");
+ await dialog.getByRole("textbox").fill("Fictional local draft only");
+ if(mode==="withdrawn"){items.pop();await p.clock.fastForward(16000);await dialog.getByText(/no longer current/).waitFor();}
+ else if(mode==="replacement"){items.push({category:"Project",id:77,revision:1,lead_id:"eng",status:"active",title:"Fictional adjacent update",updated_at:now});await p.clock.fastForward(16000);await p.getByText("Fictional adjacent update",{exact:true}).waitFor({state:"attached"});}
+ assert.equal(await prior.evaluate(e=>e.isConnected),mode==="surviving");
+ const later=dialog.getByRole("button",{name:"Later"});await later.focus();assert.ok(await later.evaluate(async el=>el===document.activeElement&&(await import("/ui.js")).elementPlacement(el)?.full));
+ await later.press("Enter");await dialog.waitFor({state:"detached"});
+ const target=mode==="withdrawn"?p.locator("#initiatives-title"):origin;
+ const after=await target.evaluate(async e=>{const p=(await import("/ui.js")).elementPlacement(e),r=e.getBoundingClientRect();return{focus:e===document.activeElement,id:e.id,text:e.innerText,full:p?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),active:document.activeElement.tagName};});
+ console.log("WORK_DECISION_RETURN",JSON.stringify({width,mode,after}));assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));assert.deepEqual(posts,[]);
+});
 
 // WebKit rounds adjacent glyph ranges out to whole pixels. Compare their
 // physical order, requiring each midpoint to clear the other glyph's box.
@@ -30267,8 +30316,16 @@ for(const width of [320,1180])test("History pager removal · empty older page re
   assert.equal(reads.filter(op=>op==="briefing").length,before+2);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])for(const mode of ["unrelated Work","changed thread"])test("History native selected preview · "+mode+" at "+width,async t=>{
- const {p,threads,items,project,posts,reads}=await passiveCurrentBriefing(t,width);
+for(const width of [320,1180])for(const mode of ["unrelated Work","changed thread","Work page fallback","History reopen"])test("History native selected preview · "+mode+" at "+width,async t=>{
+ const {p,threads,items,project,data,handlers,posts,reads}=await passiveCurrentBriefing(t,width);
+ let collapse=false;
+ if(mode==="Work page fallback"){
+   data.more_projects=true;
+   handlers.briefing=(_,before,job,q)=>Number(q.get("project_page")||1)===2?{...data,items:collapse?[]:[{...items[0],id:99,title:"Older project"}],more_projects:false}:data;
+   await passiveBriefingTick(p);
+   const more=p.locator("#show-more");await p.waitForFunction(()=>{const b=document.getElementById("show-more");return !b.hidden&&b.textContent==="More projects";});await more.press("Enter");
+   await p.locator('#initiatives [data-key="Project-99"]').waitFor();assert.equal(await p.locator("#initiatives-title").innerText(),"Work updates · page 2");
+ }
  await p.setViewportSize({width,height:480});
  const previewText="Fictional current preview words";
  threads[0].preview=previewText;await passiveBriefingTick(p);await enterHistory(p);
@@ -30282,13 +30339,22 @@ for(const width of [320,1180])for(const mode of ["unrelated Work","changed threa
  const before=await select(),input=await p.evaluate(()=>historyDrag);console.log("HISTORY_DRAG_BEFORE",JSON.stringify({width,glyphs,before,pointer:input}));
  assert.ok(before.owns&&before.text.includes("Fictional")&&before.range===1&&before.open&&input.some(x=>x.type==="pointermove"&&x.buttons===1&&x.trusted),JSON.stringify(before));
  const oldRow=await row.elementHandle(),oldPreview=await preview.elementHandle(),count=reads.filter(op=>op==="briefing").length;
- if(mode==="unrelated Work"){items[0].title="Fresh unrelated Work title";items[0].revision=2;}else threads[0].preview="Replacement current preview";
- await passiveBriefingTick(p);if(mode==="unrelated Work")await project.getByText("Fresh unrelated Work title",{exact:true}).waitFor({state:"attached"});else await preview.getByText("Replacement current preview",{exact:true}).waitFor();await preview.waitFor();
+ if(mode==="unrelated Work"){items[0].title="Fresh unrelated Work title";items[0].revision=2;}
+ else if(mode==="Work page fallback")collapse=true;
+ else if(mode==="changed thread")threads[0].preview="Replacement current preview";
+ if(mode==="History reopen"){
+   await p.mouse.move(5,5);await p.mouse.up();await p.keyboard.press("Escape");await p.locator("#chat-history").waitFor({state:"hidden"});
+   assert.equal(await oldRow.evaluate(e=>e.isConnected),false);await enterHistory(p);
+ }else await passiveBriefingTick(p);
+ if(mode==="unrelated Work")await project.getByText("Fresh unrelated Work title",{exact:true}).waitFor({state:"attached"});
+ else if(mode==="Work page fallback"){await project.waitFor({state:"attached"});assert.equal(await p.locator("#initiatives-title").innerText(),"Work updates");}
+ else if(mode==="changed thread")await preview.getByText("Replacement current preview",{exact:true}).waitFor();
+ await preview.waitFor();
  const after=await select(),identity={row:await oldRow.evaluate(e=>e.isConnected),preview:await oldPreview.evaluate(e=>e.isConnected)};
  console.log("HISTORY_DRAG_AFTER",JSON.stringify({width,before,after,identity,reads:reads.filter(op=>op==="briefing").length-count,posts}));
- assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
- await p.mouse.move(5,5);await p.mouse.up();
- if(mode==="unrelated Work")assert.ok(identity.row&&identity.preview&&after.owns&&after.text===before.text&&after.open,JSON.stringify({before,after,identity}));else {assert.ok(!identity.row&&!identity.preview&&!after.owns&&!after.text.includes("Fictional")&&after.open,JSON.stringify({before,after,identity}));assert.equal(await preview.textContent(),"Replacement current preview");}
+ assert.equal(reads.filter(op=>op==="briefing").length,count+(mode==="Work page fallback"?2:1));assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+ if(mode!=="History reopen"){await p.mouse.move(5,5);await p.mouse.up();}
+ if(mode==="unrelated Work"||mode==="Work page fallback")assert.ok(identity.row&&identity.preview&&after.owns&&after.text===before.text&&after.open,JSON.stringify({before,after,identity}));else {assert.ok(!identity.row&&!identity.preview&&!after.owns&&!after.text.includes("Fictional")&&after.open,JSON.stringify({before,after,identity}));assert.equal(await preview.textContent(),mode==="History reopen"?previewText:"Replacement current preview");}
 });
 
 for(const width of [320,1180])for(const mode of ["visible","clipped","offscreen"])
@@ -34447,7 +34513,7 @@ for(const width of [320,1180])for(const mode of ["visible","clipped","outside"])
 });
 
 for(const [width,height] of [[320,340],[568,300],[1180,340]])test("Inbox identity · long same-role labels readable at "+width+"x"+height,async t=>{
-  const {p,open,handlers,posts}=await inboxFixture(t,width);await p.setViewportSize({width,height});
+  const {p,open,handlers,posts}=await inboxFixture(t,width,{wheel:true});await p.setViewportSize({width,height});
   handlers.inbox=()=>({unread:0,latest:[]});
   const members=handlers.snapshot().members,first=members.find(m=>m.id==="dev-1"),ids=["education-curriculum-research-001","education-curriculum-research-002"];
   const duplicate={...first,name:"Cristina Alexandra Fernández de la Vega",role:"Independent curriculum researcher for source validation",sector:"Research"};
@@ -41113,7 +41179,7 @@ async function visibleTextInk(p,label,{surface=null}={}){
     "Visible glyph raster changed: "+JSON.stringify(delta));
   const {left,top,right,bottom}=geometry.box;
   const ink=await rasterChange(p,bare,reference,{left:Math.floor(left),top:Math.floor(top),right:Math.ceil(right),bottom:Math.ceil(bottom)});
-  assert.ok(ink.sameSize&&ink.changed>3&&ink.insideMaxRGB>2&&ink.outsideMaxRGB<=2,JSON.stringify(ink));
+  assert.ok(ink.sameSize&&ink.insideChanged>3&&ink.insideMaxRGB>2&&ink.outsideMaxRGB<=2,JSON.stringify(ink));
 }
 
 
@@ -41176,7 +41242,7 @@ test("Team masthead · enlarged identity, navigation and activity at "+width+"×
   restoredRaster(await rasterChange(p,painted,reference));
   const {left,top,right,bottom}=geometry.box;
   const ink=await rasterChange(p,bare,reference,{left:Math.floor(left),top:Math.floor(top),right:Math.ceil(right),bottom:Math.ceil(bottom)});
-  assert.ok(ink.sameSize&&ink.changed>3&&ink.insideMaxRGB>2&&ink.outsideMaxRGB===0,JSON.stringify(ink));
+  assert.ok(ink.sameSize&&ink.insideChanged>3&&ink.insideMaxRGB>2&&ink.outsideMaxRGB===0,JSON.stringify(ink));
   const m=await p.evaluate(()=>{
     const one=s=>document.querySelector(s),box=e=>e.getBoundingClientRect();
     const lines=e=>{const r=new Range();r.selectNodeContents(e);return [...r.getClientRects()];};

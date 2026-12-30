@@ -1843,8 +1843,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // before hiding or replacing it. The response owns only this exact
     // retired target, never a later directory or composer selection.
     const active=document.activeElement,focusedPane=[main,detail].find(pane=>pane?.el.contains(active));
+    const retiringDetail=[detail,...stack].some(d=>d?.type==="chat"&&!channel(d.id));
     const withdrawn=focusedPane&&(main?.type==="chat"&&!channel(main.id)||
-      focusedPane.type==="chat"&&!channel(focusedPane.id));
+      focusedPane===detail&&retiringDetail);
     const revealWithdrawn=withdrawn&&elementPlacement(active)?.full;
     // If a channel disappears, no stale posts, queued sends or thread previews survive.
     for(const key of drafts.keys())if(!channel(Number(key.split(":")[0])))forget(key);
@@ -1853,7 +1854,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       detail=null;stack=[];
       main=overview.channels.length?chat(overview.channels[0].id):info(overview.tasks?"tasks":"empty");
     }
-    if([detail,...stack].some(d=>d?.type==="chat"&&!channel(d.id))){detail=null;stack=[];}
+    if(retiringDetail){detail=null;stack=[];}
     let returnToChannel;
     if(detail?.type==="people"&&main.room?.revision!==channel(main.id)?.revision){
       if(detail.el.contains(document.activeElement))returnToChannel=main;

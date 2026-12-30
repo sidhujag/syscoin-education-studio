@@ -621,6 +621,8 @@ def events(db, now, applicant, data, *, scope=None):
     after=(agent_messages.event_cursor(data["cursor"],workspace,applicant["reference"],actor)["through"]
            if "cursor" in data else store.integer(data["after"],0,2**63-1,"event position"))
     visible=_event_view(db,now,applicant,after,limit+1,scope=scope)
+    from . import org_arrival_mail
+    org_arrival_mail.replay_reply_checksums(db,applicant,visible.values())
     items, more = _bounded_page((item for _, item in sorted(visible.items())), limit)
     through = items[-1]["id"] if items else after
     cursor = agent_messages.issue_event_cursor(signer, applicant["reference"], actor,

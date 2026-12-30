@@ -128,10 +128,10 @@ def prepare(agent, transport, msg, *, private_text=False, snapshot=None):
 
 
 
-def resume(agent,msg,request,*,history=None,local=None,app=None,resource=None):
+def resume(agent,msg,request,*,history=None,records=None,app=None,resource=None):
     """Continue private reasoning with already observed sources, no new wire read."""
     from dataclasses import replace
-    from . import agent_messages,agent_recall
+    from . import agent_messages
     with agent.store(write=True) as db:
         saved=memory.pending(db,request)
         if not saved or not (origins:=saved.get("source")):
@@ -143,10 +143,7 @@ def resume(agent,msg,request,*,history=None,local=None,app=None,resource=None):
         if history is not None:
             pages=agent_messages.capture_history(agent,db,history.get("items",[]))
             origins=dict(origins,observations={**origins.get("observations",{}),**pages})
-        if local is not None:
-            records={item["id"]:agent_recall.record_pin(db,item["id"],agent) for item in local.get("items",[])}
-            if not all(records.values()):
-                raise ValueError("Review the changed private history.")
+        if records:
             origins=dict(origins,local_records={**origins.get("local_records",{}),**records})
         if app:
             origins=dict(origins,apps={**origins.get("apps",{}),app[0]:app[1]})
@@ -167,7 +164,7 @@ def answering(agent, transport, msg, request, prompt):
         return prompt
     if "context_only" in saved:
         with agent.store() as db:
-            if not memory.context_current(db,saved):
+            if not memory.context_current(db,saved,operational=True):
                 raise ValueError("Review the changed private context.")
         return prompt
     with agent.store() as db:
@@ -198,8 +195,8 @@ def _checked_context(db, saved, *, private_text=True):
     if not saved:
         return True,None
     if "context_only" in saved:
-        return memory.context_current(db,saved),None
-    if "exposure" in saved and not memory.context_current(db,saved):
+        return memory.context_current(db,saved,operational=True),None
+    if "exposure" in saved and not memory.context_current(db,saved,operational=True):
         return False,None
     cfg = memory.settings(db)
     draft = saved["draft"]
@@ -211,9 +208,9 @@ def _checked_context(db, saved, *, private_text=True):
         if digest(progress) != saved["progress_check"]:
             return False,None
     return bool(cfg and cfg["revision"] == saved["revision"] and memory.owner(db) == saved["scope"]
-                and memory.perspectives_current(db, saved["scope"], saved.get("perspectives"))
-                and memory._valid(db,dict(local_records=saved.get("local_records",{})))
-                and memory._valid(db,saved.get("source",{}))
+                and ("exposure" in saved or memory.perspectives_current(db, saved["scope"], saved.get("perspectives")))
+                and memory.operational_origins_current(db,dict(local_records=saved.get("local_records",{})),saved.get("direct_observations"))
+                and memory.operational_origins_current(db,saved.get("source",{}),saved.get("direct_observations"))
                 and memory._valid(db, draft.get("origins", {}))),progress
 
 

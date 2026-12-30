@@ -47,6 +47,7 @@ class Wire:
             self.connect()
         assert method == "POST"
         self.posts += 1
+        self.payload = json.loads(body)
         if self.post_error:
             raise self.post_error
 
@@ -127,8 +128,9 @@ class RecoveryChecks:
         cold = Agent(worker.path)
         cold.retry(goal)
         wire.connection_error = None
-        wire.answer = json.dumps(dict(action="answer", text="Linking failed.", next="keep"))
         result = cold.run(goal=goal, decide=True)
+        self.assertNotIn("response_format", wire.payload)
+        self.assertIn("prefer_next_model", {t["function"]["name"] for t in wire.payload["tools"]})
         self.assertEqual((result["state"], result["text"], result["receipt"]["route"]),
                          ("completed", "Linking failed.", "llama:cpu"))
         self.assertEqual(cold.run(goal=goal, decide=True), result)

@@ -9,6 +9,7 @@ from studio import source_ref
 from studio.agent import Agent
 from studio.agent_cloud import Fleet
 from tests import test_agent_decisions as decisions, test_agent_inference as cpu
+from tests.native_work_fixture import openai_reply
 
 
 CHEAP, DEEP = decisions.OPENAI, "openai:deep"
@@ -32,9 +33,9 @@ class Worker(TestCase):
                      input_rate=rate, output_rate=rate, efforts=["low"])
         self.f.grant(route=route, **dict(terms, **kwargs))
 
-    def reply(self, choice="keep"):
-        self.f.remote.getresponse.return_value = decisions.http.reply(decisions.http.response(
-            dict(action="answer", text="stdio", next=choice)))
+    def reply(self, choice="keep", text="stdio"):
+        value=dict(action="answer", text=text, next=choice)
+        self.f.remote.getresponse.side_effect = lambda: decisions.http.reply(openai_reply(self.f.remote,value))
 
     def tick(self, *, decide=False, steps=1):
         return self.fleet.tick(["builder"], decide=decide, steps=steps)["builder"]
@@ -216,7 +217,7 @@ class Worker(TestCase):
         goal = self.a.goal(OBJECTIVE, text=LOG)
         def respond():
             self.a.pause()
-            return decisions.http.reply(decisions.http.response(
+            return decisions.http.reply(openai_reply(self.f.remote,
                 dict(action="answer", text="Uncommitted.", next="keep")))
         self.f.remote.getresponse.side_effect = respond
         interrupted = self.a.run(goal=goal, decide=True, route=CHEAP)
@@ -326,8 +327,7 @@ class Worker(TestCase):
         for route, answer in ((CHEAP, "wrong"), (DEEP, "stdio")):
             self.grant(route, 1, budget_micros=10000)
             goal = self.a.goal(OBJECTIVE, text=LOG, evaluation=CHECK)
-            self.f.remote.getresponse.return_value = decisions.http.reply(decisions.http.response(
-                dict(action="answer", text=answer, next="keep")))
+            self.reply(text=answer)
             self.assertEqual(self.a.run(goal=goal, route=route, decide=True)["state"], "completed")
         self.a.prefer(CHEAP, policy="measured")
         self.reply()

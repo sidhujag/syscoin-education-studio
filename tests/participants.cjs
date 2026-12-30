@@ -5983,3 +5983,39 @@ test("Participant channel withdrawal keeps neutral focus · "+mode+" at "+width,
  await noParticipantWrites(p);
  assert.ok(!(await p.evaluate(()=>fixture.calls)).some(c=>c.op==="channel-read"&&c.query.includes("group:1")));
 });
+
+for(const width of [320,1180])for(const mode of ["target","newer search"])test("Independent participant revoked nested thread retires current person focus "+width+" "+mode,async t=>{
+ const p=await mount(t,width,"UTC",{height:640});p.setDefaultTimeout(10000);
+ const main=p.locator(".ph-main"),side=p.locator(".ph-side"),search=p.getByRole("searchbox");
+ await menu(p,width);
+ await p.locator(".ph-list .ph-nav").filter({hasText:"Design"}).press("Enter");
+ await main.locator("textarea").waitFor();
+ await menu(p,width);
+ await search.fill("Check the release notes");
+ await p.locator('.ph-list [data-anchor="task:peer:3"]').press("Enter");
+ await side.getByRole("button",{name:/Discussion in #Release planning/}).press("Enter");
+ await side.getByText("Thread",{exact:true}).waitFor();
+ await side.locator('[data-message="40"] .ph-author').press("Enter");
+ const back=side.getByRole("button",{name:"Back",exact:true});await back.waitFor();
+ assert.ok(await back.evaluate(e=>e===document.activeElement));
+ const old=await back.elementHandle();
+ if(mode==="newer search"){
+  await p.evaluate(()=>{fixture.calls.length=0;fixture.info.channels.shift();fixture.holdDirectory=true;fixture.pendingWithdrawal=home.refresh();});
+  await p.waitForFunction(()=>fixture.releaseDirectory);
+  if(width===320){for(let n=0;n<3;n++)await side.getByRole("button",{name:"Back",exact:true}).press("Enter");await menu(p,width);}
+  await search.fill("Design");await search.evaluate(e=>e.setSelectionRange(1,4,"backward"));
+  assert.ok(await search.evaluate(e=>e===document.activeElement));
+  await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pendingWithdrawal;});
+ }else await p.evaluate(async()=>{fixture.calls.length=0;fixture.info.channels.shift();await home.refresh();});
+ await side.waitFor({state:"hidden"});
+ const result=await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id,text:document.activeElement.textContent.slice(0,40),main:document.querySelector("#ph-current").textContent}));
+ console.log("NESTED_WITHDRAW",JSON.stringify({width,mode,result}));
+ assert.ok(!await old.evaluate(e=>e.isConnected));
+ assert.equal(result.main,"# Design");
+ if(mode==="newer search"){
+  assert.ok(await search.evaluate(e=>e===document.activeElement));
+  assert.deepEqual(await search.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),["Design",1,4,"backward"]);
+ }else assert.equal(result.id,"ph-current");
+ assert.ok(!(await p.evaluate(()=>fixture.calls)).some(c=>c.op==="channel-read"&&c.query.includes("group:1")));
+ await noParticipantWrites(p);
+});

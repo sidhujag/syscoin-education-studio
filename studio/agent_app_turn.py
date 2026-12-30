@@ -6,7 +6,7 @@ more decision. Keep service data out of the ledger and never redispatch a lost c
 from contextlib import ExitStack, contextmanager
 
 from . import agent_app_tools as tools, agent_apps, agent_arrival, agent_inference as ai
-from . import agent_local, agent_memory as memory, agent_memory_mail as recall, agent_store
+from . import agent_local, agent_memory as memory, agent_memory_mail as recall, agent_messages, agent_recall, agent_store
 from .agent_store import digest, encode
 from .client_dialogue import reply_current
 
@@ -51,7 +51,7 @@ class Turn:
             self.pointers = (memory.pending(db, self.initial) or {}).get("pointers", {})
 
     def _fresh_current(self, db, destination=None):
-        return self.current(db,destination) and memory.pending_contexts_current(db,requests(self.key))
+        return self.current(db,destination) and memory.pending_contexts_current(db,requests(self.key),operational=True)
 
     def _question(self):
         # A request can be superseded while metadata or model arguments were in flight.
@@ -105,17 +105,20 @@ class Turn:
     def _decide(self, step, prepare):
         request = _request(self.key, step)
         with self.agent.store() as db:
-            saved = ai.receipt(db, self.agent.actor, request)
-        if saved:
-            return saved
+            if saved:=ai.receipt(db,self.agent.actor,request):
+                return saved
         task, offer = prepare()
         if not offer:
             return task
-        task.update(subject=self.msg["subject"], message=self.msg["body"])
+        with self.agent.store() as db:
+            inputs=agent_messages.message_origins(self.agent,db,self.msg)
+            earlier=(_request(self.key,key) for key in _STEPS[:_STEPS.index(step)])
+            task.update(subject=self.msg["subject"],message=self.msg["body"],
+                        **agent_recall.previous_words(db,self.agent,self.initial,*earlier))
         if len(encode(task).encode()) > 63000:
             return _answer("That app response is too large to review. Can you narrow the request?")
         agent_store._check(task)
-        frame=None
+        frame=recall.resume(self.agent,self.msg,self.initial) if step not in ("read","next") else None
         if step in ("read","next"):
             receipt=task["receipt"]
             app=self.evidence[-1]
@@ -131,10 +134,10 @@ class Turn:
             outcome = ai.infer(db, self.agent.actor, encode(task), objective=self.options["objective"],
                 request_id=request, now=agent_local.now(), route=self.choice["route"], effort=self.choice["effort"],
                 context="private", personal=offer, before_send=self._fresh_current, owner_control=True,
-                source_only=step not in ("read","next"),bind_context=step in ("read","next"),memory=frame,
+                bind_context=True,memory=frame,input_origins=inputs,
                 output_limit=2048 if step == "form" else 1024)
         if (outcome["state"] == "completed" and
-                (outcome["proposal"] or {}).get("action") not in ("answer", "remember")):
+                (outcome["proposal"] or {}).get("action") not in ("answer", "defer")):
             return dict(state="ready")
         return outcome
 
@@ -267,7 +270,7 @@ class Turn:
             return self._acknowledge(selected)
         if selected.get("evidence"):
             self.evidence = selected["evidence"]
-            return _answer(result["text"])
+            return dict(result,proposal=dict(action="answer"))  # Keep the actual final model request identity.
         if selected.get("action") not in ("resolve", "describe", "shared_form"):
             return result
         result = self._decide("form", lambda: self._form(selected))
@@ -294,8 +297,6 @@ class Turn:
                 self.evidence.clear()
                 return result
             decision = result["proposal"] or {}
-            if decision.get("action") == "remember":
-                return _answer(result["text"])
             if decision.get("action") != "next":
                 return result
             plan = dict(decision, app=app, tool=dict(decision["tool"], approval=plan["tool"]["approval"]))

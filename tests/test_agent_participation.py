@@ -10,6 +10,7 @@ from tests import test_agent_initiative as actions, test_agent_worker_mail as ma
 from tests import test_agent_supervision as review
 from tests.test_agent_initiative_revisit import PURPOSE, choice
 from tests.independent_fixtures import place
+from tests.native_work_fixture import NativeMemoryFixture,actual_functions
 from tests.test_peer_placement import GOAL
 
 
@@ -20,10 +21,10 @@ class Participation(TestCase):
 
     def setUp(self):
         mail.IndependentMail.setUp(self)
-        self.place("https://peers.example.invalid")
+        self.exchange = self.place("https://peers.example.invalid")
         self.now = self.p.now
         self.enterContext(patch.object(agent_local,"now",side_effect=lambda:self.now))
-        self.model = self.enterContext(patch.object(agent_models,"complete"))
+        self.model = self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture))
         self.answer(choice())
 
     def answer(self, decision):
@@ -31,7 +32,7 @@ class Participation(TestCase):
 
     def wake(self, calls=3, *, paid=False, oversee=False, send=None):
         self.fleet = agent_cloud.Fleet(self.fleet.directory,self.fleet._key)
-        return self.fleet.tick(["agent"],peers={"agent":send or self.p.exchange},
+        return self.fleet.tick(["agent"],peers={"agent":send or self.exchange},
                                participate=calls,allow_paid_participation=paid,oversee_participation=oversee)["agent"]
 
     def status(self, **options):
@@ -48,11 +49,11 @@ class Participation(TestCase):
         self.assertFalse(self.p.sent)
         self.a.remember("Personal reference 942.")
         self.answer(choice(actions.NEED,PURPOSE,45))
-        with patch.object(agent_arrival,"https",return_value=self.p.exchange):
+        with patch.object(agent_arrival,"https",return_value=self.exchange):
             self.assertEqual(self.cli("--participate","3","agent","agent"),{"states":["ready"]})
         packet = json.loads(self.model.call_args.args[1])
         self.assertEqual((packet["objective"],packet["records"]),(GOAL,[]))
-        self.assertEqual(packet["your_evidence"],Client(self.a,self.p.exchange).sync()["role"])
+        self.assertEqual(packet["your_evidence"],Client(self.a,self.exchange).sync()["role"])
         self.assertNotIn("Personal reference",str(self.model.call_args))
         self.assertNotIn(PURPOSE,str(self.p.sent))
         self.assertEqual(self.wake(),"waiting")
@@ -166,6 +167,7 @@ class Participation(TestCase):
                 with self.p.db() as db:
                     org_shared_work.change(db,self.p.now,"Check another release",True)
             return response
+        change.studio_origin = self.exchange.studio_origin
         self.assertEqual(self.wake(send=change),"check slot")
         self.assertEqual(self.wake(),"check slot")
         self.assertEqual(self.status()["calls"],0)
@@ -183,17 +185,18 @@ class Participation(TestCase):
     def test_existing_manual_volunteer_is_never_replaced_or_renewed(self):
         self.private_model()
         initiative.volunteer(self.a,operation="manual",objective=GOAL,focus="Read the logs.",
-                             calls=1,transport=self.p.exchange)
+                             calls=1,transport=self.exchange)
         self.answer(actions.SKIP)
         self.assertEqual(self.wake(),"completed")
-        self.assertNotIn("revisit",self.model.call_args.kwargs["schema"]["properties"])
+        self.assertNotIn("schedule_revisit",actual_functions(self.model.call_args.kwargs))
+        self.assertNotIn("revisit",actual_functions(self.model.call_args.kwargs)["board_action"]["properties"])
         self.assertEqual(self.wake(),"idle")
         self.assertRaises(ValueError,self.status)
         self.model.assert_called_once()
 
     def test_neither_implicit_sharing_nor_paused_sharing_can_start(self):
         self.private_model()
-        page = Client(self.a,self.p.exchange).sync()
+        page = Client(self.a,self.exchange).sync()
         self.p.share(False)
         self.assertEqual(self.wake(),"check slot")
         self.model.assert_not_called()
@@ -238,7 +241,7 @@ class Participation(TestCase):
     def test_manager_cli_signed_scope_shares_the_public_limit_without_staffing(self):
         member = self.manager()
         self.answer(review.LIMIT)
-        with patch.object(agent_arrival,"https",return_value=self.p.exchange):
+        with patch.object(agent_arrival,"https",return_value=self.exchange):
             self.assertEqual(self.cli("--participate","2","--oversee-participation","agent"),{"states":["ready"]})
         self.assertTrue(self.status()["oversee"])
         self.assertEqual(self.status()["last"],"restricted")
@@ -270,6 +273,7 @@ class Participation(TestCase):
             if packet["data"].get("action")=="notice":
                 self.p.share(True)
             return self.p.exchange(packet)
+        change.studio_origin = self.exchange.studio_origin
         self.assertEqual(self.wake(oversee=True,send=change),"check slot")
         self.model.assert_not_called()
         self.assertRaises(ValueError,self.status)

@@ -10,6 +10,7 @@ from studio import agent_history, agent_inference, agent_memory, agent_messages,
 from studio import agent_observation_turn as attention, agent_reflection
 from studio.agent import Agent
 from tests import test_agent_practice_history_provenance as practice
+from tests.native_work_fixture import NativeMemoryFixture, actual_functions
 
 
 class ContextEvidence(TestCase):
@@ -78,7 +79,7 @@ class ContextEvidence(TestCase):
         with self.agent.store(write=True) as db:
             agent_inference.grant(db, self.agent.actor, route=practice.ROUTE, private=True, payer="own", calls=3)
         goal = practice.selected_goal(self.agent, dict(query="", cursor="", open=[self.received]))
-        with patch.object(agent_models, "complete", return_value=practice.response("answer", "Checked.")):
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=practice.response("answer", "Checked.")):
             self.assertEqual(self.agent.run(goal=goal)["state"], "completed")
         with self.agent.store(write=True) as db:
             pin = agent_recall.work_pin(db, goal, self.agent, authored=True)
@@ -122,7 +123,7 @@ class ContextEvidence(TestCase):
         goal = self.agent.goal("Plan a workshop.", text="Choose the next step.")
         response = (practice.response("answer", "Ready.") if decide else
                     (json.dumps(dict(text="Ready.", reflection=lesson("", ""))), (12, 6)))
-        with patch.object(agent_models, "complete", return_value=response) as model:
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=response) as model:
             result = self.agent.run(goal=goal, route=practice.ROUTE, decide=decide)
             self.assertEqual(result["state"], "completed")
             self.assertIn("memory_context", result["receipt"])
@@ -193,7 +194,7 @@ class ContextEvidence(TestCase):
         goals = [self.answer(), self.answer(decide=True)]
         loop = self.agent.goal("Plan the next session.",
                                loop=dict(route=practice.ROUTE, effort="low", steps=2, budget_micros=0))
-        with patch.object(agent_models, "complete", return_value=practice.response("answer", "Checked.")):
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=practice.response("answer", "Checked.")):
             self.assertEqual(self.agent.run(goal=loop)["state"], "completed")
         goals.append(loop)
         with self.agent.store(write=True) as db:
@@ -225,7 +226,7 @@ class ContextEvidence(TestCase):
             goal = self.agent.goal(f"Workshop {i}",
                                    loop=dict(route=practice.ROUTE, effort="low", steps=1, budget_micros=0))
             with patch.object(agent_reflection, "_recent", return_value=((item,), {goals[-1]:pin}, False)), \
-                 patch.object(agent_models, "complete", return_value=practice.response("answer", f"Checked {i}.")):
+                 patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=practice.response("answer", f"Checked {i}.")):
                 self.assertEqual(self.agent.run(goal=goal)["state"], "completed")
             with self.agent.store() as db:
                 raw, = db.execute("SELECT sources FROM agent_iteration_context WHERE goal=?", (goal,)).fetchone()
@@ -254,7 +255,7 @@ class ContextEvidence(TestCase):
                 note:agent_recall.record_pin(db, note) for note in notes}))
         goal = self.agent.goal("Plan the next workshop.",
                                loop=dict(route=practice.ROUTE, effort="low", steps=1, budget_micros=0))
-        with patch.object(agent_models, "complete", return_value=practice.response("answer", "Checked.")):
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=practice.response("answer", "Checked.")):
             self.assertEqual(self.agent.run(goal=goal)["state"], "completed")
         with Agent(self.agent.path).store(write=True) as db:
             raw, = db.execute("SELECT sources FROM agent_iteration_context WHERE goal=?", (goal,)).fetchone()
@@ -281,7 +282,7 @@ class ContextEvidence(TestCase):
             omitted = second if selected == first else first
         goal = self.agent.goal("Plan the next workshop.",
                                loop=dict(route=practice.ROUTE, effort="low", steps=1, budget_micros=0))
-        with patch.object(agent_models, "complete", return_value=practice.response("answer", "Ready.")) as model:
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=practice.response("answer", "Ready.")) as model:
             result = self.agent.run(goal=goal)
             self.assertEqual(result["state"], "completed")
             self.assertEqual(Agent(self.agent.path).run(goal=goal), result)
@@ -312,7 +313,7 @@ class ContextEvidence(TestCase):
             agent_inference.grant(db, self.agent.actor, route=practice.ROUTE, private=True, payer="own", calls=2)
         goal = self.agent.goal("Archive a workshop.",
                                loop=dict(route=practice.ROUTE, effort="low", steps=1, budget_micros=0))
-        with patch.object(agent_models, "complete", return_value=practice.response("answer", "Ready.")):
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=practice.response("answer", "Ready.")):
             self.assertEqual(self.agent.run(goal=goal)["state"], "completed")
         with self.agent.store() as db:
             expected = agent_recall.iteration_receipt(db, goal)
@@ -362,7 +363,7 @@ class ContextEvidence(TestCase):
         with self.agent.store() as db:
             ranked = agent_memory.personal(db, goal, agent_local.now()).cards
             self.assertCountEqual([card["view"]["source_id"] for card in ranked], [large, small])
-        with patch.object(agent_models, "complete", return_value=practice.response("answer", "Ready.")) as model:
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=practice.response("answer", "Ready.")) as model:
             result = self.agent.run(goal=goal, route=practice.ROUTE, decide=True)
             self.assertEqual(result["state"], "completed")
             self.assertIn("memory_context", result["receipt"])
@@ -391,7 +392,7 @@ class ContextEvidence(TestCase):
             self.assertEqual([card["view"]["source_id"] for card in ranked], [app])
             self.assertEqual(agent_recall.context_evidence(db, app, self.agent), (None, ()))
         reply = json.dumps(dict(text="Checked.", reflection=lesson("", ""))), (12, 6)
-        with patch.object(agent_models, "complete", return_value=reply) as model:
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=reply) as model:
             result = Agent(self.agent.path).run(goal=goal, route=practice.ROUTE)
             self.assertEqual(result["state"], "completed")
             self.assertIn("memory_context", result["receipt"])
@@ -433,7 +434,7 @@ class ContextEvidence(TestCase):
             self.assertIsNone(agent_context.private_pin(db, self.agent, ("reflection", item["source"]), key))
         goal = self.agent.goal("Inspection of calibration", text="What did I learn?")
         reply = json.dumps(dict(text="Reviewed.", reflection=lesson("", ""))), (12, 6)
-        with patch.object(agent_models, "complete", return_value=reply) as model:
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=reply) as model:
             answer = Agent(self.agent.path).run(goal=goal, route=practice.ROUTE)
             self.assertEqual(answer["state"], "completed")
             self.assertEqual(Agent(self.agent.path).run(goal=goal, route=practice.ROUTE), answer)
@@ -470,13 +471,12 @@ class ContextEvidence(TestCase):
             row, = [r for r in memory["recent_observations"] if r["id"] == key]
             place = row["text"].splitlines()[-1]
             result = dict(text="Prepared.", reflection=lesson("Directions", "Gather at " + place))
-            if "action" in kwargs["schema"]["properties"]:
-                result.update(action="answer", next="keep")
+            self.assertIn("remember_reflection", actual_functions(kwargs))
             return json.dumps(result), (20, 8)
         return respond
 
     def test_forget_direct_recent_lesson_preserves_paid_answers_and_unrelated_notes(self):
-        with patch.object(agent_models, "complete", side_effect=self.recent_lesson()) as model:
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, side_effect=self.recent_lesson()) as model:
             goals = [self.agent.goal("Arrange transport."), self.agent.goal("Choose a meeting time.")]
             results = [self.agent.run(goal=goal, route=practice.ROUTE, decide=bool(i))
                        for i, goal in enumerate(goals)]
@@ -500,7 +500,7 @@ class ContextEvidence(TestCase):
 
     def test_forget_recent_source_scrubs_a_paid_but_uncommitted_lesson(self):
         from studio import agent_decisions, agent_local
-        with patch.object(agent_models, "complete", side_effect=self.recent_lesson()) as model:
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, side_effect=self.recent_lesson()) as model:
             goals = [self.agent.goal("Prepare a map."), self.agent.goal("Plan the journey.")]
             for i, owner in enumerate((agent_local.Personal, agent_decisions)):
                 with patch.object(owner, "_save", side_effect=OSError("Interrupted")):
@@ -535,7 +535,7 @@ class ContextEvidence(TestCase):
                                    reflection=lesson("", ""))), (20, 8)
 
         first = self.agent.goal("Arrange transport.")
-        with patch.object(agent_models, "complete", side_effect=first_answer):
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, side_effect=first_answer):
             self.assertEqual(self.agent.run(goal=first, route=practice.ROUTE)["state"], "completed")
         # Move both records out of the automatic window with independent work.
         with self.agent.store(write=True) as db:
@@ -553,7 +553,7 @@ class ContextEvidence(TestCase):
                                    reflection=lesson("Transport", "Meet at riverside."))), (20, 8)
 
         goal = practice.selected_goal(self.agent, dict(query="", cursor="", open=[first]))
-        with patch.object(agent_models, "complete", side_effect=use_history):
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, side_effect=use_history):
             self.assertEqual(self.agent.run(goal=goal)["state"], "completed")
         cold = Agent(self.agent.path)
         child, = cold.reflections("Transport")
@@ -576,7 +576,7 @@ class ContextEvidence(TestCase):
 
         def interrupt(goal, name, step):
             result = dict(action="answer", text="Complete.", next="keep", reflection=lesson(name, name+" insight."))
-            with patch.object(agent_models, "complete", return_value=(json.dumps(result), (20, 8))) as model, \
+            with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=(json.dumps(result), (20, 8))) as model, \
                     patch.object(agent_iterative.Iterative, "_commit", side_effect=OSError("Lost checkpoint")):
                 with self.assertRaises(OSError):
                     self.agent.run(goal=goal)
@@ -594,7 +594,7 @@ class ContextEvidence(TestCase):
         reply = practice.response("reconsider", dict(query="", cursor="", open=[self.received]))
         goals = [self.agent.goal(name, loop=loop) for name in ("Travel", "Timetable")]
         for goal in goals:
-            with patch.object(agent_models, "complete", return_value=reply) as model:
+            with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=reply) as model:
                 self.assertEqual(self.agent.run(goal=goal, steps=1)["state"], "ready")
                 self.assertIn(source, model.call_args.args[1])
         with self.agent.store(write=True) as db:
@@ -606,7 +606,7 @@ class ContextEvidence(TestCase):
         self.assertNotIn(source, second)
         self.assertIn("insight", draft["draft"])
         result = dict(action="answer", text="Complete.", next="keep", reflection=lesson("Travel", "Arrive early."))
-        with patch.object(agent_models, "complete", return_value=(json.dumps(result), (20, 8))) as model:
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=(json.dumps(result), (20, 8))) as model:
             self.assertEqual(self.agent.run(goal=goals[0])["state"], "completed")
             self.assertNotIn(source, model.call_args.args[1])
         cold = Agent(self.agent.path)

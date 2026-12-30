@@ -158,11 +158,11 @@ class OwnerUnified(TestCase):
             action=self.first_action
             self.first_action=None
             value=dict(action=action,text="")
-            draft.update(insight="An unexecuted lookup is not a lesson.")
+            draft.update(topic="",insight="",summary="")  # A read alone is not a native remember function.
         elif self.lookup:
             self.lookup=False
             value=dict(action="history",text=dict(query="Atlas",person="owner",group="",direction="received",limit=2,before=0))
-            draft.update(insight="An unexecuted lookup is not a lesson.")
+            draft.update(topic="",insight="",summary="")  # A read alone is not a native remember function.
         else:
             value=dict(action="answer",text="I have considered the calibration.")
         value["reflection"]={k:v for k,v in draft.items() if k in fields}
@@ -356,8 +356,11 @@ class OwnerUnified(TestCase):
         outcome=dict(state="succeeded",data=dict(body=self.provider_body))
         calls=[]
         def select(route,prompt,**kw):
-            self.assertNotIn("your_memory",json.loads(prompt))
-            return json.dumps(dict(action=entry["key"],text="Check calibration",arguments="{}")),(30,10)
+            self.assertIn("I preserve source-labelled experience.",json.loads(prompt)["your_memory"]["profile"])
+            self.assertIsNone(kw["schema"])
+            self.assertIn("use_resource",{t["name"] for t in kw["functions"]})
+            return agent_models.NativeTurn("",dict(id="fixture-resource",name="use_resource",
+                arguments=dict(choice=entry["key"],purpose="Check calibration",arguments_json="{}"))),(30,10)
         def use(*args,**kwargs):
             calls.append(args[5])
             return outcome

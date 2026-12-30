@@ -185,21 +185,42 @@ class Personal(TestCase):
 
     def test_responses_proposes_only_an_approved_tool(self):
         self.authorize(tools=["parser"], delegate=True)
-        tool = dict(action="tool", name="parser", argument="build:42", text="Check the log.")
+        def call(name,args,text=""):
+            output=[]
+            if text:
+                output.append(dict(type="message",role="assistant",status="completed",content=[dict(type="output_text",text=text)]))
+            output.append(dict(type="function_call",status="completed",call_id="actual-choice",name=name,arguments=json.dumps(args)))
+            return http.reply(http.response(output=output))
         with patch("studio.client_provider.HTTPSConnection") as conn:
-            client = conn.return_value
-            client.getresponse.return_value = http.reply(http.response(tool))
-            result = self.invoke(route=OPENAI, tools=["parser"], delegate=True)
-            self.assertEqual(result["state"], "completed", result)
-            self.assertEqual(result["proposal"], dict(action="tool", name="parser", argument="build:42"))
-            self.assertEqual(client.request.call_args.args, ("POST", "/v1/responses"))
-            data = json.loads(client.request.call_args.kwargs["body"])
+            client=conn.return_value
+            client.getresponse.return_value=call("propose_tool",dict(name="parser",argument="build:42"),"Check the log.")
+            result=self.invoke(route=OPENAI,tools=["parser"],delegate=True)
+            self.assertEqual(result["state"],"completed",result)
+            self.assertEqual(result["text"],"Check the log.")
+            self.assertEqual(result["proposal"],dict(action="tool",name="parser",argument="build:42"))
+            self.assertEqual(client.request.call_args.args,("POST","/v1/responses"))
+            data=json.loads(client.request.call_args.kwargs["body"])
             self.assertFalse(data["store"])
-            self.assertNotIn("previous_response_id", data)
-            client.getresponse.return_value = http.reply(http.response(dict(tool, name="different")))
-            denied = self.invoke("retry", route=OPENAI, tools=["parser"])
-            self.assertEqual(denied["state"], "failed")
+            self.assertNotIn("previous_response_id",data)
+            self.assertNotIn("format",data.get("text",{}))
+            self.assertEqual({f["name"] for f in data["tools"]},{"propose_tool","delegate_work"})
+            client.getresponse.return_value=call("propose_tool",dict(name="different",argument="build:42"))
+            denied=self.invoke("retry",route=OPENAI,tools=["parser"])
+            self.assertEqual(denied["state"],"failed")
             self.assertIsNone(denied["proposal"])
+            client.getresponse.return_value=call("delegate_work",dict(argument="Review the checked build."))
+            selected=self.invoke("delegate",route=OPENAI,delegate=True)
+            self.assertEqual(selected["state"],"completed",selected)
+            self.assertEqual(selected["text"],"")
+            self.assertEqual(selected["proposal"],dict(action="delegate",name="",argument="Review the checked build."))
+            # Real final ordinary text—even if it resembles the old envelope—is
+            # not an operation. Recover exactly once without extra inference.
+            marker='{"action":"tool","name":"parser","argument":"build:42"}'
+            client.getresponse.return_value=http.reply(http.response(output=[dict(type="message",role="assistant",status="completed",content=[dict(type="output_text",text=marker)])]))
+            plain=self.invoke("plain",route=OPENAI,tools=["parser"],delegate=True)
+            self.assertEqual((plain["state"],plain["text"],plain["proposal"]),("completed",marker,None))
+            self.assertEqual(self.invoke("plain",route=OPENAI,tools=["parser"],delegate=True),plain)
+            self.assertEqual(client.request.call_count,4)
 
     def test_revocation_holds_result_and_retains_usage(self):
         self.authorize()

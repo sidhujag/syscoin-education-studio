@@ -2183,6 +2183,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  .message-post .message-more{margin-block:0}
  :is(#messages,.discussion-list) :is(.message-more,.correction-reference,.thread-summary,.discussion-earlier,.linked-task,.quote,.link-card){
   min-width:44px;min-height:44px}
+ :is(#messages,.discussion-list) .bubble>details.trace>summary{min-height:45px;align-content:center}
  /* Reserve the short log for the larger tap targets and the first text line. */
  @container chat (max-height:280px){
   .discussion-list article:first-child{margin-top:0}

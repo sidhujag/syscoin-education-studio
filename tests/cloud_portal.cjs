@@ -37234,6 +37234,35 @@ for(const width of [320,568,1180])test("Chats channel collision · long current 
  assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Channel labels · history separates matching previews and keeps the chosen channel at "+width,async t=>{
+  const {p,user,handlers,open,posts}=await portal(t,{width});user.briefing=true;
+  const names=["Design","# Design","Build day","Build\u2800day","\u2800","Review"];
+  const threads=names.map((title,i)=>({thread:"group:"+(i+7),title,preview:"Same post",created_at:now}));
+  handlers.briefing=()=>({items:[],retired:[],threads});
+  handlers.conversation=thread=>{
+    const id=Number(thread.slice(6)),title=names[id-7];
+    return {thread,group:{id,title,revision:2,members:["eng"]},items:[{id:90+id,member_id:"eng",body:"Post in "+id,created_at:now}]};
+  };
+  await open();await enterHistory(p);
+  const rows=p.locator("#conversations button[data-thread]");await rows.first().waitFor();
+  assert.deepEqual(await rows.locator("strong").allTextContents(),[
+    "# Design · Channel #7","# Design · Channel #8","# Build day · Channel #9",
+    "# Build\u2800day · Channel #10","Channel #11","# Review"]);
+  for(const id of [8,10,11,12]){
+    const row=p.locator('#conversations button[data-thread="group:'+id+'"]');
+    await row.press("Enter");await p.getByText("Post in "+id,{exact:true}).waitFor();
+    const name=id===11?"Channel #11":names[id-7];
+    assert.equal(await p.textContent("#person"),name);
+    const toggle=p.getByRole("button",{name:id===10||id===12?"# "+name:name,exact:true});
+    assert.ok(await toggle.and(p.locator("#profile-toggle")).isVisible());
+    const key=p.locator("#chat-member-key");
+    if(id===8||id===10)assert.equal(await key.innerText(),"Channel #"+id);
+    else assert.ok(await key.isHidden());
+    await p.click("#close");await row.waitFor();
+  }
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Channel labels · an unlisted linked channel carries its identity through Team and chat at "+width,async t=>{
  const {p,open,handlers,posts}=await chatDesk(t,width);
  const channel=handlers.conversation("group:7");
@@ -47688,7 +47717,10 @@ test("Profile reading · the keyboard reaches enlarged names and a refused read 
   await p.clock.fastForward(5200);
   const retry=p.locator("#messages .read-retry button");await retry.waitFor();
   assert.equal(await p.textContent("#profile-channel"),"");assert.ok(await p.isHidden("#send"));
+  assert.equal(await p.textContent("#person"),"Channel #7");
+  assert.ok(await p.getByRole("button",{name:"Channel #7",exact:true}).and(p.locator("#profile-toggle")).isVisible());
   handlers.conversation=read;await retry.press("Enter");await pane.getByText(title,{exact:true}).waitFor();
+  assert.equal(await p.textContent("#person"),title);
   assert.equal(await p.inputValue("#draft"),"Keep writing");assert.deepEqual(posts,[]);
 });
 

@@ -1,4 +1,4 @@
-import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
+import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
@@ -1808,7 +1808,7 @@ function showConversation(row,fresh=false,cursor=null){
   if(kind==="dm"&&roster.has(id)){inspect(id,cursor);return;}
   resetThread();thread=row.thread;selected=thread;version++;
   messageCursor=cursor;pendingPost=null;
-  chat.begin({title:threadTitle(row),sub:kind==="group"?"Channel":"Private exchange · Read only",groupId:kind==="group"?id:null,person:kind==="group",
+  chat.begin({title:kind==="group"?row.title||"":threadTitle(row),sub:kind==="group"?"Channel":"Private exchange · Read only",groupId:kind==="group"?id:null,person:kind==="group",
     channel:kind==="group"&&session.channel_previews===true,identity:kind==="group"?row.identity:""});
   tools.begin();
   text("description","Loading conversation…");
@@ -2658,12 +2658,19 @@ function drawBriefing(next){
     filter.hidden=!count&&chatKind!==kind;
     filter.textContent=(kind==="stale"?"Stale":"Archived")+" ("+count+")";
   }
+  // History can include channels outside the rail page. Keep identities
+  // stable across local filters and carry the selected label into chat.
+  const channels=new Map();
+  for(const row of next.threads)if(row.thread.startsWith("group:"))
+    channels.set(row.thread,{id:row.thread.slice(6),title:row.title||""});
+  const labels=channelDisambiguators(channels.values());
   const filtered=next.threads.filter(row=>!chatKind||row.thread.startsWith(chatKind+":")||
     ((chatKind==="stale"||chatKind==="archived")&&row[chatKind]));
   const rows=filtered.slice(0,maxChats).map(row=>{
     const btn=node("button","lineitem"),copy=node("span","copy");
     btn.dataset.thread=row.thread;
-    const title=row.thread.startsWith("group:")?channelTitle(row.title,row.thread.slice(6),"# "):threadTitle(row);
+    const channel=channels.get(row.thread),identity=channel&&labels.get(channel.id);
+    const title=channel?channelTitle(channel.title,channel.id,"# ",identity):threadTitle(row);
     copy.append(node("strong","",title),node("small","",row.preview||"New conversation"));
     if(row.thread.startsWith("pair:"))copy.firstChild.prepend("↔ ");
     for(const kind of ["stale","concluded","archived"]){
@@ -2679,7 +2686,7 @@ function drawBriefing(next){
       if(reason){historyNotice(reason);return;}
       if(!canLeaveChat())return;
       closeHistory(false);
-      showConversation(row);returnHistory=row.thread;
+      showConversation(identity?{...row,identity}:row);returnHistory=row.thread;
       if(!e.detail)chat.focusComposer();
     };return btn;
   });

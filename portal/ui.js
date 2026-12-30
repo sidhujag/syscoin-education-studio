@@ -717,7 +717,8 @@ export const channelLabel=(title,prefix)=>title&&channelPrefix(title,prefix)+tit
 const channelKey=id=>"Channel #"+id;
 // A task or open conversation can identify a channel outside the directory
 // page. Render its own ID when there is no readable authored title.
-export const channelTitle=(title,id,prefix="")=>title&&visibleName(title)?channelLabel(title,prefix):channelKey(id);
+export const channelTitle=(title,id,prefix="",identity)=>title&&visibleName(title)?
+  line(channelLabel(title,prefix),identity):identity||channelKey(id);
 // Only the currently authorized title list is available, not its hidden or
 // off-page channels. A visible collision gets the exact existing room ID.
 // Reserve the rail title and both compact and spaced # presentations.

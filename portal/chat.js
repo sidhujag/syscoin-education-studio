@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { buttonAction, $, node, text, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon } from "./ui.js";
+import { buttonAction, $, node, text, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, channelPrefix, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 import { displayPosts, editable, messageAt, revision } from "./message-edits.js";
 
@@ -1262,16 +1262,23 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   // Focusing a profile action can scroll the dialog and clip the heading without resizing it.
   $("detail").addEventListener("scroll",()=>{if(active?.group)fitProfile();});
   for(const el of [$("person"),$("sector"),$("person-more")])profileSize.observe(el);
+  function channelHeading(title){
+    const heading=$("person"),label=channelTitle(title,active.groupId);
+    const prefix=channelPrefix(title,"# ");
+    if(heading.dataset.prefix!==prefix)heading.dataset.prefix=prefix;
+    if(heading.textContent!==label)text("person",label);
+    return label;
+  }
   function channelIdentity(title,identity){
     if(!active?.group)return;
     // A known collision belongs to this exact opened title, not a later
     // rename or conversation. Paging the directory does not erase that fact.
     if(active.title!==title){active.title=title;active.identity="";}
     if(identity)active.identity=identity;
-    const label=title&&channelTitle(title,active.groupId);
-    if($("person").textContent!==label)text("person",label);
+    const label=channelHeading(title);
     identifyContact(active.identity||"");
-    fitProfile(label);
+    // A refused read retires the profile title. The heading still identifies the selected route.
+    fitProfile(title?label:"");
   }
   function begin({title,sub,groupId=null,person=false,owner=true,independent=false,channel=false,identity=""}){
     const group=groupId!=null;
@@ -1279,7 +1286,11 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     media.setMode(channel?"channel":"none");
     $("attach").hidden=!media.available();
     if(person&&!group)setMemberName($("person"),title);
-    else{text("person",group?channelTitle(title,groupId):title);$("person").removeAttribute("title");}
+    else{
+      if(group)channelHeading(title);
+      else text("person",title);
+      $("person").removeAttribute("title");
+    }
     text("sector",sub);$("sector").removeAttribute("title");
     identifyContact(identity);
     paintPortrait($("chat-avatar"),null);

@@ -1935,7 +1935,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  color:var(--muted);font-size:14px}
 #detail .chat-head #top-knowledge[aria-expanded=true]{color:var(--mint);background:#183d31}
 #detail.channel-chat .chat-head #chat-avatar{display:none}
-#detail.channel-chat #person::before{content:"# "}
+#detail.channel-chat #person::before{content:attr(data-prefix)}
 #detail.channel-chat .chat-head .identity{margin-left:0}
 @container heading (min-width:530px) and (width >= 34em){
  #detail.channel-chat .chat-head #sector:not(:empty)::after{content:" · Studio channel"}

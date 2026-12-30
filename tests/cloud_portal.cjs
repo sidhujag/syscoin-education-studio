@@ -54269,3 +54269,47 @@ for(const [width,height,scale] of [[320,180,2],[320,180,3],[568,180,3]])test("Te
  assert.ok(Math.abs((await origin.boundingBox()).y-start)<2);
  assert.ok(!reads.includes("messages"));assert.ok(!posts.some(({op,body})=>op==="seen"&&body.thread==="dm:eng"));
 });
+for(const width of [320,1180])for(const origin of ["keyboard","approved tool"])test(`Team Knowledge · linked task opens in current Team context ${origin} ${width}`,async t=>{
+ const {p,ready,handlers,approved,published,details,cards,posts,reads}=await teamToolsDesk(t,width);
+ const card=cards[0],knowledge=handlers.knowledge,worklog=handlers.worklog,taskReads=[];
+ handlers.knowledge=(...args)=>{
+   const d=knowledge(...args),linked=item=>item.key===approved.key?{...item,task_key:card.key}:item;
+   return d.item?{...d,item:linked(d.item)}:d.items?{...d,items:d.items.map(linked)}:d;
+ };
+ handlers.worklog=(...args)=>{taskReads.push(args[3].get("item"));return worklog(...args);};
+ await ready();assert.equal(await p.locator("#task-directory").evaluate(e=>e.hidden),true);
+ const routeBefore=await p.evaluate(()=>location.hash);
+ assert.equal(await p.inputValue("#draft"),"");
+ assert.equal(await p.locator("#detail").evaluate(e=>e.open),false);
+ if(origin==="keyboard"){
+   await p.locator("#team-work").focus();await p.keyboard.press("Control+k");
+   await p.locator('#knowledge [data-item="'+approved.key+'"]').press("Enter");
+ }else{
+   await published.press("Enter");await details(approved).press("Enter");
+ }
+ const dialog=p.locator("#knowledge"),detail=p.locator("#knowledge-detail");
+ await detail.getByRole("heading",{name:approved.title,exact:true}).waitFor();
+ const readBefore=reads.filter(op=>["worklog","messages","conversation"].includes(op)).length;
+ await detail.getByRole("button",{name:"Open task",exact:true}).press("Enter");
+ await p.waitForFunction(()=>document.querySelector("#knowledge .kb-feedback")?.textContent.includes("Finish the current action")||
+    Array.from(document.querySelectorAll(".task-title")).some(el=>el.getClientRects().length));
+ const observed=await p.evaluate(()=>({hash:location.hash,knowledge:document.querySelector("#knowledge").open,
+   task:document.querySelector("#team-task").open,feedback:document.querySelector("#knowledge .kb-feedback")?.textContent||"",
+   detail:document.querySelector("#detail").open,draft:document.querySelector("#draft").value}));
+ console.log("TEAM_KNOWLEDGE_TASK",JSON.stringify({origin,width,observed,taskReads,readBefore,reads:reads.filter(op=>["worklog","messages","conversation"].includes(op))}));
+ assert.equal(observed.hash,routeBefore);assert.equal(observed.knowledge,false,JSON.stringify(observed));assert.equal(observed.task,true);
+ const task=p.locator("#team-task .task-title");await task.waitFor();assert.equal(await task.innerText(),card.title);
+ assert.deepEqual(taskReads,[card.key]);assert.deepEqual(posts.filter(x=>x.op!=="apps"),[]);
+ assert.equal(await p.locator("#team-task-close").innerText(),"‹ Back to Knowledge");
+ await p.locator("#team-task-close").press("Enter");
+ await detail.getByRole("heading",{name:approved.title,exact:true}).waitFor();
+ assert.equal(await p.locator("#team-task").evaluate(e=>e.open),false);
+ assert.equal(await p.locator("#detail").evaluate(e=>e.open),false);
+ await p.locator("#knowledge-close").press("Enter");
+ const opener=origin==="keyboard"?p.locator("#team-work"):details(approved);
+ assert.ok(await opener.evaluate(e=>e===document.activeElement));
+ assert.equal(await p.evaluate(()=>location.hash),routeBefore);
+ assert.deepEqual(taskReads,[card.key]);
+ assert.equal(reads.filter(op=>["messages","conversation"].includes(op)).length,0);
+ assert.deepEqual(posts.filter(x=>x.op!=="apps"),[]);
+});

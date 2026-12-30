@@ -14,6 +14,8 @@ from studio import org_knowledge, org_spoken, org_store, org_voice_access, organ
 from tests import test_agent_hiring as hire, test_agent_live_recall as recall, test_agent_live_sdk as sdk
 from tests import test_agent_memory_mail as mail, test_agent_model_pool as pool, provider_fixtures as http
 from tests import test_independent_voice as calls, test_live_connection as live, meet_fixtures
+from tests.native_mail_fixture import native_mail_fixture
+from tests.native_work_fixture import llama_reply
 
 
 CLAUDE = "anthropic:claude-sonnet-5-5"
@@ -91,17 +93,27 @@ class CrossProvider(TestCase):
 
     def reply(self, text, *, lesson="", slot=hire.PARENT, local=False, expected="completed", action="answer"):
         """Wake a new worker against the existing private SQLite file and capture its HTTP payload."""
-        content, _ = mail.offer(text, lesson=lesson,action=action)
-        if local:
-            client = self.local
-            data = dict(model="local", choices=[dict(finish_reason="stop",
-                message=dict(role="assistant", content=content))], usage=dict(prompt_tokens=21, completion_tokens=13))
-        else:
-            client = self.claude
-            data = dict(type="message", role="assistant", model=CLAUDE.partition(":")[2],
-                stop_reason="end_turn", content=[dict(type="text", text=content)],
-                usage=dict(input_tokens=20, output_tokens=15))
-        client.getresponse.return_value = http.reply(data)
+        scenario = mail.offer(text, topic="compiler" if lesson else "", lesson=lesson, action=action)
+        client = self.local if local else self.claude
+        model = "local" if local else CLAUDE.partition(":")[2]
+
+        def respond():
+            # Build the native response from the functions on this exact request.
+            # A lesson is a private tool call, never JSON in the delivered text.
+            if local:
+                choice = llama_reply(client, json.loads(scenario[0]))
+                return http.reply(dict(model=model, choices=[choice], usage=dict(prompt_tokens=21, completion_tokens=13)))
+            payload = json.loads(client.request.call_args.kwargs["body"])
+            functions = [dict(name=t["name"], parameters=t["input_schema"]) for t in payload["tools"]]
+            turn, _ = native_mail_fixture(scenario, dict(functions=functions))
+            calls = turn.call if isinstance(turn.call, tuple) else (turn.call,) if turn.call else ()
+            content = [dict(type="text", text=turn.text)] if turn.text else []
+            content.extend(dict(type="tool_use", id=c["id"], name=c["name"], input=c["arguments"]) for c in calls)
+            return http.reply(dict(type="message", role="assistant", model=model,
+                stop_reason="tool_use" if calls else "end_turn", content=content,
+                usage=dict(input_tokens=20, output_tokens=15)))
+
+        client.getresponse.side_effect = respond
         before = client.request.call_count
         fleet = agent_cloud.Fleet(self.f.personal, self.f.key)
         # The in-process signed endpoint and the call must use the same clock.
@@ -113,7 +125,9 @@ class CrossProvider(TestCase):
         self.assertEqual(args, ("POST", "/v1/chat/completions" if local else "/v1/messages"))
         self.assertEqual(kw["headers"].get("Authorization"), None if local else "Bearer "+KEY)
         payload = json.loads(kw["body"])
-        self.assertEqual(payload["model"], data["model"])
+        self.assertEqual(payload["model"], model)
+        if lesson:
+            self.assertIn("remember_reflection", [t.get("function", t)["name"] for t in payload["tools"]])
         for secret in (KEY, *pool.VALUES):
             self.assertNotIn(secret, str(payload))
         return json.loads(payload["messages"][-1]["content"])

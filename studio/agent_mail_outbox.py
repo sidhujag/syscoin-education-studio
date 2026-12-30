@@ -27,7 +27,7 @@ def _has(db, table):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
 
 
-def stage(db, reference, payload):
+def stage(db, reference, payload, *, model_ref=None):
     """The model result stays recoverable until an exact signed acknowledgement."""
     db.execute("""CREATE TABLE IF NOT EXISTS arrival_outgoing(
         reference TEXT, event INTEGER, source TEXT NOT NULL, checksum TEXT NOT NULL,
@@ -42,6 +42,9 @@ def stage(db, reference, payload):
             WHERE reference=? AND event=? AND source=? AND checksum=? AND reply IS NULL
             AND started=source""", key).fetchone():
         raise DeliveryConflict("Check the original Studio delivery.")
+    if model_ref:
+        from . import agent_mail_archive
+        agent_mail_archive.bind_words(db,model_ref,payload,key[-1])
 
 
 def _count(db, turn):

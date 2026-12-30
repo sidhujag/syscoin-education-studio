@@ -8,6 +8,7 @@ from unittest.mock import patch
 from studio import agent_local
 from tests import test_agent_initiative as base, test_agent_supervision as supervision
 from tests import test_peer_participation as peers
+from tests.native_work_fixture import board_functions,openai_reply,actual_functions
 
 
 PURPOSE = "Check whether the build evidence is still missing."
@@ -50,8 +51,8 @@ class Revisit(TestCase):
         self.assertRaises(ValueError,self.approve,revisit=1)
         self.answer(base.SKIP)
         self.assertEqual(self.wake(),"ready")
-        schema = json.loads(self.local.request.call_args.kwargs["body"])["response_format"]["schema"]
-        self.assertEqual(set(schema["required"]),{"action","title","text"})
+        schema=board_functions(self.local)["board_action"]
+        self.assertEqual(set(schema["required"]),{"choice","title","text"})
         self.assertNotIn("revisit",self.status())
         self.now += 86400
         self.assertEqual(self.wake(),"waiting")
@@ -186,8 +187,7 @@ class Revisit(TestCase):
     def test_no_intent_on_open_need_does_not_buy_a_paid_check(self):
         self.grant(paid=True)
         self.approve(revisit=True,allow_paid=True,calls=3)
-        self.remote.getresponse.return_value = base.http.reply(base.http.response(
-            choice(base.NEED)))
+        self.remote.getresponse.side_effect=lambda:base.http.reply(openai_reply(self.remote,choice(base.NEED)))
         self.assertEqual(self.wake(),"ready")
         self.assertEqual(self.status()["revisit_at"],0)
         for delay in (29,2,31,31):
@@ -223,14 +223,14 @@ class Revisit(TestCase):
         # Each string was formerly treated differently by incidental English
         # parsing. They now all require the same explicit object.
         for count,purpose in enumerate(("none","N/A","No follow-up","ไม่มีการติดตาม"),1):
-            self.remote.getresponse.return_value=base.http.reply(base.http.response(choice(purpose=purpose,minutes=30)))
+            self.remote.getresponse.side_effect=lambda:base.http.reply(openai_reply(self.remote,choice(purpose=purpose,minutes=30)))
             self.assertEqual(self.wake(),"ready")
             self.assertEqual(self.status()["revisit_at"],self.now+1800)
             self.assertEqual(self.remote.request.call_count,count)
             self.now+=1799
             self.assertEqual(self.wake(),"waiting")
             self.now+=1
-        self.remote.getresponse.return_value=base.http.reply(base.http.response(choice()))
+        self.remote.getresponse.side_effect=lambda:base.http.reply(openai_reply(self.remote,choice()))
         self.assertEqual(self.wake(),"completed")
         self.assertEqual(self.status()["revisit_at"],0)
         self.now+=86400
@@ -287,8 +287,8 @@ class Revisit(TestCase):
     def test_task_grammar_and_new_commitment_take_priority(self):
         self.need()
         self.schedule(peers.decision("volunteer","I'll check both profiles."))
-        schema = json.loads(self.local.request.call_args.kwargs["body"])["response_format"]["schema"]
-        for branch in schema["anyOf"]:
+        schema=board_functions(self.local)["board_action"]
+        for branch in (schema,):
             self.assertEqual(set(branch["required"]),set(branch["properties"]))
             null,followup=branch["properties"]["revisit"]["anyOf"]
             self.assertEqual(null,{"type":"null"})
@@ -404,11 +404,12 @@ class Revisit(TestCase):
     def test_paid_strict_schema_and_unconfirmed_receipt_never_repeat(self):
         self.grant(paid=True)
         self.approve(revisit=True,allow_paid=True,calls=4)
-        self.remote.getresponse.return_value = base.http.reply(base.http.response(choice(minutes=30,purpose=PURPOSE)))
+        self.remote.getresponse.side_effect=lambda:base.http.reply(openai_reply(self.remote,choice(minutes=30,purpose=PURPOSE)))
         self.assertEqual(self.wake(),"ready")
-        fmt = json.loads(self.remote.request.call_args.kwargs["body"])["text"]["format"]
+        tools=json.loads(self.remote.request.call_args.kwargs["body"])["tools"]
+        fmt=next(t for t in tools if t["name"]=="schedule_revisit")
         self.assertTrue(fmt["strict"])
-        self.assertEqual(set(fmt["schema"]["required"]),set(choice()))
+        self.assertEqual(set(fmt["parameters"]["required"]),{"purpose","minutes"})
         self.now += 1800
         self.remote.getresponse.side_effect = TimeoutError
         self.assertEqual(self.wake(),"unknown")
@@ -426,7 +427,7 @@ class Revisit(TestCase):
         self.now += 1800
         case.search()
         self.assertEqual(case.wake(),"ready")
-        self.assertEqual(case.model.call_args.kwargs["schema"]["required"],["action","reason"])
+        self.assertEqual(actual_functions(case.model.call_args.kwargs)["restrict_resource"]["required"],["target","reason"])
         self.assertNotIn(PURPOSE,str(case.model.call_args))
         self.assertEqual(case.wake(choice()),"ready")
         self.assertEqual(json.loads(case.model.call_args.args[1])["personal_reminder"],PURPOSE)

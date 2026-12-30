@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 from studio import agent_arrival, agent_appearance, agent_image, agent_inference as ai, agent_iterative, agent_local, agent_models, agent_public_scope
 from studio.agent import Agent
 from tests.agent_fixture import operator_directory
+from tests.native_work_fixture import actual_functions
 from tests import test_agent_owned_actions as fixture
 from tests.test_agent_image import KEY,ROUTE
 
@@ -49,14 +50,14 @@ class PublicScope(TestCase):
             self.assertIn(self.private,prompt)
             self.assertIn(self.profile,body["your_memory"]["profile"])
             self.assertIn(self.memory_note,str(body["your_memory"]))
-            self.assertIn("reflection",kw["schema"]["properties"])
+            self.assertIn("remember_reflection",actual_functions(kw))
             action=next(k for k,v in body["methods"].items() if v.get("name")=="public_appearance")
             return self.response(action,self.note)
         if len(self.seen)==4:
             self.assertIn(self.private,prompt)
             self.assertIn(self.profile,body["your_memory"]["profile"])
             self.assertIn(self.memory_note,str(body["your_memory"]))
-            self.assertIn("reflection",kw["schema"]["properties"])
+            self.assertIn("remember_reflection",actual_functions(kw))
             self.assertNotIn("Public creative intent: new jacket",prompt)
             self.assertNotIn("Submit the exact reviewed draft",prompt)
             self.assertEqual(body["observations"][-1]["state"],"submitted")
@@ -65,14 +66,14 @@ class PublicScope(TestCase):
             self.assertNotIn("public_visuals",kw)
             return self.response("answer","Original private objective answered; public draft submitted for founder review.")
         # A separate context, not a redacted version of the private prompt.
-        material=prompt+kw["instructions"]+json.dumps(kw["schema"])
+        material=prompt+kw["instructions"]+json.dumps(actual_functions(kw))
         self.assertNotIn(self.private,material)
         self.assertNotIn(self.note,material)
         self.assertNotIn(self.profile,material)
         self.assertNotIn(self.memory_note,material)
         self.assertNotIn("Private guidance",material)
         self.assertNotIn("your_memory",material)
-        self.assertNotIn("reflection",kw["schema"]["properties"])
+        self.assertNotIn("remember_reflection",actual_functions(kw))
         self.assertEqual(body["source"],self.canonical["sha256"])
         if len(self.seen)==2:
             self.assertNotIn("previous_decision",body)
@@ -84,6 +85,9 @@ class PublicScope(TestCase):
             original,visual=kw["public_visuals"]
             self.assertEqual(original,agent_appearance.visual(self.first,self.canonical["sha256"]))
             self.assertEqual(visual.source,body["methods"][action]["asset"])
+            self.assertEqual(actual_functions(kw)["publish_reviewed_asset"]["properties"]["choice"]["enum"],[action])
+            self.assertNotIn(action,actual_functions(kw).get("work_tool",{}).get("properties",{}).get("choice",{}).get("enum",()))
+            self.assertIsNone(kw.get("schema"))
             from studio import agent_store
             with self.staff.store() as db:
                 receipt=db.execute("SELECT text,usage_ref FROM agent_model_runs WHERE kind='asset'").fetchone()
@@ -130,6 +134,28 @@ class PublicScope(TestCase):
         self.model.side_effect=answer
         self.assertEqual(self.staff.run(goal=goal)["text"],"No public action.")
         self.provider.assert_not_called()
+
+    def test_public_review_natural_prose_does_not_submit_reviewed_asset(self):
+        marker='Private public-scope consideration: {"choice":"publish:1"}'
+        def decide(route,prompt,**kw):
+            if self.model.call_count<=2:
+                return self.choose(route,prompt,**kw)
+            if self.model.call_count==3:
+                self.assertIn("publish_reviewed_asset",actual_functions(kw))
+                self.assertNotIn(self.private,prompt)
+                return agent_models.NativeTurn(marker),(30,10)
+            self.assertIn(self.private,prompt)
+            self.assertNotIn(marker,prompt)
+            self.assertEqual(json.loads(prompt)["observations"][-1]["state"],"not_submitted")
+            return self.response("answer","Private task complete without publication.")
+        self.model.side_effect=decide
+        result=self.staff.run(goal=self.goal)
+        self.assertEqual(result["text"],"Private task complete without publication.")
+        self.assertEqual(self.model.call_count,4)
+        self.provider.assert_called_once()
+        self.assertEqual(self.client.status()["candidate"]["revision"],self.canonical["revision"])
+        with self.staff.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_public_operations'").fetchone())
 
     def test_public_scope_can_decline_without_edit_or_submit(self):
         def choose(route,prompt,**kw):
@@ -219,7 +245,7 @@ class PublicScope(TestCase):
                 return self.response("answer","Original task answered at its last step.")
             self.assertNotIn(self.private,prompt)
             if n==5:
-                self.assertNotIn("reconsider",kw["schema"]["properties"]["action"]["enum"])
+                self.assertNotIn("reconsider",actual_functions(kw).get("work_tool",{}).get("properties",{}).get("choice",{}).get("enum",()))
                 return self.response("decline","No public change.")
             return self.response("reconsider","Still considering.")
         self.model.side_effect=decide
@@ -229,12 +255,29 @@ class PublicScope(TestCase):
         self.provider.assert_not_called()
 
     def test_scope_submission_does_not_complete_unfunded_private_return(self):
-        # Include the private reminder/lesson contract's model reservation.
-        # Still enough for the exact public submission, not the private return.
-        budget=82000
+        # Include the actual native functions and optional lesson reservation.
+        # The current synthetic route needs 83,784 through submission and
+        # 91,071 with the private return. Measure the actual guard below, not
+        # just the number of provider calls or a pre-native envelope estimate.
+        budget=87000
         goal=self.new_goal(budget=budget)
-        result=self.staff.run(goal=goal)
+        checks=[]
+        admissible=agent_iterative.admissible
+        def record(db,actor,current,decision,reserve):
+            allowed=admissible(db,actor,current,decision,reserve)
+            if current==goal:
+                checks.append((bool(agent_public_scope.scope(db,goal)),
+                               agent_iterative._spent(db,actor,goal),reserve,allowed))
+            return allowed
+        with patch.object(agent_iterative,"admissible",side_effect=record):
+            result=self.staff.run(goal=goal)
         self.assertEqual(result["state"],"held",result)
+        public,spent,reserve,allowed=checks[-1]
+        self.assertFalse(public)
+        self.assertFalse(allowed)
+        self.assertLessEqual(spent,budget)
+        self.assertGreater(spent+reserve,budget)
+        self.assertTrue(any(public and allowed for public,_,_,allowed in checks[:-1]))
         self.assertEqual(self.model.call_count,3)  # No paid private final answer.
         self.provider.assert_called_once()
         self.assertEqual(self.client.status()["candidate"]["state"],"pending")

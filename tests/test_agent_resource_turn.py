@@ -6,6 +6,8 @@ from unittest.mock import patch
 from studio import agent_cloud, agent_hiring, agent_inference, agent_models, agent_placement
 from studio import org_store, org_team_plan
 from tests import strict_schema
+from tests.native_mail_fixture import native_mail_fixture
+from tests.native_work_fixture import actual_functions
 from tests import test_agent_host as hosts, test_agent_hiring as team
 from tests.independent_fixtures import place
 
@@ -36,24 +38,31 @@ class Resources(TestCase):
         self.placement = None
         self.read = ""
         self.selector = ""
+        self.intermediate_text=""
 
     def model_answer(self, route, prompt, *args, **kw):
         body = json.loads(prompt)
         self.calls.append(body)
-        strict_schema.check(kw["schema"])
         if "applications" in body:
+            # Separate placement adapter; the owner resource turn is native.
             response = dict(placements=self.placement(body["applications"]))
-        elif "resources" in body:
-            method = next(row for row in body["resources"] if row["method"]==self.method)
-            response = dict(action=method["key"],text="Coordinate the release.",arguments=self.args or "{}")
-        elif "receipt" in body:
-            response = dict(text=self.result)
-        else:
-            if self.read and "lookup" not in body:
-                response = dict(action=self.read, text="")
-            else:
-                response = dict(action="resources", text=self.selector)
-        return json.dumps(response), (60,35)
+            if kw["schema"]:
+                strict_schema.check(kw["schema"])
+                return json.dumps(response),(60,35)
+            from tests.native_work_fixture import native_fixture
+            return native_fixture((json.dumps(response),(60,35)),kw)
+        self.assertIsNone(kw["schema"])
+        for schema in actual_functions(kw).values():
+            strict_schema.check(schema)
+        if "resources" in body:
+            method=next(row for row in body["resources"] if row["method"]==self.method)
+            arguments=self.args if isinstance(self.args,str) else json.dumps(self.args or {})
+            return agent_models.NativeTurn(self.intermediate_text,dict(id="resource-operation",name="use_resource",
+                arguments=dict(choice=method["key"],purpose="Coordinate the release.",arguments_json=arguments))),(60,35)
+        if "receipt" in body:
+            return (agent_models.NativeTurn(self.result) if actual_functions(kw) else self.result),(60,35)
+        action,text=(self.read,"") if self.read and "lookup" not in body else ("resources",self.selector)
+        return native_mail_fixture((json.dumps(dict(action=action,text=text)),(60,35)),kw)
 
     def ask(self, text):
         with self.f.db() as db:
@@ -70,7 +79,7 @@ class Resources(TestCase):
             return [r[0] for r in db.execute("SELECT body FROM org_events WHERE member_id='coordinator' "
                                              "AND kind='progress' AND reply_to IS NOT NULL ORDER BY id")]
 
-    def test_new_local_source_in_report_not_service_arguments_and_stale_reply_held(self):
+    def test_new_local_source_in_private_decisions_not_service_arguments_and_stale_reply_held(self):
         from tests.received_speech_fixture import received,SPEECH
         self.h.sweep()
         self.f.agent.memory(enabled=True)
@@ -78,7 +87,8 @@ class Resources(TestCase):
         self.assertEqual(self.wake(),"ready")
         source=received(self.f.agent)
         self.assertEqual(self.wake(),"waiting")
-        self.assertNotIn(SPEECH,str(self.calls[-1]))
+        self.assertIn(SPEECH,str(self.calls[-1]["your_memory"]))
+        self.assertNotIn(SPEECH,str(self.f.sent))
         self.assertEqual(self.h.sweep(),"completed")
         original=agent_inference.infer
         def infer(*args,**kwargs):
@@ -95,6 +105,79 @@ class Resources(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0],1)
         with self.f.agent.store() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM agent_pending_insights").fetchone()[0],0)
+
+    def test_native_resource_own_text_is_private_continuation_not_operation_input(self):
+        self.assertEqual(self.h.sweep(),"idle")
+        self.intermediate_text=prose="I'll check the available capacity before reporting."
+        self.ask("Can we take on a few more people?")
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.h.sweep(),"completed")
+        self.assertEqual(self.wake(),"completed")
+        prior=self.calls[-1]["previous_action_text"]
+        self.assertTrue(prior["source_id"].startswith("model:mail-"))
+        self.assertEqual(prior,dict(speaker="you",basis="your past words only",text=prose,source_id=prior["source_id"]))
+        self.assertEqual(str(self.calls[-1]).count(prose),1)
+        self.assertNotIn(prose,str(self.f.sent))
+        self.assertEqual(self.answers(),[self.result])
+        self.assertTrue(any(row.get("source_kind")=="authored_text" and prose in row["text"]
+                           for row in self.f.agent.history("available capacity")["personal"]["items"]))
+
+    def _forget_during_connection(self, *, keep_other):
+        from studio import agent_local, agent_memory, agent_observation_turn
+        from studio.agent import Agent
+
+        self.assertEqual(self.h.sweep(), "idle")
+        self.f.agent.memory(enabled=True)
+        if keep_other:
+            with self.f.agent.store(write=True) as db:
+                self.assertTrue(agent_memory._remember(db, "independent", "personal",
+                    dict(topic="Available capacity", insight="Check the current roster first.",
+                         importance=2, summary="", parents=[], origins={}), agent_local.now()))
+        event = self.ask("How much capacity is still available?")
+        prepared = []
+
+        def model(route, prompt, **kw):
+            body = json.loads(prompt)
+            if "resources" in body:
+                reminders = body["your_memory"]["reminders"]
+                fields = actual_functions(kw)["remember_reflection"]["properties"]
+                prepared.append(([r["number"] for r in reminders], fields))
+                if len(prepared) == 1:
+                    worker = Agent(self.f.agent.path)
+                    with worker.store() as db:
+                        ident = next(r["id"] for r in agent_observation_turn.iter_observations(
+                            db, worker, ["studio_chat"]) if r["source_id"] == event)
+                    worker.consume_observations([ident], retain=False)
+            kw["before_post"]()
+            if "resources" in body or "receipt" in body:
+                return self.model_answer(route, prompt, **kw)
+            fields = actual_functions(kw)["remember_reflection"]["properties"]
+            draft = dict(topic="Available capacity", insight="Take a fresh measurement.",
+                         importance="high", summary="", feeling="", performance=None, used=[], replaces=0)
+            calls = (dict(id="list", name="list_resources", arguments={}),
+                     dict(id="learn", name="remember_reflection", arguments={k:draft[k] for k in fields}))
+            return agent_models.NativeTurn("I will check.", calls), (60, 35)
+
+        self.model.side_effect = model
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(self.wake(), "waiting")
+        original, rebuilt = prepared
+        visible, fields = rebuilt
+        self.assertEqual(original[0], [1, 2] if keep_other else [1])
+        self.assertEqual(visible, [2] if keep_other else [])
+        self.assertEqual(fields.get("used", {}).get("items", {}).get("enum", []), visible)
+        self.assertEqual(fields.get("replaces", {}).get("enum"), [0, 2] if keep_other else None)
+        self.assertEqual("used" in fields, keep_other)
+        self.assertEqual(self.h.sweep(), "completed")
+        self.assertEqual(self.wake(), "completed")
+        self.assertEqual(self.answers(), [self.result])
+
+    def test_rebuilt_request_preserves_the_surviving_reminder_number(self):
+        self._forget_during_connection(keep_other=True)
+
+    def test_rebuilt_request_omits_empty_reminder_choices(self):
+        self._forget_during_connection(keep_other=False)
 
     def test_current_capacity_reply_across_cold_starts(self):
         self.assertEqual(self.h.sweep(),"idle")
@@ -275,7 +358,7 @@ class Resources(TestCase):
         self.assertEqual(self.wake(), "held")
         self.ask("Which month follows March?")
         self.model.side_effect = None
-        self.model.return_value = json.dumps(dict(action="answer", text="April.")), (38, 4)
+        self.model.return_value = agent_models.NativeTurn("April."), (38, 4)
         self.assertEqual(self.wake(), "completed")
         self.assertEqual(self.answers(), ["April."])
         self.assertEqual(self.model.call_count, 3)
@@ -331,7 +414,11 @@ class Resources(TestCase):
         self.assertEqual(self.wake(),"waiting")
         self.assertEqual(len(self.calls),3)
         self.assertNotIn("lookup",self.calls[2])
-        self.assertNotIn(secret,str(self.calls[2]))
+        self.assertIn(secret,str(self.calls[2]["your_memory"]))
+        self.assertNotIn(secret,str({k:v for k,v in self.calls[2].items() if k!="your_memory"}))
+        submitted = [r["data"] for r in self.f.sent if r["data"].get("action")=="host_request"]
+        self.assertEqual(len(submitted),1)
+        self.assertNotIn(secret,str(submitted))
         self.assertEqual(self.h.sweep(),"completed")
         self.assertEqual(self.wake(),"completed")
         self.assertEqual(self.calls[3]["receipt"]["response"]["remaining"],2)
@@ -405,6 +492,50 @@ class Resources(TestCase):
         self.assertEqual(self.wake(),"completed")
         self.assertIn("22,000",self.answers()[0])
         self.assertFalse([r for r in self.f.sent if r["data"].get("action")=="host_request"])
+
+    def _reopen_rejected_operation(self, words):
+        from studio import agent_arrival, agent_resource_turn
+        from studio.agent import Agent
+        self.h.sweep()
+        self.intermediate_text = words
+        self.method = "launch_workers"
+        self.args = {"people":[{"introduction":"x"*1190}]*19}
+        self.ask("Set up the team.")
+        self.assertEqual(self.wake(),"ready")
+        advance = agent_resource_turn.advance
+        captured = []
+        def interrupt(agent, transport, task, choice, options, request, **kwargs):
+            captured.append((request,advance(agent,transport,task,choice,options,request,**kwargs)))
+            raise agent_arrival.Superseded()
+        with patch.object(agent_resource_turn,"advance",interrupt):
+            self.assertEqual(self.wake(),"busy")
+        (request,notice), = captured
+        self.assertIn("22,000",notice["text"])
+        reopened = Agent(self.f.agent.path)
+        with reopened.store() as db:
+            receipt = agent_inference.receipt(db,reopened.actor,request)
+        self.assertEqual(receipt["text"],words)
+        self.assertNotIn("x"*1190,str(receipt))
+        history = reopened.open_observations(["model:"+request])
+        self.assertNotIn("22,000",str(history))
+        if words:
+            self.assertIn(words,str(history))
+        calls = self.model.call_count
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.model.call_count,calls)
+        self.assertEqual(self.answers(),["Request not submitted. Inputs exceeded 22,000 bytes."])
+        self.assertEqual(self.answers(),[notice["text"]])
+        sent, = Agent(reopened.path).history("22,000")["personal"]["items"]
+        self.assertEqual((sent["source"],sent["direction"],sent["audience"]),
+                         ("studio_chat","outgoing","direct"))
+        self.assertEqual(sent["text"].splitlines()[-1],notice["text"])
+        self.assertFalse([r for r in self.f.sent if r["data"].get("action")=="host_request"])
+
+    def test_rejected_operation_without_words_does_not_invent_own_text(self):
+        self._reopen_rejected_operation("")
+
+    def test_rejected_operation_preserves_own_words_across_restart(self):
+        self._reopen_rejected_operation("I am checking the current draft.")
 
     def test_role_planning_without_starting_anyone(self):
         self.ask("I am thinking of adding a lab, put that in the plan for later.")

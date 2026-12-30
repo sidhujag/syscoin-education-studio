@@ -7,14 +7,19 @@ from unittest.mock import patch
 from studio.agent import Agent
 from tests import test_agent_channel_media as channel, test_agent_decisions as decisions
 from tests import test_agent_initiative as board, provider_fixtures as http
+from tests.native_work_fixture import openai_reply
 
 
 NOTE = "Your recorded model usage by request start."
 HOUR = "1h 1 request, 93 in/17 out tokens, $0.000742"
 
 
-def billed(value):
-    return http.reply(http.response(value, usage=dict(input_tokens=93, output_tokens=17, cost_micros=742)))
+def billed(connection,value):
+    def respond():
+        doc=openai_reply(connection,value)
+        doc["usage"]=dict(input_tokens=93, output_tokens=17, cost_micros=742)
+        return http.reply(doc)
+    return respond
 
 
 class Feedback(TestCase):
@@ -29,7 +34,7 @@ class Feedback(TestCase):
         self.enterContext(patch.dict(os.environ, DECISION_MODEL="synthetic-decision-credential"))
         f.grant(route=decisions.OPENAI, key_env="DECISION_MODEL", payer="private-builder",
                 budget_micros=100000, input_rate=10, output_rate=5, efforts=["low"])
-        f.remote.getresponse.return_value = billed(dict(action="answer", text="stdio", next="keep"))
+        f.remote.getresponse.side_effect = billed(f.remote,dict(action="answer", text="stdio", next="keep"))
         goal = f.a.goal(decisions.OBJECTIVE, text=decisions.LOG)
         self.assertEqual(f.a.run(goal=goal, route=decisions.OPENAI, decide=True)["state"], "completed")
         cold = Agent(f.a.path)
@@ -62,7 +67,7 @@ class Feedback(TestCase):
         f = self.fixture(board.Initiative)
         f.grant(paid=True)
         f.approve(allow_paid=True, calls=3)  # A third call is available if the worker retries.
-        f.remote.getresponse.return_value = billed(board.NEED)
+        f.remote.getresponse.side_effect = billed(f.remote,board.NEED)
         self.assertEqual(f.wake(), "ready")
         need, = f.b.sync()["records"]
         f.grant(1)
@@ -70,7 +75,7 @@ class Feedback(TestCase):
         f.answer(dict(board.IDEA, action="contribute_" + str(need["id"])))
         self.assertEqual(f.wake(1), "ready")
         before = f.b.sync()["records"]
-        f.remote.getresponse.return_value = billed(dict(board.IDEA, text=text))
+        f.remote.getresponse.side_effect = billed(f.remote,dict(board.IDEA, text=text))
         self.assertEqual(f.wake(), "ready")
         self.assertIn(HOUR, json.loads(f.remote.request.call_args.kwargs["body"])["instructions"])
         self.assertEqual([f.wake(), f.wake()], ["waiting", "waiting"])

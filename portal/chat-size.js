@@ -300,15 +300,23 @@ function compactTools(modal){
     if(!event.relatedTarget&&!el.getClientRects().length)queueMicrotask(()=>transfer(el));
   });
   modal.addEventListener("close",()=>{last=null;motion.reset();close(false);});
-  const size=new ResizeObserver(()=>{
-    if(!more.clientWidth)close(false);
-    else fitTools();
-    const active=document.activeElement;
-    if(active===more||tools.contains(active))transfer(active);
+  // Fitting the popup can resize the row being observed. Apply the new
+  // geometry outside observer delivery, using the current reader and focus.
+  let pendingFit=null;
+  function refit(){
+    pendingFit=null;
+    if(!open())return;
+    fitTools();
     // Reflow can clip the same focused tool without another focus event.
     // Follow it locally unless the reader has deliberately moved away.
     const target=currentTool();
     if(target&&!motion.focused())revealTool(target);
+  }
+  const size=new ResizeObserver(()=>{
+    if(!more.clientWidth)close(false);
+    const active=document.activeElement;
+    if(active===more||tools.contains(active))transfer(active);
+    if(open()&&pendingFit===null)pendingFit=requestAnimationFrame(refit);
   });
   for(const el of [more,more.closest(".chat-head"),tools,modal])size.observe(el);
 }

@@ -114,7 +114,8 @@ class PrivateAudience(TestCase):
                 prior=dict(pin,labels=[],rows=old_rows,view=old_view)
                 self.assertEqual(agent_recall.restore_page(db,a,selector,prior),old)
                 prior.pop("labels")
-                self.assertEqual(agent_recall.restore_page(db,a,selector,prior),old)
+                with self.assertRaises(ValueError):
+                    agent_recall.restore_page(db,a,selector,prior)
         with a.store(write=True) as db:
             db.execute("DELETE FROM memories WHERE id=?",(self.note,))
         with a.store() as db:

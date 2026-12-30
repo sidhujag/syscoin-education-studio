@@ -193,7 +193,8 @@ class ConversationIdentity(TestCase):
                 with patch.object(recall,"_BUDGET",limit):
                     self.assertEqual(recall.restore_page(db,self.agent,selector,old_pin),old)
                     del old_pin["labels"]
-                    self.assertEqual(recall.restore_page(db,self.agent,selector,old_pin),old)
+                    with self.assertRaises(ValueError):
+                        recall.restore_page(db,self.agent,selector,old_pin)
                     with self.assertRaises(ValueError):
                         recall.restore_page(db,self.agent,selector,pin)
                     rows=[]

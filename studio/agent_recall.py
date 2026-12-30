@@ -12,7 +12,6 @@ from . import agent_store, client_terms
 _BUDGET = 9000
 _FIELD = 1000
 _RANKING = 6
-_IDENTIFIER_RANKING = 5
 _NOTE_STOPS = "。！？।॥؟"
 _NOTE_TERMINATORS = re.compile(rf"[{_NOTE_STOPS}]+")
 # Match explicit credential assignments, including those shorter than the
@@ -365,14 +364,14 @@ def _note_sentences(text):
         yield text[start:]
 
 
-def _snippet(text, terms, identifiers=(), *, soft=(), direct_note=False, legacy_excerpt=False):
+def _snippet(text, terms, identifiers=(), *, soft=(), direct_note=False):
     if len(text.encode()) <= _FIELD:
         return text
     # Keep qualifications, abbreviations, signs and quantities intact. Include
     # adjacent sentences, especially short amendments following a matched fact.
     parts = [s.strip() for line in text.splitlines() for s in client_terms._sentences(line) if s.strip()]
     excerpt = _excerpt(parts, terms, identifiers, soft)
-    if (direct_note and (not excerpt or (identifiers or soft) and not legacy_excerpt)
+    if (direct_note and (not excerpt or identifiers or soft)
             and any(stop in text for stop in _NOTE_STOPS)):
         # Skipping an oversized paragraph can leave a weaker line. Compare
         # complete, readable excerpts and keep the original on ties.
@@ -413,10 +412,9 @@ def _excerpt(parts, terms, identifiers=(), soft=(), *, readable=False):
     return excerpt
 
 
-def _snippets(source, fields, terms, identifiers=(), *, soft=(), legacy_excerpt=False):
+def _snippets(source, fields, terms, identifiers=(), *, soft=()):
     direct = source in ("note", "transferred note")
-    return tuple(_snippet(field, terms, identifiers=identifiers, soft=soft, direct_note=direct,
-                          legacy_excerpt=legacy_excerpt) for field in fields)
+    return tuple(_snippet(field, terms, identifiers=identifiers, soft=soft, direct_note=direct) for field in fields)
 
 
 def _literal_window(text,terms,*,normalized=True):
@@ -445,8 +443,8 @@ def _literal_window(text,terms,*,normalized=True):
     return ""
 
 
-def _ranked_parts(source,fields,terms,identifiers,soft,meta,*,legacy_excerpt=False):
-    parts=_snippets(source,fields,terms,identifiers,soft=soft,legacy_excerpt=legacy_excerpt)
+def _ranked_parts(source,fields,terms,identifiers,soft,meta):
+    parts=_snippets(source,fields,terms,identifiers,soft=soft)
     attribution=_attribution(meta) if terms else ""
     if any(parts) and (not terms or _score(parts,terms,identifiers,soft=soft,attribution=attribution)):
         return parts,False
@@ -961,21 +959,18 @@ def capture_page(db,agent,selector):
     return found,pin
 
 
-def restore_page(db,agent,selector,pin,*,legacy_offer=False):
-    """Read the exact selected IDs. A legacy excerpt requires the caller's whole-offer proof."""
+def restore_page(db,agent,selector,pin):
+    """Reopen the exact source and presentation recorded by capture_page."""
     selection(selector)
-    required={"binding","rows","truncated","cursor"}
-    if (not isinstance(pin,dict) or not required<=pin.keys() or pin.keys()-required-{"view","labels","ranking"}
-            or "ranking" in pin and (type(pin["ranking"]) is not int
-                                     or pin["ranking"] not in (4,_IDENTIFIER_RANKING,_RANKING) or "view" not in pin)
+    required={"binding","rows","truncated","cursor","view","labels"}
+    if (not isinstance(pin,dict) or not required<=pin.keys() or pin.keys()-required-{"ranking"}
+            or "ranking" in pin and (selector["open"] or pin["ranking"]!=_RANKING or type(pin["ranking"]) is not int)
             or pin["binding"]!=_history_binding(db,selector["query"],"")
             or type(pin["truncated"])is not bool or type(pin["cursor"])is not str
             or not isinstance(pin["rows"],list) or len(pin["rows"])>6):
         raise ValueError("Check the original local history selection.")
-    # Receipts before the presentation set had only the direction label.
-    # Do not add later derived metadata to an already chosen projection,
-    # even if all original sources still authorize it on a fresh page.
-    labels=pin.get("labels",["direction"])
+    # Do not add later derived metadata to an already chosen projection.
+    labels=pin["labels"]
     if (not isinstance(labels,list) or any(type(k) is not str or k not in _PRESENTATION_LABELS for k in labels)
             or labels!=sorted(set(labels))):
         raise ValueError("Check the original local history presentation.")
@@ -1019,49 +1014,35 @@ def restore_page(db,agent,selector,pin,*,legacy_offer=False):
         # This is receipt recovery, not a new ranked search. An unchanged
         # full source needs no current query match, and its original order
         # was already selected. A newly saved page binds the exact excerpt.
-        soft=set()
-        if pin.get("ranking")==_RANKING:
-            terms,identifiers,soft=client_terms._literal_query(selector["query"])
-        elif "ranking" in pin:
-            terms,identifiers=client_terms._query_words(selector["query"])
-        else:
-            terms,identifiers=_terms(selector["query"]),set()
+        terms,identifiers,soft=client_terms._literal_query(selector["query"])
         by_id={}
         for key,source,at,_,fields,meta in _sources(db,selector["query"],len(ids),agent,only=set(ids)):
-            # Version 4 split note sentences only when the first excerpt was empty.
-            if pin.get("ranking")==_RANKING:
-                parts,_=_ranked_parts(source,fields,terms,identifiers,soft,meta)
-            else:
-                # Earlier pins selected this exact source, not a fresh query
-                # match. Reconstruct only their original excerpt rules.
-                parts=_snippets(source,fields,terms,identifiers,soft=soft,legacy_excerpt=pin.get("ranking")==4)
+            parts,_=_ranked_parts(source,fields,terms,identifiers,soft,meta)
             if not any(parts):
                 raise ValueError("A selected local memory changed.")
             record=_record(key,source,at,parts,meta)
             if parts!=fields:
-                if "view" not in pin and selector["query"] and not legacy_offer:
-                    # Direct history and mail recovery cannot prove an old
-                    # query-dependent projection without its saved digest.
-                    raise ValueError("Reopen the selected local excerpt.")
                 record["excerpt"]=True
             by_id[key]=record
+        if ("ranking" in pin)!=any(record.get("excerpt") for record in by_id.values()):
+            raise ValueError("Check the original local history selection.")
     if set(by_id)!=set(ids):
         raise ValueError("A selected local memory changed.")
     def presented(record):
         fields=_page_fields(record,selector)
         return {k:v for k,v in record.items() if k not in fields or k in labels}
     result=dict(items=[presented(by_id[key]) for key in ids],truncated=pin["truncated"])
-    if "labels" in pin and _page_labels(result,selector)!=labels:
+    if _page_labels(result,selector)!=labels:
         raise ValueError("A selected local history presentation changed.")
     if pin["cursor"]:
         if not selector["open"]:
-            _before(pin["binding"],pin["cursor"],legacy=True)
+            _before(pin["binding"],pin["cursor"])
         result["cursor"]=pin["cursor"]
     # A pinned observation can become considered between capture and replay.
     # JSON false costs one byte more than true. Preserve the exact selected
     # range without relaxing the budget for any new page or source text.
-    growth=sum(row.get("pending") is False for row in result["items"]) if "view" in pin else 0
-    if len(agent_store.encode(result).encode())>_BUDGET+growth or ("view" in pin and
+    growth=sum(row.get("pending") is False for row in result["items"])
+    if (len(agent_store.encode(result).encode())>_BUDGET+growth or
             agent_store.digest([_record_stamp(row) for row in result["items"]])!=pin["view"]):
         raise ValueError("A selected local memory changed.")
     return result
@@ -1095,17 +1076,16 @@ def _history_binding(db, query, exclude):
     return agent_store.digest([identity,actor,list(seat) if seat else None,mail,query.strip(),exclude])
 
 
-def _cursor(binding,rank,*,version=_RANKING):
-    return f"mem{version}_"+base64.urlsafe_b64encode(agent_store.encode([binding,list(rank)]).encode()).decode().rstrip("=")
+def _cursor(binding,rank):
+    return f"mem{_RANKING}_"+base64.urlsafe_b64encode(agent_store.encode([binding,list(rank)]).encode()).decode().rstrip("=")
 
 
-def _before(binding,cursor,*,legacy=False,version=_RANKING):
+def _before(binding,cursor):
     if not cursor:
         return None
     try:
         if (type(cursor)is not str or len(cursor)>900
-                or not re.fullmatch(r"mem[123456]_[A-Za-z0-9_-]+",cursor)
-                or not legacy and not cursor.startswith(f"mem{version}_")):
+                or not re.fullmatch(rf"mem{_RANKING}_[A-Za-z0-9_-]+",cursor)):
             raise ValueError
         raw=cursor[5:]
         saved,rank=json.loads(base64.b64decode(raw+"="*(-len(raw)%4),altchars=b"-_",validate=True))
@@ -1113,7 +1093,7 @@ def _before(binding,cursor,*,legacy=False,version=_RANKING):
                 or any(type(rank[i]) is not int or rank[i]<0 for i in (0,3))
                 or type(rank[1]) is not int or type(rank[2]) is not bool
                 or not all(type(rank[i]) is str and 0<len(rank[i])<=128 for i in (4,5))
-                or _cursor(binding,rank,version=int(cursor[3]))!=cursor):
+                or _cursor(binding,rank)!=cursor):
             raise ValueError
         return tuple(rank)
     except (ValueError,TypeError,KeyError,binascii.Error,UnicodeError):
@@ -1129,10 +1109,9 @@ def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None):
         raise ValueError("Use a text query and a positive result limit.")
     query = query.strip()
     terms,identifiers,soft = client_terms._literal_query(query)
-    version = _RANKING
     result = dict(items=[], truncated=False)
     binding=_history_binding(db,query,exclude)
-    before=_before(binding,cursor,version=version)
+    before=_before(binding,cursor)
     if query and not terms:
         return result
 
@@ -1172,12 +1151,12 @@ def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None):
             result["truncated"] = True
         result["items"].append(item)
         # Reserve cursor bytes when more candidates are available.
-        trial=dict(result,cursor=_cursor(binding,rank,version=version))
+        trial=dict(result,cursor=_cursor(binding,rank))
         if len(agent_store.encode(trial).encode()) > _BUDGET:
             result["items"].pop()
             result["truncated"] = more = True
             break
         last=rank
     if more and last is not None:
-        result["cursor"]=_cursor(binding,last,version=version)
+        result["cursor"]=_cursor(binding,last)
     return result

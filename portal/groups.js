@@ -1,4 +1,4 @@
-import { $, node, text, setMemberName, memberRole, memberDisambiguators, identitySuffixes, authoredDisplayName, line, memberMatcher, elementPlacement, watchReaderScroll } from "./ui.js";
+import { $, node, text, setMemberName, memberRole, projectMemberLabels, identitySuffixes, authoredDisplayName, line, memberMatcher, elementPlacement, watchReaderScroll } from "./ui.js";
 
 export function groups({api,opened,refresh,state,allowed,session,updated=refresh,confirmPeople}){
   const dialog=$("group-picker"),search=$("group-find"),title=$("group-name");
@@ -6,7 +6,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
   const panel=$("people-form"),humans=$("group-humans"),person=$("people-name"),email=$("people-email");
   const confirm=$("people-confirm"),copy=$("people-copy"),roster=$("people-list");
   const selected=new Set(),expanded=new Set();
-  let group,mode,pending,version,epoch=0,saving=false,people=[],reports;
+  let group,mode,pending,version,epoch=0,saving=false,people=[],reports,labelProjection;
   const controls=()=>Array.from($("group-form").querySelectorAll("input,button"));
   const editing=()=>panel&&!panel.hidden;
   const expired=()=>!(session?.()?.fresh_until*1000>Date.now());
@@ -216,7 +216,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     const term=search.value.trim();
     const peopleShown=people.filter(p=>mode==="remove"?group.members.includes(p.id):
       !group?.members.includes(p.id)||reports.has(p.id)).filter(memberMatcher(term));
-    const labels=memberDisambiguators(people);
+    const {labels}=labelProjection=projectMemberLabels(people,labelProjection);
     const content=peopleShown.slice(0,100).map(p=>{
       const row=node("div","contact"),label=node("label"),pick=node("input"),copy=node("span","copy");
       row.dataset.member=p.id;
@@ -265,11 +265,11 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     epoch++;dialog.close();saving=false;
     clearPeople();switchPanel(false);
     $("group-people").replaceChildren();title.value=search.value="";
-    people=[];selected.clear();expanded.clear();group=pending=reports=null;
+    people=[];labelProjection=undefined;selected.clear();expanded.clear();group=pending=reports=null;
   }
   function open(current,section){
     if(!allowed()||!state()||dialog.open)return;
-    epoch++;group=current;version=state().version;people=state().members;
+    epoch++;group=current;version=state().version;people=state().members;labelProjection=undefined;
     reports=new Map();
     for(const p of people){
       if(!p.manager_id)continue;

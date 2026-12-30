@@ -1,7 +1,7 @@
 """Workspace Apps directory. A listing, a grant and personal consent are separate."""
 from dataclasses import dataclass, field, replace
 from functools import cached_property
-from itertools import chain
+from itertools import chain, islice
 import json
 import os
 from pathlib import Path
@@ -422,8 +422,8 @@ class Directory:
                                     data.get("cursor", 0), semantic=semantic)
         # The full list remains searchable and paginated via filter=pinned.
         identity, prefs = self.principal(db, now, actor)
-        pins = [item.profile(preference=False) for app, row in prefs.items() if row["pinned"]
-                and (item := self.access(db, now, actor, app)) and item.prefs["pinned"]][:12]
+        pins = list(islice((item.profile(preference=False) for app, row in prefs.items() if row["pinned"]
+                           and (item := self.access(db, now, actor, app)) and item.prefs["pinned"]), 12))
         # A pin can also appear on this page. Compute one witness per
         # returned installation, after both bounded projections are chosen.
         self.preference_stamps(db, now, actor, chain(page["items"], pins))

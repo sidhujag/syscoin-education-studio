@@ -194,17 +194,76 @@ function follow(box,{mediaOnly=false,navigation=false}={}){
 function compactTools(modal){
   const more=$("chat-tools"),tools=$("chat-actions");
   const open=()=>more.getAttribute("aria-expanded")==="true";
-  let last;
+  const header=more.closest(".chat-head");
+  const fixed=()=>[...header.querySelectorAll(":scope > button,.chat-options > button")];
+  let last,lift=0;
+  const currentTool=()=>tools.contains(document.activeElement)&&document.activeElement.parentElement===tools&&
+    document.activeElement.matches("button")?document.activeElement:null;
+  const limit=()=>Math.max(0,tools.scrollWidth-tools.clientWidth);
+  const motion=watchReaderScroll({events:tools,focused:currentTool,horizontal:true,limit,
+    position:()=>tools.scrollLeft+(getComputedStyle(tools).direction==="rtl"?limit():0)});
+  function revealTool(target){
+    if(!open()||!target||target!==currentTool()||!limit())return;
+    const r=target.getBoundingClientRect(),box=tools.getBoundingClientRect();
+    const left=box.left+tools.clientLeft,right=left+tools.clientWidth;
+    const delta=r.left<left?Math.floor(r.left-left):r.right>right?Math.ceil(r.right-right):0;
+    if(delta)tools.scrollBy({left:delta,behavior:"instant"});
+  }
+  function setLift(next){
+    if(next===lift)return;
+    lift=next;
+    if(lift)tools.style.setProperty("--tools-lift",lift+"px");
+    else tools.style.removeProperty("--tools-lift");
+  }
+  // A locally enlarged tool row can be taller than the space below the
+  // header, even though it fits inside the dialog. Shift only this popup
+  // just far enough to fit, without scrolling the conversation underneath.
+  function fitTools(){
+    if(!open()||!more.clientWidth||!tools.clientHeight)return;
+    const scroll=tools.scrollLeft;
+    const measure=()=>{
+      const r=tools.getBoundingClientRect(),box=modal.getBoundingClientRect();
+      const top=Math.max(0,box.top+modal.clientTop),
+        bottom=Math.min(innerHeight,box.top+modal.clientTop+modal.clientHeight);
+      const needed=Math.max(0,Math.ceil(r.bottom+lift-bottom)),
+        room=Math.max(0,Math.floor(r.top+lift-top));
+      const next=Math.min(needed,room),edge=r.top+lift-next;
+      return {next,overlap:fixed().some(el=>el.clientWidth&&el.getBoundingClientRect().bottom>edge)};
+    };
+    // A lifted popup shares the header's vertical space. Align its fixed
+    // controls at the top once, and compact the row only if that still
+    // cannot fit. Recheck a compact row's preferred stacked size after
+    // reflow, but do not toggle an already fitted top-aligned header.
+    if(header.dataset.toolsFit==="row")header.dataset.toolsFit="top";
+    let fit=measure();
+    if(fit.next||fit.overlap){
+      if(header.dataset.toolsFit!=="top"){
+        header.dataset.toolsFit="top";
+        fit=measure();
+      }
+      if(fit.overlap){
+        header.dataset.toolsFit="row";
+        fit=measure();
+      }
+    }else if(header.hasAttribute("data-tools-fit")){
+      header.removeAttribute("data-tools-fit");
+      fit=measure();
+    }
+    setLift(fit.next);
+    if(tools.scrollLeft!==scroll)tools.scrollLeft=scroll;
+  }
   const close=restore=>{
     if(!open())return;
     if(restore)more.focus({preventScroll:true});
     more.setAttribute("aria-expanded","false");
+    setLift(0);header.removeAttribute("data-tools-fit");
   };
   more.onclick=()=>{
     if(open())close(true);
     else{
       more.focus({preventScroll:true});
       more.setAttribute("aria-expanded","true");
+      fitTools();
     }
   };
   // Return from secondary dialogs to the visible launcher. The original
@@ -214,7 +273,12 @@ function compactTools(modal){
     if(!more.contains(event.target))close(tools.contains(event.target));
   },true);
   modal.addEventListener("focusin",event=>{
-    if(tools.contains(event.target))last=event.target;
+    if(tools.contains(event.target)){
+      last=event.target;
+      // Native Tab can leave a partially clipped tool focused. Reveal only
+      // this new keyboard target inside the popup, not the outer chat.
+      if(last.matches("button:focus-visible"))revealTool(last);
+    }
     // WebKit focuses the dialog between a tap and its eventual click.
     else if(event.target!==more&&event.target!==modal)close(false);
   });
@@ -235,12 +299,26 @@ function compactTools(modal){
   for(const el of [more,...tools.children])el.addEventListener("blur",event=>{
     if(!event.relatedTarget&&!el.getClientRects().length)queueMicrotask(()=>transfer(el));
   });
-  modal.addEventListener("close",()=>{last=null;close(false);});
-  new ResizeObserver(()=>{
+  modal.addEventListener("close",()=>{last=null;motion.reset();close(false);});
+  // Fitting the popup can resize the row being observed. Apply the new
+  // geometry outside observer delivery, using the current reader and focus.
+  let pendingFit=null;
+  function refit(){
+    pendingFit=null;
+    if(!open())return;
+    fitTools();
+    // Reflow can clip the same focused tool without another focus event.
+    // Follow it locally unless the reader has deliberately moved away.
+    const target=currentTool();
+    if(target&&!motion.focused())revealTool(target);
+  }
+  const size=new ResizeObserver(()=>{
     if(!more.clientWidth)close(false);
     const active=document.activeElement;
     if(active===more||tools.contains(active))transfer(active);
-  }).observe(more);
+    if(open()&&pendingFit===null)pendingFit=requestAnimationFrame(refit);
+  });
+  for(const el of [more,more.closest(".chat-head"),tools,modal])size.observe(el);
 }
 
 export function sizeChat({resize}){

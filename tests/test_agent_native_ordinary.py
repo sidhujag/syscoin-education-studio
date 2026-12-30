@@ -154,6 +154,36 @@ class Ordinary(TestCase):
                         JOIN agent_model_steps s USING(actor,usage_ref) WHERE s.goal=? ORDER BY r.rowid""",(goal,)).fetchall()
                     self.assertEqual([tuple(r) for r in rows],[("failed",17,30,8,1),("completed",19,31,9,1)])
 
+    def test_source_revision_after_provider_settlement_cannot_complete_empty_work(self):
+        self.agent.memory(enabled=True)
+        goal=self.agent.goal("Review the original observation.",text="Observed facts.",
+                            loop=dict(route=ROUTE,effort="low",steps=2,budget_micros=0))
+        self.respond(lambda payload,functions:("",self.reflection(functions,"Old source","Retain original evidence.")))
+        original=ai.infer
+        settled=[]
+        def change_after_receipt(*args,**kw):
+            receipt=original(*args,**kw)
+            if not settled:
+                self.assertEqual(receipt["state"],"completed")
+                settled.append(receipt)
+                # A real local source/permission revision, after the paid
+                # response but before its work checkpoint commits.
+                self.agent.memory(profile="Use the corrected source profile.")
+            return receipt
+        with patch.object(ai,"infer",side_effect=change_after_receipt):
+            result=self.agent.run(goal=goal)
+            self.assertIn(result["state"],("held","help"))
+            cold=Agent(self.path)
+            self.assertIn(cold.run(goal=goal)["state"],("held","help"))
+        self.assertEqual(self.client.request.call_count,1)
+        self.assertNotIn("Retain original evidence.",str(cold.reflections()))
+        with cold.store() as db:
+            self.assertEqual([tuple(r) for r in db.execute("""SELECT r.state,r.inputs,r.outputs FROM agent_model_runs r
+                JOIN agent_model_steps s USING(actor,usage_ref) WHERE s.goal=?""",(goal,))],[("completed",30,8)])
+            row=db.execute("SELECT state,result FROM goals WHERE id=?",(goal,)).fetchone()
+            self.assertNotEqual(row["state"],"completed")
+            self.assertEqual(row["result"],"")
+
     def test_actual_reflection_alone_completes_choice_and_iteration(self):
         self.agent.memory(enabled=True)
         for driver in ("choice","iterative"):

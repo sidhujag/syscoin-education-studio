@@ -53561,6 +53561,37 @@ for(const [width,height,dir,forcedColors,colorScheme] of [[320,180,"ltr","none",
  assert.ok((await measure()).focus);assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Knowledge inline Evidence · native collapsed and expanded state at "+width,async t=>{
+  const {p,row,item,handlers,posts,terms,reads}=await libraryDesk(t,width);
+  delete item.task_key;item.source="https://example.invalid/reference";
+  await p.fill("#draft","Keep this draft.");await p.locator("#top-knowledge").press("Enter");await row.waitFor();
+  const evidence=row.getByRole("button",{name:"Evidence",exact:true}),source=row.getByRole("button",{name:"Source",exact:true}),inline=row.locator(".kb-inline");
+  const state=async expanded=>{
+    assert.equal(await row.getByRole("button",{name:"Evidence",exact:true,expanded}).count(),1);
+    assert.equal(await evidence.getAttribute("aria-expanded"),String(expanded));
+    assert.equal((await evidence.ariaSnapshot()).includes("[expanded]"),expanded);
+  };
+  await state(false);assert.equal(await source.getAttribute("aria-expanded"),null);
+  const initialReads=reads.filter(op=>op==="knowledge").length;
+  await evidence.press("Enter");await row.getByText("Restored the original balance.").waitFor();await state(true);
+  await evidence.press("Space");await state(false);assert.equal(await inline.textContent(),"");
+  const normal=handlers.knowledge,held=Promise.withResolvers();let hold=true;
+  handlers.knowledge=(...args)=>hold&&args[3].has("item")?held.promise:normal(...args);
+  await evidence.press("Enter");await inline.getByText("Opening…",{exact:true}).waitFor();await state(true);
+  hold=false;await source.press("Enter");await row.getByRole("link",{name:"Open source · example.invalid",exact:true}).waitFor();
+  await state(false);assert.equal(await source.getAttribute("aria-expanded"),"true");
+  held.resolve({item});await source.press("Space");assert.equal(await source.getAttribute("aria-expanded"),null);await state(false);
+  assert.equal(await inline.textContent(),"");
+  handlers.knowledge=(...args)=>args[3].has("item")?{status:503,error:"Unavailable."}:normal(...args);
+  await evidence.press("Enter");await inline.getByText("Couldn’t load this reference. Try again.",{exact:true}).waitFor();await state(false);
+  handlers.knowledge=normal;await evidence.press("Enter");await row.getByText("Restored the original balance.").waitFor();await state(true);
+  await row.locator(".kb-card").press("Enter");await p.locator("#knowledge-detail h3").waitFor();
+  assert.equal(await row.getByRole("button",{name:"Evidence",exact:true,includeHidden:true}).getAttribute("aria-expanded"),"false");await p.locator("#knowledge-back").press("Enter");await state(false);
+  assert.deepEqual(terms.filter(q=>q.item).map(q=>q.item),Array(4).fill(item.key));
+  assert.equal(reads.filter(op=>op==="knowledge").length,initialReads+6);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const mode of ["wheel reorder","wheel retire","wheel unchanged poll","stationary reorder","stationary retire","refocus reorder","refocus retire"])
 test(`Community passive viewport · ${mode} before polling at ${width}`,async t=>{
   const {p,projects,panel,summary,posts,reads}=await passiveCommunityRead(t,width);

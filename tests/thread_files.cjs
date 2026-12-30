@@ -223,6 +223,12 @@ test("Work opens only by explicit request, verifies message and revision before 
   f.work=query=>{assert.equal(query,"&item=update:42");return {message_id:42,work:{...work,body:"Approved <i>\nText"}};};
   await details.toggle(true);assert.equal(f.find("i"),undefined);await f.find(".shelf-save").click();
   assert.ok(f.measured.has(f.find(".shelf-document")));
+  const reader=f.find(".shelf-document");
+  for(const key of ["Home","End"]){
+    for(const flags of [{keyCode:229},{isComposing:true},{altKey:true},{ctrlKey:true},{metaKey:true},{shiftKey:true},{defaultPrevented:true}]){
+      reader.onkeydown({key,...flags,preventDefault(){assert.fail(`Reader intercepted ${key} ${JSON.stringify(flags)}`);}});
+    }
+  }
   assert.equal(f.saved[0][0],"work-3-v2.txt");assert.equal(await f.saved[0][1].text(),"Approved <i>\nText");
   await details.toggle(false);assert.equal(f.blobs.size,0);assert.equal(f.measured.size,0);
   const pending=Promise.withResolvers();

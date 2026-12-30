@@ -70,7 +70,7 @@ function workFile(row,item,request){
       // At either edge native Home/End can scroll the surrounding list
       // instead. Keep both keys in the text, including after a resize.
       reader.onkeydown=e=>{
-        if(e.defaultPrevented||e.isComposing||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
+        if(e.defaultPrevented||e.isComposing||e.keyCode===229||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
         if(e.key!=="Home"&&e.key!=="End")return;
         e.preventDefault();
         reader.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});

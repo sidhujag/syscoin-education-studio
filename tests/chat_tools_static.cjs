@@ -13,7 +13,7 @@ let browser;
 before(async()=>browser=await (nativeChromium?chromium:webkit).launch(nativeChromium?{executablePath:process.env.CHROME_PATH}:{}));
 after(()=>browser?.close());
 const layouts=[...([320,568,960].flatMap(width=>[1,2,3].map(scale=>[width,180,scale]))),
-  ...[320,568,960].map(width=>[width,118,3]),[960,118,1],[960,118,2]];
+  ...[320,568,960].map(width=>[width,118,3]),[960,118,1],[960,118,2],...[119,120,121].map(height=>[960,height,3])];
 for(const [width,height,scale] of layouts)for(const dir of ["ltr","rtl"])
 test(`Compact Chat tools ${width}px ${height}px ${scale}x ${dir}`,async t=>{
   const page=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:"block",reducedMotion:"reduce"});
@@ -25,7 +25,7 @@ test(`Compact Chat tools ${width}px ${height}px ${scale}x ${dir}`,async t=>{
     </style><dialog id="detail" class="channel-chat">${head}<div id="chat-body"><section id="chat"><div id="messages">Fictional conversation</div></section></div></dialog></html>`;
   await page.route("**/*",route=>{requests.push(route.request().url());return route.abort();});
   await page.setContent(html);
-  await page.evaluate(async ({ids,scale,chatSize})=>{
+  await page.evaluate(async ({ids,scale,chatSize,ui})=>{
     const d=document.querySelector("#detail"),more=document.querySelector("#chat-tools");
     document.querySelector("#person").textContent="Fictional channel";
     document.querySelector("#sector").textContent="Studio";
@@ -37,12 +37,17 @@ test(`Compact Chat tools ${width}px ${height}px ${scale}x ${dir}`,async t=>{
     const start=chatSize.indexOf("function compactTools(modal){");
     const end=chatSize.indexOf("export function sizeChat(",start);
     if(start<0||end<0)throw Error("Compact tools source boundary changed");
-    const compactTools=Function("$",chatSize.slice(start,end)+"\nreturn compactTools;")(id=>document.getElementById(id));
+    const readerStart=ui.indexOf("export function watchReaderScroll(");
+    const readerEnd=ui.indexOf("export function watchFocusedReader(",readerStart);
+    if(readerStart<0||readerEnd<0)throw Error("Reader source boundary changed");
+    const watchReaderScroll=Function(ui.slice(readerStart,readerEnd).replace("export function","function")+"\nreturn watchReaderScroll;")();
+    const compactTools=Function("$","watchReaderScroll",chatSize.slice(start,end)+"\nreturn compactTools;")(
+      id=>document.getElementById(id),watchReaderScroll);
     compactTools(d);d.showModal();
     // Open the real presentation-only launcher first, then independently
     // enlarge the named tools, exercising both open and size-change fitting.
     more.focus();
-  },{ids,scale,chatSize:source("chat-size.js")});
+  },{ids,scale,chatSize:source("chat-size.js"),ui:source("ui.js")});
   await page.keyboard.press("Enter");
   await page.evaluate(({ids,scale})=>{
     const nodes=ids.map(id=>document.getElementById(id)),sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
@@ -167,6 +172,30 @@ test(`Compact Chat tools ${width}px ${height}px ${scale}x ${dir}`,async t=>{
     // and the final (formerly clipped) tool in every other layout.
     if(scale===3&&(width===320||width===960&&height===118)||id===active.at(-1))await ink(id,await measure(id));
   }
+  // Wait for the actual viewport notification and two native rendering
+  // frames, not an assumed wall-clock delay or a successful assertion.
+  const settleViewport=async nextHeight=>{
+    await page.evaluate(()=>{
+      window.compactViewportSettled=false;
+      window.addEventListener("resize",()=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
+        window.compactViewportSettled=true;
+      })),{once:true});
+    });
+    await page.setViewportSize({width,height:nextHeight});
+    await page.waitForFunction(()=>window.compactViewportSettled===true,null,{timeout:10000});
+  };
+  if(width===960&&scale===3&&[119,120,121].includes(height)){
+    const id=active.at(-1);
+    await settleViewport(180);
+    const before=await measure(id);
+    assert.ok(before.full&&before.hit&&before.focus,JSON.stringify(before));
+    await settleViewport(118);
+    const after=await measure(id);
+    assert.ok(after.full&&after.hit&&after.focus,JSON.stringify({before,after}));
+    assert.deepEqual(after.outer,before.outer);
+    await settleViewport(height);
+    await repeat(id);
+  }
   const last=await measure(active.at(-1));
   if(last.overflow>1){
     // A deliberate horizontal reader move while the last tool owns focus
@@ -183,6 +212,14 @@ test(`Compact Chat tools ${width}px ${height}px ${scale}x ${dir}`,async t=>{
     const settled=await measure(active.at(-1));
     assert.ok(Math.abs(settled.scroll-last.scroll)>4&&Math.abs(settled.scroll)<=1&&settled.focus,JSON.stringify({last,moved,settled}));
     assert.deepEqual(settled.outer,initial.outer);
+    if(width===960&&scale===3&&[119,120,121].includes(height)){
+      await settleViewport(180);
+      await settleViewport(118);
+      const reflowed=await measure(active.at(-1));
+      assert.ok(reflowed.focus&&Math.abs(reflowed.scroll)<=1,JSON.stringify({settled,reflowed}));
+      assert.deepEqual(reflowed.outer,initial.outer);
+      await settleViewport(height);
+    }
   }
   for(const id of active.slice(0,-1).reverse()){
     await page.keyboard.press("Shift+Tab");await repeat(id);

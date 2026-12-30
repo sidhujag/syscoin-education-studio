@@ -23,9 +23,10 @@ def _links(body):
         raw = match.group()
         counts = Counter(raw)
         end = len(raw)
-        while end:
+        explicit = match.start() > 0 and body[match.start()-1] == "<" and body.startswith(">", match.end())
+        while end and not explicit:
             c = raw[end-1]
-            if c not in ".,!?:;’”»'。，、！？" and not (c in _OPEN and counts[c] > counts[_OPEN[c]]):
+            if c not in ".,!?:;’”»'。，、！？،؛؟۔" and not (c in _OPEN and counts[c] > counts[_OPEN[c]]):
                 break
             counts[c] -= 1
             end -= 1

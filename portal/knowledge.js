@@ -105,7 +105,15 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const search=$("knowledge-search"),filters=$("knowledge-filters"),list=$("knowledge-list");
   const detail=$("knowledge-detail"),back=$("knowledge-back"),more=$("knowledge-more"),status=$("knowledge-status");
   const scroll=$("knowledge-results"),open=$("open-knowledge"),launch=$("rail-knowledge");
-  let kind="",key="",before="",session,read,pick,timer,target,returnFocus,restoreFocus;
+  let kind="",key="",before="",session,read,pick,timer,target,returnFocus,restoreFocus,composing=false;
+  // The input's existing limit is measured in Unicode codepoints, not UTF-16.
+  const searchText=()=>search.value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu,"");
+  function searchProblem(){
+    const problem=/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(search.value)?
+      "Use plain text for knowledge search.":[...searchText()].length>128?"Use up to 128 characters for knowledge search.":"";
+    if(problem)search.setAttribute("aria-invalid","true");else search.removeAttribute("aria-invalid");
+    return problem;
+  }
   const first=button("First results",()=>load(false,null,first),"quiet");
   first.hidden=true;scroll.prepend(first);
   let cursors=[];
@@ -270,7 +278,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     status.textContent="";more.hidden=first.hidden=counts.hidden=true;before="";target=null;anchor=undefined;cursors=[];
   }
   function close(focus=true,replace=false){
-    reset();search.value="";disputeOrigin=null;
+    reset();search.value="";searchProblem();composing=false;disputeOrigin=null;
     closeDialog(box,returnFocus);
     if(isDocked()){
       home.append(box);
@@ -572,7 +580,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     return entry;
   }
   async function load(append=false,saved=null,retryFrom=null,returnIssues=retryFrom===issues){
-    if(!valid())return;
+    if(!valid()||composing)return;
+    const problem=searchProblem();
+    if(problem){reset();status.textContent=problem;return;}
     // A pointer activation in WebKit can leave focus on the dialog.
     // More and Retry still own the handoff until the reader moves away.
     const firstRetry=!append&&!!retryFrom;
@@ -586,7 +596,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     };
     if(!append){reset();scroll.scrollTop=0;}
     const request=read=new AbortController(),params={};
-    const term=search.value.trim();
+    const term=searchText();
     if(term)params.search=term;
     if(kind)params.kind=kind;
     const initial=append?before:saved?.path?.[0];
@@ -826,10 +836,16 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const delta=r.left<left?Math.floor(r.left-left):r.right>right?Math.ceil(r.right-right):0;
     if(delta)filters.scrollBy({left:delta,behavior:"instant"});
   });
-  search.oninput=()=>{
-    reset();status.textContent="Searching…";
-    timer=setTimeout(()=>load(),150);
-  };
+  function editSearch(event){
+    reset();
+    if(composing||event?.isComposing)return;
+    const problem=searchProblem();
+    status.textContent=problem||"Searching…";
+    if(!problem)timer=setTimeout(()=>load(),150);
+  }
+  search.oninput=editSearch;
+  search.addEventListener("compositionstart",()=>{composing=true;clearTimeout(timer);timer=null;});
+  search.addEventListener("compositionend",()=>{composing=false;editSearch();});
   const firstResult=()=>list.querySelector("[data-item]");
   const resultFocus=searchResultFocus(search,firstResult,()=>{
     if(timer)load();
@@ -841,7 +857,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(e.isTrusted)resultFocus.cancel();
   },{capture:true,passive:true});
   search.onkeydown=e=>{
-    if(e.defaultPrevented||e.isComposing||e.keyCode===229)return;
+    if(e.defaultPrevented||composing||e.isComposing||e.keyCode===229)return;
     if(e.key==="Enter"){e.preventDefault();const b=firstResult();if(b)b.click();else load();}
   };
   more.onclick=()=>load(true);

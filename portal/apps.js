@@ -3426,11 +3426,21 @@ export function createApps(host){
       box.append(hint(c.destination?.thread.startsWith("owner:")?c.audience:line(c.author,c.audience)));
     }
     const notice=status(),options=[],time=node("small","",when(c.updated));
-    if(livePoll&&c.choices?.length){
+    const pollChoices=(livePoll&&c.choices||[]).map((label,id)=>({id,label}));
+    // Keep the exact voting index; only distinguish labels a reader cannot tell apart.
+    const pollMarks=identitySuffixes(pollChoices,a=>a.label,a=>"Option "+(a.id+1));
+    const pollLabel=index=>line(authoredDisplayName(c.choices[index]),pollMarks.get(index));
+    if(pollChoices.length){
       const opts=div("choices");
       c.choices.forEach((title,index)=>{
-        const b=button("",()=>vote(c.choice===index?null:index),"ap-choice");
-        b.append(node("span","",title),node("strong"));
+        const b=button("",()=>vote(c.choice===index?null:index),"ap-choice"),choice=node("span");
+        const mark=pollMarks.get(index);
+        if(mark){
+          const name=authoredDisplayName(title);
+          if(name)choice.append(node("bdi","",name)," · ");
+          const marker=node("bdi","",mark);marker.dir="ltr";choice.append(marker);
+        }else choice.textContent=title;
+        b.append(choice,node("strong"));
         b.dataset.returnKey="vote:"+c.event+":"+index;
         options.push(b);opts.append(b);
       });
@@ -3472,12 +3482,12 @@ export function createApps(host){
         setButtonDestination(b,JSON.stringify([c.stamp,selected,disabled]));
         b.lastChild.textContent=c.counts[index];
         b.ariaPressed=String(selected);
-        b.ariaLabel=line(c.choices[index],String(c.counts[index])+" votes",selected?"Withdraw vote":"Vote",source);
+        b.ariaLabel=line(pollLabel(index),String(c.counts[index])+" votes",selected?"Withdraw vote":"Vote",source);
         b.ariaDisabled=String(disabled);
       }
       notice.textContent="";
       if(job?.pending)notice.textContent="Saving vote…";
-      else if(changed)notice.textContent="Poll changed. "+(c.choice==null?"No vote is selected.":"Your current choice is "+c.choices[c.choice]+".");
+      else if(changed)notice.textContent="Poll changed. "+(c.choice==null?"No vote is selected.":"Your current choice is "+pollLabel(c.choice)+".");
       else if(job){
         const retry=button("Retry same vote",()=>vote(job.body.choice,job),"ap-link");
         retry.ariaDescription=source;

@@ -56961,3 +56961,65 @@ test("Email suggestion · passive Dismiss focus "+mode+" at "+width,async t=>{
  if(mode==="newer"){assert.equal(await draft.inputValue(),"Keep this fictional note");assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);}
  assert.equal(reads.filter(op=>op==="assembly").length,n+1);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const role of ["owner","viewer"])for(const mode of ["stationary","parked","newer","removed"])
+test("Community active project · passive disclosure focus "+[width,role,mode].join(" "),async t=>{
+ const {p,open,user,handlers,posts,reads}=await portal(t,{role,width,wheel:mode==="parked"});user.community=true;
+ const project=(i,member=false)=>({id:"active-"+i,label:"Generic feedback project "+i,brief:"Review ordinary workflow feedback.",kind:"general",start:now-100,initial_end:now+604800,end:now+1209600,
+   members:member?[{id:9,revision:1,state:"active",posts:[]}]:[],evidence:[]});
+ let projects=Array.from({length:16},(_,i)=>project(i,i===4));
+ const fresh=()=>({owner:role==="owner",can_invite:role==="owner",now,projects});handlers.community=fresh;
+ await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),summary=panel.locator('[data-project="active-4"] > summary'),refresh=panel.getByRole("button",{name:"Refresh projects",exact:true});
+ await summary.press("Enter");assert.ok(await summary.evaluate(el=>el.parentElement.open));
+ const field=role==="viewer"?panel.locator('[data-project="active-4"] [data-key="post-9"] [name="body"]'):null;
+ if(field){await field.fill("Keep this private draft");await field.evaluate(e=>e.setSelectionRange(2,8,"backward"));}
+ const nested=role==="owner"&&mode==="stationary"?panel.locator('[data-project="active-4"] > [data-key="active-4"] > summary'):null;
+ const email=nested?panel.locator('[data-project="active-4"] > [data-key="active-4"] [name="email"]'):null;
+ if(nested){await nested.press("Enter");assert.ok(await nested.evaluate(e=>e.parentElement.open));await email.fill("pending@example.invalid");}
+ await summary.evaluate(el=>{el.focus({preventScroll:true});el.scrollIntoView({block:"center",behavior:"instant"});});
+ const state=()=>p.evaluate(()=>{
+   const a=document.activeElement,r=a.getBoundingClientRect(),y=scrollY;
+   return {active:a.closest("[data-project]")?.dataset.project||a.id||a.textContent.trim().slice(0,70),summary:a.matches("#community-panel > [data-project] > summary"),
+     full:r.top>=-.5&&r.bottom<=innerHeight+.5,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y,top:r.top,bottom:r.bottom};
+ });
+ const initial=await state();assert.ok(initial.summary&&initial.active==="active-4"&&initial.full&&initial.hit,JSON.stringify(initial));
+ if(mode==="parked"){
+   await p.evaluate(()=>{window.activeProjectWheel=new Promise(resolve=>document.addEventListener("wheel",event=>{
+      if(event.isTrusted)document.addEventListener("scrollend",()=>resolve(true),{once:true});
+   },{once:true,passive:true}));});
+   await p.mouse.move(6,160);await p.mouse.wheel(0,width===1180&&role==="owner"?260:900);await p.waitForFunction(()=>window.activeProjectWheel);
+   const parked=await state();assert.ok(parked.summary&&parked.active==="active-4"&&!parked.full&&!parked.hit&&parked.y>initial.y,JSON.stringify(parked));
+ }
+ if(mode==="newer"){
+   const newer=field||p.locator("#logout");
+   await newer.focus();assert.ok(await newer.evaluate(el=>el===document.activeElement));
+ }
+ const before=await state();
+ const marker=mode==="parked"?await panel.evaluate(el=>{
+   for(const s of el.querySelectorAll(":scope > [data-project] > summary")){
+    const r=s.getBoundingClientRect();if(r.top>=0&&r.bottom<=innerHeight&&s.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))return {id:s.parentElement.dataset.project,top:r.top,text:s.textContent};
+   }
+ }):null;
+ if(mode==="parked")assert.ok(marker&&marker.id!=="active-4",JSON.stringify(marker));
+ const count=reads.filter(op=>op==="community").length;
+ projects=[project(100),...projects.filter(x=>mode!=="removed"||x.id!=="active-4")];
+ await p.clock.fastForward(23000);await panel.locator('[data-project="active-100"] > summary').waitFor();
+ await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+ const after=await state();
+ const afterMarker=marker?await panel.locator('[data-project="'+marker.id+'"] > summary').evaluate(el=>{const r=el.getBoundingClientRect();return {top:r.top,text:el.textContent,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};}):null;
+ console.log("COMMUNITY_ACTIVE_DISCLOSURE",JSON.stringify({width,role,mode,before,after,marker,afterMarker}));
+ if(mode==="removed"){assert.equal(await summary.count(),0);assert.ok(await refresh.evaluate(el=>el===document.activeElement));}
+ else{
+   assert.ok(await summary.evaluate(el=>el.parentElement.open));
+   if(nested){assert.ok(await nested.evaluate(e=>e.parentElement.open));assert.equal(await email.inputValue(),"pending@example.invalid");}
+   if(field)assert.deepEqual(await field.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),["Keep this private draft",2,8,"backward"]);
+   if(mode==="newer")assert.ok(await (field||p.locator("#logout")).evaluate(el=>el===document.activeElement));
+   else{
+     assert.ok(after.summary&&after.active==="active-4",JSON.stringify(after));
+     if(mode==="stationary")assert.ok(after.full&&after.hit,JSON.stringify(after));
+     else assert.ok(!after.full&&!after.hit&&afterMarker.hit&&afterMarker.text===marker.text&&Math.abs(afterMarker.top-marker.top)<=1,JSON.stringify({before,after,marker,afterMarker}));
+   }
+ }
+ assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
+});

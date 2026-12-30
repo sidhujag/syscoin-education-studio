@@ -137,7 +137,7 @@ function replaceDirectory(list,rows,fallback,reader){
 // One signed-in participant. Drafts and unresolved receipts stay in this tab.
 // Only the overview, visible channels and the selected thread are ever read.
 export function participantHome({root,api,session,apps=()=>null,readyCards}){
-  const compact=matchMedia("(max-width: 750px)");
+  const compact=matchMedia("(max-width: 750px)"),detailOnly=matchMedia("(max-width: 1030px)");
   const header=document.querySelector("body > header");
   const fit=()=>{
     if(!root.getClientRects().length)return;
@@ -480,6 +480,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     for(const el of [root,base,side,identity,list,notice])el.replaceChildren();
     window.removeEventListener("beforeunload",warning);
     compact.removeEventListener("change",layout);
+    detailOnly.removeEventListener("change",handoffDetailHeading);
     root.removeEventListener("focusin",trackBox);
     window.removeEventListener("scroll",trackBox);
     document.removeEventListener("scrollend",scrollEnded);
@@ -499,6 +500,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     target.focus({preventScroll:true});
     if(reveal&&anchor&&document.activeElement===target&&!elementPlacement(anchor)?.full)
       anchor.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  }
+  // The CSS-only detail breakpoint is separate from the compact drawer.
+  // Hand over only the exact owned main heading before that pane retires.
+  function handoffDetailHeading(){
+    const active=document.activeElement;
+    if(detailOnly.matches&&!side.hidden&&detail&&active===base.querySelector("#ph-current"))
+      focusNavigation(side.querySelector(".ph-heading h2"),!!elementPlacement(active)?.full);
   }
   function showMenu(open){
     menu=open;layout();
@@ -572,14 +580,19 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // Keep the directory that owns focus when the compact drawer takes over.
     if(event&&compact.matches&&sidebar.contains(document.activeElement))menu=true;
     if(!compact.matches)menu=false;
+    // A direct desktop-to-phone change can hide the current heading via
+    // an HTML hidden flag before the separate detail breakpoint callback.
+    const priorHeading=document.activeElement;
+    const retiringHeading=compact.matches&&!menu&&!!detail&&priorHeading===base.querySelector("#ph-current");
+    const headingReveal=retiringHeading&&elementPlacement(priorHeading)?.full;
     sidebar.hidden=compact.matches&&!menu;
     base.hidden=compact.matches&&(menu||!!detail);
     side.hidden=!detail||menu;
     const replaceMain=main.el!==base.firstChild,replaceDetail=(detail?.el||null)!==side.firstChild;
-    const active=document.activeElement;
-    const retiring=space.contains(active)&&(!compact.matches&&active.matches(".ph-mobile")||
+    const active=retiringHeading?priorHeading:document.activeElement;
+    const retiring=retiringHeading||space.contains(active)&&(!compact.matches&&active.matches(".ph-mobile")||
       replaceMain&&(active.closest(".ph-head")||active===feed));
-    const reveal=retiring&&(pendingFeeds.has(active)?followPendingFeed(active):elementPlacement(active)?.full);
+    const reveal=retiringHeading?headingReveal:retiring&&(pendingFeeds.has(active)?followPendingFeed(active):elementPlacement(active)?.full);
     if(menu||replaceMain||replaceDetail)for(const pane of [main,detail,...stack])pane?.stopResume?.();
     if(replaceMain)base.replaceChildren(main.el);
     if(replaceDetail){
@@ -600,8 +613,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(pane?.el.querySelector(".ph-review,.ph-prompt .recipient-list"))pane.sync();
     // A wider window removes the drawer controls. Loss of access can
     // replace the whole channel. Neither should activate a different action.
-    if(retiring&&[active,document.body].includes(document.activeElement))
-      focusNavigation(base.querySelector("#ph-current"),!!reveal);
+    if(retiring&&[active,document.body].includes(document.activeElement)){
+      // An intermediate width can keep the side detail while CSS hides
+      // the main pane. Never hand a retiring drawer control to hidden text.
+      const heading=[base.querySelector("#ph-current"),side.querySelector(".ph-heading h2")]
+        .find(el=>el?.getClientRects().length);
+      focusNavigation(heading,!!reveal);
+    }
     return pending;
   }
   function memberButton(person,names=directoryNames){
@@ -1723,6 +1741,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       root.append(notice,space,viewport);
       showProgress(notice,"Loading workspace…","Still loading workspace…");space.hidden=true;
       compact.addEventListener("change",layout);
+      detailOnly.addEventListener("change",handoffDetailHeading);
       root.addEventListener("focusin",trackBox);
       window.addEventListener("scroll",trackBox);
       document.addEventListener("scrollend",scrollEnded);

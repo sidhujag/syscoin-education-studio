@@ -5311,6 +5311,44 @@ test("Public task directory · compact rotation preserves "+mode+" at "+width,as
   assert.deepEqual(await p.evaluate(()=>fixture.calls),[]); // local filter and detail navigation only
 });
 
+for(const width of [900,1030,1180])test("Public task directory · widening a focused drawer returns to the visible heading at "+width,async t=>{
+ const p=await mount(t,1180,undefined,{height:760,passiveDirectory:true,mouse:true});
+ const title="Review accessible wetland maps";
+ await p.evaluate(title=>{fixture.info.tasks=[{key:"peer:11",title,state:"working",workers:[],links:[]}];return home.refresh();},title);
+ const detail=p.locator(".ph-side"),main=p.locator(".ph-main");
+ await main.locator('[data-anchor="task:peer:11"]').click();await detail.locator(".ph-title").waitFor();
+ const search=p.locator(".ph-search input");await search.focus();
+ await p.setViewportSize({width:320,height:300});await p.locator(".ph-sidebar").waitFor();
+ const back=button(p,"Back to workspace");await back.focus();assert.ok(await back.evaluate(e=>e===document.activeElement));
+ await p.evaluate(()=>fixture.calls.length=0);
+ await p.setViewportSize({width,height:340});await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ const target=width<=1030?detail.locator(".ph-heading h2"):main.locator("#ph-current");
+ const state=await target.evaluate(e=>{const r=e.getBoundingClientRect();return {focused:e===document.activeElement,visible:!!e.getClientRects().length,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),active:document.activeElement?.textContent?.slice(0,80)};});
+ console.log("DRAWER_ROTATION",JSON.stringify({width,state}));assert.ok(state.focused&&state.visible&&state.hit,JSON.stringify(state));
+ assert.equal(await detail.locator(".ph-title").textContent(),title);assert.ok(await back.isHidden());
+ assert.deepEqual(await p.evaluate(()=>fixture.calls),[]);
+});
+
+for(const [width,mode] of [[1030,"owned"],[900,"owned"],[320,"owned"],[1030,"newer focus"]])test("Public task directory · second resize preserves the currently visible heading "+width+" "+mode,async t=>{
+ const p=await mount(t,1180,undefined,{height:760,passiveDirectory:true,mouse:true});
+ const title="Review accessible wetland maps";
+ await p.evaluate(title=>{fixture.info.tasks=[{key:"peer:11",title,state:"working",workers:[],links:[]}];return home.refresh();},title);
+ const detail=p.locator(".ph-side"),main=p.locator(".ph-main"),search=p.locator(".ph-search input");
+ await main.locator('[data-anchor="task:peer:11"]').click();await detail.locator(".ph-title").waitFor();
+ await search.focus();await p.setViewportSize({width:320,height:300});await p.locator(".ph-sidebar").waitFor();
+ const back=button(p,"Back to workspace");await back.focus();
+ await p.evaluate(()=>fixture.calls.length=0);
+ await p.setViewportSize({width:1031,height:340});await p.waitForFunction(()=>document.activeElement?.id==="ph-current");
+ if(mode==="newer focus")await search.focus();
+ await p.setViewportSize({width,height:340});await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ const target=mode==="newer focus"?search:detail.locator(".ph-heading h2");
+ const state=await target.evaluate(e=>{const r=e.getBoundingClientRect();return {focused:e===document.activeElement,visible:!!e.getClientRects().length,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),active:document.activeElement?.textContent?.slice(0,80)};});
+ console.log("DRAWER_SECOND_ROTATION",JSON.stringify({width,mode,state}));assert.ok(state.focused&&state.visible&&state.hit,JSON.stringify(state));
+ assert.equal(await detail.locator(".ph-title").textContent(),title);
+ await p.setViewportSize({width:1180,height:340});await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ assert.ok(await target.evaluate(e=>e===document.activeElement));assert.deepEqual(await p.evaluate(()=>fixture.calls),[]);
+});
+
 // A rotated directory may cover an already-open detail; dismiss it to the
 // visible detail's Back control, not the now-hidden workspace heading.
 for(const width of [320,568])for(const action of ["button","escape"])

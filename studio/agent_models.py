@@ -161,7 +161,9 @@ def native_turn(text, call, functions):
     if not valid and not text.strip():
         raise ValueError("No usable model turn.")
     result=valid[0] if len(valid)==1 else tuple(valid) if valid else None
-    json.dumps([text,result],ensure_ascii=False,allow_nan=False).encode("utf-8")
+    raw=_json([text,result]);raw.encode("utf-8")
+    if "<think>" in raw.casefold() or "</think>" in raw.casefold():
+        raise ValueError("Unexpected inline reasoning.")
     return NativeTurn(text,result)
 
 
@@ -322,8 +324,7 @@ def generated(*, provider, name, key, port, instructions, prompt, effort, limit,
             raise ValueError
         if functions:
             turn=_generated_native(doc,provider,functions)
-            if (key and key in _json(turn) or "<think>" in turn.text.casefold()
-                    or "</think>" in turn.text.casefold()):
+            if key and key in _json(turn):
                 raise ValueError
             return turn,counts
         if provider == "anthropic":

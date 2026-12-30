@@ -110,10 +110,20 @@ class NativeTurn(TestCase):
             self.assertEqual(bool(turn.call),bool(call))
         with self.assertRaises(model.StepError):
             self.invoke("openai",http.response(output=[commentary]))
-        for provider in ("anthropic","llama"):
+        for provider in ("openai","anthropic","llama"):
             for call in (None,"task_update"):
                 with self.subTest(provider=provider,call=call),self.assertRaises(model.StepError):
                     self.invoke(provider,self.response(provider,call,text="<THINK> private rationale </THINK>"))
+            response=self.response(provider,"task_update",text="")
+            tagged=dict(body="<think>Do not publish this reasoning</think>")
+            if provider=="openai":
+                response["output"][0]["arguments"]=json.dumps(tagged)
+            elif provider=="anthropic":
+                response["content"][0]["input"]=tagged
+            else:
+                response["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]=json.dumps(tagged)
+            with self.subTest(provider=provider,arguments=True),self.assertRaises(model.StepError):
+                self.invoke(provider,response)
 
     def test_unoffered_native_function_refused_and_unsupported_extractive_unspent(self):
         for provider in ("openai","anthropic","llama"):

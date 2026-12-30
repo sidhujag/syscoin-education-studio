@@ -270,6 +270,17 @@ class Assigned(TestCase):
             db.rollback()
         with cold.store() as db:
             self.assertTrue(any(marker in r["text"] for r,pin in agent_recall.recent_work(db,cold,authored=True)))
+        with cold.store(write=True) as db:
+            ai.grant(db,cold.actor,route=base.LOCAL,private=True,calls=10)
+        cold.continuation(dict(route=base.LOCAL,effort="low",steps=2,budget_micros=0))
+        independent=cold.goal("Fresh unrelated worksheet")
+        def unrelated(route,prompt,**kw):
+            self.assertEqual(prompt.count(marker),1)
+            return json.dumps(dict(action="answer",text="Independent answer.",next="keep",
+                reflection=dict(topic="",insight="",summary="",importance="normal",used=[],parents=[]))),(30,8)
+        self.model.side_effect=unrelated
+        self.assertEqual(cold.run(goal=independent)["state"],"completed")
+        self.assertEqual(self.model.call_count,4)
 
     def test_work_choice_executes_two_pure_tools_and_explicitly_submits(self):
         self.prepare();self.tools();goal=self.start()

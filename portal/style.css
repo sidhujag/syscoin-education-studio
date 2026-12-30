@@ -86,6 +86,9 @@ nav button[aria-current],#workspace-work[aria-current],.segments button[aria-pre
 .roster-toolbar{gap:8px;flex-wrap:wrap}
 .roster-toolbar .search{flex:1;max-width:440px;min-width:min(100%,165px)}
 #directory .roster-mode{margin:0;flex-wrap:nowrap;padding:3px;border:1px solid var(--hair);border-radius:24px}
+/* The inactive board has only Hierarchy and People; wrap complete controls
+   rather than splitting their names at enlarged text sizes. */
+#directory:not(.team-operating) .roster-mode{flex-wrap:wrap;max-width:100%}
 .roster-mode button,.directory-results button{padding:7px 10px;min-height:40px}
 @media(forced-colors:active){
  /* System colors erase the ordinary selected fill. Keep a distinct

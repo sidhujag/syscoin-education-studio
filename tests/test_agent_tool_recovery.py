@@ -1,4 +1,5 @@
 """Local tools stay bound from the planning call through the committed answer."""
+from tests.provide_fixture import current_question
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from importlib.util import find_spec
@@ -518,7 +519,7 @@ class Recovery(TestCase):
     def test_no_evidence_or_empty_result_waits_for_real_input(self):
         key = self.a.goal(QUESTION, tool="reader")
         self.assertEqual(self.a.run(goal=key, steps=3)["state"], "help")
-        self.a.provide(key, LOG, selection=source_ref.records(LOG, by_format=True))
+        self.a.provide(key, LOG, selection=source_ref.records(LOG, by_format=True), question_id=current_question(self.a, key))
         self.assertEqual(self.a.run(goal=key, steps=3)["text"], "stdio")
         key = self.a.goal(QUESTION, tool="reader", text=LOG, **source_ref.record("Build failed on crate[]"))
         self.assertEqual(self.a.run(goal=key, steps=3)["state"], "help")

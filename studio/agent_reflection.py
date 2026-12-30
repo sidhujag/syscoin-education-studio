@@ -149,7 +149,8 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
                 from . import agent_recall
                 # This goal already received its own settled tool results.
                 excluded.update(item["source"] for item in body.get("observations",())
-                                if agent_recall._work_observation_key(item.get("source","")) or agent_recall.model_observation_key(item.get("source","")))
+                                if agent_recall._work_observation_key(item.get("source","")) or agent_recall.model_observation_key(item.get("source",""))
+                                or item.get("source_kind")=="provided_input")
                 excluded.update(agent_recall.work_observation_id(goal,int(index))
                     for item in body.get("observations",())
                     if (label:=item.get("source","")).startswith("result:")
@@ -195,7 +196,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
                 # Use its exact current source's structured attribution
                 # without widening the selected excerpt or changing its pin.
                 view=dict(kind="history",source_kind=exact.get("source_kind",row["source"]),source_id=ident,
-                          origin="internal" if internal else "external",
+                          origin=exact.get("origin","internal" if internal else "external"),
                           who=exact.get("who",exact.get("name",exact.get("role","self" if internal else "correspondent"))),
                           at=row["at"],audience=row.get("audience","agent_private"),record=row,
                           **{k:row[k] for k in ("direction","speech","timing") if k in row})
@@ -248,6 +249,14 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             if pin:=agent_recall.record_pin(db,key,current_work=True):
                 frame=replace(frame,cards=tuple(c for c in frame.cards if c["view"].get("source_id")!=key),
                               recent_pins={**(frame.recent_pins or {}),key:pin})
+    if goal and decision:
+        supplied={item["source"]:agent_recall.record_pin(db,item["source"],current_work=True)
+                  for item in json.loads(original).get("observations",()) if item.get("source_kind")=="provided_input"}
+        if supplied:
+            if not all(supplied.values()):
+                return original,instructions,schema,None
+            frame=replace(frame,cards=tuple(c for c in frame.cards if c["view"].get("source_id") not in supplied),
+                          recent_pins={**(frame.recent_pins or {}),**supplied})
     base_pins=frame.recent_pins or {}
     base_recent=frame.recent_observations
     fixed_pins={key for key in base_pins if not any(row["id"]==key for row in base_recent)}

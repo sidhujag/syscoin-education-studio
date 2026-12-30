@@ -1,4 +1,5 @@
 """Whitespace-only local evidence is still missing evidence after reopening a goal."""
+from tests.provide_fixture import current_question
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from importlib.util import find_spec
 from io import StringIO
@@ -79,19 +80,20 @@ class Evidence:
                     # A wrong source reference or another blank input must
                     # not mutate the existing help projection or checkpoints.
                     with self.assertRaises(ValueError):
-                        agent.provide(goal,EVIDENCE,selection=source_ref.locate("A different record.","A different record."))
-                    with self.assertRaises(ValueError): agent.provide(goal,"\r\n",selection=None)
+                        agent.provide(goal,EVIDENCE,selection=source_ref.locate("A different record.","A different record."), question_id=current_question(agent, goal))
+                    with self.assertRaises(ValueError): agent.provide(goal,"\r\n",selection=None, question_id=current_question(agent, goal))
                     self.assertEqual(self.goal_projection(agent,goal),before)
-                    agent.provide(goal,EVIDENCE,selection=SELECTION)
+                    agent.provide(goal,EVIDENCE,selection=SELECTION, question_id=current_question(agent, goal))
                     self.result(agent,goal)
-                    with self.assertRaises(ValueError): agent.provide(goal,"Replace a finished goal")
+                    with self.assertRaises(ValueError): agent.provide(goal,"Replace a finished goal", question_id=current_question(agent, goal))
 
     def test_a_blank_crlf_input_file_can_recover_via_cli(self):
         file=self.root/"blank report.txt"
         file.write_bytes(b"\t\r\n")
         goal=self.command("source","goal",OBJECTIVE,"--tool",self.tool["id"],"--local-only","--input",str(file))["goal"]
-        self.assertEqual(self.command("source","run","--goal",goal,code=1)["state"],"help")
-        self.command("source","provide",goal,EVIDENCE,"--selection",json.dumps(SELECTION))
+        result=self.command("source","run","--goal",goal,code=1)
+        self.assertEqual(result["state"],"help")
+        self.command("source","provide",goal,EVIDENCE,"--question-id",result["question_id"],"--selection",json.dumps(SELECTION))
         self.result(self.cold(),goal)
 
     def test_nonblank_source_explicit_input_and_selected_note_remain_unreplaceable(self):
@@ -101,7 +103,7 @@ class Evidence:
             with self.subTest(brief=brief,fields=fields):
                 goal=self.held(brief,**fields)
                 before=self.goal_projection(self.cold(),goal)
-                with self.assertRaises(ValueError): self.cold().provide(goal,EVIDENCE,selection=SELECTION)
+                with self.assertRaises(ValueError): self.cold().provide(goal,EVIDENCE,selection=SELECTION, question_id=current_question(self.cold(), goal))
                 self.assertEqual(self.goal_projection(self.cold(),goal),before)
 
 

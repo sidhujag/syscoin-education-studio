@@ -121,7 +121,8 @@ class AppTurn(TestCase):
         self.ready(2)
         source=received(self.agent)
         self.ready(1)
-        self.assertNotIn(SPEECH,str(self.prompts[-1]))
+        self.assertIn(SPEECH,str(self.prompts[-1]["your_memory"]))
+        self.assertNotIn(SPEECH,str(self.f.sent))
         original=agent_inference.infer
         def infer(*args,**kwargs):
             result=original(*args,**kwargs)
@@ -163,7 +164,10 @@ class AppTurn(TestCase):
         self.intermediate_text=prose="I'll inspect the original build operation."
         self.ready(1)
         self.ready(1)
-        self.assertEqual(self.prompts[-1]["previous_action_text"],dict(speaker="you",basis="your past words only",text=prose))
+        prior=self.prompts[-1]["previous_action_text"]
+        self.assertTrue(prior["source_id"].startswith("model:mail-app-find:"))
+        self.assertEqual(prior,dict(speaker="you",basis="your past words only",text=prose,source_id=prior["source_id"]))
+        self.assertEqual(str(self.prompts[-1]).count(prose),1)
         self.assertEqual(self.wake(),"completed")
         self.assertEqual(self.answers(),["The check passed."])
         self.assertNotIn(prose,str(self.f.sent))

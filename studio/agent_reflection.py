@@ -127,6 +127,8 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             events.update(line["id"] for line in context.get("recent_dialogue",()) if type(line.get("id")) is int)
             excluded.update(item["source_id"] for item in context.get("reminders",()) if "source_id" in item)
             excluded.update(item["id"] for item in body.get("local_history",{}).get("items",()))
+            if source_id:=body.get("previous_action_text",{}).get("source_id"):
+                excluded.add(source_id)
             if goal:
                 from . import agent_recall
                 # This goal already received its own settled tool results.
@@ -195,8 +197,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
                           getattr(decision,"remember_own_text",False)):
         # Private actor-owned decisions use the same context as other natural
         # replies. This does not enable conversation tools or broaden the
-        # explicit native operation; external input generation is excluded
-        # before augmentation.
+        # explicit native operation or its outward authority.
         body=json.loads(prompt)
         if "your_memory" in body:
             # The exact earlier conversation frame was already reopened by
@@ -220,6 +221,14 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             frame=replace(frame,cards=frame.cards[:7])
     if not frame:
         return prompt, instructions, schema, None
+    # The ongoing turn has already projected the actual earlier own words.
+    # Retain their exact local source without repeating the body as a reminder.
+    if decision:
+        previous=json.loads(original).get("previous_action_text",{})
+        if key:=previous.get("source_id"):
+            if pin:=agent_recall.record_pin(db,key,current_work=True):
+                frame=replace(frame,cards=tuple(c for c in frame.cards if c["view"].get("source_id")!=key),
+                              recent_pins={**(frame.recent_pins or {}),key:pin})
     omitted=False
     reminders = list(frame.cards) if frame.scope=="personal" and frame.source else None
     if recent:=recent_context(frame, reminders):
@@ -227,7 +236,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
         if reminders is not None:
             frame=replace(frame,cards=tuple(reminders))
         if records:
-            frame=replace(frame,recent_observations=records,recent_pins=pins)
+            frame=replace(frame,recent_observations=records,recent_pins={**(frame.recent_pins or {}),**pins})
     # Profile-only decisions carry familiar topics (related words).
     # Only drafts and source-backed turns present full reminder cards.
     if omitted or ((frame.source or frame.draft_context)

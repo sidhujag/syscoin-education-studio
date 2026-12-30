@@ -74,7 +74,66 @@ class Decisions(workers.Workers):
             self.assertEqual(agent_inference.receipt(db,agent.actor,row["request_id"])["proposal"],{"action":"answer"})
         self.assertIn("package",str(agent.history("package")))
 
+    def test_exact_answers_use_one_receipt_across_restart_and_accept_explicit_empty_strings(self):
+        values=[""," result ","\tα β\n","  "]
+        self.study(public=False,calls=len(values),batches=0,
+                   cases=[dict(input=str(i),output=v) for i,v in enumerate(values)])
+        pending=iter(values)
+        def answer(route,prompt,**kw):
+            value=next(pending)
+            self.assertIn("submit_study_answer",{f["name"] for f in kw["functions"]})
+            if value.strip():
+                return agent_models.NativeTurn(value),(17,12)
+            return agent_models.NativeTurn("Here is my submission.",dict(id="answer",name="submit_study_answer",
+                                                   arguments=dict(value=value))),(17,12)
+        self.models.side_effect=answer
+        with patch.object(work.Study,"finish",side_effect=workers.Interrupted),self.assertRaises(workers.Interrupted):
+            self.tick(0)
+        result=self.finish(0,"package")
+        self.assertEqual(result["answers"],{str(i):v for i,v in enumerate(values)})
+        self.assertEqual(self.models.call_count,len(values))
+        with self.team.reopen(0).store() as db:
+            rows=db.execute("SELECT text,proposed FROM agent_model_runs WHERE state='completed' ORDER BY rowid").fetchall()
+            self.assertEqual(len(rows),len(values))
+            for row,value in zip(rows,values):
+                proposal=json.loads(row["proposed"])
+                if value.strip():
+                    self.assertEqual(row["text"],value)
+                    self.assertNotIn("value",proposal)
+                else:
+                    self.assertEqual(row["text"],"Here is my submission.")
+                    self.assertEqual(proposal["value"],value)
+
+    def test_exact_submission_uses_the_case_output_limit_and_text_rules(self):
+        from studio.agent_peer_choice import _Options
+        offer=_Options({"answer":None},{},{},0,0,"study")
+        for value in ("é"*2049,"bad\x00value"):
+            turn=agent_models.NativeTurn("",dict(name="submit_study_answer",arguments={"value":value}))
+            with self.assertRaises(ValueError):
+                offer.native_unpack(turn)
+
+    def test_extra_whitespace_does_not_score_as_an_exact_match(self):
+        self.study(public=False,calls=1,batches=0)
+        self.choose("answer: package ")
+        self.tick(0)
+        self.assertEqual(self.report(0,"package")["answers"],{})
+        self.assertEqual(self.models.call_count,1)
+
+    def test_reflection_with_incidental_space_cannot_submit_an_answer(self):
+        from studio.agent_peer_choice import _Options
+        offer=_Options({"answer":None},{},{},0,0,"study")
+        turn=agent_models.NativeTurn("  ",dict(name="remember_reflection",arguments={"topic":"approach"}))
+        self.assertEqual(offer.native_unpack(turn)[1],{"action":"wait"})
+        closed=_Options({"finish":None},{},{},0,0,"study")
+        self.assertNotIn("submit_study_answer",{f["name"] for f in closed.native_contract()})
+
     def test_only_explicit_local_reflection_without_answer_waits_without_false_completion(self):
+        self.check_private_reflection("")
+
+    def test_reflection_only_turn_does_not_record_incidental_space_as_authored_speech(self):
+        self.check_private_reflection("  ")
+
+    def check_private_reflection(self,narration):
         self.study(public=False,calls=3,batches=0)
         agent=self.team.reopen(0);agent.memory(enabled=True)
         def think(route,prompt,**kw):
@@ -82,7 +141,7 @@ class Decisions(workers.Workers):
             values=dict(topic="Study approach",insight="I should compare the next independent example.",
                         summary="",importance="normal",feeling="",performance=None,used=[],replaces=0)
             fields={k:values[k] for k in tool["parameters"]["properties"]}
-            return agent_models.NativeTurn("",dict(id="private-note",name="remember_reflection",arguments=fields)),(20,8)
+            return agent_models.NativeTurn(narration,dict(id="private-note",name="remember_reflection",arguments=fields)),(20,8)
         self.models.side_effect=think
         self.assertEqual(self.tick(0),"waiting")
         self.assertEqual(self.tick(0),"waiting")
@@ -90,6 +149,9 @@ class Decisions(workers.Workers):
         result=self.report(0,"package")
         self.assertEqual((result["passed"],result["model_calls"]),(0,1))
         self.assertTrue(agent.reflections("Study approach"))
+        with self.team.reopen(0).store() as db:
+            self.assertEqual([r["text"] for r in db.execute(
+                "SELECT text FROM agent_model_runs WHERE state='completed'")],[""])
         self.assertTrue(all(p["action"]=="events" for p in self.packets),self.packets)  # Existing read-only memory catch-up, never a post.
 
     def test_model_can_choose_new_request_even_with_an_exact_open_topic(self):

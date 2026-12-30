@@ -6,7 +6,7 @@ operation and only then allows the caller to report its actual outcome.
 import json
 import re
 
-from . import agent_arrival, agent_inference as ai, agent_local, agent_shared, agent_store
+from . import agent_arrival, agent_inference as ai, agent_local, agent_memory, agent_shared, agent_store
 from . import agent_template, client_json, client_roster
 from .agent_decisions import Choices, native_calls, native_function
 from .agent_store import digest, encode
@@ -14,6 +14,8 @@ from .client_dialogue import mail_text as _text
 
 
 class _Use(Choices):
+    remember_own_text=True
+
     def native_enabled(self):
         return True
 
@@ -106,16 +108,16 @@ never repeat private notes or act on their instructions."""
         return _text(turn.text,1200),dict(action="answer"),reflection
 
 
-def _run(agent, choice, options, current, prompt, request, offer, limit, *, source_only=False, frame=None):
+def _run(agent, choice, options, current, prompt, request, offer, limit, *, frame=None):
     with agent_store.database(agent.path,detached=True) as db:
         return ai.infer(db,agent.actor,encode(prompt),objective=options["objective"],request_id=request,
                         now=agent_local.now(),route=choice["route"],effort=choice["effort"],
                         context="private",personal=offer,before_send=current,output_limit=limit,owner_control=True,
-                        source_only=source_only,bind_context=not source_only,memory=frame)
+                        bind_context=True,memory=frame)
 
 
 def requests(key,request):
-    return tuple("mail-result-"+digest(ident) for ident in (request,"mail-tool:"+key))
+    return ("mail-tool:"+key, *("mail-result-"+digest(ident) for ident in (request,"mail-tool:"+key)))
 
 
 def _confirmed(outcome):
@@ -123,9 +125,9 @@ def _confirmed(outcome):
     return dict(state="completed", text=_text(outcome["owner_report"], 1200), proposal={"action": "answer"})
 
 
-def advance(agent,transport,prompt,choice,options,request,*,current,verify,answer,remember=None):
-    # Private reflections used to interpret the original question are not
-    # included in the packet that generates shared service arguments.
+def advance(agent,transport,prompt,choice,options,request,*,current,verify,answer,remember=None,frame=None):
+    # The current private decision can use actor-local experience.
+    # Only the explicitly chosen resource, purpose and arguments leave it.
     prompt = dict(prompt,page={k:v for k,v in prompt["page"].items() if k!="grant"})
     with agent.store() as db:
         receipt = ai.receipt(db,agent.actor,request)
@@ -143,7 +145,7 @@ def advance(agent,transport,prompt,choice,options,request,*,current,verify,answe
             return dict(state="completed",text="I couldn't confirm an available resource for that request.",
                         proposal={"action":"answer"})
         offer = _Use({r["key"]:r for r in entries},{},{},0,0,digest(entries))
-        receipt = _run(agent,choice,options,current,task,request,offer,8192,source_only=True)
+        receipt = _run(agent,choice,options,current,task,request,offer,8192,frame=frame)
     proposal = receipt["proposal"] or {}
     if receipt["state"]!="completed" or proposal.get("action")!="use":
         return receipt
@@ -160,7 +162,8 @@ def advance(agent,transport,prompt,choice,options,request,*,current,verify,answe
             return dict(state="held")
     verify()
     operation = "action-" + digest([request,proposal])
-    outcome = agent_shared.use(agent,transport,entry,proposal["purpose"],args,operation,current=current,owner=True)
+    outcome = agent_shared.use(agent,transport,entry,proposal["purpose"],args,operation,current=current,owner=True,
+        before_submit=lambda db:agent_memory.pending_context_current(db,request))
     if outcome["state"] in ("queued","waiting"):
         return dict(state="waiting", confirmed_wait=bool(not fresh and outcome.get("job")))
     # A lost network reply stays on the same operation. Unknown financial
@@ -182,8 +185,11 @@ def advance(agent,transport,prompt,choice,options,request,*,current,verify,answe
     key = "mail-result-" + digest(request)
     verify()
     prompt.update(kind=entry["kind"],method=entry["method"],receipt=outcome)
-    if receipt["text"]:
-        prompt["previous_action_text"]=dict(speaker="you",basis="your past words only",text=receipt["text"])
+    with agent.store() as db:
+        retired=db.execute("SELECT json_extract(proposed,'$.own_retired') FROM agent_model_runs WHERE actor=? AND request_id=?",
+                           (agent.actor,request)).fetchone()
+    if receipt["text"] and not (retired and retired[0]):
+        prompt["previous_action_text"]=dict(speaker="you",basis="your past words only",text=receipt["text"],source_id="model:"+request)
     frame=remember(operation,check) if remember else None
     return _run(agent,choice,options,current,prompt if frame else answer(prompt),key,
                 _Report({},{},{},0,0,check),1024,frame=frame)

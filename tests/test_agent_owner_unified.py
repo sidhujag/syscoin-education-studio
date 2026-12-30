@@ -356,7 +356,7 @@ class OwnerUnified(TestCase):
         outcome=dict(state="succeeded",data=dict(body=self.provider_body))
         calls=[]
         def select(route,prompt,**kw):
-            self.assertNotIn("your_memory",json.loads(prompt))
+            self.assertIn("I preserve source-labelled experience.",json.loads(prompt)["your_memory"]["profile"])
             self.assertIsNone(kw["schema"])
             self.assertIn("use_resource",{t["name"] for t in kw["functions"]})
             return agent_models.NativeTurn("",dict(id="fixture-resource",name="use_resource",

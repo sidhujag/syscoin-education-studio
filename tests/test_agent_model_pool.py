@@ -116,19 +116,29 @@ class ModelPool(TestCase):
         for route in (MODEL, OTHER):
             self.grant(self.a, route, private=True)
         self.a.prefer(MODEL)
-        self.a.goal(PROMPT, text="Linking failed.")
+        goal=self.a.goal(PROMPT, text="Linking failed.")
         with patch.object(client_provider, "HTTPSConnection") as wire:
             client = wire.return_value
-            client.getresponse.return_value = http.reply(http.response(
-                dict(action="answer", text="Linking", next=OTHER+"/low")))
+            client.getresponse.return_value = http.reply(http.response(output=[
+                dict(type="message",role="assistant",status="completed",
+                     content=[dict(type="output_text",text="Linking")]),
+                dict(type="function_call",status="completed",call_id="choose-model",name="prefer_next_model",
+                     arguments=json.dumps(dict(route_effort=OTHER+"/low")))]))
             self.assertEqual(self.fleet.tick(["alpha"], decide=True), {"alpha": "completed"})
             wire.assert_called_once_with("api.openai.com", timeout=90)
             client.request.assert_called_once()
             sent = client.request.call_args.kwargs
             self.clean(sent["body"])
             self.assertIn(sent["headers"]["Authorization"], ["Bearer " + k for k in VALUES])
-            choices = json.loads(sent["body"])["text"]["format"]["schema"]["properties"]["next"]["enum"]
-            self.assertEqual(set(choices), {"keep", MODEL+"/low", OTHER+"/low"})
+            body=json.loads(sent["body"])
+            self.assertNotIn("text",body)  # Normal text plus an actual optional preference operation.
+            offer,=[tool for tool in body["tools"] if tool["name"]=="prefer_next_model"]
+            self.assertEqual(offer["parameters"],dict(type="object",properties={"route_effort":dict(type="string")},
+                             required=["route_effort"],additionalProperties=False))
+            options=offer["description"].partition("future inference on this objective: ")[2].partition(". Your ordinary text")[0]
+            self.assertEqual(set(options.split(", ")),{MODEL+"/low",OTHER+"/low"})
+        with self.a.store() as db:
+            self.assertEqual(db.execute("SELECT result FROM goals WHERE id=?",(goal,)).fetchone()[0],"Linking")
         cold = Agent(self.a.path)
         with patch.object(agent_models, "complete", return_value=("Linking", USAGE)):
             result = cold.run(goal=cold.goal(PROMPT, text="Linking failed again."))

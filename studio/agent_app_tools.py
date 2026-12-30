@@ -121,6 +121,8 @@ def arguments(text, schema):
 
 @dataclass(frozen=True)
 class Offer(Choices):
+    remember_own_text=True
+
     guide: str = ""
     schema: dict | None = None
     evidence: dict | None = None

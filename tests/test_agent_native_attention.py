@@ -92,7 +92,7 @@ class NativeAttention(TestCase):
         self.assertFalse(f.agent.open_observations([call])['items'])
         self.assertEqual(len(packets),3)
 
-    def test_native_study_and_management_use_same_actor_context_without_external_inputs(self):
+    def test_native_study_management_and_resource_use_same_private_context(self):
         import json
         from studio import agent_inference as ai, agent_resource_turn, agent_peer_choice, agent_placement
         from studio.agent_store import database, digest, encode
@@ -119,15 +119,15 @@ class NativeAttention(TestCase):
         study=agent_peer_choice._Options({'wait':None},{},{},0,0,digest('study'))
         review=agent_placement._AppearanceReview({'defer':None},{},{},0,0,digest('appearance'))
         operation=agent_resource_turn._Use({'capacity':entry},{},{},0,0,digest(entry))
-        def run(i,offer,*,source_only=False,worker=agent):
+        def run(i,offer,*,worker=agent):
             with database(worker.path,detached=True) as db:
                 return ai.infer(db,worker.actor,encode(dict(subject='Current decision')),objective=objective_id('Current decision'),
                     request_id='native-private-context:'+str(i),now=1800000000+i,route=ROUTE,context='private',
-                    personal=offer,source_only=source_only)
-        replies=[run(i,offer,source_only=i==3) for i,offer in enumerate((study,review,study,operation))]
+                    personal=offer)
+        replies=[run(i,offer) for i,offer in enumerate((study,review,study,operation))]
         self.assertEqual([r['state'] for r in replies],['completed']*4)
         self.assertEqual([r['text'] for r in replies[:3]],words[:3])
-        for i in (1,2):
+        for i in (1,2,3):
             body,functions=recorded[i]
             previous='model:native-private-context:'+str(i-1)
             self.assertIn('your_memory',body)
@@ -137,14 +137,10 @@ class NativeAttention(TestCase):
             self.assertIn(words[i-1],rows[0]['text'])
             self.assertEqual(str(body).count(words[i-1]),1)
             self.assertIn(note,str(body))
-            self.assertEqual(set(functions),{'remember_reflection','review_appearance' if i==1 else 'study_operation'})
+            self.assertEqual(set(functions),{'remember_reflection',('review_appearance','study_operation','use_resource')[i-1]})
         self.assertEqual(replies[1]['proposal'],dict(action='defer',text=''))
         self.assertEqual(replies[2]['proposal'],dict(action='wait'))
-        # Actual permitted native operation argument generation has no notebook, prior private
-        # authored text or reflection tool, nor can it become a new memory permission.
-        body,functions=recorded[3]
-        self.assertEqual(body,dict(subject='Current decision'))
-        self.assertEqual(set(functions),{'use_resource'})
+        # Same private cognition does not add any field to the actual operation.
         self.assertEqual(replies[3]['proposal'],dict(action='use',entry=entry,purpose='Read capacity',arguments={}))
         self.assertEqual(len(packets),4)
         with agent.store() as db:

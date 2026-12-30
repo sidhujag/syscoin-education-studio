@@ -79,7 +79,7 @@ class Resources(TestCase):
             return [r[0] for r in db.execute("SELECT body FROM org_events WHERE member_id='coordinator' "
                                              "AND kind='progress' AND reply_to IS NOT NULL ORDER BY id")]
 
-    def test_new_local_source_in_report_not_service_arguments_and_stale_reply_held(self):
+    def test_new_local_source_in_private_decisions_not_service_arguments_and_stale_reply_held(self):
         from tests.received_speech_fixture import received,SPEECH
         self.h.sweep()
         self.f.agent.memory(enabled=True)
@@ -87,7 +87,8 @@ class Resources(TestCase):
         self.assertEqual(self.wake(),"ready")
         source=received(self.f.agent)
         self.assertEqual(self.wake(),"waiting")
-        self.assertNotIn(SPEECH,str(self.calls[-1]))
+        self.assertIn(SPEECH,str(self.calls[-1]["your_memory"]))
+        self.assertNotIn(SPEECH,str(self.f.sent))
         self.assertEqual(self.h.sweep(),"completed")
         original=agent_inference.infer
         def infer(*args,**kwargs):
@@ -113,7 +114,10 @@ class Resources(TestCase):
         self.assertEqual(self.wake(),"waiting")
         self.assertEqual(self.h.sweep(),"completed")
         self.assertEqual(self.wake(),"completed")
-        self.assertEqual(self.calls[-1]["previous_action_text"],dict(speaker="you",basis="your past words only",text=prose))
+        prior=self.calls[-1]["previous_action_text"]
+        self.assertTrue(prior["source_id"].startswith("model:mail-"))
+        self.assertEqual(prior,dict(speaker="you",basis="your past words only",text=prose,source_id=prior["source_id"]))
+        self.assertEqual(str(self.calls[-1]).count(prose),1)
         self.assertNotIn(prose,str(self.f.sent))
         self.assertEqual(self.answers(),[self.result])
 

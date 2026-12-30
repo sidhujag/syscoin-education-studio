@@ -632,8 +632,8 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
             if receipt["state"]=="held" and receipt.get("usage_ref") is None:
                 return dict(result("held"), unspent=True)
             return result(receipt["state"],block=receipt["state"]=="failed")
-    # A read can inform *whether* to act. The service proposal is generated
-    # afresh from the request, never from a private lookup or a reflection.
+    # The next private decision can consider its earlier local experience.
+    # The actual service operation remains bound to the current request.
     follow = (check and not local_check and not direct_action and (receipt["proposal"] or {}).get("lookup")
               == {"action":"resources"})
     if direct_action or follow:
@@ -653,6 +653,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
                             else prompt["page"])
             receipt = agent_resource_turn.advance(agent,transport,task,choice,options,operation,
                                                  current=current,verify=verify,
+                                                 frame=recall.resume(agent,msg,initial),
                                                  answer=lambda data: recall.answering(
                                                      agent,transport,msg,initial,data),
                                                  remember=lambda operation,stamp: recall.resume(

@@ -948,7 +948,7 @@ def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, 
 def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="", context="minimal",
           tools=(), delegate=False, modality="text", allow_external=True, check_id="", kind="ordinary",
           output_limit=1024, before_send=None, plan_digest=None, select_line=False, personal=None,
-          goal="", replan=False, memory=None, previews=(), public_visuals=(), owner_control=False, dialogue=False, bind_context=False, source_only=False,
+          goal="", replan=False, memory=None, previews=(), public_visuals=(), owner_control=False, dialogue=False, bind_context=False,
           verify_source=None, mail_turn=None, peer_reply=False):
     """Reserve once. Repeating a request, including after a crash, only returns its receipt.
 
@@ -1061,7 +1061,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         frame = None
         if (context == "private" and (personal is not None or goal)
                 and not (check_id or tools or delegate or plan_digest) and kind == "ordinary"
-                and task not in ("summarize", "plan") and allow_external and not release and not source_only):
+                and task not in ("summarize", "plan") and allow_external and not release):
             # An extractive engine can echo any input line as its entire answer.
             # Keep that exact source boundary and the original local ranker.
             preview = choose(db, actor, **options, now=now, task=task)
@@ -1310,7 +1310,9 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         if (not isinstance(answer, str) or (not answer.strip() and not native_mode) or _unsafe(answer) or any(k in answer for k in keys)
                 or len(answer.encode()) > 64000 or counts[1] > output_limit):
             raise ValueError
-        state, reason, text = "completed", "", answer.strip()
+        # Blank narration carries no words. Preserve actual authored text
+        # exactly, including whitespace needed to score a literal result.
+        state, reason, text = "completed", "", answer if answer.strip() else ""
     except model.StepError as exc:
         counts = exc.usage
         if accounts and exc.wait:

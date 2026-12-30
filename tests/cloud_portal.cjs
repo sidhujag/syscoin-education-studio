@@ -53716,7 +53716,8 @@ for(const [width,height,scale,dir,forcedColors,colorScheme,mode] of [[320,180,2,
 
 for(const [width,height,scale,mode] of [[390,240,2,"stationary"],[390,240,2,"wheel"],[390,240,2,"refocus"],[390,240,2,"clipped"],[390,240,2,"newer focus"],[320,240,2,"unchanged height"],[1180,340,1,"unchanged height"]])
 test(`Work decision report · passive label growth respects ${mode} at ${width}`,async t=>{
-  const {p,open,user,handlers,reads,posts}=await portal(t,{width});user.briefing=true;
+  const wheel=mode==="wheel"||mode==="refocus";
+  const {p,open,user,handlers,reads,posts}=await portal(t,{width,wheel});user.briefing=true;
   const project={id:7,category:"Project",lead_id:"eng",title:"Fictional educational notes",status:"active",updated_at:now};
   const owner_wait={open:1,oldest_at:now-59,answered_30d:1,mean_seconds_30d:60,superseded_30d:0,history:[{id:9,status:"answered",route:"direct",title:"Fictional reference",lead_id:"eng",wait_seconds:60,answered_at:now-60}]};
   handlers.briefing=()=>({items:[project],threads:[],retired:[],owner_wait});
@@ -53728,7 +53729,7 @@ test(`Work decision report · passive label growth respects ${mode} at ${width}`
   const geometry=()=>summary.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();return {text:e.textContent,focus:e===document.activeElement,full:elementPlacement(e)?.full,top:r.top,bottom:r.bottom,w:r.width,h:r.height,y:scrollY,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),active:document.activeElement.id}});
   const initial=await geometry(),old=await summary.elementHandle(),count=reads.filter(op=>op==="briefing").length;
   assert.ok(initial.focus&&initial.full&&initial.hit&&initial.top>=0&&initial.bottom<=height,JSON.stringify(initial));
-  if(mode==="wheel"||mode==="refocus"){
+  if(wheel){
     await p.evaluate(()=>{window.workReportWheel=[];window.addEventListener("wheel",e=>workReportWheel.push([e.isTrusted,e.deltaY]),{capture:true});});
     await p.mouse.move(width/2,height/2);await p.mouse.wheel(0,-8);await p.waitForFunction(y=>scrollY<y,initial.y);await p.waitForTimeout(200);
     assert.deepEqual(await p.evaluate(()=>workReportWheel),[[true,-8]]);

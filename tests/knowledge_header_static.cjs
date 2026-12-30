@@ -30,7 +30,7 @@ const fixture = '<!doctype html><meta name="viewport" content="width=device-widt
   '<section id="knowledge-detail" tabindex="-1"><h3>Fictional educational reading</h3>' +
   '<p class="kb-text">An invented reference for layout measurement only. No source is opened.</p></section></div></dialog>';
 
-const widths = [373.75, 374, 374.25, 375, 390, 414, 450];
+const widths = [373.75, 373.9375, 374, 374.0625, 374.25, 375, 390, 414, 450];
 const heights = [340, 760];
 const scales = [1, 2];
 
@@ -99,7 +99,6 @@ async function measure(browser, width, height, scale, hiddenText = []) {
       const reader = dialog.querySelector("#knowledge-detail"), readerStyle = getComputedStyle(reader);
       const titleHidden = titleStyle.position === "absolute" && titleStyle.clipPath !== "none" && title.clientWidth <= 1;
       return {
-        containerWidth: parseFloat(getComputedStyle(dialog).width),
         compact: getComputedStyle(top).getPropertyValue("--probe-compact").trim() === "1",
         dialog: rect(dialog), header: rect(top),
         headerClientWidth:top.clientWidth, headerScrollWidth:top.scrollWidth,
@@ -118,7 +117,8 @@ async function measure(browser, width, height, scale, hiddenText = []) {
 
     const violations = [];
     const narrow = geometry.compact;
-    if (geometry.containerWidth !== width) violations.push("Dialog width differs from requested width");
+    // The fixture has no border. CSS width strings can round subpixel values.
+    if (geometry.dialog.width !== width) violations.push("Dialog width differs from requested width");
     if (Number.isInteger(width) && narrow !== (width <= 374)) violations.push("Unexpected compact header cutoff");
     if (geometry.title.hidden !== narrow) violations.push("Title visibility differs from the reference container query");
     if (geometry.headerScrollWidth > geometry.headerClientWidth + 1) violations.push("Header has horizontal overflow");

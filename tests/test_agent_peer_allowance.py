@@ -12,7 +12,7 @@ from studio.agent import Agent
 from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_inference as personal, test_agent_worker_mail as worker
 from tests import test_agent_operator_accounts as accounts, test_agent_push as push
-from tests.test_agent_mail_context import decision
+from tests.native_work_fixture import actual_functions
 
 
 ROUTE = "openai:test-chat"
@@ -134,8 +134,10 @@ class SignedMail(TestCase):
         self.assertEqual(self.f.wake(), "held")
         self.model.assert_not_called()
         self.grant(peer_calls=1)
-        self.model.return_value = decision("read")
+        self.model.return_value = agent_models.NativeTurn("", dict(
+            id="read", name="listen", arguments={})), (12, 5)
         self.assertEqual(self.f.wake(decide=True), "completed")
+        self.assertIn("listen", actual_functions(self.model.call_args.kwargs))
         delivered, = [p["data"] for p in self.f.p.sent if p["action"] == "deliver"]
         self.assertEqual((delivered["event"], delivered["body"]), (event, ""))
         self.assertEqual(mail.poll(self.f.a, self.send)["result"]["messages"], [])

@@ -1365,10 +1365,14 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .shelf-work button{padding:6px 10px;font-size:13px}
 .shelf-list[data-category=media]{display:grid;gap:6px;grid-template-columns:repeat(auto-fill,minmax(min(100%,88px),1fr));margin-top:10px}
 .shelf-list[data-category=media] .shelf-entry{padding:0;border:0}
-.shelf-list[data-category=media] .shelf-jump{white-space:normal;overflow-wrap:anywhere;text-overflow:clip;overflow:hidden;text-align:center}
-.shelf-list[data-category=media] .shelf-save{flex:none;width:30px;font-size:18px;color:var(--mint)}
+/* Keep the original date aperture and move an enlarged action glyph
+   below it rather than squeezing the date or changing gallery columns. */
+.shelf-list[data-category=media] .shelf-meta{flex-wrap:wrap}
+.shelf-list[data-category=media] .shelf-jump{flex-basis:calc(100% - 33px);white-space:normal;overflow-wrap:anywhere;text-overflow:clip;overflow:hidden;text-align:center}
+.shelf-list[data-category=media] .shelf-save{flex:none;width:max(30px,calc(1em - 6px));margin-inline-start:auto;font-size:18px;color:var(--mint)}
 @media(any-pointer:coarse){
   .shelf-list[data-category=media]{grid-template-columns:repeat(auto-fill,minmax(min(100%,96px),1fr))}
+  .shelf-list[data-category=media] .shelf-jump{flex-basis:calc(100% - 47px)}
   .thread-shelf :is(button,.shelf-link,summary){min-width:44px;min-height:44px}
 }
 .shelf-list .preview{width:100%;min-width:0;aspect-ratio:1;display:grid;place-items:center;background:var(--bg);border-radius:8px}

@@ -233,6 +233,9 @@ html:has(#team-board:focus-within){overflow-anchor:none}
 .team-objective{font-size:15px;letter-spacing:-.018em;line-height:1.4;font-weight:600}
 .team-progress{display:block;color:#c1d1ca;font-size:13px;line-height:1.4}
 .team-objective,.team-progress,.team-place,.team-owner bdi{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow-wrap:anywhere}
+.team-objective.team-objective-marked{display:block;overflow:visible;-webkit-line-clamp:none}
+.team-objective-marked .team-objective-text{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow-wrap:anywhere}
+.team-task-identity{display:block;color:var(--muted);font-weight:400;overflow-wrap:anywhere}
 .team-owner,.team-faces{display:flex;align-items:center;flex-wrap:nowrap}
 .team-owner{gap:6px;align-self:end;font-size:13px}
 .team-owner b{min-width:0;font-weight:550}

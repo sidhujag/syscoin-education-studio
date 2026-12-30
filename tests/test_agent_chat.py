@@ -1128,6 +1128,68 @@ class Scenarios:
         self.assertNotIn(first,{e["id"] for e in self.cam.events(after=0)["events"]})
         self.assertNotIn(second,{e["id"] for e in self.cam.events(after=0)["events"]})
 
+    def test_signed_channel_get_ignores_unrelated_active_placements(self):
+        from studio import org_agent_chat, org_peer_access
+        from tests.native_pg_metrics import measure_reads
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        current=self.invite(room,self.ada,self.lead,"get-scale-live")["invitation"]
+        stale=self.invite(room,self.ada,self.cam,"get-scale-stale")["invitation"]
+        hidden=self.create(self.cam)
+        with self.team.db() as db:
+            db.execute("UPDATE org_members SET role='Changed invitation role' WHERE id=%s",(self.ids["Cam"],))
+
+        def read(who, invitations, *, admin):
+            agent=self.clients[who]
+            actor=self.ids[who]
+            with store.database(self.team.path) as db:
+                applicant=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",(actor,)).fetchone()
+                data=dict(action="get",group_id=room)
+                scope=org_peer_access.Scope(db,self.team.now,actor,read_only=True)
+                expected=org_agent_chat._read(db,self.team.now,applicant,scope,data)
+                with measure_reads() as work:
+                    page=org_agent_chat.exchange(db,self.team.now,applicant,data)
+                self.assertEqual(page,expected)
+            self.assertEqual(agent.chat.get(room),page)
+            self.assertEqual(page["admin"],admin)
+            self.assertEqual([r["id"] for r in page.get("invitations",[])],invitations)
+            self.assertNotIn(stale,{r["id"] for r in page.get("invitations",[])})
+            self.assertEqual({r["id"] for r in page["members"]},{self.ids["Ada"],self.ids["Bob"]})
+            self.assertRaises(ValueError,agent.chat.get,hidden)
+            return page,work.blocks
+
+        original,small=read("Ada",[current],admin=True)
+        participant,small_member=read("Bob",[],admin=False)
+        with self.team.db() as db:
+            db.execute("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                    personality,interests,active,created_at)
+                SELECT 'get-scale-'||i,'coordinator','studio','staff','Unrelated '||i,
+                    'Unrelated','Global','','',1,1 FROM generate_series(1,4096) i""")
+            db.execute("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires,
+                    identity,public_key)
+                SELECT %s,'placed','get-scale-'||i,'get-scale-'||i,'old',1,
+                    'get-scale-'||i,'key-'||i FROM generate_series(1,4096) i""",(self.team.batch,))
+            db.execute("ANALYZE org_members,org_arrivals")
+        large,blocks=read("Ada",[current],admin=True)
+        self.assertEqual(large,original)
+        self.assertLess(blocks,2*small)
+        member,blocks=read("Bob",[],admin=False)
+        self.assertEqual(member,participant)
+        self.assertLess(blocks,2*small_member)
+        self.team.share(False)
+        paused,blocks=read("Ada",[],admin=False)
+        self.assertNotEqual(paused["audience"],original["audience"])
+        self.assertLess(blocks,2*small)
+        self.team.share(True)
+        resumed,blocks=read("Ada",[],admin=True)
+        self.assertNotEqual(resumed["audience"],paused["audience"])
+        self.assertLess(blocks,2*small)
+        with self.team.db() as db:
+            db.execute("UPDATE org_members SET role='Changed member role' WHERE id=%s",(self.ids["Bob"],))
+        changed,blocks=read("Ada",[],admin=True)
+        self.assertNotEqual(changed["audience"],resumed["audience"])
+        self.assertLess(blocks,2*small)
+
     def test_signed_channel_list_ignores_unrelated_active_placements(self):
         from studio import org_agent_chat, org_peer_access
         from tests.native_pg_metrics import measure_reads

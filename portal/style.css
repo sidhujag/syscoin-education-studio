@@ -167,7 +167,10 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 .initiative .needed{color:var(--mint)}
 .trace{min-width:0;overflow-wrap:anywhere}
 .trace summary{cursor:pointer;color:var(--mint);font-size:14px}
-@media(any-pointer:coarse){.trace>summary{min-height:24px}}
+@media(any-pointer:coarse){
+ .trace>summary{min-height:24px}
+ #initiatives>.initiative>details.trace>summary{min-height:44px;align-content:center}
+}
 .trace .answer{white-space:pre-wrap;unicode-bidi:plaintext}
 .trace small,.trace code{display:block;margin-top:10px}
 #managed-card{margin:18px 0}
@@ -1343,7 +1346,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .shelf-link small,.shelf-work small{display:block;margin-top:3px}
 .shelf-link small{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .shelf-work summary{cursor:pointer;color:var(--mint)}
-.shelf-document{white-space:pre-wrap;max-height:32dvh;overflow:auto;margin:10px 0;color:var(--fg)}
+.shelf-document{white-space:pre-wrap;max-height:max(32dvh,1lh + 6px);overflow:auto;margin:10px 0;color:var(--fg)}
 .shelf-document>span{display:block;padding:3px;unicode-bidi:plaintext}
 .shelf-document:focus-visible{outline-offset:-2px}
 .shelf-work button{padding:6px 10px;font-size:13px}

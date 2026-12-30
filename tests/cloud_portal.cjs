@@ -53653,10 +53653,10 @@ for(const width of [320,1180])test("Independent History reader · current saved 
  assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
 });
 
-for(const width of [320,1180])test("Independent History reconnect · actual reader wheel and repeated failure "+width,async t=>{
+for(const [width,dir] of [[320,"ltr"],[1180,"ltr"],[568,"rtl"]])test("Independent History reconnect · actual reader wheel and repeated failure "+width+(dir==="rtl"?" rtl":""),async t=>{
  const {p,handlers,posts,reads,threads}=await passiveCurrentBriefing(t,width,{wheel:true});
  threads.splice(0,threads.length,...Array.from({length:30},(_,i)=>({thread:"group:"+(i+1),title:"Fictional review "+(i+1),preview:"Reading context",created_at:now-i})));
- await p.setViewportSize({width,height:340});await enterHistory(p);
+ await p.setViewportSize({width,height:340});if(dir==="rtl")await p.evaluate(()=>document.documentElement.dir="rtl");await enterHistory(p);
  const dialog=p.locator("#chat-history"),close=p.locator("#history-close"),stale=p.locator("#history-stale"),more=p.locator("#chat-more");
  await more.waitFor();await more.press("Enter");await p.locator("#conversations button").nth(17).waitFor();
  await close.focus();
@@ -53672,7 +53672,10 @@ for(const width of [320,1180])test("Independent History reconnect · actual read
  const tick=p.clock.fastForward(16000);await started.promise;await wheel(180);const before=await mark();assert.ok(before.thread&&before.scroll>100,JSON.stringify(before));
  const old=await dialog.locator('[data-thread="'+before.thread+'"]').elementHandle();
  pending.resolve();await tick;await p.waitForFunction(()=>!document.querySelector("#history-stale").hidden);await check(before);assert.ok(await old.evaluate(e=>e.isConnected));
+ const warning=p.locator("#workspace-notice"),warningText=await warning.evaluateHandle(e=>e.firstChild);
+ assert.ok(await warningText.evaluate(n=>n?.nodeType===Node.TEXT_NODE&&/Reconnecting/.test(n.data)));
  const y=await dialog.evaluate(e=>e.scrollTop);await passiveBriefingTick(p);assert.equal(await dialog.evaluate(e=>e.scrollTop),y);
+ assert.ok(await warning.evaluate((e,n)=>e.childNodes.length===1&&e.firstChild===n&&n.isConnected,warningText));
  await wheel(180);const chosen=await mark();assert.ok(chosen.thread,JSON.stringify(chosen));handlers.briefing=base;await passiveBriefingTick(p);
  await p.waitForFunction(()=>document.querySelector("#history-stale").hidden);await check(chosen);
  assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));

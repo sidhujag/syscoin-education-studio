@@ -56238,3 +56238,98 @@ test("Team decision passive pager focus · "+width+" "+layout+" "+mode,async t=>
  assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
  assert.ok(after.focused&&after.full&&after.hit,JSON.stringify({after,actual}));
 });
+
+for(const width of [320,1180])
+test("Work task search · exact Unicode query preserves supported title · "+width,async t=>{
+ const {p,handlers,card,posts,kept}=await taskChat(t,width),base=handlers.worklog;
+ const prefix=Array.from({length:50},(_,i)=>String.fromCodePoint(0x20000+i)).join("");
+ const requested=prefix+" verify receipt",otherTitle=prefix+" verify access",queries=[];
+ assert.ok([...requested].length<100&&requested.length>100);
+ const expected={...card,key:"peer:31",title:requested},other={...card,key:"peer:32",title:otherTitle};
+ handlers.worklog=(member,cursor,job,q)=>{
+   const data=base(member,cursor,job,q);
+   if(q.has("item"))return data;
+   const search=q.get("search");
+   if(search==null)return {...data,items:[expected,other],before:""};
+   queries.push(search);
+   return {...data,search,items:[expected,other].filter(row=>row.title.includes(search)),before:""};
+ };
+ await p.click("#open-work");
+ const scope=p.locator("#side-work"),field=scope.getByRole("searchbox",{name:"Search tasks by title or ID"});
+ await scope.locator(".task-card").first().waitFor();
+ await field.focus();await p.keyboard.insertText(requested);
+ const actual=await field.inputValue();
+ await field.press("Enter");await p.waitForFunction(()=>!document.querySelector("#side-work").hasAttribute("aria-busy"));
+ const keys=await scope.locator(".task-card").evaluateAll(rows=>rows.map(row=>row.dataset.key));
+ console.log("WORK_UNICODE_SEARCH",JSON.stringify({width,requestedPoints:[...requested].length,requestedUnits:requested.length,actualPoints:[...actual].length,actualUnits:actual.length,queryPoints:queries.map(q=>[...q].length),keys}));
+ assert.deepEqual(posts,[]);await kept();
+ assert.equal(actual,requested);
+ assert.deepEqual(queries,[requested]);assert.deepEqual(keys,["peer:31"]);
+});
+
+for(const width of [320,1180])test("Work task search · Unicode limit and composition recovery at "+width,async t=>{
+ const {p,handlers,card,kept,posts}=await taskChat(t,width),base=handlers.worklog;
+ const prefix=String.fromCodePoint(0x20000).repeat(99),exact=prefix+"A",over=exact+"B";
+ const boundary="\u00a0"+exact+"\u0085",queries=[];
+ handlers.worklog=(member,cursor,job,q)=>{
+   const data=base(member,cursor,job,q);
+   if(q.has("item"))return data;
+   const search=q.get("search");
+   if(search==null)return data;
+   queries.push(search);
+   return {...data,search,items:[{...card,title:search}],before:""};
+ };
+ await p.click("#open-work");
+ const scope=p.locator("#side-work"),field=scope.getByRole("searchbox",{name:"Search tasks by title or ID"});
+ await scope.locator(".task-card").waitFor();
+ const identity=await field.elementHandle();
+ await field.focus();await p.keyboard.insertText(boundary);
+ assert.equal(await field.inputValue(),boundary,"Preserve the complete 100-point query and surrounding spaces");
+ assert.equal(await field.evaluate(el=>el.validity.valid),true);
+ assert.deepEqual(queries,[],"Text insertion does not start a read");
+ await field.press("Enter");
+ await scope.getByText(exact,{exact:true}).waitFor();
+ assert.deepEqual(queries,[exact]);
+ await field.fill("");
+ await field.evaluate(el=>{window.invalidSearch=[];el.addEventListener("invalid",e=>invalidSearch.push({message:e.target.validationMessage,trusted:e.isTrusted}));});
+ const cdp=await p.context().newCDPSession(p);
+ await cdp.send("Input.imeSetComposition",{text:over,selectionStart:over.length,selectionEnd:over.length});
+ assert.equal(await field.inputValue(),over,"Composition does not truncate the draft");
+ assert.deepEqual(queries,[exact]);
+ await cdp.send("Input.insertText",{text:over});
+ assert.equal(await field.inputValue(),over,"Commit does not truncate the draft");
+ assert.equal(await field.evaluate(el=>el.validity.customError),true);
+ assert.equal(await field.getAttribute("aria-invalid"),"true");
+ const snapshot=queries.slice();
+ await field.press("Enter");
+ await scope.getByRole("button",{name:"Search",exact:true}).click();
+ assert.deepEqual(queries,snapshot,"Both invalid keyboard and button attempts are blocked");
+ assert.deepEqual(await p.evaluate(()=>invalidSearch),Array.from({length:2},()=>({message:"Use up to 100 characters for task search.",trusted:true})));
+ assert.equal(await field.inputValue(),over);
+ assert.ok(await field.evaluate(el=>el===document.activeElement));
+ await field.press("End");await field.press("Backspace");
+ assert.equal(await field.inputValue(),exact);
+ assert.equal(await field.evaluate(el=>el.validity.valid),true);
+ assert.equal(await field.getAttribute("aria-invalid"),null);
+ await field.press("Enter");
+ await scope.getByText(exact,{exact:true}).waitFor();
+ assert.deepEqual(queries,[exact,exact],"Correction can retry the exact current query");
+ for(const control of ["\v","\f"]){
+   await field.fill("");await p.keyboard.insertText(control+exact);
+   assert.equal(await field.inputValue(),control+exact);
+   assert.equal(await field.evaluate(el=>el.validationMessage),"Use plain text for task search.");
+   await field.press("ArrowDown");
+   assert.ok(await field.evaluate(el=>el===document.activeElement),"Invalid draft cannot follow the old exact query");
+   await field.press("Enter");
+   assert.deepEqual(queries,[exact,exact],"A server-rejected control cannot silently become a different query");
+ }
+ const meaningful="\ufeff"+prefix;
+ await field.fill("");await p.keyboard.insertText(meaningful);
+ assert.equal(await field.inputValue(),meaningful);
+ assert.ok(await field.evaluate(el=>el.validity.valid));
+ await field.press("Enter");
+ await scope.getByText(meaningful,{exact:true}).waitFor();
+ assert.deepEqual(queries,[exact,exact,meaningful],"FEFF is not whitespace in the server contract");
+ assert.ok(await identity.evaluate(el=>el.isConnected));
+ assert.deepEqual(posts,[]);await kept();
+});

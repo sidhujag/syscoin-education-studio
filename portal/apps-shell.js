@@ -116,7 +116,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     titleKey=key;
     const seen=new Set(),shortcuts=[],current=[];
     for(const app of items){const id=String(app.id);if(!seen.has(id)){seen.add(id);current.push({id,app});}}
-    const marks=identitySuffixes(current,entry=>entry.app.name,entry=>entry.id);
+    const marks=identitySuffixes(current,entry=>entry.app.name,entry=>entry.id,{reserved:[[directory,directory.textContent]]});
     const previous=new Map([...nav.querySelectorAll(".apps-pin")].map(b=>[b.dataset.app,b]));
     const focused=nav.contains(document.activeElement)&&document.activeElement.closest(".apps-pin");
     const visit=readingPin,follow=visit?.pin===focused&&!pinMotion.focused()&&visit===readingPin;

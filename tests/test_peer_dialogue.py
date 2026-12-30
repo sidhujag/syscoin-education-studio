@@ -93,7 +93,7 @@ class CoordinatorRead(Workspace):
         self.assertEqual(len(all_threads),13)
         self.assertEqual(len(set(all_threads)),13)
 
-    def test_exclude_private_inferred_unsafe_held_and_cleanup_even_before_a_match(self):
+    def test_exclude_private_inferred_unsafe_simulated_and_cleanup_even_before_a_match(self):
         f = self.f
         f.ask("rpc","PRIVATE OWNER DM")
         with store.database(f.path,write=True) as db:
@@ -108,29 +108,12 @@ class CoordinatorRead(Workspace):
             db.execute("UPDATE org_chat_log SET inferred=1 WHERE event_id=%s",(guessed,))
             db.execute("INSERT INTO org_simulated_events VALUES(%s)",(mail("Practice."),))
             org_personal.isolate(db,mail("Private label."),{})
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(mail("Expired study."),f.now+1))
         self.assertEqual([i["id"] for i in self.read(thread=PAIR)["items"]],[self.msg])
         self.assertNotIn("PRIVATE OWNER DM",str(self.read()))
         self.trash()
         self.assertEqual(self.read(thread=self.thread)["items"],[])
         self.assertEqual([i["id"] for i in self.read()["items"]],[self.msg])
 
-    def test_nonempty_review_links_keep_exact_withdrawal_filter(self):
-        from tests.historical_session_fixture import seed_completed
-        from studio import org_knowledge, org_review_links
-        f=self.f
-        self.assertEqual([r["id"] for r in self.read(thread=PAIR)["items"]],[self.msg])
-        with store.database(f.path,write=True) as db:
-            job,note=seed_completed(db,f.now,"rpc","Verified packaging result.")
-            linked=store.event(db,f.now,"rpc","handoff","Reviewed result","Additional packaging check.",peer="engineering")
-            org_review_links.bind(db,linked,{job})
-        self.assertEqual([r["id"] for r in self.read(thread=PAIR)["items"]],[linked,self.msg])
-        self.assertEqual([r["id"] for r in self.read(query="additional packaging")["items"]],[linked])
-        with store.database(f.path,write=True) as db:
-            org_knowledge.withdraw(db,note,now=f.now+1)
-        self.assertEqual([r["id"] for r in self.read(thread=PAIR)["items"]],[self.msg])
-        self.assertEqual(self.read(query="additional packaging")["items"],[])
-        f.request.assert_not_called()
 
     def test_actor_thread_and_cursor_validation(self):
         for actor in ("owner","rpc","engineering","studio",""):

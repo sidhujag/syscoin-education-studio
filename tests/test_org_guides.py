@@ -1,10 +1,9 @@
 """Historical reference-card projection and exact source checks; no hosted dispatch."""
-from tests import historical_session_fixture as historical_sessions
 from unittest import TestCase
 from unittest.mock import patch
 
 from studio import guide_sources, org_guides, org_knowledge, org_lineage
-from studio import org_sessions, org_store as store
+from studio import org_store as store
 from tests import historical_workspace_fixture as historical
 
 URL="https://docs.example.invalid/reference/example#parameters"
@@ -68,24 +67,23 @@ class Guides(TestCase):
                 self.assertTrue(self.search(db,"@guides:2",lead).get("guides"))
                 self.assertEqual(org_guides.trial_pin(db,self.f.now,lead,"guide:2/v:1")[1],root["id"])
 
-    def assignment(self,db,inputs):
-        # Preserve the exact inputs to an archived brief without staging new work.
-        job,_=historical_sessions.seed_completed(db,self.f.now,"rpc","Compared both excerpts.",
-                                                title="Check references")
-        org_guides.remember(db,job,inputs.guides)
-        return db.execute("SELECT * FROM org_sessions WHERE id=%s",(job,)).fetchone()
 
-    def test_guide_read_before_staging_is_required_until_collection(self):
+    def test_exact_trial_pin_is_current_until_withdrawal(self):
         with store.database(self.f.path,write=True) as db:
             self.action(db)
             inputs=org_lineage.Inputs()
             self.search(db,inputs=inputs)
             self.assertTrue(inputs.guides)
-            job=self.assignment(db,inputs)
-            current=lambda:org_sessions.sources_current(db,job,self.f.now,org_lineage.Inputs())
+            pin,author=org_guides.trial_pin(db,self.f.now,"rpc","guide:1/v:1")
+            self.assertEqual(author,"auxpow")
+            self.assertTrue(pin)
+            self.assertTrue(inputs.guides)
+            current=lambda:org_guides.current(db,inputs.guides,self.f.now)
             self.assertTrue(current())
             self.action(db,action="withdraw",id=1,revision=1)
             self.assertFalse(current())
+            with self.assertRaises(store.Conflict):
+                org_guides.trial_pin(db,self.f.now,"rpc","guide:1/v:1")
 
     def test_author_only_compare_and_swap_and_inflight_retraction(self):
         with store.database(self.f.path,write=True) as db:

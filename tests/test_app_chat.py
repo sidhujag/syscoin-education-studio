@@ -226,7 +226,7 @@ class AppChat(TestCase):
             chat.decorate(db, self.p.now, self.hub, self.guest, items)
             self.assertNotIn("app_card", items[0])
             self.assertEqual(items[1]["app_card"], card)
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (root, self.p.now+90))
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)", (root,))
             chat.decorate(db, self.p.now, self.hub, self.guest, items)
             self.assertNotIn("app_card", items[1])
         self.hub.follow["owner"] = 0

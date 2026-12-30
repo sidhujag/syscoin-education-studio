@@ -79,9 +79,6 @@ def read(swarm, now, thread, category, before=0):
         rows = [r for r in rows[:_SCAN] if not r["inferred"] and not r["simulated"]]
         ids = [r["id"] for r in rows]
         hidden = org_chat._held(db, now, ids)
-        if ids:
-            hidden.update(r[0] for r in db.execute("""SELECT event_id FROM org_held_events
-                WHERE event_id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""", (store.compact(ids),)))
         eligible = []
         for row in rows:
             if row["id"] in hidden:

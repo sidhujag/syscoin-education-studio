@@ -98,14 +98,14 @@ class Channel(TestCase):
         self.stale(first)
         self.assertRaises(ValueError,f.call,f.dan,"poll",dict(second,preview=0))
 
-    def test_hidden_ancestor_invalidates_earlier_read(self):
+    def test_simulated_ancestor_invalidates_earlier_read(self):
         f = self.f
         first = self.share("First.")
         second = self.share("Second.",parent=first)
         source = self.source(parent=second)
         f.call(f.bob,"poll",dict(source,preview=0))
         with f.p.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(first,f.p.now+5))
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)",(first,))
         self.stale(source)
         self.assertFalse(any(item.get("media") for item in f.call(f.bob,"poll",{})["messages"]))
 

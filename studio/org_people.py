@@ -4,7 +4,7 @@ import re
 from secrets import token_hex
 import unicodedata
 
-from . import org_chat, org_group_sources, org_groups, org_roster, org_store as store
+from . import org_chat, org_groups, org_roster, org_store as store
 from .client_dialogue import _PHONE
 from .client_invites import _email
 
@@ -72,7 +72,6 @@ def channels(db, actor, *, room=None):
     rooms = {r["id"]:dict(r) for r in db.execute("""SELECT g.id,g.title,g.revision,c.joined_after
         FROM org_people_channels c JOIN org_chat_groups g ON g.id=c.group_id
         WHERE c.person=%s"""+where+" ORDER BY g.id", args)}
-    org_group_sources.mask(db, rooms)
     return list(rooms.values())
 
 

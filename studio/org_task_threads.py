@@ -8,12 +8,12 @@ from itertools import islice
 import re
 
 from . import org_chat as chat, org_chat_cleanup
-from . import org_group_sources, org_lineage, org_peer_dialogue, org_people, org_review_links, org_store as store
+from . import org_peer_dialogue, org_people, org_store as store
 
 
 PAGE = 20
 _MAX = 2**63-1
-_KEY = re.compile(r"(peer|project|session|work|case|research):([1-9][0-9]{0,18})")
+_KEY = re.compile(r"(peer|project|work|case):([1-9][0-9]{0,18})")
 _CHANGED = "Choose a current message in a conversation you can access."
 
 
@@ -103,7 +103,6 @@ def _communication_sources(db, rows):
     ordinary.difference_update(org_arrival_media._marked(db,sorted(ordinary)))
     ordinary.difference_update(org_channel_media.marked(db,ordinary))
     org_arrival_media._without_voice(db,ordinary)
-    ordinary.difference_update(key for key,_,_ in org_review_links.links(db,ordinary))
     if ordinary and "org_arrival_references" in tables:
         ordinary.difference_update(key for key, in db.execute("""SELECT report FROM org_arrival_references
             WHERE report = ANY(%s::bigint[])""",(sorted(ordinary),)))
@@ -138,8 +137,7 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False, c
     oversight = not (writing or history) and org_peer_dialogue._coordinator(db,actor)
     oversight_after = org_peer_dialogue.oversight_after(db) if oversight else 0
     safe = org_peer_dialogue.reference_safe if history else org_peer_dialogue._safe
-    extra = " AND NOT "+org_review_links.unavailable(db)
-    extra += " AND NOT EXISTS (SELECT 1 FROM org_held_events h WHERE h.event_id=e.id)"
+    extra = ""
     if not owner:
         extra += " AND e.work_id IS NULL"+chat.replay_filter(db)
     if wire:
@@ -180,7 +178,6 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False, c
             LEFT JOIN org_chat_members c ON c.group_id=g.id AND c.member_id=%s
             WHERE g.id = ANY(%s::bigint[]){guard}""",
             (actor,sorted(threads)))}
-        org_group_sources.mask(db,rooms)
     # Native provenance is a room property, not a message property. Resolve
     # just the visible candidate rooms once for the entire source batch.
     native_rooms=set()
@@ -306,19 +303,6 @@ def _anchors(db, tables, key, ids):
     parts = []
     if "org_projects" in tables:
         parts.append("SELECT 'project:'||id,assignment_id,NULL::bigint FROM org_projects WHERE assignment_id IS NOT NULL"+(" AND id=%(project)s" if project is not None else ""))
-    sessions = []
-    if project is None and "org_sessions" in tables:
-        sessions.append("SELECT id job,event_id event FROM org_sessions")
-    for table in ("org_steers","org_decision_reviews","org_review_events"):
-        if project is None and table in tables:
-            sessions.append(f"SELECT job,event FROM {table}")
-    if sessions:
-        source = " UNION ALL ".join(sessions)
-        parts.append(f"SELECT 'session:'||job,event,NULL::bigint FROM ({source})")
-        if {"org_research_tasks","org_research_scopes"}<=tables:
-            parts.append(f"""SELECT 'research:'||r.scope,s.event,NULL::bigint FROM ({source}) s
-                JOIN org_research_tasks r ON r.job=s.job
-                JOIN org_research_scopes a ON a.id=r.scope AND a.revision=r.revision AND a.open=1""")
     # Owner decision replies confirm a specific work revision independently
     # of the report that originally raised the question.
     attachments = ["""SELECT d.id event,d.work_id work FROM org_events d
@@ -381,10 +365,8 @@ def _adjacent(db, tables, ids, *, page=False):
 
 
 def _records(db, now, actor, *, key=None, ids=None):
-    tables = _tables(db,{"org_task_threads","org_projects","org_sessions","org_steers",
-        "org_decision_reviews","org_review_events","org_research_tasks","org_research_scopes",
-        "org_chat_update_work","org_attachment_pins","org_project_updates",
-        "org_events","org_chat_answers","org_chat_routes","org_decision_queue","org_held_events"})
+    tables = _tables(db,{"org_task_threads","org_projects","org_chat_update_work","org_attachment_pins",
+        "org_project_updates","org_events","org_chat_answers","org_chat_routes","org_decision_queue"})
     result = defaultdict(dict)
     if "org_task_threads" in tables:
         where = "t.task=%s" if key else "t.event = ANY(%s::bigint[])"
@@ -405,20 +387,17 @@ def _records(db, now, actor, *, key=None, ids=None):
     works = {row[2] for row in roots if row[2]}
     unavailable = set()
     if works:
-        unavailable = org_lineage.Inputs().filter(db,now,"work",works)
         unavailable.update(r[0] for r in db.execute(
             "SELECT id FROM org_simulated_work WHERE id = ANY(%s::bigint[])",
             (list(works),)))
     # Some assignments are internal notifications. Only a genuine chat reply
     # is displayable in that case. Hidden chat sources cannot seed new links.
     visible = set(_messages(db,now,actor,origins))
-    held = (" AND NOT EXISTS(SELECT 1 FROM org_held_events h WHERE h.event_id=e.id)"
-            if "org_held_events" in tables else "")
     notices = {r[0] for r in db.execute("""SELECT e.id FROM org_events e
         WHERE e.id = ANY(%s::bigint[]) AND e.created_at BETWEEN 1 AND %s
-        AND e.kind IN ('session','case','project')
+        AND e.kind IN ('case','project')
         AND e.id NOT IN (SELECT id FROM org_simulated_events)
-        AND NOT EXISTS(SELECT 1 FROM org_chat_log l WHERE l.event_id=e.id)"""+held,
+        AND NOT EXISTS(SELECT 1 FROM org_chat_log l WHERE l.event_id=e.id)""",
         (list(origins),now))}
     visible.update(notices-chat._held(db,now,notices))
     if ids is None:

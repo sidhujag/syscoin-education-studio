@@ -1,11 +1,10 @@
 """An owner update links only its original, still-readable work revision."""
 from dataclasses import replace
-from tests import historical_hosted_receipts as archived
+from tests import shared_receipt_fixture as archived
 from unittest import TestCase
 
 from tests import test_cloud_portal_requests as web, test_org_owner_updates as updates
-from tests import test_cloud_direct_review as reviewed
-from studio import org_review_links, org_chat, org_store, org_work
+from studio import org_chat, org_store, org_work
 
 
 def brief(body,prior=0):
@@ -137,35 +136,6 @@ class UpdateWork(TestCase):
         self.assertEqual(detail,dict(message_id=second,work=dict(ref,body="New caption")))
         t.f.request.assert_not_called()
 
-    def test_existing_reviewed_work_rechecks_withdrawal_when_opened(self):
-        t=self.fixture(reviewed.DirectReview)
-        author=reviewed.ACTOR
-        with org_store.database(t.f.path,write=True) as db:
-            who=org_store.member(db,author)
-            spec=org_work.prepare(dict(brief(reviewed.FACT),code="",fixture=""),None)
-            work=org_work.save(db,t.f.now,who,spec,[])
-            # Explicitly restore the existing reviewed work's exact archived
-            # source receipt; the current owner never invents that dependency.
-            event=db.execute("SELECT id FROM org_events WHERE kind='work' AND work_id=%s",(work,)).fetchone()[0]
-            org_review_links.bind(db,event,{t.job})
-            packet=updates.visible_update_context(db,who,t.f.now)
-            archived.owner_update(db,t.f.now,who,packet,updates.update("Compatibility check attached.",attach_work=work),None)
-        key=t.f.one("SELECT id FROM org_events WHERE kind='owner_update'")[0]
-        self.web.service.swarm=t.f.swarm
-        self.web.service.pool=t.f.path.pool
-        for item, in self.pages(author):
-            self.assertEqual(item["work"],dict(id=1,version=1,title="Caption check"))
-        read=f"briefing&item=update:{key}"
-        self.assertEqual(self.get(read)["work"]["body"],reviewed.FACT)
-        t.withdraw()
-        t.f.restart()
-        self.web.service.swarm=t.f.swarm
-        self.web.service.pool=t.f.path.pool
-        self.get(read,409)
-        for item, in self.pages(author):
-            self.assertTrue(item["held"])
-            self.assertNotIn("work",item)
-            self.assertNotIn("Caption check",str(item))
 
     def test_not_a_general_work_reader_and_no_viewer_access(self):
         t=self.fixture(updates.PrivateUpdates)

@@ -235,18 +235,19 @@ class Resources(TestCase):
         self.assertEqual(self.send(token).status_code,200)
         with trace_statements() as resource_reads:
             snapshot=self.inventory().json()
-        self.assertEqual(snapshot["compute"],dict(hosts=0,jobs=[]))
+        self.assertNotIn("compute",snapshot)
         server=snapshot["servers"][self.slot]
         self.assertTrue(server["online"])
         self.assertEqual(server["metrics"]["cores"],4)
         self.assertFalse(server["available"])
-        self.assertFalse(any("FROM org_compute_policy" in q or "org_rentals" in q for q in resource_reads))
+        self.assertFalse(any("FROM org_compute " in q or "org_compute_policy" in q or "org_rentals" in q for q in resource_reads))
         with org_store.database(self.service.swarm.db_path) as db:
-            self.assertFalse(db.table_exists("org_rentals"))
+            for retired in ("org_rentals","org_compute","org_compute_policy"):
+                self.assertFalse(db.table_exists(retired))
             self.assertFalse(db.execute("SELECT 1 FROM org_compute_hosts").fetchone())
             with trace_statements() as cost_reads:
                 list(org_cost_sources.measured(db,int(time.time()),{}))
-        self.assertFalse(any("org_rentals" in q for q in cost_reads))
+        self.assertFalse(any("org_rentals" in q or "org_compute" in q for q in cost_reads))
 
     def test_reporting_accepts_only_bounded_numeric_totals(self):
         self.login()

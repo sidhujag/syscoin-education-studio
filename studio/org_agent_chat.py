@@ -310,14 +310,13 @@ def _read(db, now, applicant, scope, data):
                 if (valid:=_valid_invite(db,now,scope,r,current_room=(group,participants))) for target in [valid[2]]]
         return view
     if action=="list" and set(data)=={"action","before"}:
-        from . import org_chat_cleanup, org_group_sources
+        from . import org_chat_cleanup
         before=store.integer(data["before"],0,_MAX,"before")
         rows=db.execute("""SELECT g.id,g.title,g.revision
             FROM org_chat_groups g JOIN org_chat_members c ON c.group_id=g.id
             WHERE c.member_id=%s AND g.id<%s""" + org_chat_cleanup.exclude_closed(db,"g.id") +
             " ORDER BY g.id DESC LIMIT 21",(actor,before or _MAX))
         groups={r["id"]:dict(r) for r in rows}
-        org_group_sources.mask(db,groups)
         admins=_list_admins(db,groups,applicant,scope)
         items = [dict(group_id=r["id"],title=r["title"],revision=r["revision"],owner_visible=True,
                       admin=r["id"] in admins) for r in groups.values()]

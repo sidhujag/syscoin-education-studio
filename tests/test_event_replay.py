@@ -234,15 +234,14 @@ class Events(TestCase):
         self.assertNotIn(included,current)
         self.assertNotIn(other,current)
 
-    def test_small_signed_page_continues_past_multiple_held_sources_across_threads(self):
-        room=self.room(["coordinator",self.member])
-        hidden=[self.post(room,f"Held source number {i}.") for i in range(5)]
+    def test_small_signed_page_continues_past_prior_stay_across_threads(self):
+        room=self.room(["coordinator"])
+        hidden=[self.post(room,f"Private pre-join post {i}.") for i in range(5)]
+        self.act("add_group",group_id=room,revision=1,members=[self.member])
         direct=self.dm("Visible owner question?")
-        shared=self.post(room,"Visible update in the same room.")
+        shared=self.post(room,"Visible update in the same room.",revision=2)
         last=self.dm("Next visible owner question?")
-        with self.team.db() as db:
-            db.executemany("INSERT INTO org_held_events VALUES(%s,%s)",
-                           [(key,self.team.now+60) for key in hidden])
+        self.assertFalse(set(hidden)&set(self.client.event_stamps(hidden)))
         fresh=self.reopen()
         pages=list(fresh.event_pages(limit=1))
         self.assertEqual([item["id"] for page in pages for item in page["events"]],
@@ -301,10 +300,15 @@ class Events(TestCase):
         with patch.object(org_arrival_mail,"_current_direct",side_effect=scalar):
             expected=self.client.event_stamps(ids)
         self.assertEqual(self.client.event_stamps(ids),expected)
-        with self.team.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(ids[0],self.team.now+60))
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(direction,self.team.now+60))
-        self.assertEqual(sample(),ids[1:-2])
+        # An explicit owner correction retires the old reply direction,
+        # including a colleague's delegated question from that exact source.
+        self.act("message",member_id="coordinator",body="Correct the original delegated direction.",
+                 supersedes=direction)
+        replacement=self.act("message",member_id=self.member,body="Current revised owner question?",
+                             supersedes=ids[0])["event_id"]
+        remaining=ids[1:-2]+[replacement]
+        ids.append(replacement)
+        self.assertEqual(sample(),remaining)
         with patch.object(org_arrival_mail,"_current_direct",side_effect=scalar):
             expected=self.client.event_stamps(ids)
         self.assertEqual(self.client.event_stamps(ids),expected)

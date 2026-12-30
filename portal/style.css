@@ -139,7 +139,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 .map .leader strong{font-size:18px}
 #branches,.report-list{display:grid;gap:var(--tree-gap);margin-inline-start:var(--tree-indent);padding-inline-start:var(--tree-indent);padding-top:var(--tree-gap);border-inline-start:1px solid var(--tree-line)}
 .report-branch{min-width:0;position:relative}
-.report-branch::before{content:"";position:absolute;left:calc(-1 * var(--tree-indent));top:23px;width:var(--tree-indent);height:1px;background:var(--tree-line)}
+.report-branch::before{content:"";position:absolute;inset-inline-start:calc(-1 * var(--tree-indent));top:23px;width:var(--tree-indent);height:1px;background:var(--tree-line)}
 .person-structure{display:block;color:var(--muted);font-size:12px;line-height:1.3}
 .report-tree{min-width:0}
 .report-summary{cursor:pointer;color:var(--mint);padding:10px 6px;min-height:44px;display:list-item;overflow-wrap:anywhere}
@@ -2880,7 +2880,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #directory.team-operating #branches>.report-branch{
   margin-inline-start:8px;padding-inline-start:var(--tree-indent);border-inline-start:1px solid var(--tree-line)
 }
-#directory.team-operating .report-branch::before{left:auto;inset-inline-start:calc(-1 * var(--tree-indent));top:28px}
+#directory.team-operating .report-branch::before{top:28px}
 #directory.team-operating #branches>.report-branch::before{inset-inline-start:0}
 #directory.team-operating .report-list{gap:0;padding-block:0}
 #directory.team-operating .report-summary{font-size:13px;padding:8px;min-height:36px;border-radius:9px}

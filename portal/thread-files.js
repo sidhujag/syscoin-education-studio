@@ -43,8 +43,9 @@ function workFile(row,item,request){
   const top=node("summary");
   top.append(node("strong","",work.title),node("small","","Work #"+work.id+" · Revision "+work.version));
   details.append(top,body);row.append(details);
-  let serial=0,url;
+  let serial=0,url,readerSize;
   function release(){
+    readerSize?.disconnect();readerSize=null;
     serial++;
     if(url)URL.revokeObjectURL(url);
     url=null;body.replaceChildren();
@@ -64,7 +65,26 @@ function workFile(row,item,request){
       const text=data.work.body;
       const download=save("text file","work-"+work.id+"-v"+work.version+".txt",()=>
         url??=URL.createObjectURL(new Blob([text],{type:"text/plain;charset=utf-8"})),"Download text");
-      body.replaceChildren(node("p","",text),download);
+      const reader=node("div","shelf-document"),reading=node("span","",text);
+      reader.append(reading);
+      body.replaceChildren(reader,download);
+      // A short document remains an ordinary paragraph. WebKit does not
+      // implicitly tab to a scrolling view; give only overflowing text a
+      // named local reader. Keep its focus through shrink until blur.
+      function fitReader(){
+        if(!current()||!reader.isConnected)return;
+        const overflow=reader.clientHeight&&reader.scrollHeight>reader.clientHeight;
+        if(overflow||document.activeElement===reader){
+          reader.setAttribute("role","region");reader.ariaLabel="Text for "+work.title;
+          reader.tabIndex=overflow?0:-1;
+        }else{
+          reader.setAttribute("role","paragraph");reader.removeAttribute("aria-label");reader.removeAttribute("tabindex");
+        }
+      }
+      readerSize=new ResizeObserver(fitReader);
+      readerSize.observe(reader);readerSize.observe(reading);
+      reader.addEventListener("blur",()=>queueMicrotask(fitReader));
+      fitReader();
     }catch{
       if(current())body.replaceChildren(node("small","","File unavailable. Reopen to try again."));
     }
@@ -130,7 +150,7 @@ export function threadFiles({root,api,name,jump}){
     readerFocus=null;panel.removeAttribute("tabindex");
   }
   const fileDetailControl=control=>category==="files"&&list.contains(control)&&
-    control.matches(".shelf-work > summary,.shelf-work[open] .shelf-save");
+    control.matches(".shelf-work > summary,.shelf-work[open] :is(.shelf-save,.shelf-document)");
   const entryControl=control=>list.contains(control)&&(
     category==="links"&&control.matches(".shelf-link,.shelf-entry .shelf-jump")||
     category==="media"&&control.matches(".preview,.shelf-save,.shelf-jump,audio,video")||

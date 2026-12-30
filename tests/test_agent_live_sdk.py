@@ -54,6 +54,7 @@ class Grant:
         if not self.active or self.charges:
             raise ValueError()
         self.charges += 1
+        return "",None
 
     def unstarted(self):
         if not self.charges:

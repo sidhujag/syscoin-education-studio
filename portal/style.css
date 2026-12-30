@@ -214,6 +214,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
   #shared-activity .lineitem>.avatar{grid-row:1/span 2}
 }
 /* A narrow card may occur in a wider two-column layout or with enlarged text. */
+#shared-activity .lineitem .copy{text-align:start}
 #shared-activity>.panel{container:shared-activity-card / inline-size}
 @container shared-activity-card (max-width:14em){
   #shared-activity .lineitem{display:grid;grid-template-columns:minmax(0,1fr);gap:4px 13px;align-items:start}
@@ -304,6 +305,7 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #meet-connection>summary{cursor:pointer;font-weight:560;line-height:1.5}
 #meet-connection>summary .pill{margin-inline-start:6px;vertical-align:middle}
 #meet-connection p{margin:8px 0 14px}
+#host-summary{overflow-wrap:anywhere}
 #meet-choice{max-width:30rem}
 #access-resources,#service-health{margin-top:20px}
 #access-resources>p{margin:10px 0 18px}
@@ -331,16 +333,6 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #resources .buttons{flex-wrap:wrap;margin-top:15px}
 #resource-body>div>label{display:block;margin:19px 0 6px}
 #resource-status{color:var(--mint)}
-#project-accounts{margin:12px 0;border-block:1px solid var(--hair)}
-#project-accounts[open]{padding-bottom:18px}
-#project-accounts>summary{padding-block:12px}
-#project-accounts[open]>summary{padding-bottom:0}
-#project-accounts details>summary{padding-block:8px}
-#project-accounts summary{min-height:44px}
-#project-accounts p{margin:8px 0}
-#project-accounts p:empty{display:none}
-#project-accounts details{margin-top:16px}
-#project-receipts details{border-top:1px solid var(--hair);padding-top:10px}
 #resource-body #resource-status:not(:empty){display:block;margin-top:12px;overflow-wrap:anywhere}
 #rent{margin-top:24px;border-top:1px solid var(--hair);padding-top:18px}
 #rent-enable label{margin-top:14px}
@@ -1185,7 +1177,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #ssh .consent{display:flex;gap:9px}
 #server-state{overflow-wrap:anywhere}
 .storyboard{display:grid;gap:.75rem;padding:.9rem 0;border-block:1px solid var(--hair);margin:1rem 0}
-.storyboard ol{margin:0;padding-left:1.4rem}
+.storyboard ol{margin:0;padding-inline-start:1.4rem}
 .storyboard li::marker{color:var(--mint);font-size:13px}
 .storyboard :is(small,p){margin:0}
 .storyboard li>p{unicode-bidi:plaintext}

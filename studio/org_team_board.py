@@ -303,18 +303,13 @@ def _projects(db, now, start, end, requested, *, ref=None):
 
 
 def _cases(db, start, end, requested, *, ref=None):
-    # Only support cases, under the same held-brief and public-question
-    # boundaries as org_activity._case. Never surface the answer or conversation.
+    # Only support cases, under the same boundaries as org_activity._case.
+    # Never surface the answer or conversation.
     if requested == "working":
         return
-    held = ""
-    if db.table_exists("org_public_briefs"):
-        held = "AND NOT EXISTS (SELECT 1 FROM org_public_briefs WHERE case_id=c.id AND held=1)"
-    automatic = ("EXISTS (SELECT 1 FROM org_public_questions WHERE case_id=c.id)"
-                 if db.table_exists("org_public_questions") else "FALSE")
     exact = " AND c.id=%s" if ref is not None else ""
     with db.stream(f"""SELECT c.id,c.title,c.status,c.updated_at,c.lead_id,c.next_action,c.answered_at,
-            {automatic} AS automatic,h.note,c.decision,m.active,
+            h.note,c.decision,m.active,
             CASE WHEN c.decision!='' THEN (SELECT at FROM org_case_history
                 WHERE case_id=c.id AND revision<=c.revision AND operation='decision' AND note=c.decision
                 ORDER BY revision DESC LIMIT 1) END AS decision_at
@@ -323,13 +318,13 @@ def _cases(db, start, end, requested, *, ref=None):
         WHERE ((c.status!='answered' AND %s) OR (c.status='answered' AND %s AND c.answered_at>=%s AND c.answered_at<%s))
           AND c.lead_id NOT IN (SELECT member_id FROM org_reading)
           AND EXISTS (SELECT 1 FROM org_case_threads WHERE case_id=c.id)
-          {held}{exact}""",
+          {exact}""",
           (requested != "done", requested in ("", "done"), start, end) + ((ref,) if exact else ())) as rows:
         for row in rows:
             lane, state = org_work_state.case(row["status"], row["active"], row["decision"])
             card = org_activity._result(f'case:{row["id"]}', row["title"], state, lane == "done",
                 row["answered_at"] if lane == "done" else row["updated_at"],
-                "studio" if row["automatic"] else "owner", "", row["lead_id"])
+                "owner", "", row["lead_id"])
             if state == "needs_assignment":
                 card["assignees"] = []
             # A lead change doesn't answer the case's pending decision.

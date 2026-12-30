@@ -1,4 +1,4 @@
-import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, searchResultFocus, setAriaDisabled, recipientLines } from "./ui.js";
+import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
@@ -1358,6 +1358,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     page=next;
     apps()?.updateQuestion(next);
     const author=id=>Object.hasOwn(next.names||{},id)?next.names[id]:name(id);
+    const shortTime=shortTimeFormatter();
     const rows=displayPosts([next.root,...next.items]),entries=rows.map(item=>{
       const {discussion,app_card,tasks,...post}=item;
       const key=JSON.stringify([post,apps()?!!app_card:app_card?.summary,author(item.member_id),item.reply&&author(item.reply.member_id),
@@ -1367,7 +1368,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
         if(app_card)apps()?.updateCard(saved,app_card);
         return saved;
       }
-      const article=renderPost(item,next,log,files);
+      const article=renderPost(item,next,log,files,false,shortTime);
       article.key=key;
       if(item.id===root)article.classList.add("discussion-root");
       return article;

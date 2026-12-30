@@ -15,7 +15,7 @@ import time
 from . import agent_arrival as wire, agent_hiring as hiring, agent_inference as ai
 from . import agent_memory, agent_model_pool as pools, client_live, client_stream, agent_anam_account
 from .agent import Agent
-from .agent_store import digest, encode
+from .agent_store import digest, encode, preference_profile
 
 
 _DENIED = "Check the agent's current voice approval, account and original receipt."
@@ -227,6 +227,12 @@ class Grant:
             if not dispatch:
                 return
             _require(call["state"] == "ready")
+            # Audio speech belongs to this actor, not the workspace default.
+            # A renderer's selected signed identity is a separate capability.
+            voice = ""
+            if not media:
+                voice = preference_profile(db.execute("SELECT preferences FROM person").fetchone()[0]).get("voice", "")
+                _require(voice == "" or voice in client_live.VOICES)
             actor, request = self._agent.actor, call["request"]
             pools.reserve(db, actor, request, row, keys.index(self.api_key), left)
             db.execute("UPDATE agent_live_calls SET state='unknown' WHERE ticket=?", (self.ticket,))
@@ -244,8 +250,8 @@ class Grant:
                 # The declared direction is public-safe prose, not a place
                 # for account tokens. Also screen the exact local credentials.
                 if not any(key in encode(style) for key in (*keys, *((account.key,) if account else ()))):
-                    return dict(mood or {},performance=style)
-            return mood
+                    return voice, dict(mood or {},performance=style)
+            return voice, mood
 
     async def confirm(self, receive, send, *, background=False):
         """Require a fresh Studio decision for this opening and specific action."""

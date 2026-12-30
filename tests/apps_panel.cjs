@@ -1770,3 +1770,176 @@ test("Pending reader · overlapping checks "+width+" "+mode,async t=>{
   assert.ok(await p.locator(mode==="move away"?"#outside":".ap-heading").evaluate(e=>e===document.activeElement));
  }
 });
+
+for(const [width,height,scale,dir] of [[320,180,3,"ltr"],[320,180,3,"rtl"],[320,240,3,"ltr"],[320,261,3,"ltr"],[320,261,3,"rtl"],[320,320,3,"ltr"],[320,320,3,"rtl"],[568,180,3,"rtl"],[320,180,2,"ltr"],[1180,760,1,"ltr"]])test("Apps directory tabs short reader aperture "+[width,height,scale,dir].join(" "),async t=>{
+ const p=await mount(t,width,height);await p.evaluate(()=>fx.panel.open());const host=p.locator(".apps-host");await host.locator(".ap-segments").waitFor();await host.getByText("Build status",{exact:true}).waitFor();
+ await p.evaluate(({scale,dir})=>{document.documentElement.dir=dir;const d=document.querySelector(".apps-host"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},{scale,dir});
+ const search=host.locator(".ap-search input");assert.equal(await search.count(),1);
+ const names=["Browse","Shared","Updates"],seen=[];await host.getByRole("button",{name:names[0],exact:true}).focus();
+ for(let i=0;i<names.length;i++){
+  if(i)await p.keyboard.press("Tab");const tab=host.getByRole("button",{name:names[i],exact:true});
+  const measure=await tab.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),p=elementPlacement(e),r=new Range();r.selectNodeContents(e);const glyphs=[...r.getClientRects()].filter(b=>b.width>0&&b.height>0);return {text:e.textContent,focus:e===document.activeElement,full:p?.full,rect:e.getBoundingClientRect().toJSON(),clip:p?.clip,navScroll:e.parentElement.scrollLeft,navMax:e.parentElement.scrollWidth-e.parentElement.clientWidth,glyphs:glyphs.length,hit:glyphs.every(b=>e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)))};});
+  seen.push(measure);assert.ok(measure.focus&&measure.full&&measure.glyphs>0&&measure.hit,JSON.stringify({width,height,scale,dir,seen}));
+ }
+ for(let i=0;i<8&&!await search.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ assert.ok(await search.evaluate(e=>e===document.activeElement));await p.keyboard.type("B");await search.evaluate(e=>{if(e.value!=="B")throw Error("Native typing should reach visible search");});
+ const state=await search.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),p=elementPlacement(e),r=e.getBoundingClientRect(),s=getComputedStyle(e),body=document.querySelector(".ap-scroll"),tabs=document.querySelector(".ap-tabs"),head=document.querySelector(".ap-top");const clip=p.clip;return {focus:e===document.activeElement,full:p.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),height:r.height,lineHeight:parseFloat(s.lineHeight),inside:Math.min(r.bottom,clip.bottom)-Math.max(r.top,clip.top),body:body.getBoundingClientRect().toJSON(),head:head.getBoundingClientRect().height,tabs:tabs.getBoundingClientRect().height,clip,rect:r.toJSON()};});
+ console.log("APPS_TAB_APERTURE",JSON.stringify({width,height,scale,dir,state}));assert.ok(state.focus&&state.full&&state.hit&&state.inside+.5>=state.lineHeight,JSON.stringify({state,seen}));assert.equal((await calls(p,"invoke")).length,0);
+});
+
+for(const mode of ["search","tab","offscreen reader"])test("Apps directory short tabs preserve single reader on resize "+mode,async t=>{
+ const p=await mount(t,320,600);await p.evaluate(()=>{fx.hook=data=>data.action==="catalog"?{items:Array.from({length:12},(_,i)=>({...fx.app,id:"fixture-"+i,name:"Build status "+i})),next:null,pins:[]}:undefined;fx.panel.open();});
+ const host=p.locator(".apps-host");await host.getByText("Build status 0",{exact:true}).waitFor();
+ await p.evaluate(()=>{const d=document.querySelector(".apps-host"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));});
+ const target=mode==="tab"?host.getByRole("button",{name:"Shared",exact:true}):host.locator(".ap-search input");await target.focus();if(mode==="search")await p.keyboard.type("B");
+ const geometry=()=>target.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),b=document.querySelector(".ap-scroll");return {focus:e===document.activeElement,full:g?.full,scroll:b.scrollTop,value:e.value,caret:e.selectionStart,text:e.textContent};});
+ if(mode==="offscreen reader"){const box=await host.locator(".ap-scroll").boundingBox();await p.mouse.move(box.x+box.width/2,box.y+box.height-15);await p.mouse.wheel(0,540);await p.waitForFunction(()=>document.querySelector(".ap-scroll").scrollTop>200);}
+ const before=await geometry();assert.ok(before.focus&&(mode==="offscreen reader"?!before.full:before.full),JSON.stringify(before));const original=await target.elementHandle();
+ await p.setViewportSize({width:320,height:180});await host.locator(".ap-scroll>.ap-tabs").waitFor({state:"attached"});
+ const narrow=await geometry();assert.ok(await original.evaluate(el=>el.isConnected));console.log("APPS_RESIZE_READER",JSON.stringify({mode,before,narrow}));
+ assert.ok(narrow.focus&&(mode==="offscreen reader"?!narrow.full:narrow.full),JSON.stringify(narrow));if(mode==="search")assert.equal(narrow.caret,before.caret);
+ await p.setViewportSize({width:320,height:600});await host.locator(".ap-panel>.ap-tabs").waitFor({state:"attached"});
+ const wide=await geometry();assert.ok(await original.evaluate(el=>el.isConnected));assert.ok(wide.focus&&(mode==="offscreen reader"?!wide.full:wide.full),JSON.stringify(wide));if(mode==="offscreen reader")assert.ok(Math.abs(wide.scroll-before.scroll)<=1,JSON.stringify({before,narrow,wide}));assert.equal((await calls(p,"call")).length,0);
+});
+
+for(const dir of ["ltr","rtl"])test("Apps directory already-short tabs width-only resize "+dir,async t=>{
+ const p=await mount(t,568,180);await p.evaluate(()=>fx.panel.open());const host=p.locator(".apps-host");await host.getByText("Build status",{exact:true}).waitFor();
+ await p.evaluate(dir=>{document.documentElement.dir=dir;const d=document.querySelector(".apps-host"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));},dir);
+ await host.locator(".ap-scroll>.ap-tabs").waitFor({state:"attached"});const tab=host.getByRole("button",{name:"Updates",exact:true});await tab.focus();
+ const measure=()=>tab.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),p=elementPlacement(e),r=e.getBoundingClientRect(),nav=e.parentElement,box=nav.getBoundingClientRect();return {focus:e===document.activeElement,full:p?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r.toJSON(),clip:p?.clip,nav:box.toJSON(),left:nav.scrollLeft,max:nav.scrollWidth-nav.clientWidth,body:e.closest(".ap-scroll").scrollTop};});
+ const before=await measure();assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));await p.setViewportSize({width:320,height:180});await p.waitForTimeout(200);
+ const after=await measure();console.log("SHORT_WIDTH_ONLY",JSON.stringify({dir,before,after}));assert.ok(after.focus&&after.full&&after.hit,JSON.stringify({before,after}));assert.deepEqual(await calls(p,"call"),[]);
+});
+
+for(const mode of ["stationary","deliberate offscreen"])test("Apps directory horizontal tab reader refresh "+mode,async t=>{
+ const p=await mount(t,320,180);await p.evaluate(()=>fx.panel.open());const host=p.locator(".apps-host");await host.getByText("Build status",{exact:true}).waitFor();
+ // Keep the same enlarged typography when the directory recreates its tabs.
+ await p.evaluate(()=>{const style=document.createElement("style"),selectors=[".ap-panel",".ap-heading",".ap-segment",".ap-search input"];style.textContent=selectors.map(sel=>sel+"{font-size:"+parseFloat(getComputedStyle(document.querySelector(sel)).fontSize)*3+"px!important}").join("\n");document.head.append(style);});
+ const target=host.getByRole("button",{name:"Updates",exact:true});await target.focus();const old=await target.elementHandle();
+ const measure=()=>target.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),nav=e.parentElement;return{focus:e===document.activeElement,full:g?.full,scroll:nav.scrollLeft,max:nav.scrollWidth-nav.clientWidth};});
+ if(mode==="deliberate offscreen"){const nav=await host.locator(".ap-segments").boundingBox();await p.mouse.move(nav.x+nav.width/2,nav.y+nav.height/2);await p.mouse.wheel(-800,0);await p.waitForFunction(()=>document.querySelector(".ap-segments").scrollLeft<=1);}
+ const before=await measure();assert.ok(before.focus&&(mode==="stationary"?before.full:!before.full),JSON.stringify(before));
+ await p.evaluate(()=>fx.panel.refresh());await p.waitForFunction(e=>!e.isConnected,old);await target.waitFor();await p.waitForFunction(()=>document.activeElement?.textContent==="Updates");
+ const after=await measure();console.log("APPS_TAB_REFRESH",JSON.stringify({mode,before,after}));assert.ok(after.focus&&(mode==="stationary"?after.full:!after.full),JSON.stringify(after));assert.ok(Math.abs(after.scroll-before.scroll)<=1,JSON.stringify({before,after}));assert.deepEqual(await calls(p,"call"),[]);
+});
+
+for(const dir of ["ltr","rtl"])test("Apps directory first tab switch retains selected marker "+dir,async t=>{
+ const p=await mount(t,320,180);await p.evaluate(()=>fx.panel.open());const host=p.locator(".apps-host");await host.getByText("Build status",{exact:true}).waitFor();
+ await p.evaluate(dir=>{document.documentElement.dir=dir;const style=document.createElement("style"),selectors=[".ap-panel",".ap-heading",".ap-segment",".ap-search input"];style.textContent=selectors.map(sel=>sel+"{font-size:"+parseFloat(getComputedStyle(document.querySelector(sel)).fontSize)*3+"px!important}").join("\n");document.head.append(style);},dir);
+ const tab=host.getByRole("button",{name:"Updates",exact:true});await tab.focus();const prior=await tab.evaluate(e=>e.parentElement.scrollLeft);assert.ok(Math.abs(prior)>10);await tab.press("Enter");
+ await p.waitForSelector('.ap-segment[aria-pressed="true"]:text-is("Updates")');await host.getByText("No shared updates yet.",{exact:true}).waitFor();
+ const after=await tab.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),nav=e.parentElement,r=e.getBoundingClientRect();return {full:g?.full,selected:e.getAttribute("aria-pressed"),scroll:nav.scrollLeft,previous:nav.scrollWidth-nav.clientWidth,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ console.log("APPS_FIRST_TAB",JSON.stringify({dir,prior,after}));assert.equal(after.selected,"true");assert.ok(after.full&&after.hit&&Math.abs(after.scroll-prior)<=1,JSON.stringify(after));assert.deepEqual(await calls(p,"call"),[]);
+});
+
+for(const dir of ["ltr","rtl"])test("Apps directory tab round trip keeps selected marker visible "+dir,async t=>{
+ const p=await mount(t,320,180);await p.evaluate(()=>fx.panel.open());const host=p.locator(".apps-host");await host.getByText("Build status",{exact:true}).waitFor();
+ await p.evaluate(dir=>{document.documentElement.dir=dir;const style=document.createElement("style"),selectors=[".ap-panel",".ap-heading",".ap-segment",".ap-search input"];style.textContent=selectors.map(sel=>sel+"{font-size:"+parseFloat(getComputedStyle(document.querySelector(sel)).fontSize)*3+"px!important}").join("\n");document.head.append(style);},dir);
+ const updates=host.getByRole("button",{name:"Updates",exact:true}),browse=host.getByRole("button",{name:"Browse",exact:true});await updates.focus();await updates.press("Enter");await p.waitForSelector('.ap-segment[aria-pressed="true"]:text-is("Updates")');
+ await browse.focus();await browse.press("Enter");await p.waitForSelector('.ap-segment[aria-pressed="true"]:text-is("Browse")');await host.getByText("Build status",{exact:true}).waitFor();
+ const result=await browse.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect();return {full:g?.full,selected:e.getAttribute("aria-pressed"),hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),scroll:e.parentElement.scrollLeft};});
+ console.log("APPS_ROUND_TRIP",JSON.stringify({dir,result}));assert.ok(result.full&&result.hit&&result.selected==="true",JSON.stringify(result));assert.deepEqual(await calls(p,"call"),[]);
+});
+
+for(const width of [320,568])for(const dir of ["ltr","rtl"])test("Apps directory tab returns after settled height transition "+width+" "+dir,async t=>{
+ const p=await mount(t,width,600);await p.evaluate(()=>fx.panel.open());const host=p.locator(".apps-host");await host.getByText("Build status",{exact:true}).waitFor();
+ await p.evaluate(dir=>{document.documentElement.dir=dir;const style=document.createElement("style"),selectors=[".ap-panel",".ap-heading",".ap-segment",".ap-search input"];style.textContent=selectors.map(sel=>sel+"{font-size:"+parseFloat(getComputedStyle(document.querySelector(sel)).fontSize)*3+"px!important}").join("\n");document.head.append(style);},dir);
+ const tab=name=>host.getByRole("button",{name,exact:true}),measure=name=>tab(name).evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect(),nav=e.parentElement,body=document.querySelector(".ap-scroll"),tabs=document.querySelector(".ap-tabs");return {full:g?.full,selected:e.getAttribute("aria-pressed"),hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),focus:document.activeElement.textContent.slice(0,70),rect:r.toJSON(),clip:g?.clip,body:body.scrollTop,h:body.clientHeight,nav:nav.scrollLeft,max:nav.scrollWidth-nav.clientWidth,inside:tabs.parentElement===body};});
+ await p.waitForTimeout(300);await tab("Updates").focus();const before=await measure("Updates");await tab("Updates").press("Enter");await p.waitForSelector('.ap-segment[aria-pressed="true"]:text-is("Updates")');await p.waitForTimeout(150);await p.setViewportSize({width,height:180});await p.waitForTimeout(300);const updated=await measure("Updates");
+ await tab("Browse").focus();const second=await measure("Browse");await tab("Browse").press("Enter");await p.waitForSelector('.ap-segment[aria-pressed="true"]:text-is("Browse")');await host.getByText("Build status",{exact:true}).waitFor();const immediate=await measure("Browse");await p.waitForTimeout(400);const after=await measure("Browse");
+ assert.ok(before.body===0&&!before.inside&&updated.inside,JSON.stringify({before,updated}));assert.ok(after.body===0&&after.full&&after.hit&&after.selected==="true",JSON.stringify(after));assert.deepEqual(await calls(p,"call"),[]);
+});
+
+for(const dir of ["ltr","rtl"])for(const action of ["keyboard","pointer","reader motion"])test("Apps directory unsettled selected marker "+dir+" "+action,async t=>{
+ const p=await mount(t,568,180);await p.evaluate(()=>fx.panel.open());const host=p.locator(".apps-host");await host.getByText("Build status",{exact:true}).waitFor();await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ const tab=name=>host.getByRole("button",{name,exact:true}),measure=name=>tab(name).evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect(),nav=e.parentElement,body=document.querySelector(".ap-scroll"),tabs=document.querySelector(".ap-tabs");return {full:g?.full,selected:e.getAttribute("aria-pressed"),hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),focus:document.activeElement.textContent.slice(0,70),rect:r.toJSON(),clip:g?.clip,body:body.scrollTop,h:body.clientHeight,nav:nav.scrollLeft,max:nav.scrollWidth-nav.clientWidth,inside:tabs.parentElement===body};});
+ await tab("Updates").focus();
+ await tab("Updates").evaluate((e,action)=>{const enlarge=event=>{if(!event.isTrusted)return;const style=document.createElement("style"),selectors=[".ap-panel",".ap-heading",".ap-segment",".ap-search input"];style.textContent=selectors.map(sel=>sel+"{font-size:"+parseFloat(getComputedStyle(document.querySelector(sel)).fontSize)*3+"px!important}").join("\n");document.head.append(style);};e.addEventListener(action==="pointer"?"click":"keydown",enlarge,{once:true});},action);
+ const before=await measure("Updates");
+ if(action==="pointer")await tab("Updates").click();else await p.keyboard.press("Enter");
+ await p.waitForSelector('.ap-segment[aria-pressed="true"]:text-is("Updates")');
+ const updated=await measure("Updates");
+ await p.evaluate(()=>{fx.hook=d=>d.action==="catalog"?new Promise(resolve=>fx.releaseCatalog=()=>resolve({items:[fx.app],next:null,pins:[]})):undefined;});
+ if(action==="pointer")await tab("Browse").click();else{
+   for(let i=0;i<7&&!await tab("Browse").evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+   assert.ok(await tab("Browse").evaluate(e=>e===document.activeElement));await p.keyboard.press("Enter");
+ }
+ await p.waitForFunction(()=>!!fx.releaseCatalog);await p.waitForSelector('.ap-segment[aria-pressed="true"]:text-is("Browse")');
+ await p.waitForTimeout(200);const pending=await measure("Browse");let moved;
+ if(action==="reader motion"){
+   const body=host.locator(".ap-scroll"),b=await body.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height-8);await p.mouse.wheel(0,500);await p.waitForFunction(()=>document.querySelector(".ap-scroll").scrollTop>12);await p.waitForTimeout(120);moved=await measure("Browse");
+ }
+ await p.evaluate(()=>fx.releaseCatalog());await host.getByText("Build status",{exact:true}).waitFor();await p.waitForTimeout(400);const after=await measure("Browse");
+ assert.ok(!before.inside&&updated.inside,JSON.stringify({before,updated}));
+ if(action==="reader motion")assert.ok(Math.abs(after.body-moved.body)<=1&&!after.full,JSON.stringify({moved,after}));else assert.ok(after.full&&after.hit&&after.selected==="true",JSON.stringify(after));assert.deepEqual(await calls(p,"call"),[]);
+});
+
+for(const dir of ["ltr","rtl"])for(const delta of [43,108])test("Apps directory settled catalog reader "+dir+" "+delta,async t=>{
+ const p=await mount(t,568,180);await p.evaluate(()=>fx.panel.open());const host=p.locator(".apps-host");await host.getByText("Build status",{exact:true}).waitFor();
+ await p.evaluate(dir=>{document.documentElement.dir=dir;const style=document.createElement("style"),selectors=[".ap-panel",".ap-heading",".ap-segment",".ap-search input"];style.textContent=selectors.map(sel=>sel+"{font-size:"+parseFloat(getComputedStyle(document.querySelector(sel)).fontSize)*3+"px!important}").join("\n");document.head.append(style);},dir);
+ const tab=name=>host.getByRole("button",{name,exact:true}),body=host.locator(".ap-scroll");
+ await tab("Updates").focus();await p.keyboard.press("Enter");await p.waitForSelector('.ap-segment[aria-pressed="true"]:text-is("Updates")');
+ await p.evaluate(()=>{fx.hook=d=>d.action==="catalog"?new Promise(resolve=>fx.releaseCatalog=()=>resolve({items:[fx.app],next:null,pins:[]})):undefined;});
+ for(let i=0;i<7&&!await tab("Browse").evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ assert.ok(await tab("Browse").evaluate(e=>e===document.activeElement));await p.keyboard.press("Enter");
+ await p.waitForFunction(()=>!!fx.releaseCatalog);await p.waitForSelector('.ap-segment[aria-pressed="true"]:text-is("Browse")');await host.getByText("Still loading results…",{exact:true}).waitFor();
+ const measure=()=>body.evaluate(e=>({scroll:e.scrollTop,max:e.scrollHeight-e.clientHeight,active:document.activeElement.textContent.slice(0,50),inside:document.querySelector(".ap-tabs").parentElement===e}));
+ const initial=await measure();assert.ok(initial.inside&&initial.max>=delta,JSON.stringify(initial));
+ await body.evaluate(e=>{window.ended=false;e.addEventListener("scrollend",()=>window.ended=true,{once:true});});
+ const b=await body.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height-8);await p.mouse.wheel(0,delta);await p.waitForFunction(()=>window.ended);const settled=await measure();
+ await p.waitForTimeout(250);assert.deepEqual(await measure(),settled);assert.equal(settled.scroll,delta);
+ await p.evaluate(()=>fx.releaseCatalog());await host.getByText("Build status",{exact:true}).waitFor();await p.waitForTimeout(650);const final=await measure();
+ console.log("R3_SETTLED",JSON.stringify({dir,delta,initial,settled,final}));assert.ok(final.max>=settled.scroll);assert.equal(final.scroll,settled.scroll);assert.deepEqual(await calls(p,"call"),[]);
+});
+
+for(const dir of ["ltr","rtl"])test("Apps directory first native Tab search before typing "+dir,async t=>{
+ const p=await mount(t,320,180);await p.evaluate(()=>fx.panel.open());const host=p.locator(".apps-host");await host.getByText("Build status",{exact:true}).waitFor();
+ await p.evaluate(dir=>{document.documentElement.dir=dir;const style=document.createElement("style"),selectors=[".ap-panel",".ap-heading",".ap-segment",".ap-search input"];style.textContent=selectors.map(sel=>sel+"{font-size:"+parseFloat(getComputedStyle(document.querySelector(sel)).fontSize)*3+"px!important}").join("\n");document.head.append(style);},dir);
+ const search=host.locator(".ap-search input"),tab=host.getByRole("button",{name:"Updates",exact:true});
+ await tab.focus();assert.ok(await tab.evaluate(e=>document.activeElement===e));await p.keyboard.press("Tab");assert.ok(await search.evaluate(e=>e===document.activeElement));
+ const measure=()=>search.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect();return {full:g.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),focus:e===document.activeElement,height:r.height,visible:Math.max(0,Math.min(r.bottom,g.clip.bottom)-Math.max(r.top,g.clip.top)),scroll:e.closest(".ap-scroll").scrollTop,rect:r.toJSON(),clip:g.clip};});
+ const immediate=await measure();await p.waitForTimeout(650);const settled=await measure();console.log("R3_SEARCH",JSON.stringify({dir,immediate,settled}));assert.ok(settled.focus&&settled.full&&settled.hit,JSON.stringify(settled));assert.deepEqual(await calls(p,"call"),[]);
+});
+
+for(const dir of ["ltr","rtl"])test("Apps directory held Tab permits newer wheel "+dir,async t=>{
+ const p=await mount(t,320,180);await p.evaluate(()=>fx.panel.open());const host=p.locator(".apps-host");await host.getByText("Build status",{exact:true}).waitFor();
+ await p.evaluate(dir=>{document.documentElement.dir=dir;const style=document.createElement("style"),selectors=[".ap-panel",".ap-heading",".ap-segment",".ap-search input"];style.textContent=selectors.map(sel=>sel+"{font-size:"+parseFloat(getComputedStyle(document.querySelector(sel)).fontSize)*3+"px!important}").join("\n");document.head.append(style);},dir);
+ const search=host.locator(".ap-search input"),tab=host.getByRole("button",{name:"Updates",exact:true}),body=host.locator(".ap-scroll");
+ await tab.focus();assert.ok(await tab.evaluate(e=>document.activeElement===e));await p.keyboard.down("Tab");assert.ok(await search.evaluate(e=>e===document.activeElement));
+ const measure=()=>search.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),b=e.closest(".ap-scroll");return {focus:e===document.activeElement,full:g.full,scroll:b.scrollTop,max:b.scrollHeight-b.clientHeight};});
+ const before=await measure();await body.evaluate(e=>{window.ended=false;e.addEventListener("scrollend",()=>window.ended=true,{once:true});});const b=await body.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height-8);await p.mouse.wheel(0,150);await p.waitForFunction(()=>window.ended);
+ const moved=await measure();assert.ok(moved.focus&&!moved.full&&moved.scroll>before.scroll,JSON.stringify({before,moved}));
+ await p.keyboard.up("Tab");await p.waitForTimeout(650);const after=await measure();console.log("R4_HELD_TAB",JSON.stringify({dir,before,moved,after}));assert.deepEqual(after,moved);assert.deepEqual(await calls(p,"call"),[]);
+});
+
+for(const dir of ["ltr","rtl"])for(const mode of ["immediate typing","reader wheel","newer focus"])test("Apps directory typed search reader "+dir+" "+mode,async t=>{
+ const p=await mount(t,320,180);await p.evaluate(()=>fx.panel.open());const host=p.locator(".apps-host");await host.getByText("Build status",{exact:true}).waitFor();
+ await p.evaluate(dir=>{document.documentElement.dir=dir;const d=document.querySelector(".apps-host"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));},dir);
+ const tab=name=>host.getByRole("button",{name,exact:true}),search=host.locator(".ap-search input"),body=host.locator(".ap-scroll");
+ if(mode!=="immediate typing")await p.evaluate(()=>{fx.hook=d=>d.action==="catalog"&&d.query==="B"?new Promise(resolve=>fx.releaseTypedCatalog=()=>resolve({items:[fx.app],next:null,pins:[]})):undefined;});
+ await tab("Browse").focus();
+ for(const name of ["Shared","Updates"]){await p.keyboard.press("Tab");assert.ok(await tab(name).evaluate(e=>e===document.activeElement));}
+ await p.keyboard.press("Tab");assert.ok(await search.evaluate(e=>e===document.activeElement));
+ // Type immediately, without a layout-settling wait or refocusing input.
+ await p.keyboard.type("B");assert.equal(await search.inputValue(),"B");
+ const measure=()=>search.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect(),b=e.closest(".ap-scroll");return {focus:e===document.activeElement,active:document.activeElement.tagName,text:e.value,caret:e.selectionStart,full:g.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),height:r.height,visible:Math.max(0,Math.min(r.bottom,g.clip.bottom)-Math.max(r.top,g.clip.top)),scroll:b.scrollTop,max:b.scrollHeight-b.clientHeight,rect:r.toJSON(),clip:g.clip};});
+ const immediate=await measure();let chosen,newer;
+ if(mode!=="immediate typing"){
+  await p.waitForFunction(()=>!!fx.releaseTypedCatalog);
+  if(mode==="reader wheel"){
+   const parked=await measure();assert.ok(parked.focus&&parked.scroll>20,JSON.stringify(parked));
+   await body.evaluate(e=>{window.ended=false;e.addEventListener("scrollend",()=>window.ended=true,{once:true});});
+   const b=await body.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height-8);await p.mouse.wheel(0,-parked.scroll);await p.waitForFunction(()=>window.ended);
+   chosen=await measure();assert.ok(chosen.focus&&!chosen.full&&chosen.scroll<parked.scroll-20,JSON.stringify({parked,chosen}));
+  }else{
+   await p.keyboard.press("Tab");chosen=await measure();assert.ok(!chosen.focus&&chosen.active==="SELECT",JSON.stringify(chosen));newer=await p.evaluateHandle(()=>document.activeElement);
+  }
+  await p.evaluate(()=>fx.releaseTypedCatalog());
+ }
+ await host.getByText("Build status",{exact:true}).waitFor();await p.waitForTimeout(650);const final=await measure();
+ console.log("R5_TYPED_DIRECTORY",JSON.stringify({dir,mode,immediate,chosen,final}));assert.equal(final.text,"B");assert.equal(final.caret,1);
+ if(mode==="immediate typing")assert.ok(final.focus&&final.full&&final.hit,JSON.stringify(final));
+ else if(mode==="reader wheel")assert.ok(final.focus&&!final.full&&Math.abs(final.scroll-chosen.scroll)<=1,JSON.stringify({chosen,final}));
+ else {assert.ok(!final.focus&&await newer.evaluate(el=>el.isConnected&&el===document.activeElement)&&Math.abs(final.scroll-chosen.scroll)<=1,JSON.stringify({chosen,final}));await newer.dispose();}
+ assert.equal((await calls(p,"catalog")).filter(d=>d.query==="B").length,1);assert.deepEqual(await calls(p,"call"),[]);
+});

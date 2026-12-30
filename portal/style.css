@@ -1764,6 +1764,19 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 .rail-contact-name .rail-name{white-space:normal;overflow-wrap:anywhere}
 .rail-contact-detail{font-size:12px;color:#a2b4ac;line-height:1.35;overflow-wrap:anywhere}
 .rail-link .count{margin-left:auto;flex:none;padding:1px 6px;font-weight:600}
+/* When enlarged text leaves too little room beside an unread badge,
+   let the conversation name use the full row. Wrap the mark and badge
+   again only when their intrinsic widths need more space. */
+@container chat-list (width < 6lh){
+ #chat-rail .rail-link:has(>.count){flex-wrap:wrap;gap:2px;padding:2px 4px}
+ #chat-rail .rail-link:has(>.count)>:is(.rail-name,.rail-contact-name){
+  order:-1;flex:0 0 100%;min-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:start
+ }
+ #chat-rail .rail-link>.count{margin:0;margin-inline-start:auto}
+ @media(forced-colors:active){
+  #chat-rail .rail-link[aria-current=true]:has(>.count){padding-inline-start:9px}
+ }
+}
 .rail-face{display:grid;place-items:center;flex:none;width:24px;height:24px;border-radius:8px;
  font-size:10px;font-weight:650;color:#99f0c8;background:#234539}
 :is(.rail-face,.avatar)[data-hue="1"]{background:#473553;color:#e8c6ff}

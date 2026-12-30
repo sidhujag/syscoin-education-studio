@@ -1,4 +1,13 @@
-import { $, text, node, elementPlacement, watchReaderScroll, ownedReader } from "./ui.js";
+import { $, text, node, elementPlacement, watchReaderScroll, ownedReader, identitySuffixes, authoredDisplayName, line } from "./ui.js";
+
+const addServerLabel="+ Add a server";
+const serverLabel=(id,item)=>id==="new"?"":item?.label||id.charAt(0).toUpperCase()+id.slice(1);
+function serverLabels(servers){
+  const rows=Object.entries(servers).map(([id,item])=>({id,label:serverLabel(id,item)}));
+  const marks=identitySuffixes([...rows].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0),
+    row=>row.label,row=>row.id,{reserved:[["new",addServerLabel]]});
+  return new Map(rows.map(row=>[row.id,line(authoredDisplayName(row.label),marks.get(row.id))]));
+}
 
 export function resourcePanel({api,visible,expires}){
   const fresh=()=>expires()>Date.now();
@@ -66,7 +75,7 @@ export function resourcePanel({api,visible,expires}){
     const server=inventory.servers[$("server").value];
     if(!replace){
       loginRevision=server?.revision||0;
-      $("ssh-label").value=server?.label||($("server").value==="new"?"":$("server").selectedOptions[0].textContent);
+      $("ssh-label").value=serverLabel($("server").value,server);
       $("ssh-host").value=server?.host||"";
       $("ssh-user").value=server?.username||"ubuntu";
       $("ssh-unit").value=server?.unit||"";
@@ -88,9 +97,8 @@ export function resourcePanel({api,visible,expires}){
   }
   function syncServers(selected=$("server").value){
     const control=$("server");
-    const options=Object.entries(inventory.servers).map(([id,item])=>
-      new Option(item.label||id.charAt(0).toUpperCase()+id.slice(1),id));
-    control.replaceChildren(...options,new Option("+ Add a server","new"));
+    const labels=serverLabels(inventory.servers),options=[...labels].map(([id,label])=>new Option(label,id));
+    control.replaceChildren(...options,new Option(addServerLabel,"new"));
     if(selected==="new"||Object.hasOwn(inventory.servers,selected))control.value=selected;
   }
   const saveOrigin=target=>target?.matches("#ssh :is(input,#ssh-save):focus-visible");
@@ -408,7 +416,7 @@ export function resourcePanel({api,visible,expires}){
     // A native select can clip a long team label at narrow or enlarged
     // layouts. Keep the selected identity readable beside the server actions.
     const label=target==="new"?"":$("server").selectedOptions[0]?.textContent||"";
-    const identity=[label,s.hostname!==label?s.hostname:""].filter(Boolean),m=s.metrics||{};
+    const identity=[label,s.hostname!==serverLabel(target,s)?s.hostname:""].filter(Boolean),m=s.metrics||{};
     const detail=[];
     if(s.online){
       if(m.cores)detail.push(m.cores+" CPUs");

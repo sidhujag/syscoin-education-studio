@@ -147,6 +147,25 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     updated();
   }
   if(panel){
+    // Native keyboard navigation can complete its scrolling after focus.
+    // Recheck the actual editing control, but cancel on any newer gesture.
+    let fieldFrame=0;
+    const cancelFieldReveal=()=>{if(fieldFrame)cancelAnimationFrame(fieldFrame);fieldFrame=0;};
+    const revealField=e=>{
+      const el=e.target;
+      if(!e.isTrusted||(el!==person&&el!==email)||el!==document.activeElement||el.disabled||!dialog.open||!editing())return;
+      cancelFieldReveal();
+      fieldFrame=requestAnimationFrame(()=>{
+        fieldFrame=0;
+        if(el!==document.activeElement||el.disabled||!dialog.open||!editing())return;
+        const place=elementPlacement(el),r=el.getBoundingClientRect();
+        if(place&&(!place.full||!el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))))
+          el.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+      });
+    };
+    for(const type of ["wheel","touchstart","pointerdown","keydown","focusout"])dialog.addEventListener(type,cancelFieldReveal,{capture:true,passive:true});
+    panel.addEventListener("keyup",e=>{if(e.key==="Tab"&&!e.altKey&&!e.ctrlKey&&!e.metaKey)revealField(e);});
+    panel.addEventListener("input",e=>{if(!e.isComposing)revealField(e);});
     humans.onclick=openPeople;
     panel.onsubmit=e=>{e.preventDefault();if(e.submitter===$("people-add"))savePerson();};
     confirm.onclick=()=>{

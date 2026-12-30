@@ -73,16 +73,19 @@ class Turn(TestCase):
         self.assertEqual(self.step(goal)["state"],"ready")
         def answer(route,prompt,**kw):
             data=json.loads(prompt)
-            self.assertNotIn("reflection",kw["schema"]["properties"])
-            self.assertNotIn("Personal note",prompt)
+            self.assertIn("reflection",kw["schema"]["properties"])
+            self.assertIn("Personal note",str(data["your_memory"]))
             self.assertEqual(data["studio_observations"][-1]["result"]["data"]["count"],42)
             self.assertNotIn("forest-quartz-7",str(self.seen))
             return json.dumps(dict(action="answer",text="42",next="keep")),(25,9)
         self.assertEqual(self.step(goal,answer)["text"],"42")
         self.assertEqual(self.calls,[{"batch":"forest-quartz-7"}])
         self.assertFalse(self.f.calls)  # no external MCP provider invocation
+        self.assertNotIn("Personal note",str(self.f.sent))
         self.assertEqual(self.agent.reflections(),[])
+        from studio import agent_recall
         with self.agent.store() as db:
+            self.assertIsNone(agent_recall.iteration_receipt(db,goal))
             checkpoints=list(db.execute("SELECT value,receipt FROM checkpoints WHERE goal=?",(goal,)))
             self.assertNotIn("Blue oak count",str([tuple(c) for c in checkpoints]))
             self.assertEqual(db.execute("SELECT count(*) FROM agent_studio_turn WHERE goal=?",(goal,)).fetchone()[0],4)

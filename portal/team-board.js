@@ -23,6 +23,9 @@ const localDay=now=>{
   date.setHours(0,0,0,0);
   const start=date.getTime()/1000;
   date.setDate(date.getDate()+1);
+  // A skipped midnight can normalize the opening hour to 01:00.
+  // Establish the next date’s own midnight, not that inherited hour.
+  date.setHours(0,0,0,0);
   return "&start="+start+"&end="+date.getTime()/1000;
 };
 function copy(tag,cls,value){

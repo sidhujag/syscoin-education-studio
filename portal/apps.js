@@ -732,7 +732,7 @@ export function createApps(host){
     footerFrame=requestAnimationFrame(()=>{footerFrame=undefined;placeFormActions();});
   }
   const formSizes=new ResizeObserver(()=>{scheduleFormLayout();followDirectoryReader();});
-  let directoryLayout,directoryReader;
+  let directoryLayout,directoryReader,directorySearchReader,directoryPendingReader;
   const directoryView=v=>v&&!v.author&&["directory","shared","updates"].includes(v.kind);
   const directorySearch=()=>main.querySelector(".ap-search input");
   const directoryTabHeight=()=>tabs.parentElement===body?tabs.offsetHeight:0;
@@ -745,9 +745,30 @@ export function createApps(host){
       full:!!elementPlacement(active)?.full,scroll:body.scrollTop,tabHeight:directoryTabHeight()};
   }
   frame.addEventListener("focusin",e=>{
-    if(directoryView(current())&&e.target.matches(".ap-search input:focus-visible")&&e.target!==restoredOffscreen&&e.target!==movingFocus&&!elementPlacement(e.target)?.full)
-      revealInPane(e.target,body);
+    if(directoryView(current())&&e.target.matches(".ap-search input:focus-visible")&&e.target!==restoredOffscreen&&e.target!==movingFocus){
+      const input=e.target;
+      if(!elementPlacement(input)?.full)revealInPane(input,body);
+      directorySearchReader?.reader.close();
+      directorySearchReader={input,reader:watchReaderScroll({events:body,
+        focused:()=>document.activeElement===input&&directoryView(current())?input:null,
+        position:()=>body.scrollTop,limit:()=>Math.max(0,body.scrollHeight-body.clientHeight)})};
+    }
     sampleDirectoryReader();
+  });
+  frame.addEventListener("focusout",e=>{
+    if(e.target===directorySearchReader?.input){
+      directorySearchReader.reader.close();directorySearchReader=null;
+    }
+  });
+  frame.addEventListener("keyup",e=>{
+    if(!e.isTrusted||e.key!=="Tab"||e.target!==directorySearchReader?.input)return;
+    const {input,reader}=directorySearchReader;
+    directorySearchReader=null;
+    const moved=reader.snapshot();reader.close();
+    // Native Tab can finish its own scroll after focusin. Recheck only
+    // this keyboard focus, never a reader who deliberately scrolled away.
+    if(!moved&&document.activeElement===input&&directoryView(current())&&!elementPlacement(input)?.full)
+      revealInPane(input,body);
   });
   frame.addEventListener("input",e=>{
     if(directoryView(current())&&e.target.matches(".ap-search input")&&e.target===document.activeElement&&!elementPlacement(e.target)?.full)
@@ -822,6 +843,8 @@ export function createApps(host){
   // A failed access check can replace an open form without navigating.
   // End its observers and pending frame whenever its content is retired.
   function replaceContent(...children){
+    directorySearchReader?.reader.close();directorySearchReader=null;
+    directoryPendingReader?.close();directoryPendingReader=null;
     stopSettingsReader();
     referenceSize.disconnect();
     body.removeAttribute("tabindex");body.removeAttribute("role");body.removeAttribute("aria-label");
@@ -1596,10 +1619,31 @@ export function createApps(host){
     function releasePark(park){park?.reader.close();park?.guard.abort();}
     async function load(append=false,park=null){
       clearTimeout(timer);
+      const initial=seq===0&&!append&&!park&&directoryView(v);
       const number=++seq;
+      directoryPendingReader?.close();directoryPendingReader=null;
+      const pending=initial?watchReaderScroll({events:frame,scrollEvents:body,
+        focused:()=>live(token)&&number===seq&&frame.contains(document.activeElement)?document.activeElement:null,
+        position:()=>body.scrollTop,limit:()=>Math.max(0,body.scrollHeight-body.clientHeight),
+        accepts:e=>body.contains(e.target)}):null;
+      if(pending)directoryPendingReader=pending;
+      // Loading copy and result rows can have different heights. Capture
+      // actual current reader motion before each synchronous replacement,
+      // not the saved directory offset or an offset from an earlier read.
+      const preservePending=()=>{
+        const owner=pending?.snapshot();
+        if(!owner||tabs.parentElement!==body)return ()=>{};
+        const offset=body.scrollTop;
+        return ()=>{
+          if(live(token)&&number===seq&&directoryPendingReader===pending&&
+             document.activeElement===owner&&tabs.parentElement===body&&body.scrollTop!==offset)
+            body.scrollTop=offset;
+        };
+      };
       if(!append){out.replaceChildren();next=0;loaded=0;more.hidden=true;}
       if(!local&&Array.from(v.query||"").length>160){
-        notice.textContent="Use up to 160 characters.";releasePark(park);return;
+        notice.textContent="Use up to 160 characters.";releasePark(park);
+        if(directoryPendingReader===pending){pending?.close();directoryPendingReader=null;}return;
       }
       more.disabled=true;
       const paneLayout=()=>[innerWidth,innerHeight,body.clientWidth,body.clientHeight].join(":");
@@ -1626,7 +1670,8 @@ export function createApps(host){
         park.pending=scroll;park.layout=layout;park.limit=limit;
       };
       progressInStatus(notice,"Loading…","Still loading results…",update=>{
-        rememberScroll();update();placeProgress();
+        const restore=preservePending();
+        rememberScroll();update();placeProgress();restore();
       });
       placeProgress();
       if(park){
@@ -1645,51 +1690,59 @@ export function createApps(host){
         do{
           const page=await read(next);
           if(!live(token)||number!==seq)return;
-          rememberScroll();
-          if(filter)filters(filter,input);
-          if(page.restart){
-            out.replaceChildren();more.hidden=true;
-            notice.replaceChildren("Search order changed. ",button("Start from the first page",event=>{v.pages=1;retryRead(false,event);},"ap-link"));
-            return;
-          }
-          // A later page can be slow or fail. Never flash unrelated rows
-          // while rebuilding already loaded pages after a live update.
-          const term=local&&filterText();
-          for(const data of page.items){
-            const el=item(data);
-            el.dataset.returnKey||=String(data.id??data.event??data.request_id??data.name);
-            if(term)el.hidden=!el.textContent.toLocaleLowerCase().includes(term);
-            out.append(el);
-          }
-          next=local?(page.more?page.after:null):page.next;
-          loaded++;
-          // A focused retry rebuilding several pages must retain its visible
-          // loading status until the terminal page or a newer focus choice.
-          const rebuilding=park&&!park.moved&&document.activeElement===notice&&!append&&next!=null&&loaded<(v.pages||1);
-          if(rebuilding)placeProgress();
-          else{
-            if(!local)notice.textContent=page.truncated&&page.next==null?"Try a more specific search for other matches.":page.prompt||"";
-            if(page.warming||page.partial){
-              const retry=button("Search again",()=>{input.focus();reset();},"ap-link");
-              notice.replaceChildren(page.warming?"Text results only while more matches load. ":
-                "Some matches by meaning are still unavailable. ",retry);
+          const restore=preservePending();
+          try{
+            rememberScroll();
+            if(filter)filters(filter,input);
+            if(page.restart){
+              out.replaceChildren();more.hidden=true;
+              notice.replaceChildren("Search order changed. ",button("Start from the first page",event=>{v.pages=1;retryRead(false,event);},"ap-link"));
+              return;
             }
-          }
+            // A later page can be slow or fail. Never flash unrelated rows
+            // while rebuilding already loaded pages after a live update.
+            const term=local&&filterText();
+            for(const data of page.items){
+              const el=item(data);
+              el.dataset.returnKey||=String(data.id??data.event??data.request_id??data.name);
+              if(term)el.hidden=!el.textContent.toLocaleLowerCase().includes(term);
+              out.append(el);
+            }
+            next=local?(page.more?page.after:null):page.next;
+            loaded++;
+            // A focused retry rebuilding several pages must retain its visible
+            // loading status until the terminal page or a newer focus choice.
+            const rebuilding=park&&!park.moved&&document.activeElement===notice&&!append&&next!=null&&loaded<(v.pages||1);
+            if(rebuilding)placeProgress();
+            else{
+              if(!local)notice.textContent=page.truncated&&page.next==null?"Try a more specific search for other matches.":page.prompt||"";
+              if(page.warming||page.partial){
+                const retry=button("Search again",()=>{input.focus();reset();},"ap-link");
+                notice.replaceChildren(page.warming?"Text results only while more matches load. ":
+                  "Some matches by meaning are still unavailable. ",retry);
+              }
+            }
+          }finally{restore();}
         }while(!append&&next!=null&&loaded<(v.pages||1));
+        const restore=preservePending();
         v.pages=loaded;
         more.hidden=next==null;
         if(!out.childElementCount&&!notice.textContent)notice.textContent=v.query?"No matches. Try a different search.":empty;
         if(local)filterRows(true);
+        restore();
         if(move&&[more,document.body].includes(document.activeElement)){
           const first=Array.from(out.children).slice(prior).find(el=>!el.hidden);
           (first?.querySelector("button")||first||(more.hidden?input:more)).focus();
         }
       }catch(e){
         if(!live(token)||number!==seq)return;
+        const restore=preservePending();
         rememberScroll();
         if(filter&&definite(e)){out.replaceChildren();more.hidden=true;v.pages=1;append=false;}
         notice.replaceChildren(message(e)+" ",button("Try again",event=>retryRead(append,event),"ap-link"));
+        restore();
       }finally{
+        if(directoryPendingReader===pending){pending?.close();directoryPendingReader=null;}
         if(number===seq)more.disabled=false;
         if(park){
           releasePark(park);

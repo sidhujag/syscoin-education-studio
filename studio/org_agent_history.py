@@ -432,6 +432,12 @@ def anchors(db, now, actor, event, ids):
             if source_visit and not visit:
                 source_params=dict(params,visit=True,visit_call=source_visit["call"],
                                    visit_reference=source_visit["reference"])
+            if item["id"] == event:
+                # The worker can remember older lines than the displayed excerpt.
+                # Bind edits through this question without exposing which lines it used.
+                revision = org_chat_sources.revision_after(db, item["thread"], event)
+                if revision:
+                    item["amendments_check"] = digest([event, revision])
             earlier = _earlier(db, now, source_params, names, item)
             if earlier:
                 # Preserve the original source stamp on later reads without

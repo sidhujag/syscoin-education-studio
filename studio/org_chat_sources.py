@@ -47,6 +47,17 @@ def add(db, now, actor, event, target):
     db.execute("INSERT INTO org_chat_corrections VALUES(%s,%s)",(event,target))
 
 
+def revision_after(db, thread, event):
+    """Newest explicit edit to this conversation's history through event."""
+    if installed(db):
+        row=db.execute("""SELECT c.event FROM org_chat_log l
+            JOIN org_chat_corrections c ON c.event=l.event_id
+            WHERE l.thread=%s AND l.event_id>%s AND c.target<=%s
+            ORDER BY l.event_id DESC LIMIT 1""",(thread,event,event)).fetchone()
+        if row:
+            return row[0]
+
+
 def amendment(db, event):
     return installed(db) and db.execute(
         "SELECT target FROM org_chat_corrections WHERE event=%s",(event,)).fetchone()

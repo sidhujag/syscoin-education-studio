@@ -106,7 +106,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const detail=$("knowledge-detail"),back=$("knowledge-back"),more=$("knowledge-more"),status=$("knowledge-status");
   const scroll=$("knowledge-results"),open=$("open-knowledge"),launch=$("rail-knowledge");
   let kind="",key="",before="",session,read,pick,timer,target,returnFocus,restoreFocus;
-  const first=button("First results",()=>load(),"quiet");
+  const first=button("First results",()=>load(false,null,first),"quiet");
   first.hidden=true;scroll.prepend(first);
   let cursors=[];
   const valid=()=>box.open&&allowed()&&session===thread();

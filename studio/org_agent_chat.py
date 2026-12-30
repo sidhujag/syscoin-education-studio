@@ -616,6 +616,9 @@ def exchange(db, now, applicant, data):
         from .agent_chat import contact_ids
         scope=org_peer_access.Scope.current_actors(db,now,applicant["member"],
             contact_ids(data["ids"]),read_only=communication)
+    elif action=="list":
+        # The page and exact creator stays need only the current caller.
+        scope=org_peer_access.Scope.current_actors(db,now,applicant["member"],read_only=communication)
     else:
         scope=org_peer_access.Scope(db,now,applicant["member"],read_only=communication)
     if action in _READS:

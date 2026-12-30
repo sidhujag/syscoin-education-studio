@@ -1536,6 +1536,14 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 @media(max-width:660px),(max-height:460px){
  #team-task[open]{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;margin:0;border:0;border-radius:0}
 }
+/* In a short viewport the enlarged header must not squeeze the reader
+   below a readable line. Keep its existing scrollport and let the modal
+   scroll when both cannot fit together. */
+@media(max-height:460px){
+ #team-task[open]{overflow:auto;overscroll-behavior:contain}
+ #team-task>.row{flex:none;flex-wrap:wrap}
+ #team-task-work{min-height:min(100dvh,max(112px,4em));overscroll-behavior:auto}
+}
 @media(any-pointer:coarse){
  #team-task :is(button,summary){min-width:44px;min-height:44px}
  #team-task .task-roles summary{padding-block:12px}

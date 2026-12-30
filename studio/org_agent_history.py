@@ -275,10 +275,9 @@ def _items(db, now, params, names, terms, *, annotate=True):
                 continue
             item = dict(id=key, at=msg["created_at"], thread=thread, sender=sender,
                         name=author_name, title=msg["title"], text=msg["body"])
-            if "after" in params:
-                item["kind"] = row["kind"]
+            item["kind"] = row["kind"]
             if row["subject"]:
-                item["subject"] = row["subject"]
+                item.update(subject=row["subject"],event_subject=row["subject"])
             if stale:=origins.get(key,set()) & superseded & visible.keys():
                 item["superseded_sources"]=sorted(stale)
             if row["reply_to"] and row["reply_to"] in visible:
@@ -293,7 +292,7 @@ def _items(db, now, params, names, terms, *, annotate=True):
 
 def own_post(db,now,applicant,event,kind,*,admission=None):
     """Project only an already proven own committed post, under current access."""
-    if type(event) is not int or not 0<event<2**63 or kind not in ("group","handoff"):
+    if type(event) is not int or not 0<event<2**63 or kind not in ("group","handoff","progress"):
         return
     actor=applicant["member"]
     row=db.execute("""SELECT l.thread,e.peer_id FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
@@ -349,182 +348,6 @@ def _names(db):
         AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)"""))}
 
 
-def _adjacent_speech(db, row, candidates):
-    """Pair a private owner line and its immediate answer, never across a hidden turn."""
-    owner = row["sender"] == "owner"
-    op, order = (">", "ASC") if owner else ("<", "DESC")
-    # Determine adjacency before filtering by eligibility, using the same
-    # transcript order as _current_speech and gap as the private call client.
-    pair = db.execute(f"""SELECT p.note,p.start_ms-s.end_ms,s.start_ms-p.end_ms
-        FROM org_spoken s JOIN org_spoken p ON p.call=s.call
-        WHERE s.note=%s AND (p.start_ms,p.note){op}(s.start_ms,s.note)
-        ORDER BY p.start_ms {order},p.note {order} LIMIT 1""", (row["id"],)).fetchone()
-    if pair and 0 <= pair[1 if owner else 2] <= 900:
-        other = candidates.get(pair[0])
-        if other and other["sender"] != row["sender"] and other["after_event"] == row["after_event"]:
-            return other
-
-
-def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, visit_call=None, speakers=None):
-    """Earlier speech, privately, after the participant history gate.
-
-    Calls belong to the signing placement that opened them. A reused seat
-    cannot inherit another person's calls, even if it has the same name.
-    """
-    from . import client_terms, org_conversation, org_episodes, org_knowledge, org_voice_recall
-    channel = org_conversation.reference_source(query)
-    scope = org_episodes.scope(query)
-    if speakers:
-        labels={agent_history.speaker_label(label) for label in speakers}
-    if (not org_peer_access.installed(db, "org_voice_call_grants")
-            or channel == "Studio" or scope == "current"):
-        return []
-    placed = _placement(db, now, actor)
-    rows = org_voice_recall.rows(db, actor, now, question=question)
-    if not rows:
-        return []
-    # The private call archive supplies only exact, presently visible fragments.
-    topics = org_episodes._topics(query) - org_conversation._REFERENCE_FILLER
-    words=client_terms._words(query)
-    ids=set()
-    if topics:
-        sector = store.member(db, actor)["sector"]
-        ids.update(r["id"] for r in org_knowledge.search(db, query, sector=sector, member_id=actor,
-                                                         member_only=True, limit=12))
-    older = ids - {r["id"] for r in rows}
-    if older:
-        rows += org_voice_recall._read(db, actor, now, older)
-    # A voice follow-up already contains its original utterance. Returning
-    # it again as prior evidence would isolate an ordinary direct answer.
-    original = set()
-    if question and org_peer_access.installed(db, "org_voice_followups"):
-        original = {r[0] for r in db.execute(
-            "SELECT note FROM org_voice_followups WHERE message=%s", (question["id"],))}
-    calls = {key:(start,end,via) for key,start,end,via in db.execute("""
-        SELECT c.id,c.start,least(c.expires,coalesce(c.finished,c.expires)),c.channel FROM org_calls c
-        JOIN org_voice_call_grants g ON g.call=c.id JOIN org_arrivals a ON a.id=g.applicant
-        WHERE c.actor=%s AND a.member=c.actor AND a.sponsor='' AND a.state='placed'
-        AND c.start>=a.placed AND c.id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))
-        AND ((c.channel='Studio call' AND c.room='') OR (c.channel='Meet' AND c.room!=''))""",
-        (actor, store.compact(sorted({r["room_id"] for r in rows}))))}
-    # Reconstruct the call at the time of the question, including when
-    # reopening it later. A hangup must not change a saved reference.
-    live = None
-    if question and not original and (scope != "studio" or channel == "Studio call"):
-        live = max((key for key, (start,end,via) in calls.items()
-                    if start <= question["at"] <= end and (scope != "previous" or via == "Meet")),
-                   default=None)
-    # Topic filtering for facts can omit a word the owner is asking about
-    # literally. A named conversation can use exact terms as a fallback.
-    direct = org_conversation._terms(query) if scope in ("previous", "studio") or channel else set()
-    ranked, literal, adjacent = [], [], {}
-    speaker_terms = set()
-    for row in rows:
-        key, name = row["id"], row.get("sender_name", "")
-        if (row["room_id"] not in calls or visit_call is not None and row["room_id"]!=visit_call
-                or row["at"] < placed or key in original
-                or channel and row["via"] != channel
-                or speakers and agent_history.speaker_label(name) not in labels
-                or not dialogue.reference_safe(row["text"]) or name and not dialogue.reference_safe(name)):
-            continue
-        if question:
-            # Apply the same boundary to out-of-window topic matches and
-            # individual caption excerpts as to the initial speech page.
-            delayed = row["via"] == "Meet" and row["at"] < question["at"]
-            if row["at"] > question["at"] or row["after_event"] >= question["id"] and not delayed:
-                continue
-        score = len(topics & org_episodes._topics(row["text"] + " " + name))
-        # Treat the actual displayed speaker's name as literal text, even
-        # if a word elsewhere would have little lexical weight.
-        label=client_terms._words(name)
-        exact=bool(label and any(words[i:i+len(label)]==label for i in range(len(words))))
-        name_topics=org_episodes._topics(name)
-        if exact:
-            speaker_terms.update(name_topics)
-        speaker=(int(exact),len(topics & name_topics))
-        if topics and not score and not exact and row["room_id"] != live:
-            if (direct and (scope != "studio" or row["via"] == "Studio call")
-                    and (overlap := direct & org_conversation._terms(row["text"]))):
-                literal.append((len(overlap),row))
-            if question and row["via"] == "Studio call":
-                adjacent[key] = row
-            continue
-        ranked.append(((*speaker,score), row, org_episodes._topics(row["text"])))
-
-    # A displayed name can also be a subject word. Do not erase literal
-    # body evidence because an eligible label happens to contain that word.
-    # Only an all-label query retains the names-only fallback.
-    subject=topics if topics-speaker_terms else set()
-    ranked=[((len(subject & body),*rank),row) for rank,row,body in ranked]
-    result, private = [], []
-
-    def projection(row):
-        key, name = row["id"], row.get("sender_name", "")
-        source = "meet" if row["via"] == "Meet" else "voice"
-        item = dict(ref=f"{source}:{key}", at=row["at"], via=row["via"],
-                    sender=row["sender"], text=row["text"])
-        if name:
-            item["display_name"] = name
-        return item
-
-    def include(row):
-        item=projection(row)
-        if len(encode([*result, item]).encode()) <= 3600:
-            result.append(item)
-            if live_refs is not None and row["room_id"] == live:
-                live_refs.append(item["ref"])
-            return True
-        return False
-
-    ordered=sorted(ranked or literal, key=lambda pair: pair[0], reverse=True)
-    if speakers:
-        # A deliberate label selector, not natural-language words, requests
-        # distinct speakers. Reserve the smallest complete excerpt per label
-        # where possible, then choose the best fitting evidence. Never clip.
-        projected=[projection(row) for _,row in ordered]
-        names=[agent_history.speaker_label(item["display_name"]) for item in projected]
-        sizes=[len(encode(item).encode())+1 for item in projected]
-        minimum={}
-        for label,size in zip(names,sizes):
-            minimum[label]=min(size,minimum.get(label,size))
-        # For a JSON array, sum each complete item with its separator, plus
-        # one byte for the surrounding brackets (for nonempty arrays).
-        spare=3599
-        reserved={}
-        for label,size in sorted(minimum.items(),key=lambda entry:entry[1]):
-            if size<=spare and len(reserved)<limit:
-                reserved[label]=size
-                spare-=size
-        chosen=set()
-        for i,(label,size) in enumerate(zip(names,sizes)):
-            if label in reserved and size<=spare+reserved[label]:
-                spare+=reserved.pop(label)-size
-                chosen.add(i)
-        for i,size in enumerate(sizes):
-            if len(chosen)>=limit:
-                break
-            if i not in chosen and size<=spare:
-                chosen.add(i)
-                spare-=size
-        # Selection does not change relevance order or source provenance.
-        for i,(_,row) in enumerate(ordered):
-            if i in chosen:
-                include(row)
-        return result
-    for _, row in ordered:
-        if include(row):
-            if len(result) >= limit:
-                return result
-            if adjacent and row["via"] == "Studio call":
-                private.append(row)
-    # A short answer may not repeat the subject. Use at most one otherwise
-    # spare slot, only on an automatic private follow-up, never a search.
-    for row in private:
-        if (other := _adjacent_speech(db, row, adjacent)) and include(other):
-            break
-    return result
-
-
 def _earlier(db, now, params, names, question):
     """Reopen just the typed conversation as it stood before this question.
 
@@ -558,7 +381,7 @@ def _earlier(db, now, params, names, question):
         selected[quote] = cited
     lines = []
     for key, row in sorted(selected.items()):
-        line = {k: row[k] for k in ("id", "at", "sender", "text", "supersedes", "superseded_by", "superseded", "superseded_sources") if k in row}
+        line = {k: row[k] for k in ("id", "at", "kind", "thread", "sender", "name", "title", "text", "event_subject", "subject", "reply_to", "supersedes", "superseded_by", "superseded", "superseded_sources") if k in row}
         if key == quote:
             line["quoted"] = True
         lines.append(line)
@@ -595,20 +418,13 @@ def anchors(db, now, actor, event, ids):
     recent = []
     for item in items:
         if item["thread"] == params["direct"] and item["sender"] == "owner":
-            live = [] if item["id"] == event else None
-            # A later private recall reopens the source as originally scoped,
-            # rather than widening an old Meet transcript's context.
+            # Typed context stays in its actual authorized conversation.
+            # Private call captions are actor-local, never a hosted archive.
             source_visit=visit or org_meet_chat.context(db,actor,item["id"])
             source_params=params
             if source_visit and not visit:
                 source_params=dict(params,visit=True,visit_call=source_visit["call"],
                                    visit_reference=source_visit["reference"])
-            lines = speech(db, now, actor, item["text"], question=item, live_refs=live,
-                           visit_call=source_visit["call"] if source_visit else None)
-            if lines and len(encode(dict(item, speech=lines)).encode()) <= 6400:
-                item["speech"] = lines
-                if live and len(encode(dict(item, live_refs=live)).encode()) <= 6400:
-                    item["live_refs"] = live
             earlier = _earlier(db, now, source_params, names, item)
             if earlier:
                 # Preserve the original source stamp on later reads without
@@ -715,17 +531,26 @@ def _event_view(db,now,applicant,after,limit,*,ids=None,scope=None):
     who, names = store.member(db,actor), _names(db)
     # Replay annotates the combined history and incoming-only delivery once.
     visible = {item["id"]:item for item in islice(_items(db,now,params,names,(),annotate=False),limit)}
-    for mail in org_arrival_mail._incoming(db,now,who,applicant,org_shared_work.access(db),
-                                         replay_after=after,replay_limit=limit,scope=scope,candidates=ids):
+    # An exact read already covering every requested ID cannot gain an
+    # incoming-only delivery. Cursor pages still need both streams.
+    incoming=()
+    if ids is None or any(key not in visible for key in ids):
+        incoming=org_arrival_mail._incoming(db,now,who,applicant,org_shared_work.access(db),
+                                            replay_after=after,replay_limit=limit,scope=scope,candidates=ids)
+    for mail in incoming:
         if mail["id"] in visible:
             continue
         key,sender,kind = mail["id"],mail["sender"],mail["kind"]
-        at, = db.execute("SELECT created_at FROM org_events WHERE id=%s",(key,)).fetchone()
+        fact=mail["observation"]
+        at=fact["at"]
         thread = ("group:"+str(mail["group_id"]) if kind=="group" else params["direct"]
                   if sender=="owner" else org_chat.pair(actor,sender))
         visible[key] = dict(id=key,at=at,kind=kind,thread=thread,sender=sender,
-                            name=names.get(sender,sender),title=mail["subject"],text=mail["body"])
-    org_chat_sources.annotate(db,now,actor,list(visible.values()),committed=True,retain_authors=True)
+                            name=fact.get("name",names.get(sender,sender)),title=fact["title"],text=mail["body"])
+        if fact.get("event_subject"):
+            visible[key]["event_subject"]=fact["event_subject"]
+    org_chat_sources.annotate(db,now,actor,list(visible.values()),committed=True,retain_authors=True,
+                              applicant=applicant)
     from . import org_coord_events
     visible.update((item["id"],item) for item in org_coord_events.items(db,now,applicant,after,limit,scope=scope,ids=ids))
     from . import org_interactive

@@ -1,0 +1,253 @@
+"""Signed local history keeps distinct actors and conversations with identical prose."""
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_arrival as wire, agent_inference, agent_memory, agent_messages
+from studio import agent_models, agent_recall as recall, agent_store as store
+from studio import agent_context, agent_local, agent_observation_turn as attention
+from studio.agent import Agent
+from tests import test_agent_practice_history_provenance as practice
+
+
+IDENTITY=("sender","thread","name","kind")
+
+
+class ConversationIdentity(TestCase):
+    def setUp(self):
+        for method in ("socket.socket.connect","socket.getaddrinfo"):
+            self.enterContext(patch(method,side_effect=AssertionError("Offline only.")))
+        self.agent=Agent.create(Path(self.enterContext(TemporaryDirectory()))/"worker","Reader")
+        self.signer=wire.Ed25519PrivateKey.generate()
+        self.reference="f"*32
+        self.origin="https://studio.invalid:443"
+        with self.agent.store(write=True) as db:
+            self.device=wire.seed(db)
+            db.execute("""UPDATE arrival_link SET workspace=?,reference=?,origin=?,serial=1,id=1,
+                          state='placed',member='reader'""",(wire._public(self.signer),self.reference,self.origin))
+        self.events=[dict(id=k,at=1800000000+k,kind="handoff" if k<3 else "group",
+            thread=thread,sender=sender,name="Alex",title="Workshop",text="Inspect the crate.")
+            for k,(sender,thread) in enumerate((("ari","pair:ari:reader"),("ben","pair:ben:reader"),
+                                               ("ari","group:4"),("ari","group:8")),1)]
+        self.replay(self.events)
+        self.agent=Agent(self.agent.path)
+        self.exact={row["id"]:row for row in self.agent.observations()["items"]}
+        self.assertEqual(len(self.exact),4)
+
+    def replay(self,records):
+        def exchange(request):
+            wire._verify(self.device,b"request",request)
+            self.assertEqual(request["action"],"events")
+            cursor=agent_messages.issue_event_cursor(self.signer,self.reference,"reader",
+                request["data"]["after"],records[-1]["id"],records)
+            return wire._signed(self.signer,b"reply",dict(request=store.digest(request),id=1,state="placed",
+                member="reader",result=dict(events=records,cursor=cursor,more=False)))
+        exchange.studio_origin=self.origin
+        self.assertEqual(agent_messages.catch_up(self.agent,exchange),"caught_up")
+
+    def check(self,rows):
+        self.assertCountEqual([row["id"] for row in rows],self.exact)
+        for row in rows:
+            original=self.exact[row["id"]]
+            for key in (*IDENTITY,"direction","audience"):
+                self.assertEqual(row.get(key),original[key],key)
+
+    def linked_report(self, ids):
+        self.agent.memory(enabled=True)
+        self.agent.consume_observations(ids)
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=practice.ROUTE,payer="own",calls=6,private=True)
+            rows=attention.open_ids(db,self.agent,ids)
+            page=attention.pin(dict(source="mixed",scope=rows[0]["scope"],items=rows))
+            for key in ("report","review"):
+                agent_memory._remember(db,key,"personal",dict(topic="Inspect the crate",insight=key,
+                    importance=1,summary="",parents=[],origins=dict(observations={store.digest(page):page})),
+                    agent_local.now())
+
+    def test_shared_quote_appears_once_and_exact_open_keeps_both_lessons(self):
+        first,second=list(self.exact)[:2]
+        self.linked_report([first,second])
+        goal=self.agent.goal("Inspect the crate",loop=dict(route=practice.ROUTE,effort="low",steps=2,budget_micros=0))
+        packets=[]
+        def decide(route,prompt,**kw):
+            packets.append(json.loads(prompt)["your_memory"])
+            if len(packets)==1:
+                return practice.response("reconsider",dict(query="",cursor="",open=[first]))
+            return practice.response("answer","Checked.")
+        with patch.object(agent_models,"complete",side_effect=decide) as model:
+            self.assertEqual(self.agent.run(goal=goal,steps=1)["state"],"ready")
+            result=Agent(self.agent.path).run(goal=goal)
+            self.assertEqual(result["state"],"completed")
+            self.assertEqual(Agent(self.agent.path).run(goal=goal),result)
+            self.assertEqual(model.call_count,2)
+        for n,packet in enumerate(packets):
+            cards=packet["reminders"]
+            self.assertEqual([c["number"] for c in cards],list(range(1,5+n)))
+            self.assertCountEqual([c["thought"] for c in cards if c["kind"]=="reminder"],["report","review"])
+            self.assertEqual([c["source_id"] for c in cards if c["kind"]=="history"],[first]*n)
+            sources=[s["id"] for c in cards for s in c.get("sources",())]
+            self.assertCountEqual(sources,[second] if n else [first,second])
+            # Matching pending sources are ranked directly. They keep their
+            # original identities and do not reappear in the recent window.
+            pending=[c for c in cards if c["kind"]=="observation"]
+            self.assertCountEqual([c["source_id"] for c in pending],set(self.exact)-{first,second})
+            self.assertFalse(packet.get("recent_observations"))
+            for card in pending:
+                self.assertTrue(card["pending"])
+                for key in IDENTITY:
+                    self.assertEqual(card["record"][key],self.exact[card["source_id"]][key])
+        with self.agent.store() as db:
+            self.assertCountEqual(recall.context_evidence(db,goal,self.agent,authored=True)[1],self.exact)
+            retained=recall.exact_record(db,second,self.agent)
+            self.assertEqual(retained,dict(self.exact[second],pending=False))
+        self.agent.consume_observations([first],retain=False)
+        with Agent(self.agent.path).store() as db:
+            self.assertFalse(recall.context_evidence(db,goal,self.agent,authored=True)[0])
+            self.assertEqual(recall.exact_record(db,second,self.agent),retained)
+
+    def test_recent_original_supersedes_linked_excerpt_and_signals_real_gaps(self):
+        self.agent.consume_observations(list(self.exact),retain=False)
+        ending="The loading gate is closed."
+        for i,count in enumerate((16,56),5):
+            text="Inspect the crate. "+"A numbered packing slip and the checklist are attached to each case. "*count+ending
+            self.replay([dict(self.events[-1],id=i,at=1800000000+i,text=text)])
+            item,=self.agent.observations()["items"]
+            self.linked_report([item["id"]])
+            goal=self.agent.goal("Inspect the crate")
+            with patch.object(agent_models,"complete",return_value=practice.response("answer","Checked.")) as model:
+                result=self.agent.run(goal=goal,route=practice.ROUTE,decide=True)
+                self.assertEqual(result["state"],"completed")
+            packet=json.loads(model.call_args.args[1])["your_memory"]
+            record,=[r for r in packet.get("recent_observations",()) if r["id"]==item["id"]]
+            self.assertEqual(len(packet["reminders"]),2)
+            self.assertFalse(any(c.get("sources") for c in packet["reminders"]))
+            self.assertEqual(record.get("excerpt",False),count==56)
+            self.assertEqual(agent_context.HISTORY_HINT in model.call_args.kwargs["instructions"],count==56)
+            self.assertTrue(record["text"].endswith(ending))
+            if count==16:
+                self.assertEqual(record["text"],text)
+            with Agent(self.agent.path).store() as db:
+                self.assertEqual(recall.exact_record(db,item["id"],self.agent)["text"],text)
+            self.agent.consume_observations([item["id"]],retain=False)
+
+    def test_call_quote_yields_only_to_an_admitted_record(self):
+        from types import MethodType, SimpleNamespace
+        from studio import agent_call_memory, agent_live, agent_live_sdk
+        ending="The loading gate is closed."
+        opening="Inspect the crate before boarding."
+        text=opening+" "+"Every crate has a separate numbered packing slip. "*24+ending
+        self.replay([dict(self.events[-1],id=5,at=1800000005,text=text)])
+        key=next(r["id"] for r in self.agent.observations()["items"] if r["text"]==text)
+        self.linked_report([key])
+        with self.agent.store() as db:
+            current,other=attention.open_ids(db,self.agent,[key,next(iter(self.exact))])
+        grant=SimpleNamespace(_agent=self.agent,_cfg=SimpleNamespace(live_route=practice.ROUTE),
+            _anam=None,current=lambda db=None:True,source_snapshot=lambda batch,checks:({key:current["body_stamp"]},set()))
+        grant.turn_reminders=MethodType(agent_live.Grant.turn_reminders,grant)
+        grant.context_access=MethodType(agent_live.Grant.context_access,grant)
+        with patch.object(agent_live,"_source",return_value=(None,())):
+            for channel in ("private","meet"):
+                grant.context=channel
+                relay=agent_live_sdk._Relay(grant,None,None,set(),"local")
+                # Without the second event's signed proof the whole cached
+                # group is withheld. Its independently valid quote remains.
+                for rows in ((current,), (current,other)):
+                    pins=agent_call_memory.ContextPins({r["id"]:r["body_stamp"] for r in rows})
+                    pins.bodies=tuple(agent_context.payload(r) for r in rows)
+                    relay.renderer_context=pins.renderer_view(store.encode(pins.bodies))
+                    prompt,_,admit=relay._renderer_context("Inspect the crate",set())
+                    self.assertEqual(admit()[0],prompt)
+                    self.assertEqual(prompt.count(opening),1)
+                    self.assertEqual(ending in prompt,len(rows)==1)
+                    self.assertEqual(agent_context.HISTORY_HINT in prompt,len(rows)>1)
+        self.agent.consume_observations([key],retain=False)
+        self.assertEqual(admit()[0],"")
+
+    def test_same_names_and_text_survive_recent_ranked_and_exact_restore(self):
+        with self.agent.store() as db:
+            for key,row in self.exact.items():
+                stamp=recall.record_pin(db,key,self.agent)
+                self.assertEqual(stamp,store.digest({k:v for k,v in row.items() if k!="direction"}))
+                for field in IDENTITY:
+                    self.assertNotEqual(stamp,recall._record_stamp(dict(row,**{field:"different"})))
+            for query,ids in (("",[]),("crate",[]),("",list(self.exact))):
+                selector=dict(query=query,cursor="",open=ids)
+                with self.subTest(selector=selector):
+                    page,pin=recall.capture_page(db,self.agent,selector)
+                    self.check(page["items"])
+                    self.assertEqual(recall.restore_page(db,self.agent,selector,pin),page)
+                    if not ids:
+                        self.assertEqual(self.agent.history(query)["personal"],page)
+
+    def test_original_ranked_views_fit_before_the_new_identity_fields_are_counted(self):
+        with self.agent.store() as db:
+            for query in ("","crate"):
+                selector=dict(query=query,cursor="",open=[])
+                page,pin=recall.capture_page(db,self.agent,selector)
+                old=dict(page,items=[{k:v for k,v in row.items() if k not in IDENTITY} for row in page["items"]])
+                old_pin=dict(pin,labels=["direction"],view=store.digest([recall._record_stamp(r) for r in old["items"]]))
+                limit=len(store.encode(old).encode())
+                self.assertGreater(len(store.encode(page).encode()),limit)
+                with patch.object(recall,"_BUDGET",limit):
+                    self.assertEqual(recall.restore_page(db,self.agent,selector,old_pin),old)
+                    del old_pin["labels"]
+                    self.assertEqual(recall.restore_page(db,self.agent,selector,old_pin),old)
+                    with self.assertRaises(ValueError):
+                        recall.restore_page(db,self.agent,selector,pin)
+                    rows=[]
+                    for _ in self.exact:
+                        partial=recall.model_page(db,self.agent,selector)
+                        self.assertLessEqual(len(store.encode(partial).encode()),limit)
+                        rows.extend(partial["items"])
+                        selector["cursor"]=partial.get("cursor","")
+                        if not selector["cursor"]:
+                            break
+                    self.assertFalse(selector["cursor"])
+                    self.check(rows)
+
+    def test_correction_then_withdrawal_keeps_the_other_room_distinct(self):
+        selector=dict(query="crate",cursor="",open=[])
+        with self.agent.store() as db:
+            _,pin=recall.capture_page(db,self.agent,selector)
+        self.replay([dict(self.events[-1],id=5,at=1800000005,text="Inspect another crate.",supersedes=4)])
+        with self.agent.store() as db:
+            with self.assertRaises(ValueError):
+                recall.restore_page(db,self.agent,selector,pin)
+            page,corrected=recall.capture_page(db,self.agent,selector)
+            changed,old,other=page["items"][:3]
+            self.assertTrue(old["superseded"])
+            self.assertEqual([r.get("thread") for r in (changed,old,other)],["group:8","group:8","group:4"])
+        self.agent.consume_observations([changed["id"]],retain=False)
+        with self.agent.store() as db:
+            with self.assertRaises(ValueError):
+                recall.restore_page(db,self.agent,selector,corrected)
+            self.assertEqual(recall.model_page(db,self.agent,selector)["items"],page["items"][1:])
+
+    def test_model_reminders_and_original_details_keep_the_same_identity(self):
+        self.agent.memory(enabled=True)
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=practice.ROUTE,payer="own",calls=6,private=True)
+        selector=dict(query="crate",cursor="",open=[])
+        goal=practice.selected_goal(self.agent,selector)
+        with patch.object(agent_models,"complete",return_value=practice.response("answer","Checked.")) as model:
+            self.assertEqual(Agent(self.agent.path).run(goal=goal)["state"],"completed")
+            model.assert_called_once()
+            cards=json.loads(model.call_args.args[1])["your_memory"]["reminders"]
+            self.check([card["record"] for card in cards if card["kind"]=="history"])
+        self.agent.consume_observations(list(self.exact),retain=True)
+        self.agent.continuation(dict(route=practice.ROUTE,effort="low",steps=2,budget_micros=0,
+                                     observation_sources=["studio_chat"]))
+        with self.agent.store() as db:
+            terms={"crate"}
+            cards=agent_memory._matched_sources(db,"crate",terms,set(),terms,{},4)
+            self.assertEqual(len(cards),4)
+            for card in cards:
+                view=card["view"]
+                detail,=agent_memory._observation_detail(db,card["origins"],terms,set(),terms)
+                self.assertEqual(view["kind"],"observation")
+                for key in IDENTITY:
+                    expected=self.exact[view["source_id"]][key]
+                    self.assertEqual(detail.get(key),expected)
+                    self.assertEqual(view["record"].get(key),expected)

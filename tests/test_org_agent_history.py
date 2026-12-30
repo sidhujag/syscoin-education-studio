@@ -208,6 +208,39 @@ class History(TestCase):
         self.assertEqual(self.ids(group=str(room)), [later])
         self.assertNotIn("Poppy", str(self.page()))
 
+    def test_signed_group_observations_share_the_current_heading(self):
+        room = self.room("Cedar release")
+        original = self.post(room, "Opening plan.")
+        question = self.f.owner("group_message", group_id=room, revision=1,
+                                body="@Bob Check this revision.")["event_id"]
+        with self.p.db() as db:
+            separate = org_chat.post(db, self.p.now, dict(group_id=room, revision=1,
+                body="Check the other route.", mentions=[self.bob]), subject="Independent plan")["event_id"]
+            job, note = self.f.evidence(db)
+            org_review_links.bind(db, original, {job})
+            db.execute("CREATE TABLE org_group_titles(room INTEGER,event INTEGER,job INTEGER)")
+            db.execute("INSERT INTO org_group_titles VALUES(%s,%s,%s)", (room, original, job))
+
+        def check(heading):
+            messages = mail.poll(self.f.bob.agent, self.p.exchange)["result"]["messages"]
+            events = agent_messages.events(self.f.bob.agent, self.p.exchange, after=0)["events"]
+            page = self.f.call(self.f.bob, "history", agent_history.selector(group=str(room)))["items"]
+            for source, rows in (("inbox", messages), ("replay", events), ("history", page)):
+                with self.subTest(source=source, heading=heading):
+                    by_id = {row["id"]: row.get("observation", row) for row in rows}
+                    self.assertEqual(by_id[question]["title"], heading)
+                    self.assertNotIn("event_subject", by_id[question])
+                    self.assertEqual(by_id[separate]["title"], heading)
+                    self.assertEqual(by_id[separate]["event_subject"], "Independent plan")
+                    if heading != "Cedar release":
+                        self.assertNotIn("Cedar", str(rows))
+
+        check("Cedar release")
+        with self.p.db() as db:
+            org_knowledge.withdraw(db, note, now=self.p.now+1)
+        self.p.now += 2
+        check(f"Group #{room} · source on hold")
+
     def test_isolated_owner_request_and_old_account_lookup_do_not_return(self):
         safe = self.dm("Show the work summary.")
         hidden = self.dm("Show the saved label.")

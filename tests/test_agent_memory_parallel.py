@@ -1,4 +1,4 @@
-"""Cold encrypted slots, private reminders and scripted provider receipts only."""
+"""Cold operator slots, private reminders and scripted provider receipts only."""
 from contextlib import nullcontext, redirect_stdout
 from io import StringIO
 import json
@@ -6,7 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_cloud, agent_inference as ai, agent_local, agent_memory, agent_models, agent_parallel
-from studio import agent_worker
+from studio import agent_recall, agent_worker
 from studio.agent import Agent
 from tests import test_agent_operator_accounts as accounts, test_agent_personal_reflections as memory
 from tests.test_agent_model_pool import MODEL, OTHER, PROMPT
@@ -112,9 +112,9 @@ class ParallelMemory(TestCase):
         self.assertEqual(offered.run(),"completed")
         self.verify(option,OTHER,1)
 
-    def test_expired_lesson_does_not_strand_a_goal_on_the_first_cold_wake(self):
+    def cold_wake_after_expiry(self):
         self.grant(budget=500)
-        self.a.goal("Archive",text=BRIEF)
+        goal = self.a.goal("Archive",text=BRIEF)
         self.client.getresponse.side_effect = [answer(),answer()]
         self.assertEqual(self.a.run()["state"],"completed")
         lesson, = self.a.reflections()
@@ -131,9 +131,33 @@ class ParallelMemory(TestCase):
             self.assertEqual(agent_worker.main(["alpha","--parallel","2"]),0)
         self.assertEqual(json.loads(output.getvalue())["states"],["completed"])
         first,second = self.runs()
-        self.assertEqual((second["route"],second["reserve"]),(MODEL,first["reserve"]))
         self.assertEqual(self.client.request.call_count,2)
-        self.assertNotIn("Check the linker first.",json.loads(self.client.request.call_args.kwargs["body"])["input"])
+        self.assertEqual([(r["payer"],r["dispatches"],r["cost"]) for r in (first,second)],
+                         [("builds",1,7),("builds",1,7)])
+        packet = json.loads(self.client.request.call_args.kwargs["body"])
+        self.assertNotIn("Check the linker first.",packet["input"])
+        return goal,first,second,packet
+
+    def test_expired_lesson_does_not_strand_a_goal_on_the_first_cold_wake(self):
+        goal,first,second,packet = self.cold_wake_after_expiry()
+        # The personal lesson expired. Its independently retained work still costs input.
+        work, = json.loads(packet["input"])["your_memory"]["recent_observations"]
+        self.assertEqual((work["source"],work["id"],work["audience"],work["text"]),
+                         ("work",goal,"agent_private","Linking"))
+        fields = packet["text"]["format"]["schema"]
+        size = len(ai._json([packet["input"],packet["instructions"],fields]).encode())+512
+        with self.a.store() as db:
+            prices = {r["route"]:ai._price(r,size,packet["max_output_tokens"])
+                      for r in db.execute("SELECT * FROM agent_model_grants WHERE payer='builds'")}
+        self.assertGreater(prices[MODEL],first["reserve"])
+        self.assertLessEqual(prices[OTHER],first["reserve"])
+        self.assertEqual((second["route"],second["reserve"]),(OTHER,prices[OTHER]))
+
+    def test_expired_lesson_without_recent_work_keeps_the_original_price(self):
+        with patch.object(agent_recall,"recent_work",return_value=()):
+            _,first,second,packet = self.cold_wake_after_expiry()
+        self.assertNotIn("recent_observations",json.loads(packet["input"])["your_memory"])
+        self.assertEqual((second["route"],second["reserve"]),(MODEL,first["reserve"]))
 
     def test_next_account_uses_the_same_model_prompt_and_reservation(self):
         self.grant()

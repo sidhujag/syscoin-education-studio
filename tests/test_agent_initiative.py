@@ -595,5 +595,39 @@ class Initiative(TestCase):
     def test_reply_to_own_open_opportunity(self):
         self.own_opportunity(withdraw=False)
 
+    def test_peer_wording_does_not_cancel_an_independent_reply(self):
+        self.grant()
+        self.approve(calls=1)
+        grant = self.b.sync()["grant"]
+        target = self.b.publish(board.need(), grant=grant, operation="question")["id"]
+        reply = dict(action=f"reply_{target}", title="My review", text="I completed the review.")
+        self.b.publish(dict(kind="record", title="Other work", body=reply["text"]),
+                       grant=grant, operation="other")
+        self.answer(reply)
+        self.assertEqual(self.wake(), "completed")
+        self.assertEqual(self.status()["last"], "posted")
+        posted = self.b.sync()["records"][0]
+        self.assertEqual((posted["actor"], posted["target"], posted["body"]),
+                         (self.w.members[0], target, reply["text"]))
+
+    def test_own_duplicate_is_scoped_to_the_same_kind_and_target(self):
+        self.grant()
+        self.approve(calls=3)
+        grant = self.b.sync()["grant"]
+        first = self.b.publish(board.need(), grant=grant, operation="first")["id"]
+        second = self.b.publish(dict(board.need(), title="Other build"), grant=grant, operation="second")["id"]
+        self.a.publish(dict(kind="record", title=IDEA["title"], body=IDEA["text"], target=first),
+                       grant=self.a.sync()["grant"], operation="prior")
+        self.answer(dict(IDEA, action=f"reply_{second}"))
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(self.status()["last"], "posted")
+        for action, state, result in (("reply", "ready", "skip"), ("contribute", "completed", "posted")):
+            self.b.publish(dict(kind="record", title="Update", body=action), grant=grant, operation=action)
+            self.answer(dict(IDEA, action=f"{action}_{second}"))
+            self.assertEqual(self.wake(), state)
+            self.assertEqual(self.status()["last"], result)
+        mine = [(r["kind"], r["target"]) for r in self.b.sync()["records"] if r["actor"]==self.w.members[0]]
+        self.assertEqual(mine, [("contribution", second), ("record", second), ("record", first)])
+
     def test_withdrawn_own_opportunity_is_not_an_eligible_reply(self):
         self.own_opportunity(withdraw=True)

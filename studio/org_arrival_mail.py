@@ -6,12 +6,13 @@ decision, a task result or a request for the workspace to pay for inference.
 
 from contextlib import nullcontext
 from itertools import chain
+import re
 
 from . import org_roster
-from . import org_chat, org_chat_sources, org_delivery, org_replies, org_review_links
+from . import org_chat, org_chat_sources, org_delivery, org_group_sources, org_replies, org_review_links
 from . import org_store as store
 from .agent_store import digest, identifier
-from .client_dialogue import MAIL_PAGE as _PAGE, _direct_cursor, mail_text as _text
+from .client_dialogue import MAIL_PAGE as _PAGE, _direct_cursor, automatic_reply, mail_text as _text
 
 
 _REPLY = {"event", "body", "source"}
@@ -22,7 +23,8 @@ _RECALL = {"recall", "recall_check"}
 def concurrent(action, data):
     """Only a bounded current inbox read or a plain explicit read receipt."""
     if action == "poll":
-        return set(data) in (set(), {"groups_after"}, {"delivered", "checksum"},
+        return set(data) in (set(), {"groups_after"}, {"mail_after"}, {"mail_after","groups_after"},
+                             {"event","source"}, {"delivered", "checksum"},
                              {"receipt", "checksum"})
     return action == "deliver" and set(data) == _REPLY and data["body"] == ""
 
@@ -247,7 +249,8 @@ def _current_direct(db, now, rows):
 
 def _group(db, now, actor, event, answer=None, *, committed=False):
     """Access starts at this stay in the room, even on receipt replay."""
-    group = db.execute("""SELECT g.id,g.revision,c.joined_after,e.reply_to FROM org_chat_routes r
+    group = db.execute("""SELECT g.id,g.revision,g.title,c.joined_after,e.reply_to,e.created_at,e.title AS subject,
+        (SELECT name FROM org_members WHERE id=e.member_id) AS sender_name FROM org_chat_routes r
         JOIN org_chat_groups g ON g.id=r.room
         JOIN org_chat_members c ON c.group_id=g.id AND c.member_id=r.member
         JOIN org_events e ON e.id=r.event AND e.kind='group'
@@ -326,15 +329,23 @@ def _receipt(db, now, applicant, data):
         dict(event=event, actor=actor, thread="dm:"+actor, applicant=applicant["id"],
              operation="reply:"+str(event), checksum=checksum, placed_after=applicant["placed_after"])).fetchone()
     if not row:
-        return _group_receipt(db,now,applicant,event,checksum,placed)
+        return _thread_receipt(db,now,applicant,event,checksum,placed)
     if not _current(db,now,event,row[0]):
         return {"event":0}
     key,at,kind,subject,body,thread=row
     name=store.member(db,actor)["name"]
     observation=dict(id=key,at=at,kind=kind,thread=thread,sender=actor,name=name,title=name,text=body,reply_to=event)
     if subject:
-        observation["subject"]=subject
+        observation.update(subject=subject,event_subject=subject)
     org_chat_sources.annotate(db,now,actor,[observation],committed=True)
+    # A direct answer may also quote an earlier exchange. Its own receipt
+    # must carry the same visible corrections as signed history, even when
+    # the immediate question is unchanged. Never return the quoted text.
+    if (_installed(db,"org_arrival_references") and db.execute(
+            "SELECT 1 FROM org_arrival_references WHERE report=%s LIMIT 1",(key,)).fetchone()
+            and (visible:=org_agent_history.own_post(db,now,applicant,key,kind))
+            and (sources:=visible.get("superseded_sources"))):
+        observation["superseded_sources"]=sources
     from . import org_interactive
     if body==org_interactive.BODY and org_interactive.available(db) and db.execute(
             "SELECT 1 FROM org_app_cards WHERE event=%s AND mode='interactive'",(key,)).fetchone():
@@ -346,20 +357,25 @@ def _receipt(db, now, applicant, data):
 
 
 
-def _group_receipt(db,now,applicant,event,checksum,placed):
+def _thread_receipt(db,now,applicant,event,checksum,placed):
     from . import org_agent_history as history, org_interactive
     actor=applicant["member"]
-    row=db.execute("""SELECT m.event,h.thread FROM org_arrival_mail m
-        JOIN org_chat_answers a ON a.report=m.event AND a.message=%s
-        JOIN org_events e ON e.id=m.event AND e.member_id=%s AND e.kind='group'
+    row=db.execute("""SELECT m.event,h.thread,e.kind FROM org_arrival_mail m
+        JOIN org_events e ON e.id=m.event AND e.member_id=%s AND e.kind IN ('group','handoff')
+        JOIN org_events q ON q.id=e.reply_to
         JOIN org_chat_log h ON h.event_id=e.id AND h.inferred=0
         WHERE m.applicant=%s AND m.operation=%s AND m.checksum=%s AND e.reply_to=%s
-        AND e.id>%s AND a.message>%s AND e.created_at>0 AND e.work_id IS NULL AND length(e.body)>0
-        AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id=e.id)""",
-        (event,actor,applicant["id"],"reply:"+str(event),checksum,event,applicant["placed_after"],applicant["placed_after"])).fetchone()
+        AND e.id>%s AND q.id>%s AND e.created_at>0 AND e.work_id IS NULL AND length(e.body)>0
+        AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id=e.id)
+        AND (e.kind='group' AND EXISTS(SELECT 1 FROM org_chat_answers a WHERE a.report=e.id AND a.message=q.id)
+             OR e.kind='handoff' AND q.kind='handoff' AND q.peer_id=e.member_id AND e.peer_id=q.member_id)""",
+        (actor,applicant["id"],"reply:"+str(event),checksum,event,applicant["placed_after"],applicant["placed_after"])).fetchone()
     if not row or not _current(db,now,event,row[0]):
         return {"event":0}
-    key,thread=row
+    key,thread,kind=row
+    if kind=="handoff":
+        item=history.own_post(db,now,applicant,key,kind)
+        return dict(event=key,observation=item) if item and item.get("reply_to")==event else {"event":0}
     group=_group(db,now,actor,event,key,committed=True)
     if not group or thread!="group:"+str(group["id"]):
         return {"event":0}
@@ -409,8 +425,32 @@ def _quote(db, now, applicant, group, event, participants):
         return
 
 
+def _requested_reply(event, member):
+    """A pending direct route permits one reply even when unsolicited posts must wait."""
+    return f"""EXISTS(SELECT 1 FROM org_chat_routes r WHERE r.event={event}
+        AND r.member={member} AND r.room IS NULL AND r.answer IS NULL)"""
+
+
+def _full_pair(sender, recipient):
+    """Both the signed offer and the final transaction count the same unread direction."""
+    return f"""EXISTS(SELECT 1 FROM org_events waiting
+        WHERE waiting.member_id={sender} AND waiting.peer_id={recipient} AND waiting.unread=1
+        LIMIT 1 OFFSET 1)"""
+
+
+def _page_stamp(db, now, actor, head, last):
+    # Appending another owner request to a full private page leaves its
+    # first twelve unchanged. Interrupt a lower-priority scan in that case.
+    latest = None
+    if last["kind"] != "message":
+        latest = db.execute("""SELECT max(id) FROM org_events WHERE peer_id=%s AND member_id='owner'
+            AND kind='message' AND unread=1 AND work_id IS NULL AND created_at<=%s""",
+            (actor,now)).fetchone()[0]
+    return digest([head,last["source"],latest])
+
+
 def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, media=None, candidates=None,
-              replay_after=None, replay_limit=0, scope=None):
+              replay_after=None, replay_limit=0, scope=None, after=None, positions=None):
     actor = who["id"]
     if scope is not None and (scope.owner or scope.db is not db or scope.actor!=actor or scope.now!=now
                               or replay_after is None and event is not None):
@@ -450,8 +490,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     if org_replies._installed(db):
         extra += """ AND NOT EXISTS(SELECT 1 FROM org_chat_routes r
             WHERE r.event=e.id AND r.member=e.peer_id AND r.answer IS NOT NULL)"""
-        requested = """EXISTS(SELECT 1 FROM org_chat_routes r WHERE r.event=e.id
-            AND r.member=e.peer_id AND r.room IS NULL AND r.answer IS NULL)"""
+        requested = _requested_reply("e.id", "e.peer_id")
     # Signed replay orders committed events by ID. The timestamp is a
     # descriptive source label, not a reason to permanently skip an event.
     # Normal inbox reads retain their existing current-time bound.
@@ -475,6 +514,20 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             limit=2
         extra += " AND e.id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))"
         args += (store.compact(sorted(candidates)),)
+    if after:
+        lane, key = after
+        if lane == "message":
+            extra += " AND (e.kind='handoff' OR e.id>%s)"
+            args += (key,)
+        elif lane == "handoff":
+            extra += " AND e.kind='handoff' AND e.id>%s"
+            args += (key,)
+        else:
+            extra += " AND FALSE"
+    full = "FALSE"
+    if replay_after is None:
+        full = f"""e.kind='handoff' AND e.reply_to IS NULL AND NOT ({requested} OR {posted})
+                   AND {_full_pair("e.peer_id","e.member_id")}"""
     quiet=blocked="FALSE"
     if _installed(db,"org_contact_preferences"):
         peer_identity="(SELECT a.identity FROM org_arrivals a WHERE a.member=e.member_id ORDER BY a.id DESC LIMIT 1)"
@@ -494,8 +547,9 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             preference_args+=(applicant["identity"],)
         args=(*preference_args,*args)
     statement = f"""SELECT e.id, e.member_id AS sender, e.title AS subject, e.body,
-               e.kind, e.reply_to, l.thread, {requested} AS requested, {posted} AS posted,
-               {quiet} AS quiet, {blocked} AS blocked
+               e.created_at,e.kind, e.reply_to, l.thread,
+               (SELECT name FROM org_members WHERE id=e.member_id) AS sender_name, {requested} AS requested, {posted} AS posted,
+               {quiet} AS quiet, {blocked} AS blocked, {full} AS deferred
           FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
           WHERE e.peer_id=%s AND e.unread=1{time_guard}
           AND e.work_id IS NULL AND l.inferred=0
@@ -507,9 +561,14 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
           AND NOT EXISTS(SELECT 1 FROM org_chat_answers a WHERE a.message=e.id)
           AND NOT EXISTS(SELECT 1 FROM org_events a WHERE a.reply_to=e.id
               AND a.kind='handoff' AND a.member_id=e.peer_id AND a.peer_id=e.member_id)
-          {extra} ORDER BY {"e.id" if replay_after is not None else "e.member_id!='owner',quiet,blocked,requested DESC,e.id"}"""
+          {extra} ORDER BY {"e.id" if replay_after is not None else "e.member_id!='owner',quiet,blocked,deferred,requested DESC,e.id"}"""
     direct = []
+    full_events = set()
     private = False
+    facts={}
+    def observed(items):
+        for item in items:
+            yield dict(item,observation=facts[item["id"]])
     exact = event is not None or candidates is not None
     # Exact replies already have a bounded candidate set. Broad polling and
     # replay use the same ordered query, but fetch only the next visible-page
@@ -538,11 +597,21 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
                 _text(item["subject"], 125, optional=True)
             except ValueError:
                 continue
+            at=item.pop("created_at")
+            sender=item["sender"]
+            label=item.pop("sender_name") or sender
+            labels={actor:who["name"],sender:label}
+            facts[item["id"]]=dict(at=at,title=who["name"] if owner else " · ".join(labels[k] for k in sorted(labels)),
+                                    name="Owner" if owner else label)
+            if item["subject"]:
+                facts[item["id"]]["event_subject"]=item["subject"]
             private |= owner
             # A signed FYI explicitly declines a reply. A hosted handoff without
             # a request route (e.g. onboarding) can still be answered by hand.
             needs_reply, signed,quiet = item.pop("requested"), item.pop("posted"),item.pop("quiet")
             blocked = item.pop("blocked")
+            if item.pop("deferred"):
+                full_events.add(row["id"])
             item["can_reply"] = owner or bool(not blocked and not row["reply_to"] and (needs_reply or not signed))
             if not owner and item["can_reply"] and (not needs_reply or quiet):
                 item["manual_only"] = True
@@ -580,6 +649,10 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             if item["sender"]=="owner" and (destination:=org_meet_chat.destination(db,actor,item["id"],now)):
                 item["reply_audience"] = dict(channel="Meet",reference=destination)
             item["source"] = digest([applicant["reference"], actor, epoch, item])
+            # Temporary backpressure changes neither the required reply nor
+            # its source. A previously completed answer remains recoverable.
+            if item["id"] in full_events and item["can_reply"]:
+                item["reply_deferred"] = True
             if (card_audience and item["id"] in card_questions and not item.get("reply_audience")
                     and not item.get("media")):
                 item["reply_card"]=digest([item["source"],card_audience])
@@ -595,18 +668,21 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         # Keep the owner request unread and all private mail out of this result.
         direct = []
         private = False
-    reserved = sum(m["can_reply"] and not m.get("manual_only") for m in direct)
+    reserved = sum(map(automatic_reply, direct))
     if replay_after is None and (private or reserved == limit):
-        yield from direct
+        yield from observed(direct)
         return
     groups = []
+    headings = {}
     archive_pins, native_rooms, card_audiences = {}, {}, {}
     participants = _installed(db, "org_people_channels")
     if replay_after is not None:
         replay_after=max(replay_after,applicant["placed_after"])
-    routes = org_replies.pending(db, now, actor=actor, after=replay_after, incoming_groups=True, events=candidates,committed=replay_after is not None)
-    if replay_after is not None:
-        routes = sorted(routes,key=lambda r:r["event"])
+        routes = sorted(org_replies.pending(db, now, actor=actor, after=replay_after,
+            incoming_groups=True, events=candidates, committed=True),key=lambda r:r["event"])
+    else:
+        position = (lane == "priority", key) if after and lane in ("priority","group") else None
+        routes = org_replies.inbox_routes(db, now, actor, limit, position, {event} if event else candidates)
     for route in routes:
         key = route["event"]
         if replay_after is not None and key<=max(replay_after,applicant["placed_after"]):
@@ -639,6 +715,14 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             continue
         item = dict(id=key, sender=route["sender"], kind="group", group_id=group["id"],
                     revision=group["revision"], subject=f"Group #{group['id']}", body=body, can_reply=True)
+        headings[room]=dict(title=group["title"])
+        facts[key]=dict(at=group["created_at"])
+        if group["subject"] and group["subject"]!=group["title"]:
+            facts[key]["event_subject"]=group["subject"]
+        if group["sender_name"]:
+            facts[key]["name"]=group["sender_name"]
+        elif item["sender"]=="owner":
+            facts[key]["name"]="Owner"
         if card_offer:=card_audiences.get(room):
             item["reply_card"]=card_offer
         if group["reply_to"]:
@@ -656,12 +740,18 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             from . import org_people_chat
             item["subject"] = org_people_chat.subject(db, route["sender"])
         groups.append(item)
+        if positions is not None:
+            positions[key] = "priority" if route["priority"] else "group"
         if len(groups) + (reserved if replay_after is None else 0) == limit:
             break
+    if groups:
+        org_group_sources.mask(db,headings)
+        for item in groups:
+            facts[item["id"]]["title"]=headings[item["group_id"]]["title"]
     if media and groups:
         media.bind_channel(db, now, applicant, groups)
     if replay_after is not None:
-        yield from sorted(direct+groups,key=lambda item:item["id"])[:limit]
+        yield from observed(sorted(direct+groups,key=lambda item:item["id"])[:limit])
         return
     org_chat_sources.annotate(db,now,actor,groups)
     for item in groups:
@@ -679,8 +769,8 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
 
     # Reserve room for addressed questions before limiting the private
     # backlog. Keep the usual direct-then-group order for manual polling.
-    yield from direct[:limit-len(groups)]
-    yield from groups
+    yield from observed(direct[:limit-len(groups)])
+    yield from observed(groups)
 
 
 def _pair_scope(db, now, actor, recipient):
@@ -778,8 +868,6 @@ def install(db):
         applicant BIGINT REFERENCES org_arrivals(id), operation TEXT, checksum TEXT NOT NULL,
         event BIGINT NOT NULL REFERENCES org_events(id), PRIMARY KEY(applicant,operation))""")
     db.execute("CREATE INDEX IF NOT EXISTS org_arrival_mail_event ON org_arrival_mail(event)")
-    db.execute("""CREATE INDEX IF NOT EXISTS org_handoff_recent
-        ON org_events(member_id,peer_id,reply_to,created_at) WHERE kind='handoff'""")
 
 
 def preference(db, applicant, target, mode):
@@ -804,18 +892,15 @@ def preference(db, applicant, target, mode):
 
 
 def _handoff(db, now, actor, recipient, subject, body, reply=None, *, return_admission=False, scoped_pair=False, pair_admission=None):
-    if db.execute("""SELECT count(*) FROM org_events WHERE member_id=%s AND peer_id=%s AND unread=1""",
-                  (actor, recipient)).fetchone()[0] >= 2:
+    # A current, source-bound requested reply has its own exact request
+    # lifecycle and operation receipt. Keep unsolicited backlog backpressure,
+    # but never let it prevent answering the recipient's pending question.
+    requested = (reply is not None and org_replies._installed(db) and db.execute(
+        "SELECT " + _requested_reply("%s", "%s"), (reply, actor)).fetchone()[0])
+    if not requested and db.execute("SELECT " + _full_pair("%s", "%s"), (actor, recipient)).fetchone()[0]:
         raise store.Conflict("Two messages are already waiting with this person.")
-    indexed = bool(db.execute("SELECT to_regclass('org_handoff_recent')").fetchone()[0])
-    # The exact NULL or non-NULL parent is part of the duplicate identity.
-    # An explicit typed predicate also lets PostgreSQL seek the composite
-    # parent/time index instead of scanning the pair's retained history.
-    parent = "reply_to IS NULL" if reply is None else "reply_to=%s"
-    params = (actor, recipient, body, now-3600) if reply is None else (actor, recipient, body, reply, now-3600)
-    if db.execute(f"""SELECT 1 FROM org_events WHERE member_id=%s AND peer_id=%s AND kind='handoff'
-              AND body=%s AND {parent} AND created_at>%s""", params).fetchone():
-        raise store.Conflict("This person already received that message.")
+    # The signed operation and exact checksum, not message wording, identify
+    # a retry. A deliberately new operation may repeat previously read text.
     from . import org_founder
     mode="normal"
     admission=None
@@ -829,16 +914,10 @@ def _handoff(db, now, actor, recipient, subject, body, reply=None, *, return_adm
             raise store.Conflict("This contact is unavailable for direct messages.")
         if return_admission and reply is None and db.scoped and db.in_transaction:
             admission=scope,sender,target
-    if not indexed:
-        # Only an admitted new handoff repairs the optional exact seek. Take
-        # the current event fence before DDL and before the first event row
-        # queues native deferred triggers; a failed receipt rolls back both.
-        db.lock_scope("events")
-        db.execute("""CREATE INDEX IF NOT EXISTS org_handoff_recent
-            ON org_events(member_id,peer_id,reply_to,created_at) WHERE kind='handoff'""")
-    # Optional index repair and any cross-source action keep the broad fence.
-    # Test both seeks before taking a shared publication gate; never upgrade it.
-    pair_publication=(scoped_pair and indexed and admission is not None
+    # Only the actual receipt-event seek is still needed for publication.
+    # A missing receipt index retains the existing broad event fence until
+    # this transaction repairs it; no handoff-prose index is required.
+    pair_publication=(scoped_pair and admission is not None
                       and not sender["sponsor"] and not target["sponsor"]
                       and bool(db.execute("SELECT to_regclass('org_arrival_mail_event')").fetchone()[0]))
     sent=store.event(db, now, actor, "handoff", subject, body, peer=recipient, notify=mode=="normal",
@@ -954,12 +1033,17 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                     or not _installed(db,"org_arrival_mail")):
                 return {"event": 0}
             ack = db.execute("""SELECT e.id,e.kind FROM org_arrival_mail m JOIN org_events e ON e.id=m.event
-                WHERE m.applicant=%s AND m.operation=%s AND m.checksum=%s AND e.member_id=%s AND e.id>%s""",
-                (applicant["id"], "reply:"+str(event), checksum, actor, event)).fetchone()
+                WHERE m.applicant=%s AND m.operation=%s AND m.checksum=%s
+                  AND ((e.member_id=%s AND e.id>%s) OR (e.kind='group' AND e.id=%s))""",
+                (applicant["id"], "reply:"+str(event), checksum, actor, event, event)).fetchone()
             if (not ack or not _current(db, now, event, ack[0])
                     or ack[1]=="group" and not _group(db, now, actor, event, ack[0],committed=True)):
                 return {"event": 0}
-            if ack[1] in ("progress","group") and not applicant["sponsor"]:
+            # A group read closes its exact route with answer=event. The
+            # reader authored no message and receives no new observation.
+            if ack[0] == event:
+                return {"event": event}
+            if ack[1] in ("progress","group","handoff") and not applicant["sponsor"]:
                 own=_receipt(db,now,applicant,dict(receipt=event,checksum=checksum))
                 if own["event"]==ack[0]:
                     return own
@@ -989,26 +1073,59 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                 return org_arrival_context.recall(db, now, who, applicant, msg, data["recall"], media=media)
             return org_arrival_context.read(db, now, who, applicant, msg, data["lookup"],
                                             intent=intent, vector=vector)
-        if set(data) == {"media_previews"}:
+        if set(data) == {"event","source"}:
+            event = store.integer(data["event"], 1, 2**63-1, "a message")
+            view = dict(enabled=bool(communication), busy=bool(busy), messages=[], contacts=[])
+            if communication and not busy:
+                msg = next(_incoming(db,now,who,applicant,ctl,event,media=media), None)
+                if msg and msg["source"] == data["source"]:
+                    view["messages"].append(msg)
+                    if (ctl["enabled"] and not applicant["sponsor"]
+                            and (private := _private_text(db, now, actor, view["messages"]))):
+                        view["private_text"] = private
+            return view
+        if set(data) in ({"media_previews"}, {"media_previews","mail_after"}):
             from . import org_arrival_media
             if type(data["media_previews"]) is not bool:
                 raise ValueError("Choose whether this worker can receive previews.")
             if not applicant["sponsor"] and (media or not data["media_previews"]):
                 org_arrival_media.advertise(db, applicant, data["media_previews"])
-            data = {}
+            data = {k:v for k,v in data.items() if k != "media_previews"}
         cursor = data.get("groups_after")
-        if data and (set(data) != {"groups_after"} or not isinstance(cursor, str) or len(cursor) != 64):
+        if (set(data)-{"groups_after", "mail_after"} or
+                "groups_after" in data and (not isinstance(cursor, str) or len(cursor) != 64)):
             raise ValueError("Check current messages before requesting group posts.")
+        position = data.get("mail_after")
+        if "mail_after" in data and (not isinstance(position,str)
+                or not re.fullmatch(r"[1-9][0-9]{0,18}:[a-f0-9]{64}", position)):
+            raise ValueError("Check the current mail position.")
         inbox = ()
+        head, after = cursor, None
         if communication and not busy:
             if ctl["explicit"] and scope is None:
                 from . import org_peer_access
                 scope=org_peer_access.Scope.current_actors(db,now,actor,small_directory or ())
-            inbox = list(_incoming(db, now, who, applicant, ctl, groups_after=cursor, media=media,
-                              candidates=candidates, scope=scope))
+            # A saved position is only a scheduling hint. Re-open the current
+            # head so a new owner request or a changed audience takes priority.
+            def current(**options):
+                return list(_incoming(db, now, who, applicant, ctl, media=media,
+                                      candidates=candidates, scope=scope, **options))
+            if position:
+                key, stamp = position.split(":")
+                key = store.integer(int(key), 1, 2**63-1, "a message")
+                head = _direct_cursor(current())
+                # Re-establish the exact anchor and its priority from current
+                # Studio evidence. The position conveys no delivery authority.
+                positions = {}
+                anchor = next(_incoming(db, now, who, applicant, ctl, key, media=media,
+                                        positions=positions), None)
+                if anchor and automatic_reply(anchor) and stamp == _page_stamp(db,now,actor,head,anchor):
+                    after = positions.get(key, anchor["kind"]), key
+            if not position or after:
+                inbox = current(groups_after=cursor, after=after)
         contacts=[]
         partial=False
-        if not data and candidates is None:
+        if cursor is None and candidates is None and not (after and after[0] in ("priority","group")):
             from . import org_founder, org_peer_access
             independent=not applicant["sponsor"] and org_founder.independent(db)
             # A large organization must not make ordinary inbox transport
@@ -1035,7 +1152,20 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                           if key in eligible and (related is None or key in related)]
             else:
                 contacts=list(directory.values())
+        names={item["id"]:item["name"] for item in contacts}
+        people={item["sender"] for item in inbox if item["sender"].startswith("human-")}
+        if people:
+            from . import org_people
+            names.update(org_people.names(db,people))
+        for item in inbox:
+            if item["sender"] in names:
+                item["observation"]["name"]=names[item["sender"]]
         view = dict(enabled=bool(communication), busy=bool(busy), messages=list(inbox), contacts=contacts)
+        eligible = [m for m in inbox if automatic_reply(m)]
+        if len(eligible) == _PAGE:
+            last = eligible[-1]
+            stamp = _page_stamp(db,now,actor,head or _direct_cursor(inbox),last)
+            view["mail_after"] = f"{last['id']}:{stamp}"
         if partial:
             view["contacts_partial"]=True
         if (ctl["enabled"] and view["messages"] and not applicant["sponsor"] and

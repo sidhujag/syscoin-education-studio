@@ -1,0 +1,120 @@
+"""One actor's in-progress local call and ordinary signed communication turns."""
+import asyncio
+import json
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_anam_account, agent_arrival_mail, agent_call_memory as calls
+from studio import agent_live, agent_live_sdk, agent_models, client_live
+from studio.agent_store import digest
+from tests.borrowed_fixture import setup_fixture
+from tests.test_agent_anam_account import profile
+from tests import test_agent_unified_experience as experience
+
+
+class ActiveCallContext(TestCase):
+    def setUp(self):
+        self.f=setup_fixture(self,experience.UnifiedExperience())
+        self.agent=self.f.agent
+
+    def meeting(self):
+        media=profile(0)
+        agent_anam_account.configure(self.agent,"renderer","test-org",value="synthetic-local-renderer-key",media=media)
+        packet=dict(type="session.start",session=dict(model="anam",audio={"output":{"voice":client_live.media_id(media)}}))
+        record=self.f.live.record(channel="Meet",content=digest(packet))
+        call=agent_live.reserve(self.f.team.fleet,self.f.live.cfg,record,packet=packet)
+        call.dispatch()
+        call.settle({"session_id":"active-meeting"},final=False)
+        return call
+
+    def test_completed_phrase_and_interrupted_draft_reach_next_dm_group_and_private_work(self):
+        call=self.meeting()
+        sid="active-meeting"
+        call.begin_observer(sid)
+        phrase="The lilac shipment will arrive Friday."
+        draft="I can check the delivery time."
+        async def capture():
+            relay=agent_live_sdk._Relay(call,None,None,set(),sid)
+            for kind,event,text in ((calls.INPUT_PARTIAL,"phrase","The lilac"),
+                                    (calls.INPUT_COMPLETE,"phrase",phrase),
+                                    (calls.OUTPUT_PROVIDER,"reply",draft),
+                                    (calls.OUTPUT_INTERRUPTED,"reply",draft)):
+                await relay._caption(dict(type=kind,event_id=event,start_ms=0,end_ms=0,delta=text))
+            await relay.captions.put(None)
+            await relay._remember()
+        asyncio.run(capture())
+
+        def decide(route,prompt,**kwargs):
+            self.assertTrue(call.current())
+            body=json.loads(prompt)
+            records=[r for r in body["your_memory"]["recent_observations"] if r["source"]=="meet_calls"]
+            self.assertEqual([r["text"] for r in records],[phrase,draft])
+            received,spoken=records
+            self.assertEqual((received["audience"],received["direction"],received["speech"]),
+                             ("meeting","incoming","complete"))
+            self.assertEqual((spoken["direction"],spoken["speech"],spoken["delivery"]),
+                             ("outgoing","playback_unconfirmed","interrupted"))
+            self.assertNotIn(call.ticket,prompt)
+            self.assertNotIn(sid,prompt)
+            result=dict(action="answer",text="I will review it.")
+            if "next" in kwargs["schema"]["properties"]:
+                result["next"]="keep"
+            return json.dumps(result),(40,12)
+
+        with patch.object(agent_models,"complete",side_effect=decide) as model:
+            self.f.owner("message",member_id="coordinator",body="Can you review the receipt?")
+            self.assertEqual(agent_arrival_mail.idle(self.agent,self.f.transport,mail_tools=True),"completed")
+            room=self.f.owner("create_group",title="Logistics",members=["coordinator"])["group_id"]
+            self.f.owner("group_message",group_id=room,revision=1,body=f"@{self.agent.name} Can you review the order?")
+            self.assertEqual(agent_arrival_mail.idle(self.agent,self.f.transport,mail_tools=True),"completed")
+            goal=self.agent.goal("Review the order.",loop=dict(route=experience.ROUTE,effort="low",steps=2,budget_micros=0))
+            self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
+            self.assertEqual(model.call_count,3)
+        self.assertFalse(any(s in str(self.f.team.sent) for s in (phrase,draft,sid)))
+        call.settle({"seconds":3},final=True)
+        call.end_observer(sid,closed=True)
+
+    def test_full_window_carries_a_private_cross_source_reflection_on_the_same_paid_turn(self):
+        from studio import agent_context, agent_observation_turn, agent_store
+        from studio.agent import Agent
+        from tests.test_agent_personal_reflections import lesson
+        call=self.meeting()
+        sid="active-meeting"
+        call.begin_observer(sid)
+        phrases=[f"Request {i}. "+"Résumé. "*135+f" Deadline {i}." for i in range(3)]
+        call.remember_captions(sid,[dict(type=calls.INPUT_COMPLETE,event_id=f"hint{i}",
+            start_ms=i*10+1,end_ms=i*10+5,delta=text) for i,text in enumerate(phrases)])
+        self.f.owner("message",member_id="coordinator",body="Please check shipping by Friday.")
+        self.f.catch()
+        goal=self.agent.goal("Review this order.")
+        insight="Check the three delivery dates before the Friday dispatch."
+        def decide(route,prompt,**kwargs):
+            self.assertIn(agent_context.CONTINUATION,kwargs["instructions"])
+            rows=json.loads(prompt)["your_memory"]["recent_observations"]
+            self.assertLessEqual(len(agent_store.encode(rows).encode()),3600)
+            self.assertIn("Please check shipping by Friday.",str(rows))
+            meeting=[r for r in rows if r["source"]=="meet_calls"]
+            self.assertEqual(len(meeting),3)
+            self.assertTrue(any(r.get("excerpt") for r in meeting))
+            for i,row in enumerate(meeting):
+                self.assertTrue(row["text"].startswith(f"Request {i}."))
+                self.assertTrue(row["text"].endswith(f"Deadline {i}."))
+            return json.dumps(dict(text="Order reviewed.",reflection=lesson("Dispatch",insight))),(40,12)
+        with patch.object(agent_models,"complete",side_effect=decide) as model:
+            result=self.agent.run(goal=goal,route=experience.ROUTE)
+            self.assertEqual(result["state"],"completed")
+            self.assertNotIn(insight,str(result))
+            self.assertEqual(model.call_count,1)
+        fresh=Agent(self.agent.path)
+        with fresh.store() as db:
+            history=agent_observation_turn.observations(db,fresh,["meet_calls"],limit=8)
+        self.assertCountEqual([item["body"]["text"] for item in history],phrases)
+        def reply(route,prompt,**kwargs):
+            self.assertIn(insight,prompt)
+            return json.dumps(dict(action="answer",text="I will check.")),(40,12)
+        with patch.object(agent_models,"complete",side_effect=reply) as model:
+            self.assertEqual(agent_arrival_mail.idle(fresh,self.f.transport,mail_tools=True),"completed")
+            self.assertEqual(model.call_count,1)
+        self.assertNotIn(insight,str(self.f.team.sent))
+        call.settle({"seconds":3},final=True)
+        call.end_observer(sid,closed=True)

@@ -168,7 +168,7 @@ class Worker(TestCase):
         self.assertIn("agent_private",request)
         self.assertNotIn("Violet",str(w.requests("deliver")))
         fields = packet["text"]["format"]["schema"]["properties"]
-        self.assertEqual(set(fields),{"action","text"})
+        self.assertEqual(set(fields),{"action","text","reflection"})
         # A history action can open only its local memory. No shared tool or
         # original media access was granted; read still acknowledges silently.
         self.assertEqual(fields["action"]["enum"],["answer","history","read"])
@@ -220,6 +220,17 @@ class Worker(TestCase):
         self.assertEqual(self.w.wake(),"held")
         self.assertFalse(self.w.payloads())
         self.assertFalse(self.w.requests("deliver"))
+
+    def test_removed_after_provider_connect_before_post_never_discloses_preview(self):
+        event = self.share()
+        self.w.http.connect.side_effect = lambda: self.w.files.remove(event)
+        self.assertEqual(self.w.wake(),"failed")
+        self.assertFalse(self.w.payloads())
+        self.assertFalse(self.w.requests("deliver"))
+        run, = self.f.runs()
+        self.assertEqual((run["state"],run["inputs"],run["outputs"],run["cost"]),("failed",0,0,0))
+        self.assertEqual(self.w.wake(),"held")
+        self.assertFalse(self.w.payloads())
 
     def test_removal_after_dispatch_does_not_send_a_stale_answer(self):
         event = self.share()

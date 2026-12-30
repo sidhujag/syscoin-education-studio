@@ -45,6 +45,63 @@ class UnifiedReflection(TestCase):
         self.assertEqual(self.f.wake(),"completed")
         return ids[0]
 
+    def test_retained_native_callback_and_chat_are_recalled_without_standing_wake(self):
+        from studio import agent_chat as chat, agent_observation_turn as attention
+        worker=self.f.f
+        receiver=chat.Client(self.agent,worker.team.exchange)
+        responder=chat.Client(worker.team.agent,worker.team.exchange)
+        room=receiver.create("Native retained context",operation="memory-room")["group_id"]
+        contact,=receiver.contacts(ids=["coordinator"])["items"]
+        invite=receiver.invite(receiver.get(room),contact,operation="memory-invite")
+        offered=next(i for i in responder.invitations()["items"] if i["id"]==invite["invitation"])
+        responder.accept(offered,operation="memory-accept")
+        card=dict(title="Build readiness",text="Supply test status.",data={},
+                  receiver=worker.actor,expires=worker.team.now+3600,
+                  actions=[dict(id="status",label="Send status",inputSchema=dict(type="object",
+                    properties={"status":dict(type="string",title="Status",maxLength=80)},
+                    required=["status"],additionalProperties=False))])
+        key=receiver.interactive(receiver.get(room),card,operation="memory-card")["event_id"]
+        responder.respond(responder.card(key),"status",dict(status="Artifact Atlas checked"),
+                          operation="memory-callback")
+        worker.dm("Juniper warehouse batches are 17.")
+        for i in range(18):
+            worker.dm(f"Routine unrelated weather {i}.")
+        while self.f.catch()=="more":
+            pass
+        topics=(("Artifact Atlas","Artifact Atlas checked","studio_callbacks","observed"),
+                ("Juniper warehouse","Juniper warehouse batches are 17.","studio_chat","incoming"))
+        ids=[]
+        with self.agent.store() as db:
+            for query,value,source,direction in topics:
+                item,=attention.observations(db,self.agent,[source],query=query)
+                self.assertEqual(item["body"]["direction"],direction)
+                ids.append(item["id"])
+        self.agent.consume_observations(ids,retain=True)
+        self.agent.continuation(False)
+        self.assertFalse(self.agent.continuation()["enabled"])
+        def ask(query,value,source,direction,op):
+            def answer(route,prompt,**kw):
+                packet=json.loads(prompt)
+                cards=packet["your_memory"]["reminders"]
+                self.assertEqual(len(cards),1,cards)
+                item=cards[0]
+                self.assertEqual((item["source_kind"],item["direction"]),(source,direction))
+                self.assertIn(value,item["thought"])
+                draft=dict(topic="",insight="",summary="",importance="normal",aspect="lesson",
+                           feeling="",performance=None,replaces=0,parents=[],used=[])
+                props=kw["schema"]["properties"]["reflection"]["properties"]
+                return json.dumps(dict(text="Reviewed.",reflection={k:draft[k] for k in props})),(40,12)
+            self.f.model.side_effect=answer
+            fresh=Agent(self.agent.path)
+            goal=fresh.goal(query,text="Recall the earlier source if useful.",operation=op)
+            self.assertEqual(fresh.run(goal=goal,route=ROUTE)["state"],"completed")
+        for i,topic in enumerate(topics):
+            ask(*topic,f"native-memory-{i}")
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=4,budget_micros=0,
+               observation_sources=["studio_chat"],observation_wake=False))
+        ask(*topics[0],"native-memory-narrow")
+        self.assertEqual(self.f.model.call_count,3)
+
     def test_reflection_context_reuses_same_personal_cache_and_derivation(self):
         one="First compare the Atlas compiler checksums."
         two="Compare both Atlas compiler manifests before deciding."

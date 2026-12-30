@@ -44,7 +44,7 @@ class ContextArrival(IsolatedAsyncioTestCase):
                 remote[3]=replacement
             return dict(events=events,more=phase=="resume" and arrival=="more")
         def fresh(pins):
-            if phase=="start" and frames:
+            if phase=="start" and len(frames)>=2:
                 return None
             if phase=="resume" and arrival=="proof":
                 remote[3]=local[3]=replacement
@@ -54,9 +54,10 @@ class ContextArrival(IsolatedAsyncioTestCase):
             if phase=="resume" and arrival=="between":
                 remote[3]=local[3]=replacement
 
-        grant=SimpleNamespace(context="private",worker_media=True,current=lambda:True,observer_current=lambda:True,
+        grant=SimpleNamespace(context="private",worker_media=True,current=lambda db=None:True,observer_current=lambda:True,
             _cfg=SimpleNamespace(live_route="private",origin="fixture"),_record={},api_key="fixture-key",
             _agent=SimpleNamespace(store=lambda:nullcontext(object())),context_fresh=fresh)
+        grant.source_snapshot=lambda pins,native:(dict(pins),set())
         grant.live_context=MethodType(agent_live.Grant.live_context,grant)
         grant.context_access=MethodType(agent_live.Grant.context_access,grant)
         relay=agent_live_sdk._Relay(grant,SimpleNamespace(send=send),None,set(),"session",worker=object())
@@ -67,23 +68,27 @@ class ContextArrival(IsolatedAsyncioTestCase):
               patch.object(wire,"https",return_value=object()),
               patch.object(agent_live,"_source",return_value=(None,[grant.api_key]))):
             await relay.refresh_context()
-            self.assertEqual(len(frames),1)
+            # The header alone cannot establish a partially delivered record.
+            self.assertEqual(len(frames),2)
+            self.assertIn(items()[0]["id"],"".join(frames))
             phase="resume"
             await relay.refresh_context()
-            self.assertEqual(reads,["start","resume"])
-            if arrival=="between":
+            self.assertEqual(reads,["resume"])  # Only the interrupted tail needs lookahead.
+            if arrival=="more":
                 self.assertEqual(len(frames),2)
-            elif arrival in ("page","stored","proof","more"):
-                self.assertEqual(len(frames),1)
+            else:
+                self.assertIn("Use the west entrance.","".join(frames))
             phase="next"
             await relay.refresh_context()
             await relay.refresh_context()
         text="".join(frames)
-        self.assertEqual(text.count("Use the west entrance."),int(arrival in ("quiet","after","discarded")))
+        self.assertEqual(text.count("Use the west entrance."),int(arrival!="more"))
+        if arrival!="more":
+            self.assertLess(text.index("Use the west entrance."),text.index(replacement["text"]))
         self.assertEqual(text.count(replacement["text"]),1)
         self.assertNotIn("Previously discarded",text)
 
-    async def test_arrival_or_incomplete_read_displaces_remaining_fragments(self):
+    async def test_arrival_preserves_current_fragments_but_an_incomplete_read_stops_them(self):
         for arrival in ("page","stored","proof","more","between"):
             with self.subTest(arrival=arrival):
                 await self.check(arrival)

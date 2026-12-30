@@ -106,6 +106,124 @@ class Assigned(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM reserved_goals WHERE goal=?",(goal,)).fetchone()[0],1)
         self.assertEqual(self.model.call_count,5)
 
+    def handoff(self,step,*,recipient=None):
+        client=self.a if step=="transfer" else self.b
+        page=client.sync()
+        return client.task(1,step,operation="handoff-"+step,grant=page["grant"],
+            member=(recipient or self.w.members[1]) if step=="transfer" else "",
+            stamp=page["records"][0]["task"]["stamp"],body="Assignment handoff.")
+
+    def resume_handoff(self,*,private,started=False,departure=False):
+        self.prepare(private=private);self.tools();goal=self.start()
+        if started:
+            self.assertEqual(self.wake(),"ready")  # Pending pure tool
+        before=self.status()
+        stamp=self.history()["task"]["assignment_stamp"]
+        recipient=self.w.leads["marketing"] if departure else None
+        self.handoff("transfer",recipient=recipient.status()["member"] if departure else None)
+        self.assertNotIn("assignment_stamp",self.history()["task"])
+        for _ in range(2):
+            self.assertEqual(self.wake(),"waiting")
+            self.assertEqual(self.status(),before)
+            self.assertEqual(self.w.reopen(0).run()["state"],"idle")
+        if departure:
+            recipient.leave()
+        else:
+            self.handoff("decline")
+        self.assertEqual(self.history()["task"]["assignment_stamp"],stamp)
+        for _ in range(4 if started else 5):
+            self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual((self.model.call_count,self.status()["calls"]),(5,5))
+        self.assertEqual([e["step"] for e in self.history()["events"]].count("submit"),1)
+        item,=self.w.reopen(0).inspect()["goals"]
+        self.assertEqual((item["id"],item["state"]),(goal,"completed"))
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],2)
+
+    def test_declined_public_handoff_continues_saved_tool_choice(self):
+        self.resume_handoff(private=False,started=True)
+
+    def test_declined_team_handoff_continues_selected_work(self):
+        self.resume_handoff(private=True)
+
+    def test_unaccepted_handoff_recipient_leaves(self):
+        self.resume_handoff(private=False,departure=True)
+
+    def test_handoff_during_terminal_call_defers_delivery_and_reconciles_lost_reply(self):
+        self.prepare();self.start()
+        def answer(*args,**kw):
+            self.handoff("transfer")
+            return json.dumps(dict(action="answer",text="Verified.",next="keep",delivery="submit")),(30,8)
+        self.model.side_effect=answer
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.history()["task"]["state"],"working")
+        self.assertEqual(self.wake(),"waiting")
+        self.handoff("decline")
+        def lost(packet):
+            result=self.w.transport(packet)
+            if packet["data"].get("step")=="submit":
+                raise TimeoutError("Lost committed delivery.")
+            return result
+        self.assertEqual(self.wake(transport=lost),"check slot")
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual((self.model.call_count,self.status()["calls"]),(3,3))
+        self.assertEqual([e["step"] for e in self.history()["events"]].count("submit"),1)
+
+    def test_accepted_handoff_after_wait_retires_sender(self):
+        self.prepare();self.tools();goal=self.start()
+        self.assertEqual(self.wake(),"ready")
+        self.handoff("transfer")
+        self.assertEqual(self.wake(),"waiting")
+        self.handoff("accept")
+        self.assertEqual(self.wake(),"ready")
+        self.held_assignment(goal,"The original assigned work is no longer active.")
+        self.assertNotIn("submit",self.history()["task"]["offers"])
+
+    def test_declined_handoff_preserves_unknown_model_receipt(self):
+        self.prepare();goal=self.start()
+        self.model.side_effect=TimeoutError("Unknown model receipt.")
+        self.assertEqual(self.wake(),"unknown")
+        self.handoff("transfer")
+        self.assertEqual(self.wake(),"unknown")
+        self.handoff("decline")
+        self.assertEqual(self.wake(),"unknown")
+        self.assertEqual(self.status()["work"],dict(goal=goal,state="unknown",calls=1))
+        self.assertEqual(self.model.call_count,3)
+
+    def test_public_progress_waits_for_transfer_before_rearming_once(self):
+        self.prepare(private=False);self.start()
+        self.model.side_effect=None
+        self.model.return_value=json.dumps(dict(action="answer",text="First result.",
+            next="keep",delivery="update_continue")),(30,8)
+        self.assertEqual(self.wake(),"ready")
+        self.handoff("transfer")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.model.call_count,3)
+        self.handoff("decline")
+        self.model.return_value=json.dumps(dict(action="work_1",title="",text="Continue.")),(30,8)
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.status()["work"]["calls"],0)
+        self.model.return_value=json.dumps(dict(action="answer",text="Both results.",
+            next="keep",delivery="submit")),(30,8)
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.history()["task"]["state"],"submitted")
+        self.assertEqual(self.model.call_count,5)
+
+    def test_decline_does_not_restore_work_changed_while_waiting(self):
+        self.prepare();self.tools();goal=self.start()
+        self.assertEqual(self.wake(),"ready")
+        self.handoff("transfer")
+        self.assertEqual(self.wake(),"waiting")
+        page=self.a.sync()
+        self.a.task(1,"update",operation="manual-update",grant=page["grant"],
+            stamp=page["records"][0]["task"]["stamp"],body="Changed my approach.")
+        self.handoff("decline")
+        self.assertEqual(self.wake(),"ready")
+        self.held_assignment(goal,"The original assigned work is no longer active.")
+
     def test_assignment_progress_explicitly_rearms_current_private_work(self):
         self.prepare(calls=7,model_calls=7)
         self.start()

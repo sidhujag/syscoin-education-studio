@@ -84,7 +84,11 @@ class Choices:
 
 def _methods(db, actor, row, value):
     ranked = agent_discovery.ranked(db, actor, row, value, choosing=True)
-    return {f"use:{n}": card for n, (_, card) in enumerate(ranked[:6], 1)}
+    options = agent_discovery.offered(row, ranked, value, agent_discovery.selection(db, row))
+    # When no reader binds, keep its contract available for clarification
+    # or revision. A use choice still needs an exact binding before execution.
+    cards = [card for card, _ in options] or [card for _, card in ranked[:agent_discovery.METHOD_LIMIT]]
+    return {f"use:{n}": card for n, card in enumerate(cards, 1)}
 
 
 def _contacts(agent, db, contacts, goal):
@@ -271,14 +275,16 @@ def _save(db, agent, row, choices, receipt, key, objective):
         model, effort = choices.preferences[proposal["next"]]
         ai.prefer(db, agent.actor, route=model, effort=effort, objective=objective, now=now)
         outcome["next"] = dict(route=model, effort=effort)
+    from . import agent_memory
     usage = agent_local.decision_usage(receipt)
+    if phase == "done":
+        usage = agent_memory.work_receipt(db, row["id"], step, "decision", key, usage)
     db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
                (row["id"], step, "decision", encode(outcome), encode(usage), now))
     state = "help" if outcome["state"] == "queued" else outcome["state"]
     db.execute("""UPDATE goals SET phase=?,step=?,state=?,reason=?,result=? WHERE id=?""",
                (phase, step + 1, state, outcome["text"] if state == "help" else "",
                 outcome["text"] if phase == "done" else "", row["id"]))
-    from . import agent_memory
     agent_memory.commit(db, key, now, accepted=phase == "done")
     return dict(outcome, receipt=usage)
 

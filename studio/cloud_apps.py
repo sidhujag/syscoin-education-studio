@@ -20,15 +20,16 @@ class _Lookup:
         scores = session.scores(self.listings, self.data["query"], progress=progress)
         with session.transaction() as (db, now, hub):
             require(not hub.unavailable or hub.native, "Check the Apps connection.")
-            page = hub.catalog(db, now, session.actor, self.data, semantic=scores)
+            page = hub.catalog(db, now, session.actor, self.data, semantic=scores, guided=bool(session.question))
             if progress:
                 page.update(progress)
             return session.menu(db, now, hub, page)
 
 
-def _listings(hub):
+def _listings(hub, session):
     ctx = hub.context
-    return hub.listings(ctx.db, ctx.now, ctx.actor, {"action": "catalog"}, describe=True)
+    return hub.listings(ctx.db, ctx.now, ctx.actor, {"action": "catalog"},
+                        describe=True, guided=bool(session.question))
 
 
 @dataclass(frozen=True)
@@ -39,7 +40,7 @@ class _Find:
         progress = {}
         scores = self.plan.score(session.index(), progress=progress) if self.plan.metadata is not None else None
         with session.transaction(write=bool(self.plan.intent)) as (db, now, hub):
-            page = self.plan.finish(hub.context, _listings(hub), scores)
+            page = self.plan.finish(hub.context, _listings(hub, session), scores)
             hub.preference_stamps(db, now, session.actor, (row for row in page["items"] if row["kind"] == "app"))
             if not self.plan.cursor:
                 page.update(progress)
@@ -59,16 +60,17 @@ def _action(db, now, hub, actor, data, session=None):
         return app_directory.dispatch(db, now, hub, actor, data, session)
     if action == "discover" and hub.context:
         from . import app_search
-        plan = app_search.prepare(hub.context, data, _listings(hub), intent=session.intent,
+        plan = app_search.prepare(hub.context, data, _listings(hub, session), intent=session.intent,
                                   owner_dm=session.question)
         return _Find(plan)
     if action in ("changes", "acknowledge") and hub.context:
         return app_native.changes(hub.context, hub, data)
     if action == "catalog":
+        guided = bool(session and session.question)
         if data.get("query"):
             app_discovery.search([], data["query"], data.get("cursor", 0))
-            return _Lookup(data, list(hub.listings(db, now, actor, data)))
-        page = hub.catalog(db, now, actor, data)
+            return _Lookup(data, list(hub.listings(db, now, actor, data, guided=guided)))
+        page = hub.catalog(db, now, actor, data, guided=guided)
         return session.menu(db, now, hub, page) if session else page
     if action == "preferences":
         return hub.preferences(db, now, actor, data)
@@ -168,25 +170,19 @@ class _Session:
         return local if hub.native else hub.principal(db, now, self.actor)[0]
 
     def menu(self, db, now, hub, page):
-        """Narrow only a DM worker's page. No remote catalog calls or extra schemas."""
+        """Attach current follow choices to the bounded, eligible page."""
         if not self.question:
             return page
-        from .agent_app_tools import readable
         subscriptions = app_native.subscriptions(db, self.actor)
         for row in page["items"]:
             access = hub.access(db, now, self.actor, row.get("app", row["id"]))
             require(access)
             if row.get("kind") == "operation":
-                name = row["operation"]
-                row["usable"] = (readable(access.native.tools[name].describe()) if access.native
-                                 else access.permits("present", name))
+                row["usable"] = row["operation"] in access.presentable
                 continue
             profile = access.profile(preference=False)
             flags = profile["permissions"]
-            if access.native:
-                flags["invoke"] = any(readable(t.describe()) for t in access.native.tools.values())
-            else:
-                flags["invoke"] = any(access.permits("present", name) for name in access.allowed.get("invoke", ()))
+            flags["invoke"] = bool(access.presentable)
             row.update(permissions=flags, subscribed=profile["subscribed"])
             if flags["subscribe"]:
                 row["follow_stamp"] = _follow_stamp(access, subscriptions)
@@ -220,12 +216,9 @@ class _Session:
                 approval = digest(access.authority)
                 if data["action"] == "call":
                     require(data.pop("approval", None) == approval)
+                    require(isinstance(data.get("tool"), str) and data["tool"] in access.presentable)
                     if access.native:
-                        tool = access.native.selected(data)
-                        require(tool["effect"] == "read" and not tool["fresh"]
-                                and not tool.get("protocol", {}).get("operation"))
-                    else:
-                        require(isinstance(data.get("tool"), str) and access.permits("present", data["tool"]))
+                        access.native.selected(data)
                 else:
                     self.approval = approval
             else:

@@ -15,8 +15,9 @@ from .agent_store import digest, encode, identifier, text
 
 
 def _knowledge_key(entries):
+    from . import agent_shared
     return next((item["key"] for item in entries if isinstance(item,dict)
-                 and item.get("public_guides") is True),None)
+                 and agent_shared.capability(item) == agent_shared.GUIDES),None)
 
 
 @dataclass(frozen=True)
@@ -134,7 +135,6 @@ commitment within your remaining approval. Use it only if you want to keep worki
 
 
 class _Team(_Offer):
-    opportunities = ""
     restricted = True
 
     def contract(self):
@@ -365,6 +365,11 @@ def status(agent, operation, *, stop=False):
         return result
 
 
+def _transferring(task, actor):
+    return any(item.get("from_member")==actor and item["state"]=="offered"
+               for item in task.get("commitments",()))
+
+
 def _notices(row, actor, settled=(), *, oversee=False):
     """An addressed offer or review can matter even after a newer update.
 
@@ -374,6 +379,8 @@ def _notices(row, actor, settled=(), *, oversee=False):
     options = task.get("offers",{})
     for item in task.get("commitments",()):
         if item["member"]==actor:
+            if _transferring(task,actor):
+                continue
             start = item.get("progress_id") or item.get("start_id")
             if (start and item["state"]=="working" and "submit" in options
                     and digest(["undertook",row["id"],start]) in settled
@@ -396,7 +403,7 @@ def _notices(row, actor, settled=(), *, oversee=False):
         yield note["id"]
 
 
-def _assignment(row, spec, invited, seen):
+def _assignment(row, spec, invited, seen, recheck):
     """One isolated choice per team invitation, accepted task or revision."""
     task = row["task"]
     mine = next((item for item in task["commitments"] if item["member"]==spec["member"]),None)
@@ -411,10 +418,9 @@ def _assignment(row, spec, invited, seen):
         return
     if not spec.get("team_tasks") or "submit" not in task["offers"]:
         return
-    # A pending handoff still belongs to the sender, but avoid duplicating
-    # work before the recipient answers. A declined handoff can resume it.
-    if any(item.get("from_member")==spec["member"] and item["state"]=="offered"
-           for item in task["commitments"]):
+    # Recheck the existing work event during a handoff, but never offer it
+    # as a new decision until the recipient answers.
+    if recheck!=row["id"] and _transferring(task,spec["member"]):
         return
     accepted = mine.get("accepted_id")
     if not accepted or digest(["undertook",row["id"],accepted]) not in seen:
@@ -590,7 +596,7 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
                 # that arrived after the current decision was reserved.
                 if recheck is not None and r["id"]!=recheck:
                     continue
-                if task and (assignment:=_assignment(r,spec,invited,reviewed)):
+                if task and (assignment:=_assignment(r,spec,invited,reviewed,recheck)):
                     addressed.append(assignment)
                 if task and (spec.get("oversee") or r["actor"]==actor and "answer" in task["offers"]):
                     if offer:=_review(r,actor,reviewed,oversee=spec.get("oversee",False)):
@@ -601,7 +607,7 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
             # ordinary public discussion otherwise retain their existing view.
             if (isolate_work and (recheck is None or r["id"]==recheck)
                     and task and "submit" in task["offers"]
-                    and (assignment:=_assignment(r,spec,invited,reviewed))):
+                    and (assignment:=_assignment(r,spec,invited,reviewed,recheck))):
                 addressed.append(assignment)
             rows.append(r)
 
@@ -629,7 +635,9 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
         stamp = row["task"]["stamp"]
         if spec.get("team_tasks"):
             stamps["assignment"] = signal
-            stamp = row["task"].get("assignment_stamp",stamp)
+            # Only a recheck can see a pending transfer. Do not substitute
+            # the wider board stamp for the withheld assignment stamp.
+            stamp = None if _transferring(row["task"],actor) else row["task"].get("assignment_stamp",stamp)
         stamps[str(row["id"])] = stamp
         prompt["team_only"] = True
     elif reviews:
@@ -724,13 +732,15 @@ def _with_services(client, cfg, prompt):
     # changed since the last board read, even if the menu is now empty.
     if client.sync()["grant"]!=cfg["grant"]:
         raise ValueError("Check the current assignment.")
-    if not services:
+    eligible = [entry for entry in services if _allowed(entry,cfg)]
+    if not eligible:
         return prompt
     # Keep whole records. An optional menu must not crowd out current work.
     packet = json.loads(prompt)
     budget = 64000-len(prompt.encode())-len(',"services":[]')
-    offered = agent_shared.fit_menu((entry for entry in services if _allowed(entry,cfg)),budget)
-    return encode(dict(packet,services=offered)) if offered else prompt
+    query = " ".join(packet.get(k,"") for k in ("objective","your_evidence")).strip()
+    offered, notice = agent_shared.menu_page(eligible, budget, query=query)
+    return encode(dict(packet,services=offered,**notice)) if offered or notice else prompt
 
 
 def _copies_note(page, title, content):
@@ -1038,7 +1048,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
         changes,prompt,stamps = _snapshot(client,cfg,row["previous"],operation,
                                          recheck=target,reminder=run.get("reminder"),
                                          **({"isolate_work":True} if run.get("isolate_work") else {}))
-        if packet.get("services"):
+        if "services" in packet:
             if not receipt:
                 # Resume an unsent offer only under the original permissions.
                 if not resources:
@@ -1052,7 +1062,9 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                     menu = agent_shared.menu(agent,client.transport,public=True)
                     if _knowledge_key(menu)!=_knowledge_key(packet["services"]):
                         return False
-                prompt = encode(dict(json.loads(prompt),services=packet["services"]))
+                # Preserve the exact menu seen by the completed decision.
+                saved = {k:packet[k] for k in ("services","resource_inventory") if k in packet}
+                prompt = encode(dict(json.loads(prompt),**saved))
         return (changes,prompt,stamps)==(run["changes"],run["prompt"],run.get("stamps",{}))
 
     packet = json.loads(run["prompt"])
@@ -1091,13 +1103,17 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
     if (receipt and receipt["state"]=="completed" and run.get("work_offer")
             and receipt["proposal"]["action"]=="work_"+str(run["work_offer"]["target"])):
         from . import agent_assignment
-        def source_current():
+        def source_state():
             target=run["work_offer"]["target"]
             changes,prompt,stamps=_snapshot(client,cfg,row["previous"],operation,recheck=target,
                                               **({"isolate_work":True} if run.get("isolate_work") else {}))
-            return (changes,prompt,stamps)==(run["changes"],run["prompt"],run.get("stamps",{}))
+            if (changes,prompt)!=(run["changes"],run["prompt"]):
+                return "stale"
+            if stamps=={**run["stamps"],str(target):None}:
+                return "transferring"
+            return "current" if stamps==run["stamps"] else "stale"
         outcome=agent_assignment.advance(agent,client,cfg,run,current=ready,ready=ready,
-                                            source_current=source_current,initiative=operation)
+                                            source_state=source_state,initiative=operation)
         if outcome["state"]!="done":
             if outcome["state"] in ("ready","interrupted"):
                 # Stop or retirement can commit after a checkpoint but before

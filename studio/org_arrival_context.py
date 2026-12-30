@@ -54,18 +54,7 @@ def history(db, now, actor, lookup, *, exclude=0, intent=None, vector=None, chec
     # A standalone signed participant search can retrieve the same deliberate
     # communications as event replay. Scoped answer context retains its
     # narrower evidence filters; a read receipt never widens its audience.
-    speakers = args.get("speakers")
-    if speakers:
-        # Explicit archive labels are not member IDs or a broader chat search.
-        org_agent_history._placement(db, now, actor)
-        page = dict(items=[], before=0)
-    else:
-        page = org_agent_history.page(db, now, actor, exclude=exclude, wire=not exclude, **args)
-    if speakers or not agent_history.focused(args):
-        speech = org_agent_history.speech(db, now, actor, args["query"], limit=min(3, args["limit"]),
-                                         speakers=speakers)
-        if speech:
-            page["speech"] = speech
+    page=org_agent_history.page(db,now,actor,exclude=exclude,wire=not exclude,**args)
     if general:
         page.update(library if library is not None else references())
     if exclude:

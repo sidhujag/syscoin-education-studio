@@ -1,0 +1,141 @@
+"""Quote real signed mail with synthetic provider calls, rates and attachments."""
+import json
+import os
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_arrival, agent_arrival_mail as mail, agent_inference as ai, agent_models
+from studio.agent import Agent
+from tests import test_agent_mail_media as media, test_agent_worker_mail as worker
+from tests.borrowed_fixture import setup_fixture
+from tests.received_speech_fixture import received, SPEECH
+from tests.test_agent_channel_media import post
+from tests.test_agent_mail_routing import FAST, CHEAP
+
+
+class MailPricing(TestCase):
+    def setUp(self):
+        self.f = f = setup_fixture(self, worker.IndependentMail())
+        f.place()
+        self.files = self.enterContext(media.uploads.Files(lambda: f.p.path))
+        self.enterContext(patch.dict(os.environ, TEST_MAIL_PRICE="synthetic-local-fixture-only"))
+        self.model = self.enterContext(patch.object(agent_models, "complete",
+            return_value=(json.dumps(dict(action="answer", text="Amber.")), (24, 11))))
+        self.select = self.enterContext(patch.object(ai, "choose", wraps=ai.choose))
+        self.grant(FAST, 1)
+        f.a.prefer(FAST, effort="low")
+
+    def grant(self, route, budget, **changes):
+        rate = 20 if route == FAST else 1
+        opts = dict(key_env="TEST_MAIL_PRICE", private=True, payer="demo", efforts=["low"], calls=12,
+                    budget_micros=budget, input_rate=rate, output_rate=rate, tools=["media_previews"])
+        with self.f.a.store(write=True) as db:
+            ai.grant(db, self.f.a.actor, route=route, **dict(opts, **changes))
+
+    def step(self, **options):
+        self.select.reset_mock()
+        return mail.run_one(Agent(self.f.a.path), self.f.p.exchange, automatic=True,
+                            mail_tools=True, decide=True, **options)
+
+    def reads(self):
+        return [p["data"]["preview"] for p in self.f.p.sent if p["action"] == "poll" and "preview" in p["data"]]
+
+    def bounds(self):
+        return [(c.kwargs["input_bound"], c.kwargs["output_limit"])
+                for c in self.select.call_args_list if "input_bound" in c.kwargs]
+
+    def unspent(self, **options):
+        self.assertEqual(self.step(**options)["state"], "held")
+        self.model.assert_not_called()
+        self.assertFalse(self.reads())
+        self.assertFalse(self.f.runs())
+
+    def boundary(self):
+        # Start below the price. Recheck the exact same source one micro
+        # below the quote, then at the quote, even as the wire schema grows.
+        self.unspent()
+        quote, = self.bounds()
+        cost = (sum(quote) * 20 + 999) // 1000
+        self.grant(FAST, cost - 1)
+        self.unspent()
+        self.grant(FAST, cost)
+        self.assertEqual(self.step()["state"], "delivered")
+        return self.check_envelope(FAST, quote)
+
+    def check_envelope(self, route, quote):
+        call, = self.model.call_args_list
+        model, prompt = call.args
+        options = call.kwargs
+        self.assertEqual((model, options["effort"]), (route, "low"))
+        wire = json.dumps([prompt, options["instructions"], options["schema"]],
+                          ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        actual = len(wire.encode()) + 512 + 4096 * len(options.get("previews", ()))
+        self.assertEqual((actual, options["limit"]), quote)
+        self.assertEqual(self.bounds(), [quote, quote])
+        return options
+
+    def test_group_omits_private_guidance_at_the_exact_limit(self):
+        # Same payer and effort, but a different provider cannot take the turn.
+        with self.f.a.store(write=True) as db:
+            ai.grant(db, self.f.a.actor, route="llama:other", private=True, payer="demo", calls=12)
+        self.f.group_question()
+        self.assertNotIn("Private guidance", self.boundary()["instructions"])
+
+    def test_dm_prices_visible_slots_and_attachment_limits(self):
+        event = self.f.owner(body="Compare the builds.")["event_id"]
+        self.files.add(event, media._JPEG)
+        self.files.add(event, media._VIDEO, slot=2, mime="video/mp4")
+        self.files.add(event, b"", slot=3, mime="audio/wav")
+        options = self.boundary()
+        self.assertIn("Private guidance", options["instructions"])
+        self.assertIn("audio unavailable", self.model.call_args.args[1])
+        self.assertEqual(self.reads(), [0, 2])
+
+    def test_group_media_prices_authorized_memory_without_a_private_lookup(self):
+        f = self.f
+        agent_arrival.call(f.a, "status", {}, f.p.exchange)
+        received(f.a)
+        room = f.owner("create_group", title="Build", members=["coordinator", f.member])["group_id"]
+        event = post(f, room, "@Leo Grey Check the compiler label.")["event_id"]
+        self.files.add(event, media._JPEG)
+        self.grant(FAST, 100000)
+        self.assertEqual(self.step()["state"], "delivered")
+        self.check_envelope(FAST, self.bounds()[0])
+        self.assertIn(SPEECH, self.model.call_args.args[1])
+        self.assertEqual(self.reads(), [0])
+        self.assertFalse(any("recall" in p["data"] for p in f.p.sent))
+
+    def test_cheaper_preview_route_only_before_an_attempt_and_without_an_override(self):
+        event = self.f.owner(body="Read this label.")["event_id"]
+        self.files.add(event, media._JPEG)
+        self.unspent()
+        quote, = self.bounds()
+        budget = (sum(quote) * 20 + 999) // 1000 - 1
+        self.grant(FAST, budget)
+        self.grant(CHEAP, budget)
+        self.unspent(route=FAST)
+        self.model.side_effect = TimeoutError
+        self.assertEqual(self.step()["state"], "unknown")
+        self.check_envelope(CHEAP, quote)
+        self.grant(FAST, 100000)
+        self.assertEqual(self.step()["state"], "unknown")
+        self.model.assert_called_once()
+        self.assertEqual(self.reads(), [0])
+
+    def test_incompatible_alternatives_leave_media_pending_and_text_can_proceed(self):
+        photo = self.f.owner(body="Read this label.")["event_id"]
+        self.files.add(photo, media._JPEG)
+        self.grant(FAST, 60)
+        for changes in (dict(payer="other"), dict(efforts=["high"]), dict(calls=15), dict(tools=[])):
+            with self.subTest(changes=changes):
+                self.grant(CHEAP, 60, **changes)
+                self.unspent()
+        self.f.a.prefer(FAST, effort="low", policy="economy")
+        text = self.f.owner(body="What is the next release?")["event_id"]
+        self.assertEqual(self.step()["event"], text)
+        self.model.assert_called_once()
+        self.assertFalse(self.reads())
+        self.grant(CHEAP, 60)
+        self.assertEqual(self.step()["event"], photo)
+        self.assertEqual(self.reads(), [0])
+        self.assertEqual([p["data"]["event"] for p in self.f.p.sent if p["action"] == "deliver"], [text, photo])

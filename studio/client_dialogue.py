@@ -10,7 +10,9 @@ Speak in your own voice. Use your judgment. You can disagree, decline, ask,
 or offer a better idea. Explain what matters to you when it helps. Reconsider
 when the evidence changes. Respect the other person's decision and privacy.
 Let your personality, preferences and recent mood inform your tone. Adapt to the
-person and moment. Keep the private context behind your choices to yourself."""
+person and moment. Keep the private context behind your choices to yourself.
+Give an active conversation your attention. Decide when to listen, reply or
+resume unfinished work, taking any new decisions into account."""
 
 
 MEMORY_DISCRETION = (
@@ -296,7 +298,7 @@ def mail_text(value, limit, *, optional=False):
 
 def reply_evidence(message):
     """A card is an optional effect offer, not a revision of the ordinary reply."""
-    return {k:v for k,v in message.items() if k!="reply_card"}
+    return {k:v for k,v in message.items() if k not in ("reply_card","observation")}
 
 
 def reply_current(message, messages):
@@ -304,7 +306,11 @@ def reply_current(message, messages):
     return any(isinstance(current,dict) and reply_evidence(current)==original for current in messages)
 
 
+def automatic_reply(message):
+    return message["can_reply"] and not message.get("manual_only") and not message.get("reply_deferred")
+
+
 def _direct_cursor(messages):
     """A second, group-only read is valid for this exact set of direct requests."""
     from .agent_store import digest
-    return digest([m["source"] for m in messages if m["can_reply"] and not m.get("manual_only")])
+    return digest([m["source"] for m in messages if automatic_reply(m)])

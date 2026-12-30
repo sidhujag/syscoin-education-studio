@@ -205,6 +205,51 @@ class Wake(TestCase):
             staffing.assert_called_once()
             volunteer.assert_not_called()
 
+    def _mail_wins_work_hint(self, area):
+        from studio import agent_initiative, agent_placement, agent_anam_provision
+        slot=self.t.slots[0]
+        argv=[slot,"--mail","--participate","2"]
+        with (patch.object(online.agent_arrival_mail,"idle",side_effect=["ready","answered","idle","idle"]) as mail,
+              patch.object(agent_anam_provision,"coordinator",return_value="idle"),
+              patch.object(agent_placement,"idle",return_value="idle"),
+              patch.object(agent_initiative,"idle",side_effect=["ready","confirmed_wait"]) as work):
+            self.inbox.wake(slot,area)
+            self.assertEqual(self.inbox.respond(argv,self.inbox.take()),["ready"])
+            work.assert_not_called()
+            self.assertEqual(self.inbox.take(),{slot:"work"})
+            self.assertEqual(self.inbox.respond(argv,{slot:"work"}),["completed"])
+            work.assert_not_called()
+            self.assertEqual(self.inbox.take(),{slot:"work"})
+            self.assertEqual(self.inbox.respond(argv,{slot:"work"}),["ready"])
+            self.assertEqual(work.call_count,1)
+            self.assertEqual(self.inbox.take(),{slot:"work"})
+            self.assertEqual(self.inbox.respond(argv,{slot:"work"}),["waiting"])
+            self.assertEqual(self.inbox.take(),{})
+            self.assertEqual(mail.call_count,4)
+            self.assertEqual(work.call_count,2)
+
+    def test_ready_and_answered_mail_preserve_original_work_hint(self):
+        self._mail_wins_work_hint("work")
+
+    def test_ready_and_answered_mail_preserve_original_all_hint(self):
+        self._mail_wins_work_hint("all")
+
+    def test_chat_only_ready_and_answered_mail_do_not_open_work(self):
+        from studio import agent_initiative, agent_placement
+        slot=self.t.slots[0]
+        argv=[slot,"--mail","--participate","2"]
+        with (patch.object(online.agent_arrival_mail,"idle",side_effect=["ready","answered"]) as mail,
+              patch.object(agent_placement,"idle") as staffing,
+              patch.object(agent_initiative,"idle") as work):
+            self.inbox.wake(slot,"chat")
+            self.assertEqual(self.inbox.respond(argv,self.inbox.take()),["ready"])
+            self.assertEqual(self.inbox.take(),{slot:"chat"})
+            self.assertEqual(self.inbox.respond(argv,{slot:"chat"}),["completed"])
+            self.assertEqual(self.inbox.take(),{})
+            self.assertEqual(mail.call_count,2)
+            staffing.assert_not_called()
+            work.assert_not_called()
+
     def test_uncertain_mail_keeps_priority_even_when_work_was_due(self):
         from studio import agent_initiative, agent_placement
         slot = self.t.slots[0]

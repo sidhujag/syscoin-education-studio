@@ -5,6 +5,7 @@ from unittest import TestCase
 from unittest.mock import patch
 from studio import agent_call_memory,agent_inference,agent_arrival,agent_messages,agent_live,agent_model_pool,client_dialogue
 from tests.borrowed_fixture import setup_fixture
+from tests import live_source_fixture
 from tests import test_reference_events as fixture, test_agent_operator_accounts as accounts
 from tests.test_agent_live import TERMS
 
@@ -35,11 +36,119 @@ class Context(TestCase):
         def source_snapshot(pins,native):
             if not self.grant.observer_current():
                 raise ValueError("Check the current call authority.")
-            visible=agent_call_memory.shared_context_visible(self.grant,pins)
+            visible=live_source_fixture.visible(self.grant,pins)
             if not self.grant.current():
                 raise ValueError("Check the current call authority.")
             return visible,set()
         self.grant.source_snapshot=source_snapshot
+
+    def test_multipart_chat_and_signed_history_present_one_whole_message(self):
+        import asyncio
+        from types import MethodType
+        from unittest.mock import AsyncMock
+        from studio import agent_live_sdk,cloud_live_chat
+        self.grant.media=None
+        self.grant.worker_media=True
+        self.grant.context="meet"
+        self.grant.context_access=MethodType(agent_live.Grant.context_access,self.grant)
+        self.grant.context_fresh=MethodType(agent_live.Grant.context_fresh,self.grant)
+        self.grant.live_context=MethodType(agent_live.Grant.live_context,self.grant)
+        with self.agent.store() as db:
+            self.grant._record=agent_live._seat(db,self.agent)
+        body="First section "+"ABC"*158+" last section."
+        key=self.f.dm(body)
+        parts=cloud_live_chat._parts(body,"",owner=True)
+        self.assertEqual(len(parts),2)
+        frames=[dict(type="session.thinking.append",delegation_id=None,content=part,
+                     event_id=f"chat-{key}-{kind}-"+"a"*32) for kind,part in zip(("more","end"),parts)]
+
+        async def replay(order):
+            live=SimpleNamespace(send=AsyncMock(return_value=None))
+            relay=agent_live_sdk._Relay(self.grant,live,None,set(),"synthetic-session")
+            async def events():
+                if order=="shared":
+                    await relay.refresh_context()
+                yield frames[0]
+                if order=="between":
+                    await relay.refresh_context()
+                if order!="incomplete":
+                    yield frames[1]
+            incoming=events()
+            with self.assertRaises(StopAsyncIteration):
+                await relay.incoming(incoming.__anext__)
+            await relay.refresh_context()
+            sent="".join(call.args[0]["content"] for call in live.send.await_args_list)
+            self.assertEqual(sent.count("First section"),1)
+            self.assertEqual(sent.count(" last section."),1)
+            self.assertIn("".join(parts) if order=="direct" else body,sent)
+        for order in ("direct","between","incomplete","shared"):
+            with self.subTest(order=order):
+                asyncio.run(replay(order))
+
+    def test_direct_native_parts_preserve_only_current_input_and_a_valid_sibling(self):
+        import asyncio
+        from types import MethodType
+        from unittest.mock import AsyncMock
+        from studio import agent_live_sdk,agent_observation_turn as attention,cloud_live_chat
+        self.grant.media=None
+        self.grant.context="meet"
+        self.grant.context_fresh=MethodType(agent_live.Grant.context_fresh,self.grant)
+        with self.agent.store() as db:
+            self.grant._record=agent_live._seat(db,self.agent)
+
+        async def check(case):
+            text="The library "+("区"*160)+" opens at noon."
+            first=self.f.dm(text)
+            other="Use the side entrance."
+            second=self.f.dm(other)
+            parts=cloud_live_chat._parts(text,"",owner=True)
+            self.assertEqual(len(parts),2)
+            def frame(key,kind,part):
+                return dict(type="session.thinking.append",delegation_id=None,
+                            event_id=f"chat-{key}-{kind}-"+"a"*32,content=part)
+            sent=[]
+            async def append(part):
+                sent.append(part["content"])
+                if case=="between" and len(sent)==1:
+                    self.agent.consume_observations([ident],retain=False)
+            live=SimpleNamespace(send=AsyncMock(side_effect=append))
+            relay=agent_live_sdk._Relay(self.grant,live,None,set(),"synthetic-session")
+            ident=attention.qualify("studio_chat",first,
+                [self.grant._record[k] for k in ("workspace","reference","member")],{})
+            signed=self.grant.source_snapshot
+            def proof(pins,native):
+                visible,valid=signed(pins,native)
+                if ident in pins:
+                    if case=="during":
+                        self.agent.consume_observations([ident],retain=False)
+                    if case=="denied":
+                        visible.pop(ident,None)
+                return visible,valid
+            async def events():
+                yield frame(first,"more",parts[0])
+                self.assertFalse(sent)
+                if case=="amendment":
+                    new=self.f.act("message",member_id=self.f.actor,body="Open at ten.",supersedes=first)["event_id"]
+                    page=agent_messages.events(self.agent,self.f.team.exchange,after=second)
+                    with self.agent.store(write=True) as db:
+                        scope=agent_messages._scope(db)
+                        agent_messages._store_observations(db,scope,[r for r in page["events"] if r["id"]==new])
+                        self.assertEqual(agent_messages._amendment(db,scope,first)[0],new)
+                elif case!="before_copy":
+                    agent_messages.catch_up(self.agent,self.f.team.exchange)
+                if case=="discard":
+                    self.agent.consume_observations([ident],retain=False)
+                yield frame(first,"end",parts[1])
+                yield frame(second,"end",cloud_live_chat._parts(other,"",owner=True)[0])
+            with patch.object(self.grant,"source_snapshot",side_effect=proof), self.assertRaises(StopAsyncIteration):
+                await relay.incoming(events().__anext__)
+            attempted=case in ("current","before_copy","between")
+            self.assertEqual(ident in relay._chat_inputs,attempted)
+            self.assertEqual(sent[:-1],parts[:1] if case=="between" else parts if attempted else [])
+            self.assertEqual(sent[-1],cloud_live_chat._parts(other,"",owner=True)[0])
+        for case in ("before_copy","current","discard","denied","during","between","amendment"):
+            with self.subTest(case=case):
+                asyncio.run(check(case))
 
     def test_native_append_rechecks_exact_fresh_source_after_context_read(self):
         import asyncio
@@ -129,7 +238,7 @@ class Context(TestCase):
             # The same in-flight scratch read continues, not a third replay.
             await relay.refresh_context()
             frames=[call.args[0] for call in provider.send.await_args_list]
-            self.assertEqual(calls,["observer","events","events","observer"]+
+            self.assertEqual(calls,["observer","events","observer","events"]+
                              ["observer","events"]*len(frames))
             self.assertTrue(frames)
             self.assertTrue(all(frame["type"]=="session.thinking.append" for frame in frames))
@@ -219,6 +328,25 @@ class Context(TestCase):
             finally:
                 release.set()
         asyncio.run(scenario())
+
+    def test_correction_withdraws_both_exposed_source_and_answer_once(self):
+        source=self.f.dm("Use Magnolia.")
+        transport=self.f.team.exchange
+        incoming,=agent_messages.poll(self.agent,transport,observe=True)["result"]["messages"]
+        answer=agent_messages.deliver(self.agent,source,"Magnolia selected.",transport,
+                                      source=incoming["source"])["result"]["event"]
+        seen={}
+        self.assertIn("Magnolia selected.",agent_call_memory.live_context(self.grant,seen=seen))
+        old=[next(key for key in seen if key.startswith(f"studio_chat:{event}:")) for event in (source,answer)]
+        self.f.act("message",member_id=self.f.actor,body="Use Cherry instead.",reply_to=source,supersedes=source)
+        update=agent_call_memory.live_context(self.grant,seen=seen)
+        self.assertIn("Use Cherry instead.",update)
+        self.assertNotIn("Magnolia",update)
+        for key in old:
+            self.assertEqual(seen[key],"withdrawn")
+            self.assertIn(key,update)
+        self.assertEqual(agent_call_memory.live_context(self.grant,seen=seen),"")
+        self.assertNotIn("Magnolia",agent_call_memory.live_context(self.grant,"Magnolia"))
 
     def test_signed_current_group_context_and_authority(self):
         room=self.f.room()
@@ -428,17 +556,17 @@ class Context(TestCase):
             self.assertFalse(grant.context_access({"studio_chat"}))
             self.assertIsInstance(grant.live_tool("local_recall","denied",json.dumps(dict(query="Atlas",cursor="",open=[])))["result"],str)
 
-    def test_recall_source_withdrawn_during_observer_does_not_return_raw_item(self):
+    def test_recall_retains_received_source_when_group_removed_during_observer(self):
         import json
         room=self.f.room()
-        self.f.post(room,"Birch source removed during voice observer.")
+        event=self.f.post(room,"Birch source removed during voice observer.")
         agent_messages.catch_up(self.agent,self.f.team.exchange)
         grant=agent_live.Grant(accounts.KEYS[0],"model","","private","ticket",self.agent,self.agent,
                                self.grant._cfg,self.grant._record)
         def snapshot(pins,native):
             if not grant.observer_current():
                 raise ValueError("Check the current call authority.")
-            return agent_call_memory.shared_context_visible(grant,pins),set()
+            return live_source_fixture.visible(grant,pins),set()
         self.enterContext(patch.object(agent_live.Grant,"source_snapshot",side_effect=snapshot))
         with patch.object(agent_live.Grant,"observer_current",return_value=True),patch.object(agent_live.Grant,"current",return_value=True):
             raw=grant.local_recall(json.dumps(dict(query="Birch",cursor="",open=[])))
@@ -448,7 +576,12 @@ class Context(TestCase):
                 return True
             with patch.object(agent_live.Grant,"observer_current",side_effect=observer):
                 value=grant.current_recall(raw["result"],raw["pins"],raw["shared"])
-            self.assertEqual(value["items"],[])
+            self.assertEqual(value,raw["result"])
+            self.assertNotIn(event,[item["id"] for item in agent_messages.events(
+                self.agent,self.f.team.exchange,after=event-1)["events"]])
+            key,=(item["id"] for item in raw["result"]["items"])
+            self.agent.consume_observations([key],retain=False)
+            self.assertEqual(grant.current_recall(raw["result"],raw["pins"],raw["shared"])["items"],[])
 
     def test_recall_result_pins_reopen_current_local_source_without_copying_body(self):
         import json
@@ -460,7 +593,7 @@ class Context(TestCase):
         def snapshot(pins,native):
             if not grant.observer_current():
                 raise ValueError("Check the current call authority.")
-            return agent_call_memory.shared_context_visible(grant,pins),set()
+            return live_source_fixture.visible(grant,pins),set()
         self.enterContext(patch.object(agent_live.Grant,"source_snapshot",side_effect=snapshot))
         with patch.object(agent_live.Grant,"observer_current",return_value=True),patch.object(agent_live.Grant,"current",return_value=True):
             raw=grant.local_recall(json.dumps(dict(query="Cedar",cursor="",open=[])))

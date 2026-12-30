@@ -286,6 +286,34 @@ class Worker(TestCase):
         self.assertNotIn(encoded(_JPEG),str(self.payloads()))
         self.assertFalse(self.requests("deliver"))
 
+    def test_removed_after_provider_connect_before_post_never_discloses_preview(self):
+        event = self.incoming()
+        self.files.add(event,_VIDEO,slot=2,mime="video/webm")
+        self.http.connect.side_effect = lambda: self.files.remove(event,slot=2)
+        self.assertEqual(self.wake(),"failed")
+        self.http.request.assert_not_called()
+        self.assertEqual([r["preview"] for r in self.previews()],[0,2])
+        self.assertFalse(self.requests("deliver"))
+        run, = self.f.runs()
+        self.assertEqual((run["state"],run["inputs"],run["outputs"],run["cost"]),("failed",0,0,0))
+        self.assertEqual(self.wake(),"held")
+        self.http.request.assert_not_called()
+
+    def test_shared_lookup_withdrawn_after_provider_connect_never_discloses_page(self):
+        self.f.owner(body="Which shared task is next?")
+        self.http.getresponse.side_effect = [response("worklog",""), response()]
+        self.assertEqual(self.wake(),"ready")
+        self.http.connect.side_effect = lambda: self.f.p.share(False)
+        self.assertEqual(self.wake(),"failed")
+        self.assertEqual(len(self.payloads()),1)
+        self.assertFalse(self.requests("deliver"))
+        runs = self.f.runs()
+        self.assertEqual(len(runs),2)
+        failed, = [r for r in runs if r["state"]=="failed"]
+        self.assertEqual((failed["inputs"],failed["outputs"],failed["cost"]),(0,0,0))
+        self.assertEqual(self.wake(),"held")
+        self.assertEqual(len(self.payloads()),1)
+
     def test_unknown_provider_receipt_never_triggers_a_redownload(self):
         self.incoming()
         self.http.getresponse.side_effect = TimeoutError
@@ -336,11 +364,13 @@ class Worker(TestCase):
                 raise TimeoutError
             return result
         self.assertEqual(self.wake(send=lost),"check slot")
-        self.assertFalse(self.f.a.reflections())
+        learned, = self.f.a.reflections()
+        self.assertEqual((learned["insight"], learned["events"]), (lesson, [event]))
         self.files.remove(event)
         self.f.owner(body="Can we rely on the compiler diagram?")
         self.assertEqual(self.wake(),"completed")
         self.assertNotIn(lesson,str(self.payloads()[-1]))
+        self.assertFalse(self.f.a.reflections())
         self.assertNotIn(encoded(_JPEG),str(self.payloads()[-1]))
         self.assertEqual(len(self.previews()),1)
         self.assertEqual(len(self.requests("deliver")),2)

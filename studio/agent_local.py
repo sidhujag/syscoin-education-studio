@@ -7,7 +7,7 @@ from uuid import uuid4
 from . import agent_discovery, agent_inference, agent_models, agent_tools, agent_wasm, client_expenses, source_ref
 from .client_connector import WorkspaceOffline
 from .agent_core import Step, Turn
-from .agent_store import database, digest, encode, local_only, next_goal, text, task_title
+from .agent_store import database, digest, encode, identifier, local_only, next_goal, text, task_title
 
 
 def now():
@@ -128,7 +128,33 @@ def require_route(db, goal, key):
     return dict(state="held", goal=goal, request_id=key, reason=reason)
 
 
-def _prompt(db, row):
+def memory_texts(db, keys, *, creating=False):
+    """Read only the selected memories, in the original prompt order."""
+    if not keys:
+        return []
+    invalid = None
+    valid = keys
+    if creating:
+        valid = []
+        for key in keys:
+            try:
+                valid.append(identifier(key))
+            except ValueError as exc:
+                invalid = exc
+                break
+    found = dict(db.execute("""SELECT id,text FROM memories WHERE id IN
+        (SELECT value FROM json_each(?))""", (encode(valid),))) if valid else {}
+    result = []
+    for key in valid:
+        if key not in found:
+            raise ValueError("Choose a memory from this agent." if creating else "A selected memory is missing.")
+        result.append(found[key])
+    if invalid:
+        raise invalid
+    return result
+
+
+def _prompt(db, row, *, selected=None):
     lines = [task_title(row["objective"])]
     if row["phase"] == "summarize":
         # A separately metered route sees only the requested operation's
@@ -139,11 +165,7 @@ def _prompt(db, row):
         lines.append(result if isinstance(result, str) else encode(result))
     else:
         lines.append(row["brief"])
-        for key in json.loads(row["memories"]):
-            found = db.execute("SELECT text FROM memories WHERE id=?", (key,)).fetchone()
-            if not found:
-                raise ValueError("A selected memory is missing.")
-            lines.append(found[0])
+        lines.extend(memory_texts(db, json.loads(row["memories"])) if selected is None else selected)
     return text("\n".join(lines), 64000)
 
 
@@ -226,11 +248,12 @@ def _planned_input(db, row, step, agent):
 
 class Personal:
     def __init__(self, agent, row, lease, route, effort, selection=None, answer_note=None,
-                 local_preference=False):
+                 local_preference=False, peer_reply=False):
         self.agent, self.goal, self.lease = agent, row["id"], lease
         self.objective = client_expenses.objective_id(row["objective"])
         self.route, self.effort = route, effort
         self.local_preference = local_preference
+        self.peer_reply = peer_reply
         self.selection = selection
         self.answer_note = answer_note
         self.candidate = None
@@ -336,7 +359,7 @@ class Personal:
                     objective=self.objective, request_id=step.key, now=now(), route=self.route,
                     effort=self.effort, context=row["context"], allow_external=external,
                     plan_digest=pin, select_line=select_line, goal=self.goal,
-                    before_send=authorize, dialogue=dialogue)
+                    before_send=authorize, dialogue=dialogue, peer_reply=self.peer_reply)
         if receipt["state"] != "completed":
             raise _Wait(receipt["state"], receipt["reason"] or "Check the original inference receipt before retrying.")
         if pin and receipt.get("plan_digest") != pin:
@@ -398,6 +421,9 @@ class Personal:
                 if binding is None:
                     raise _Wait("help", agent_discovery.RECORD_HELP)
                 value.update(binding)
+            if following == "done" and row["phase"] == "answer":
+                from . import agent_memory
+                receipt = agent_memory.work_receipt(db, self.goal, row["step"], "answer", step.key, receipt)
             db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
                        (self.goal, row["step"], row["phase"], encode(value), encode(receipt), now()))
             db.execute("""UPDATE goals SET step=step+1, phase=?, state=?, reason='', result=?
@@ -435,7 +461,7 @@ class Personal:
 
 
 def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, assigned=None, after_release=None,
-        preclaim="", local_preference=False):
+        preclaim="", local_preference=False, peer_reply=False):
     if local_preference and (not preclaim or route or selection is None):
         raise ValueError("Use the original local preference handoff.")
     if steps is not None and (type(steps) is not int or steps < 1):
@@ -559,7 +585,8 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
             return dict(state="held", goal=row["id"], reason="The original loop approval is unavailable.")
         db.execute("UPDATE goals SET lease=?,deadline=? WHERE id=?", (lease, now() + 300, row["id"]))
     driver = (agent_iterative.Iterative if iterative else Personal)(
-        agent, row, lease, route, effort, selection, answer_note, local_preference=local_preference)
+        agent, row, lease, route, effort, selection, answer_note, local_preference=local_preference,
+        peer_reply=peer_reply)
     turn = Turn(_step(agent.identity, row))
     try:
         if resume_tool:

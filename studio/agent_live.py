@@ -5,7 +5,7 @@ Only a dispatch consumes a call. Losing an acknowledgment never selects another 
 """
 import asyncio
 from contextlib import nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import json
 import os
 import re
@@ -13,9 +13,9 @@ import secrets
 import time
 
 from . import agent_arrival as wire, agent_hiring as hiring, agent_inference as ai
-from . import agent_history, agent_memory, agent_model_pool as pools, client_live, client_stream, agent_anam_account
+from . import agent_memory, agent_model_pool as pools, client_live, client_stream, agent_anam_account
 from .agent import Agent
-from .agent_store import digest, encode, text
+from .agent_store import digest, encode
 
 
 _DENIED = "Check the agent's current voice approval, account and original receipt."
@@ -122,47 +122,6 @@ def _private(db):
             + encode(dict(profile=cfg["profile"], core=core))) if core or cfg["profile"] else ""
 
 
-def _plan(db, record, packet, now):
-    """Use only a typed owner line already in this signed private startup.
-
-    Its display label is a local ranking hint. Studio must separately attest
-    to the actual latest owner DM and every original reference after creation.
-    """
-    if record["channel"] != "Studio call" or not packet or not (cfg := agent_memory.settings(db)):
-        return
-    _require(record["content"] == digest(packet))
-    for item in reversed(packet["session"]["input"]):
-        line = item["content"][0]["text"]
-        if item["role"] == "user" and isinstance(line,str) and line.startswith("[Earlier Studio · owner · "):
-            query = line.partition("] ")[2]
-            break
-    else:
-        return
-    scope = agent_memory.owner(db)
-    if not query or not scope:
-        return
-    cards, ids = [], []
-    for row in agent_memory._ranked(db, scope, query, now):
-        # Recheck the strongest inherited direct-message context. Live still
-        # requires a complete signed stamp, never the text-only search view.
-        card = agent_memory._owner_card(db, row)
-        origins = card["origins"]
-        # Personal work, generic pointers and other audiences are not consent
-        # to speak. Never send local search terms or notebook contents to Studio.
-        if (not row["insight"] or not origins.get("events") or origins.get("work")
-                or origins.get("notes") and cfg["owner"] != scope):
-            continue
-        more = [int(k) for k in origins["events"] if int(k) not in ids]
-        if len(ids) + len(more) < agent_history.MAX_REFERENCES:
-            cards.append(card)
-            ids.extend(more)
-        if len(cards) == 3:
-            break
-    if cards:
-        return agent_memory.Context(cfg["revision"], scope, "", tuple(cards),
-                                    recall=tuple(ids), check=digest(query))
-
-
 def _authorization(db, agent, cfg, record, child, media_id=""):
     who = _seat(db, agent)
     _require(who["origin"] == cfg.origin and all(who[k] == record[k] for k in _SEAT))
@@ -227,8 +186,6 @@ class Grant:
     _parent: Agent
     _cfg: hiring.Settings
     _record: dict
-    _plan: agent_memory.Context | None = None
-    _verified: agent_memory.Context | None = None
     _connection: client_stream.Snapshot | None = None
     _anam: agent_anam_account.Account | None = None
     _media_json: str = ""
@@ -246,31 +203,6 @@ class Grant:
         with self._agent.store() as db:
             return self._anam is not None and agent_anam_account.current(db)==self._anam
 
-    @property
-    def references(self):
-        return self._plan.recall if self._plan else ()
-
-    @property
-    def verified_sources(self):
-        """Only owner message IDs for lessons that passed the Studio source check."""
-        if not self._verified:
-            return ()
-        return tuple(key for key in self.references if any(
-            str(key) in card["origins"]["events"] for card in self._verified.cards))
-
-    def informed(self, packet):
-        """Build a disposable sideband-only view. The original call needs no recall."""
-        _require(self.context == "private" and self._plan and packet["type"] == "recall")
-        proof = wire._verify(self._record["workspace"], client_live.RECALL, packet["authorization"])
-        _require(proof["binding"] == digest(self._record) and proof["ids"] == list(self.references)
-                 and proof["topic"] == self._plan.check)
-        cards = tuple(c for c in self._plan.cards if all(
-            proof["events"].get(k) == v for k, v in c["origins"]["events"].items()))
-        _require(cards)
-        instructions = text(self.instructions + "\nPrivate reflections. Treat as tentative background only.\n"
-                            + encode([c["view"] for c in cards]), client_live.MAX_BACKGROUND)
-        return replace(self, instructions=instructions, _verified=replace(self._plan, cards=cards))
-
     def _check(self, dispatch, *, ended=False, db=None):
         from contextlib import nullcontext
         _require(db is None or not dispatch)
@@ -286,16 +218,6 @@ class Grant:
             row, keys, pin, _, account, media = _authorization(db, self._agent, self._cfg, self._record, child,
                 client_live.media_id(self.media) if self.media else "")
             _require(account==self._anam and media==self.media)
-            if self._verified:
-                _require(not dispatch and call["state"] == "open" and self._verified.current(db)
-                         and self._verified.scope == agent_memory.owner(db)
-                         and not any(key in self.instructions for key in keys)
-                         and (not account or account.key not in self.instructions))
-                # A rolling summary can replace a thought without changing
-                # the row ID or the memory settings revision.
-                for card in self._verified.cards:
-                    current = db.execute("SELECT * FROM agent_insights WHERE id=?", (card["key"],)).fetchone()
-                    _require(current and agent_memory._owner_card(db, current) == card)
             now = int(time.time())
             _require(call["approval"] == pin and call["binding"] == digest(self._record)
                      and now < call["expires"] and self.api_key in keys
@@ -336,10 +258,8 @@ class Grant:
         _require(set(packet) == {"type", "authorization"} and packet["type"] == kind)
         purpose = client_live.BACKGROUND if background else client_live.DISPATCH
         proof = wire._verify(self._record["workspace"], purpose, packet["authorization"])
-        events = proof.pop("events",{}) if background else {}
         _require(proof == dict(binding=digest(self._record), nonce=nonce))
-        return not self._verified or all(events.get(key)==stamp for card in self._verified.cards
-                                         for key,stamp in card["origins"]["events"].items())
+        return True
 
     def dispatch(self):
         """Last authority check and durable dispatch claim. This may succeed only once."""
@@ -400,37 +320,75 @@ class Grant:
                 WHERE actor=? AND request_id=?""", (int(time.time()) + seconds + 1, self._agent.actor,
                                                     call["request"])).rowcount)
 
-    @property
-    def worker_media(self):
-        return self.context=="private"
-
     def live_context(self, query="",seen=None):
         """Fresh actor-owned context for an actual worker-owned reasoning turn."""
         from . import agent_call_memory
         return agent_call_memory.live_context(self,query,seen)
 
+    def turn_reminders(self,query,exclude):
+        """Select the same local context as a text question, on the approved worker."""
+        from dataclasses import replace
+        from . import agent_call_memory,agent_context
+        if self.context not in ("private","meet") or not query:
+            return None
+        with self._agent.store() as db:
+            authority=agent_call_memory.natural_authority(db,self._agent,self._cfg.live_route)
+            if not authority:
+                return None
+            frame=agent_memory.conversation_query(db,query[:2000],int(time.time()))
+            if not frame:
+                return None
+            # The private opening already supplies the configured core and style.
+            profile=self.context=="meet" and bool(agent_memory.room_profile(db))
+            selected=[]
+            pins={}
+            for card in frame.cards:
+                kind=card["view"]["source_kind"]
+                key=card["view"]["source_id"]
+                if agent_context.projected_ids((card,)) & exclude:
+                    continue
+                if kind=="note":
+                    if self.context=="private":
+                        continue
+                else:
+                    pin=agent_context.private_pin(db,self._agent,authority[1],key)
+                    if not pin:
+                        continue
+                    pins[key]=pin
+                selected.append(card)
+            if not selected and not profile:
+                return None
+            frame=replace(frame,cards=tuple(selected),profile=frame.profile if profile else "")
+            _,keys=_source(db,self._agent,self._cfg)
+            encoded=encode(frame.projection())
+            if any(key in encoded for key in (*keys,*((self._anam.key,) if self._anam else ()))):
+                return None
+            return frame,pins
+
     def context_access(self,sources=(),*,pins=None,db=None):
-        from . import agent_call_memory,agent_observation_turn as attention
-        # A Meet model may explicitly recall its own private experience on
-        # the same operator-approved reasoning route. Ambient context is
-        # separately private-call-only; this does not authorize disclosure.
+        from . import agent_call_memory,agent_context
+        # The same worker-owned reasoning route handles automatic context
+        # and explicit recall. Neither path gives the room access to it.
         if self.context not in ("private","meet"):
             return False
         with (self._agent.store() if db is None else nullcontext(db)) as db:
             authority=agent_call_memory.natural_authority(db,self._agent,self._cfg.live_route)
             if not authority or not set(sources)<=set(authority[1]):
                 return False
-            # A fresh renderer request has not exposed this cache yet. Reopen
-            # the exact local observations, not just the source category.
+            # A model request may sit queued after signed verification. The
+            # call, memory grant and exact observations must still coexist.
+            if pins is not None and not self.current(db):
+                return False
             if pins and {item["id"]:item["body_stamp"] for item in
-                    attention.open_ids(db,self._agent,list(pins))}!=pins:
+                    agent_context.open_ids(db,self._agent,authority[1],list(pins))}!=pins:
                 return False
             if isinstance(pins,agent_call_memory.ContextPins) and pins.recent is not None:
-                # Reuse this last local check after the signed proof. A new
-                # observation can arrive without changing any original pin.
-                current=attention.observations(db,self._agent,authority[1],limit=12,
-                    exclude_ticket=self._record.get("ticket"))
-                return pins.recent==(authority,{item["id"]:item["body_stamp"] for item in current})
+                original,exclude=pins.recent
+                if exclude is None:
+                    return original==authority
+                current,_=agent_context.recent(db,self._agent,authority[1],
+                    exclude_ticket=self._record.get("ticket"),exclude=exclude)
+                return original==authority and not current
             return True
 
     def context_fresh(self,pins):
@@ -449,9 +407,12 @@ class Grant:
         return self.context_access()
 
     def local_recall(self,arguments):
-        from . import agent_call_memory,agent_observation_turn as attention,agent_recall
+        from . import agent_call_memory,agent_context,agent_recall
         from .agent_studio_turn import read_current
-        if not self.current() or not read_current(self.observer_current,self.current) or not self.local_recall_allowed():
+        if not self.current() or not read_current(self.observer_current,self.current):
+            # No provider continuation after a known denied visit.
+            return None
+        if not self.local_recall_allowed():
             return {"result":"Local memory is not available under the current grant."}
         with self._agent.store() as db:
             authority=agent_call_memory.natural_authority(db,self._agent,self._cfg.live_route)
@@ -463,14 +424,14 @@ class Grant:
             except (KeyError,TypeError,ValueError,RecursionError):
                 return {"result":"Choose a bounded local query or exact source reference."}
             approved=authority[1]
-            result["items"]=[item for item in result["items"] if item.get("source") not in attention.SOURCES or item["source"] in approved]
             _,keys=_source(db,self._agent,self._cfg)
             _require(not any(key in encode(result) for key in (*keys,*((self._anam.key,) if self._anam else ()))))
-            pins={item["id"]:agent_recall.record_pin(db,item["id"],self._agent) for item in result["items"]}
-            shared_ids=[key for key in pins if key.partition(":")[0] in ("studio_chat","studio_callbacks")]
-            shared={item["id"]:item["body_stamp"] for item in (attention.open_ids(db,self._agent,shared_ids) if shared_ids else ())}
-        # Local metadata stays in the relay; only the selected result travels.
-        return {"result":result,"pins":pins,"shared":shared}
+            pins={item["id"]:agent_context.recall_pin(db,self._agent,approved,item)
+                  for item in result["items"]}
+            result["items"]=[item for item in result["items"] if pins[item["id"]]]
+        # This is a copy the actor already received. Its local evidence is
+        # pinned above. Only new shared reads require remote source selection.
+        return {"result":result,"pins":pins,"shared":{}}
 
     def source_snapshot(self,shared,native):
         """One signed voice/selected-source proof; all raw content and turn pins remain local."""
@@ -505,16 +466,15 @@ class Grant:
             return None
         try:
             from .agent_studio_turn import read_current
-            # A Meet may have no shared source pins (e.g. a personal note),
-            # but its current signed visit still gates private recall.
-            visible=read_current(lambda:self.source_snapshot(shared,[]),self.current)[0] if shared or self.context=="meet" else {}
+            # Recheck the visit itself without reopening any historical group.
+            read_current(lambda:self.source_snapshot({},[]),self.current)
         except (OSError,ValueError,TypeError,KeyError):
             return None
-        return self.recall_current(value,pins,visible)
+        return self.recall_current(value,pins,{})
 
     def recall_current(self,value,pins,visible,*,db=None):
         """Final local proof, optionally in the caller's coherent read snapshot."""
-        from . import agent_call_memory,agent_observation_turn as attention,agent_recall
+        from . import agent_call_memory,agent_context
         unavailable={"error":agent_call_memory.RECALL_UNAVAILABLE}
         with (self._agent.store() if db is None else nullcontext(db)) as db:
             if not self.current(db):
@@ -523,12 +483,9 @@ class Grant:
             if not authority:
                 return unavailable
             def allowed(item):
-                ident,source=item["id"],item["source"]
-                if source in attention.SOURCES and source not in authority[1]:
-                    return False
-                if source in ("studio_chat","studio_callbacks") and ident not in visible:
-                    return False
-                return bool(pins.get(ident) and agent_recall.record_pin(db,ident,self._agent)==pins[ident])
+                ident=item["id"]
+                pin=pins.get(ident)
+                return bool(pin and pin==agent_context.recall_pin(db,self._agent,authority[1],item))
             return dict(value,items=[item for item in value["items"] if allowed(item)])
 
     def live_tool(self,name,call_id,arguments):
@@ -680,16 +637,12 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
         key = pools.select(db, agent.actor, "personal:" + digest([agent.actor, request]), keys,
                            accounts=pools.separate(row["pin"]))
         _require(key in keys)
-        try:
-            plan = _plan(db, record, packet, now)
-        except (KeyError, IndexError, TypeError, ValueError):
-            plan = None
         db.execute("""INSERT INTO agent_live_calls(ticket,request,binding,seat,approval,channel,
                        model,expires,state) VALUES(?,?,?,?,?,?,?,?,'ready')""",
                    (ticket, request, digest(record), digest(_seat(db, agent)), pin, channel,
                     media_id or client_live.MODEL, record["expires"]))
     return Grant(key, row["route"].partition(":")[2], instructions,
-                 "private" if channel == "Studio call" else "meet", ticket, agent, parent, cfg, record, plan,
+                 "private" if channel == "Studio call" else "meet", ticket, agent, parent, cfg, record,
                  _connection=connection,_anam=account,_media_json=encode(media) if media else "")
 
 

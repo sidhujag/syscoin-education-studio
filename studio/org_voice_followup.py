@@ -14,7 +14,7 @@ def answered(db, msg, sent, grant):
 
 def current_sources(db, call, now, approved):
     """Reopen just the originally attested owner DMs, independent of newer topics."""
-    from . import agent_memory, org_agent_history
+    from . import agent_history, org_agent_history
     if call["room"] or not approved:
         return {}
     try:
@@ -23,7 +23,7 @@ def current_sources(db, call, now, approved):
         items = org_agent_history.sources(db, now, actor, call["dm_cursor"], ids)
         return {str(item["id"]):approved[str(item["id"])] for item in items
                 if item["sender"]=="owner" and item["thread"]=="dm:"+actor
-                and approved.get(str(item["id"]))==agent_memory.stamp(item)}
+                and approved.get(str(item["id"]))==agent_history.stamp(item)}
     except Exception:
         # Optional memory cannot interrupt an otherwise valid voice call.
         return {}

@@ -511,7 +511,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
         const message=node("div","empty-board");
         const start=$("team-chat").hidden?"New assignments and progress will appear here.":
           "Message the coordinator to request an assignment.";
-        message.append(node("strong","","No current tasks"),node("p","",start+" Earlier work is in All work & history."));
+        message.append(node("strong","","No current tasks"),node("p","",start+" Earlier work is in History."));
         if(!columns.firstChild?.isEqualNode(message))columns.replaceChildren(message);
         return;
       }

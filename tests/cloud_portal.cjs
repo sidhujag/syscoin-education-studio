@@ -1213,6 +1213,28 @@ async function passiveCommunityPulse(p){
   const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="community");await p.clock.fastForward(23000);await (await response).finished();
   await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
 }
+for(const width of [320,1180])for(const mode of ["single","plural","replacement"])test("Community manual Refresh respects the known read-only project disclosure · "+mode+" at "+width,async t=>{
+ const {p,project,projects,panel,summary,reads,posts}=await passiveCommunityRead(t,width,mode!=="plural");
+ const first=summary(0),opened=()=>panel.locator(":scope > [data-project][open]").evaluateAll(rows=>rows.map(row=>row.dataset.project));
+ if(mode==="plural"){
+   assert.deepEqual(await opened(),[]);
+   await first.press("Enter");await first.press("Enter");await summary(1).press("Enter");
+   assert.deepEqual(await opened(),["reading-1"]);
+ }else{
+   assert.deepEqual(await opened(),["reading-0"]);
+   await first.press("Enter");assert.deepEqual(await opened(),[]);
+ }
+ if(mode==="replacement")projects.splice(0,1,project(99));
+ const refresh=panel.getByRole("button",{name:"Refresh projects",exact:true}),count=reads.filter(op=>op==="community").length;
+ const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="community");
+ await refresh.press("Enter");await (await response).finished();
+ await p.waitForFunction(()=>!document.querySelector("#community-panel").inert&&document.activeElement===document.querySelector("[data-community-refresh]"));
+ const actual=await opened();console.log("Agent2 Community manual disclosure",JSON.stringify({width,mode,actual}));
+ assert.deepEqual(actual,mode==="plural"?["reading-1"]:mode==="replacement"?["reading-99"]:[]);
+ assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
+ assert.equal(await panel.locator("form,input,textarea,select").count(),0);
+});
+
 async function passiveProjectGeometry(summary){return summary.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,open:el.parentElement.open,top:r.top,bottom:r.bottom,y:scrollY,h:innerHeight};});}
 for(const width of [320,1180])for(const mode of ["same visible","removed visible","same clipped","same offscreen","unchanged","single deliberately closed","newer focus"])test("Ultra23 passive Community reading · "+mode+" at "+width,async t=>{
   const single=mode.startsWith("single"),{p,project,projects,panel,summary,handlers,posts,reads}=await passiveCommunityRead(t,width,single);

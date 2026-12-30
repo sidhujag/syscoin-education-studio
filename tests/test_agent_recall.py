@@ -512,7 +512,13 @@ class Recall(TestCase):
         self.assertEqual(len(page["items"]), 2)
         self.assertFalse({table for table, _ in reads} - {
             "person","memories","goals","originated","selected","checkpoints","agent_tools",
-            "agent_tool_versions","sqlite_master"})
+            "agent_tool_versions","sqlite_master","agent_model_runs"})
+        # The original committed model text is a named personal source too.
+        # Only its identity, ownership/eligibility, text and own-context JSON
+        # projection may be read, never grants, cost, diagnostics or receipt data.
+        self.assertEqual({column.lower() for table,column in reads if table=="agent_model_runs"}, {
+            "rowid","actor","state","kind","scope","delegate","check_id","plan_digest",
+            "request_id","objective","started","text","proposed"})
         self.assertNotIn(("checkpoints","receipt"), reads)
         self.assertNotIn(("goals","arguments"), reads)
 

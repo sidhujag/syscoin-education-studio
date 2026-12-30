@@ -53784,3 +53784,42 @@ for(const width of [820,860])for(const scale of [1,2,3])for(const dir of ["ltr",
  assert.ok(states.every(s=>s.font===13*scale&&s.markFonts.every(f=>f===10*scale)&&s.focus&&s.ring&&s.marks.length===2&&s.marks.every(m=>!m.portrait)&&s.names.map(n=>n.text).join(" ")==="Mo & Wu"&&s.names.every(n=>n.parts.length>0&&n.parts.every(g=>g.full))),JSON.stringify(states));
  assert.ok(posts.every(post=>post.op==="apps"));
 });
+
+for(const width of [320,1180])test("Work exact decision identities · same sender and title at "+width,async t=>{
+ const {p,open,handlers,posts,items,detail,dialog}=await decisionFixture(t,width);await p.setViewportSize({width,height:420});
+ items[0].title="Release review";
+ for(const [id,title] of [[12,"Release review"],[11,"Release review · Decision #13"],[10,"Other review"]])items.push({...items[0],id,revision:id+5,title,question:"Fictional question "+id});
+ const targets=[];
+ handlers.inbox=()=>({unread:items.length,latest:items.map(row=>({thread:"decision:"+row.id,id:row.revision,kind:"decision",sender:row.lead_id,title:row.title,count:1}))});
+ handlers.briefing=(_m,_b,_j,q)=>{
+   if(!q.has("item"))return {items,threads:[],retired:[]};
+   const id=Number(q.get("item").split(":")[1]),row=items.find(r=>r.id===id);targets.push(id);return {...row,work:detail.work};
+ };
+ await open("/#activity");const cards=p.locator("#initiatives article.initiative"),actions=cards.locator(".buttons button");await cards.nth(3).waitFor();
+ const observe=()=>cards.evaluateAll(es=>es.map(e=>({key:e.dataset.key,title:e.querySelector("strong").textContent,visible:e.innerText,focus:e.querySelector("button")===document.activeElement})));
+ const before=await observe(),ax=await Promise.all((await actions.all()).map(e=>e.ariaSnapshot()));
+ console.log("WORK_DECISION_EXACT",JSON.stringify({width,before,ax}));
+ // Use the exact card order only for this keyboard witness; never submit an answer.
+ await actions.nth(0).focus();await p.keyboard.press("Tab");assert.ok(await actions.nth(1).evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ await actions.nth(1).press("Enter");await dialog.getByText("Fictional question 12",{exact:true}).waitFor();
+ assert.match(await dialog.innerText(),/Decision #12/);assert.deepEqual(targets,[12]);
+ await dialog.getByRole("button",{name:"Later",exact:true}).press("Enter");await dialog.waitFor({state:"detached"});
+ assert.ok(await actions.nth(1).evaluate(e=>e===document.activeElement));
+ assert.equal(new Set(before.map(r=>r.visible)).size,4,"Distinct decisions should have distinct visible card context");
+ assert.equal(new Set(ax).size,4,"Answer action context should distinguish each exact decision");
+ assert.deepEqual(before.map(r=>r.title),["Release review · Decision #13","Release review · Decision #12","Release review · Decision #13 · Decision #11","Other review"]);
+ assert.match(ax[0],/Answer · Release review · Decision #13/);assert.match(ax[1],/Decision #12/);assert.match(ax[2],/Decision #11/);assert.equal(ax[3],'- button "Answer"');
+ assert.equal(items[0].title,"Release review");assert.equal(items[2].title,"Release review · Decision #13");
+ items[0].title="Changed unique review";
+ const reordered=[items[2],items[3],items[1],items[0]];items.splice(0,items.length,...reordered);
+ await p.clock.fastForward(16000);await p.locator('#initiatives [data-key="Decision-13"] strong').getByText("Changed unique review",{exact:true}).waitFor();
+ const after=await observe();
+ assert.deepEqual(after.map(r=>r.key),["Decision-11","Decision-10","Decision-12","Decision-13"]);
+ assert.deepEqual(after.map(r=>r.title),["Release review · Decision #13","Other review","Release review","Changed unique review"]);
+ assert.ok(after[2].focus);
+ const current=cards.locator('button').nth(2);
+ assert.equal(await current.ariaSnapshot(),'- button "Answer"');
+ await current.press("Enter");await dialog.getByText("Fictional question 12",{exact:true}).waitFor();
+ assert.deepEqual(targets,[12,12]);await dialog.getByRole("button",{name:"Later",exact:true}).press("Enter");await dialog.waitFor({state:"detached"});
+ assert.ok(await current.evaluate(e=>e===document.activeElement));assert.deepEqual(posts,[]);
+});

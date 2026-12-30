@@ -2680,20 +2680,18 @@ function drawBriefing(next){
   $("chat-more").hidden=maxChats>=filtered.length&&!next.more_threads;
   $("chat-more").dataset.older=String(!!next.more_threads&&maxChats>=filtered.length);
   text("chat-more",maxChats>=filtered.length&&next.more_threads?"Older conversations":"Show more");
-  if(hiddenFocus&&(document.activeElement===focused||document.activeElement===document.body)){
+  const restoreFilter=()=>{
     const fallback=$("chat-filter").querySelector('[aria-pressed="true"]');
     fallback?.focus({preventScroll:true});
     if(visible)fallback?.scrollIntoView({block:"nearest"});
     else dialog.scrollTop=scroll; // A deliberate clipped/offscreen position isn't a request to reveal.
-  }
+  };
+  if(hiddenFocus&&(document.activeElement===focused||document.activeElement===document.body))restoreFilter();
   if(keep&&document.activeElement===document.body){
     const current=focused.isConnected?focused:rows.find(b=>b.dataset.thread===focused.dataset.thread);
     current?.focus({preventScroll:true});
     if(current&&top>=0&&top<innerHeight)$("chat-history").scrollTop+=current.getBoundingClientRect().top-top;
-    if(!current&&focused.dataset.thread){
-      const fallback=$("chat-filter").querySelector('[aria-pressed="true"]');
-      fallback?.focus({preventScroll:true});fallback?.scrollIntoView({block:"nearest"});
-    }
+    if(!current&&focused.dataset.thread)restoreFilter();
   }
   if(revealChats){
     revealChats=false;

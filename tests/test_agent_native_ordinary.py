@@ -219,6 +219,42 @@ class Ordinary(TestCase):
         self.assertEqual(self.agent.run(goal=help_goal,route=ROUTE)["text"],"Seven.")
         self.assertEqual(self.client.request.call_count,3)
 
+    def test_profile_revision_after_payment_cannot_publish_text_or_start_a_tool(self):
+        tool=self.agent.author(dict(name="double",purpose="Double one digit.",contract=dict(input="integer",output="integer"),
+                                    source=DOUBLE,tests=CASES),objective="Double the value")
+        self.assertTrue(tool["ok"])
+        for use_tool in (False,True):
+            with self.subTest(tool=use_tool):
+                marker="Old preference JASPER-7209."
+                self.agent.memory(enabled=True,profile=marker,core=[])
+                goal=self.agent.goal("Review the supplied value.",args=4,
+                                     loop=dict(route=ROUTE,effort="low",steps=3,budget_micros=0))
+                def answer(payload,functions):
+                    self.assertIn(marker,str(payload))
+                    if not use_tool:
+                        return marker,None
+                    packet=json.loads(payload["messages"][-1]["content"])
+                    choice=next(k for k,v in packet["methods"].items() if v["name"]=="double")
+                    return marker,("work_tool",dict(choice=choice,text="",next="keep"))
+                self.respond(answer)
+                original=ai.infer
+                def after_payment(*args,**kw):
+                    receipt=original(*args,**kw)
+                    self.assertEqual(receipt["state"],"completed")
+                    Agent(self.path).memory(enabled=not use_tool,profile="Use the revised profile.")
+                    return receipt
+                with patch.object(ai,"infer",side_effect=after_payment):
+                    self.assertEqual(self.agent.run(goal=goal,steps=1)["state"],"held")
+                cold=Agent(self.path)
+                self.assertEqual(cold.run(goal=goal)["state"],"held")
+                with cold.store() as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM checkpoints WHERE goal=?",(goal,)).fetchone()[0],0)
+                    self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],0)
+                    self.assertEqual([tuple(r) for r in db.execute("""SELECT r.state,r.inputs,r.outputs FROM agent_model_runs r
+                        JOIN agent_model_steps s USING(actor,usage_ref) WHERE s.goal=?""",(goal,))],[("completed",30,8)])
+                self.assertEqual(self.client.request.call_count,1)
+                self.client.request.reset_mock()
+
     def test_nonassigned_iteration_native_actual_tool_then_natural_answer(self):
         tool=self.agent.author(dict(name="double",purpose="Double one digit.",contract=dict(input="integer",output="integer"),
                             source=DOUBLE,tests=CASES),objective="Double the value")

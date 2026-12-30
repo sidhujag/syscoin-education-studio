@@ -261,8 +261,12 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const text=node("b"),name=copy("bdi","decision-name",memberDisplayName(label));
     name.title=label;
     text.append(name," needs your decision");
-    by.append(text,node("span","",line(lead&&departmentName(lead.sector),elapsed(item.updated_at))));
-    b.title=line(label,item.title);
+    // The collapsed first question stays compact. When choosing between
+    // multiple questions, identify each by its exact decision reference,
+    // even if the visible prompt prefix and author are indistinguishable.
+    const identity=showQuestions?"Decision #"+item.id:"";
+    by.append(text,node("span","",line(lead&&departmentName(lead.sector),elapsed(item.updated_at),identity)));
+    b.title=line(label,item.title,identity);
     const review=node("span","decision-review","Review");
     review.append(node("span",""," question"),pathIcon("m9 5 7 7-7 7"));
     const prompt=copy("strong","decision-prompt",item.question||item.title);

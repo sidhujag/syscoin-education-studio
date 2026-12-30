@@ -194,17 +194,37 @@ function follow(box,{mediaOnly=false,navigation=false}={}){
 function compactTools(modal){
   const more=$("chat-tools"),tools=$("chat-actions");
   const open=()=>more.getAttribute("aria-expanded")==="true";
-  let last;
+  let last,lift=0;
+  function setLift(next){
+    if(next===lift)return;
+    lift=next;
+    if(lift)tools.style.setProperty("--tools-lift",lift+"px");
+    else tools.style.removeProperty("--tools-lift");
+  }
+  // A locally enlarged tool row can be taller than the space below the
+  // header, even though it fits inside the dialog. Shift only this popup
+  // just far enough to fit, without scrolling the conversation underneath.
+  function fitTools(){
+    if(!open()||!more.clientWidth||!tools.clientHeight)return;
+    const r=tools.getBoundingClientRect(),box=modal.getBoundingClientRect();
+    const top=Math.max(0,box.top+modal.clientTop),
+      bottom=Math.min(innerHeight,box.top+modal.clientTop+modal.clientHeight);
+    const needed=Math.max(0,Math.ceil(r.bottom+lift-bottom)),
+      room=Math.max(0,Math.floor(r.top+lift-top));
+    setLift(Math.min(needed,room));
+  }
   const close=restore=>{
     if(!open())return;
     if(restore)more.focus({preventScroll:true});
     more.setAttribute("aria-expanded","false");
+    setLift(0);
   };
   more.onclick=()=>{
     if(open())close(true);
     else{
       more.focus({preventScroll:true});
       more.setAttribute("aria-expanded","true");
+      fitTools();
     }
   };
   // Return from secondary dialogs to the visible launcher. The original
@@ -247,11 +267,13 @@ function compactTools(modal){
     if(!event.relatedTarget&&!el.getClientRects().length)queueMicrotask(()=>transfer(el));
   });
   modal.addEventListener("close",()=>{last=null;close(false);});
-  new ResizeObserver(()=>{
+  const size=new ResizeObserver(()=>{
     if(!more.clientWidth)close(false);
+    else fitTools();
     const active=document.activeElement;
     if(active===more||tools.contains(active))transfer(active);
-  }).observe(more);
+  });
+  for(const el of [more,more.closest(".chat-head"),tools,modal])size.observe(el);
 }
 
 export function sizeChat({resize}){

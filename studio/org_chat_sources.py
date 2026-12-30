@@ -47,15 +47,25 @@ def add(db, now, actor, event, target):
     db.execute("INSERT INTO org_chat_corrections VALUES(%s,%s)",(event,target))
 
 
-def revision_after(db, thread, event):
-    """Newest explicit edit to this conversation's history through event."""
-    if installed(db):
-        row=db.execute("""SELECT c.event FROM org_chat_log l
-            JOIN org_chat_corrections c ON c.event=l.event_id
-            WHERE l.thread=%s AND l.event_id>%s AND c.target<=%s
-            ORDER BY l.event_id DESC LIMIT 1""",(thread,event,event)).fetchone()
-        if row:
-            return row[0]
+def pending_revision(db, thread, after, question, visit):
+    """Newest edit rooted in the conversation available through this question."""
+    if not installed(db):
+        return
+    # An edit may itself be edited. Each immutable link points to an earlier
+    # event by the same author in the same thread, with at most one successor.
+    audience = ""
+    args = (thread, question, after, question)
+    if visit:
+        audience = """ AND EXISTS (SELECT 1 FROM org_meet_chat v
+            WHERE v.message=c.target AND v.call=%s AND v.reference=%s)"""
+        args += (visit["call"], visit["reference"])
+    return db.execute("""WITH RECURSIVE edits(event) AS (
+        SELECT c.event FROM org_chat_log l
+        JOIN org_chat_corrections c ON c.event=l.event_id
+        WHERE l.thread=%s AND l.event_id>%s AND c.target>%s AND c.target<=%s""" + audience + """
+        UNION ALL
+        SELECT c.event FROM edits e JOIN org_chat_corrections c ON c.target=e.event)
+        SELECT max(event) FROM edits""", args).fetchone()[0]
 
 
 def amendment(db, event):

@@ -404,7 +404,7 @@ def sources(db, now, actor, event, ids):
         yield from anchors(db, now, actor, event, group)
 
 
-def anchors(db, now, actor, event, ids):
+def anchors(db, now, actor, event, ids, *, pending_after=None):
     """Return only current participant history, in the requested source order."""
     if (not isinstance(ids, list) or not 1 <= len(ids) <= agent_history.PAGE
             or any(type(key) is not int or not 1 <= key <= event for key in ids)
@@ -432,10 +432,10 @@ def anchors(db, now, actor, event, ids):
             if source_visit and not visit:
                 source_params=dict(params,visit=True,visit_call=source_visit["call"],
                                    visit_reference=source_visit["reference"])
-            if item["id"] == event:
-                # The worker can remember older lines than the displayed excerpt.
-                # Bind edits through this question without exposing which lines it used.
-                revision = org_chat_sources.revision_after(db, item["thread"], event)
+            if pending_after is not None and item["id"] == event:
+                # Only a pending answer needs this check. The agent can use
+                # memories older than the excerpt without revealing which ones.
+                revision = org_chat_sources.pending_revision(db, item["thread"], pending_after, event, visit)
                 if revision:
                     item["amendments_check"] = digest([event, revision])
             earlier = _earlier(db, now, source_params, names, item)

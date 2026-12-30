@@ -78,7 +78,8 @@ def recall(db, now, who, applicant, msg, ids, *, media=None):
     """Resolve signed Studio references without receiving the worker's private notes."""
     from . import org_agent_history
     _private_scope(db, now, who, applicant, msg)
-    items = org_agent_history.anchors(db, now, who["id"], msg["id"], ids)
+    items = org_agent_history.anchors(db, now, who["id"], msg["id"], ids,
+                                      pending_after=applicant["placed_after"])
     if media:
         media.bind(db, applicant, items, history=True)
         if len(encode(items).encode()) > 54000:

@@ -399,11 +399,11 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
         args.append(recent)
     extra=" AND "+" AND ".join(where) if where else ""
     goals={}
-    for row in db.execute(f"""SELECT c.goal,c.step,c.phase,c.value,c.receipt,c.recorded,c.rowid,p.value AS choice
+    for row in db.execute(f"""SELECT c.goal,c.step,c.phase,c.value,c.recorded,c.rowid,p.value AS choice
         FROM {source} JOIN goals g ON g.id=c.goal
         LEFT JOIN checkpoints p ON c.phase='iterate_tool' AND p.goal=c.goal AND p.step=c.step-1 AND p.phase='iterate'
         WHERE c.step<g.step AND typeof(c.recorded)='integer' AND (
-            (c.phase='iterate_tool' AND CASE WHEN json_valid(c.receipt) THEN json_type(c.receipt,'$.tool')='object' ELSE 0 END)
+            c.phase='iterate_tool'
             OR (c.phase IN ('iterate','decision') AND CASE WHEN json_valid(c.value) THEN
                 json_extract(c.value,'$.action') IN ({actions}) ELSE 0 END)){extra}""",args):
         goal,step=row["goal"],row["step"]
@@ -425,7 +425,11 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
         if public and public["begin"]<=step and (public["end"] is None or step<=public["end"]):
             continue
         try:
-            value,usage=(json.loads(row[k]) for k in ("value","receipt"))
+            # Ordinary history does not read the model/tool receipt columns.
+            # Seek the receipt only after the exact typed candidate and its
+            # private scope are established; the same validation follows.
+            receipt=db.execute("SELECT receipt FROM checkpoints WHERE goal=? AND step=?",(goal,step)).fetchone()
+            value,usage=json.loads(row["value"]),json.loads(receipt[0])
             key=work_observation_id(goal,step)
             if row["phase"]!="iterate_tool":
                 if (response:=_work_response(db,current,work,row,value,usage,memo,
@@ -933,7 +937,7 @@ def record_pin(db,ident,agent=None,memo=None,*,current_work=False):
 def record_source(db,ident,expected,memo=None):
     """Return only the source kind of the same current exact local pin."""
     memo={} if memo is None else memo
-    if expected and record_pin(db,ident,memo=memo)==expected:
+    if expected and record_pin(db,ident,memo=memo,current_work=True)==expected:
         return memo.get(("local-record-source",ident))
 
 

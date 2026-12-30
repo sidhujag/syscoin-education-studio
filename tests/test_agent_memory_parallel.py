@@ -18,7 +18,7 @@ NOTE = "Compare both staging archives before the production review."
 
 
 def answer():
-    lesson = memory.lesson("Archive", "Check the linker first.")
+    lesson = memory.lesson("Archive", "Check the linker first.",feeling="",performance=None)
     return reply(response(usage=accounts.USAGE,output=[
         dict(type="message",role="assistant",status="completed",phase="final_answer",
              content=[dict(type="output_text",text="Linking")]),

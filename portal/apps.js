@@ -1569,7 +1569,7 @@ export function createApps(host){
   }
   // Stable search element. A late or reversed page cannot overwrite a
   // newer query. More appends without resetting the conversation or input.
-  function list(v,token,{name,read,item,empty,filters,local=false}){
+  function list(v,token,{name,read,item,empty,filters,local=false,distinguish}){
     const out=div("list"),notice=status(),more=button("Show more",event=>retryRead(true,event),"ap-more");
     const search=node("form","ap-search"),input=node("input");
     input.type="search";input.placeholder=input.ariaLabel=name;input.value=v.query||"";
@@ -1736,6 +1736,7 @@ export function createApps(host){
               if(term)el.hidden=!el.textContent.toLocaleLowerCase().includes(term);
               out.append(el);
             }
+            distinguish?.(out);
             next=local?(page.more?page.after:null):page.next;
             loaded++;
             // A focused retry rebuilding several pages must retain its visible
@@ -2476,7 +2477,23 @@ export function createApps(host){
     if(first.items.length===1&&first.next==null){
       return toolPage({app:a,tool:first.items[0]},token);
     }
-    return list(v,token,{name:"Find an operation",empty:"No available operations.",
+    const operationLabels=new WeakMap();
+    function distinguishOperations(out){
+      // Provider titles are not operation identities. Resolve collisions
+      // across every loaded page without replacing the original buttons.
+      const rows=[...out.children].map(row=>({row,...operationLabels.get(row)}));
+      const marks=identitySuffixes(rows,row=>row.parts.join(" "),row=>row.id,{
+        labels:(row,mark)=>[[...row.parts,mark].filter(Boolean).join(" ")]
+      });
+      for(const {row,id} of rows){
+        const copy=row.querySelector(".ap-copy"),old=copy.querySelector(".ap-operation-key"),mark=marks.get(id);
+        if(mark){
+          if(old){if(old.textContent!==mark)old.textContent=mark;}
+          else copy.append(node("bdi","ap-kind ap-operation-key",mark));
+        }else old?.remove();
+      }
+    }
+    return list(v,token,{name:"Find an operation",empty:"No available operations.",distinguish:distinguishOperations,
       read:cursor=>{
         if(first&&!cursor&&!v.query){const result=first;first=null;return result;}
         first=null;
@@ -2487,6 +2504,7 @@ export function createApps(host){
         if(a.native)entry.querySelector(".ap-copy").prepend(node("span","ap-effect",line(
           tool.effect==="change"?"Change":tool.effect==="read"?"Private view":"Check access",
           tool.fresh?"Recent sign-in":"")));
+        operationLabels.set(entry,{id:tool.name,parts:[...entry.querySelector(".ap-copy").children].map(el=>el.textContent)});
         return entry;
       }});
   }

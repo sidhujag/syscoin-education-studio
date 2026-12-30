@@ -137,7 +137,7 @@ class _Mail(Choices):
         # delivery supplies its own body; a card has its existing display body.
         if name=="reply_meet":
             proposal["delivery_text"]=answer
-        return _text(turn.text,1200,optional=True),proposal,reflection
+        return turn.text,proposal,reflection
 
     def unpack(self, value):
         action, text = value["action"], value["text"]

@@ -79,8 +79,8 @@ text field of arguments_json. Status and cancel take '{}'. Don't restart to amen
             raise ValueError("Supply a resource operation.")
         agent_store._check(args)
         if len(encode(args).encode())>22000:
-            return _text(turn.text,1200,optional=True),dict(action="oversized"),reflection
-        return _text(turn.text,1200,optional=True),dict(action="use",entry=entry,
+            return turn.text,dict(action="oversized"),reflection
+        return turn.text,dict(action="use",entry=entry,
             purpose=_text(values["purpose"],240),arguments=args),reflection
 
 

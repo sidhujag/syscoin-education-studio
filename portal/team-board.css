@@ -242,8 +242,9 @@ html:has(#team-board:focus-within){overflow-anchor:none}
    marks. Only wrap the owner label below them when the remaining row is too narrow. */
 [data-lane]:not([data-lane=attention]) .team-owner{flex-wrap:wrap}
 [data-lane]:not([data-lane=attention]) .team-owner b{flex:1 1 min(1.5em,100%);max-width:max-content}
-[data-lane=attention] .team-owner bdi:only-child{-webkit-line-clamp:none}
-/* Limit each name independently so a long first name can't hide a co-owner. */
+/* Attention must retain every owner label, including a second long name. */
+[data-lane=attention] .team-owner bdi{-webkit-line-clamp:none}
+/* Limit each name independently in the other lanes. */
 .team-owner bdi{display:-webkit-inline-box;max-width:100%;vertical-align:top}
 .team-faces{flex:none}
 #team-board .team-owner .team-faces{max-width:100%}

@@ -60,7 +60,10 @@ class FinalContextBytes(TestCase):
                 self.assertEqual(cards[1]["direction"], "incoming")
                 self.assertEqual(cards[2]["direction"], "outgoing")
             self.assertEqual(self.earlier in {row["id"] for row in context.get("recent_observations", ())}, ambient)
-            self.assertEqual(agent_context.HISTORY_HINT in kw.get("instructions", ""), not ambient)
+            if ambient:
+                earlier,=[r for r in context["recent_observations"] if r["id"]==self.earlier]
+                self.assertIs(earlier.get("excerpt"),True)
+            self.assertEqual(kw.get("instructions","").count(agent_context.HISTORY_HINT),1)
 
         with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture,
                           return_value=practice.response("answer", "Checked.")) as model:

@@ -351,8 +351,20 @@ class Grant:
             for card in frame.cards:
                 kind=card["view"]["source_kind"]
                 key=card["view"]["source_id"]
-                if agent_context.projected_ids((card,)) & exclude:
+                if key in exclude:
                     continue
+                # A direct input can already contain a linked quotation,
+                # not the independent lesson that cites it. Deduplicate
+                # only the visible quotation; the lesson keeps its source.
+                if details:=card["view"].get("sources"):
+                    visible=[item for item in details if item["id"] not in exclude]
+                    if len(visible)!=len(details):
+                        view=dict(card["view"])
+                        if visible:
+                            view["sources"]=visible
+                        else:
+                            view.pop("sources")
+                        card=dict(card,view=view)
                 if kind=="note":
                     if self.context=="private":
                         continue

@@ -166,6 +166,49 @@ class ConversationIdentity(TestCase):
         self.agent.consume_observations([key],retain=False)
         self.assertEqual(admit()[0],"")
 
+    def test_direct_call_input_deduplicates_only_quote_not_distinct_linked_reflection(self):
+        from types import MethodType, SimpleNamespace
+        from studio import agent_live, agent_live_sdk
+        first,second=list(self.exact)[:2]
+        self.linked_report([first,second])
+        with self.agent.store() as db:
+            rows=attention.open_ids(db,self.agent,list(self.exact))
+            verified={row["id"]:row["body_stamp"] for row in rows}
+        grant=SimpleNamespace(_agent=self.agent,_cfg=SimpleNamespace(live_route=practice.ROUTE),
+            _anam=None,current=lambda db=None:True,source_snapshot=lambda batch,checks:(verified,set()))
+        grant.turn_reminders=MethodType(agent_live.Grant.turn_reminders,grant)
+        grant.context_access=MethodType(agent_live.Grant.context_access,grant)
+        with patch.object(agent_live,"_source",return_value=(None,())):
+            for channel in ("private","meet"):
+                with self.subTest(channel=channel):
+                    grant.context=channel
+                    relay=agent_live_sdk._Relay(grant,None,None,set(),"local")
+                    # The exact handoff is already in the live conversation.
+                    relay._chat_inputs.add(first)
+                    frame,pins=grant.turn_reminders("Inspect the crate",{first})
+                    self.assertCountEqual([c["view"]["thought"] for c in frame.cards if c.get("key")],
+                                          ["report","review"])
+                    for key in ("reflection:report","reflection:review"):
+                        self.assertEqual(dict(pins[key].parents),{first:verified[first],second:verified[second]})
+                    prompt,_,admit=relay._renderer_context("Inspect the crate",set())
+                    projection=json.loads(prompt[prompt.index('{"profile"'):])
+                    self.assertCountEqual([c["thought"] for c in projection["reminders"] if c["kind"]=="reminder"],
+                                          ["report","review"])
+                    self.assertEqual([source["id"] for c in projection["reminders"] for source in c.get("sources",())],
+                                     [second])
+                    self.assertNotIn(first,prompt)
+                    self.assertEqual(admit()[0],prompt)
+                    # A primary card that was itself already presented is
+                    # still excluded, not repeated under its linked source.
+                    remaining,_=grant.turn_reminders("Inspect the crate",{first,"reflection:report"})
+                    self.assertEqual([c["view"]["thought"] for c in remaining.cards if c.get("key")],["review"])
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],0)
+        # The omitted duplicate quote remains an exact source of both
+        # thoughts, and deliberate forgetting still retires those lessons.
+        self.agent.consume_observations([first],retain=False)
+        self.assertEqual(admit()[0],"")
+
     def test_same_names_and_text_survive_recent_ranked_and_exact_restore(self):
         with self.agent.store() as db:
             for key,row in self.exact.items():

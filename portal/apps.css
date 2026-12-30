@@ -259,9 +259,10 @@
 }
 .ap-bar :is(.ap-confirmation,.ap-actions) .ap-btn{height:100%;padding-inline:6px}
 .ap-destination{
-  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;
+  display:block;max-height:3lh;overflow:auto;overflow-wrap:anywhere;scrollbar-width:thin;
   color:var(--ap-note);font-size:13px;line-height:1.32;
 }
+.ap-destination:focus-visible{outline-offset:-2px}
 .ap-audience,.ap-result,.ap-card{
   border:1px solid var(--ap-line);border-radius:14px;background:#172621;padding:15px 16px;
 }

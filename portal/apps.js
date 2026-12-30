@@ -3078,6 +3078,7 @@ export function createApps(host){
     // the reviewed destination visible even below a long structured result.
     const recipient=node("span","ap-destination","To "+view.audience);
     recipient.title=view.audience;
+    recipient.tabIndex=0;recipient.setAttribute("role","region");recipient.setAttribute("aria-label","Reviewed destination");
     const confirmation=div("confirmation",recipient,send);
     if(v.blank)main.append(heading(view.title),help);
     else main.append(help,resultBody(item));

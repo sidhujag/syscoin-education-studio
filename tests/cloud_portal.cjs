@@ -58843,3 +58843,39 @@ for(const [width,height,scale,dir] of [[320,180,2,"rtl"],[1180,241,3,"rtl"]])tes
   assert.deepEqual(actual,{focus:true,full:true,hit:true,value:"F"});
   assert.ok(queries.slice(n).every(q=>q===""),"Unsubmitted draft starts no search");assert.deepEqual(posts,[]);
 });
+
+for(const [width,height,scale] of [[320,340,2],[1180,340,2],[1180,240,3]])for(const mode of ["stationary","wheel","wheel return","wheel refocus","newer"])test("Learning timed observation reader expiry · "+mode+" at "+[width,height,scale].join(" "),async t=>{
+ const {p,inspect,posts,reads}=await learningPage(t,width,"activity",board=>{board.studies[0].end=now+45;},{wheel:mode.startsWith("wheel")});
+ await p.setViewportSize({width,height});await inspect("Faster first transfer");await inspect("Add observation");
+ const form=p.locator("#experiments form:has([name=numerator])"),report=form.locator("[name=source_ref]"),submit=form.getByRole("button",{name:"Record observation",exact:true});
+ await form.locator("[name=numerator]").fill("1");await form.locator("[name=denominator]").fill("4");await report.fill("study-A");
+ assert.ok(await submit.isEnabled());
+ await form.evaluate((e,scale)=>{const nodes=[e,...e.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ await report.focus();for(let i=0;i<12&&!await submit.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ assert.ok(await submit.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ await submit.evaluate(e=>e.scrollIntoView({block:"end",behavior:"instant"}));await p.clock.runFor(150);
+ const geometry=loc=>loc.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect();return {focus:e===document.activeElement,full:g?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY,top:r.top,bottom:r.bottom};});
+ const before=await geometry(submit);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ if(mode.startsWith("wheel")){
+   const delta=scale===3?4:12;
+   await p.evaluate(()=>{window.expiryWheel=[];window.expiryEnd=[];window.addEventListener("wheel",e=>expiryWheel.push([e.isTrusted,e.deltaY]),{capture:true,passive:true});document.addEventListener("scrollend",e=>expiryEnd.push([e.isTrusted,scrollY,expiryWheel.length]));});
+   const move=async(delta,index)=>{
+     const y=(await geometry(submit)).y+delta;
+     await p.mouse.move(5,Math.floor(height/2));await p.mouse.wheel(0,delta);
+     await p.waitForFunction(({y,index})=>scrollY===y&&expiryEnd.some(([trusted,at,seen])=>trusted&&at===y&&seen===index),{y,index});
+   };
+   await move(delta,1);
+   if(mode==="wheel return"){await move(-delta,2);assert.equal((await geometry(submit)).y,before.y);}
+   if(mode==="wheel refocus"){await report.focus();for(let i=0;i<12&&!await submit.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");await submit.evaluate(e=>e.scrollIntoView({block:"end",behavior:"instant"}));await p.clock.runFor(150);}
+   assert.deepEqual(await p.evaluate(()=>expiryWheel),mode==="wheel return"?[[true,delta],[true,-delta]]:[[true,delta]]);
+ }
+ const chosen=await geometry(submit);assert.ok(chosen.focus&&chosen.full&&chosen.hit,JSON.stringify(chosen));
+ if(mode==="newer"){await report.focus();assert.ok((await geometry(report)).focus);}
+ const count=reads.filter(x=>x==="learning").length;
+ await p.clock.fastForward(46000);
+ const status=form.getByText(/Outside the observation window/);assert.ok(await status.isVisible()&&await submit.isDisabled());
+ const after=await geometry(mode==="newer"?report:status);
+ console.log("OBS_EXPIRY_READER",JSON.stringify({width,height,scale,mode,before,chosen,after}));assert.ok(after.focus,JSON.stringify(after));
+ if(["wheel","wheel return"].includes(mode))assert.equal(after.y,chosen.y,JSON.stringify({chosen,after}));else if(mode!=="newer")assert.ok(after.full&&after.hit,JSON.stringify(after));
+ assert.equal(await report.inputValue(),"study-A");assert.equal(reads.filter(x=>x==="learning").length,count);assert.deepEqual(posts,[]);
+});

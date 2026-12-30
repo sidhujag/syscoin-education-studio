@@ -80,8 +80,8 @@ function editor(title,save,commit,build,period){
   const box=detail(title),form=node("form"),area=node("fieldset"),submit=node("button","primary",save);
   form.autocomplete="off";
   const collect=build(area,submit);
-  function valid(){
-    const request=collect();
+  function valid(parked=false){
+    const request=collect(parked===true);
     submit.disabled=!request;
     return request;
   }
@@ -103,7 +103,7 @@ function editor(title,save,commit,build,period){
     const request=valid();
     if(request)commit(request[0],request[1],request[2],form);
   };
-  if(period)timedEditors.set(form,{start:period.start,end:period.end,valid});
+  if(period)timedEditors.set(form,{start:period.start,end:period.end,submit,valid});
   area.append(submit);form.append(area);box.append(form);valid();
   return box;
 }
@@ -209,13 +209,13 @@ function observe(item,commit,now){
     const cost=field(area,"cost","Cost in USD (optional)","usd");cost.required=false;cost.placeholder="Unknown";
     const invoice=expenseFields(area);
     const warning=note("");warning.setAttribute("role","status");warning.tabIndex=-1;area.append(warning);
-    return ()=>{
+    return parked=>{
       const numerator=n.valueAsNumber,denominator=d.valueAsNumber,source_ref=reference(),cost_micros=micros(cost);
       n.setCustomValidity(numerator>denominator?"Outcomes cannot exceed the total.":"");
       const fields=invoice(cost_micros),time=now();
       if(time<item.start||time>=item.end){
         if(!warning.textContent){
-          const owned=document.activeElement===submit,reveal=owned&&elementPlacement(submit)?.full;
+          const owned=document.activeElement===submit,reveal=owned&&!parked&&elementPlacement(submit)?.full;
           warning.textContent="Outside the observation window. Refresh to check this experiment.";
           if(owned)warning.focus({preventScroll:!reveal});
         }
@@ -795,7 +795,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
   pages.hidden=true;pages.append(latest,older);
   toolbar.append(asOf,refresh);box.append(toolbar,auth,body,pages,message,actions);
   let serial=0,loading=false,saving=false,pending=null,stale=false,dirty=false,blocked=false,keyboardRead=null;
-  let team="",timer,offset=0,board,refreshOnReturn=false,sharing=false,sharingReader,studyPage="",olderStudies="";
+  let team="",timer,offset=0,board,refreshOnReturn=false,sharing=false,sharingReader,observationReader,studyPage="",olderStudies="";
   const studyRead=before=>api("learning",null,before?"&study_before="+encodeURIComponent(before):"");
   const now=()=>Math.floor((Date.now()+offset)/1000);
   const here=()=>owner()&&!box.hidden&&box.open&&!document.hidden;
@@ -897,11 +897,17 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     if(!here())return;
     const time=Date.now(),remaining=expires()-time;
     // One section timer for confirmation expiry and observation windows.
-    let next=remaining>0?remaining:Infinity;
+    let next=remaining>0?remaining:Infinity,parked;
     for(const form of body.querySelectorAll("form")){
       const period=timedEditors.get(form);
       if(!period)continue;
-      period.valid();
+      // One reader for the current timed editor, not a listener per form.
+      observationReader??=watchReaderScroll({events:document,scrollEvents:window,focused:()=>{
+        const target=document.activeElement;
+        return here()&&body.contains(target)&&timedEditors.get(target.closest("form"))?.submit===target&&!target.disabled?target:null;
+      },position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+      if(parked===undefined)parked=observationReader.focused();
+      period.valid(parked===period.submit);
       for(const at of [period.start,period.end]){
         const delay=at*1000-offset-time;
         if(delay>0)next=Math.min(next,delay);
@@ -1416,7 +1422,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     }
   }
   function reset(){
-    serial++;clearTimeout(timer);sharingReader?.close();sharingReader=null;
+    serial++;clearTimeout(timer);sharingReader?.close();sharingReader=null;observationReader?.close();observationReader=null;
     loading=stale=dirty=refreshOnReturn=false;team=studyPage=olderStudies="";board=null;asOf.textContent=message.textContent="";
     pages.hidden=true;body.replaceChildren();refresh.removeAttribute("aria-describedby");
   }

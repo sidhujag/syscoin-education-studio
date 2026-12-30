@@ -56131,3 +56131,110 @@ test("Settings resource expiry retires only current edit focus · "+width+" "+mo
  assert.equal(await key.inputValue(),"");
  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="resources").length,count);
 });
+
+for(const width of [320,1180])for(const mode of ["same revision","changed revision","newer focus"])
+test("Team decision passive focus · exact current revision "+width+" "+mode,async t=>{
+ const {p,board,ready,question,cards,handlers,posts,reads}=await boardDesk(t,width);
+ await ready();await p.setViewportSize({width,height:480});
+ const row=board.locator('[data-decision-id="13"]'),neutral=p.locator("#team-work"),outside=p.locator("#team-people");
+ await row.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const placement=target=>target.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();
+   return {focused:el===document.activeElement,full:elementPlacement(el)?.full,
+     hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+     id:el.id,decision:el.dataset.decisionId,revision:el.dataset.revision};
+ });
+ const before=await placement(row),old=await row.elementHandle();
+ assert.ok(before.focused&&before.full&&before.hit,JSON.stringify(before));
+ assert.equal(before.revision,String(question.revision));
+ const count=reads.filter(op=>op==="team-board").length,privateReads=reads.filter(op=>["briefing","conversation","messages","worklog"].includes(op));
+ const original=handlers["team-board"],entered=Promise.withResolvers(),held=Promise.withResolvers();
+ t.after(()=>held.resolve());
+ handlers["team-board"]=async(...args)=>{entered.resolve();await held.promise;return original(...args);};
+ await p.clock.fastForward(5200);await entered.promise;
+ if(mode==="newer focus"){
+   await outside.focus();const current=await placement(outside);
+   assert.ok(current.focused&&current.full&&current.hit,JSON.stringify(current));
+ }
+ if(mode!=="same revision"){
+   question.revision++;question.question="Updated fictional decision question.";
+ }
+ cards[0].update="Updated independent task progress.";
+ handlers["team-board"]=original;held.resolve();
+ await board.getByText(cards[0].update,{exact:true}).waitFor();
+ if(mode!=="same revision")await row.locator(".decision-prompt").getByText(question.question,{exact:true}).waitFor();
+ await p.waitForSelector("#team-board:not([aria-busy])");
+ const expected=mode==="changed revision"?neutral:mode==="newer focus"?outside:row;
+ const after=await placement(expected),actual=await p.evaluate(()=>({id:document.activeElement.id,decision:document.activeElement.dataset.decisionId,revision:document.activeElement.dataset.revision}));
+ console.log("TEAM_DECISION_PASSIVE_FOCUS",JSON.stringify({width,mode,before,after,actual}));
+ assert.equal(await old.evaluate(el=>el.isConnected),mode==="same revision");
+ assert.equal(await row.getAttribute("data-revision"),String(question.revision));
+ assert.equal(reads.filter(op=>op==="team-board").length,count+1);
+ assert.deepEqual(reads.filter(op=>["briefing","conversation","messages","worklog"].includes(op)),privateReads);
+ assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+ assert.ok(after.focused&&after.full&&after.hit,JSON.stringify({after,actual}));
+});
+
+for(const width of [320,1180])for(const layout of ["expanded","paged"])for(const mode of ["same revision","changed revision","newer focus"])
+test("Team decision passive pager focus · "+width+" "+layout+" "+mode,async t=>{
+ const {p,board,ready,question,cards,data,handlers,posts,reads}=await boardDesk(t,width);
+ const second={...question,id:41,revision:46,title:"Independent second question"},
+   third={...question,id:42,revision:47,title:"Independent third question"},
+   fourth={...question,id:43,revision:48,title:"Independent paged question"};
+ const cursor="page:decisions:3";
+ Object.assign(data.decisions,{count:4,items:[question,second,third],before:cursor});
+ const base=handlers["team-board"];
+ handlers["team-board"]=(...args)=>{
+   const current=base(...args),page=args[3].get("decisions");
+   if(!page)return current;
+   assert.equal(page,cursor);
+   return {...current,expanded:{decisions:{count:4,items:[fourth],before:"",offset:3}}};
+ };
+ await ready();await p.setViewportSize({width,height:480});
+ await board.locator('[data-board-action="decisions-expand"]').press("Enter");
+ const next=board.locator('[data-board-action="decisions-next"]');await next.waitFor({state:"visible"});
+ if(layout==="paged"){
+   await next.press("Enter");
+   await board.locator('[data-decision-id="43"]').waitFor();
+   await board.locator('[data-board-action="decisions-previous"]').waitFor({state:"visible"});
+ }
+ const item=layout==="paged"?fourth:question;
+ const row=board.locator('[data-decision-id="'+item.id+'"]'),neutral=p.locator("#team-work"),outside=p.locator("#team-people");
+ await row.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const placement=target=>target.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();
+   return {focused:el===document.activeElement,full:elementPlacement(el)?.full,
+     hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+     id:el.id,decision:el.dataset.decisionId,revision:el.dataset.revision,action:el.dataset.boardAction};
+ });
+ const before=await placement(row),old=await row.elementHandle();
+ assert.ok(before.focused&&before.full&&before.hit,JSON.stringify(before));
+ assert.equal(before.revision,String(item.revision));
+ const count=reads.filter(op=>op==="team-board").length,privateReads=reads.filter(op=>["briefing","conversation","messages","worklog"].includes(op));
+ const original=handlers["team-board"],entered=Promise.withResolvers(),held=Promise.withResolvers();
+ t.after(()=>held.resolve());
+ handlers["team-board"]=async(...args)=>{entered.resolve();await held.promise;return original(...args);};
+ await p.clock.fastForward(5200);await entered.promise;
+ if(mode==="newer focus"){
+   await outside.focus();const current=await placement(outside);assert.ok(current.focused&&current.full&&current.hit,JSON.stringify(current));
+ }
+ if(mode!=="same revision"){
+   item.revision++;item.question="Updated fictional decision question.";
+ }
+ cards[0].update="Updated independent task progress.";
+ handlers["team-board"]=original;held.resolve();
+ await board.getByText(cards[0].update,{exact:true}).waitFor();
+ if(mode!=="same revision")await row.getByText(item.question,{exact:true}).waitFor();
+ await p.waitForSelector("#team-board:not([aria-busy])");
+ const expected=mode==="changed revision"?neutral:mode==="newer focus"?outside:row;
+ const after=await placement(expected),actual=await p.evaluate(()=>({id:document.activeElement.id,decision:document.activeElement.dataset.decisionId,revision:document.activeElement.dataset.revision,action:document.activeElement.dataset.boardAction}));
+ console.log("TEAM_DECISION_PAGER_FOCUS",JSON.stringify({width,layout,mode,before,after,actual}));
+ assert.equal(await old.evaluate(el=>el.isConnected),mode==="same revision");
+ assert.equal(await row.getAttribute("data-revision"),String(item.revision));
+ assert.equal(await board.locator('[data-board-action="decisions-expand"]').getAttribute("aria-label"),"Show fewer questions · questions");
+ assert.ok(await (layout==="paged"?board.locator('[data-board-action="decisions-previous"]'):next).isVisible());
+ assert.equal(reads.filter(op=>op==="team-board").length,count+1);
+ assert.deepEqual(reads.filter(op=>["briefing","conversation","messages","worklog"].includes(op)),privateReads);
+ assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+ assert.ok(after.focused&&after.full&&after.hit,JSON.stringify({after,actual}));
+});

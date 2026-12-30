@@ -82,13 +82,23 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
       if(owned)status.addEventListener("blur",moved,{once:true});
     }
     const offsets=()=>[dialog.scrollTop,panel.scrollTop];
-    let scroll=offsets();
+    let scroll=offsets(),reading;
+    // A reader who came back to this status owns its position. Keep the
+    // same line in place when rows above it are rebuilt without refocusing.
+    const position=()=>status.getBoundingClientRect().top-panel.getBoundingClientRect().top;
+    const restore=()=>{
+      if(reading!=null&&document.activeElement===status)panel.scrollTop+=position()-reading;
+    };
     return {
       // Both the short dialog and its People reader can now be scrolled.
       // Compare before changing the result; a rebuilt roster may clamp scroll.
-      check(){reveal=reveal&&offsets().every((value,i)=>Math.abs(value-scroll[i])<1);},
-      drawn(){if(owned&&document.activeElement===status)focus(status);scroll=offsets();},
+      check(){
+        reveal=reveal&&offsets().every((value,i)=>Math.abs(value-scroll[i])<1);
+        reading=!owned&&document.activeElement===status&&visible(status)?position():null;
+      },
+      drawn(){restore();if(owned&&document.activeElement===status)focus(status);scroll=offsets();},
       finish(target){
+        restore();
         status.removeEventListener("blur",moved);
         if(owned&&document.activeElement===status&&target&&!target.disabled&&!target.hidden)focus(target);
       }
@@ -152,64 +162,15 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     updated();
   }
   if(panel){
-    // Native keyboard navigation can complete its scrolling after focus.
-    // Recheck the actual editing control, but cancel on any newer gesture.
-    let fieldFrame=0,tabFrom=null;
-    const cancelFieldReveal=()=>{if(fieldFrame)cancelAnimationFrame(fieldFrame);fieldFrame=0;};
-    // Resolve each nested scrollport explicitly. Native scrollIntoView
-    // can leave the inner field aligned with padding that the outer dialog
-    // still clips, particularly in an enlarged short viewport.
-    function placeField(el){
-      const placement=elementPlacement(el);
-      if(!placement)return;
-      const adjust=(port,top,bottom)=>{
-        const r=el.getBoundingClientRect();
-        const delta=r.height>bottom-top?Math.floor((r.top+r.bottom-top-bottom)/2):
-          r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
-        if(delta)port.scrollBy({top:delta,behavior:"instant"});
-      };
-      if(placement.full)return;
-      const inner=panel.getBoundingClientRect(),inTop=inner.top+panel.clientTop;
-      adjust(panel,inTop,inTop+panel.clientHeight);
-      const outer=dialog.getBoundingClientRect(),outTop=outer.top+dialog.clientTop,vp=window.visualViewport;
-      adjust(dialog,Math.max(outTop,vp?.offsetTop||0),Math.min(outTop+dialog.clientHeight,vp?vp.offsetTop+vp.height:innerHeight));
-      // At a clamped outer boundary the visible overlap, rather than the
-      // entire inner form, is what a stationary field must fit.
-      const after=elementPlacement(el);
-      if(after&&!after.full&&after.rect.height<=after.clip.bottom-after.clip.top)
-        adjust(panel,after.clip.top,after.clip.bottom);
+    // Follow a new field or actual edit immediately. A later Tab release
+    // must not reverse a scroll, and a pending receipt owns its own return.
+    function revealField({target,relatedTarget,isComposing,isTrusted}){
+      if(isTrusted&&!isComposing&&relatedTarget!==$("people-status")&&target===document.activeElement&&
+         target.matches("input")&&!elementPlacement(target)?.full)
+        target.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
     }
-    const revealField=e=>{
-      const el=e.target;
-      if(!e.isTrusted||(el!==person&&el!==email)||el!==document.activeElement||el.disabled||!dialog.open||!editing())return;
-      cancelFieldReveal();
-      placeField(el);
-      fieldFrame=requestAnimationFrame(()=>{
-        fieldFrame=0;
-        if(el!==document.activeElement||el.disabled||!dialog.open||!editing())return;
-        placeField(el);
-      });
-    };
-    // A Tab release belongs to its original keyboard turn. Wheel/pointer
-    // motion during a held Tab retires that turn, even before a frame exists.
-    const cancelTabReveal=()=>{tabFrom=null;cancelFieldReveal();};
-    for(const type of ["wheel","touchstart","pointerdown","close"])dialog.addEventListener(type,cancelTabReveal,{capture:true,passive:true});
-    dialog.addEventListener("keydown",e=>{
-      cancelFieldReveal();
-      if(!e.isTrusted||e.key!=="Tab"||e.altKey||e.ctrlKey||e.metaKey)tabFrom=null;
-      else if(!e.repeat||tabFrom)tabFrom=e.target;
-    },{capture:true,passive:true});
-    dialog.addEventListener("focusout",e=>{
-      cancelFieldReveal();
-      // Native Tab first blurs its origin; any later departure retires it.
-      if(tabFrom&&e.target!==tabFrom)tabFrom=null;
-    },{capture:true,passive:true});
-    dialog.addEventListener("keyup",e=>{
-      if(e.key!=="Tab")return;
-      const from=tabFrom;tabFrom=null;
-      if(from&&e.target!==from&&!e.altKey&&!e.ctrlKey&&!e.metaKey)revealField(e);
-    });
-    panel.addEventListener("input",e=>{if(!e.isComposing)revealField(e);});
+    panel.addEventListener("focusin",revealField);
+    panel.addEventListener("input",revealField);
     humans.onclick=openPeople;
     panel.onsubmit=e=>{e.preventDefault();if(e.submitter===$("people-add"))savePerson();};
     confirm.onclick=()=>{

@@ -555,7 +555,7 @@ def _valid(db, origins, memo=None):
     # Learned history keeps its paid receipt. A qualified context pin must
     # also collect the exact current inputs of each underlying decision.
     qualified = isinstance(memo, agent_recall._ContextMemo) and memo.unqualified is None
-    return all(isinstance(pin,str) and bool(pin) and agent_recall.iteration_receipt(db,goal,memo,learned=not qualified)==pin
+    return all(isinstance(pin,str) and bool(pin) and agent_recall.iteration_receipt(db,goal,memo,learned=not qualified,experience=True)==pin
                for goal,pin in iterations.items())
 
 
@@ -1393,12 +1393,12 @@ def _observed_relevance(db,origins,query,learned,auxiliary=""):
 
 
 def _work(db, key):
-    """Reopen just this worker's own original, unassisted private exchange."""
+    """Reopen just this worker's own original recorded private exchange."""
     row = db.execute("""SELECT g.objective,g.brief,g.result,c.phase FROM goals g
         JOIN checkpoints c ON c.goal=g.id AND c.step=g.step-1
         WHERE g.id=? AND g.state='completed' AND g.phase='done' AND g.context='private'
         AND g.memories='[]' AND c.phase IN ('answer','decision','iterate')""", (key,)).fetchone()
-    if (row and (row["phase"]!="iterate" or agent_recall.iteration_receipt(db,key))
+    if (row and (row["phase"]!="iterate" or agent_recall.iteration_receipt(db,key,experience=True))
             and agent_recall._safe(key,*row[:3])):
         return tuple(row[:3])
 
@@ -2017,7 +2017,7 @@ def _learned_lineage(db,draft,memo):
             parents.append(key)
             _add_origins(origins,[dict(origins=json.loads(row[0]))])
         elif (":" not in unseen and agent_recall.record_source(db,unseen,records[unseen],memo)=="work"
-                and (pin:=agent_recall.iteration_receipt(db,unseen,memo))):
+                and (pin:=agent_recall.iteration_receipt(db,unseen,memo,experience=True))):
             # The same completed-work receipt is stable. Keep its original
             # source links instead of the exact old rendered work excerpt.
             step=db.execute("SELECT step FROM goals WHERE id=?",(unseen,)).fetchone()[0]
@@ -2169,9 +2169,9 @@ def commit(db, request, now, *, accepted=True, iteration=None):
             if accepted and native and (origins:=data["draft"].get("origins")) is not None:
                 origins.setdefault("studio_reads",{})[iteration]=native["stamp"]
     elif accepted and iteration:
-        # The model suggested a private lesson before the terminal checkpoint.
-        # Bind that exact committed result here, in the same writer, not before.
-        pin = agent_recall.iteration_receipt(db,iteration)
+        # The own private model turn suggested a lesson. Link its recorded
+        # answer here, independently of ordinary outcome/operation eligibility.
+        pin = agent_recall.iteration_receipt(db,iteration,experience=True)
         accepted = bool(pin)
         if accepted and (origins := data["draft"].get("origins")) is not None:
             if origins.get("work", [])[:1] != [iteration]:

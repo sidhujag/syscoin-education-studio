@@ -187,6 +187,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       }
     }
   }
+  const destinationLabel=item=>item.scope==="Field report"?(item.source?"Topic":"Details"):
+    item.task_key||item.source?"Source":"Details";
   function present(b,item){
     if(!b)return;
     const previous=b.dataset.status;
@@ -197,14 +199,21 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(!item){b.closest(".kb-entry")?.remove();distinguishCards();return;}
     b.dataset.status=item.status;
     const content=[badge(item),node("strong","",item.title),node("span","kb-summary",item.summary),facts(item,item.release&&line(revision(item),releaseUsage(item)))];
-    cardLabels.set(b,content.map(el=>el.textContent));
+    // A summary is clamped to three lines, so hidden authored tails
+    // cannot reliably distinguish otherwise matching reference labels.
+    cardLabels.set(b,content.filter(el=>!el.classList.contains("kb-summary")).map(el=>el.textContent));
     // Keep the previous marker in the equality comparison. A fresh read
     // with unchanged content must not replace a selected card's text.
     const old=b.querySelector(":scope > .kb-meta > .kb-identity");
     if(old)content.at(-1).append(old.cloneNode(true));
-    if(content.length!==b.childNodes.length||content.some((el,i)=>!el.isEqualNode(b.childNodes[i])))
+    const changed=content.length!==b.childNodes.length||content.some((el,i)=>!el.isEqualNode(b.childNodes[i]));
+    if(changed){
       b.replaceChildren(...content);
-    if(list.contains(b))distinguishCards();
+    }
+    const caption=b.parentElement?.querySelector(":scope > .kb-row [data-destination]")?.lastChild;
+    const rename=caption?.nodeType===Node.TEXT_NODE&&caption.data!==destinationLabel(item);
+    if(rename)caption.data=destinationLabel(item);
+    if(list.contains(b)&&(changed||rename))distinguishCards();
   }
   function resolved(b,item){
     // Keep an open dispute filter honest when the underlying review changes
@@ -463,9 +472,10 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     function action(label,symbol,mode){
       const control=button(label,async()=>{
         if(!valid()||!entry.isConnected)return;
+        const openingLabel=control.lastChild?.nodeType===Node.TEXT_NODE?control.lastChild.data:label;
         // Details opens the exact current reader, not a preliminary inline
         // read that would fetch the same record once more before displaying it.
-        if(mode==="source"&&label==="Details")return inspect(item.key,b);
+        if(mode==="source"&&openingLabel==="Details")return inspect(item.key,b);
         const closing=control.getAttribute("aria-expanded")==="true";
         resetInline();
         if(closing)return;
@@ -474,6 +484,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         // A later focus choice owns the visible reader, not that old action.
         const openingFocus=document.activeElement;
         let moved=false;
+        const follows=()=>!moved&&document.activeElement===openingFocus&&
+          [control,box,document.body].includes(openingFocus);
         const abandon=()=>{moved=true;};
         if(mode==="source")openingFocus?.addEventListener("blur",abandon,{once:true,signal:request.signal});
         activeRow={control,inline,mode};
@@ -497,13 +509,16 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
             // A blocked task link shows advice. Let the next click retry
             // the link as soon as the draft saves.
             control.removeAttribute("aria-expanded");
-            jump(current,inline,b);
+            if(follows())jump(current,inline,b);
+            else inline.textContent="Task source checked. Choose "+destinationLabel(current)+" again to open it.";
           }
           else if(current.source)inline.append(source(current));
-          else if(!moved&&document.activeElement===openingFocus&&
-            [control,box,document.body].includes(openingFocus))
+          else if(follows())
             inspect(current.key,b,undefined,{item:current,sourceVersion});
-          else inline.textContent=(label==="Topic"?"No topic":"No source")+" is now recorded. Open this reference to read its details.";
+          else{
+            inline.textContent=(openingLabel==="Topic"?"No topic":"No source")+" is now recorded. Open this reference to read its details.";
+            closeInline(control,mode);
+          }
         }catch(e){
           if(!valid()||peek!==request||request.signal.aborted||!entry.isConnected)return;
           if([403,404,409].includes(e.status)){
@@ -520,11 +535,11 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         }finally{openingFocus?.removeEventListener("blur",abandon);}
       },symbol==="cite"?"kb-cite":"");
       if(mode==="evidence")control.setAttribute("aria-expanded","false");
+      if(mode==="source")control.dataset.destination="";
       control.prepend(icon(symbol));row.append(control);
     }
     if(item.release||item.status!=="reference")action("Evidence","down","evidence");
-    action(item.scope==="Field report"?(item.source?"Topic":"Details"):
-      item.task_key||item.source?"Source":"Details","source","source");
+    action(destinationLabel(item),"source","source");
     if(canCite(item))action(session?"Cite":"Copy","cite",session?"cite":"copy");
     return entry;
   }

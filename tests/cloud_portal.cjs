@@ -55739,3 +55739,95 @@ test("Storyboard refocused status expiry · "+terminal+" "+width+" "+mode,async 
    if(mode==="refocused status")assert.equal(result.y,Math.min(before.y,await p.evaluate(()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight))));
  }
 });
+
+for(const width of [320,1180])for(const outcome of ["success","failure","back list"])for(const mode of ["refocused status","newer outside"])
+test("Work task pending status refocus · "+width+" "+outcome+" "+mode,async t=>{
+ const {p,root,card,handlers,fresh,posts,reads}=await passiveCurrentWorklog(t,width,{height:480});
+ const backList=outcome==="back list",key=await card.getAttribute("data-key");
+ if(backList){
+   await card.focus();await p.keyboard.press("Enter");
+   await root.locator(".task-title").waitFor();
+ }
+ const entered=Promise.withResolvers(),held=Promise.withResolvers();
+ t.after(()=>held.resolve());let requested=0;
+ handlers.worklog=async(...args)=>{
+   if(args[3].has("item")===backList)return fresh(...args);
+   requested++;entered.resolve();await held.promise;
+   return outcome==="failure"?{status:503,error:"Synthetic task reader unavailable."}:fresh(...args);
+ };
+ const count=reads.filter(op=>op==="worklog").length;
+ await (backList?root.locator(".task-back"):card).focus();await p.keyboard.press("Enter");await entered.promise;
+ const pending=root.locator("p.task-caption:focus");
+ assert.ok(await pending.evaluate(e=>e===document.activeElement&&/Loading/.test(e.textContent)));
+ const old=await pending.elementHandle(),status=root.locator("p.task-caption"),outside=p.locator("#work-back");
+ await outside.focus();assert.ok(await outside.evaluate(e=>e===document.activeElement));
+ if(mode==="refocused status"){
+   await status.scrollIntoViewIfNeeded();
+   await status.click();
+   const before=await status.evaluate(e=>{const r=e.getBoundingClientRect();return {focus:e===document.activeElement,full:r.height>0&&r.top>=0&&r.bottom<=innerHeight,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY};});
+   assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ }
+ const prior=await p.evaluate(()=>{
+   window.refocusedWorkReveals=[];
+   const original=Element.prototype.scrollIntoView;
+   Element.prototype.scrollIntoView=function(...args){
+     if(this.closest("#directory-work"))refocusedWorkReveals.push(this.className);
+     return original.apply(this,args);
+   };
+   return {tag:document.activeElement.tagName,y:scrollY};
+ });
+ held.resolve();
+ const result=outcome==="failure"?root.getByRole("button",{name:"Retry",exact:true}):root.locator(backList?".task-refresh":".task-title");
+ await result.waitFor();await p.waitForSelector("#directory-work:not([aria-busy])");
+ if(backList)assert.equal(await root.locator(".task-card").getAttribute("data-key"),key);
+ const after=await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id,cls:document.activeElement.className,y:scrollY}));
+ console.log("WORK_REFOCUSED_PENDING",JSON.stringify({width,outcome,mode,prior,after}));
+ assert.ok(!await old.evaluate(e=>e.isConnected));
+ assert.ok(await (mode==="newer outside"?outside:result).evaluate(e=>e===document.activeElement),JSON.stringify(after));
+ assert.equal(after.y,Math.min(prior.y,await p.evaluate(()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight))));
+ assert.deepEqual(await p.evaluate(()=>refocusedWorkReveals),[]);
+ assert.equal(requested,1);assert.equal(reads.filter(op=>op==="worklog").length,count+1);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["ordinary refocus","hint outside","hint refocus","hint stationary"])
+test("Team task loading status · "+width+" "+mode,async t=>{
+ const {p,handlers,user,open,ready,until,posts,requests}=await streamPortal(t,{width});
+ user.conversations=true;
+ const card={key:"peer:31",title:"Review the inventory",updated:now-44,state:"working",
+   closed:false,creator:"coordinator",assignees:["eng"],stamp:"current",audience:"studio"};
+ handlers.snapshot().members.find(m=>m.id==="eng").assignment={key:card.key,title:card.title,at:card.updated,active:true};
+ const names={coordinator:"Aster",eng:"Sam"},detail={card,names,now,links:{items:[]},events:[],commitments:[]};
+ handlers.worklog=(member,b,j,q)=>q.has("item")?detail:{items:[card],member:member||"",names,now};
+ await open();const socket=await ready();
+ const root=p.locator("#team-task-work"),outside=p.locator("#team-task-close");
+ await p.locator("#branches .task-jump").press("Enter");
+ await root.locator(".task-title").waitFor();
+ await p.locator("#team-task-list").press("Enter");
+ const row=root.locator(".task-card");await row.waitFor();assert.equal(await row.getAttribute("data-key"),card.key);
+ const held=Promise.withResolvers(),fresh=Promise.withResolvers(),reads=[];
+ t.after(()=>{held.resolve(detail);fresh.resolve(detail)});
+ handlers.worklog=(m,b,j,q)=>{reads.push(q.get("item"));return reads.length===1?held.promise:fresh.promise};
+ await row.press("Enter");await until(()=>reads.length===1);
+ const pending=root.locator("p.task-caption"),old=await pending.elementHandle();
+ assert.ok(await pending.evaluate(el=>el===document.activeElement&&/Loading/.test(el.textContent)));
+ if(mode!=="hint stationary"){
+   await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));
+   if(mode!=="hint outside")await pending.click();
+ }
+ const hint=mode.startsWith("hint"),recipient=mode==="hint outside"?outside:pending;
+ assert.ok(await recipient.evaluate(el=>el===document.activeElement));
+ const initial=requests("snapshot").length;
+ if(hint){socket.changed("work");await until(()=>reads.length===2);assert.ok(requests("snapshot").length>initial);}
+ assert.ok(await recipient.evaluate(el=>el===document.activeElement));
+ const response={...detail,card:{...card,title:"Current inventory"}};
+ (hint?fresh:held).resolve(response);
+ await root.locator(".task-title").filter({hasText:"Current inventory"}).waitFor();
+ await p.waitForSelector("#team-task-work:not([aria-busy])");
+ held.resolve(detail);await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ assert.ok(!await old.evaluate(el=>el.isConnected));
+ assert.equal(await root.locator(".task-title").innerText(),"Current inventory");
+ assert.deepEqual(reads,hint?[card.key,card.key]:[card.key]);assert.deepEqual(posts,[]);
+ // A later choice outside the task always wins.
+ const target=mode==="hint outside"?outside:root.locator(".task-title");
+ assert.ok(await target.evaluate(el=>el===document.activeElement));
+});

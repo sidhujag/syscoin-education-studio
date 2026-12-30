@@ -562,6 +562,171 @@ class OwnArchive(TestCase):
                 self.assertIsNone(agent_recall.record_pin(db,"model:"+row["request_id"],cold,current_work=True))
             self.assertFalse(attention.open_ids(db,cold,[source]))
 
+    def test_direct_forget_timing(self):
+        from studio import agent_resource_turn
+        for mode in ("enabled","off","unset"):
+            for boundary in ("before1","during1","before2","during2","before3","during3","menu","report"):
+                with self.subTest(mode=mode,boundary=boundary):
+                    self.direct_forget_timing(mode,boundary)
+
+    def direct_forget_timing(self,mode,boundary):
+        from studio import agent_resource_turn
+        if mode=="unset":
+            with patch.object(Agent,"memory"):
+                f=self.fixture()
+        else:
+            f=self.fixture()
+            if mode=="off":
+                f.agent.memory(enabled=False)
+        f.hide_anchor=True
+        source=attention.qualify("studio_chat",f.msg["id"],f.scope,{})
+        entry,_=agent_shared._offer("calibrate","Calibration check",dict(kind="host"),server="Lab")
+        first="SPRINGBLOOM-9381: I will inspect the resource offer."
+        second="MOONFLOWER-3821: I can use the current calibration check."
+        final="SUNBEAM-1021: The calibration completed."
+        calls=[]; discarded=[]
+        def retire():
+            f.agent.consume_observations([source],retain=False)
+            discarded.append(True)
+        def model(route,prompt,**kw):
+            calls.append(prompt)
+            if discarded:
+                self.assertNotIn(first,prompt)
+                self.assertNotIn(second,prompt)
+            self.assertIn(f.question,prompt)
+            step=len(calls)
+            if boundary==f"during{step}":
+                retire()
+            if step==1:
+                return agent_models.NativeTurn(first,dict(id="resources",name="list_resources",arguments={})),(30,10)
+            if step==2:
+                return agent_models.NativeTurn(second,dict(id="resource",name="use_resource",
+                    arguments=dict(choice=entry["key"],purpose="Calibration check",arguments_json="{}"))),(30,10)
+            return agent_models.NativeTurn(final),(30,10)
+        menu_page=agent_shared.menu_page
+        def menu(*args,**kw):
+            result=menu_page(*args,**kw)
+            if boundary=="menu":
+                retire()
+            return result
+        run=agent_resource_turn._run
+        def report(*args,**kw):
+            if boundary=="report" and args[5].startswith("mail-result-"):
+                retire()
+            return run(*args,**kw)
+        f.model.side_effect=model
+        if boundary=="before1":
+            agent_messages.catch_up(f.agent,f.send)
+            retire()
+        with patch.object(agent_shared,"menu",return_value=[entry]),patch.object(agent_shared,"menu_page",side_effect=menu),patch.object(agent_resource_turn,"_run",side_effect=report),patch.object(agent_shared,"use",return_value=dict(state="succeeded",data=dict(body=RAW))) as use:
+            for step,want in enumerate(("ready","ready","completed"),1):
+                if step>1 and boundary==f"before{step}":
+                    retire()
+                self.assertEqual(agent_arrival_mail.idle(Agent(f.agent.path),f.send,mail_tools=True,resources=True),want)
+            self.assertEqual(len({call.args[5] for call in use.call_args_list}),1)
+        self.assertEqual(len(calls),3)
+        self.assertEqual([r["text"] for r in f.delivered],[final])
+        cold=Agent(f.agent.path)
+        self.assertEqual(agent_messages.catch_up(cold,f.send),"caught_up")
+        self.assertFalse(cold.history("SPRINGBLOOM-9381")["personal"]["items"])
+        self.assertFalse(cold.history("MOONFLOWER-3821")["personal"]["items"])
+        with cold.store() as db:
+            rows=db.execute("SELECT request_id,state,inputs,outputs,proposed FROM agent_model_runs ORDER BY rowid").fetchall()
+            self.assertEqual([(r["state"],r["inputs"],r["outputs"]) for r in rows],[("completed",30,10)]*3)
+            for row in rows:
+                value=json.loads(row["proposed"])
+                self.assertTrue(value["own_retired"])
+                self.assertEqual(value["own_context"]["direct_observations"],{source:True})
+            self.assertFalse(attention.open_ids(db,cold,[source]))
+
+    def test_same_turn_reflection_discard_is_not_an_operation_revocation(self):
+        for discard in ("direct","reflection","independent"):
+            with self.subTest(discard=discard):
+                f=self.fixture();f.hide_anchor=True
+                if discard=="independent":
+                    f.question+=" Review Juniper warehouse batches."
+                    f.msg["body"]=f.question
+                    f.rows[-1]["text"]=f.question
+                source=attention.qualify("studio_chat",f.msg["id"],f.scope,{})
+                independent=attention.qualify("studio_chat",2,f.scope,{})
+                entry,_=agent_shared._offer("calibrate","Calibration check",dict(kind="host"),server="Lab")
+                calls=[]
+                def model(route,prompt,**kw):
+                    calls.append(prompt)
+                    if len(calls)==1:
+                        fields=dict(topic="Marigold controller calibration",insight="HARVEST-293484: The measurement requires review.",
+                                    summary="",importance="high",feeling="",performance=None,replaces=0,used=[])
+                        props=next(t["parameters"]["properties"] for t in kw["functions"] if t["name"]=="remember_reflection")
+                        if discard=="independent":
+                            self.assertIn("Juniper warehouse batches are 17.",prompt)
+                        return agent_models.NativeTurn("I'll inspect the resource.",(
+                            dict(id="list",name="list_resources",arguments={}),
+                            dict(id="reflect",name="remember_reflection",arguments={k:fields[k] for k in props}))),(30,10)
+                    if len(calls)==2:
+                        self.assertIn("HARVEST-293484",prompt)
+                        if discard=="reflection":
+                            key=next(r["id"] for r in f.agent.reflections("Marigold") if "HARVEST-293484" in r["insight"])
+                            f.agent.forget_reflection(key)
+                        else:
+                            f.agent.consume_observations([source]+([independent] if discard=="independent" else []),retain=False)
+                        return agent_models.NativeTurn("I selected the calibration.",dict(id="resource",name="use_resource",
+                            arguments=dict(choice=entry["key"],purpose="Calibration check",arguments_json="{}"))),(30,10)
+                    return agent_models.NativeTurn("Done."),(30,10)
+                f.model.side_effect=model
+                with patch.object(agent_shared,"menu",return_value=[entry]),patch.object(agent_shared,"use",return_value=dict(state="succeeded",data=dict(body=RAW))) as use:
+                    self.assertEqual(agent_arrival_mail.idle(Agent(f.agent.path),f.send,mail_tools=True,resources=True),"ready")
+                    self.assertIn("HARVEST-293484",str(f.agent.reflections("Marigold")))
+                    result=agent_arrival_mail.idle(Agent(f.agent.path),f.send,mail_tools=True,resources=True)
+                    if discard!="direct":
+                        self.assertIn(result,("failed","held"))
+                        use.assert_not_called()
+                        self.assertFalse(f.delivered)
+                    else:
+                        self.assertEqual(result,"ready")
+                        self.assertEqual(agent_arrival_mail.idle(Agent(f.agent.path),f.send,mail_tools=True,resources=True),"completed")
+                        self.assertEqual(len({c.args[5] for c in use.call_args_list}),1)
+                        self.assertEqual(len(f.delivered),1)
+                self.assertFalse(f.agent.reflections("HARVEST-293484"))
+
+    def test_direct_discard_before_post_reprojects_without_second_charge(self):
+        for mode in ("enabled","off","unset"):
+            with self.subTest(mode=mode):
+                if mode=="unset":
+                    with patch.object(Agent,"memory"):
+                        f=self.fixture()
+                else:
+                    f=self.fixture()
+                    if mode=="off":
+                        f.agent.memory(enabled=False)
+                f.hide_anchor=True
+                entry,_=agent_shared._offer("calibrate","Calibration check",dict(kind="host"),server="Lab")
+                source=attention.qualify("studio_chat",f.msg["id"],f.scope,{})
+                sent=[]; attempts=[]
+                def model(route,prompt,**kw):
+                    attempts.append(prompt)
+                    if len(attempts)==2:
+                        f.agent.consume_observations([source],retain=False)
+                    kw["before_post"]()
+                    sent.append(prompt)
+                    if len(sent)==1:
+                        return agent_models.NativeTurn("SEEDLING-19203: Here is the plan.",dict(id="list",name="list_resources",arguments={})),(30,10)
+                    if len(sent)==2:
+                        return agent_models.NativeTurn("TULIP-28291: I selected the resource.",dict(id="resource",name="use_resource",
+                            arguments=dict(choice=entry["key"],purpose="Calibration check",arguments_json="{}"))),(30,10)
+                    return agent_models.NativeTurn("Done."),(30,10)
+                f.model.side_effect=model
+                with patch.object(agent_shared,"menu",return_value=[entry]),patch.object(agent_shared,"use",return_value=dict(state="succeeded",data=dict(body=RAW))) as use:
+                    for expect in ("ready","ready","completed"):
+                        self.assertEqual(agent_arrival_mail.idle(Agent(f.agent.path),f.send,mail_tools=True,resources=True),expect)
+                    self.assertEqual(len({c.args[5] for c in use.call_args_list}),1)
+                self.assertEqual((len(attempts),len(sent)),(4,3))
+                self.assertNotIn("SEEDLING-19203",sent[1])
+                self.assertNotIn("TULIP-28291",sent[2])
+                self.assertEqual(len(f.delivered),1)
+                with f.agent.store() as db:
+                    receipts=[tuple(r) for r in db.execute("SELECT state,inputs,outputs,cost,dispatches FROM agent_model_runs ORDER BY rowid")]
+                    self.assertEqual(receipts,[("completed",30,10,0,1)]*3)
+
     def test_forgotten_live_input_before_resource_does_not_relearn_or_cancel(self):
         for configured in (False,True):
             with self.subTest(configured=configured):

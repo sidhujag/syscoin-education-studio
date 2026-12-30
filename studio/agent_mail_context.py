@@ -443,7 +443,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
     substeps=(*agent_app_turn.requests(key),*agent_resource_turn.requests(key,request))
 
     def substeps_current(db):
-        return memory.pending_contexts_current(db,substeps)
+        return memory.pending_contexts_current(db,substeps,operational=True)
 
     def clear_memory(db,accepted=False):
         requests=[initial,request,*substeps]
@@ -474,6 +474,9 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         return result(state,block=block or state=="failed")
 
     def current(db, target=None):
+        scope=agent_messages._scope(db)
+        if not scope or agent_messages._amendment(db,scope,event):
+            return False
         selected = ai.choose(db,agent.actor,**options,match_structure=True)
         if not selected["available"] or not selected["structured"] or target not in (None, selected["route"]):
             return False

@@ -51,7 +51,7 @@ class Turn:
             self.pointers = (memory.pending(db, self.initial) or {}).get("pointers", {})
 
     def _fresh_current(self, db, destination=None):
-        return self.current(db,destination) and memory.pending_contexts_current(db,requests(self.key))
+        return self.current(db,destination) and memory.pending_contexts_current(db,requests(self.key),operational=True)
 
     def _question(self):
         # A request can be superseded while metadata or model arguments were in flight.

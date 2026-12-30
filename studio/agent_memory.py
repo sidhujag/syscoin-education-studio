@@ -694,6 +694,113 @@ def _valid(db, origins, memo=None, *, historical_work=False):
     return _validate_origins(db,origins,memo,historical_work=historical_work)
 
 
+def _discarded_input(db, direct):
+    """Only the exact active signed message's explicit local tombstone."""
+    from . import agent_messages, agent_observation_turn as attention
+    scope=agent_messages._scope(db)
+    if not scope or not direct or not agent_messages._has_observations(db):
+        return set()
+    rows=set()
+    for ident in direct:
+        parts=ident.split(":")
+        if len(parts)==3 and parts[0]=="studio_chat" and parts[1].isascii() and parts[1].isdecimal():
+            event=int(parts[1])
+            if (ident==attention.qualify("studio_chat",event,scope,{})
+                    and not agent_messages._amendment(db,scope,event) and db.execute(
+                    """SELECT 1 FROM arrival_observations WHERE workspace=? AND reference=? AND member=?
+                    AND event=? AND payload IS NULL""",(*scope,event)).fetchone()):
+                rows.add(ident)
+    return rows
+
+
+def _forgotten_turn_record(db, ident, pin, discarded, seen=None):
+    """Only an exact earlier paid step, or its own optional learned lesson."""
+    if not discarded:
+        return False
+    reflected=ident.startswith("reflection:")
+    key=agent_recall.model_observation_key(ident)
+    if reflected:
+        # Active pending exposures already identify this turn's paid steps.
+        # No history scan or new parent/receipt record is required.
+        if not _present(db):
+            return False
+        key=next((request for request, in db.execute(
+            "SELECT request FROM agent_pending_insights")
+            if digest(["reflection",request])==ident.removeprefix("reflection:")),None)
+    if not key:
+        return False
+    row=db.execute("""SELECT objective,started,text,proposed FROM agent_model_runs
+        WHERE actor=(SELECT actor FROM person) AND request_id=? AND state='completed'
+        AND scope='private' AND kind='ordinary'""",(key,)).fetchone()
+    if not row:
+        return False
+    value=json.loads(row["proposed"] or "{}")
+    if (not value.get("own_retired") or set(value.get("own_context",{}).get("direct_observations",{}))!=discarded
+            or value.get("own_reply")):
+        return False
+    if not reflected:
+        old=agent_recall._record(ident,"work",row["started"],(row["objective"],"",row["text"]),
+                                 dict(audience="agent_private",source_kind="authored_text"))
+        if not row["text"] or agent_recall._record_stamp(old)!=pin:
+            return False
+    earlier=pending(db,key)
+    if not earlier:
+        # With learning unset/off an ordinary step has no separate
+        # current private exposure; only its exact original message.
+        source=value["own_context"]
+        return (not reflected and not any(source[k] for k in source.keys()-{"direct_observations","observations"})
+                and all(item["id"] in discarded for page in source.get("observations",{}).values()
+                        for item in page["items"]))
+    trail=set(seen or ())
+    if key in trail:
+        return False
+    return context_current(db,earlier,operational=True,seen=trail|{key})
+
+
+def operational_origins_current(db, origins, direct=None, *, seen=None):
+    """The exact live signed input is operation evidence, not retained memory."""
+    if _valid(db,origins):
+        return True
+    discarded=_discarded_input(db,direct)
+    if not discarded:
+        return False
+    rest=dict(origins)
+    if pages:=rest.get("observations"):
+        kept={}
+        for key,page in pages.items():
+            if key!=digest(page):
+                return False
+            items=[item for item in page["items"] if item["id"] not in discarded]
+            if items:
+                new=dict(page,items=items)
+                kept[digest(new)]=new
+        rest["observations"]=kept
+    if "direct_observations" in rest:
+        rest["direct_observations"]={k:v for k,v in rest["direct_observations"].items() if k not in discarded}
+    if pins:=rest.get("local_records"):
+        rest["local_records"]={k:v for k,v in pins.items() if k not in discarded and not _forgotten_turn_record(db,k,v,discarded,seen)}
+    return _valid(db,rest)
+
+
+def _operative_cards(db, cards, perspectives, scope, direct=None, *, seen=None):
+    """Current independent cards stay required; same-turn cognition may retire."""
+    discarded=_discarded_input(db,direct)
+    hidden=_retired_reflections(db) if any(card.get("key") for card in cards) else ()
+    remaining=set(perspectives)
+    for card in cards:
+        if not operational_origins_current(db,card["origins"],direct,seen=seen):
+            return False
+        if key:=card.get("key"):
+            if (key in hidden or not db.execute("SELECT 1 FROM agent_insights WHERE id=? AND scope=?",
+                                                (key,card.get("scope",scope))).fetchone()):
+                if not _forgotten_turn_record(db,"reflection:"+key,None,discarded,seen):
+                    return False
+                remaining.discard(key)
+            if card.get("scope",scope) not in (scope,"personal"):
+                return False
+    return perspectives_current(db,scope,remaining)
+
+
 def _validate_origins(db,origins,memo,*,historical_work=False):
     if isinstance(memo, agent_recall._ContextMemo):
         # A retained lesson can inform a private answer. Bare event and
@@ -1193,29 +1300,26 @@ class Context:
     def perspectives(self):
         return [c["key"] for c in self.cards if c.get("key")]
 
-    def current(self, db):
+    def current(self, db, *, direct=None):
         db=agent_recall._recall_read(db)
+        valid=lambda origins: operational_origins_current(db,origins,direct)
         cfg = settings(db)
         if not cfg or cfg["revision"] != self.revision:
             return False
-        if self.event and (owner(db) != self.scope or self.source and not _valid(db,json.loads(self.source))):
-            return False
-        if not perspectives_current(db, self.scope, self.perspectives()):
+        if self.event and (owner(db) != self.scope or self.source and not valid(json.loads(self.source))):
             return False
         if self.local_progress is not None and self.local_progress != progress(db, self.scope):
             return False
         if self.recent_pins:
-            if not _valid(db,dict(local_records=self.recent_pins)):
+            if not valid(dict(local_records=self.recent_pins)):
                 return False
             if any(agent_recall.work_pin(db,item["id"],authored=True)!=self.recent_pins.get(item["id"])
+                   and not (direct and agent_recall.model_observation_key(item["id"])
+                            and _discarded_input(db,direct)
+                            and valid(dict(local_records={item["id"]:self.recent_pins.get(item["id"])})))
                    for item in self.recent_observations if item["source"]=="work"):
                 return False
-        hidden=_retired_reflections(db) if any(card.get("key") for card in self.cards) else ()
-        return all(_valid(db, card["origins"]) and (
-            not card.get("key") or card["key"] not in hidden and db.execute(
-                "SELECT 1 FROM agent_insights WHERE id=? AND scope=?", (card["key"],card.get("scope",self.scope))).fetchone()
-            and card.get("scope",self.scope) in (self.scope,"personal"))
-            for card in self.cards)
+        return _operative_cards(db,self.cards,self.perspectives(),self.scope,direct)
 
     def projection(self, *, presented=()):
         items = [dict(number=i, **c["view"]) for i,c in enumerate(self.cards, 1)]
@@ -1765,7 +1869,7 @@ def _exposure(frame):
     return pins
 
 
-def context_current(db,data):
+def context_current(db,data,*,operational=False,seen=None):
     """Recheck exact source links of a private draft without reopening a different audience."""
     db=agent_recall._recall_read(db)
     cfg=settings(db)
@@ -1774,14 +1878,8 @@ def context_current(db,data):
             or scope not in ("personal",owner(db))):
         return False
     cards=data.get("exposure",data.get("context_only",()))
-    hidden=_retired_reflections(db) if any(card.get("key") for card in cards) else ()
-    return all(_valid(db,card["origins"]) and (not card.get("key") or
-               card["key"] not in hidden and card.get("scope",scope) in (scope,"personal") and
-               db.execute("SELECT 1 FROM agent_insights WHERE id=? AND scope=?",
-                          (card["key"],card.get("scope",scope))).fetchone())
-               for card in cards) and perspectives_current(
-                   db,scope,data.get("perspectives",()))
-
+    return _operative_cards(db,cards,data.get("perspectives",()),scope,
+                            data.get("direct_observations") if operational else None,seen=seen)
 
 def personal(db, goal, now):
     """An original private work goal, including current accepted assignments."""
@@ -2116,10 +2214,12 @@ def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links
         return None
 
 
-def stage(db, request, frame, draft, *, app_lookup=False, iteration="", bind_context=False, learn="", now=None):
+def stage(db, request, frame, draft, *, app_lookup=False, iteration="", bind_context=False, learn="", now=None,direct=None):
     """Keep action exposure; learn a completed private conversation independently."""
-    if not frame or not frame.current(db):
+    if not frame or not frame.current(db,direct=direct):
         return
+    if not frame.current(db):
+        draft,learn=None,""
     pin=_iteration_context_stage(db,iteration,request,frame)
     views=frame.perspectives()
     if learn and (frame.source or not frame.event):
@@ -2149,6 +2249,8 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration="", bind_con
                      context_only=_exposure(frame),perspectives=views)
         if pin:
             context["iteration_context"]=pin
+        if direct:
+            context["direct_observations"]=direct
         db.execute("INSERT OR IGNORE INTO agent_pending_insights(request,data,event) VALUES(?,?,0)",
                    (request,encode(context)))
         return
@@ -2178,6 +2280,8 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration="", bind_con
                    recall=frame.recall, check=frame.check, exposure=_exposure(frame))
     if frame.event:
         context["source"]=json.loads(frame.source)
+    if direct:
+        context["direct_observations"]=direct
     if frame.recent_pins:
         context["local_records"]=frame.recent_pins
     if pin:
@@ -2198,14 +2302,14 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration="", bind_con
                (request, encode(context), frame.event))
 
 
-def pending_context_current(db, request):
+def pending_context_current(db, request,*,operational=False):
     """A deferred private decision keeps its proof until actual settlement."""
     saved=pending(db,request)
-    return not saved or not ({"context_only","exposure"} & saved.keys()) or context_current(db,saved)
+    return not saved or not ({"context_only","exposure"} & saved.keys()) or context_current(db,saved,operational=operational)
 
 
-def pending_contexts_current(db, requests):
-    return all(pending_context_current(db,request) for request in requests)
+def pending_contexts_current(db, requests,*,operational=False):
+    return all(pending_context_current(db,request,operational=operational) for request in requests)
 
 
 def pending(db, request):

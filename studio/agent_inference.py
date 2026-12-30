@@ -1057,7 +1057,19 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         # The agent, never the provider, owns continuity. Old receipts return
         # before consulting today's profile or memory. Only attach a lesson
         # to an ordinary allowed decision, never to a benchmark or tool input.
-        from . import agent_memory, agent_reflection
+        from . import agent_memory, agent_reflection, agent_recall
+        direct=(input_origins or {}).get("direct_observations")
+        prior=None
+        if input_origins is not None:
+            body=json.loads(prompt)
+            previous=body.pop("previous_action_text",None)
+            if previous:
+                if key:=agent_recall.model_observation_key(previous["source_id"]):
+                    body.update(agent_recall.previous_words(db,agent_recall._actor(db),key))
+                if previous:=body.get("previous_action_text"):
+                    ident=previous["source_id"]
+                    prior=(ident,agent_recall.record_pin(db,ident,current_work=True))
+                prompt=_json(body)
         instructions = _conversation(personal, instructions)
         if dialogue:
             instructions += agent_memory.reply_instructions(db, now)
@@ -1159,7 +1171,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         def authorized(tx):
             if sponsored is not None and not sponsored(tx, row):
                 return False
-            if frame and not frame.current(tx):
+            if frame and not frame.current(tx,direct=direct):
                 return False
             if before_send is not None:
                 current = before_send(tx, target) if personal is not None else before_send(tx)
@@ -1214,6 +1226,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     native_effect = False
     delay = 0
     try:
+        reprojection=False
         def throttle(seconds):
             # Commit before a body read that can hang, get interrupted or
             # return no usage. Other routes may be using another payer.
@@ -1222,6 +1235,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 ticket.cooldown(tx, at + seconds)
 
         def check_admission():
+            nonlocal prompt,reprojection,prior
+            refresh=False
             try:
                 with _write(store) as tx:
                     pending=tx.execute("""SELECT 1 FROM agent_model_runs WHERE actor=? AND request_id=?
@@ -1230,9 +1245,51 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                     current=pending and authorized(tx)
                     if accounts:
                         current=current and ticket.person==pools._person(tx,actor)
+                    if current and direct:
+                        # Reservation preceded network connection. If the
+                        # same direct source was forgotten meanwhile, remove
+                        # only its already-retired earlier own words from
+                        # the prepared provider payload; no new model call.
+                        records=dict(frame.recent_pins or {}) if frame else {}
+                        if prior:
+                            records[prior[0]]=prior[1]
+                        stale={ident:pin for ident,pin in records.items()
+                               if (agent_recall.model_observation_key(ident) or ident.startswith("reflection:"))
+                               and agent_recall.record_pin(tx,ident,current_work=True)!=pin}
+                        if frame and agent_memory._discarded_input(tx,direct):
+                            for card in frame.cards:
+                                if card.get("key") and not agent_memory.perspectives_current(tx,frame.scope,[card["key"]]):
+                                    ident="reflection:"+card["key"]
+                                    stale[ident]=None
+                                elif not agent_memory._valid(tx,card["origins"]):
+                                    ident=card["view"].get("source_id","")
+                                    if agent_recall.model_observation_key(ident):
+                                        stale[ident]=card["origins"].get("local_records",{}).get(ident)
+                        if stale:
+                            if reprojection:
+                                current=agent_memory.operational_origins_current(tx,dict(local_records=stale),direct)
+                            elif not agent_memory._discarded_input(tx,direct) or not agent_memory.operational_origins_current(
+                                    tx,dict(local_records=stale),direct):
+                                current=False
+                            else:
+                                body=json.loads(prompt)
+                                if body.get("previous_action_text",{}).get("source_id") in stale:
+                                    body.pop("previous_action_text")
+                                    prior=None
+                                def remaining(items):
+                                    return [item for item in items if item.get("id",item.get("source_id")) not in stale]
+                                for parent in (body,body.get("your_memory",{})):
+                                    for field in ("recent_observations","reminders","familiar_topics"):
+                                        if field in parent:
+                                            parent[field]=remaining(parent[field])
+                                prompt=_json(body)
+                                refresh=True
             except Exception:
                 current=False
             if not current:
+                raise pools.Refused(agent_outcomes.AUTHORIZATION_CHANGED)
+            if refresh:
+                reprojection=True
                 raise pools.Refused(agent_outcomes.AUTHORIZATION_CHANGED)
 
         def before_post():
@@ -1263,23 +1320,29 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         try:
             answer, counts = complete(key)
         except pools.Refused as refusal:
-            # Never resubmit an unknown request. Only the original worker can
-            # claim a second transport, under the same grant and reservation.
-            if not accounts or not ticket.permits(refusal, keys):
-                raise
-            if refusal.wait:
-                time.sleep(refusal.wait)
-            with _write(store) as db:
-                at = now + (time.monotonic_ns() - start) // 1_000_000_000
-                # The same pending charge covers a definite refusal. A second
-                # dispatch still needs a fresh slot under both call ceilings.
-                if (peer_reply and decision["peer_calls"] is not None
-                        and _window(db, row["payer"], at, paid_peers=True)[0] >= decision["peer_calls"]):
+            if reprojection:
+                # The before-POST callback refused before either provider
+                # saw the payload. Rebuild it under the same reservation,
+                # not a second dispatch or another cost receipt.
+                answer, counts = complete(key)
+            else:
+                # Never resubmit an unknown request. Only the original worker can
+                # claim a second transport, under the same grant and reservation.
+                if not accounts or not ticket.permits(refusal, keys):
                     raise
-                alternate = ticket.retry(db, keys, authorized, _window(db, row["payer"], at)[0], at)
-            if not alternate:
-                raise
-            answer, counts = complete(alternate)
+                if refusal.wait:
+                    time.sleep(refusal.wait)
+                with _write(store) as db:
+                    at = now + (time.monotonic_ns() - start) // 1_000_000_000
+                    # The same pending charge covers a definite refusal. A second
+                    # dispatch still needs a fresh slot under both call ceilings.
+                    if (peer_reply and decision["peer_calls"] is not None
+                            and _window(db, row["payer"], at, paid_peers=True)[0] >= decision["peer_calls"]):
+                        raise
+                    alternate = ticket.retry(db, keys, authorized, _window(db, row["payer"], at)[0], at)
+                if not alternate:
+                    raise
+                answer, counts = complete(alternate)
         if native_mode:
             if not functions and isinstance(answer,str):
                 answer=models.NativeTurn(answer)
@@ -1349,7 +1412,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             ticket.cooldown(db, now + (elapsed + 999)//1000 + delay)
         if state == "completed" and not _grant_current(db, row):
             state, reason, text, proposal = "failed", agent_outcomes.GRANT_CHANGED, "", None
-        if state == "completed" and frame and not frame.current(db):
+        if state == "completed" and frame and not frame.current(db,direct=direct):
             state, reason, text, proposal = "failed", agent_outcomes.CONTEXT_WITHDRAWN, "", None
         # A completed provider turn is not necessarily a usable goal result.
         # A valid offered operation can continue without prose; changing a
@@ -1404,7 +1467,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                                learn=("" if input_retired else "native_reflection"
                                       if (standalone or frame and frame.event) and native_mode and reflection is not None
                                       else selection["action"] if frame and frame.event and proposal
-                                      and selection.get("action") in ("answer","remember","read") else ""),now=now)
+                                      and selection.get("action") in ("answer","remember","read") else ""),now=now,direct=direct)
         receipt = _record(db, actor, request_id)
         # An operator can stop and explicitly recover a lease while this
         # original provider call is in flight. Settle its retired assignment

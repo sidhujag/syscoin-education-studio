@@ -42,6 +42,10 @@ class NativeTurn(TestCase):
             turn,usage=models.complete(route,"Synthetic prompt",effort="low",functions=functions,**kw)
             wire=json.loads(client.request.call_args.kwargs["body"])
             self.assertNotIn("response_format",wire)
+            if provider=="llama":
+                self.assertEqual(wire["reasoning_format"],"deepseek")
+            else:
+                self.assertNotIn("reasoning_format",wire)
             self.assertNotIn("text",wire)
             self.assertNotIn("Return only one JSON object",str(wire))
             self.assertTrue(wire["tools"])
@@ -215,8 +219,23 @@ class NativeTurn(TestCase):
                 client=connection.return_value
                 client.getresponse.return_value=http.reply(self.typed_reasoning(provider,self.response(provider,text=words)))
                 result,usage=models.complete(route,"Synthetic prompt",effort="low",**kw)
+                wire=json.loads(client.request.call_args.kwargs["body"])
+                if provider=="llama":
+                    self.assertEqual(wire["reasoning_format"],"deepseek")
+                else:
+                    self.assertNotIn("reasoning_format",wire)
                 self.assertEqual(result,words)
                 self.assertGreater(usage[0],0)
+
+    def test_local_server_format_rejection_never_retries_unparsed_content(self):
+        with patch("studio.agent_models.HTTPConnection") as connection:
+            client=connection.return_value
+            client.getresponse.return_value=http.reply(dict(error="Unsupported reasoning format"),status=400)
+            with self.assertRaises(model.StepError):
+                models.complete("llama:cpu","Synthetic prompt",effort="low",port=8090,functions=FUNCTIONS)
+            self.assertEqual(client.request.call_count,1)
+            wire=json.loads(client.request.call_args.kwargs["body"])
+            self.assertEqual(wire["reasoning_format"],"deepseek")
 
     def test_unoffered_native_function_refused_and_unsupported_extractive_unspent(self):
         for provider in ("openai","anthropic","llama"):

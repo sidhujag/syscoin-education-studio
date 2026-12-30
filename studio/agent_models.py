@@ -254,6 +254,9 @@ def generated(*, provider, name, key, port, instructions, prompt, effort, limit,
             data["tool_choice"]=dict(type="auto",disable_parallel_tool_use=not _parallel_functions(functions))
         path = claude._PATH
     elif provider == "llama" and effort == "low" and not key and type(port) is int and 1 <= port <= 65535:
+        # Request llama.cpp's separate reasoning_content output. This
+        # changes presentation only, not the operator model's reasoning effort.
+        data["reasoning_format"] = "deepseek"
         if instructions:
             messages.insert(0, dict(role="system", content=instructions))
         if schema:

@@ -56530,3 +56530,71 @@ for(const [which,width,target] of [["work",840,"#draft"],["work",320,"#messages"
  if(target==="#side-close"||width>840)assert.ok(result.source,JSON.stringify(result));
  else assert.ok(result.hidden&&result.active==="chat-side"&&result.full&&result.hit,JSON.stringify(result));
 });
+
+for(const [width,height,scale,mode] of [
+  [320,180,2,"retired"],[320,240,3,"retired"],[1180,180,2,"retired"],[1180,240,3,"retired"],
+  ...[[320,180,2],[1180,240,3]].flatMap(([w,h,s])=>["wheel","rebound","programmatic","newer","unchanged"].map(m=>[w,h,s,m]))
+])test("Shared Links · native partial entry retirement "+[width,height,scale,mode].join(" "),async t=>{
+  const {p,tab,state,posts,kept}=await passiveLinkIndex(t,width,"ready",{height,long:true});
+  const pane=p.locator("#side-shared");
+  await pane.evaluate((el,scale)=>{
+    const es=[el,...el.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));
+    es.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+  },scale);
+  await tab.focus();
+  const placement=()=>p.evaluate(async()=>{
+    const {elementPlacement}=await import("/ui.js"),a=document.activeElement,r=a.getBoundingClientRect(),g=elementPlacement(a),root=document.querySelector("#side-shared"),b=g?.clip;
+    const top=b&&Math.max(r.top,b.top),bottom=b&&Math.min(r.bottom,b.bottom);
+    return {id:a.id,cls:a.className,event:a.closest(".shelf-entry")?.dataset.event,focus:a.matches(":focus-visible"),full:!!g?.full,
+      visible:!!g?.visible,hit:top<bottom&&a.contains(document.elementFromPoint(r.x+r.width/2,(top+bottom)/2)),top:r.top,bottom:r.bottom,clip:b,scroll:root.scrollTop,max:root.scrollHeight-root.clientHeight};
+  });
+  let before;
+  // Reach a later oversized link by actual Tab, no artificial pane scroll.
+  for(let i=0;i<20;i++){
+    await p.keyboard.press("Tab");before=await placement();
+    if(before.cls==="shelf-link"&&Number(before.event)<=75&&before.visible&&before.hit&&!before.full)break;
+  }
+  assert.ok(before?.cls==="shelf-link"&&before.visible&&before.hit&&!before.full&&before.focus,JSON.stringify(before));
+  const event=Number(before.event),old=await p.locator(`.shelf-entry[data-event="${event}"] .shelf-link`).elementHandle();
+  if(mode==="wheel"||mode==="rebound"){
+    const point=await pane.evaluate(el=>{
+      const r=el.getBoundingClientRect();return {x:r.x+r.width/2,y:(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2};
+    });
+    await p.mouse.move(point.x,point.y);
+    const start=before.scroll;await p.mouse.wheel(0,40);await p.clock.runFor(160);
+    await p.waitForFunction(start=>document.querySelector("#side-shared").scrollTop>start,start);
+    if(mode==="rebound"){
+      await p.mouse.wheel(0,-40);await p.clock.runFor(160);
+      await p.waitForFunction(start=>Math.abs(document.querySelector("#side-shared").scrollTop-start)<=1,start);
+    }
+    before=await placement();assert.ok(before.event===String(event)&&before.focus&&before.visible&&!before.full,JSON.stringify(before));
+  }else if(mode==="programmatic"){
+    await pane.evaluate(el=>el.scrollTop+=15);const moved=await placement();
+    assert.ok(moved.scroll>before.scroll&&moved.visible&&!moved.full,JSON.stringify(moved));before=moved;
+  }
+  const prior=state.first,read=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="thread_files");
+  if(mode==="newer"){
+    const pending=state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
+    t.after(()=>pending.response.resolve({thread:"dm:eng",category:"links",items:state.rows,before:0}));
+    const tick=p.clock.fastForward(16000);await pending.started.promise;
+    await p.locator("#side-close").focus();
+    state.held=null;state.rows=state.rows.filter(row=>row.id!==event);
+    pending.response.resolve({thread:"dm:eng",category:"links",items:state.rows,before:0});await tick;
+  }else{
+    if(mode!=="unchanged")state.rows=state.rows.filter(row=>row.id!==event);
+    await p.clock.fastForward(16000);
+  }
+  await read;await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  if(mode!=="unchanged")await p.waitForFunction(el=>!el.isConnected,old);
+  const after=await placement();
+  console.log("SHARED_PARTIAL_TAB",JSON.stringify({width,height,scale,mode,before,after}));
+  if(mode==="retired")assert.ok(after.id==="side-shared-page-links"&&after.focus&&after.full&&after.hit,JSON.stringify(after));
+  else if(mode==="newer")assert.equal(after.id,"side-close");
+  else if(mode==="unchanged"){
+    assert.ok(await old.evaluate(el=>el.isConnected&&el===document.activeElement));assert.equal(after.scroll,before.scroll);
+  }else{
+    assert.equal(after.id,"side-shared-page-links");assert.ok(after.focus&&!after.visible&&Math.abs(after.scroll-before.scroll)<=1,JSON.stringify({before,after}));
+  }
+  if(mode!=="newer")assert.equal(state.first,prior+1);
+  assert.deepEqual(posts,[]);await kept();
+});

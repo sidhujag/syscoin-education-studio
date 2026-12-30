@@ -17,7 +17,7 @@ test("Service definitions · "+width+" text="+scale+" "+dir+" "+forcedColors+(lo
   t.after(()=>p.close());const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});
   await p.emulateMedia({forcedColors});
   await p.setContent('<!doctype html><html lang="en" dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><main class="shell">'+panel+'</main></html>');
-  assert.equal(await p.locator("#service-health dt").count(),3);
+  assert.deepEqual(await p.locator("#service-health dt").allTextContents(),["Email","Google Calendar · Next 24 hours","Google Meet connector"]);
   assert.equal(await p.locator("#service-health dd").count(),3);
   assert.equal(await p.locator("#invitation-health").innerText(),"Invitation status unavailable.");
   const result=await p.evaluate(({scale,long})=>{

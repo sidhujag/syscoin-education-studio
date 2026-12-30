@@ -95,7 +95,7 @@ function query(fields){
 
 // One browser is also used on Work. Only a selected task or one page is held.
 // No background task edits, drafts, work records or messages in browser storage.
-export function taskBrowser({root,api,name,openChat,current,changed,contact}){
+export function taskBrowser({root,api,name,openChat,current,changed,contact,backLabel=()=>"‹ Back to Team"}){
   let page,request,busy=false,linking=false,signature="",lastRead=0,member="",selection=null;
   const team=root.id==="team-task-work";
   const dialog=root.closest("dialog");
@@ -327,7 +327,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     }
   }
   function reset(){
-    if(team&&page?.message)text("team-task-close","‹ Back to Team");
+    if(team&&page?.message)text("team-task-close",backLabel());
     if(team)showTaskList(false);
     request?.abort();suspended=request=page=pendingReturn=null;
     signature="";busy=linking=false;lastRead=0;selection=null;member="";
@@ -854,7 +854,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     const firstIndex=embedded&&!previous&&!next.item&&!next.message&&!next.back;
     // The persistent header and Escape always take the same step, even
     // while a linked message is loading or its access check failed.
-    if(team&&!!previous?.message!==!!next.message)text("team-task-close",next.message?"‹ Back to task":"‹ Back to Team");
+    if(team&&!!previous?.message!==!!next.message)text("team-task-close",next.message?"‹ Back to task":backLabel());
     page=next;busy=true;
     // A suspended pane has no page to keep. Retire its offline Retry even
     // when focus stays outside so a second disconnect cancels this read.
@@ -1619,7 +1619,7 @@ function standingReport(data,name,assigned,openTask){
   return box;
 }
 
-export function conversationTools({api,name,recipientLabels,rememberAudience,thread,session,openChat,changed,posted=changed,settled,resize,clearInspection,
+export function conversationTools({api,name,recipientLabels,rememberAudience,thread,session,openChat,openContextTask,changed,posted=changed,settled,resize,clearInspection,
   version,busy,ready,renderPost,edits,focusMessage,seen,validate,assignment,apps,workContact,channelActionState,channelRestricted,acceptThreadStatus}){
   const modal=$("detail"),side=$("chat-side"),directory=$("task-directory");
   const tabs={profile:$("profile-toggle"),work:$("open-work"),shared:$("open-shared")};
@@ -1883,7 +1883,8 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
         text("rail-board-title","Tasks");board.show("",item,null,back);
       }
     }else{
-      if(directory.hidden||all.linking())return false;
+      if(all.linking())return false;
+      if(directory.hidden)return openContextTask?.(item,back)||false;
       if(directory.open&&!opening)all.show("",item,null,back);
       else{opening={item,back};directory.open=true;}
     }

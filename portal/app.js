@@ -287,6 +287,7 @@ const tools=conversationTools({api,name:memberName,recipientLabels:audienceLabel
     document.activeElement===tools.reading()):markMessage(post),
   assignment:id=>roster.get(id)?.assignment,
   workContact:memberContact,
+  openContextTask:(key,back)=>openTeamTask(key,null,{back}),
   openChat:openTaskChat
 });
 function openTaskChat(row){
@@ -368,25 +369,30 @@ function hasRail(){
 // for the assignee's private history, even on desktops with space for both.
 let teamTask=null;
 const taskDialog=$("team-task");
+const teamTaskBackLabel=()=>teamTask?.back?"‹ Back to Knowledge":"‹ Back to Team";
 const teamTaskAllowed=()=>teamTask&&view==="team"&&hasRail()&&(!teamTask.board||session.team_board===true);
 const teamReader=taskBrowser({root:$("team-task-work"),api,name:memberName,openChat:openTaskChat,
-  contact:memberContact,changed:refresh,current:()=>taskDialog.open&&!document.hidden&&teamTaskAllowed()});
-function openTeamTask(key,opener,{restore}={}){
+  contact:memberContact,changed:refresh,backLabel:teamTaskBackLabel,current:()=>taskDialog.open&&!document.hidden&&teamTaskAllowed()});
+function openTeamTask(key,opener,{restore,back}={}){
   const placement=elementPlacement(opener),board=!!opener?.closest("#team-board");
-  if(view!=="team"||!hasRail()||!placement||!key||document.hidden||teamTask||$("detail").open||
-     board&&session.team_board!==true||!$("team").contains(opener)||opener.dataset.taskKey!==key)return;
-  const source=board?null:memberFocus(opener);
-  teamTask={key,board,source,restore,top:placement.rect.top,visible:placement.visible};
+  const reference=typeof back==="function"&&$("knowledge").open;
+  if(view!=="team"||!hasRail()||!key||document.hidden||teamTask||$("detail").open||
+     board&&session.team_board!==true||!reference&&(!placement||!$("team").contains(opener)||opener.dataset.taskKey!==key))return false;
+  const source=board||reference?null:memberFocus(opener);
+  teamTask={key,board,source,restore,top:placement?.rect.top,visible:placement?.visible,back:reference?back:null};
+  text("team-task-close",teamTaskBackLabel());
   taskDialog.showModal();
   teamReader.show(source?.id||"",key);
+  return true;
 }
 function closeTeamTask(refocus=true){
   if(!teamTask)return;
-  const {key,board,source,restore,top,visible}=teamTask;
+  const {key,board,source,restore,top,visible,back}=teamTask;
   teamTask=null;teamReader.reset();taskDialog.close();
   delete $("detail").dataset.teamTask;
   if($("detail").open)rail.route();
   if(!refocus||view!=="team"||$("detail").open)return;
+  if(back&&hasRail()){back(true);return;}
   // The roster may have been rebuilt or a board card moved stages. Never
   // follow a replacement assignment, a neighboring card or an old DOM node.
   const task=restore?restore():board?[...document.querySelectorAll("#team-board [data-task-key]")].find(

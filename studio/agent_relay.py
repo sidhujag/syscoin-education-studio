@@ -219,13 +219,14 @@ def exchange(agent, *, only=None, assigned=None):
     with agent.store() as db:
         if not _present(db, "relay_port"):
             return []
-        source, pending = "relay_out", _PENDING
-        if _present(db,"relay_out_pending"):
-            # Keep FIFO work bounded even after statistics favor a table
-            # scan. Older read-only stores still use the same original filter.
-            source, pending = source+" INDEXED BY relay_out_pending", f"{pending} AND ({pending})=1"
-        queue = list(db.execute(f"""SELECT * FROM {source} WHERE {pending}
-                                     AND (? IS NULL OR operation=?) ORDER BY rowid""", (only, only)))
+        if only is None:
+            # The partial index contains only true predicate keys. Include that
+            # constant key before rowid so either an index seek or scan streams FIFO.
+            queue = list(db.execute(f"""SELECT * FROM relay_out INDEXED BY relay_out_pending
+                WHERE {_PENDING} ORDER BY ({_PENDING}), rowid"""))
+        else:
+            # The original operation key already has a unique lookup index.
+            queue = list(db.execute(f"SELECT * FROM relay_out WHERE operation=? AND {_PENDING}", (only,)))
         if not studio or db.execute("SELECT paused FROM person").fetchone()[0]:
             return [dict(operation=r["operation"], state=r["state"], reason="Resume and reconnect to Studio.")
                     for r in queue]

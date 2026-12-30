@@ -3961,7 +3961,10 @@ $("send").onsubmit=e=>{
     // Bind only once. Retrying an unconfirmed save must replay the exact
     // request, even if Meet has started, ended or rejoined in the meantime.
     if(op==="message"&&draft.visit&&draft.visit===liveVisit())fields.meet_reference=draft.visit;
-    pendingPost={signature,payload:{...fields,version:state.version,request_id:crypto.randomUUID()}};
+    // A late channel outcome may arrive after the owner switches chats.
+    // Keep the original readable title and exact channel key locally.
+    pendingPost={signature,payload:{...fields,version:state.version,request_id:crypto.randomUUID()},
+      channelLabel:thread?channelTitle(audience.title,audience.id,"#","Channel #"+audience.id):null};
   }
   const request=pendingPost;
   request.draft=draft;
@@ -4020,7 +4023,7 @@ $("send").onsubmit=e=>{
       const refused=!request.uncertain&&e.status>=400&&e.status<500&&e.status!==408;
       if(!valid()){
         if(retired)return;
-        const name=memberDisplayName(roster.get(member)?.name||"the previous conversation");
+        const name=request.channelLabel||memberDisplayName(roster.get(member)?.name||"the previous conversation");
         const warning=refused?"The message to "+name+" was not sent.":
           "Could not confirm the message to "+name+". Check that conversation before retrying.";
         deliveryNotice(warning);

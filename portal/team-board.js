@@ -307,7 +307,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     }
     const identity=key+"-open-"+item.key;
     const b=action("View details",()=>evidence(item.key,()=>toolFocus(key,identity)),"quiet tool-open");
-    b.ariaLabel=line("View details",item.title,"v"+item.version,name(item.author));
+    b.ariaLabel=line("View details",item.kind==="skill"?"Skill":"Tool",item.title,"v"+item.version,name(item.author));
     b.dataset.boardAction=identity;b.setAttribute("aria-haspopup","dialog");
     row.append(main,facts,b);
     return row;

@@ -6243,3 +6243,51 @@ test("Public task discussion held native Space · "+width+" "+mode,async t=>{
  }
  assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-list","channel-read"].includes(c.op)&&c.body==null)));
 });
+for(const width of [1030,900,320])for(const mode of ["main composer","main action","main reader","side newer","search newer"])
+test("Participant detail breakpoint transfers only retiring main focus · "+width+" "+mode,async t=>{
+ const p=await mount(t,1180,"UTC",{height:640,mouse:true});p.setDefaultTimeout(10000);
+ const main=p.locator(".ph-main"),side=p.locator(".ph-side"),search=p.getByRole("searchbox");
+ const draft=main.locator("textarea"),feed=main.locator(".ph-feed"),action=main.locator('[data-message="42"] .ph-reply');
+ await main.locator('[data-message="40"] .ph-reply').press("Enter");
+ const back=side.getByRole("button",{name:"Back",exact:true}),sideDraft=side.locator("textarea");
+ await sideDraft.waitFor();
+ const mainText="Fictional private channel draft.\nSecond line remains selected.\nThird line remains unsubmitted.";
+ const threadText="Unrelated fictional thread draft.";
+ await sideDraft.fill(threadText);await draft.fill(mainText);
+ await draft.evaluate(e=>e.setSelectionRange(11,29,"backward"));
+ const saved=()=>draft.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection,e.scrollTop]);
+ const beforeDraft=await saved();
+ let target=draft;
+ if(mode==="main action"){target=action;await action.focus();await action.scrollIntoViewIfNeeded();}
+ else if(mode==="main reader"){target=feed;await feed.focus();}
+ else if(mode==="side newer"){target=back;await back.focus();}
+ else if(mode==="search newer"){target=search;await search.fill("Design");await search.evaluate(e=>e.setSelectionRange(1,4,"backward"));}
+ const before=await target.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),at=elementPlacement(e),r=at?.rect;
+  return {same:e===document.activeElement,full:!!at?.full,hit:!!r&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ assert.ok(before.same&&before.full&&before.hit,JSON.stringify(before));
+ const prior=await target.elementHandle();
+ await p.evaluate(()=>fixture.calls.length=0);
+ await p.setViewportSize({width,height:640});
+ await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+ const heading=side.locator(".ph-heading h2"),next=mode.startsWith("main ")?heading:target;
+ const after=await next.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),at=elementPlacement(e),r=at?.rect;
+  return {same:e===document.activeElement,full:!!at?.full,hit:!!r&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ console.log("PARTICIPANT_MAIN_DETAIL_RETIRE",JSON.stringify({width,mode,before,after,
+  actual:await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id,cls:document.activeElement.className})),
+  draft:await saved()}));
+ assert.ok(after.same&&after.full&&after.hit,JSON.stringify(after));
+ assert.ok(await prior.evaluate(e=>e.isConnected));
+ if(mode.startsWith("main ")){
+  assert.ok(await main.isHidden());
+  await p.keyboard.press("Enter");assert.ok(await heading.evaluate(e=>e===document.activeElement));
+ }
+ if(mode==="search newer")assert.deepEqual(await search.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),["Design",1,4,"backward"]);
+ assert.deepEqual((await saved()).slice(0,4),beforeDraft.slice(0,4));
+ assert.equal(await sideDraft.inputValue(),threadText);
+ await p.setViewportSize({width:1180,height:640});
+ await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+ assert.ok(await next.evaluate(e=>e===document.activeElement));
+ assert.deepEqual(await saved(),beforeDraft);
+ assert.equal(await sideDraft.inputValue(),threadText);
+ await noParticipantWrites(p);
+});

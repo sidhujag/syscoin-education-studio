@@ -482,7 +482,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     for(const el of [root,base,side,identity,list,notice])el.replaceChildren();
     window.removeEventListener("beforeunload",warning);
     compact.removeEventListener("change",layout);
-    detailOnly.removeEventListener("change",handoffDetailHeading);
+    detailOnly.removeEventListener("change",handoffDetailFocus);
     root.removeEventListener("focusin",trackBox);
     window.removeEventListener("scroll",trackBox);
     document.removeEventListener("scrollend",scrollEnded);
@@ -504,10 +504,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       anchor.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
   }
   // The CSS-only detail breakpoint is separate from the compact drawer.
-  // Hand over only the exact owned main heading before that pane retires.
-  function handoffDetailHeading(){
+  // Hand over only focus in the exact main pane before that pane retires.
+  function handoffDetailFocus(){
     const active=document.activeElement;
-    if(detailOnly.matches&&!side.hidden&&detail&&active===base.querySelector("#ph-current"))
+    if(detailOnly.matches&&!side.hidden&&detail&&base.contains(active))
       focusNavigation(side.querySelector(".ph-heading h2"),!!elementPlacement(active)?.full);
   }
   function showMenu(open){
@@ -606,19 +606,19 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // Keep the directory that owns focus when the compact drawer takes over.
     if(event&&compact.matches&&sidebar.contains(document.activeElement))menu=true;
     if(!compact.matches)menu=false;
-    // A direct desktop-to-phone change can hide the current heading via
+    // A direct desktop-to-phone change can hide the current main pane via
     // an HTML hidden flag before the separate detail breakpoint callback.
-    const priorHeading=document.activeElement;
-    const retiringHeading=compact.matches&&!menu&&!!detail&&priorHeading===base.querySelector("#ph-current");
-    const headingReveal=retiringHeading&&elementPlacement(priorHeading)?.full;
+    const priorMainFocus=document.activeElement;
+    const retiringMain=compact.matches&&!menu&&!!detail&&base.contains(priorMainFocus);
+    const mainReveal=retiringMain&&elementPlacement(priorMainFocus)?.full;
     sidebar.hidden=compact.matches&&!menu;
     base.hidden=compact.matches&&(menu||!!detail);
     side.hidden=!detail||menu;
     const replaceMain=main.el!==base.firstChild,replaceDetail=(detail?.el||null)!==side.firstChild;
-    const active=retiringHeading?priorHeading:document.activeElement;
-    const retiring=retiringHeading||retiringMobile(active)||
+    const active=retiringMain?priorMainFocus:document.activeElement;
+    const retiring=retiringMain||retiringMobile(active)||
       replaceMain&&space.contains(active)&&(active.closest(".ph-head")||active===feed);
-    const reveal=retiringHeading?headingReveal:retiring&&(pendingFeeds.has(active)?followPendingFeed(active):elementPlacement(active)?.full);
+    const reveal=retiringMain?mainReveal:retiring&&(pendingFeeds.has(active)?followPendingFeed(active):elementPlacement(active)?.full);
     if(menu||replaceMain||replaceDetail)for(const pane of [main,detail,...stack])pane?.stopResume?.();
     if(replaceMain)base.replaceChildren(main.el);
     if(replaceDetail){
@@ -1824,7 +1824,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       root.append(notice,space,viewport);
       showProgress(notice,"Loading workspace…","Still loading workspace…");space.hidden=true;
       compact.addEventListener("change",layout);
-      detailOnly.addEventListener("change",handoffDetailHeading);
+      detailOnly.addEventListener("change",handoffDetailFocus);
       root.addEventListener("focusin",trackBox);
       window.addEventListener("scroll",trackBox);
       document.addEventListener("scrollend",scrollEnded);

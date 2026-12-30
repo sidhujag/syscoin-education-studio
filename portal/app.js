@@ -507,7 +507,18 @@ const pool=resourcePanel({api,expires,visible:()=>!retired&&owner()&&view==="set
 function updateNotices(){
   $("alert").hidden=!$("workspace-notice").hasChildNodes()&&!$("alert").querySelector(".delivery-notice");
 }
-function notice(value=""){text("workspace-notice",value);updateNotices();}
+function notice(value=""){
+  // A new connection warning can move an already-focused sticky Dismiss
+  // before the deferred observer runs. Keep immediate keyboard focus visible,
+  // but carry a newer deliberate reader gesture through that later observer.
+  const focused=document.activeElement,sticky=focused?.matches("#alert:not(.delivery-flow) .dismiss-notice");
+  if(sticky){
+    const page=noticePageMotion.snapshot(),local=noticePanelMotion.snapshot();
+    noticeReaderParked=!!(page||local);
+  }
+  text("workspace-notice",value);updateNotices();
+  if(sticky&&!noticeReaderParked&&document.activeElement===focused)revealNoticeFocus();
+}
 function clearOfflineNotice(){
   const panel=$("alert");
   if(!panel.dataset.offline)return;
@@ -543,15 +554,15 @@ function revealNoticeFocus(){
   // its whole scrollport. Use ordinary document flow only in that case.
   const flow=!!dismiss&&dismiss.getBoundingClientRect().height>innerHeight*.45;
   const changed=flow!==panel.classList.contains("delivery-flow");
-  // Keep a newer reader gesture across subsequent observer deliveries of
-  // the same mode change, until a new focus lifetime releases ownership.
+  // Keep newer reader motion across observer deliveries of a mode change
+  // or warning replacement, until a new focus lifetime releases ownership.
   if(changed){
     const page=noticePageMotion.snapshot(),local=noticePanelMotion.snapshot();
-    noticeModeParked=!!(page||local);
+    noticeReaderParked=!!(page||local);
   }
-  const motion=(flow||noticeModeParked)&&(noticePageMotion.focused()||noticePanelMotion.focused());
-  const parked=noticeModeParked&&motion;
-  if(!parked)noticeModeParked=false;
+  const motion=(flow||noticeReaderParked)&&(noticePageMotion.focused()||noticePanelMotion.focused());
+  const parked=noticeReaderParked&&motion;
+  if(!parked)noticeReaderParked=false;
   panel.classList.toggle("delivery-flow",flow);
   if(flow||parked){
     if(flow&&!motion&&panel.contains(button)){
@@ -581,7 +592,7 @@ function revealNoticeFocus(){
 }
 // A connection warning or its Retry button can move the focused message
 // inside an already full panel without changing the panel's height.
-let observedNotice=null,noticeModeParked=false;
+let observedNotice=null,noticeReaderParked=false;
 const noticeFocus=()=>document.activeElement?.matches("#alert .dismiss-notice")?document.activeElement:null;
 const noticePageMotion=watchReaderScroll({events:document,scrollEvents:window,focused:noticeFocus,
   position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});

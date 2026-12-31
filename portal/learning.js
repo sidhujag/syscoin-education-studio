@@ -59,9 +59,14 @@ function quantityFormatter(){
 function micros(field){
   const raw=field.value.trim();
   if(!raw&&!field.required)return null;
-  const [whole,part=""]=raw.split(".");
+  const match=/^(\d+)(?:\.(\d{1,6}))?$/.exec(raw);
+  if(!match)return NaN;
+  // Leading zeroes do not change the amount. Bound the significant dollars
+  // before converting to the exact, safe integer number of micro-units.
+  const whole=match[1].replace(/^0+/,""),part=match[2]||"";
+  if(whole.length>10)return NaN;
   const value=Number(whole+part.padEnd(6,"0"));
-  return /^\d+(\.\d{1,6})?$/.test(raw)&&Number.isSafeInteger(value)?value:NaN;
+  return Number.isSafeInteger(value)?value:NaN;
 }
 function field(parent,name,title,kind="text",initial=""){
   const wrap=node("label","",title),el=node(kind==="select"?"select":"input");
@@ -69,7 +74,7 @@ function field(parent,name,title,kind="text",initial=""){
   if(kind==="select")el.add(new Option("Choose…",""));
   else{
     el.type=kind==="number"?"number":"text";
-    el.value=initial;el.maxLength=240;
+    el.value=initial;if(kind!=="usd")el.maxLength=240;
     if(kind==="number"){el.min="0";el.max="9007199254740991";el.inputMode="numeric";}
     if(kind==="usd"){el.inputMode="decimal";el.pattern="[0-9]+([.][0-9]{1,6})?";}
   }
@@ -528,7 +533,7 @@ function staticReport(body,data,plan){
 // Reconcile the report around exact retained read-only nodes. A unique row
 // owning the reader's current text selection stays physically connected,
 // even if another row changes or its position moves.
-function reconcileReport(body,plan,desired){
+function reconcileReport(body,plan,desired,studyAnchor=null){
   const reports=desired.filter(row=>reportKeys.has(row));
   if(reports.length!==plan.rows.length)return false;
   const retained=plan.rows.filter(Boolean);
@@ -546,7 +551,7 @@ function reconcileReport(body,plan,desired){
   }
   // A selection is never reconstructed from text or an older snapshot.
   // Keep the currently focused exact row attached when no selection owns it.
-  anchor||=retained.find(row=>row.contains(document.activeElement));
+  anchor||=studyAnchor||retained.find(row=>row.contains(document.activeElement));
   const keep=new Set(desired);
   for(const row of [...body.children])if(!keep.has(row))row.remove();
   if(anchor){
@@ -599,7 +604,22 @@ function studies(body,data,people,commit,now,ask,plan){
     }
   }
   if(history.length)rows.push(node("h3","","Past experiments"),...history);
-  if(previousRows.some(Boolean)&&reconcileReport(body,plan,rows))return true;
+  let studyAnchor=null;
+  const prior=plan?.study;
+  if(prior&&prior.parentElement===body){
+    const id=prior.dataset.studyId,summary=prior.firstElementChild;
+    const matches=rows.filter(row=>row.dataset.studyId===id);
+    if(matches.length===1&&[...body.children].filter(row=>row.dataset.studyId===id).length===1&&
+       summary===document.activeElement&&summary.isEqualNode(matches[0].firstElementChild)){
+      // The exact unchanged summary keeps a native press. Every other
+      // child, including editors and Ask actions, comes from the new read.
+      const fresh=matches[0],nextSummary=fresh.firstElementChild;
+      for(const child of [...prior.childNodes])if(child!==summary)child.remove();
+      prior.append(...[...fresh.childNodes].filter(child=>child!==nextSummary));
+      rows[rows.indexOf(fresh)]=studyAnchor=prior;
+    }
+  }
+  if((studyAnchor||previousRows.some(Boolean))&&reconcileReport(body,plan,rows,studyAnchor))return true;
   body.replaceChildren(...rows);
   if(!body.childElementCount)body.append(node("p","","No experiments or outcomes yet."+
     (!!coordinator?" Ask the coordinator about a question you want the team to test.":"")));
@@ -753,6 +773,7 @@ function permissions(body,data,people,commit,now,_ask,_plan,retainReceipt=false)
     const saved=audience(g.members),target=targets.find(t=>t.target===g.target&&t.action===g.action);
     const title=target?.label||spec?.repo||(email(g.action)?"":g.target);
     const box=detail("#"+g.id+" · "+op,status+(g.available?"":" · Target unavailable")+" · "+actor+(title?" · "+title:""));
+    if(Number.isSafeInteger(g.id))box.dataset.standingPermissionId=String(g.id);
     const address=spec?spec.repo+" · "+spec.base:g.target;
     const limits=spec?[["Category",spec.category],["Goal",spec.goal],["Testing",spec.terms],["Proposals",spec.used+" of "+spec.proposals],
       ["Attempts per job",spec.attempts],["Latest",spec.latest]]:
@@ -767,8 +788,10 @@ function permissions(body,data,people,commit,now,_ask,_plan,retainReceipt=false)
     const buttons=node("div","buttons");
     for(const action of status==="active"?["pause","revoke"]:status==="paused"?["revoke"]:[]){
       const title=action==="pause"?"Pause":"Revoke";
-      buttons.append(button(title,()=>commit({action,id:g.id,revision:g.revision},
-        title+" permission #"+g.id+"?\n"+actor+"\n"+saved+"\n"+op+" · "+address),"learn-change"));
+      const control=button(title,()=>commit({action,id:g.id,revision:g.revision},
+        title+" permission #"+g.id+"?\n"+actor+"\n"+saved+"\n"+op+" · "+address),"learn-change");
+      control.ariaLabel=title+" permission #"+g.id+" for "+actor;
+      buttons.append(control);
     }
     if(buttons.childElementCount)box.append(buttons);
     next.append(box);
@@ -1046,17 +1069,28 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       target.focus({preventScroll:true});if(reveal&&document.activeElement===target)revealControl(target);
     }
   }
+  function permissionReaders(id){
+    return [...body.querySelectorAll(":scope > details[data-standing-permission-id]")]
+      .filter(row=>row.dataset.standingPermissionId===id);
+  }
   function serviceDisclosure(control){
-    const list=body.querySelector(":scope > details[data-service-requests]");
     const row=control?.tagName==="SUMMARY"?control.parentElement:null;
-    if(!list||!row||control!==row.querySelector(":scope > summary"))return null;
-    return row===list||row.parentElement===list&&row.hasAttribute("data-service-request-id")?row:null;
+    if(!row||control!==row.querySelector(":scope > summary"))return null;
+    if(row.parentElement===body&&row.hasAttribute("data-standing-permission-id"))return row;
+    const list=body.querySelector(":scope > details[data-service-requests]");
+    return list&&(row===list||row.parentElement===list&&row.hasAttribute("data-service-request-id"))?row:null;
   }
   function restoreServiceReader(visit){
     if(!visit||document.activeElement!==document.body)return;
     const list=body.querySelector(":scope > details[data-service-requests]");
     let row=list;
-    if(list){
+    if(visit.permission!==undefined){
+      // Only the exact unique current permission's fresh disclosure may
+      // inherit the reader. All its displayed facts and controls are new.
+      const matches=permissionReaders(visit.permission);
+      row=matches.length===1?matches[0]:null;
+      if(row)row.open=visit.open;
+    }else if(list){
       if(visit.id===undefined)list.open=visit.open;
       else{
         list.open=true;
@@ -1127,13 +1161,13 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const reader=studyDisclosure(focused);
     // A save must retire its editor and changed evidence. Preserve only the
     // exact unchanged study summary the reader currently owns.
-    const savedReader=(()=>{
-      if(!saved||box.id!=="experiments"||!reader||focused.parentElement!==reader)return false;
+    const unchangedReader=(()=>{
+      if(box.id!=="experiments"||!reader||focused.parentElement!==reader)return false;
       const id=Number(reader.dataset.studyId);
-      if(saved.id===id)return false;
       const before=previousStudies?.filter(item=>item.id===id),after=data.studies.filter(item=>item.id===id);
       return before?.length===1&&after.length===1&&JSON.stringify(before[0])===JSON.stringify(after[0]);
     })();
+    const savedReader=!!saved&&unchangedReader&&saved.id!==Number(reader.dataset.studyId);
     const openStudies=reading?new Set([...body.querySelectorAll(":scope > details[data-study-id][open]")]
       .map(item=>item.dataset.studyId)):savedReader?new Set(reader.open?[reader.dataset.studyId]:[]):null;
     const focusedStudyRow=reading||savedReader?reader:null;
@@ -1161,6 +1195,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const revealReport=focused!==scrollOwner&&reportRect&&reportRect.width>0&&reportRect.height>0&&reportRect.top>=0&&
       reportRect.bottom<=innerHeight&&reportRect.left>=0&&reportRect.right<=innerWidth;
     const report=reading?reportPlan(body,data,people):null;
+    if(report&&unchangedReader)report.study=reader;
     stale=false;dirty=false;
     const retained=!staticReport(body,data,report)&&draw(body,data,people,commit,now,ask,report,!saved);
     function restoreStudyViewport(){
@@ -1185,12 +1220,13 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
         if(openStudies.has(item.dataset.studyId))item.open=true;
         if(focusedStudy===item.dataset.studyId)studySummary=item.querySelector(":scope > summary");
       }
-      if(focusedStudy!==undefined&&document.activeElement===document.body){
+      if(focusedStudy!==undefined&&(document.activeElement===document.body||
+         studySummary===focused&&document.activeElement===focused)){
         const target=studySummary||box.querySelector(":scope > summary");
-        target.focus({preventScroll:true});
+        if(document.activeElement!==target)target.focus({preventScroll:true});
         if(reveal&&document.activeElement===target){
           if(savedReader)scrollBy({top:target.getBoundingClientRect().top-previous.top,behavior:"instant"});
-          target.scrollIntoView({block:"nearest",behavior:"instant"});
+          if(target!==focused||!elementPlacement(target)?.full)target.scrollIntoView({block:"nearest",behavior:"instant"});
           const r=target.getBoundingClientRect();
           const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
           if(r.height<=innerHeight&&delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
@@ -1385,7 +1421,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const slow=access?"Still loading access…":"Still loading experiments…";
     const progress=action&&(access||movingPage)?actionProgress(action,access,"Loading…",slow,movingPage):null;
     controls();if(!progress)showProgress(message,"Loading…",slow);
-    let clearMessage=false,readingY,serviceVisit;const readingAnchors=[];
+    let clearMessage=false,readingY,serviceVisit,studyVisit;const readingAnchors=[];
     try{
       const data=await studyRead(before);
       if(seq!==serial)return;
@@ -1411,8 +1447,13 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
         !readerScroll?.focused()&&scrollX===readerX&&scrollY===readerY&&readerFullyVisible();
       const partial=partialStudy?.reader.reveal()&&elementPlacement(partialStudy.control)?.visible?partialStudy.control:null;
       const motion=disclosureReader.snapshot(),active=document.activeElement,row=access&&serviceDisclosure(active);
-      const visit=row?{id:row.dataset.serviceRequestId,open:row.open,y:scrollY,
-        reveal:motion!==active&&elementPlacement(active)?.full}:null;
+      const permission=row?.dataset?.standingPermissionId;
+      const visit=row?{id:row.dataset.serviceRequestId,
+        permission:permission===undefined?undefined:permissionReaders(permission).length===1?permission:null,
+        open:row.open,y:scrollY,reveal:motion!==active&&elementPlacement(active)?.full}:null;
+      const study=!access&&studyDisclosure(active);
+      const placement=study&&active.parentElement===study&&motion!==active&&scrollOwner!==active&&elementPlacement(active);
+      if(placement?.full)studyVisit={control:active,top:placement.rect.top,width:innerWidth,height:innerHeight};
       show(data,null,motion||scrollOwner,nestedReader?.reveal(),partial);
       serviceVisit=visit;
       // A successful read hides the empty status. Hand focus back before
@@ -1451,6 +1492,14 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
           message.textContent="";
         }
         restoreServiceReader(serviceVisit);
+        // A visible, still-selected Study summary can keep a native press
+        // only while it stays at the reader's actual viewport position.
+        // Do not follow an old row or reclaim a deliberately parked reader.
+        if(studyVisit&&here()&&studyVisit.control===document.activeElement&&studyVisit.control.isConnected&&
+           studyVisit.width===innerWidth&&studyVisit.height===innerHeight){
+          const delta=studyVisit.control.getBoundingClientRect().top-studyVisit.top;
+          if(Math.abs(delta)>.5)scrollBy({top:delta,behavior:"instant"});
+        }
         if(readingY!==undefined){
           // A stable visible section or exact report can move above/below a
           // different page of studies. Keep its position, not the old pixels.

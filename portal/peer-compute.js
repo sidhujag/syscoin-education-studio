@@ -1,4 +1,4 @@
-import { $, node, localTimestamp as stamp, watchReaderScroll, identitySuffixes, authoredDisplayName, line } from "./ui.js";
+import { $, node, localTimestamp as stamp, watchReaderScroll, identitySuffixes, authoredDisplayName, line, decimalKey } from "./ui.js";
 
 const positive=n=>Number.isSafeInteger(n)&&n>0;
 const states=["queued","running","completed","failed","unknown","cancelled"];
@@ -11,6 +11,12 @@ function number(value){
   const input=node("input");
   input.type="number";input.min="1";input.step="1";input.value=value;
   return input;
+}
+function wholeNumber(input){
+  const n=input.valueAsNumber;
+  input.setCustomValidity(input.value&&(!Number.isSafeInteger(n)||decimalKey(input.value)!==decimalKey(String(n)))?
+    "Enter a whole number.":"");
+  return input.validity.valid;
 }
 function capacity(host){
   if(!host)return "";
@@ -150,6 +156,10 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
   const host=()=>data?.hosts.find(h=>h.slot===machine.value&&h.available);
   const current=g=>["active","exhausted"].includes(g.state);
   const prior=()=>data?.grants.find(g=>current(g)&&g.actor===agent.value);
+  function validNumbers(){
+    const jobs=wholeNumber(limit),duration=wholeNumber(minutes);
+    return jobs&&duration;
+  }
   function lock(){
     if(shown&&(!data||!box.open||!canView()||shown.scope!==scope()||
        shown.job!==JSON.stringify(data.jobs.find(job=>job.id===shown.id))))clear();
@@ -157,11 +167,12 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
     for(const button of list.querySelectorAll("button"))button.disabled=!ready();
     const existing=prior();
     load.textContent=line(choiceContext(agent,machine),existing?"Revoke permission #"+existing.id+" first or refresh after it expires.":capacity(host()));
-    grant.disabled=!data?.enabled||!ready()||!!existing||!person()||!host()||!limit.validity.valid||!minutes.validity.valid;
+    const valid=validNumbers();
+    grant.disabled=!data?.enabled||!ready()||!!existing||!person()||!host()||!valid;
   }
   form.oninput=lock;
   form.onsubmit=event=>{
-    event.preventDefault();
+    event.preventDefault();validNumbers();
     const actor=person(),server=host(),jobs=limit.valueAsNumber,duration=minutes.valueAsNumber;
     if(!allowed()||!data.enabled||prior()||!actor||!server||!form.reportValidity())return;
     const consent="Allow "+JSON.stringify(choiceLabel(agent))+" to submit up to "+jobs+" numeric job"+(jobs===1?"":"s")+" on "+

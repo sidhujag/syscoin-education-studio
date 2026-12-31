@@ -3,7 +3,7 @@ const {after,before,test}=require("node:test");
 const assert=require("node:assert/strict");
 const path=require("node:path");
 const {chromium}=require("playwright-core");
-const {headers}=require("../vercel.json");
+const {portalHeaders}=require("./support/portal_headers.cjs");
 
 const origin="https://studio.example.invalid";
 const now=1800000000;
@@ -149,17 +149,7 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativ
       assert.equal(url.origin,origin);
       if(url.pathname!=="/api/studio"){
         assert.match(url.pathname,/^\/(index\.html|signin\.html|apps-shell\.js|apps-shell\.css|apps\.js|apps\.css|app-view\.js|app\.js|worklog\.js|team-board\.js|team-board\.css|chat-nav\.js|chat-size\.js|knowledge\.css|knowledge\.js|participants\.js|participants\.css|thread-files\.js|peer-compute\.js|chat\.js|message-edits\.js|oversight\.js|hosting\.js|research\.js|community\.js|inbox\.js|learning\.js|peers\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|turn\.js|portraits\.js|portraits\.css|portrait-image\.js|p01\.png|team\.png|call-media\.js|call-media\.css|stage\.js|stage\.css|presence\.js|resources\.js|signin\.js|style\.css|syscoin\.svg)?$/);
-        const rules=headers.filter(rule=>new RegExp("^"+rule.source+"$").test(url.pathname));
-        const responseHeaders=Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])));
-        if(rasterScreenshot&&engine.browserType().name()==="webkit"&&(url.pathname==="/"||url.pathname==="/index.html")){
-          // WebKit Playwright screenshots synchronize painting by injecting
-          // the literal no-op stylesheet "body {}". Permit only its hash in
-          // these synthetic raster cases; retain every console CSP assertion.
-          const csp=responseHeaders["Content-Security-Policy"];
-          assert.ok(csp.includes("style-src 'self';"));
-          responseHeaders["Content-Security-Policy"]=csp.replace("style-src 'self';",
-            "style-src 'self' 'sha256-YjaKGiklmzC6wjXA513HAMmzus8VE61XCOT+SmwNZWA=';");
-        }
+        const responseHeaders=portalHeaders(url.pathname,{engine:engine.browserType().name(),rasterScreenshot});
         return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),headers:responseHeaders});
       }
       const op=url.searchParams.get("op"),member=url.searchParams.get("member");
@@ -10351,6 +10341,35 @@ async function learningPage(t,width,view,configure=()=>{},options={}){
   const inspect=title=>p.locator("#"+id+" summary").filter({hasText:title}).first().click();
   return {...page,item,data,click,inspect,response};
 }
+
+for(const width of [320,1180])for(const settle of ["before release","after release","no refresh"])
+test("Learning · a held Space cannot toggle a newly focused summary "+width+" "+settle,async t=>{
+  const {p,data,handlers,reads,posts}=await learningPage(t,width,"activity",board=>{board.studies[1].decision="inconclusive";});
+  await p.setViewportSize({width,height:600});
+  const section=p.locator("#experiments"),outer=section.locator(":scope > summary");
+  const inner=section.locator('[data-study-id="8"] > summary'),count=reads.filter(op=>op==="learning").length;
+  const pending=settle!=="no refresh",started=Promise.withResolvers(),late=Promise.withResolvers();
+  if(pending){
+    t.after(()=>late.resolve(data));
+    handlers.learning=()=>{started.resolve();return late.promise;};
+    await section.getByRole("button",{name:"Refresh",exact:true}).press("Enter");await started.promise;
+  }
+  const finish=async()=>{late.resolve(data);await waitOutcomeRefresh(p);};
+  await inner.focus();await nextAction(p,true);await nextAction(p);
+  await inner.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+  assert.ok(await inner.evaluate(e=>e===document.activeElement&&!e.parentElement.open));
+  await p.keyboard.down("Space");await outer.focus();
+  if(settle==="before release")await finish();
+  assert.ok(await outer.evaluate(e=>e===document.activeElement&&e.parentElement.open));
+  await p.keyboard.up("Space");
+  if(settle==="after release")await finish();
+  assert.ok(await outer.evaluate(e=>e===document.activeElement&&e.parentElement.open));
+  assert.ok(await inner.evaluate(e=>!e.parentElement.open));
+  assert.equal(reads.filter(op=>op==="learning").length,count+Number(pending));
+  await p.keyboard.press("Space");
+  assert.ok(await outer.evaluate(e=>e===document.activeElement&&!e.parentElement.open));
+  assert.deepEqual(posts,[]);
+});
 
 for(const width of [320,1180]){
   test("Learning · version and measured comparison remain distinct "+width,async t=>{
@@ -62807,6 +62826,315 @@ test(`Chats Tasks board reader severe aperture ${width} ${height} ${scale} ${dir
   assert.equal(seen.size,initial.glyphs.length,"Every authored task title glyph must have a fully visible, physically hittable reading position");
   assert.ok(backState.focus&&backState.full&&backState.hit&&closeState.focus&&closeState.full&&closeState.hit,JSON.stringify({backState,closeState}));
   assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+// A direct current permission summary owns its reader visit while the
+// already requested Access refresh waits. No permission change is invoked.
+for(const width of [320,1180])for(const mode of ["same","sibling","changed","removed","ambiguous","newer","failure","wheel","wheel return"])
+test("Learning direct permission reader during refresh · "+mode+" at "+width,async t=>{
+ const {p,data,handlers,posts,reads}=await learningPage(t,width,"settings",board=>{
+   board.grants=Array.from({length:6},(_,i)=>{
+     const id=16-i,target="fictional-"+id+":service_read:"+(id.toString(16).padStart(2,"0")).repeat(32);
+     board.targets.push({target,action:"service_read",label:"Fictional read service "+id,minimum_micros:0});
+     return grantReceipt({operation:"service_read",actor:"eng",team:false,target,evidence:"Fictional read scope "+id,remedy:"Review recorded report",
+       day_limit:2,expires_at:now+3600,limit_micros:120000,max_micros:20000},["eng"],{id});
+   });
+ },{wheel:mode.startsWith("wheel")});
+ await p.setViewportSize({width,height:340});
+ const panel=p.locator("#permissions"),outer=panel.locator(":scope > summary"),refresh=panel.getByRole("button",{name:"Refresh",exact:true});
+ const card=id=>panel.locator("summary").filter({hasText:"#"+id+" ·"}).first();
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve(data));
+ handlers.learning=()=>{started.resolve();return held.promise;};
+ const count=reads.filter(x=>x==="learning").length;
+ await refresh.focus();await p.keyboard.press("Enter");await started.promise;
+ const original=await card(13).elementHandle();
+ await card(13).focus();await p.keyboard.press("Enter");
+ assert.ok(await card(13).locator("..").evaluate(e=>e.open));
+ if(mode==="newer")await outer.focus();
+ const target=mode==="newer"?outer:card(13);
+ await target.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ const sample=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {tag:a.tagName,label:a.tagName==="BODY"?"":a.textContent,
+   hit:r.width>0&&r.height>0&&a.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),full:r.top>=0&&r.bottom<=innerHeight,y:scrollY};});
+ const before=await sample();assert.ok(await target.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible"))&&before.tag==="SUMMARY"&&before.full&&before.hit,JSON.stringify(before));
+ if(mode.startsWith("wheel")){
+   await p.evaluate(()=>{window.directGrantWheel=[];window.directGrantScrollEnd=[];
+     window.addEventListener("wheel",e=>directGrantWheel.push([e.isTrusted,e.deltaY]),{capture:true,passive:true});
+     document.addEventListener("scrollend",e=>directGrantScrollEnd.push([e.isTrusted,scrollY,directGrantWheel.length]));});
+   const move=async(delta,index)=>{const y=(await sample()).y+delta;await p.mouse.move(5,170);await p.mouse.wheel(0,delta);
+     await p.waitForFunction(({y,index})=>scrollY===y&&directGrantScrollEnd.some(([trusted,at,seen])=>trusted&&at===y&&seen===index),{y,index});};
+   await move(12,1);if(mode==="wheel return"){await move(-12,2);assert.equal((await sample()).y,before.y);}
+   assert.deepEqual(await p.evaluate(()=>directGrantWheel),mode==="wheel return"?[[true,12],[true,-12]]:[[true,12]]);
+ }
+ const chosen=await sample();assert.ok(chosen.full&&chosen.hit&&await target.evaluate(e=>e===document.activeElement),JSON.stringify(chosen));
+ const row=data.grants.find(g=>g.id===13),others=data.grants.filter(g=>g.id!==13);
+ const extra={...data.grants[0],id:17,target:"fictional-17:service_read:"+"11".repeat(32),evidence:"Fictional new read scope"};
+ const offered={target:extra.target,action:extra.action,label:"Fictional read service 17",minimum_micros:0};
+ let grants=data.grants;
+ if(mode==="changed")grants=grants.map(g=>g.id===13?{...g,revision:2,status:"revoked"}:g);
+ // A removed or malformed duplicate projection cannot establish exact reader
+ // identity. The current backend normally lists unique IDs, including revoked.
+ else if(mode==="removed")grants=others;
+ else if(mode==="ambiguous")grants=[...others,row,{...row,evidence:"Fictional conflicting receipt"}];
+ else if(mode==="sibling"||mode.startsWith("wheel"))grants=[extra,...grants];
+ if(mode==="failure")held.resolve({status:503,error:"Fictional unavailable"});
+ else held.resolve({...data,grants,targets:mode==="sibling"||mode.startsWith("wheel")?[...data.targets,offered]:data.targets});
+ await p.waitForFunction(()=>!document.querySelector("#permissions .buttons button").disabled);
+ const after=await sample();
+ console.log("DIRECT_PERMISSION_READER",JSON.stringify({width,mode,before,chosen,after,connected:await original.evaluate(e=>e.isConnected)}));
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(x=>x==="learning").length,count+1);
+ const expected=["newer","removed","ambiguous"].includes(mode)?outer:card(13);
+ assert.ok(await expected.evaluate(e=>e===document.activeElement),JSON.stringify(after));
+ if(mode.startsWith("wheel"))assert.equal(after.y,chosen.y,JSON.stringify({chosen,after}));
+ else assert.ok(after.full&&after.hit,JSON.stringify(after));
+ if(["same","sibling","changed","failure","wheel","wheel return"].includes(mode))
+   assert.ok(await card(13).locator("..").evaluate(e=>e.open));
+ if(mode==="changed"){
+   assert.match(await card(13).innerText(),/revoked/);
+   assert.equal(await card(13).locator("..").locator("button").count(),0);
+ }
+ if(mode==="removed")assert.equal(await card(13).count(),0);
+});
+
+for(const width of [320,1180])for(const mode of ["ordinary","authored actor suffix"])test("Learning standing permission actions announce exact grants "+width+" "+mode,async t=>{
+ const {p,posts,data}=await learningPage(t,width,"settings",board=>{
+   if(mode==="authored actor suffix")board.roster.find(row=>row.id==="eng").name="Alex Reed (dev-1)";
+   const read=board.targets[0],compute={action:"service_compute",target:"weather:service_compute:"+"b".repeat(64),label:"Weather · compute",minimum_micros:0};
+   board.targets.push(compute);
+   const grant=(id,actor,status,target,revision,expires_at=now+86400)=>({
+     id,actor,status,action:target.action,target:target.target,team:false,members:[actor],available:true,
+     revision,created_at:now-10000,expires_at,day_limit:4,limit_micros:1000000,max_micros:100000,
+     spent_micros:0,held_micros:0,evidence:"Check the current result",remedy:"Revoke access"
+   });
+   board.grants=[grant(14,"dev-1","expired",compute,1,now-1),grant(13,"eng","paused",compute,2),
+     grant(12,"eng","active",read,1),grant(11,"dev-1","active",read,1)];
+ });
+ const root=p.locator("#permissions"),records=[],prompts=[];
+ p.on("dialog",d=>{prompts.push(d.message());return d.dismiss();});
+ for(const grant of data.grants){
+   const summary=root.locator(":scope > div details > summary").filter({hasText:new RegExp("^#"+grant.id+" ·")});
+   await summary.waitFor();await summary.press("Enter");
+ }
+ const snapshots=await root.ariaSnapshot();
+ for(const grant of data.grants){
+   const summary=root.locator(":scope > div details > summary").filter({hasText:new RegExp("^#"+grant.id+" ·")}),box=summary.locator("..");
+   const expected=grant.status==="active"?["Pause","Revoke"]:grant.status==="paused"?["Revoke"]:[];
+   assert.equal(await box.locator("button.learn-change").count(),expected.length);
+   await summary.focus();
+   for(const title of expected){
+     const control=box.locator("button.learn-change").filter({hasText:new RegExp("^"+title+"$")});
+     await p.keyboard.press("Tab");
+     assert.ok(await control.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+     const snapshot=await control.ariaSnapshot(),text=await control.textContent();
+     await p.keyboard.press("Enter");
+     const prompt=prompts.at(-1);
+     assert.ok(prompt.startsWith(title+" permission #"+grant.id+"?")&&prompt.includes(grant.actor)&&prompt.includes(grant.target));
+     records.push({id:grant.id,title,text,snapshot,prompt,actor:grant.actor});
+   }
+ }
+ console.log("LEARNING_PERMISSION_ACTION_NAMES",JSON.stringify({width,mode,records,snapshots}));
+ assert.equal(prompts.length,5);assert.deepEqual(posts,[]);
+ assert.equal(new Set(records.map(r=>r.snapshot)).size,records.length,"Every independent actionable permission needs an exact accessible name");
+ for(const record of records){
+   const name=data.roster.find(row=>row.id===record.actor).name+" ("+record.actor+")";
+   assert.equal(record.text,record.title);
+   assert.ok(record.snapshot.includes(record.title+" permission #"+record.id+" for "+name),record.snapshot);
+ }
+});
+
+for(const width of [320,1180])for(const press of ["Space","pointer"])for(const mode of ["stationary","other observation","current withdrawn","newer focus"])
+test("Learning Study summary held native Space through current refresh · "+width+" "+press+" "+mode,async t=>{
+ const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{board.studies[1].decision="inconclusive";});
+ await p.setViewportSize({width,height:600});
+ const section=p.locator("#experiments"),study=section.locator('[data-study-id="8"]'),summary=study.locator(":scope > summary"),outer=section.locator(":scope > summary");
+ const refresh=section.getByRole("button",{name:"Refresh",exact:true}),count=reads.filter(op=>op==="learning").length;
+ let late;
+ if(mode!=="stationary"){
+   late=Promise.withResolvers();const started=Promise.withResolvers();t.after(()=>late.resolve(data));
+   handlers.learning=()=>{started.resolve();return late.promise;};await refresh.press("Enter");await started.promise;
+ }
+ await summary.focus();await nextAction(p,true);await nextAction(p);
+ await summary.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ const before=await summary.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:elementPlacement(e)?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),open:e.parentElement.open};});
+ assert.ok(before.focus&&before.keyboard&&before.full&&before.hit&&!before.open,JSON.stringify(before));
+ const original=await summary.elementHandle();let point;
+ if(press==="pointer"){
+   const rect=await summary.boundingBox();point={x:rect.x+rect.width/2,y:rect.y+rect.height/2};
+   await p.mouse.move(point.x,point.y);await p.mouse.down();
+   assert.ok(await summary.evaluate(e=>e===document.activeElement));
+ }else await p.keyboard.down("Space");
+ assert.equal(await study.evaluate(e=>e.open),false);
+ if(mode==="newer focus")await outer.focus();
+ if(late){
+   const studies=data.studies.map(row=>{
+     if(mode==="current withdrawn"&&row.id===8)return {...row,revision:row.revision+1,status:"withdrawn",decision:"withdrawn",lesson:"",contested:false,reason:"Withdrawn reviewed finding"};
+     if(mode!=="current withdrawn"&&row.id===7)return {...row,revision:row.revision+1,observed:{...row.observed,numerator:row.observed.numerator+1,denominator:row.observed.denominator+1}};
+     return row;
+   });
+   late.resolve({...data,studies});await waitOutcomeRefresh(p);
+ }
+ if(mode==="current withdrawn")assert.match(await summary.innerText(),/withdrawn/i);
+ const after=await original.evaluate(e=>({connected:e.isConnected,focus:e===document.activeElement}));
+ console.log("LEARNING_HELD_STUDY_SPACE",JSON.stringify({width,press,mode,before,after}));
+ const opens=["stationary","other observation"].includes(mode);
+ assert.equal(await study.evaluate(e=>e.open),false);
+ if(mode==="newer focus"){
+   // A release without a matching press must not activate a newer control.
+   // Keep the native event trace and exact current reader ownership.
+   const newer=await outer.evaluate(e=>{
+     const trace={clicks:0,toggles:0,control:e};window.newerStudyRelease=trace;
+     e.addEventListener("click",event=>{if(event.isTrusted&&e.contains(event.target))trace.clicks++;});
+     e.parentElement.addEventListener("toggle",event=>{if(event.isTrusted)trace.toggles++;});
+     return {focus:e===document.activeElement,open:e.parentElement.open};
+   });
+   assert.deepEqual(newer,{focus:true,open:true});assert.ok(!after.connected);
+ }
+ if(press==="pointer"){
+   if(opens)assert.ok(await summary.evaluate((e,point)=>e.contains(document.elementFromPoint(point.x,point.y)),point));
+   await p.mouse.up();
+ }else await p.keyboard.up("Space");
+ if(mode==="newer focus"){
+   const activation=await outer.evaluate(e=>({clicks:newerStudyRelease.clicks,focus:e===document.activeElement,open:e.parentElement.open}));
+   assert.deepEqual(activation,{clicks:0,focus:true,open:true});
+   const current=await outer.evaluate(e=>{
+     const study=e.parentElement.querySelector('[data-study-id="8"]');
+     return {focus:e===document.activeElement,open:e.parentElement.open,study:study?study.open:null,
+       clicks:newerStudyRelease.clicks,toggles:newerStudyRelease.toggles,same:newerStudyRelease.control===e};
+   });
+   console.log("LEARNING_NEWER_NATIVE_RELEASE",JSON.stringify({width,press,activation,current}));
+   assert.deepEqual(current,{focus:true,open:true,study:false,clicks:0,toggles:0,same:true});
+ }else{
+   assert.equal(await study.evaluate(e=>e.open),opens);
+   if(opens){assert.ok(after.connected&&after.focus);assert.match(await study.innerText(),/Too few attempts/);}
+   if(mode==="current withdrawn")assert.ok(!after.connected);
+ }
+ assert.equal(reads.filter(op=>op==="learning").length,count+(late?1:0));assert.deepEqual(posts,[]);
+});
+
+// Supplemental actual keyboard navigation: the new target is obtained by
+// trusted reverse Tab while the original physical Space press is still held.
+for(const width of [320,1180])test("Learning · real Tab transfer of held Space requires fresh activation "+width,async t=>{
+ const {p,reads,posts}=await learningPage(t,width,"activity",board=>{board.studies[1].decision="inconclusive";});
+ await p.setViewportSize({width,height:600});
+ const section=p.locator("#experiments"),outer=section.locator(":scope > summary"),inner=section.locator('[data-study-id="8"] > summary');
+ await inner.focus();await inner.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ assert.ok(await inner.evaluate(e=>e===document.activeElement&&!e.parentElement.open));
+ await p.evaluate(()=>{
+   const outer=document.querySelector("#experiments > summary"),inner=document.querySelector('#experiments [data-study-id="8"] > summary');
+   window.spaceTransferTrace=[];
+   for(const type of ["keydown","keyup","focusin","click"]){document.addEventListener(type,e=>{
+     if(e.isTrusted&&(type==="focusin"||type==="click"||[" ","Tab"].includes(e.key)))spaceTransferTrace.push({type,key:e.key??null,target:e.target===outer?"outer":e.target===inner?"inner":e.target?.tagName??"",trusted:e.isTrusted,outerOpen:outer.parentElement.open,innerOpen:inner.parentElement.open});
+   },true);}
+ });
+ const count=reads.filter(op=>op==="learning").length;
+ await p.keyboard.down("Space");
+ let tabs=0;for(;tabs<40&&!(await outer.evaluate(e=>e===document.activeElement));tabs++)await p.keyboard.press("Shift+Tab");
+ assert.ok(tabs>0&&await outer.evaluate(e=>e===document.activeElement&&e.parentElement.open&&e.matches(":focus-visible")));
+ assert.ok(await inner.evaluate(e=>!e.parentElement.open));
+ await p.keyboard.up("Space");
+ const trace=await p.evaluate(()=>spaceTransferTrace);console.log("LEARNING_NATIVE_TAB_SPACE_TRANSFER",JSON.stringify({width,tabs,trace}));
+ assert.equal(trace.filter(e=>e.type==="keydown"&&e.key==="Tab").length,tabs);
+ assert.ok(trace.some(e=>e.type==="keyup"&&e.key===" "&&e.target==="outer"));
+ assert.ok(trace.every(e=>e.type!=="click"));
+ assert.ok(await outer.evaluate(e=>e===document.activeElement&&e.parentElement.open));
+ assert.ok(await inner.evaluate(e=>!e.parentElement.open));
+ await p.keyboard.press("Space");const fresh=await p.evaluate(()=>spaceTransferTrace);
+ assert.equal(fresh.filter(e=>e.type==="click"&&e.target==="outer").length,1);
+ assert.ok(await outer.evaluate(e=>e===document.activeElement&&!e.parentElement.open));
+ assert.equal(reads.filter(op=>op==="learning").length,count);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["exact","invalid"])test("Learning USD draft keeps the full pasted amount "+width+" "+mode,async t=>{
+ const {p,handlers,posts,inspect}=await learningPage(t,width,"activity",board=>{
+  Object.assign(board.studies[0],{status:"review",source:"community",end:now-1,budget_micros:1230000});
+ });
+ handlers.learning_action=()=>{throw Error("Currency draft fixture must never record a cost");};
+ await inspect("Faster first transfer");await inspect("Record final cost");
+ const form=p.locator("#experiments form").filter({has:p.locator("[name=cost]")}),field=form.locator("[name=cost]"),
+  submit=form.getByRole("button",{name:"Confirm cost",exact:true});
+ await form.locator("[name=source_ref]").fill("fictional-cost-07");
+ await field.evaluate(el=>{window.currencyInputs=[];el.addEventListener("input",event=>currencyInputs.push(event.isTrusted));});
+ const raw="0".repeat(240)+(mode==="exact"?"1":"x"),prompts=[];
+ p.on("dialog",async dialog=>{prompts.push(dialog.message());await dialog.dismiss();});
+ await field.focus();await p.keyboard.insertText(raw);
+ const actual=await field.inputValue(),enabled=await submit.isEnabled();
+ if(enabled)await submit.click();
+ assert.ok(await p.evaluate(()=>currencyInputs.length>0&&currencyInputs.every(Boolean)));
+ console.log("LEARNING_USD_DRAFT",JSON.stringify({width,mode,expectedLength:raw.length,actualLength:actual.length,enabled,prompts}));
+ assert.equal(actual,raw,"The trusted paste must not become a different amount");
+ assert.deepEqual(posts,[]);
+ if(mode==="exact"){assert.ok(enabled);assert.equal(prompts.length,1);assert.match(prompts[0],/Record a final cost of \$1\.00 for/);}
+ else{assert.ok(!enabled);assert.deepEqual(prompts,[]);}
+ await field.fill("0");assert.ok(await submit.isEnabled());await submit.click();
+ assert.match(prompts.at(-1),/Record a final cost of \$0\.00 for/);
+ await field.fill("1.230001");assert.ok(await submit.isEnabled());await submit.click();
+ assert.match(prompts.at(-1),/Record a final cost of \$1\.230001 for/);
+ await field.fill("9007199254.740991");assert.ok(await submit.isEnabled());await submit.click();
+ assert.match(prompts.at(-1),/Record a final cost of \$9,007,199,254\.740991 for/);
+ for(const invalid of ["9007199254.740992","1.0000001","0"+".".repeat(50000)]){
+  const count=prompts.length;await field.fill(invalid);assert.equal(await field.inputValue(),invalid);assert.ok(await submit.isDisabled());
+  await field.evaluate(el=>el.form.dispatchEvent(new SubmitEvent("submit",{bubbles:true,cancelable:true,submitter:el.form.querySelector("button")})));
+  assert.equal(prompts.length,count);assert.deepEqual(posts,[]);
+ }
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const [label,raw,correct,expected] of [
+ ["Job limit","3.00000000000000001","8.00",8],["Job limit","3.00000001","3e0",3],
+ ["Minutes","10.00000000000000001","60.00",60],["Minutes","10.00000001","1e1",10]
+])test("Independent CPU · exact whole-number permission "+width+" "+label+" "+raw,async t=>{
+ const f=await independentCPU(t,{width}),{p,box,pick,posts,team,actor,server}=f;
+ // The synthetic route refuses every request. No CPU permission is created.
+ const seen=Promise.withResolvers();
+ f.submit=()=>{seen.resolve();return {status:400,error:"Fictional CPU permission fixture never grants access"};};
+ await pick();const field=box.getByLabel(label),allow=box.getByRole("button",{name:"Grant CPU access"});
+ await field.fill(raw);assert.equal(await field.inputValue(),raw);
+ const actual=await field.evaluate(el=>({number:el.valueAsNumber,valid:el.validity.valid,custom:el.validity.customError}));
+ const enabled=await allow.isEnabled();
+ // Observe the old error through the true mounted action/confirmation.
+ // Even a defective path is intercepted and rejected, never executed.
+ await p.evaluate(()=>{window.cpuNumberPrompts=[];window.confirm=question=>{cpuNumberPrompts.push(question);return true;};});
+ if(enabled)await allow.click();
+ // Direct form dispatch must recheck the exact current values, even when
+ // custom validity is artificially cleared without another input event.
+ if(!posts.length)await field.evaluate(el=>{el.setCustomValidity("");el.form.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true}));});
+ await p.waitForTimeout(100);
+ const prompts=await p.evaluate(()=>cpuNumberPrompts.slice());
+ console.log("CPU_EXACT_INTEGER",JSON.stringify({width,label,raw,actual,enabled,prompts:prompts.length,payload:posts.map(x=>({limit:x.body.limit,minutes:x.body.minutes}))}));
+ assert.ok(!actual.valid&&actual.custom,"Retain the exact fractional draft, with validation");
+ assert.equal(enabled,false);assert.deepEqual(prompts,[]);assert.deepEqual(posts,[]);assert.equal(await field.inputValue(),raw);
+ await field.fill(correct);assert.equal(await field.inputValue(),correct);
+ assert.ok(await field.evaluate(el=>el.validity.valid&&Number.isSafeInteger(el.valueAsNumber)));
+ assert.ok(await allow.isEnabled());
+ await allow.click();await seen.promise;
+ assert.equal(await p.evaluate(()=>cpuNumberPrompts.length),1);
+ assert.deepEqual(posts.map(row=>({op:row.op,...row.body,operation:typeof row.body.operation})),[
+  {op:"assembly",action:"compute_grant",batch:team.batch,operation:"string",actor:actor.actor,scope:actor.scope,
+   slot:server.slot,revision:server.revision,limit:label==="Job limit"?expected:3,minutes:label==="Minutes"?expected:10}
+ ]);
+});
+
+for(const width of [320,1180])test("Independent CPU · long exact whole-number draft "+width,async t=>{
+ const {p,box,pick,posts}=await independentCPU(t,{width});
+ await pick();
+ const field=box.getByLabel("Job limit"),allow=box.getByRole("button",{name:"Grant CPU access"});
+ const digits=16000,invalid="3"+"0".repeat(digits)+"1e-"+(digits+1),mantissa="8"+"0".repeat(digits)+"e-"+digits;
+ await p.evaluate(()=>{window.cpuLongNumberPrompts=[];window.confirm=question=>{cpuLongNumberPrompts.push(question);return false;};});
+ await field.fill(invalid);
+ assert.equal(await field.inputValue(),invalid);assert.equal(await field.evaluate(el=>el.valueAsNumber),3);
+ assert.ok(await field.evaluate(el=>el.validity.customError));assert.ok(await allow.isDisabled());
+ await field.evaluate(el=>{el.setCustomValidity("");el.form.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true}));});
+ assert.deepEqual(await p.evaluate(()=>cpuLongNumberPrompts),[]);assert.deepEqual(posts,[]);
+ // Preserve the engine's own range constraints: Chromium computes a
+ // native rangeUnderflow for this giant mantissa despite valueAsNumber 8.
+ await field.fill(mantissa);assert.equal(await field.inputValue(),mantissa);assert.equal(await field.evaluate(el=>el.valueAsNumber),8);
+ const native=await field.evaluate(el=>{const probe=el.cloneNode();probe.value=el.value;return {valid:probe.validity.valid,under:probe.validity.rangeUnderflow,currentUnder:el.validity.rangeUnderflow,custom:el.validity.customError};});
+ assert.equal(native.custom,false);assert.equal(native.currentUnder,native.under);assert.equal(await allow.isEnabled(),native.valid);
+ for(const valid of ["8e"+"0".repeat(digits),"8"+"0".repeat(1000)+"e-1000"]){
+  await field.fill(valid);assert.equal(await field.inputValue(),valid);assert.equal(await field.evaluate(el=>el.valueAsNumber),8);
+  assert.ok(await allow.isEnabled());await allow.click();
+ }
+ const prompts=await p.evaluate(()=>cpuLongNumberPrompts);
+ assert.equal(prompts.length,2);for(const prompt of prompts)assert.match(prompt,/8 numeric jobs.*10 minutes/);assert.deepEqual(posts,[]);
 });
 
 // An unrelated Reviews & credit count must not cancel a real held press

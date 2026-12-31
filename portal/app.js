@@ -1484,12 +1484,40 @@ function directoryReaderControl(){
   return focused.matches("#filters > [data-group],#directory-clear,#people button.person[data-member]")?focused:null;
 }
 let directoryReaders;
-const directoryMotion=new WeakSet();
+const directoryMotion=new WeakSet(),directoryReading=new WeakMap();
+// A parked viewer reading a different card owns the visible card, not the
+// numeric page offset. Keep its original top through native pixel rounding
+// only while the same focus, scope, viewport and actual offset survive.
+function directoryReadingMarker(focused){
+  const scope=JSON.stringify([filter,$("find").value,onlyWorking,rosterMode,innerWidth,innerHeight]);
+  const prior=directoryReading.get(focused);
+  const rows=[...$("people").querySelectorAll("button.person[data-member]")];
+  const visible=row=>{
+    const r=row.getBoundingClientRect();
+    return directoryFocusVisible(row)&&row.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  };
+  const retained=prior&&prior.scope===scope&&prior.scroll===scrollY&&rows.find(row=>row.dataset.member===prior.id&&row.textContent===prior.label&&visible(row));
+  const marker=retained||rows.find(row=>row!==focused&&visible(row));
+  if(!marker||rows.filter(row=>row.dataset.member===marker.dataset.member).length!==1)return;
+  return {id:marker.dataset.member,label:marker.textContent,scope,top:retained?prior.top:marker.getBoundingClientRect().top};
+}
+function restoreDirectoryReading(target,reading){
+  if(owner()||hasRail()||document.activeElement!==target||reading.scope!==JSON.stringify([filter,$("find").value,onlyWorking,rosterMode,innerWidth,innerHeight]))return;
+  const matches=[...$("people").querySelectorAll("button.person[data-member]")].filter(row=>row.dataset.member===reading.id);
+  if(matches.length!==1||matches[0].textContent!==reading.label)return;
+  const marker=matches[0],ideal=scrollY+marker.getBoundingClientRect().top-reading.top;
+  const max=document.scrollingElement.scrollHeight-innerHeight;
+  if(ideal<0||ideal>max)return;
+  if(Math.abs(ideal-scrollY)>.5)scrollTo({top:ideal,behavior:"instant"});
+  if(Math.abs(marker.getBoundingClientRect().top-reading.top)<=1)
+    directoryReading.set(target,{...reading,scroll:scrollY});
+}
 function watchDirectoryReaders(){
   const filters=$("filters");
   return [
     watchReaderScroll({events:document,scrollEvents:window,focused:directoryReaderControl,
-      position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)}),
+      position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight),
+      sampled:()=>{const row=directoryReaderControl(),reading=directoryReading.get(row);if(reading&&reading.scroll!==scrollY)directoryReading.delete(row);}}),
     watchReaderScroll({events:document,scrollEvents:filters,focused:()=>{
       const focused=directoryReaderControl();return filters.contains(focused)?focused:null;
     },position:()=>filters.scrollLeft,limit:()=>Math.max(0,filters.scrollWidth-filters.clientWidth),horizontal:true})
@@ -1506,7 +1534,8 @@ function teamDirectoryFocus(){
   const clear=focused===$("directory-clear");
   if(group==null&&!id&&!clear)return;
   const moved=directoryReaders.map(reader=>reader.snapshot()).includes(focused)||directoryMotion.has(focused);
-  return {focused,group,id,clear,moved,visible:directoryFocusVisible(focused)&&!moved};
+  return {focused,group,id,clear,moved,visible:directoryFocusVisible(focused)&&!moved,
+    reading:!owner()&&!hasRail()&&id&&moved?directoryReadingMarker(focused):null};
 }
 function restoreTeamDirectoryFocus(anchor){
   if(view!=="team"||$("directory").hidden||$("detail").open)return;
@@ -1525,8 +1554,9 @@ function restoreTeamDirectoryFocus(anchor){
   // the exact surviving control inherits confirmed motion until native blur.
   if(anchor.moved&&target===same&&target!==anchor.focused&&document.activeElement===target){
     directoryMotion.add(target);
-    target.addEventListener("blur",()=>directoryMotion.delete(target),{once:true});
+    target.addEventListener("blur",()=>{directoryMotion.delete(target);directoryReading.delete(target);},{once:true});
   }
+  if(anchor.reading&&target===same&&target!==anchor.focused)restoreDirectoryReading(target,anchor.reading);
   if(anchor.visible&&!directoryFocusVisible(target)){
     target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     const b=target.getBoundingClientRect(),delta=b.top<0?Math.floor(b.top):b.bottom>innerHeight?Math.ceil(b.bottom-innerHeight):0;

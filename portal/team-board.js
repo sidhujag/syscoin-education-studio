@@ -113,7 +113,9 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       const group=lane.contains(item)?rows:others;
       group.push({item,top:r.top+y,bottom:r.bottom+y});
     }
-    reading={id:focusMarker(el),width:innerWidth,height:innerHeight,rows,others};
+    const rect=el.getBoundingClientRect();
+    reading={id:focusMarker(el),width:innerWidth,height:innerHeight,rows,others,
+      top:rect.top+y,bottom:rect.bottom+y};
     rememberLayout();
   }
   root.addEventListener("focusin",remember);
@@ -205,10 +207,11 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       const y=reading.position??scrollY;
       const visibleRow=rows=>rows.find(r=>r.top>=y&&r.bottom<=y+reading.height&&r.top<y+innerHeight)||
         rows.find(r=>r.top<=y&&r.bottom>y);
-      // Only a stacked layout separates neighboring lanes. Aligning one
-      // in a grid can bring an offscreen focused card back in the same row.
-      const row=visibleRow(reading.rows)??(stacked.matches?visibleRow(reading.others):null);
-      if(row?.item.isConnected)anchor={key:marker(row.item),top:row.top-y};
+      const above=reading.bottom<=y,below=reading.top>=y+reading.height;
+      // In a grid, an unrelated lane should not move a reader who has
+      // returned to the focused row. Follow it only after scrolling away.
+      const row=visibleRow(reading.rows)??(stacked.matches||above||below?visibleRow(reading.others):null);
+      if(row?.item.isConnected)anchor={key:marker(row.item),top:row.top-y,above,below};
       // If no prior row is available, restore the raw starting position
       // before draw's ordinary visible-row alignment.
       // Do not overwrite that later reader anchor with the old offset.
@@ -219,7 +222,18 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       // Stacking lanes can replace or move the old card. Restore the same
       // reading row in the final layout, before sampling its new geometry.
       const row=anchor.key&&[...root.querySelectorAll(".team-card,.board-decision")].find(item=>marker(item)===anchor.key);
-      if(row)align(row,anchor.top);
+      if(row){
+        let top=anchor.top;
+        // When lanes come alongside each other, rows can now share space
+        // with the control left behind. Stop short of revealing it again.
+        const focus=focused();
+        if(!vertical&&focus&&(anchor.above||anchor.below)){
+          const rect=focus.getBoundingClientRect(),start=row.getBoundingClientRect().top;
+          if(anchor.above)top=Math.min(top,start-Math.ceil(rect.bottom));
+          if(anchor.below)top=Math.max(top,start-Math.floor(rect.top-innerHeight));
+        }
+        align(row,top);
+      }
     }
     const current=document.activeElement;
     if(before?.visible&&root.contains(current)&&focusMarker(current)===before.id&&!elementPlacement(current)?.full)

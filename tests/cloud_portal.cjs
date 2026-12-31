@@ -39369,6 +39369,15 @@ for(const width of [320,1180])test("Team interrupted recovery · a second outage
   assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
 });
 
+for(const width of [820,821,1180])
+test("Team Work · the first blocked owner fits a short desktop at "+width,async t=>{
+  const {p,ready,posts}=await boardDesk(t,width);
+  await p.setViewportSize({width,height:340});await ready();
+  assert.equal(await p.evaluate(()=>scrollY),0);
+  await chatTargets(p,[".decision-prompt",'[data-lane="attention"] .team-progress','[data-lane="attention"] .team-owner']);
+  assert.ok(posts.every(post=>post.op==="apps"));
+});
+
 test("Team Work · a short touch tablet keeps the blocked owner visible",async t=>{
   const {p,board,ready,posts}=await boardDesk(t,390);
   await ready();await p.setViewportSize({width:820,height:360});
@@ -40607,6 +40616,29 @@ async function teamReaderDesk(t,width,height,paged=false,options){
   };
   return {...f,lane,task,hold,refresh,screen,wheel,move,pages,time};
 }
+for(const width of [820,1180])test("Team reader · unaffected lanes keep their width as blockers clear and return at "+width,async t=>{
+  const {board,move,lane,refresh,posts}=await teamReaderDesk(t,width,340);
+  const first=board.locator('[data-lane="ready"] .team-card').first();
+  const measure=()=>first.evaluate(el=>{
+    const {width,height}=el.getBoundingClientRect();
+    return [width,height];
+  });
+  const attention=board.locator('[data-lane="attention"] .team-card');
+  const blocked=lane("attention").items[0],original={...blocked};
+  assert.equal(await attention.count(),1);
+  const before=await measure();
+  move();await refresh();
+  assert.equal(await attention.count(),0);
+  const cleared=await measure();
+  lane("working").items.pop();lane("working").count--;
+  Object.assign(blocked,original);
+  lane("attention").items.push(blocked);lane("attention").count++;
+  await refresh();
+  assert.equal(await attention.count(),1);
+  assert.deepEqual([cleared,await measure()],[before,before]);
+  assert.ok(posts.every(post=>post.op==="apps"));
+});
+
 function sameBoardReader(before,after){
   const [key,top]=before.visible[0];
   assert.ok(Math.abs(after.visible.find(v=>v[0]===key)?.[1]-top)<1,JSON.stringify({before,after}));
@@ -40710,6 +40742,24 @@ test("Team reader · resize keeps a visible target in view without reclaiming fo
   assert.ok(away.bottom<0);
   const after=await resize(other);
   assert.ok(after.bottom<=0&&after.visible.some(([key])=>away.visible.some(v=>v[0]===key)),JSON.stringify({away,after}));
+});
+
+for(const dir of ["ltr","rtl"])test("Team reader · resizing from a later lane preserves the reading row in "+dir,async t=>{
+  const {p,wheel,screen,posts}=await teamReaderDesk(t,568,300,false,{wheel:true});
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  const away=await wheel(700-(await screen()).at);
+  assert.ok(away.bottom<0&&away.visible.length>0,JSON.stringify(away));
+  await p.setViewportSize({width:1180,height:300});
+  await p.waitForSelector('#board-lanes .team-lane:first-child[data-lane="ready"]');
+  for(const settled of [false,true]){
+    if(settled){await p.clock.runFor(48);await p.waitForTimeout(175);}
+    const after=await screen();
+    assert.equal(after.focus,away.focus);
+    assert.ok(after.bottom<=0&&after.visible.some(([key])=>away.visible.some(([old])=>old===key)),JSON.stringify({away,after}));
+  }
+  await p.keyboard.press("Tab");
+  assert.notEqual((await screen()).focus,away.focus);
+  assert.ok(posts.every(post=>post.op==="apps"));
 });
 
 for(const [width,other,height,dir] of [[1180,568,340,"ltr"],[1180,390,340,"rtl"],[1180,360,400,"ltr"],[1180,720,340,"rtl"]])

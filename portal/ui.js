@@ -259,8 +259,16 @@ export function rememberPosition(box,{requireAnchor=false}={}){
 
 // Exact layout viewport and optional single reader client box. Unlike
 // elementPlacement, this does not include other ancestors or a tolerance.
+// Some WebKit classic RTL scrollports omit the left gutter from clientLeft.
+function readerClientLeft(pane,style=getComputedStyle(pane)){
+  const left=pane.clientLeft;
+  if(pane===document.scrollingElement||style.direction!=="rtl"||style.writingMode!=="horizontal-tb"||style.scrollbarGutter?.includes("both-edges"))return left;
+  const borderLeft=parseFloat(style.borderLeftWidth),borderRight=parseFloat(style.borderRightWidth);
+  const gutter=pane.offsetWidth-pane.clientWidth-borderLeft-borderRight;
+  return gutter>1&&left<=borderLeft+.5?left+Math.round(gutter):left;
+}
 export function readerBounds(pane){
-  const r=pane?.getBoundingClientRect(),top=r?r.top+pane.clientTop:0,left=r?r.left+pane.clientLeft:0;
+  const r=pane?.getBoundingClientRect(),top=r?r.top+pane.clientTop:0,left=r?r.left+readerClientLeft(pane):0;
   return {top:Math.max(0,top),bottom:Math.min(innerHeight,r?top+pane.clientHeight:innerHeight),
     left:Math.max(0,left),right:Math.min(innerWidth,r?left+pane.clientWidth:innerWidth)};
 }
@@ -282,8 +290,9 @@ export function elementPlacement(target){
     if(!parent.getClientRects().length)continue; // e.g. display:contents
     const style=getComputedStyle(parent),box=parent.getBoundingClientRect();
     if(style.overflowX!=="visible"){
-      left=Math.max(left,box.left+parent.clientLeft);
-      right=Math.min(right,box.left+parent.clientLeft+parent.clientWidth);
+      const clientLeft=readerClientLeft(parent,style);
+      left=Math.max(left,box.left+clientLeft);
+      right=Math.min(right,box.left+clientLeft+parent.clientWidth);
     }
     if(style.overflowY!=="visible"){
       top=Math.max(top,box.top+parent.clientTop);

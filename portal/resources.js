@@ -18,11 +18,18 @@ export function resourcePanel({api,visible,expires}){
   let inventory=null, resourceEpoch=0, requesting=false, concealTimer, resourceTimer, readingControl, readingRefresh;
   const refresh=$("resource-refresh"),status=$("resource-status"),help=$("report-help").querySelector(":scope > summary"),serverControl=$("server");
   const tokenFile=()=>$("inbox-token").files[0];
-  const keyInput=$("compute-key");
+  const keyInput=$("compute-key"),keyHint=$("compute-key-hint");
+  // Keep the native validity check, but show the error beside the field.
+  // The browser bubble can cover Save during subsequent edits.
+  keyInput.oninvalid=event=>{
+    if(keyInput.validity.customError){event.preventDefault();keyInput.focus();}
+  };
   function checkedTypedKey(){
     const value=keyInput.value.trim(),valid=validProviderKey(value);
-    keyInput.setCustomValidity(keyInput.value&&!valid?"Enter one provider API key with up to 1,000 characters plus optional padding.":"");
-    if(keyInput.validity.customError)keyInput.setAttribute("aria-invalid","true");else keyInput.removeAttribute("aria-invalid");
+    const hint=keyInput.value&&!valid?"Enter one provider API key with up to 1,000 characters plus optional padding.":"";
+    keyInput.setCustomValidity(hint);
+    if(hint)keyInput.setAttribute("aria-invalid","true");else keyInput.removeAttribute("aria-invalid");
+    if(keyHint.textContent!==hint)keyHint.textContent=hint;
     return valid?value:null;
   }
   const keyEditing=()=>!!keyInput.value||!!tokenFile();
@@ -135,9 +142,15 @@ export function resourcePanel({api,visible,expires}){
   }
   function syncServers(selected=$("server").value){
     const control=$("server");
-    const labels=serverLabels(inventory.servers),options=[...labels].map(([id,label])=>new Option(label,id));
-    control.replaceChildren(...options,new Option(addServerLabel,"new"));
+    const labels=[...serverLabels(inventory.servers),["new",addServerLabel]],options=control.options;
+    // A capacity report does not change a current server choice. Retain the
+    // exact native choices only while the complete projected inventory agrees.
+    if(options.length!==labels.length||labels.some(([id,label],i)=>{
+      const option=options[i];
+      return option.value!==id||option.textContent!==label||option.disabled||option.defaultSelected||option.hasAttribute("label");
+    }))control.replaceChildren(...labels.map(([id,label])=>new Option(label,id)));
     if(selected==="new"||Object.hasOwn(inventory.servers,selected))control.value=selected;
+    else control.selectedIndex=0;
   }
   const saveOrigin=target=>target?.matches("#ssh :is(input,#ssh-save):focus-visible");
   // Keyboard submission can arrive before the browser scrolls a newly

@@ -36624,8 +36624,12 @@ for(const width of [320,1180])for(const mode of ["current","same chat","no autho
    held.resolve();await action.waitFor();await p.waitForFunction(()=>!document.querySelector("#knowledge-detail .kb-actions button:nth-child(2)").disabled);
    assert.ok(await detail.getByRole("button",{name:"Copy reference"}).evaluate(e=>e===document.activeElement));
  }
- if(["withdrawn","changed source"].includes(mode)){
-   await detail.locator(".kb-feedback").getByText(mode==="withdrawn"?/no longer available/:/reference changed/).waitFor();
+ if(mode==="withdrawn"){
+   await p.locator("#knowledge-status").getByText(/no longer available/).waitFor();
+   assert.equal(await row.count(),0);assert.equal(await detail.locator(".kb-actions").count(),0);
+   assert.ok(await p.locator("#knowledge-refresh").evaluate(e=>e===document.activeElement));
+ }else if(mode==="changed source"){
+   await detail.locator(".kb-feedback").getByText(/reference changed/).waitFor();
    await action.waitFor({state:"hidden"});
  }
  if(["withdrawn","changed source","newer focus"].includes(mode)){
@@ -36804,10 +36808,12 @@ for(const mode of ["resize","stationary desktop","stationary compact","newer","r
  if(mode==="withdrawn")config.missing=true;
  held.resolve();
  if(["newer","refocus","withdrawn"].includes(mode)){
-   if(mode==="withdrawn")await status.getByText(/no longer available/).waitFor();
-   else await p.waitForFunction(()=>!document.querySelector("#knowledge-detail .kb-actions button:nth-child(2)").disabled);
+   if(mode==="withdrawn"){
+     await p.locator("#knowledge-status").getByText(/no longer available/).waitFor();
+     assert.equal(await row.count(),0);assert.equal(await detail.locator(".kb-actions").count(),0);
+   }else await p.waitForFunction(()=>!document.querySelector("#knowledge-detail .kb-actions button:nth-child(2)").disabled);
    assert.ok(await box.evaluate(e=>e.open));assert.deepEqual(targets,[]);
-   const current=mode==="newer"?detail.getByRole("button",{name:"Copy reference"}):status;
+   const current=mode==="withdrawn"?p.locator("#knowledge-refresh"):mode==="newer"?detail.getByRole("button",{name:"Copy reference"}):status;
    assert.ok(await current.evaluate(e=>e===document.activeElement));
    if(mode==="refocus"){assert.match(await status.textContent(),/Choose Message again/);assert.ok(await status.evaluate(e=>e.getBoundingClientRect().height>0));}
    assert.equal(await p.inputValue("#draft"),"Keep the original coordinator draft.");
@@ -65295,4 +65301,68 @@ test("Unconfirmed photo draft · removal consent names exact current attachment 
    assert.deepEqual(posts.filter(row=>row.op==="message"),[sent,sent]);assert.equal(posts.filter(row=>row.op==="upload").length,2);
  }
  assert.ok(posts.every(row=>["upload","message"].includes(row.op)));
+});
+
+// The author action rechecks the exact visible reference. A terminal denial
+// must retire that reference, not leave its previous body/actions readable.
+for(const width of [320,1180])for(const status of [403,409,503])for(const focus of ["pending","newer close"])
+test("Knowledge author read denial retires exact reference "+width+" "+status+" "+focus,async t=>{
+ const {p,row,item,handlers,posts,reads,terms}=await libraryDesk(t,width);
+ Object.assign(item,{version:"1",author:"eng",byline:"Sam"});
+ await p.fill("#draft","Retain current draft.");await p.locator("#draft").evaluate(e=>e.setSelectionRange(3,9,"backward"));
+ await p.locator("#top-knowledge").press("Enter");await row.waitFor();await row.locator(".kb-card").press("Enter");
+ const box=p.locator("#knowledge"),detail=p.locator("#knowledge-detail"),action=detail.getByRole("button",{name:"Message Sam",exact:true});
+ const pending=detail.locator(".kb-feedback"),refresh=p.locator("#knowledge-refresh"),close=p.locator("#knowledge-close");
+ await action.waitFor();assert.match(await detail.innerText(),/Compare both outputs/);
+ const oldRow=await row.elementHandle(),oldBody=await detail.locator(".kb-text").first().elementHandle();
+ const before=terms.filter(q=>q.item).length,chatReads=reads.filter(op=>op==="messages").length;
+ const original=handlers.knowledge,held=Promise.withResolvers(),entered=Promise.withResolvers();
+ handlers.knowledge=async(...args)=>{
+   if(args[3].has("item")){terms.push(Object.fromEntries(args[3]));entered.resolve();await held.promise;return {status,error:"Fictional unavailable"};}
+   return original(...args);
+ };
+ t.after(()=>held.resolve());
+ await action.press("Enter");await entered.promise;assert.ok(await pending.evaluate(e=>e===document.activeElement));
+ if(focus==="newer close")await close.focus();
+ held.resolve();
+ const lost=status!==503;
+ await box.getByText(lost?"This reference is no longer available.":"Couldn’t check the author. Try again.",{exact:true}).waitFor();
+ assert.equal(await oldRow.evaluate(e=>e.isConnected),!lost);assert.equal(await oldBody.evaluate(e=>e.isConnected),!lost);
+ assert.equal(await action.count(),lost?0:1);
+ if(lost){
+   assert.equal(await row.count(),0);assert.doesNotMatch(await box.innerText(),/Verify ＠Sam|Compare both outputs|Check the balance/);
+   assert.equal(await detail.locator(".kb-actions button").count(),0);assert.equal(await box.evaluate(e=>e.classList.contains("kb-selected")),false);
+ }else{assert.ok(await action.isEnabled());assert.match(await detail.innerText(),/Compare both outputs/);}
+ const target=focus==="newer close"?close:lost?refresh:action;
+ assert.ok(await target.evaluate(e=>e===document.activeElement));
+ assert.equal(terms.filter(q=>q.item).length,before+1);assert.equal(reads.filter(op=>op==="messages").length,chatReads);
+ assert.deepEqual(await p.locator("#draft").evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),["Retain current draft.",3,9,"backward"]);assert.deepEqual(posts,[]);
+});
+
+test("Knowledge author read denial preserves newer independent evidence",async t=>{
+ const {p,row,item,handlers,posts}=await libraryDesk(t,1180);
+ Object.assign(item,{version:"1",author:"eng",byline:"Sam"});
+ const other={...item,key:"method:3",title:"Independent report",summary:"Other current summary",body:"Other current body",evidence:[{title:"Independent evidence",body:"Keep this current evidence.",result:"pass",byline:"Sam",timestamp:now-10,independent:false}]};
+ const original=handlers.knowledge,held=Promise.withResolvers(),entered=Promise.withResolvers();let first=true;
+ handlers.knowledge=async(...args)=>{
+   const id=args[3].get("item");
+   if(id===other.key)return {item:other};
+   if(!id)return {items:[item,other],before:"",total:2,disputed:0};
+   if(first){first=false;return original(...args);}
+   entered.resolve();await held.promise;return {status:409,error:"No longer available"};
+ };
+ t.after(()=>held.resolve());
+ await p.locator("#close").press("Enter");await p.locator("#workspace-work").press("Enter");await p.waitForSelector("#briefing:visible");
+ await p.locator("#open-knowledge").press("Enter");
+ await row.waitFor();await row.locator(".kb-card").press("Enter");
+ const detail=p.locator("#knowledge-detail"),notice=p.locator("#knowledge-status"),action=detail.getByRole("button",{name:"Message Sam",exact:true});
+ await action.waitFor();await action.press("Enter");await entered.promise;
+ const alternate=p.locator(".kb-entry").filter({has:p.locator('[data-item="method:3"]')});
+ const evidence=alternate.getByRole("button",{name:/Evidence/});await evidence.press("Enter");
+ const body=alternate.getByText("Keep this current evidence.",{exact:true});await body.waitFor();
+ const retained=await body.elementHandle();assert.ok(await evidence.evaluate(e=>e===document.activeElement));
+ held.resolve();await notice.getByText(/no longer available/).waitFor();
+ assert.equal(await row.count(),0);assert.equal(await detail.locator(".kb-actions").count(),0);
+ assert.ok(await retained.evaluate(e=>e.isConnected));assert.ok(await evidence.evaluate(e=>e===document.activeElement));
+ assert.equal(await evidence.getAttribute("aria-expanded"),"true");assert.deepEqual(posts,[]);
 });

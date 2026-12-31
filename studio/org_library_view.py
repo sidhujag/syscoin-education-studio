@@ -220,14 +220,14 @@ def _ranker(query):
                 for field, weight in (("title", 4), ("byline", 3), ("source", 2), ("body", 1), ("example", 1)):
                     text = search.get(field,item[field])
                     if text:
+                        # A whole normalized term must also occur as a substring.
+                        # Skip tokenizing unrelated fields, but still require exact words.
+                        normalized = client_terms._normalized(text)
                         if needle is not None:
-                            # A whole normalized term must also occur as a substring.
-                            # Skip tokenizing unrelated fields, but still require the exact word.
-                            normalized = client_terms._normalized(text)
                             if needle in normalized and needle in library._projected_terms(normalized, normalized=True):
                                 score += weight
-                        else:
-                            score += weight * len(terms.intersection(library._projected_terms(text)))
+                        elif any(word in normalized for word in terms):
+                            score += weight * len(terms.intersection(library._projected_terms(normalized, normalized=True)))
             if not exact and not score and query not in title:
                 return None
         return exact, score, item["timestamp"], item["key"]

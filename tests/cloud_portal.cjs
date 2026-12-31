@@ -69070,3 +69070,29 @@ test("Knowledge · focused result stays in place through "+(retry?"retry":"appen
  assert.deepEqual(pages,[{op:"knowledge"},...Array(retry?2:1).fill({op:"knowledge",before:cursor})]);
  assert.equal(await p.inputValue("#draft"),"Keep my place.");assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const dir of ["ltr","rtl"])test("History passive channel title authored punctuation direction "+width+" "+dir,async t=>{
+ const {p,user,handlers,open,posts,reads}=await portal(t,{width});user.briefing=true;
+ const names=["مرحبا!","مرحبا!","Ready!","Ready!"];
+ const threads=names.map((title,i)=>({thread:"group:"+(i+7),title,preview:"Same post",created_at:now}));
+ handlers.briefing=()=>({items:[],retired:[],threads});
+ await open();await p.setViewportSize({width,height:640});await p.evaluate(dir=>document.documentElement.dir=dir,dir);await enterHistory(p);
+ const rows=p.locator("#conversations [role=button][data-thread]");await rows.nth(3).waitFor();const observed=[];
+ for(const [i,item] of threads.entries()){
+  const row=rows.nth(i),head=row.locator("strong"),title=item.title,mark="Channel #"+item.thread.slice(6);await head.scrollIntoViewIfNeeded();
+  const glyphs=await head.evaluate((e,{title,mark})=>{
+    function find(value){const w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n;while(n=w.nextNode())if(n.data.includes(value))return {n,at:n.data.indexOf(value)};}
+    function rect(part,start,end){const r=document.createRange();r.setStart(part.n,part.at+start);r.setEnd(part.n,part.at+end);return r.getBoundingClientRect();}
+    const a=find(title),b=find(mark);if(!a||!b)return null;
+    const word=rect(a,0,title.length-1),punct=rect(a,title.length-1,title.length);
+    const hit=[word,punct].every(r=>r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+    const letters=[];for(let j=0;j<mark.length;j++){const r=rect(b,j,j+1);if(mark[j]!==" ")letters.push(r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));}
+    return {word:{left:word.left,right:word.right,top:word.top},punct:{left:punct.left,right:punct.right,top:punct.top},hit,letters};
+  },{title,mark});
+  const expected="# "+title+" · "+mark,text=await head.textContent(),ax=(await row.ariaSnapshot()).split("\n")[0];assert.equal(text,expected);assert.ok(ax.includes(expected));
+  observed.push({thread:item.thread,authored:i<2?"rtl":"ltr",glyphs,text,ax});
+ }
+ console.log("HISTORY_CHANNEL_TITLE_DIRECTION",JSON.stringify({width,dir,observed}));
+ assert.equal(new Set(observed.map(x=>x.ax)).size,4);assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="conversation").length,0);
+ assert.ok(observed.every(({glyphs:g,authored})=>g?.hit&&g.word.top===g.punct.top&&(authored==="rtl"?g.punct.right<=g.word.left+.5:g.punct.left>=g.word.right-.5)&&g.letters.length>=9&&g.letters.every(Boolean)),JSON.stringify(observed));
+});

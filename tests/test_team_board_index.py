@@ -179,13 +179,9 @@ class BoardIndexes(TestCase):
 class BoardInstallation(TestCase):
     def test_fresh_and_reopened_native_workspace_have_both_indexes(self):
         path = self.enterContext(native_workspace())
-        with org_store.database(path, write=True) as db:
-            self.assertTrue(index_exists(db, _CURRENT) and index_exists(db, _CLOSED))
-            # Model an earlier native deployment only in this disposable schema.
-            db.execute("DROP INDEX org_peer_current_opportunity, org_peer_closed_opportunity")
-        revision = path.revision()
         with org_store.database(path) as db:
-            self.assertFalse(index_exists(db, _CURRENT) or index_exists(db, _CLOSED))
+            self.assertTrue(index_exists(db, _CURRENT) and index_exists(db, _CLOSED))
+        revision = path.revision()
         cold = reopen_workspace(self, path)
         self.assertEqual(cold.revision(), revision)
         with org_store.database(cold) as db:

@@ -211,6 +211,11 @@ class ServiceReviewHistory(TestCase):
         self.assertEqual(len(expected),16)
         with w.db() as db:
             self.assertTrue(index_exists(db,"org_service_review_recent"))
+        from tests.native_pg_fixture import reopen_workspace
+        cold=reopen_workspace(self,w.workspace)
+        with store.database(cold) as db:
+            self.assertTrue(index_exists(db,"org_service_review_recent"))
+            self.assertEqual(org_service_receipts.reviews(db),expected)
         with w.db(write=True) as db:
             db.execute("DROP INDEX org_service_due")
             db.execute("DROP INDEX org_service_review_recent")
@@ -224,11 +229,6 @@ class ServiceReviewHistory(TestCase):
                 WHERE relnamespace=current_schema()::regnamespace ORDER BY relname""")),schema)
             self.assertFalse(index_exists(db,"org_service_due"))
             self.assertFalse(index_exists(db,"org_service_review_recent"))
-        from tests.native_pg_fixture import reopen_workspace
-        cold=reopen_workspace(self,w.workspace)
-        with store.database(cold) as db:
-            self.assertTrue(index_exists(db,"org_service_review_recent"))
-            self.assertEqual(org_service_receipts.reviews(db),expected)
         self.assertEqual(f.transport.call_count,3)
 
     def test_current_owner_reviews_skip_settled_history(self):

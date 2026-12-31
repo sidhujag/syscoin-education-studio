@@ -917,7 +917,7 @@ for(const width of [320,1180])for(const [dir,rtl,value] of [["rtl",false,"Result
   const data=shape==="facts"?{observation:value,nested:{count:5}}:shape==="list"?[value,"neutral"]:{columns:["Finding","Count"],rows:[[value,5]]},p=await mount(t,width,{summary:"Fictional measurements",data});
   await p.evaluate(dir=>document.documentElement.dir=dir,dir);
   const field=p.locator(shape==="facts"?".ap-result>.ap-values>dd":shape==="list"?".ap-result>.ap-items>li":".ap-result tbody td").first();await field.scrollIntoViewIfNeeded();
-  const geometry=await field.evaluate(el=>{const n=el.firstChild,rx=i=>{const r=new Range();r.setStart(n,i);r.setEnd(n,i+1);const a=r.getBoundingClientRect();return {x:a.x,width:a.width,top:a.top,height:a.height,hit:el.contains(document.elementFromPoint(a.x+a.width/2,a.y+a.height/2))}};return {value:el.textContent,first:rx(0),last:rx(n.length-1),bidi:getComputedStyle(el).unicodeBidi,align:getComputedStyle(el).textAlign,dir:getComputedStyle(el.closest("tr")||el).direction,textDir:getComputedStyle(el).direction}});
+  const geometry=await field.evaluate(el=>{const text=el.querySelector(":scope > .ap-item-text")||el,n=text.firstChild,rx=i=>{const r=new Range();r.setStart(n,i);r.setEnd(n,i+1);const a=r.getBoundingClientRect();return {x:a.x,width:a.width,top:a.top,height:a.height,hit:el.contains(document.elementFromPoint(a.x+a.width/2,a.y+a.height/2))}};return {value:el.textContent,first:rx(0),last:rx(n.length-1),bidi:getComputedStyle(text).unicodeBidi,align:getComputedStyle(el).textAlign,dir:getComputedStyle(el.closest("tr")||el).direction,textDir:getComputedStyle(text).direction}});
   assert.equal(geometry.value,value);assert.equal(geometry.dir,dir);
   if(shape==="table")assert.equal(geometry.textDir,rtl?"rtl":"ltr");
   assert.equal(geometry.align,shape==="table"&&dir==="rtl"?"right":"left");
@@ -934,13 +934,13 @@ test("Scalar result physical alignment · "+[dir,value,shape].join(" "),async t=
  const field=p.locator(shape==="facts"?".ap-result>.ap-values>dd":shape==="list"?".ap-result>.ap-items>li":".ap-result tbody td").first();
  await field.scrollIntoViewIfNeeded();
  const observed=await field.evaluate(el=>{
-  const n=el.firstChild;
+  const text=el.querySelector(":scope > .ap-item-text")||el,n=text.firstChild;
   function read(){const b=el.getBoundingClientRect(),style=getComputedStyle(el),glyphs=[];
    for(let i=0;i<n.length;i++){if(/\s/u.test(n.data[i]))continue;const q=new Range();q.setStart(n,i);q.setEnd(n,i+1);const rs=[...q.getClientRects()].filter(r=>r.width>0&&r.height>0);if(rs.length!==1)throw Error("Missing glyph");glyphs.push(rs[0]);}
    const first=glyphs[0],last=glyphs.at(-1),left=Math.min(...glyphs.map(r=>r.left))-b.left-parseFloat(style.paddingLeft)-parseFloat(style.borderLeftWidth),right=b.right-parseFloat(style.paddingRight)-parseFloat(style.borderRightWidth)-Math.max(...glyphs.map(r=>r.right));
-   return {left,right,align:style.textAlign,bidi:style.unicodeBidi,first:first.left,last:last.left,one:glyphs.every(g=>Math.abs(g.top-first.top)<1),hit:glyphs.every(g=>el.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)))};
+   return {left,right,align:style.textAlign,bidi:getComputedStyle(text).unicodeBidi,first:first.left,last:last.left,one:glyphs.every(g=>Math.abs(g.top-first.top)<1),hit:glyphs.every(g=>el.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)))};
   }
-  const actual=read(),previous=el.getAttribute("dir");el.removeAttribute("dir");el.style.unicodeBidi="normal";const old=read();if(previous!==null)el.dir=previous;el.style.removeProperty("unicode-bidi");return {actual,old,restored:read()};
+  const actual=read(),previous=text.getAttribute("dir");text.removeAttribute("dir");text.style.unicodeBidi="normal";const old=read();if(previous!==null)text.dir=previous;text.style.removeProperty("unicode-bidi");return {actual,old,restored:read()};
  });
  console.log("SCALAR_HOST_ALIGNMENT",JSON.stringify({shape,dir,value,observed}));
  assert.ok(observed.actual.one&&observed.actual.hit&&observed.old.one&&observed.old.hit,JSON.stringify(observed));
@@ -961,18 +961,18 @@ for(const shape of ["facts","list","table"])test("Scalar result exact signed and
  for(let i=0;i<values.length;i++){
   const field=fields.nth(i);await field.scrollIntoViewIfNeeded();
   const observed=await field.evaluate(el=>{
-   const n=el.firstChild;
+   const text=el.querySelector(":scope > .ap-item-text")||el,n=text.firstChild;
    function order(){const glyphs=[];for(let i=0;i<n.length;i++){const q=new Range();q.setStart(n,i);q.setEnd(n,i+1);const rs=[...q.getClientRects()].filter(r=>r.width>0&&r.height>0);if(rs.length!==1)throw Error("Missing glyph");glyphs.push({i,x:rs[0].x,y:rs[0].y});}
     if(!glyphs.every(g=>Math.abs(g.y-glyphs[0].y)<1))throw Error("Unexpected wrap");
     return glyphs.sort((a,b)=>a.x-b.x).map(g=>n.data[g.i]).join("");
    }
-   const actual=order(),previous=el.getAttribute("dir");el.removeAttribute("dir");el.style.unicodeBidi="normal";const old=order();el.dir="ltr";const reference=order();
-   if(previous===null)el.removeAttribute("dir");else el.dir=previous;
-   el.style.removeProperty("unicode-bidi");
+   const actual=order(),previous=text.getAttribute("dir");text.removeAttribute("dir");text.style.unicodeBidi="normal";const old=order();text.dir="ltr";text.style.unicodeBidi="isolate";const reference=order();
+   if(previous===null)text.removeAttribute("dir");else text.dir=previous;
+   text.style.removeProperty("unicode-bidi");
    return {text:n.data,actual,old,reference,restored:order()};
   });
   console.log("SCALAR_SIGNED_OPAQUE",JSON.stringify({shape,value:values[i],observed}));
-  assert.equal(observed.text,String(values[i]));assert.equal(observed.actual,observed.reference);assert.equal(observed.restored,observed.actual);
+  assert.equal(observed.text,String(values[i]));assert.equal(observed.actual,String(values[i]));assert.equal(observed.actual,observed.reference);assert.equal(observed.restored,observed.actual);
  }
  await p.locator(".ap-json summary").click();assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
 });

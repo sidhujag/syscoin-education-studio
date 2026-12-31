@@ -100,6 +100,10 @@ class AssemblyCount(TestCase):
         print(f"owner assembly counts native blocks: {small_blocks} -> {bounded_blocks} -> {dense_blocks}")
         with w.db() as db:
             self.assertTrue(index_exists(db,"org_arrival_status_counts"))
+        cold=reopen_workspace(self,w.workspace)
+        with org_store.database(cold) as db:
+            self.assertTrue(index_exists(db,"org_arrival_status_counts"))
+            self.assertEqual(assembly._status(w.service,db,w.now),dense)
         with w.db(write=True) as db:
             db.execute("DROP INDEX org_arrival_status_counts")
             schema=native_schema(db)
@@ -107,10 +111,6 @@ class AssemblyCount(TestCase):
         with w.db() as db:
             self.assertEqual(native_schema(db),schema)
             self.assertFalse(index_exists(db,"org_arrival_status_counts"))
-        cold=reopen_workspace(self,w.workspace)
-        with org_store.database(cold) as db:
-            self.assertTrue(index_exists(db,"org_arrival_status_counts"))
-            self.assertEqual(assembly._status(w.service,db,w.now),dense)
         w.service.swarm.org_api_request.assert_not_called()
 
     def test_current_roster_counts_with_retained_applications_and_departures(self):

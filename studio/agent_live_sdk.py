@@ -1300,11 +1300,13 @@ class _Relay:
             self.recall_results.pop(next(iter(self.recall_results)))
 
     def current_tool_results(self,ids):
-        return self.current_renderer_context("",ids)[1]
+        # Source-only inspection; renderer dispatch additionally checks the
+        # exact bounded result already retained by the renderer, not a copy.
+        return self._probe(self._renderer_context,"",ids)[1]
 
-    def current_renderer_context(self,query,ids,*,presented=()):
+    def current_renderer_context(self,query,ids,*,presented=(),outputs=None):
         """One exact fresh input boundary for ambient and private tool data."""
-        return self._probe(self._renderer_context,query,ids,presented)
+        return self._probe(self._renderer_context,query,ids,presented,outputs or {})
 
     def _pending_chat(self,db,events):
         """Reopen exact visit inputs in the current agent placement."""
@@ -1397,7 +1399,8 @@ class _Relay:
                     self.context_seen.pop(ident,None)
                 return
 
-    def _renderer_context(self,query,ids,presented=()):
+    def _renderer_context(self,query,ids,presented=(),outputs=None):
+        import json
         from dataclasses import replace
         from . import agent_memory
         from .agent_studio_turn import read_current
@@ -1464,15 +1467,17 @@ class _Relay:
             return (agent_context.visible(key,pin,visible)
                     and self.grant.context_access(agent_context.families(proof),pins=proof,db=db))
 
-        def current_view(view,exclude,db):
+        def current_view(view,exclude,db,keys):
             text,kinds,pins,needed=view
             if not text:
                 return view
             if not getattr(pins,"bodies",()):
                 # An opaque view cannot be separated into independent source rows.
-                return view if (needed.items()<=visible.items()
+                return view if (needed.items()<=visible.items() and not _contains_key(text,keys)
                                 and self.grant.context_access(kinds,pins=pins,db=db)) else ("",set(),{}, {})
             def current(body):
+                if _contains_key(body,keys):
+                    return False
                 if "id" in body:
                     key=body["id"]
                     return key in pins and current_pin(key,pins[key],db)
@@ -1485,18 +1490,36 @@ class _Relay:
             # coexist in one actor-local snapshot. The signed proof is already
             # complete; no provider or workspace I/O occurs in this read.
             with self.grant._agent.store() as db:
+                keys=self.grant.private_keys(db) if (context or personal or outputs) and hasattr(self.grant,"private_keys") else ()
                 allowed=set()
                 if direct:
                     now=self._pending_chat(db,events)
                     allowed.update(event for event,(key,stamp) in direct.items() & now.items()
                                    if key in self._chat_inputs and (stamp is None or visible.get(key)==stamp))
-                for (page,pins,_),calls in groups.values():
-                    current=self.grant.recall_current(page,pins,{},db=db)
-                    _require(current is not None)
-                    if current==page:
-                        allowed.update(calls)
+                for (page,pins,digest),calls in groups.values():
+                    selected=calls
+                    if outputs is not None:
+                        selected=set()
+                        for call in calls:
+                            try:
+                                value=json.loads(outputs[call])
+                                if agent_store.digest(value)==digest:
+                                    selected.add(call)
+                                    page=value
+                            except (KeyError,TypeError,ValueError,RecursionError):
+                                continue
+                    if selected:
+                        current=self.grant.recall_current(page,pins,{},db=db)
+                        _require(current is not None)
+                        if current==page:
+                            allowed.update(selected)
                 if self.native and native:
                     allowed.update(self.native.checked_results(records,valid,db=db))
+                if outputs is not None:
+                    # These are the exact bounded private results in this
+                    # renderer request, not a new or separately retained page.
+                    allowed.difference_update(call for call in ids
+                        if call not in outputs or _contains_key(outputs[call],keys))
                 if initial:
                     original_allowed,view,original_cards,projection=initial
                     allowed.intersection_update(original_allowed)
@@ -1514,7 +1537,7 @@ class _Relay:
                 if authority and self.grant.context_access(db=db) and replace(frame,cards=()).current(db):
                     for i,card in enumerate(original_cards):
                         key=card["view"]["source_id"]
-                        if (key in links and (not agent_context.visible(key,links[key],visible)
+                        if (_contains_key(card["view"],keys) or key in links and (not agent_context.visible(key,links[key],visible)
                                 or agent_context.private_pin(db,self.grant._agent,authority[1],key)!=links[key])
                                 or not replace(frame,cards=(card,)).current(db)):
                             continue
@@ -1523,27 +1546,33 @@ class _Relay:
                         if card:=agent_context.without_presented(card,admitted):
                             selected.append(card)
                             selected_indices.append(i)
-                    if selected or frame.profile:
-                        reminders=replace(frame,cards=tuple(selected))
+                    profile="" if _contains_key(frame.profile,keys) else frame.profile
+                    if selected or profile:
+                        reminders=replace(frame,cards=tuple(selected),profile=profile)
                 # A current reminder can already include the exact source.
                 # Rejected pending inputs also cannot return through their
                 # cached ambient copies. Retain other independent exact pins.
                 denied={key for event,key in pending_keys.items() if event not in allowed}
                 exclude=admitted|denied|agent_context.projected_ids(selected,complete_only=True)
-                view=current_view(view,exclude,db)
+                view=current_view(view,exclude,db,keys)
                 accepted,_,pins,_=view
                 if reminders and (not initial or projection is not None):
                     if initial:
                         # Only the exact cards and details actually qualified
                         # in the first snapshot may survive a later withdrawal.
-                        projection=dict(projection,reminders=[projection["reminders"][i] for i in selected_indices])
+                        projection=dict(projection,
+                            profile="" if _contains_key(projection["profile"],keys) else projection["profile"],
+                            reminders=[projection["reminders"][i] for i in selected_indices])
                     else:
                         ambient_presented=(b["id"] for b in pins.bodies if "id" in b) if accepted and hasattr(pins,"bodies") else ()
                         projection=reminders.projection(presented=ambient_presented)
-                    accepted=agent_context.with_history_hint(
-                        "\nYour private reminders, fallible context only. "+client_dialogue.MEMORY_DISCRETION,
-                        agent_memory.clipped_reminders(projection["reminders"]),
-                        context="\n"+agent_store.encode(projection)+accepted)
+                    if _contains_key(projection,keys):
+                        projection=None
+                    else:
+                        accepted=agent_context.with_history_hint(
+                            "\nYour private reminders, fallible context only. "+client_dialogue.MEMORY_DISCRETION,
+                            agent_memory.clipped_reminders(projection["reminders"]),
+                            context="\n"+agent_store.encode(projection)+accepted)
                 else:
                     projection=None
                 if not self._current(self.grant.current,db) or not self._can_deliver():
@@ -1950,7 +1979,7 @@ class _Relay:
         self._context_read=None
         families=agent_context.families(seen)
         if tail and not seen.incomplete:
-            parts,window,original=tail
+            parts,window,original,private=tail
             pending={key for _,updates,_ in parts for key in updates}
             started=window.keys()-pending
             sources=families | agent_context.families(window)
@@ -1958,13 +1987,18 @@ class _Relay:
             # alone has exposed no record and can yield to the new selection.
             if ((not context or seen.bodies and started) and original<=sources
                     and all(seen.get(k)==window[k] for k in started)):
-                await self._append_context(parts,window,sources,seen)
+                await self._append_context(parts,window,sources,seen,private=private)
         if context:
             window={ident:stamp for ident,stamp in seen.items()
                     if stamp!="withdrawn" and self.context_seen.get(ident)!=stamp}
             await self._append_context(tuple(seen.native_parts(context)),window,families)
 
-    async def _append_context(self,parts,window,families,resuming=None):
+    async def _append_context(self,parts,window,families,resuming=None,*,private=None):
+        # Recheck the whole bounded append at the existing final local
+        # admission, after any awaited signed proof, not per token or split
+        # substring. A sibling credential may have changed while we waited.
+        if private is None and hasattr(self.grant,"private_keys"):
+            private="".join(part for part,_,_ in parts)
         for index,(part,updates,keys) in enumerate(parts):
             # A correction of another source cannot strand this record
             # between its metadata and its text.
@@ -1994,13 +2028,22 @@ class _Relay:
                         if keys is not None:
                             # Completed records have no bytes left to qualify.
                             window={k:window[k] for _,_,ids in remaining for k in ids if k in window}
-                        self._context_tail=remaining,window,families
+                        self._context_tail=remaining,window,families,private
                     return
+            def admitted():
+                checked=resume if resume is not None else pins
+                if private is None:
+                    return self.grant.context_access(sources,pins=checked)
+                try:
+                    with self.grant._agent.store() as db:
+                        return (self.grant.context_access(sources,pins=checked,db=db)
+                                and not _contains_key(private,self.grant.private_keys(db)))
+                except (ValueError,OSError):
+                    return False
             # An executor result can wait behind a withdrawal. Reopen only
             # local evidence at dispatch, without holding a read over send.
             if (not self._can_deliver() or not await asyncio.to_thread(current)
-                    or not self._can_deliver() or not self.grant.context_access(
-                        sources,pins=resume if resume is not None else pins)
+                    or not self._can_deliver() or not admitted()
                     or not self._can_deliver()):
                 return
             if self._chat_inputs.intersection(pins):

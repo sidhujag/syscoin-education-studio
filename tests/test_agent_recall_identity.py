@@ -148,7 +148,7 @@ class ConversationIdentity(TestCase):
             _anam=None,current=lambda db=None:True,source_snapshot=lambda batch,checks:({key:current["body_stamp"]},set()))
         grant.turn_reminders=MethodType(agent_live.Grant.turn_reminders,grant)
         grant.context_access=MethodType(agent_live.Grant.context_access,grant)
-        with patch.object(agent_live,"_source",return_value=(None,())):
+        with patch.object(agent_live,"_private_keys",return_value=()):
             for channel in ("private","meet"):
                 grant.context=channel
                 relay=agent_live_sdk._Relay(grant,None,None,set(),"local")
@@ -180,7 +180,7 @@ class ConversationIdentity(TestCase):
             _record=seat,_anam=None,current=lambda db=None:True,source_snapshot=lambda batch,checks:(verified,set()))
         grant.turn_reminders=MethodType(agent_live.Grant.turn_reminders,grant)
         grant.context_access=MethodType(agent_live.Grant.context_access,grant)
-        with patch.object(agent_live,"_source",return_value=(None,())):
+        with patch.object(agent_live,"_private_keys",return_value=()):
             for channel in ("private","meet"):
                 with self.subTest(channel=channel):
                     grant.context=channel
@@ -239,7 +239,7 @@ class ConversationIdentity(TestCase):
         grant.turn_reminders=MethodType(agent_live.Grant.turn_reminders,grant)
         relay=agent_live_sdk._Relay(grant,None,None,set(),"local")
         relay.renderer_context=original
-        with patch.object(agent_live,"_source",return_value=(None,())):
+        with patch.object(agent_live,"_private_keys",return_value=()):
             denied.add(first)
             prompt,_,admit=relay._renderer_context("",set())
             self.assertEqual(admit()[0],prompt)
@@ -383,7 +383,7 @@ class ConversationIdentity(TestCase):
                     check(captured[2],False)
                     self.assertEqual(pending.call_count,before)
 
-        with patch.object(agent_live,"_source",return_value=(None,())):
+        with patch.object(agent_live,"_private_keys",return_value=()):
             for channel in ("private","meet"):
                 for count,size,expected in ((94,8,True),(95,8,False),(34,1775,True),(35,1775,False)):
                     with self.subTest(channel=channel,count=count,size=size):
@@ -511,7 +511,7 @@ class ConversationIdentity(TestCase):
             self.assertEqual(admitted["content"],"[Call context] "+text)
             self.assertTrue(admitted["_chat_complete"])
 
-        with patch.object(agent_live,"_source",return_value=(None,())), \
+        with patch.object(agent_live,"_private_keys",return_value=()), \
              patch.object(wire,"https",return_value=exchange):
             for channel in ("private","meet"):
                 with self.subTest(channel=channel):
@@ -647,7 +647,7 @@ class ConversationIdentity(TestCase):
                 self.assertNotIn(text,captured[1]["instructions"])
                 self.assertIn("corrected or withdrawn",captured[1]["instructions"])
 
-        with patch.object(agent_live,"_source",return_value=(None,())), \
+        with patch.object(agent_live,"_private_keys",return_value=()), \
              patch.object(wire,"https",return_value=exchange):
             for channel in ("private","meet"):
                 for count,size,visible in ((94,8,True),(95,8,False),(34,1775,True),(35,1775,False)):

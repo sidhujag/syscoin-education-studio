@@ -289,7 +289,7 @@
 .ap-values dt{color:var(--ap-note)}
 .ap-values dt.ap-exact-key{white-space:pre-wrap}
 .ap-values dd,.ap-items li{margin:0;white-space:pre-wrap;font-variant-numeric:tabular-nums}
-.ap-result :is(.ap-values dd,.ap-items li,.ap-table td):not(:has(>*)){unicode-bidi:plaintext}
+.ap-result :is(.ap-values dd,ul.ap-items li,.ap-table td):not(:has(>*)){unicode-bidi:plaintext}
 /* Keep authored scalar order without shifting a table cell to the other
    physical edge of its original column. */
 .ap-result .ap-table tr:dir(ltr)>td{text-align:left}
@@ -316,6 +316,9 @@
 .ap-table tr:nth-child(even) td{background:#192a24}
 .ap-table:focus-visible{outline:2px solid var(--ap-accent);outline-offset:2px}
 .ap-items,.ap-records{margin:0;padding:0 0 0 16px;font-size:14px}
+/* Keep unordered markers in the logical reading gutter at enlarged sizes. */
+ul.ap-items{padding-inline:max(16px,1em) 0}
+.ap-result ul.ap-items>li>.ap-item-text{unicode-bidi:plaintext}
 /* Native ordered markers grow with text; reserve a logical reading gutter. */
 ol.ap-items{padding-inline:max(16px,1.5em) 0}
 .ap-plot{display:flex;align-items:stretch;gap:8px;margin-block:8px;container-type:inline-size}
@@ -329,6 +332,8 @@ ol.ap-items{padding-inline:max(16px,1.5em) 0}
 /* Give a seven-character signed decimal room at large type while longer
    extrema retain the half-width chart budget at ordinary enlarged sizes. */
 .ap-range>span{max-width:max(34cqi,min(50cqi,10ch),min(60cqi,7ch))}
+/* Signed numeric strings retain their sign and exponent order in RTL chrome. */
+.ap-range>span,.ap-series ol.ap-items>li{direction:ltr;unicode-bidi:isolate}
 .ap-range:has(:only-child){justify-content:center}
 :is(#participant-home,.ap-panel,.ap-card) .ap-plot svg{
   flex:1;min-width:0;align-self:center;height:clamp(72px,20cqh,110px);color:var(--ap-accent);stroke:none;overflow:visible;

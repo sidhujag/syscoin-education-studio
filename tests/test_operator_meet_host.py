@@ -29,15 +29,22 @@ class OperatorMeet(TestCase):
             return_value=("f"*64,"a"*64,"example.invalid","test-user","host-pin","test-key")))
         self.owner = Item(role="owner")
         self.auth = Mock(return_value=self.owner)
+        self.session = "session"
+        def confirm(token,expected,pg,*,fresh=True):
+            from psycopg.pq import TransactionStatus
+            self.assertIs(self.pool.local.connection,pg)
+            self.assertFalse(pg.autocommit)
+            self.assertEqual(pg.info.transaction_status,TransactionStatus.INTRANS)
+            return token==self.session and self.auth(token,fresh=fresh)==expected
         self.config = Item(deployment="release-one", google_id="account", owner="owner@example.invalid",
                            encryption=ROOT)
         self.service = Item(config=self.config, calendar_reader=Item(reader="calendar", provider="provider"),
                             swarm=Item(db_path=workspace),
-                            pool=p, identity=Item(validate=self.auth))
+                            pool=p, identity=Item(validate=self.auth,confirm_owner_commit=confirm))
 
     def handle(self, data=None):
         return cloud.Service.handle(self.service, "meet-host" if data is None else "set-meet-host",
-                                    data or {}, "session", "", "")
+                                    data or {}, self.session, "", "")
 
     def choose(self, slot="operator"):
         view = json.loads(self.handle().body)
@@ -110,6 +117,84 @@ class OperatorMeet(TestCase):
         self.auth.side_effect = [self.owner,self.owner,None]
         self.assertEqual(self.handle(proposed).status_code,428)
         self.assertIsNone(meet.current(self.service))
+
+    def _current_owner_session(self,identity,*,stale=False):
+        now=self.clock
+        with patch.object(identity,"_claims",return_value=(self.config.owner,"synthetic-owner",now,now+3600)):
+            self.session,user=identity.login("fixture",identity.nonce())
+        if stale:
+            with self.pool.connection() as pg:
+                pg.execute("UPDATE studio_auth_sessions SET fresh_until=0")
+            self.assertIsNone(identity.validate(self.session,fresh=True))
+            self.assertIsNotNone(identity.validate(self.session))
+        return user
+
+    def _owner_final_binding(self,*,disabling):
+        from concurrent.futures import ThreadPoolExecutor
+        from psycopg.pq import TransactionStatus
+        from studio import cloud_identity
+
+        self.config.google_id="fixture.apps.googleusercontent.com"
+        identity=cloud_identity.Identity(self.config.google_id,self.config.owner,[],pool=self.pool,
+                                        clock=lambda:self.clock)
+        self.service.identity=identity
+        self._current_owner_session(identity)
+        if disabling:
+            binding,_=self.connect()
+            meet.observed(self.service,binding,"connected")
+            self._current_owner_session(identity,stale=True)
+            data=dict(action="disable",revision=1)
+        else:
+            data=self.choose()
+
+        token=self.session
+        def saved():
+            return (self.row("SELECT * FROM studio_meet_host WHERE id=1"),
+                    self.row("SELECT * FROM studio_calendar_check WHERE id=1"))
+        before=saved()
+        current=meet.current(self.service)
+        original=meet._view
+        observed=[]
+        def revoke_after_view(service,pg,cipher):
+            result=original(service,pg,cipher)
+            self.assertIs(self.pool.local.connection,pg)
+            self.assertEqual(pg.info.transaction_status,TransactionStatus.INTRANS)
+            self.assertFalse(pg.autocommit)
+            host=pg.execute("SELECT * FROM studio_meet_host WHERE id=1").fetchone()
+            calendar=pg.execute("SELECT * FROM studio_calendar_check WHERE id=1").fetchone()
+            self.assertEqual((result["revision"],result["slot"]),
+                             (data["revision"]+1,"" if disabling else "operator"))
+            self.assertEqual(host[1],data["revision"]+1)
+            if disabling:
+                self.assertFalse(calendar[-1])
+            observed.append((host,calendar))
+            with ThreadPoolExecutor(1) as worker:
+                worker.submit(identity.logout,token).result(timeout=5)
+            self.assertIsNone(identity.validate(token))
+            return result
+
+        with patch.object(meet,"_view",side_effect=revoke_after_view):
+            reply=self.handle(data)
+        self.assertEqual(len(observed),1)
+        self.assertIsNone(identity.validate(token))
+        if reply.status_code==200:
+            self.assertEqual(saved(),observed[0])
+            self.assertNotEqual(saved(),before)
+            self.fail("Meet host binding committed after the exact owner session was revoked.")
+        self.assertEqual(reply.status_code,428,reply.body)
+        self.assertEqual(saved(),before)
+        self.assertEqual(meet.current(self.service),current)
+        self._current_owner_session(identity,stale=disabling)
+        result=json.loads(self.handle(data).body)
+        self.assertEqual((result["revision"],result["slot"]),
+                         (data["revision"]+1,"" if disabling else "operator"))
+        self.assertEqual(meet.current(self.service) is None,disabling)
+
+    def test_owner_auto_cannot_commit_after_final_session_read(self):
+        self._owner_final_binding(disabling=False)
+
+    def test_owner_disable_cannot_commit_after_final_session_read(self):
+        self._owner_final_binding(disabling=True)
 
     def test_preview_is_exact_and_no_api_route_override(self):
         proposed = self.choose()

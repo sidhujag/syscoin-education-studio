@@ -173,9 +173,10 @@
 <div id="invite-suggestions" hidden>
 <label for="invite-proposal">Coordinator’s suggestions</label>
 <div class="invite-entry">
-<select id="invite-proposal" aria-describedby="invite-reason"></select>
+<div class="invite-choice"><select id="invite-proposal" aria-describedby="invite-reason"></select></div>
 <button type="button" id="dismiss-proposal" hidden>Dismiss suggestion</button>
 </div>
+<p id="invite-selected-role" dir="auto" aria-hidden="true" hidden></p>
 <p id="invite-reason"></p>
 </div>
 <form id="email-invite" autocomplete="off" hidden>

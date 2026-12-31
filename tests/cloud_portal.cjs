@@ -62598,8 +62598,17 @@ for(const width of [320,1180])for(const mode of ["matching captions","ordinary s
    for(let i=1;i<ids.length;i++){await p.keyboard.press("Tab");assert.ok(await links.nth(i).evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));}
    await p.keyboard.press("Shift+Tab");assert.ok(await links.nth(ids.length-2).evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
  }else assert.ok(await links.first().evaluate(el=>el===document.activeElement));
- const context=await links.evaluateAll(es=>es.map(el=>({article:el.closest("article").innerText,articleName:el.closest("article").getAttribute("aria-label"),desc:el.getAttribute("aria-describedby"),title:el.title})));
- assert.ok(context.every(x=>x.article===context[0].article&&!x.articleName&&!x.desc&&!x.title));
+ const context=await links.evaluateAll(es=>es.map(el=>{
+   const article=el.closest("article"),byline=article.querySelector("small");
+   return {article:article.innerText,byline:byline.innerText,other:[...article.children].filter(n=>n!==byline).map(n=>n.innerText),
+     articleName:article.getAttribute("aria-label"),desc:el.getAttribute("aria-describedby"),title:el.title};
+ }));
+ assert.equal(new Set(context.map(x=>x.article)).size,ids.length);
+ for(const [i,x] of context.entries()){
+   assert.equal(x.byline,"Sam · Submission #"+ids[i]+" · v2");
+   assert.deepEqual(x.other,context[0].other);
+   assert.ok(!x.articleName&&!x.desc&&!x.title);
+ }
  const native=[];
  if(p.context().browser().browserType().name()==="chromium"){
    const cdp=await p.context().newCDPSession(p);const {root:doc}=await cdp.send("DOM.getDocument");
@@ -65219,29 +65228,60 @@ for(const width of [320,1180])test("Work submissions · exact visible source ide
  await open();await p.click("#workspace-work");
  const root=p.locator("#directory-work"),card=root.locator(".task-card");await card.waitFor();await card.focus();await p.keyboard.press("Enter");
  const links=root.locator("article.task-update a.citation");await links.nth(2).waitFor();
- const actual=await links.evaluateAll(rows=>rows.map(el=>({text:el.textContent,name:el.ariaLabel,href:el.href,marker:el.querySelector("bdi")?.textContent??null,key:el.dataset.workControl})));
+ const actual=await links.evaluateAll(rows=>rows.map(el=>({text:el.textContent,name:el.ariaLabel,href:el.href,marker:el.closest("article").querySelector("small bdi")?.textContent??null,key:el.dataset.workControl})));
  console.log("WORK_SUBMISSION_EXACT_SOURCE",JSON.stringify({width,actual}));
- assert.deepEqual(actual,outputs.map((out,i)=>{
+ assert.deepEqual(actual,outputs.map(out=>{
    const exact="Submission #"+out.id+" · v"+out.version,label="Open source · example.invalid";
-   return {text:label+(i<2?" · "+exact:""),name:exact+" · "+label,href:out.source,marker:i<2?exact:null,key:"detail:source:"+JSON.stringify([out.id,out.version,out.source])};
+   return {text:label,name:exact+" · "+label,href:out.source,marker:exact,key:"detail:source:"+JSON.stringify([out.id,out.version,out.source])};
  }));
  for(const [i,out] of outputs.entries()){
    const link=links.nth(i);await link.focus();assert.ok(await link.evaluate(e=>e===document.activeElement));
    assert.equal(await link.getAttribute("href"),out.source);
-   if(i<2){
-     const marker=link.locator("bdi");assert.ok(await marker.isVisible());assert.equal(await marker.getAttribute("dir"),"ltr");
-     await marker.scrollIntoViewIfNeeded();
-     assert.ok(await marker.evaluate(e=>{
-       const n=e.firstChild,range=new Range();
-       for(let i=0;i<n.length;i++){
-         if(/\s/.test(n.data[i]))continue;
-         range.setStart(n,i);range.setEnd(n,i+1);const r=range.getBoundingClientRect();
-         if(!(r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))))return false;
-       }
-       return true;
-     }));
-   }
+   const marker=link.locator("..").locator("small bdi");assert.ok(await marker.isVisible());assert.equal(await marker.getAttribute("dir"),"ltr");
+   await marker.scrollIntoViewIfNeeded();
+   assert.ok(await marker.evaluate(e=>{
+     const n=e.firstChild,range=new Range();
+     for(let i=0;i<n.length;i++){
+       if(/\s/.test(n.data[i]))continue;
+       range.setStart(n,i);range.setEnd(n,i+1);const r=range.getBoundingClientRect();
+       if(!(r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))))return false;
+     }
+     return true;
+   }));
  }
+ assert.deepEqual(posts,[]);
+});
+
+// A second submission can match all displayed content except its number.
+for(const width of [320,1180])test("Work submissions · stable selection and focus through sibling changes "+width,async t=>{
+ const {p,outputs,link,root,reads,posts}=await passiveCurrentWorklog(t,width,{evidence:true});
+ const initial=outputs[0],sibling={...initial,id:73,source:"https://example.invalid/other-evidence"};
+ const body=link.locator("..").locator(".task-copy"),original=await body.elementHandle();
+ const before=reads.filter(op=>op==="worklog").length;
+ await body.evaluate(e=>{
+   const s=getSelection(),n=e.firstChild;
+   s.setBaseAndExtent(n,n.length,n,0);
+ });
+ const change=async add=>{
+   if(add)outputs.unshift(sibling);else outputs.shift();
+   await currentWorklogTick(p);
+   assert.equal(await root.locator("article.task-update a.citation").count(),outputs.length);
+   assert.equal(await link.getAttribute("href"),initial.source);
+   assert.equal(await link.getAttribute("aria-label"),"Submission #61 · v2 · Open source · example.invalid");
+ };
+ for(const add of [true,false]){
+   await change(add);
+   assert.ok(await original.evaluate(e=>{
+     const s=getSelection(),n=e.firstChild;
+     return e.isConnected&&s.anchorNode===n&&s.focusNode===n&&s.anchorOffset===n.length&&s.focusOffset===0&&s.toString()===n.data;
+   }));
+ }
+ await p.evaluate(()=>getSelection().removeAllRanges());await link.focus();
+ for(const add of [true,false]){
+   await change(add);
+   assert.ok(await link.evaluate(e=>e===document.activeElement));
+ }
+ assert.equal(reads.filter(op=>op==="worklog").length,before+4);
  assert.deepEqual(posts,[]);
 });
 

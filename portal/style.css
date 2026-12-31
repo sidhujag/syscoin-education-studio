@@ -642,7 +642,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .message-actions{position:fixed;inset:auto;width:min(222px,100vw - 16px);max-height:calc(100dvh - 16px);margin:0;overflow:auto;
  background:#172822;color:var(--fg);border:1px solid #395249;border-radius:13px;box-shadow:0 8px 26px #0005;
  padding:5px;overscroll-behavior:contain;scrollbar-width:thin}
-.message-actions button{display:flex;align-items:center;gap:12px;text-align:left;min-height:44px;width:100%;padding:8px 10px;
+.message-actions button{display:flex;align-items:center;gap:12px;text-align:start;min-height:44px;width:100%;padding:8px 10px;
  color:inherit;border:0;background:transparent;overflow-wrap:anywhere;font-weight:500}
 /* Leave room for touch rounding at the boundary between commands. */
 .message-actions button+button{margin-block-start:4px}

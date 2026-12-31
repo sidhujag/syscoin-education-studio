@@ -19,12 +19,10 @@ from studio import cloud_updates, cloud_voice, org_arrivals, org_store
 TICKET = "call_" + 24*"a"
 OFFER = "v=0\r\nm=audio 9\r\na=private-offer"
 ANSWER = "v=0\r\nm=audio 8\r\na=private-answer"
-SOURCES = {"17":"b"*64}
 
 
 def result():
-    return Item(session=Item(id="opaque-session"),transport=Item(type="webrtc",sdp=ANSWER),
-                owner_sources=SOURCES)
+    return Item(session=Item(id="opaque-session"),transport=Item(type="webrtc",sdp=ANSWER))
 
 
 def placed(test, one, two):
@@ -368,8 +366,8 @@ class Handoff(IsolatedAsyncioTestCase):
         self.listen()
         self.listen()
         reply = await task
-        self.assertEqual((reply.session.id,reply.transport.sdp,reply.owner_sources),
-                         ("opaque-session",ANSWER,SOURCES))
+        self.assertEqual((reply.session.id,reply.transport.sdp),
+                         ("opaque-session",ANSWER))
         bound,profile,sdp = self.server.await_args.args
         self.assertIs(bound.service,self.host)
         self.assertEqual((bound,profile,sdp),(self.identity,self.profile,OFFER))
@@ -469,7 +467,7 @@ class Handoff(IsolatedAsyncioTestCase):
                 break
             await asyncio.sleep(.003)
         self.assertEqual(self.pool.row()[3],"answered")
-        for secret in (ANSWER,"opaque-session",SOURCES["17"]):
+        for secret in (ANSWER,"opaque-session"):
             self.assertNotIn(secret,repr((self.pool.row(),self.pool.hints)))
         self.assertEqual((await task).transport.sdp,ANSWER)
         self.server.assert_awaited_once()

@@ -10,7 +10,7 @@ from uuid import uuid4
 from studio import client_live
 from studio import agent_arrival, agent_cloud, agent_hiring, agent_history, agent_inference, agent_live
 from studio import agent_live_sdk, agent_models, agent_arrival_mail, cloud_meet, cloud_operator_live, cloud_voice
-from studio import org_knowledge, org_spoken, org_store, org_voice_access, organization
+from studio import org_knowledge, org_store, org_voice_access, organization
 from tests import test_agent_hiring as hire, test_agent_live_recall as recall, test_agent_live_sdk as sdk
 from tests import test_agent_memory_mail as mail, test_agent_model_pool as pool, provider_fixtures as http
 from tests import test_independent_voice as calls, test_live_connection as live, meet_fixtures
@@ -186,7 +186,7 @@ class CrossProvider(TestCase):
         cloud_voice.end(service, live.TICKET)
         with self.f.db() as db:
             call=db.execute("SELECT * FROM org_calls WHERE ticket=%s",(live.TICKET,)).fetchone()
-            self.assertFalse(db.execute("SELECT 1 FROM org_spoken WHERE call=%s",(call["id"],)).fetchone())
+            self.assertFalse(db.table_exists("org_spoken"))
         # An active-call worker may have already checked this 30-second interval.
         self.call.clock += 30
         with patch.object(hire, "NOW", self.call.clock):
@@ -244,7 +244,7 @@ class CrossProvider(TestCase):
         self.assertIn(recall.LESSON,str(after))
         self.separate()
 
-    def test_spoken_request_stays_private_and_explicit_typed_request_returns_to_live_once(self):
+    def test_spoken_request_stays_private_and_signed_dm_stream_carries_each_reply_once(self):
         self.open()
         self.call.clock += 2
         question = "Check the Juniper compiler."
@@ -257,43 +257,38 @@ class CrossProvider(TestCase):
         self.assertIn("own worker",str(denied["events"]))
         self.assertEqual(self.claude.request.call_count,1)
         event=self.ask(question)
-        queued=cloud_voice.process(service,live.TICKET,{})
-        self.assertEqual(queued["through"],event)
+        from studio import agent_messages
+        def page(**position):
+            packet=agent_messages.events(self.f.agent,self.f.send,**position)
+            self.assertNotIn(recall.LESSON,str(packet))
+            self.assertNotIn(self.call.secret,str(packet))
+            self.assertEqual(cloud_voice.process(service,live.TICKET,{},status_only=True)["events"],[])
+            return packet
+        queued=page(after=event-1)
         self.assertIn(question,str(queued["events"]))
-        cloud_voice.process(service,live.TICKET,dict(through=event))
         text = self.reply(answer)
         self.assertEqual(text["message"], question)
         self.assertIn(recall.LESSON, str(text["your_memory"]))
-        result = cloud_voice.process(service, live.TICKET, dict(through=event))
-        # The same actor's authorized private provider sees its own DM
-        # as silent context, not an instruction to speak or another response.
+        result=page(cursor=queued["cursor"])
         own,=result["events"]
-        self.assertEqual(own["type"],"session.thinking.append")
-        self.assertIn("You wrote",own["content"])
-        self.assertIn(answer,own["content"])
-        self.assertNotIn(recall.LESSON,str(result))
-        self.assertNotIn(self.call.secret,str(result))
-        self.assertGreater(result["through"],event)
+        self.assertEqual((own["sender"],own["reply_to"],own["text"]),("coordinator",event,answer))
         from studio import org_chat
         with self.f.db() as db:
             self.assertIn(answer,[m["body"] for m in org_chat.history(db,self.call.clock,"dm:coordinator")["items"]])
-        self.assertFalse(cloud_voice.process(service,live.TICKET,dict(through=result["through"]))["events"])
+        self.assertFalse(page(cursor=result["cursor"])["events"])
         # An ordinary typed reply has the same private cognitive treatment.
         question2=self.ask("Can you send a short status update?")
-        queued2=cloud_voice.process(service,live.TICKET,{})
-        self.assertEqual(queued2["through"],question2)
-        cloud_voice.process(service,live.TICKET,dict(through=question2))
+        queued2=page(cursor=result["cursor"])
+        self.assertEqual([item["id"] for item in queued2["events"]],[question2])
         update_text="Build check complete."
         with patch.object(hire,"NOW",self.call.clock):
             item,=agent_arrival_mail.poll(self.f.agent,self.f.send)["result"]["messages"]
             self.assertEqual(item["id"],question2)
             agent_arrival_mail.deliver(self.f.agent,question2,update_text,self.f.send)
-        notice=cloud_voice.process(service,live.TICKET,{})
+        notice=page(cursor=queued2["cursor"])
         update,=notice["events"]
-        self.assertEqual(update["type"],"session.thinking.append")
-        self.assertIn("You wrote",update["content"])
-        self.assertIn(update_text,update["content"])
-        self.assertFalse(cloud_voice.process(service,live.TICKET,dict(through=notice["through"]))["events"])
+        self.assertEqual((update["sender"],update["text"]),("coordinator",update_text))
+        self.assertFalse(page(cursor=notice["cursor"])["events"])
         self.assertEqual(self.claude.request.call_count, 2)
         self.separate()
 

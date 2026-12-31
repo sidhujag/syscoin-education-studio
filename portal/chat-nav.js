@@ -367,7 +367,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     const list=contacts.slice(0,limit);
     const labels=memberLabels(),detail=p=>labels.get(p.id)||"";
     const heads=!thread()&&attention?.rows.map(r=>[r,attention.name(r.sender),people.get(r.sender)?.portrait]);
-    const next=JSON.stringify([page,problem,problem?"":term,composing,expanded,thread(),list.map(p=>[p.id,p.name,p.role,p.sector,p.portrait,detail(p)]),contacts.length,[...counts],failed,heads,attention?.offpage,phone.matches]);
+    const next=JSON.stringify([page,stack.length,problem,problem?"":term,composing,expanded,thread(),list.map(p=>[p.id,p.name,p.role,p.sector,p.portrait,detail(p)]),contacts.length,[...counts],failed,heads,attention?.offpage,phone.matches]);
     if(next===signature){highlight();return;}
     signature=next;searchState(problem);
     const items=Array.from(rail.querySelectorAll("[data-thread]"));
@@ -396,7 +396,11 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
       const identity=roomLabels.get(c.id);
       return [{thread:"group:"+c.id,title:c.title,identity},null,identity];
     });
-    drawRows($("rail-channels"),channels,problem||(composing?"Finish typing to search channels.":page?(term?"No matching channels":"No channels yet"):
+    // Identical returned rows can belong to different cursor positions.
+    // An empty older page must not claim that the entire list is empty.
+    const empty=stack.length?(term?"No matching channels on this page":"No channels on this page"):
+      term?"No matching channels":"No channels yet";
+    drawRows($("rail-channels"),channels,problem||(composing?"Finish typing to search channels.":page?empty:
       failed?"Channels unavailable":"loading"));
     $("rail-more").hidden=!page?.before||(!more.hidden&&!expanded);
     $("rail-newer").hidden=!stack.length;

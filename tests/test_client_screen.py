@@ -60,7 +60,8 @@ class BeforeCall(_Placement):
             # request must still leave every shared row and relation unchanged.
             with org_store.database(self.f.path) as db:
                 self.assertTrue(org_spoken.installed(db))
-                for table in ("org_calls","org_voice_usage","org_spoken","org_voice_tools"):
+                self.assertFalse(db.table_exists("org_spoken"))
+                for table in ("org_calls","org_voice_usage","org_voice_tools"):
                     self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0],0)
                 shared=schema(db),stored_text(db)
             with self.host.pool.connection() as pg:

@@ -254,14 +254,16 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     // The result and its details may disappear, but an intentional move to
     // a surviving control (such as Close) must still belong to the reader.
     const focused=document.activeElement,selected=key===item.key;
-    const losesFocus=b?.closest(".kb-entry")?.contains(focused)||
-      activeRow?.inline.contains(focused)||(selected&&(focused===back||detail.contains(focused)))||
+    const entry=b?.closest(".kb-entry");
+    const independentInline=entry&&activeRow&&!entry.contains(activeRow.control);
+    const losesFocus=entry?.contains(focused)||
+      !independentInline&&activeRow?.inline.contains(focused)||(selected&&(focused===back||detail.contains(focused)))||
       (!b&&(list.contains(focused)||[first,more,issues].includes(focused)));
-    resetInline();
+    if(!independentInline)resetInline();
     // An alternate result can be reviewed beside an existing selected
     // reference. Its resolution retires only that exact reader, not the
-    // different selection (which may still be opening).
-    if(selected)resetDetail();
+    // different selection or independently opened inline reader.
+    if(selected)resetDetail(independentInline);
     present(b,null);
     if(!key||selected)target=null;
     status.textContent=total?"This entry is no longer disputed.":"No disputed entries.";

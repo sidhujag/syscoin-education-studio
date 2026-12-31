@@ -2,7 +2,8 @@
 from importlib.util import find_spec
 from unittest import SkipTest, TestCase
 
-from studio import cloud_voice, org_spoken, org_store as store
+from studio import org_chat
+from studio import cloud_voice, org_store as store
 from tests import seeded_roster
 from tests.native_pg_fixture import reopen_workspace
 
@@ -31,59 +32,23 @@ class VoiceLanguage(TestCase):
                 self.assertIn("No previous Studio dialogue is attached",profile["instructions"])
                 self.assertIn("send_studio_message",profile["instructions"])
 
-    def archive(self,db,actor,now,ticket,channel,role,words):
-        who=store.member(db,actor)
-        ident=db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,
-            remote,deployment,room,finished) VALUES(%s,%s,%s,%s,%s,%s,'ended',1,'historical','test',%s,%s) RETURNING id""",
-            (ticket,actor,channel,who["sector"],now,now+1,"room-old" if channel=="Meet" else "",now+1)).fetchone()[0]
-        call=db.execute("SELECT * FROM org_calls WHERE id=%s",(ident,)).fetchone()
-        return call,who,dict(id="item",role=role,**{"from":0,"to":400},text=words)
-
-    def test_historical_sources_remain_attributed_but_never_feed_new_private_call(self):
+    def test_reopened_call_profile_only_uses_current_call_input(self):
         now=1800000000
         path=seeded_roster.init(self,now=now)
         actor="engineering"
         with store.database(path,write=True) as db:
-            for i,(channel,role,words) in enumerate([("Studio call","assistant","I suggested the launch theme."),
-                    ("Meet","user","I prefer the green logo."),("Studio call","user","Could you review the guide?")]):
-                call,who,line=self.archive(db,actor,now+i*100,f"old-ticket-{i}",channel,role,words)
-                self.assertEqual(org_spoken.write(db,call,who,[line],now+i*100+1),1)
+            store.event(db,now,"owner","message","Prior question","Could you review the guide?",peer=actor)
         path=reopen_workspace(self,path)
         with store.database(path) as db:
             who=store.member(db,actor)
-            archived=org_spoken.history(db,actor,now+86400)
-            self.assertIn("Could you review the guide?",str(archived))
-            self.assertIn("Meet",str(archived))
-            self.assertIn("I suggested the launch theme.",str(archived))
-            self.assertFalse(org_spoken.history(db,"marketing",now+86400))
-            profile=cloud_voice.setup(db,who,now+86400,"offline")
+            self.assertFalse(db.table_exists("org_spoken"))
+            self.assertEqual([item["body"] for item in org_chat.history(db,now+60,"dm:"+actor)["items"]],["Could you review the guide?"])
+            self.assertFalse(org_chat.history(db,now+60,"dm:marketing")["items"])
+            profile=cloud_voice.setup(db,who,now+60,"offline")
             self.assertEqual([x["role"] for x in profile["input"]],["developer"])
             self.assertIn("No previous Studio dialogue",profile["instructions"])
-            for secret in ("launch theme","green logo","review the guide"):
-                self.assertNotIn(secret,str(profile))
-            self.assertEqual(cloud_voice.setup(db,who,now+86400,"offline",shared=True)["input"],[])
-
-    def test_historical_draft_never_spoken_evidence_or_new_private_context(self):
-        from studio import org_voice_recall
-        now=1800000000
-        path=seeded_roster.init(self,now=now)
-        actor="engineering"
-        with store.database(path,write=True) as db:
-            for i,channel in enumerate(("Studio call","Meet")):
-                call,who,line=self.archive(db,actor,now,f"historical-draft-{i}",channel,"draft","All set.")
-                self.assertEqual(org_spoken.write(db,call,who,[line],now),1)
-                self.assertEqual(org_spoken.write(db,call,who,[line],now),0)
-                with self.assertRaises(store.Conflict):
-                    org_spoken.write(db,call,who,[dict(line,role="assistant")],now)
-        path=reopen_workspace(self,path)
-        with store.database(path) as db:
-            history=org_spoken.history(db,actor,now+60)
-            self.assertEqual([(r["role"],r["playback"]) for r in history],[("assistant","unconfirmed")]*2)
-            self.assertEqual(org_voice_recall.rows(db,actor,now+60),[])
-            who=store.member(db,actor)
-            for shared in (False,True):
-                private=cloud_voice.setup(db,who,now+60,"offline",shared=shared)
-                self.assertNotIn("All set.",str(private))
+            self.assertNotIn("review the guide",str(profile))
+            self.assertEqual(cloud_voice.setup(db,who,now+60,"offline",shared=True)["input"],[])
 
     def test_live_speaker_controls_language_across_members_and_channels(self):
         now=1800000000

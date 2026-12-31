@@ -1,0 +1,65 @@
+const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict"),{test}=require("node:test");
+const source=fs.readFileSync(path.join(__dirname,"../portal/inbox.js"),"utf8"),ui=fs.readFileSync(path.join(__dirname,"../portal/ui.js"),"utf8");
+const a=source.indexOf("  function render(total){"),b=source.indexOf("  function seen(){",a);assert.ok(a>=0&&b>a);
+const helpers=import("data:text/javascript;base64,"+Buffer.from(ui).toString("base64"));
+async function fixture(){
+ const {channelDisambiguators,channelTitle,identitySuffixes,memberDisplayName,setMemberName,line}=await helpers;
+ const label=source.match(/^function decisionLabel\(title\)\{[\s\S]*?^\}/m)?.[0];assert.ok(label);
+ const decisionLabel=Function(label+";return decisionLabel")();
+ let made=0,buttons=0;const visits=[];
+ class El{
+  constructor(tag,cls="",value=""){this.tagName=tag;this.className=cls;this.own=value;this.children=[];this.dataset={};this.parent=null;this.style={};this.scrollTop=0;}
+  append(...nodes){for(const n of nodes){n.parent=this;this.children.push(n);}}
+  remove(){if(this.parent){this.parent.children.splice(this.parent.children.indexOf(this),1);this.parent=null;}}
+  replaceWith(n){const p=this.parent,i=p.children.indexOf(this);p.children[i]=n;n.parent=p;this.parent=null;}
+  get lastElementChild(){return this.children.at(-1);}
+  get textContent(){return this.own+this.children.map(n=>n.textContent).join("");}
+  set textContent(v){for(const n of this.children)n.parent=null;this.children=[];this.own=String(v);}
+  setAttribute(key,value){this[key]=value;}
+  removeAttribute(key){delete this[key];}
+  contains(n){return n===this||!!n?.parent&&this.contains(n.parent);}
+  get isConnected(){return !!this.parent||this===list;}
+  matches(){return false;}
+  focus(){document.activeElement=this;}
+  addEventListener(){}
+  querySelectorAll(){return this.children;}
+  shape(){return [this.tagName,this.className,this.own,this.dataset,this.title,this.children.map(n=>n.shape())];}
+  isEqualNode(other){return JSON.stringify(this.shape())===JSON.stringify(other.shape());}
+ }
+ const list=new El("div"),body=new El("body"),dialog={open:true,scrollTop:0},document={activeElement:body,body};
+ const fields={"inbox-window":new El("small"),"inbox-close":new El("button")},$=id=>fields[id];
+ const node=(tag,cls,value)=>{made++;if(tag==="button"&&cls==="lineitem")buttons++;return new El(tag,cls,value);};
+ const names=new Map(),name=id=>names.get(id)||id;
+ const build=Function("list","dialog","document","$","node","channelDisambiguators","channelTitle","identitySuffixes","decisionLabel","memberDisplayName","setMemberName","line","name","jump",`
+ let current=[],rendered,offpage=0;
+ const readingMarks=new WeakMap(),rowMotion=new WeakSet(),listReader={focused:()=>null};
+ const fullyVisible=()=>false,elementPlacement=()=>null,reveal=()=>{},readingMarkers=()=>[],restoreReadingMarker=()=>{};
+ const updateCounts=()=>current.filter(row=>row.kind==="decision");
+ ${source.slice(a,b)}
+ return rows=>{current=rows;render(rows.length);};`);
+ const draw=build(list,dialog,document,$,node,channelDisambiguators,channelTitle,identitySuffixes,decisionLabel,memberDisplayName,setMemberName,line,name,row=>visits.push(row));
+ return {list,draw,names,document,visits,counts:()=>({made,buttons})};
+}
+const heads=()=>Array.from({length:64},(_,i)=>({thread:"dm:agent-"+i,id:10000-10*i,kind:"dm",sender:"agent-"+i,count:1}));
+test("One changed unread head does not recreate 63 attached equivalent Inbox rows",async()=>{
+ const f=await fixture(),rows=heads();f.draw(rows);const before=[...f.list.children],count=f.counts();
+ // Keep the new head between the same two neighbors, in server order.
+ const next=rows[41].id+1;
+ f.document.activeElement=before[39];rows[41]={...rows[41],id:next,count:2};
+ assert.ok(rows.every((row,i)=>!i||row.id<rows[i-1].id));f.draw(rows);
+ const after=f.counts();console.log("INBOX_ROW_ALLOCATIONS",JSON.stringify({rows:after.buttons-count.buttons,nodes:after.made-count.made}));
+ assert.equal(after.buttons-count.buttons,1);assert.equal(after.made-count.made,5);
+ assert.notEqual(f.list.children[41],before[41]);for(let i=0;i<64;i++)if(i!==41)assert.equal(f.list.children[i],before[i]);
+ assert.equal(f.document.activeElement,before[39]);assert.equal(f.list.children[41].children[1].textContent,"2");
+ f.list.children[41].onclick();assert.equal(f.visits[0].id,next);before[39].onclick();assert.equal(f.visits[1],rows[39]);
+});
+test("Changed exact labels, head, decision identities and order retire native rows",async()=>{
+ const f=await fixture(),rows=heads().slice(0,3).map((row,i)=>({...row,id:75-i}));f.draw(rows);let first=f.list.children[0];
+ f.names.set(rows[0].sender,"Renamed contact");f.draw(rows);assert.notEqual(f.list.children[0],first);assert.match(f.list.children[0].textContent,/Renamed contact/);
+ first=f.list.children[0];rows[0]={thread:"decision:1",id:77,kind:"decision",sender:"agent-0",title:"Fictional question",count:1};f.draw(rows);
+ assert.notEqual(f.list.children[0],first);assert.equal(f.list.children[0].dataset.decisionIdentity,JSON.stringify([77,"agent-0"]));
+ first=f.list.children[0];rows[1]={thread:"decision:2",id:76,kind:"decision",sender:"agent-0",title:"Fictional question",count:1};f.draw(rows);
+ assert.notEqual(f.list.children[0],first);assert.match(f.list.children[0].textContent,/Decision #1/);assert.match(f.list.children[1].textContent,/Decision #2/);
+ first=f.list.children[0];f.draw([{...rows[1],id:78},rows[0],rows[2]]);assert.notEqual(f.list.children[1],first);assert.equal(f.list.children[0].dataset.thread,"decision:2");
+ f.draw([]);assert.match(f.list.children[0].textContent,/caught up/);
+});

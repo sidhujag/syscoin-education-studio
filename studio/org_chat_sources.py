@@ -15,7 +15,7 @@ def install(db):
 
 def add(db, now, actor, event, target):
     """Only an author can amend their earlier, available message in the same thread."""
-    from . import org_chat, org_task_threads
+    from . import org_task_threads
     target=store.integer(target,1,event-1,"message")
     row=db.execute("""SELECT l.thread FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
         JOIN org_chat_log n ON n.event_id=%s AND n.thread=l.thread
@@ -26,7 +26,7 @@ def add(db, now, actor, event, target):
           AND e.work_id IS NULL AND v.work_id IS NULL
           AND e.id NOT IN (SELECT id FROM org_simulated_events)
           AND v.id NOT IN (SELECT id FROM org_simulated_events)""",(event,target,actor)).fetchone()
-    if not row or org_chat._held(db,now,[target]) or not org_task_threads._messages(db,now,actor,[target],history=True,wire=actor!="owner"):
+    if not row or not org_task_threads._messages(db,now,actor,[target],history=True,wire=actor!="owner"):
         raise store.Conflict("Choose your own available message in this conversation.")
     if (db.table_exists("org_app_cards")
             and db.execute("SELECT 1 FROM org_app_cards WHERE event=%s",(target,)).fetchone()):

@@ -96,6 +96,7 @@ export function messageEdits({api,draftReader,scope,sameAudience,confirmed,size,
     if(!s)return;
     active=null;s.historyReader?.close();draft.reset();
     closeLayer(s);
+    if(s.modal===history)text("versions-title","Edit history");
     field.value="";field.hidden=$("edit-note").hidden=false;versions.replaceChildren();
     restoreDraft.hidden=true;
     text("edit-note","");text("edit-status","");text("versions-status","");
@@ -350,6 +351,7 @@ export function messageEdits({api,draftReader,scope,sameAudience,confirmed,size,
     const s=start(item,log,history);
     if(!s)return;
     s.parent=v.current;s.before=v.previous;
+    text("versions-title","Edit history · Message #"+s.original);
     more.hidden=true;
     addVersion("Current",v.body,v.created_at);
     showLayer(s);history.scrollTop=0;previous(s);

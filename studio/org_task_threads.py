@@ -155,7 +155,6 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False, c
             WHERE e.id=i.id AND l.inferred=0 AND e.id NOT IN (SELECT id FROM org_simulated_events)
             AND """+time_guard+""" AND length(e.body)>0"""+extra+"""
             LIMIT 1) r""",arguments))
-    held = chat._held(db,now,[r["id"] for r in rows])
     # Resolve only the actual message authors, peers and DM titles. Archived
     # names still qualify historical evidence; unrelated roster rows do not
     # need to be read for every bounded page.
@@ -197,7 +196,7 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False, c
             authored=_communication_sources(db,rows)
         return event in authored
     for event,sender,peer,kind,subject,body,created,thread in rows:
-        if event in held or (sender!="owner" and sender not in names and sender not in people):
+        if sender!="owner" and sender not in names and sender not in people:
             continue
         if kind=="group" and peer is None and re.fullmatch("group:[1-9][0-9]{0,18}",thread):
             room = rooms.get(int(thread[6:]))
@@ -213,7 +212,7 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False, c
             if (native or sender in people or explicit(event) or review and oversight_after) and not owner:
                 # The native channel uses the exact whole-branch boundary
                 # for every author, just as the existing human view does.
-                # A recent child cannot reopen a pre-join/held ancestor.
+                # A recent child cannot reopen a pre-join ancestor.
                 scoped_branches[room["id"], oversight_after if review else room["joined_after"]].append(event)
             title = room["title"]
             if subject==room["original"]:
@@ -399,7 +398,7 @@ def _records(db, now, actor, *, key=None, ids=None):
         AND e.id NOT IN (SELECT id FROM org_simulated_events)
         AND NOT EXISTS(SELECT 1 FROM org_chat_log l WHERE l.event_id=e.id)""",
         (list(origins),now))}
-    visible.update(notices-chat._held(db,now,notices))
+    visible.update(notices)
     if ids is None:
         targets = _adjacent(db,tables,visible)
     else:

@@ -79,12 +79,8 @@ def read(swarm, now, thread, category, before=0):
             (category == "links", thread, before or 2**63-1, _SCAN+1)).fetchall()
         cursor = rows[_SCAN-1]["id"] if len(rows) > _SCAN else 0
         rows = [r for r in rows[:_SCAN] if not r["inferred"] and not r["simulated"]]
-        ids = [r["id"] for r in rows]
-        hidden = org_chat._held(db, now, ids)
         eligible = []
         for row in rows:
-            if row["id"] in hidden:
-                continue
             item = {key: row[key] for key in ("id", "member_id", "created_at")}
             if field == "links":
                 item["body"] = row["body"]

@@ -86,9 +86,9 @@ class TranscriptOrder(TestCase):
         f = self.f
         deliveries = len(f.h.w.c.requests("deliver"))
         asyncio.run(self.exchange(delay_ack, split))
-        self.assertEqual(f.cursor(), f.question)
+        self.assertIn(f.question,f.receipts())
         with f.p.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
+            self.assertFalse(db.table_exists("org_spoken"))
         f.v.reply("I received the private message.")
         self.assertFalse(f.h.speech())
         f.h.w.wake("idle")
@@ -103,12 +103,12 @@ class TranscriptOrder(TestCase):
     def test_following_sentence_not_stored_when_ack_persistence_lags(self):
         self.check_turn(delay_ack=True)
 
-    def test_only_the_final_part_advances_the_cursor(self):
+    def test_only_the_final_part_marks_the_message_received(self):
         self.check_turn(delay_ack=True, split=True)
 
-    def test_a_replacement_visit_keeps_its_own_starting_cursor(self):
+    def test_late_ack_does_not_cross_to_a_replacement_visit(self):
         f = self.f
-        original, ticket, initial = f.v.guide, f.ticket, f.initial
+        original, ticket = f.v.guide, f.ticket
         event = f.h.ask("Can you check audio?")
         asyncio.run(queue.GuidanceTiming.pump(f.v, lambda key: asyncio.sleep(0)))
         key, = f.v.sent
@@ -116,27 +116,25 @@ class TranscriptOrder(TestCase):
         cloud_voice.end(f.v.service, ticket, departed=True)
         f.p.now += 960
         f.ticket = f.h.ticket = f.v.join()
-        f.initial = f.cursor()
-        self.assertGreater(f.initial, event)
+        self.assertFalse(f.receipts())
 
         async def late():
             original.observe(SimpleNamespace(type="session.thinking.appended", client_event_id=key))
             await original.flush()
 
         asyncio.run(late())
-        self.assertEqual(f.cursor(ticket), initial)
-        self.assertEqual(f.cursor(), f.initial)
+        self.assertNotIn(event, f.receipts())
         f.p.now += 2
         self.check_turn(delay_ack=False)
 
-    def test_wire_transcript_cannot_supply_its_own_cursor(self):
+    def test_wire_transcript_cannot_change_the_dm_receipt(self):
         f = self.f
         event = f.h.ask(order.QUESTION)
         f.v.pump()
         line = calls.line(order.LATER, 3500)
         self.assertEqual(f.write(dict(line, after_event=0)),0)
         self.assertEqual(f.write(line),0)
-        self.assertEqual(f.cursor(),event)
+        self.assertEqual(f.receipts(),{event})
         self.assertNotIn(order.LATER,str(f.anchor(event)))
         with f.p.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
+            self.assertFalse(db.table_exists("org_spoken"))

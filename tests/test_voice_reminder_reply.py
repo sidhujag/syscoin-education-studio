@@ -2,7 +2,7 @@
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_arrival, agent_history, agent_cloud, cloud_voice as voice, org_spoken
+from studio import agent_arrival, agent_history, agent_cloud, cloud_voice as voice, agent_messages, org_chat
 from tests import test_agent_hiring as hiring, test_agent_live_recall as recall
 from tests import test_agent_memory_mail as mail, test_independent_voice as calls
 from tests.test_live_connection import TICKET
@@ -22,15 +22,15 @@ class Reminder(TestCase):
     def start(self):
         self.assertNotIn(recall.LESSON,self.r.private_start())
         self.assertNotIn("sources",self.call.wire[-1])
-        self.through=None
+        self.cursor=None
 
     def request(self, *, typed=True):
         self.call.clock+=2
         if typed:
             self.question=self.r.ask(QUESTION)
-            queued=voice.process(self.call.service,TICKET,{})
-            self.assertIn(QUESTION,str(queued["events"]))
-            self.through=queued["through"]
+            queued=agent_messages.events(self.f.agent,self.f.send,after=self.question-1)
+            self.assertEqual([(m["id"],m["text"]) for m in queued["events"]],[(self.question,QUESTION)])
+            self.cursor=queued["cursor"]
         else:
             queued=voice.process(self.call.service,TICKET,dict(lines=[calls.line(QUESTION)],
                 tools=[calls.tool("studio_work",request=QUESTION)]))
@@ -55,25 +55,23 @@ class Reminder(TestCase):
         self.assertEqual(self.r.model.call_count,2)
         with self.f.db() as db:
             self.answer=db.execute("SELECT report FROM org_chat_answers WHERE message=%s",(self.question,)).fetchone()[0]
-            history=org_spoken.history(db,"coordinator",self.call.clock)
-            own,=(item for item in history if ANSWER in item["text"])
-            self.assertEqual((own["source"],own["role"]),("Studio","assistant"))
+            history=org_chat.history(db,self.call.clock,"dm:coordinator")["items"]
+            own,=(m for m in history if ANSWER in m["body"])
+            self.assertEqual((own["member_id"],own["id"]),("coordinator",self.answer))
             self.assertNotIn(recall.LESSON,str(history))
             self.assertNotIn(self.call.secret,str(history))
 
     def poll(self):
-        page=voice.process(self.call.service,TICKET,dict(through=self.through))
-        self.through=page.get("through",self.through)
+        page=agent_messages.events(self.f.agent,self.f.send,cursor=self.cursor)
+        self.cursor=page["cursor"]
+        self.assertEqual(voice.process(self.call.service,TICKET,{},status_only=True)["events"],[])
         self.assertNotIn(recall.LESSON,str(page))
         self.assertNotIn(self.call.secret,str(page))
         return page["events"]
 
     def assert_private_answer_context(self,events):
-        # The current same-actor private model sees its own authored DM once.
-        # No speech/output/response creation is triggered by this context.
-        self.assertTrue(all(e["type"]=="session.thinking.append" for e in events))
-        own,=(e for e in events if ANSWER in e["content"])
-        self.assertIn("You wrote",own["content"])
+        own,=(e for e in events if e["text"]==ANSWER)
+        self.assertEqual((own["sender"],own["reply_to"]),("coordinator",self.question))
         self.assertFalse(self.poll())
 
     def test_private_spoken_followup_stays_on_worker_and_does_not_schedule_work(self):
@@ -82,8 +80,7 @@ class Reminder(TestCase):
         self.r.model.assert_called_once()
         with self.f.db() as db:
             for table in ("org_spoken","org_voice_followups","org_voice_reminders"):
-                if db.table_exists(table):
-                    self.assertFalse(db.execute(f"SELECT 1 FROM {table}").fetchone(),table)
+                self.assertFalse(db.table_exists(table),table)
 
     def test_typed_message_during_private_call_is_explicit_shared_text(self):
         self.start()
@@ -92,40 +89,6 @@ class Reminder(TestCase):
             self.assertEqual(db.execute("SELECT body FROM org_events WHERE id=%s",(self.answer,)).fetchone()[0],ANSWER)
         # The answer stays a DM; its text can inform the same private brain.
         self.assert_private_answer_context(self.poll())
-
-    def test_archived_reminder_receipts_stay_unchanged_during_new_signed_call(self):
-        from studio import agent_memory, org_agent_history, org_store as store
-        with self.f.db() as db:
-            org_spoken.install(db)
-            now=self.call.clock
-            actor="coordinator"
-            old=db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,
-                revision,deployment,remote,finished) VALUES('archived-reminder',%s,'Studio call','studio',%s,%s,'ended',
-                1,'archived','old_provider',%s) RETURNING id""",(actor,now-800,now-500,now-500)).fetchone()[0]
-            item,=org_agent_history.sources(db,now,actor,self.source,[self.source])
-            self.assertEqual(item["id"],self.source)
-            db.execute("""CREATE TABLE org_voice_reminders(call BIGINT PRIMARY KEY REFERENCES org_calls(id),
-                through BIGINT NOT NULL,"grant" TEXT NOT NULL,sources TEXT NOT NULL)""")
-            db.execute("INSERT INTO org_voice_reminders VALUES(%s,%s,%s,%s)",(old,self.source,"historical-grant",
-                       store.compact({str(self.source):agent_history.stamp(item)})))
-            db.execute("""CREATE TABLE org_voice_reminder_replies(report BIGINT PRIMARY KEY REFERENCES org_events(id),
-                call BIGINT NOT NULL REFERENCES org_voice_reminders(call),message BIGINT NOT NULL REFERENCES org_events(id),
-                ids TEXT NOT NULL,earlier TEXT)""")
-            report=db.execute("SELECT report FROM org_chat_answers WHERE message=%s",(self.source,)).fetchone()[0]
-            db.execute("INSERT INTO org_voice_reminder_replies VALUES(%s,%s,%s,%s,%s)",(report,old,self.source,
-                       store.compact([self.source]),None))
-            prior=[tuple(row) for row in db.execute("SELECT * FROM org_voice_reminders")]
-            replies=[tuple(row) for row in db.execute("SELECT * FROM org_voice_reminder_replies")]
-        # Actual signed current owner call and answer use worker-local memory only.
-        self.assertNotIn(recall.LESSON,self.r.start())
-        self.assertEqual(self.r.requests(),[])
-        self.assertNotIn("sources",self.call.wire[-1])
-        self.through=None
-        self.work()
-        self.assert_private_answer_context(self.poll())
-        with self.f.db() as db:
-            self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM org_voice_reminders")],prior)
-            self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM org_voice_reminder_replies")],replies)
 
     def test_correction_to_the_typed_request_and_authored_reply_are_private_context(self):
         self.start()

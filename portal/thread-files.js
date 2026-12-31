@@ -1,4 +1,4 @@
-import {node,citation,showProgress,watchReaderScroll,watchFocusedReader,renderedEndGap,elementPlacement,fullyInReader,visibleName} from "./ui.js";
+import {node,citation,citationURL,showProgress,watchReaderScroll,watchFocusedReader,renderedEndGap,elementPlacement,fullyInReader,visibleName} from "./ui.js";
 import {mediaViewer,validMedia} from "./media.js";
 
 const categories={media:"Media",files:"Files",links:"Links"};
@@ -429,10 +429,10 @@ export function threadFiles({root,api,name,jump}){
           card([w.id,w.version,w.title],row=>workFile(row,item,request));
       }else{
         for(const raw of item.links){
-          const a=citation(raw);
-          if(!a)continue;
-          card(a.href,row=>{
-            const url=new URL(a.href);
+          const url=citationURL(raw);
+          if(!url)continue;
+          card(url.href,row=>{
+            const a=citation(raw);
             a.className="shelf-link";
             row.shelfTime.link=raw;
             a.replaceChildren(node("strong","",url.host+" ↗"),node("small","",raw));
@@ -504,12 +504,17 @@ export function threadFiles({root,api,name,jump}){
     // the next keyboard action without scrolling during the poll.
     if(keep&&pager)samplePager();
     const followPager=keep&&pager&&pagerView?.control===active&&pagerView.reveal;
+    const recovering=keep&&!retry.hidden;
     const parked=pager||link?parkReaderFocus(active,active===revealTarget):null;
     if(parked)parked.followPager=followPager;
     if(!keep){
       dispose();scope=new AbortController();
       pages=path;next=0;older.hidden=newer.hidden=true;
       showProgress(status,"Loading…","Still loading "+category+"…");
+    }else if(recovering){
+      // A passive recovery owns this previously failed read. Do not leave
+      // the old refusal displayed beside a temporarily hidden Retry.
+      showProgress(status,"Checking "+category+"…","Still checking "+category+"…");
     }
     const current=scope,before=path.at(-1)||0;
     busy=true;retry.hidden=true;older.disabled=newer.disabled=true;

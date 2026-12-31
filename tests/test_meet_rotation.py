@@ -52,7 +52,7 @@ class Rotation(IsolatedAsyncioTestCase):
         with store.database(self.path) as db:
             self.assertEqual(tuple(db.execute("SELECT status,last_ping,live_seconds,usage_final FROM org_calls")
                                    .fetchone()),("ended",self.now,7,1))
-            self.assertEqual([r[0] for r in db.execute("SELECT event FROM org_spoken")],[])
+            self.assertFalse(db.table_exists("org_spoken"))
             self.assertEqual([line["text"] for line in observed],["Before."])
             usage=cloud_usage.summary(db,self.now+7)
             self.assertEqual((usage["voice_seconds"],usage["voice_unreported"],usage["inputs"],usage["outputs"]),
@@ -76,7 +76,7 @@ class Rotation(IsolatedAsyncioTestCase):
         with store.database(self.path) as db:
             self.assertEqual(tuple(db.execute("SELECT last_ping,live_seconds,usage_final FROM org_calls").fetchone()),
                              (self.now,7,1))
-            self.assertIsNone(db.execute("SELECT 1 FROM org_spoken").fetchone())
+            self.assertFalse(db.table_exists("org_spoken"))
 
     def test_browser_and_other_tickets_have_no_settlement_path(self):
         self.assertTrue(agent_arrival.voice(self.team.agent,self.team.exchange,enabled=True,worker=True,meet=True)["enabled"])

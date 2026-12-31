@@ -6,7 +6,7 @@ from types import SimpleNamespace as Item
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
-from studio import cloud_meet, cloud_voice, org_spoken, org_store, org_voice_access
+from studio import cloud_meet, cloud_voice, org_store, org_voice_access
 from tests.test_meet_receipts import Peer, words, FRAME
 from tests import meet_fixtures
 
@@ -52,7 +52,7 @@ class Privacy(IsolatedAsyncioTestCase):
             records.append(dict(batch))
             terminal=batch.pop("terminal",False)
             return cloud_voice.process(self.service,self.ticket,batch,meeting=True,terminal=terminal)
-        with patch.object(org_spoken,"write",side_effect=AssertionError("No Meet transcript persistence")),                patch.object(org_spoken,"history",side_effect=AssertionError("No prior speech replay")):
+        with patch("studio.org_chat.history",side_effect=AssertionError("No prior DM replay")):
             await cloud_meet.relay(peer,Live(),"bot_test",self.actor,floor,record,name="Member")
         self.assertEqual([msg["said"] for msg in heard],["Actually played."])
         self.assertTrue(records)
@@ -64,8 +64,7 @@ class Privacy(IsolatedAsyncioTestCase):
             call=db.execute("SELECT * FROM org_calls WHERE ticket=%s",(self.ticket,)).fetchone()
             self.assertTrue(org_voice_access.private_transcript(db,call))
             self.assertEqual((call["live_seconds"],call["usage_final"]),(4,1))
-            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
-            self.assertFalse(org_spoken.history(db,self.actor,int(time.time())+10))
+            self.assertFalse(db.table_exists("org_spoken"))
 
     def test_forged_meet_transcript_and_work_cannot_create_central_memory(self):
         tool_names={row.get("name") for row in self.profile["delegation"]["responses"]["tools"]}
@@ -74,13 +73,13 @@ class Privacy(IsolatedAsyncioTestCase):
         forged={"id":"forged","role":"user","from":0,"to":20,"text":"private-utterance-marker"}
         tools=[dict(name="studio_work",call_id="forged-work",arguments='{"request":"private-utterance-marker"}'),
                dict(name="remember_next",call_id="forged-memory",arguments='{"thought":"private-utterance-marker","feeling":"warm"}')]
-        with patch.object(org_spoken,"write",side_effect=AssertionError("No Meet speech")),                patch.object(org_spoken,"history",side_effect=AssertionError("No central recall")):
+        with patch("studio.org_chat.history",side_effect=AssertionError("No prior DM replay")):
             response=cloud_voice.process(self.service,self.ticket,dict(lines=[forged],tools=tools,seconds=1),meeting=True)
         self.assertEqual(response["saved"],0)
         self.assertIn("own worker",str(response["events"]))
         self.assertIsInstance(response["relay_until"],int)
         with org_store.database(self.path) as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
+            self.assertFalse(db.table_exists("org_spoken"))
             self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE body LIKE '%private-utterance-marker%'").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE body LIKE '%private-utterance-marker%'").fetchone())
         # A closed meeting cannot use stale payload to reopen speech or

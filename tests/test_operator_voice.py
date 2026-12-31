@@ -83,7 +83,7 @@ class OperatorVoice(TestCase):
         with self.team.db() as db:
             call=db.execute("SELECT * FROM org_calls WHERE ticket=%s",(setup.PRIVATE,)).fetchone()
             self.assertTrue(org_voice_access.private_transcript(db,call))
-            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken WHERE call=%s",(call["id"],)).fetchone()[0],0)
+            self.assertFalse(db.table_exists("org_spoken"))
             self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE body='Private paired speech.'").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE body='Private paired speech.'").fetchone())
             self.assertIsNone(cloud_usage.summary(db,self.team.now+4)["voice_seconds"])

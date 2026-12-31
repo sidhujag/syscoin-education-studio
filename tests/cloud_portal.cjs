@@ -64593,3 +64593,42 @@ for(const width of [320,1180])for(const surface of ["chat task","Work task","Tea
  }
  assert.deepEqual((await read()).map(x=>[x.visible,x.name]),Object.values(names).map(name=>["Older","Older "+name]));assert.deepEqual(posts,[]);
 });
+// The native consent must identify the exact private reply destination even
+// when the visible contributor credit, project title and posts are identical.
+for(const width of [320,1180])test("Community private reply consent exact destination "+width,async t=>{
+ const {p,user,open,handlers,posts}=await portal(t,{role:"owner",width});user.community=true;
+ const ids=["00000000000040008000000000000001","00000000000040008000000000000002"];
+ const project=(id,i)=>({id,label:"Fictional project",kind:"general",brief:"Fictional notes",start:now-200,initial_end:now+604600,end:now+1209400,evidence:[],
+  members:[8+i*2,9+i*2].map((member,j)=>({id:member,revision:3,state:"active",credit:"Fictional reader",first_action:now-120,returned:0,
+   posts:[{id:100+i*2+j,ticket:j?null:51+i*2+j,kind:j?"proposal":"question",state:"pending",body:"Fictional same post",reply:"",source:"",created:now-30}]}))});
+ const projects=ids.map(project);handlers.community=()=>({owner:true,can_invite:false,now,projects});
+ await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const observed=[];
+ for(const item of projects){
+   const box=p.locator('[data-project="'+item.id+'"]');await box.locator(":scope > summary").click();
+   const rows=box.locator("article");assert.equal(await rows.count(),2);
+   for(const [j,member] of item.members.entries()){
+     const row=rows.nth(j),post=member.posts[0],field=row.getByRole("textbox",{name:"Reply visible to this contributor",exact:true}),submit=row.getByRole("button",{name:"Share reply",exact:true});
+     const target="Contributor #"+member.id+" · Project "+item.id+" · "+(post.kind==="question"?"Question #"+post.ticket+" · Post #"+post.id:"Proposal #"+post.id);
+     const draft="Fictional unsent reply for "+member.id;await field.fill(draft);
+     const native=[];
+     if(p.context().browser().browserType().name()==="chromium"){
+       const cdp=await p.context().newCDPSession(p);const {root}=await cdp.send("DOM.getDocument");
+       const {nodeIds}=await cdp.send("DOM.querySelectorAll",{nodeId:root.nodeId,selector:'form[data-key="reply-'+post.id+'-pending"] textarea,form[data-key="reply-'+post.id+'-pending"] button'});
+       for(const nodeId of nodeIds){const {nodes}=await cdp.send("Accessibility.getPartialAXTree",{nodeId,fetchRelatives:false});native.push({name:nodes[0].name?.value,description:nodes[0].description?.value});}
+       await cdp.detach();
+     }
+     let prompt;const dismissed=Promise.withResolvers();
+     p.once("dialog",async d=>{prompt=d.message();await d.dismiss();dismissed.resolve();});
+     await submit.focus();await p.keyboard.press("Enter");await dismissed.promise;
+     observed.push({expected:target,prompt,description:await submit.getAttribute("aria-description"),fieldDescription:await field.getAttribute("aria-description"),
+      visible:await submit.isVisible(),focus:await submit.evaluate(e=>e===document.activeElement),draft:await field.inputValue()===draft,native});
+   }
+ }
+ console.log("COMMUNITY_REPLY_DESTINATION",JSON.stringify({width,observed}));
+ assert.equal(new Set(observed.map(x=>x.prompt)).size,4);
+ for(const row of observed){assert.ok(row.prompt.includes(row.expected)&&row.description===row.expected&&row.fieldDescription===row.expected);
+   assert.ok(row.visible&&row.focus&&row.draft);
+   if(p.context().browser().browserType().name()==="chromium")assert.deepEqual(row.native,[{name:"Reply visible to this contributor",description:row.expected},{name:"Share reply",description:row.expected}]);}
+ assert.deepEqual(posts,[]);
+});

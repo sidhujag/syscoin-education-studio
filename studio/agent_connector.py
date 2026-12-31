@@ -18,12 +18,12 @@ from .agent_store import digest, encode, identifier, text
 
 _KINDS = {"memory", "result", "read", "publication", "relay"}
 _SCHEMA = (
-    """CREATE TABLE IF NOT EXISTS org_portable_space (
+    """CREATE TABLE org_portable_space (
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL)""",
-    """CREATE TABLE IF NOT EXISTS org_portable_access (
+    """CREATE TABLE org_portable_access (
         actor TEXT PRIMARY KEY REFERENCES org_members(id), identity TEXT UNIQUE NOT NULL,
         revision BIGINT NOT NULL, kinds TEXT NOT NULL, expires BIGINT NOT NULL)""",
-    """CREATE TABLE IF NOT EXISTS org_portable_operations (
+    """CREATE TABLE org_portable_operations (
         operation TEXT PRIMARY KEY, actor TEXT NOT NULL REFERENCES org_members(id), identity TEXT NOT NULL,
         kind TEXT NOT NULL, digest TEXT NOT NULL, revision BIGINT NOT NULL, objective TEXT NOT NULL,
         state TEXT NOT NULL, material TEXT NOT NULL, receipt TEXT NOT NULL, created BIGINT NOT NULL, ordinal BIGINT GENERATED ALWAYS AS IDENTITY UNIQUE NOT NULL)"""
@@ -33,12 +33,7 @@ _SCHEMA = (
 def install(db):
     for statement in _SCHEMA:
         db.execute(statement)
-    db.execute("INSERT INTO org_portable_space VALUES(1,%s) ON CONFLICT(singleton) DO NOTHING", (uuid4().hex,))
-    return db.execute("SELECT id FROM org_portable_space").fetchone()[0]
-
-
-def _present(db):
-    return db.table_exists("org_portable_access")
+    db.execute("INSERT INTO org_portable_space VALUES(1,%s)", (uuid4().hex,))
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,10 +51,13 @@ class Binding:
         return replace(self, _current=assigned)
 
 
+_LIVE_ACCESS = """SELECT a.*,m.role FROM org_portable_access a JOIN org_members m ON m.id=a.actor
+    WHERE a.expires>%s AND m.active=1 AND NOT EXISTS(
+        SELECT 1 FROM org_reading r WHERE r.member_id=m.id)"""
+
+
 def _live(db, actor, identity, now):
-    return db.execute("""SELECT a.* FROM org_portable_access a JOIN org_members m ON m.id=a.actor
-        WHERE a.actor=%s AND a.identity=%s AND a.expires>%s AND m.active=1 AND NOT EXISTS(
-            SELECT 1 FROM org_reading r WHERE r.member_id=m.id)""", (actor, identity, now)).fetchone()
+    return db.execute(_LIVE_ACCESS + " AND a.actor=%s AND a.identity=%s", (now, actor, identity)).fetchone()
 
 
 @contextmanager
@@ -125,8 +123,6 @@ class Studio:
 
     def revoke(self, agent):
         with self._db(write=True) as db:
-            if not _present(db):
-                return False
             return bool(db.execute("""UPDATE org_portable_access SET revision=revision+1,expires=0,kinds='[]'
                 WHERE actor=%s AND identity=%s AND expires>0""", (self.actor, agent.identity)).rowcount)
 
@@ -138,7 +134,7 @@ class Studio:
             return self._check(db, agent.identity)
 
     def _check(self, db, identity, *kinds, expected=None):
-        row = _present(db) and _live(db, self.actor, identity, self._now())
+        row = _live(db, self.actor, identity, self._now())
         allowed = set(json.loads(row["kinds"])) if row else set()
         if not row or not set(kinds) <= allowed:
             raise Unavailable("Reconnect with current Studio permission for this operation.")
@@ -207,8 +203,7 @@ class Studio:
         from . import org_agent_relay
         with self._db() as db:
             self._check(db, binding.identity, "relay", expected=binding)
-            return {peer: (target, db.execute("SELECT role FROM org_members WHERE id=%s", (peer,)).fetchone()[0])
-                    for peer, target in org_agent_relay.contacts(db, self.actor, self._now())}
+            return org_agent_relay.directory(db, self.actor, self._now())
 
     def _entries(self, db, binding, *, operation=""):
         self._check(db, binding.identity, "read", expected=binding)

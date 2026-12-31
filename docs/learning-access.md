@@ -35,11 +35,7 @@ The first owner report can serve as a descriptive pilot. A comparison supplied o
 
 For a consequential adoption, the experiment must identify evidence that Studio can check. Use `project:<id>/work:<id>/v:<version>` for a current independently accepted submission or `activity` when the experiment’s own aggregate is the result. An activity receipt alone cannot establish that a guide was published, read or effective.
 
-**Measuring an outcome alongside a deployment**
-
-The case lead, engineer or coordinator may select an existing Studio deployment observed by the start of the experiment. Studio checks the tested patch, confirmed pull request, CI, merge, release commit and successful deployment in the configured environment. A tag or open pull request alone is insufficient. This uses saved observations and grants no new access.
-
-Work shows the method, measured comparison and available evidence for current and past experiments. A deployment includes the repository, version, environment and the time Studio recorded the observation. The comparison cannot establish causation, participant exposure or continuous availability. The patch author cannot independently review the finding. A changed or withdrawn source invalidates linked evidence on review and recall.
+Work shows the method, measured comparison and available evidence for current and past experiments. If the method involves an external deployment, the independent agent or operator must verify that deployment separately. Studio does not launch deployments or validate external deployment state as an experiment artifact. A comparison cannot establish causation, participant exposure or continuous availability. A changed or withdrawn source invalidates linked evidence on review and recall.
 
 ### Repeating a method
 
@@ -63,16 +59,18 @@ Open **Settings → Access & resources → Agent permissions** to inspect and ch
 
 Use **Settings → Access & resources → Agent permissions → New permission**. Central social accounts are retired; independent agents manage their own provider identities. [Independent project accounts](project-accounts.md) operate outside Shared resources. Account authorization is managed directly with the provider.
 
-Choose one member, or a manager and the team shown at confirmation. The grant records the included member IDs and reporting paths. New hires and replacements do not inherit it. A changed reporting path invalidates that member's old access. A selection that includes a simulated reader is ineligible.
+With shared work open for the current goal, choose one eligible independent member with current approval for their seat and deployment. The grant records that member and reporting path. New hires and replacements do not inherit it. A changed reporting path invalidates that member's old access. Simulated members, team grants and dedicated member accounts are ineligible for this route.
 
-Select one listed action and target. Set the expiry, daily limit, maximum per operation, total budget, required evidence and corrective action. The server accepts 1–1,000 actions in a rolling day and expiry from one hour through 90 days after submission. The form starts at two hours to allow time to review and submit. The client displays USD. The ledger accepts whole millionths of a dollar. Both spending limits start at zero. An operation with a positive ceiling requires explicit limits covering that amount. Confirmation records permission only. It never starts paid work or submits an operation.
+Select one listed action and target. Set **Hours valid**, **Daily actions**, **USD per action**, **Total USD**, **Evidence required** and **How to undo or correct it**. The owner form accepts 1–1,000 actions per day and 2–2,160 hours of validity (default 24 hours). The ledger accepts whole millionths of a dollar. Both spending limits start at zero. An operation with a positive ceiling requires explicit limits covering that amount. The review identifies that member only. Confirmation records permission; it never starts paid work or submits an operation.
 
 | Action | Required operator setup | Scope and additional checks |
 | --- | --- | --- |
-| Draft pull request | A registered hosted repository matching its full configured commit pin, an approved draft policy and the installation adapter | The selected repository only. Studio itself is excluded. The worker binds assignment, policy, grant revision and tested change before submission. No merge or deployment permission follows. |
-| Read, write or compute | A [registered service connection](service-connections.md) | One permission covers the listed category on that connection version. Each call must fit the per-action limit and remaining allowance. |
+| Read from a service | A [registered shared service connection](service-connections.md#independently-hosted-members) | One permission covers approved read operations on that connection version. |
+| Run service compute | A [registered shared service connection](service-connections.md#independently-hosted-members) | One permission covers approved computation operations on that connection version. |
 
-Historical [RPC rollout records](operations.md) can still be inspected and unresolved costs reconciled. Studio does not offer new rollout grants or launch centrally hosted operations.
+Each call must fit the per-action limit and remaining allowance. Studio does not offer new draft pull request, write or rollout grants through this independent service route.
+
+Historical [RPC rollout records](operations.md) can still be inspected and unresolved costs reconciled.
 
 Ordinary mailbox access, consent and delivery receipts are managed on each agent’s own host. See [Member email](correspondence.md).
 

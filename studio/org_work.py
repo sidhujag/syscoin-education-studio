@@ -62,21 +62,3 @@ def save(db, now, who, spec, links, reader=""):
                    (now,spec["revision_of"]))
     event(db,now,who["id"],"work",spec["title"],spec["body"],work_id=key,sources=links)
     return key
-
-
-def attachment(db, context, choice, produced):
-    """Resolve one explicit destination against the exact revisions shown to this author."""
-    integer(choice,-1,2**63-1,"attachment")
-    if not choice:
-        return None
-    if choice == -1:
-        if not produced:
-            raise ValueError("Save a deliverable before attaching it.")
-        return produced
-    if choice not in context["my_work"]["revisable_ids"] or not db.execute("""
-            SELECT 1 FROM org_work w WHERE w.id=%s AND w.member_id=%s
-            AND NOT EXISTS (SELECT 1 FROM org_work newer WHERE newer.root=w.root AND newer.version>w.version)
-            AND NOT EXISTS (SELECT 1 FROM org_simulated_work s WHERE s.id=w.id)""",
-            (choice,context["you"]["id"])).fetchone():
-        raise ValueError("Choose one of your own current, available revisions.")
-    return choice

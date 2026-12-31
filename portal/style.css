@@ -1390,12 +1390,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .shelf-meta button:hover:enabled,.shelf-meta button:focus-visible{color:var(--mint);text-decoration:underline}
 .shelf-link{display:block;text-decoration:none}
 .shelf-link:hover strong{text-decoration:underline}
-.shelf-link small,.shelf-work small{display:block;margin-top:3px}
-.shelf-work summary{cursor:pointer;color:var(--mint)}
-.shelf-document{white-space:pre-wrap;max-height:max(32dvh,1lh + 6px);overflow:auto;margin:10px 0;color:var(--fg)}
-.shelf-document>span{display:block;padding:3px;unicode-bidi:plaintext}
-.shelf-document:focus-visible{outline-offset:-2px}
-.shelf-work button{padding:6px 10px;font-size:13px}
+.shelf-link small{display:block;margin-top:3px}
 .shelf-list[data-category=media]{display:grid;gap:6px;grid-template-columns:repeat(auto-fill,minmax(min(100%,88px),1fr));margin-top:10px}
 .shelf-list[data-category=media] .shelf-entry{padding:0;border:0}
 /* Keep the original date aperture and move an enlarged action glyph
@@ -1406,7 +1401,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 @media(any-pointer:coarse){
   .shelf-list[data-category=media]{grid-template-columns:repeat(auto-fill,minmax(min(100%,96px),1fr))}
   .shelf-list[data-category=media] .shelf-jump{flex-basis:calc(100% - 47px)}
-  .thread-shelf :is(button,.shelf-link,summary){min-width:44px;min-height:44px}
+  .thread-shelf :is(button,.shelf-link){min-width:44px;min-height:44px}
 }
 .shelf-list .preview{width:100%;min-width:0;aspect-ratio:1;display:grid;place-items:center;background:var(--bg);border-radius:8px}
 .shelf-list .preview img{width:100%;height:100%;min-height:0;max-height:none;aspect-ratio:1;object-fit:cover;border-radius:8px;font-size:11px}
@@ -2235,7 +2230,6 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  .message-post .message-more{margin-block:0}
  :is(#messages,.discussion-list) :is(.message-more,.correction-reference,.thread-summary,.discussion-earlier,.linked-task,.quote,.link-card){
   min-width:44px;min-height:44px}
- :is(#messages,.discussion-list) .bubble>details.trace>summary{min-height:45px;align-content:center}
  /* Reserve the short log for the larger tap targets and the first text line. */
  @container chat (max-height:280px){
   .discussion-list article:first-child{margin-top:0}

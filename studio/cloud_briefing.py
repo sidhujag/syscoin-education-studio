@@ -1,7 +1,6 @@
 """A short owner briefing. The shared dashboard remains metadata-only."""
 import re
 import time
-from itertools import islice
 from . import org_chat, org_decisions, org_operations, org_store
 
 
@@ -45,61 +44,14 @@ def read(swarm, now=None, *, kind="", page=1, project_page=None):
                     stale_groups=inbox["stale_groups"],archived_groups=inbox["archived_groups"])
 
 
-def _update_work(db,now,links,*,detail=False,limit=None):
-    """Only the exact current revision explicitly attached to a private owner update."""
-    if not links:
-        return {}
-    rows=db.execute("""SELECT e.id AS message,w.id,w.version,w.title,
-            CASE WHEN %s THEN w.body END AS body
-        FROM org_events e JOIN org_chat_log l ON l.event_id=e.id AND l.inferred=0 AND l.thread='dm:'||e.member_id
-        JOIN org_chat_update_work u ON u.message=e.id
-        JOIN org_work w ON w.id=u.work_id AND w.member_id=e.member_id
-        WHERE e.id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))
-          AND NOT EXISTS (SELECT 1 FROM org_simulated_events s WHERE s.id=e.id)
-          AND NOT EXISTS (SELECT 1 FROM org_simulated_work s WHERE s.id=w.id)
-          AND NOT EXISTS (SELECT 1 FROM org_work n WHERE n.root=w.root AND n.version>w.version)""",
-        (detail,org_store.compact(list(links)))).fetchall()
-    fields=("id","version","title","body") if detail else ("id","version","title")
-    if limit is not None:
-        # A shelf needs only its first visible attachments and lookahead.
-        order={message:i for i,message in enumerate(links)}
-        rows.sort(key=lambda row:order[row["message"]])
-    visible=((r["message"],{key:r[key] for key in fields}) for r in rows)
-    return dict(islice(visible,limit))
-
-
-def update_attachments(db,now,items,*,limit=None):
-    """Keep full briefs out of polling responses."""
-    pending=org_chat.update_work(db,[m["id"] for m in items if not m.get("simulated")])
-    if limit is not None:
-        pending={m["id"]:pending[m["id"]] for m in items if m["id"] in pending}
-    available=_update_work(db,now,pending,limit=limit)
-    for item in items:
-        if item["id"] not in pending:
-            continue
-        if item["id"] in available:
-            item["work"]=available[item["id"]]
-            if limit is not None:
-                limit-=1
-                if limit==0:
-                    break
-        else:
-            item["work_unavailable"]=True
-
-
 def details(swarm,item,now=None):
     """Resolve the current owner-visible brief on demand. Never return raw work inputs."""
-    match = re.fullmatch(r"(project|case|decision|update):([1-9][0-9]{0,17})",item)
+    match = re.fullmatch(r"(project|case|decision):([1-9][0-9]{0,17})",item)
     if not match:
         raise ValueError("Choose a project or case.")
     kind,key = match[1],int(match[2])
     now = int(time.time()) if now is None else now
     with org_store.database(swarm.db_path) as db:
-        if kind=="update":
-            work=_update_work(db,now,org_chat.update_work(db,[key]),detail=True).get(key)
-            if work:
-                return dict(message_id=key,work=work)
-            raise org_store.Conflict("This attachment is no longer available. Refresh the conversation.")
         if kind=="decision":
             decision=next(org_decisions.owner_requests(db,now,key),None)
             if decision:
@@ -144,7 +96,6 @@ def owner_history(db,now,thread,before,*,apps,root=None):
     if thread.startswith("dm:"):
         from . import org_meet_chat
         org_meet_chat.annotate(db,now,thread[3:],page["items"])
-    update_attachments(db,now,items)
     org_worklog.annotate(db,now,thread,items)
     if apps:
         from . import org_app_chat
@@ -155,7 +106,7 @@ def owner_history(db,now,thread,before,*,apps,root=None):
 def owner_post(item, *, direct=False):
     """Both owner history endpoints expose the same authorized amendment links."""
     keys=("id","member_id","body","created_at","kind","reply","answers","media","simulated","subject",
-          "work","work_unavailable","meet_delivery","tasks","app_card","supersedes","superseded_by","superseded",
+          "meet_delivery","tasks","app_card","supersedes","superseded_by","superseded",
           "edit","editable","unread" if direct else "discussion")
     result={k:item[k] for k in keys if k in item}
     if item.get("inferred"):

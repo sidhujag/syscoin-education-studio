@@ -81,8 +81,8 @@ def studio_audience(board, row):
 def _contributions(scope, kind, detail, ref, *, author=None, categories=None):
     # This projection checks the actual author, parent and current objective.
     # It never fetches a tool or materializes unrelated tasks and invitations.
-    # Older written recipes are unreviewed references. Keep their original
-    # citation keys while including them with notes in the owner library.
+    # Written recipes are references, distinct from approved tools and skills.
+    # Notes and recipes share a filter but keep their own citation keys.
     selected = ("note", "method") if kind == "writing" else (kind,)
     if not kind or kind == "contested":
         selected = categories

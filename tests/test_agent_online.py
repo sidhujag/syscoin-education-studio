@@ -27,6 +27,108 @@ class Wake(TestCase):
         self.model = self.enterContext(patch.object(agent_models, "complete", new_callable=NativeMemoryFixture,
                                                     return_value=("Checking.", (4, 2))))
 
+    def test_targeted_passive_wake_does_not_open_unrelated_personal_stores(self):
+        from studio import agent_store, agent_messages
+        fleet=self.t.f.fleet
+        slots=list(self.t.slots)
+        selected=slots[0]
+        for agent in self.t.workers:
+            agent.memory(enabled=True,profile="Current private conversational memory.")
+        self.t.ask(0)
+        original=agent_store.database
+        opened=[]
+        @contextmanager
+        def tracked(path,*args,**kwargs):
+            with original(path,*args,**kwargs) as db:
+                opened.append(getattr(path,"name",None))
+                yield db
+        args,names,_,host=agent_worker.configuration(slots)
+        with patch.object(agent_store,"database",side_effect=tracked):
+            broad,_=online._members(fleet,args,names,host)
+        self.assertEqual(list(broad),slots)
+        self.assertCountEqual(opened,[name for name in slots for _ in range(2)])
+        opened.clear()
+        with patch.object(agent_store,"database",side_effect=tracked):
+            self.assertEqual(self.inbox.respond(slots,{selected:"chat"}),["idle"])
+        self.assertFalse(set(opened)&set(slots[1:]),"Targeted passive wake opened an unrelated personal store")
+        self.assertIn(selected,opened)
+        self.model.assert_not_called()
+        self.assertTrue(agent_messages.observations(self.t.workers[0])["items"])
+        opened.clear()
+        with patch.object(agent_store,"database",side_effect=tracked):
+            current,_=online._members(fleet,args,names,host,only={selected})
+        self.assertEqual(current,{selected:broad[selected]})
+        self.assertEqual(opened,[selected,selected])
+        print("TARGETED_LOCAL_MEMBER_STORE_OPENS",len(slots)*2,len(opened),flush=True)
+        # Ordinary connection synchronization still sees every configured slot.
+        links=Mock()
+        self.inbox.links=links
+        self.inbox.sync(fleet,args,names,host)
+        self.assertEqual(set(links.sync.call_args.args[1]),set(slots))
+        self.assertEqual(set(links.mailboxes.call_args.args[1]),set(slots))
+
+    def test_targeted_enrollment_check_does_not_open_an_unselected_pending_slot(self):
+        from tests import test_agent_onboarding as enrollment
+        missing,healthy="outside-selected-pending",self.t.slots[0]
+        path=self.t.f.root/"onboard-targeted.json"
+        path.write_text(json.dumps(dict(studio=hiring.ORIGIN,slots={missing:dict(
+            approve_join=True,profile=enrollment.PROFILE,inbox=enrollment.INBOX)})))
+        self.t.ask(0)
+        argv=[missing,healthy,"--mail","--onboard",str(path)]
+        fleet=self.t.f.fleet
+        with patch.object(fleet,"slot",wraps=fleet.slot) as lookup:
+            self.assertEqual(self.inbox.respond(argv,{healthy:"chat"}),["completed"])
+        self.assertNotIn(missing,[call.args[0] for call in lookup.call_args_list],
+                         "Targeted wake opened an unselected enrolled slot")
+        self.model.assert_called_once()
+        with patch.object(fleet,"slot",wraps=fleet.slot) as lookup:
+            self.assertEqual(self.inbox.respond(argv,{missing:"chat"}),[])
+        self.assertIn(missing,[call.args[0] for call in lookup.call_args_list])
+        self.model.assert_called_once()
+        with self.assertRaises(FileNotFoundError):
+            online.Agent(fleet.slot(missing))
+
+    def test_targeted_managed_hint_reads_only_its_current_child_row(self):
+        from studio import agent_hiring
+        fleet=self.t.f.fleet
+        first,second,_=self.t.slots
+        self.t.ask(0)
+        original=agent_hiring._slots
+        batches=[]
+        def observed(db,*args,**kwargs):
+            rows=original(db,*args,**kwargs)
+            if kwargs.get("placed_only"):
+                batches.append(tuple(r["slot"] for r in rows))
+            return rows
+        with patch.object(agent_hiring,"_slots",side_effect=observed):
+            self.assertEqual(self.inbox.respond(self.argv,{first:"chat"}),["completed"])
+        self.assertEqual(batches,[(first,)],"Targeted managed wake opened unrelated child rows")
+        self.model.assert_called_once()
+        args,names,_,host=agent_worker.configuration(self.argv)
+        full,approved=online._members(fleet,args,names,host)
+        self.assertIsNotNone(approved)
+        self.assertTrue(set(self.t.slots).issubset(full))
+        selected,approved=online._members(fleet,args,names,host,only={first})
+        self.assertEqual(selected,{first:full[first]})
+        self.assertIsNotNone(approved)
+        parent=online.Agent(fleet.slot(host.parent))
+        with parent.store() as db:
+            self.assertEqual([r["slot"] for r in agent_hiring._slots(db,placed_only=True,only={first,second})],
+                             [r["slot"] for r in agent_hiring._slots(db,placed_only=True) if r["slot"] in {first,second}])
+            self.assertEqual(agent_hiring._slots(db,placed_only=True,only=set()),[])
+        # A targeted child must pass exactly the current recorded host grant.
+        with parent.store(write=True) as db:
+            db.execute("UPDATE operator_hires SET terms=? WHERE slot=?",("stale-grant",second))
+        self.t.ask(1)
+        self.assertEqual(self.inbox.respond(self.argv,{second:"chat"}),[])
+        self.model.assert_called_once()
+        links=Mock()
+        self.inbox.links=links
+        self.inbox.sync(fleet,args,names,host)
+        expected=set(full)-{second}
+        self.assertEqual(set(links.sync.call_args.args[1]),expected)
+        self.assertEqual(set(links.mailboxes.call_args.args[1]),expected)
+
     def test_passive_chat_hint_replays_natural_memory_without_standing_wake(self):
         from studio import agent_messages
         slot=self.t.slots[0]

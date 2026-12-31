@@ -65026,10 +65026,13 @@ test("Owner transcript quote exact accessible destination "+width+" "+mode,async
   const quotes=p.locator("#messages button.quote");await quotes.last().waitFor();assert.equal(await quotes.count(),3);
   const observed=await quotes.evaluateAll(rows=>rows.map(b=>({title:b.title,aria:b.getAttribute("aria-label"),
     author:b.querySelector(".quoted strong").textContent,body:b.querySelector(".quoted > span").textContent,
-    visible:b.innerText})));
+    markers:[...b.querySelectorAll(".quoted > .quote-source-identity")].map(m=>m.textContent),visible:b.innerText})));
   const expected=observed.map((q,i)=>"View quoted message · Message #"+(i===1?42:41)+" · "+q.author+" · "+body);
   assert.deepEqual(observed.map(q=>q.body),[body,body,body]);
-  assert.ok(observed.every(q=>q.visible===observed[0].visible&&q.author===observed[0].author));
+  assert.ok(observed.every(q=>q.author===observed[0].author));
+  assert.deepEqual(observed.map(q=>q.markers),[41,42,41].map(id=>["Message #"+id]));
+  assert.ok(observed.every(q=>q.visible.startsWith(q.markers[0])&&q.visible.endsWith(body)));
+  assert.equal(observed[0].visible,observed[2].visible);assert.notEqual(observed[0].visible,observed[1].visible);
   const names=[];
   for(let i=0;i<3;i++)names.push(await p.locator('#messages [data-message="'+replies[i].id+'"]').getByRole("button",{name:expected[i],exact:true}).count());
   // Verify the existing exact target action independently of the name oracle.
@@ -65690,6 +65693,67 @@ test("Work pager after cancelling History New channel · "+width+" "+(remote?"ol
  assert.equal(before.title,remote?"Work updates · page 2":"Work updates");
  assert.equal(after.title,before.title);
  assert.equal(before.count,remote?1:8);
+});
+
+// Two parents can quote the same event. Follow only the original parent,
+// quoted event and authored caption when a refreshed page changes its marks.
+for(const width of [320,1180])
+for(const mode of ["arrival","withdrawal","different source","changed caption","same joined label","missing parent","newer focus"])
+test("Owner quote marker refresh · "+mode+" at "+width,async t=>{
+ const {p,items,link,row,requests,posts,handlers}=await editDesk(t,width);
+ const source=id=>({id,member_id:"eng",body:"Same report · Message #999",created_at:now-10+id});
+ const reply=(id,to)=>({id,member_id:"owner",kind:"message",body:"Response "+id,created_at:now+id,reply_to:to,reply:source(to)});
+ const selected=items.find(r=>r.id===9);
+ Object.assign(selected,{kind:"message",reply:source(8),reply_to:8});
+ items.unshift(source(7),source(8));items.push(reply(11,8));
+ if(mode!=="arrival")items.push(reply(12,7));
+ link.changed();
+ const button=row.locator("button.quote"),sibling=p.locator('#messages [data-message="11"] button.quote');
+ const draft=p.locator("#draft"),reader=p.locator("#messages");
+ await sibling.waitFor();await draft.fill("Keep the separate draft");
+ const sample=b=>b.evaluate(e=>({id:e.dataset.quote,caption:e.getAttribute("aria-label"),
+   focused:e===document.activeElement,markers:[...e.querySelectorAll(".quote-source-identity")].map(m=>m.textContent)}));
+ await button.focus();
+ const old=await button.elementHandle(),before=await sample(button);
+ assert.ok(before.focused);assert.equal(before.id,"8");
+ assert.deepEqual(before.markers,mode==="arrival"?[]:["Message #8"]);
+ if(mode==="newer focus"){await draft.focus();await draft.evaluate(e=>e.setSelectionRange(2,8,"backward"));}
+ if(mode==="arrival")items.push(reply(12,7));
+ if(mode==="withdrawal"||mode==="newer focus")items.pop();
+ if(mode==="different source"){selected.reply=source(7);selected.reply_to=7;}
+ if(mode==="changed caption")selected.reply.body="New display of this source";
+ if(mode==="same joined label"){
+   // The author and text have changed even though their joined accessible label has not.
+   const messages=handlers.messages;
+   handlers.messages=(...args)=>({...messages(...args),names:{eng:"Sam · Same report"}});
+   selected.reply.body="Message #999";
+ }
+ if(mode==="missing parent"){
+   items.splice(items.indexOf(selected),1);
+   items.push({id:13,member_id:"eng",body:"Page refreshed",created_at:now+13});
+ }else amendOwnerPost(items,13,{reply_to:9,supersedes:9,body:"Revised in another tab"});
+ link.changed();
+ if(mode==="missing parent")await p.locator('#messages [data-message="13"]').waitFor();
+ else await p.locator('#messages [data-current="13"]').waitFor();
+ assert.equal(await old.evaluate(e=>e.isConnected),false);
+ const after=mode==="missing parent"?null:await sample(button);
+ console.log("QUOTE_MARKER_REFRESH",JSON.stringify({mode,width,before,after,active:await p.evaluate(()=>document.activeElement.id)}));
+ assert.equal((await sample(sibling)).focused,false);
+ if(mode==="newer focus"){
+   assert.deepEqual(await draft.evaluate(e=>[e===document.activeElement,e.selectionStart,e.selectionEnd,e.selectionDirection]),[true,2,8,"backward"]);
+ }else if(["different source","changed caption","same joined label","missing parent"].includes(mode)){
+   if(mode==="different source")assert.equal(after.id,"7");
+   if(mode==="changed caption"){assert.equal(after.id,"8");assert.notEqual(after.caption,before.caption);}
+   if(mode==="same joined label"){assert.equal(after.id,"8");assert.equal(after.caption,before.caption);}
+   assert.ok(await reader.evaluate(e=>e===document.activeElement));
+ }else{
+   assert.equal(after.id,before.id);assert.equal(after.caption,before.caption);
+   assert.deepEqual(after.markers,mode==="arrival"?["Message #8"]:[]);
+   assert.ok(after.focused);
+   await p.keyboard.press("Enter");await p.waitForSelector('#messages [data-message="8"].target-message:focus');
+ }
+ assert.equal(await draft.inputValue(),"Keep the separate draft");
+ assert.equal(requests("message").length,0);assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])for(const mode of ["changed","unchanged","newer","parked","retired","renamed"])test("Owner quoted post focus · "+mode+" at "+width,async t=>{

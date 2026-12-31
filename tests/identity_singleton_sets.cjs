@@ -2,7 +2,7 @@
 const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict");
 const {test}=require("node:test"),source=fs.readFileSync(path.resolve(__dirname,"../portal/ui.js"),"utf8");
 const ui=import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
-const definition=source.slice(source.indexOf("export function identitySuffixes"),source.indexOf("// Equivalence is not")).replace("export function","function");
+const definition=source.match(/export function identitySuffixes\([\s\S]*?\n}/)[0].replace("export function","function");
 
 test("Singleton label groups do not allocate an identity set",async()=>{
   const {identitySuffixes,visibleName,line}=await ui;

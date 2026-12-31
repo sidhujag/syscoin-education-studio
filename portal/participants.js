@@ -110,7 +110,19 @@ function replaceDirectory(list,rows,fallback,reader){
       if(box.bottom>bounds.top&&row.dataset.anchor)anchors.set(row.dataset.anchor,box.top);
     }
   }
-  list.replaceChildren(...rows);list.scrollTop=scroll;
+  // Keep an exact unchanged destination through an unrelated directory refresh.
+  // A held native press belongs to the original control, not its replacement.
+  const unique=items=>{
+    const keys=new Map();
+    for(const row of items)if(row.dataset.anchor)keys.set(row.dataset.anchor,keys.has(row.dataset.anchor)?null:row);
+    return keys;
+  };
+  const previous=unique(list.children),current=unique(rows);
+  rows=rows.map(row=>{
+    const key=row.dataset.anchor,old=previous.get(key);
+    return current.get(key)===row&&old?.isEqualNode(row)?old:row;
+  });
+  updateRows(list,rows);list.scrollTop=scroll;
   const moves=[];
   for(const row of rows){
     const key=row.dataset.anchor;

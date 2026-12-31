@@ -1358,7 +1358,7 @@ function listRow(key,p,title,when){
 // Preserve the public Work rows when nothing displayed has changed. When a
 // row changes, its stable record key and current assignee govern focus, not
 // its index in the newly sorted list.
-const sharedRowsRendered=new Map(),viewerSharedMarks=new WeakMap();
+const sharedRowsRendered=new Map(),viewerSharedMarks=new WeakMap(),ownerSharedMarks=new WeakMap();
 function sharedAge(row,at){
   // Keep the same text node when it is the reader's scroll anchor.
   const age=row.lastElementChild.firstChild,label=elapsed(at);
@@ -1395,15 +1395,28 @@ function viewerSharedRows(id,rows,empty){
 function sharedRows(id,rows,empty){
   if(!owner())return viewerSharedRows(id,rows,empty);
   const target=$(id);
-  const signature="owner:"+JSON.stringify(rows.map(([key,person,title])=>[
-    key,person?.id,person?.name,person?.sector,person?.portrait,title]));
+  const marks=rows.map(([key,person,title])=>[
+    key,person?.id,person?.name,person?.sector,person?.portrait,title]);
+  const signature="owner:"+JSON.stringify(marks);
   if(sharedRowsRendered.get(id)===signature&&target.childElementCount===(rows.length||1)){
     let changed=false;
     rows.forEach((item,i)=>{changed=sharedAge(target.children[i],item[3])||changed;});
     return changed;
   }
   sharedRowsRendered.set(id,signature);
-  target.replaceChildren(...(rows.length?rows.map(row=>listRow(...row)):[node("p","empty",empty)]));
+  // A sibling's current update must not detach an exact owner action
+  // already under the pointer. Different record, actor or display retires
+  // it; relative time still follows the current report.
+  if(!rows.length)target.replaceChildren(node("p","empty",empty));
+  else{
+    for(const [i,item] of rows.entries()){
+      const mark=JSON.stringify(marks[i]),old=target.children[i];
+      if(ownerSharedMarks.get(old)===mark){sharedAge(old,item[3]);continue;}
+      const row=listRow(...item);ownerSharedMarks.set(row,mark);
+      if(old)old.replaceWith(row);else target.append(row);
+    }
+    while(target.children.length>rows.length)target.lastElementChild.remove();
+  }
   return true;
 }
 // A refresh can replace the member buttons. The same person can appear in
@@ -1413,7 +1426,13 @@ function memberFocus(button=document.activeElement){
   const workContact=tools.workContactFocus();if(workContact)return {workContact};
   const section=button?.closest("#root,#branches,#people,#filters,#timeline,#jobs");
   if(!section)return;
-  if(button.dataset.sharedRow&&button.dataset.member)return {section,row:button.dataset.sharedRow,id:button.dataset.member,top:button.getBoundingClientRect().top};
+  if(button.dataset.sharedRow&&button.dataset.member){
+    const r=button.getBoundingClientRect();
+    const retained=owner()&&button===document.activeElement&&r.width>0&&r.height>0&&
+      r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth&&
+      button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))?button:null;
+    return {section,row:button.dataset.sharedRow,id:button.dataset.member,top:r.top,retained};
+  }
   if(section.id==="filters")return {section,group:button.dataset.group};
   if(button.dataset.reportBranch)return {section,id:button.dataset.reportBranch,disclosure:true};
   const task=button.classList.contains("task-jump")&&button.dataset.taskKey;
@@ -1449,10 +1468,13 @@ function restoreMemberFocus(anchor,fromChat=false){
     const button=[...anchor.section.querySelectorAll("button[data-shared-row]")].find(b=>
       b.dataset.sharedRow===anchor.row&&b.dataset.member===anchor.id);
     const target=button||anchor.section.parentElement.querySelector("h2");
-    if(target&&document.activeElement!==target){
+    if(target&&(document.activeElement!==target||fromChat&&button===anchor.retained&&!elementPlacement(target)?.full)){
       target.focus({preventScroll:true});
       if(button&&anchor.top>=0&&anchor.top<innerHeight)scrollBy(0,target.getBoundingClientRect().top-anchor.top);
       target.scrollIntoView({block:"nearest"});
+    }else if(!fromChat&&button&&button===anchor.retained){
+      const delta=button.getBoundingClientRect().top-anchor.top;
+      if(Math.abs(delta)>1)scrollBy({top:delta,behavior:"instant"});
     }
     return;
   }

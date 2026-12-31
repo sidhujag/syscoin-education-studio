@@ -61546,3 +61546,144 @@ for(const width of [320,1180])for(const kind of ["audio","video"])test("Owner re
  for(let i=0;i<3;i++)if(players[i].native)assert.deepEqual(players[i].native,{role:video?"Video":"Audio",name:expectedPlayers[i],ignored:false});
 });
 
+
+for(const width of [320,1180])for(const mode of ["timeline sibling","timeline new key","project sibling","project reassigned"])
+test("Owner shared Work · held exact readout action "+width+" "+mode,async t=>{
+ const {p,open,handlers,posts,reads}=await portal(t,{role:"owner",width}),snapshot=handlers.snapshot();
+ snapshot.activity=[{id:10,member_id:"eng",kind:"work",at:now-1},{id:9,member_id:"dev-1",kind:"work",at:now-30}];
+ snapshot.projects=[{id:20,lead_id:"eng",title:"Fictional current project",status:"active",updated_at:now-1},
+  {id:19,lead_id:"dev-1",title:"Fictional other project",status:"active",updated_at:now-30}];snapshot.cases=[];
+ handlers.snapshot=()=>snapshot;
+ const detailReads=[];
+ handlers.messages=member=>{detailReads.push(member);return {member,items:[{id:member==="eng"?701:702,member_id:member,created_at:now,body:"Fictional current note"}]};};
+ const timeline=mode.startsWith("timeline"),changed=mode.endsWith("key")||mode.endsWith("reassigned"),surface=timeline?"timeline":"jobs";
+ let key=timeline?"event:10":"project:20",actor="eng";
+ await open("/#activity");const rowFor=k=>p.locator('#'+surface+' button[data-shared-row="'+k+'"]');
+ const focal=rowFor(key),sibling=rowFor(timeline?"event:9":"project:19");
+ await sibling.waitFor();await focal.scrollIntoViewIfNeeded();await pauseAfterSetup(p);
+ const old=await focal.elementHandle(),oldSibling=await sibling.elementHandle();const oldAge=await focal.locator(":scope > small").textContent();
+ const point=await focal.evaluate(e=>{const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return {
+  x,y,full:r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth,hit:e.contains(document.elementFromPoint(x,y))};});
+ assert.ok(point.full&&point.hit,JSON.stringify(point));await p.mouse.move(point.x,point.y);
+ await old.evaluate(e=>{window.sharedWorkPress=null;document.addEventListener("pointerdown",event=>{
+  sharedWorkPress={trusted:event.isTrusted,exact:e.contains(event.target)};
+ },{capture:true,once:true});});await p.mouse.down();
+ assert.deepEqual(await p.evaluate(()=>sharedWorkPress),{trusted:true,exact:true});
+ const count=reads.filter(op=>op==="snapshot").length;
+ if(mode==="timeline sibling")snapshot.members.find(p=>p.id==="dev-1").name="Alex West";
+ else if(mode==="timeline new key"){
+  key="event:11";snapshot.activity[0]={...snapshot.activity[0],id:11}; // A different current event at the same caption.
+ }else if(mode==="project sibling"){
+  snapshot.projects[1].status="checked";snapshot.projects[1].updated_at=now-20;
+ }else{
+  actor="coordinator";snapshot.projects[0].lead_id=actor;
+ }
+ if(!changed)snapshot.now=now+65; // A retained row still updates its relative reading clock.
+ await passiveReadingPulse(p);
+ if(mode==="timeline sibling")await sibling.getByText("Alex West",{exact:true}).waitFor();
+ else if(mode==="project sibling")await sibling.getByText(/Fictional other project · checked/).waitFor();
+ else if(mode==="timeline new key")await rowFor(key).waitFor();
+ else await rowFor(key).getByText("Aster",{exact:true}).waitFor();
+ const observation=await old.evaluate((e,{x,y})=>{const now=document.elementFromPoint(x,y)?.closest("button");return {
+  connected:e.isConnected,same:now===e,key:now?.dataset.sharedRow,actor:now?.dataset.member};},point);
+ assert.equal(reads.filter(op=>op==="snapshot").length,count+1);
+ if(!changed){
+  assert.ok(!await oldSibling.evaluate(e=>e.isConnected),"Changed sibling must reflect the current report");
+  assert.notEqual(await rowFor(key).locator(":scope > small").textContent(),oldAge,"The retained row's relative age is current");
+ }
+ assert.deepEqual(detailReads,[]);assert.deepEqual(posts,[]);
+ await p.mouse.up();await p.clock.runFor(300);
+ const opened=await p.isVisible("#detail[open]");
+ console.log("OWNER_SHARED_HELD",JSON.stringify({width,mode,point,observation,opened,detailReads,posts}));
+ if(changed){
+  // A genuinely changed destination can move the reader to its safe
+  // section heading. Never require its new button at the stale press point.
+  assert.ok(!observation.connected&&!opened,JSON.stringify({observation,opened}));
+  const next=rowFor(key);assert.equal(await next.getAttribute("data-member"),actor);
+  assert.deepEqual(detailReads,[]);assert.deepEqual(posts,[]);await next.click();
+ }else assert.ok(observation.connected&&observation.same&&observation.key===key&&observation.actor===actor&&opened,JSON.stringify({observation,opened}));
+ await p.waitForSelector("#detail[open]");assert.equal(await p.textContent("#person"),actor==="eng"?"Sam":"Aster");
+ await p.waitForSelector('#messages [data-message="'+(actor==="eng"?701:702)+'"]');
+ assert.deepEqual(detailReads,[actor]);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["parked wheel","newer focus"])
+test("Owner shared Work · exact passive reader control "+width+" "+mode,async t=>{
+ const {p,open,handlers,posts,reads}=await portal(t,{role:"owner",width,wheel:true}),snapshot=handlers.snapshot();
+ snapshot.projects=Array.from({length:24},(_,i)=>({id:200+i,lead_id:i%2?"dev-1":"eng",title:"Fictional educational review "+i,status:"active",updated_at:now-i}));
+ snapshot.cases=[];handlers.snapshot=()=>snapshot;
+ await pauseBeforeOpen(p,2);await p.setViewportSize({width,height:480});await open("/#activity");
+ const row=i=>p.locator('#jobs button[data-shared-row="project:'+i+'"]'),focused=row(202),other=row(223);
+ await other.waitFor({state:"attached"});await focused.evaluate(e=>{e.scrollIntoView({block:"center",behavior:"instant"});e.focus({preventScroll:true});});
+ const old=await focused.elementHandle();
+ const geo=el=>el.evaluate(e=>{const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return {focus:e===document.activeElement,top:r.top,bottom:r.bottom,y:scrollY,
+  full:r.top>=0&&r.bottom<=innerHeight,hit:e.contains(document.elementFromPoint(x,y))};});
+ const initial=await geo(focused);assert.ok(initial.focus&&initial.full&&initial.hit,JSON.stringify(initial));
+ let parked,marker,point,newer;
+ if(mode==="parked wheel"){
+  const box=await focused.boundingBox();await p.mouse.move(box.x+box.width/2,box.y+box.height/2);
+  const target=await p.evaluate(()=>Math.min(scrollY+550,document.scrollingElement.scrollHeight-innerHeight));
+  assert.ok(target>initial.y+300);
+  await p.evaluate(target=>{
+   window.ownerReaderWheel=false;window.ownerReaderEnd=false;
+   window.addEventListener("wheel",e=>{if(e.isTrusted&&e.deltaY===550)ownerReaderWheel=true;},{once:true,capture:true,passive:true});
+   document.addEventListener("scrollend",function end(e){if(e.isTrusted&&e.target===document&&ownerReaderWheel&&Math.abs(scrollY-target)<=1){ownerReaderEnd=true;document.removeEventListener("scrollend",end,true);}},true);
+  },target);
+  await p.mouse.wheel(0,550);
+  await p.waitForFunction(target=>ownerReaderWheel&&ownerReaderEnd&&Math.abs(scrollY-target)<=1,target,{polling:20});
+  parked=await geo(focused);assert.ok(parked.focus&&parked.bottom<=0&&Math.abs(parked.y-target)<=1,JSON.stringify({initial,parked,target}));
+  point=await p.evaluate(()=>{
+   for(const e of document.querySelectorAll("#jobs button[data-shared-row]")){
+    const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+    if(r.top>=0&&r.bottom<=innerHeight&&e.contains(document.elementFromPoint(x,y)))return {key:e.dataset.sharedRow,top:r.top,x,y};
+   }
+  });assert.ok(point,JSON.stringify({parked}));
+  marker=p.locator('#jobs [data-shared-row="'+point.key+'"]');
+ }
+ const count=reads.filter(op=>op==="snapshot").length;
+ if(mode==="newer focus"){
+  const original=handlers.snapshot,held=Promise.withResolvers(),started=Promise.withResolvers();
+  t.after(()=>held.resolve(snapshot));handlers.snapshot=()=>{started.resolve();return held.promise;};
+  const tick=p.clock.fastForward(5200);await started.promise;
+  const outside=p.locator("#work-back");await outside.focus();newer=await geo(outside);assert.ok(newer.focus&&newer.full&&newer.hit,JSON.stringify(newer));
+  snapshot.projects.at(-1).status="checked";handlers.snapshot=original;held.resolve(snapshot);await tick;
+ }else{
+  snapshot.projects.at(-1).status="checked";await passiveReadingPulse(p);
+ }
+ await other.getByText(/Fictional educational review 23 · checked/).waitFor();
+ const after=await geo(focused);
+ console.log("OWNER_SHARED_READER",JSON.stringify({width,mode,initial,parked,point,newer,after}));
+ assert.ok(await old.evaluate(e=>e.isConnected));assert.equal(reads.filter(op=>op==="snapshot").length,count+1);assert.deepEqual(posts,[]);
+ if(mode==="parked wheel"){
+  const visible=await geo(marker),hit=await marker.evaluate((e,{x,y})=>e.contains(document.elementFromPoint(x,y)),point);
+  assert.ok(after.focus&&after.bottom<=0&&after.y===parked.y&&visible.full&&hit&&Math.abs(visible.top-point.top)<=1,JSON.stringify({after,visible,point,parked}));
+ }else{
+  const current=await geo(p.locator("#work-back"));assert.ok(current.focus&&current.full&&current.hit&&current.y===newer.y,JSON.stringify({newer,current}));
+ }
+});
+
+
+for(const width of [320,1180])test("Owner shared Work · explicit profile return retains current launcher "+width,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{role:"owner",width}),snapshot=handlers.snapshot();
+ snapshot.activity=[];snapshot.cases=[];
+ snapshot.projects=[{id:21,lead_id:"dev-1",title:"Fictional earlier project",status:"active",updated_at:now-1},
+  {id:20,lead_id:"eng",title:"Fictional selected project",status:"active",updated_at:now-30}];
+ handlers.snapshot=()=>snapshot;
+ await open("/#activity");
+ const row=p.locator('#jobs button[data-shared-row="project:20"]'),other=p.locator('#jobs button[data-shared-row="project:21"]');
+ await row.scrollIntoViewIfNeeded();await row.focus();
+ const old=await row.elementHandle();
+ await p.keyboard.press("Enter");await p.waitForSelector("#detail[open]");assert.equal(await p.textContent("#person"),"Sam");
+ snapshot.projects[0].title="Fictional earlier project with additional educational materials for an independent review";
+ await passiveReadingPulse(p);await other.getByText(/additional educational materials/).waitFor();
+ assert.ok(await old.evaluate(e=>e.isConnected));
+ await p.evaluate(()=>{window.ownerReturnScrolls=[];const native=window.scrollBy;window.scrollBy=function(...args){ownerReturnScrolls.push(args);return native.apply(this,args);};});
+ await p.keyboard.press("Escape");await p.waitForSelector("#detail",{state:"hidden"});
+ const after=await row.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();
+  return {focus:e===document.activeElement,full:!!elementPlacement(e)?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const scrolls=await p.evaluate(()=>ownerReturnScrolls);
+ console.log("OWNER_SHARED_RETURN",JSON.stringify({width,after,scrolls}));
+ assert.ok(after.focus&&after.full&&after.hit,JSON.stringify({after,scrolls}));
+ assert.ok(!scrolls.some(args=>typeof args[0]==="object"&&args[0]?.behavior==="instant"),JSON.stringify(scrolls));
+ assert.deepEqual(posts,[]);
+});

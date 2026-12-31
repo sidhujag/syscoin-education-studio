@@ -1526,9 +1526,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       // Recheck a deferred answer on return even if the question and
       // channel revision stayed the same while this tab was hidden.
       if(!loading&&!document.hidden&&apps()?.needsResponseCheck(feed))retryEarlier=true;
+      // Retained rows already have known authors. Apply the accepted overview
+      // even if an independent history read is still pending or later fails.
+      if(drawn.size)refreshFaces();
       if(stamp!==snapshot||retryEarlier&&!loading)return read(0,stamp);
       if(!loading&&drawn.size){
-        refreshFaces();
         const shortTime=shortTimeFormatter();
         if(shortTime.key()!==displayFormat){
           const save=rememberPosition(feed);

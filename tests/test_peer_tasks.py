@@ -1017,7 +1017,7 @@ class Tasks(TestCase):
         self.act(self.aster,"volunteer")
         with self.p.db() as db:
             with trace_statements() as trace:
-                internal = org_peers.summary(db,"coordinator",self.p.now,limit=None)
+                internal = org_peers.Board(org_peer_access.Scope(db,self.p.now,"coordinator")).page(limit=None,_all=True)
             self.assertEqual(len(internal["records"]),16)
             self.assertFalse(internal["before"])
             self.assertEqual(sum("FROM org_peer_task_events" in q or "JOIN org_peer_task_events" in q for q in trace),1)
@@ -1030,17 +1030,14 @@ class Tasks(TestCase):
             for record in page["records"]:
                 self.assertEqual(set(record["task"]["offers"]["offer"]),set(page["people"]))
 
-    def test_hosted_write_owner_read_pagination_and_one_log_query(self):
-        actor = self.dan.sync()["actor"]
+    def test_signed_write_owner_read_pagination_and_one_log_query(self):
+        for pos in range(18):
+            request = self.request(self.dan,"update" if pos else "volunteer",body=f"Step {pos}")
+            # Repeat the actual signed request at Studio, not only a cached SDK receipt.
+            data = dict(action="task",**request)
+            first = self.dan._send(data)
+            self.assertEqual(self.dan._send(data),first)
         with self.p.db() as db:
-            def board():
-                return org_peers.Board(org_peer_access.Scope(db,self.p.now,actor))
-            for pos in range(18):
-                page = board()
-                step = "update" if pos else "volunteer"
-                args = (db,actor,self.p.now,page.scope.grant,f"update-{pos}",self.key,step,
-                        org_peer_tasks.summary(page,self.key)["stamp"],f"Step {pos}")
-                self.assertEqual(org_peers.task(*args),org_peers.task(*args))
             with trace_statements() as statements:
                 owner = org_peers.Board(org_peer_access.Scope(db,self.p.now,"owner",owner=True))
                 view = org_peer_tasks.history(owner,self.key)

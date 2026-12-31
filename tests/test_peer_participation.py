@@ -6,7 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 from tests.native_work_fixture import NativeMemoryFixture,actual_functions
 
-from studio import agent_inference as ai, org_peers, org_shared_work, org_store
+from studio import agent_inference as ai, org_shared_work, org_store
 from studio.agent_peers import Client
 from tests import test_agent_initiative as personal, test_agent_supervision as supervisor
 from tests import test_peer_records as records
@@ -40,12 +40,14 @@ class Personal(TestCase):
         self.offer(1)
 
     def offer(self, target):
-        with self.w.db(write=True) as db:
-            lead = org_store.member(db,self.w.members[0])["parent_id"]
-            page = org_peers.summary(db,lead,self.w.now)
-            stamp = next(r for r in page["records"] if r["id"]==target)["task"]["stamp"]
-            org_peers.task(db,lead,self.w.now,page["grant"],f"ask-{target}",target,"offer",stamp,
-                           "Can you try an ochre example?",self.w.members[0])
+        with self.w.db() as db:
+            parent = org_store.member(db,self.w.members[0])["parent_id"]
+        leader = next(client.work for client in (self.w.founder,*self.w.leads.values())
+                      if client.status()["member"]==parent)
+        page = leader.sync()
+        stamp = next(r for r in page["records"] if r["id"]==target)["task"]["stamp"]
+        leader.task(target,"offer",grant=page["grant"],operation=f"ask-{target}",stamp=stamp,
+                    body="Can you try an ochre example?",member=self.w.members[0])
 
     def history(self, target=1):
         return self.a.task_history(target,grant=self.a.sync()["grant"])
@@ -102,11 +104,11 @@ class Personal(TestCase):
         self.cross_audience([2,1])
 
     def manage(self, target, step, member=""):
-        with self.w.db(write=True) as db:
-            page = org_peers.summary(db,"coordinator",self.w.now)
-            stamp = next(r for r in page["records"] if r["id"]==target)["task"]["stamp"]
-            org_peers.task(db,"coordinator",self.w.now,page["grant"],f"{step}-{target}",
-                           target,step,stamp,"Compare both build profiles.",member)
+        leader = self.w.founder.work
+        page = leader.sync()
+        stamp = next(r for r in page["records"] if r["id"]==target)["task"]["stamp"]
+        leader.task(target,step,grant=page["grant"],operation=f"{step}-{target}",stamp=stamp,
+                    body="Compare both build profiles.",member=member)
 
     def test_empty_board_and_blind_invite_keep_only_own_pinned_guidance(self):
         from tests.test_agent_personal_reflections import lesson, ANSWER
@@ -713,10 +715,11 @@ class Personal(TestCase):
 
     def test_offer_across_pages_voluntary_acceptance_and_progress(self):
         self.invite()
-        with self.w.db(write=True) as db:
-            for i in range(18):
-                org_peers.publish(db,"coordinator",self.w.now,org_peers.grant(db,"coordinator",self.w.now),
-                                  f"noise-{i}",dict(kind="record",title=f"Note {i}",body="Other updates."))
+        leader = self.w.founder.work
+        grant = leader.sync()["grant"]
+        for i in range(18):
+            leader.publish(dict(kind="record",title=f"Note {i}",body="Other updates."),
+                           grant=grant,operation=f"noise-{i}")
         self.grant()
         self.assertEqual(self.wake(),"idle")
         self.approve()
@@ -752,15 +755,14 @@ class Personal(TestCase):
 
     def test_large_cards_yield_to_a_direct_invitation_without_cutting_text(self):
         self.invite()
-        with self.w.db(write=True) as db:
-            for n in range(8):
-                now, author = self.w.now,self.w.members[1]
-                item = dict(kind="opportunity",title="測試"+"📋"*98,body="🔎"*800,expected="📁"*300)
-                key = org_peers.publish(db,author,now,org_peers.grant(db,author,now),f"new-{n}",item)["id"]
-                for actor in (author,"coordinator"):
-                    page = org_peers.summary(db,actor,now)
-                    org_peers.task(db,actor,now,page["grant"],f"help-{n}",key,"volunteer",
-                                   page["records"][0]["task"]["stamp"],"📂"*300)
+        for n in range(8):
+            item = dict(kind="opportunity",title="測試"+"📋"*98,body="🔎"*800,expected="📁"*300)
+            key = self.b.publish(item,grant=self.b.sync()["grant"],operation=f"new-{n}")["id"]
+            for client in (self.b,self.w.founder.work):
+                page = client.sync()
+                stamp = next(row for row in page["records"] if row["id"]==key)["task"]["stamp"]
+                client.task(key,"volunteer",grant=page["grant"],operation=f"help-{n}",
+                            stamp=stamp,body="📂"*300)
         self.grant()
         self.approve(calls=1)
         self.answer(decision("accept","I will take this on."))
@@ -808,10 +810,10 @@ class Personal(TestCase):
         self.approve(1)
         self.answer(personal.SKIP)
         self.assertEqual(self.wake(1),"ready")
-        with self.w.db(write=True) as db:
-            page = org_peers.summary(db,"coordinator",self.w.now)
-            org_peers.task(db,"coordinator",self.w.now,page["grant"],"ask",1,"question",
-                           page["records"][0]["task"]["stamp"],"What version failed first?")
+        leader = self.w.founder.work
+        page = leader.sync()
+        leader.task(1,"question",grant=page["grant"],operation="ask",
+                    stamp=page["records"][0]["task"]["stamp"],body="What version failed first?")
         self.answer(decision("answer","The first failure appeared in version four."))
         self.assertEqual(self.wake(1),"completed")
         self.assertIn("What version failed first?",str(self.wire()[0]))

@@ -9,7 +9,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from studio import agent_arrival, agent_arrival_mail as mail, cloud, cloud_assembly as assembly
-from studio import org_founder, org_peers, org_store as store, org_work, organization
+from studio import org_founder, org_store as store, org_work, organization
 from studio.agent import Agent
 from studio.agent_peers import Client
 from tests.independent_fixtures import ROOT, NOW
@@ -397,7 +397,7 @@ class SharedWork(TestCase):
                 organization.act(self.service.swarm,dict(action=action,version=version,request_id=uuid4().hex,budget=20),now=team.now)
         self.assertEqual(self.board.sync()["grant"],old["grant"])
         self.change(False)
-        with self.db() as db: self.assertIsNone(org_peers.grant(db,team.members[0],team.now))
+        with self.assertRaises(Rejected): self.board.sync()
         inbox=mail.poll(self.agent,self.transport)["result"]
         self.assertTrue(inbox["enabled"])
         self.assertTrue(all(m["conversation_only"] for m in inbox["messages"]))

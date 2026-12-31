@@ -655,10 +655,11 @@ class Library(TestCase):
             wanted = self.note(db, "Older public reference")
             for i in range(102):
                 self.note(db, f"Confidential {i}.")
-            grant = org_peers.grant(db, self.actor, self.p.now)
-            for i in range(34):
-                org_peers.publish(db, self.actor, self.p.now, grant, f"later-{i}",
-                                  dict(kind="record", title="Later", body="Other work"))
+        grant = self.f.bob.sync()["grant"]
+        self.assertEqual(self.f.bob.sync()["actor"],self.actor)
+        for i in range(34):
+            self.f.bob.publish(dict(kind="record",title="Later",body="Other work"),
+                               grant=grant,operation=f"later-{i}")
         result = self.page(limit=1)
         self.assertEqual([r["id"] for r in result["notes"]], [wanted])
         self.assertEqual([r["id"] for r in result["tools"]], [ref])

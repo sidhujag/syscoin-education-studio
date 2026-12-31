@@ -657,23 +657,6 @@ class Board:
         return dict(id=entry,state=state)
 
 
-def grant(db, actor, now):
-    try:
-        return _current(db,actor,now).grant
-    except store.Conflict:
-        return None
-
-
-def summary(db, actor, now, *, limit=12):
-    """Hosted policy can select its cards in one pass with limit=None."""
-    if not access.active(db):
-        return None
-    try:
-        return Board(access.Scope(db,int(now),actor)).page(limit=limit,_all=limit is None)
-    except store.Conflict:
-        return None
-
-
 def owner(db, now, *, before=0, limit=16, attention=False, omit=None):
     if access.active(db):
         return Board(access.Scope(db,int(now),"owner",owner=True,read_only=True)).page(before,limit,attention=attention,omit=omit)
@@ -708,8 +691,8 @@ def _live_receipt(scope, prior):
     return prior
 
 
-def _publish_roots(scope, item, signed):
-    if not signed or not isinstance(item,dict):
+def _publish_roots(scope, item):
+    if not isinstance(item,dict):
         return None
     kind = item.get("kind")
     if kind in ("opportunity", "record") and "target" not in item:
@@ -741,7 +724,7 @@ def _publish_roots(scope, item, signed):
     return [target]
 
 
-def _write(scope, principal, data, *, signed=False):
+def _write(scope, principal, data):
     if data.get("grant")!=scope.grant:
         raise store.Conflict("Refresh the current goal and role before contributing.")
     checksum = digest(data)
@@ -750,13 +733,13 @@ def _write(scope, principal, data, *, signed=False):
     if prior:
         return _live_receipt(scope,prior)
     reference = None
-    if signed and "reference" in data and data.get("action") in ("publish","task"):
+    if "reference" in data and data.get("action") in ("publish","task"):
         from . import org_shared_guides
         data = dict(data)
         reference = data.pop("reference")
         org_shared_guides.current(scope, reference)
     item = data.get("item")
-    if (signed and data.get("action")=="publish" and isinstance(item,dict)
+    if (data.get("action")=="publish" and isinstance(item,dict)
             and item.get("kind")=="lesson"):
         from . import org_field_reports
         _only(data,("action","grant","operation","item"),() if reference is not None else ("knowledge",))
@@ -764,11 +747,8 @@ def _write(scope, principal, data, *, signed=False):
     elif data.get("action")=="publish":
         _only(data, ("action","grant","operation","item"))
         item = data["item"]
-        if (not signed and isinstance(item,dict)
-                and (item.get("kind")=="evidence" or item.get("format")=="tool")):
-            raise ValueError("Submit this contribution from your own signed client.")
-        result = Board(scope,opportunities=_publish_roots(scope,item,signed)).add(item)
-    elif signed and data.get("action")=="review_tool":
+        result = Board(scope,opportunities=_publish_roots(scope,item)).add(item)
+    elif data.get("action")=="review_tool":
         base = ("action","grant","operation","target","stamp","decision")
         value = data.get("decision")
         _only(data,(*base,"report" if value=="evaluate" else "reason"))
@@ -776,14 +756,14 @@ def _write(scope, principal, data, *, signed=False):
                                 report=data.get("report"),reason=data.get("reason"))
     elif data.get("action")=="task":
         _only(data,("action","grant","operation","target","step","stamp","body"),
-              ("member","progress") if signed else ("member",))
+              ("member","progress"))
         result = org_peer_tasks.apply(Board(scope,opportunities=[_id(data["target"])]),data)
-    elif signed and data.get("action")=="withdraw":
+    elif data.get("action")=="withdraw":
         from . import org_field_reports
         _only(data,("action","grant","operation","target"),("reason",))
         result = (org_field_reports.withdraw(scope,_id(data["target"]),data.get("reason",""))
                   or Board(scope).amend(data,signed=True))
-    elif data.get("action") in ("claim","release") or signed and data.get("action")=="close":
+    elif data.get("action") in ("claim","release","close"):
         key = _id(data["target"])
         root = scope.db.execute("SELECT 1 FROM org_peer_entries WHERE id=%s AND goal=%s AND kind='opportunity'",
                                 (key,scope.goal)).fetchone()
@@ -794,19 +774,6 @@ def _write(scope, principal, data, *, signed=False):
     scope.db.execute("INSERT INTO org_peer_writes VALUES(%s,%s,%s,%s,%s)",
                      (principal,operation,checksum,encode(result),scope.now))
     return result
-
-
-def publish(db, actor, now, grant, operation, item):
-    """An explicit hosted turn choice inside its existing commit."""
-    scope = _current(db,actor,now)
-    return _write(scope,"turn:"+actor,dict(action="publish",grant=grant,operation=operation,item=item))
-
-
-def task(db, actor, now, grant, operation, target, step, stamp, body, member=""):
-    """One optional, already offered action on the current turn."""
-    scope = _current(db,actor,now)
-    return _write(scope,"turn:"+actor,dict(action="task",grant=grant,operation=operation,
-                  target=target,step=step,stamp=stamp,body=body,member=member))
 
 
 def exchange(db, now, row, request, state, *, signed=None):
@@ -908,4 +875,4 @@ def exchange(db, now, row, request, state, *, signed=None):
         return result
     if action not in ("publish","claim","release","close","withdraw","task","review_tool"):
         raise ValueError("Choose a peer operation.")
-    return _write(scope,principal,data,signed=True)
+    return _write(scope,principal,data)

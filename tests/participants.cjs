@@ -8211,3 +8211,51 @@ test("Participant portrait-only overview · re-exposed phone conversation repain
   assert.equal(await draft.inputValue(),"Saved only in this browser");
   assert.deepEqual(await portraitSyncCalls(p),[["channel-list",""]]);
 });
+
+for(const [width,mode] of [[320,"quote"],[1180,"quote"],[320,"reply"],[1180,"reply"],[1180,"retired"],[1180,"rotate"]])
+test("Participant thread · exact originating keyboard return "+width+" "+mode,async t=>{
+ const p=await mount(t,width,"UTC",{height:640,mouse:true}),main=p.locator(".ph-main"),side=p.locator(".ph-side"),feed=main.locator(".ph-feed");
+ await p.evaluate(async()=>{
+   fixture.add(1,43,"ana","Fictional identical question.");
+   fixture.add(1,44,"kai","First distinct reply.",43);
+   fixture.add(1,45,"ana","Fictional identical question.");
+   fixture.add(1,46,"kai","Second distinct reply.",45);
+   await home.refresh("chat");
+ });
+ const draft=main.locator("textarea");await draft.fill("Fictional unsent channel draft");
+ const source=id=>feed.locator('[data-message="'+id+'"] '+(mode==="reply"?".ph-reply":".ph-quote"));
+ const names=[];
+ for(const id of [44,46]){const a=source(id);await a.waitFor();names.push((await a.ariaSnapshot()).split("\n")[0]);}
+ const observed=[];
+ for(const [message,root] of mode==="retired"||mode==="rotate"?[[44,43]]:[[44,43],[46,45]]){
+   const button=source(message);await button.focus();await button.scrollIntoViewIfNeeded();
+   await p.keyboard.press("Enter");await side.locator('.ph-original[data-message="'+root+'"]').waitFor();
+   assert.equal(await p.evaluate(()=>new URLSearchParams(fixture.calls.filter(c=>c.op==="channel-read"&&c.query.includes("root=")).at(-1).query).get("root")),String(root));
+   if(mode==="retired"){
+     await p.evaluate(async()=>{
+       const rows=fixture.messages[1];rows.splice(rows.findIndex(x=>x.id===44),1);
+       fixture.add(1,47,"kai","Fictional later post.");await home.refresh("chat");
+     });
+     await source(44).waitFor({state:"detached"});
+   }
+   if(mode==="rotate")await p.setViewportSize({width:320,height:640});
+   const back=side.getByRole("button",{name:"Back",exact:true});await back.focus();await p.keyboard.press("Enter");
+   await draft.waitFor();
+   const placement=await p.evaluate(async()=>{
+     const active=document.activeElement,{elementPlacement}=await import("/ui.js"),g=elementPlacement(active),r=active.getBoundingClientRect();
+     return {message:active.closest("article[data-message]")?.dataset.message,action:active.dataset.postAction,feed:active.classList.contains("ph-feed"),
+      label:active.getAttribute("aria-label"),full:g?.full,visible:g?.visible,hit:active.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+   });
+   observed.push({message,root,placement});
+   assert.equal(await draft.inputValue(),"Fictional unsent channel draft");
+ }
+ console.log("PARTICIPANT_THREAD_EXACT_RETURN",JSON.stringify({width,mode,names,observed}));
+ assert.ok(names[0].includes("Message #43")&&names[1].includes("Message #45")&&names[0]!==names[1]);
+ if(mode==="retired")assert.ok(observed[0].placement.feed&&observed[0].placement.visible);
+ else for(const {message,root,placement} of observed){
+   assert.equal(placement.message,String(message));
+   assert.equal(placement.action,(mode==="reply"?"ph-reply":"ph-quote")+":"+root);
+   assert.ok(placement.full&&placement.hit);
+ }
+ await noParticipantWrites(p);
+});

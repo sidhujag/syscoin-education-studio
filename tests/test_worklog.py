@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import cloud, cloud_briefing, cloud_view, org_chat, org_lineage, org_peer_dialogue as dialogue
+from studio import agent_arrival, cloud, cloud_briefing, cloud_view, org_chat
 from studio import org_store as store, org_worklog as log
 from studio.agent_resources import Client
 from tests.borrowed_fixture import setup_fixture
@@ -829,17 +829,29 @@ class Worklog(TestCase):
         self.owner(**op)
         self.assertRaises(ValueError,self.dan.worklog,item=key)
         self.assertEqual(self.dan.worklog(thread=thread,events=[event])["tasks"],{})
+        # The signed worker can read the linked page, but an owner answer
+        # must still use a current page when the worker returns.
         with self.p.db() as db:
-            me=store.member(db,"coordinator")
-            inputs=org_lineage.Inputs()
-            context=dict(you={"id":"coordinator"})
-            self.assertIn("task:peer",dialogue.offer(db,me,context,inputs,self.p.now))
-            page=dialogue.lookup(db,me,"@conversations:task:"+key,context,inputs,self.p.now)
-            self.assertEqual(page["conversations"]["items"][0]["text"],"The compact target passes.")
-            self.assertTrue(inputs.conversation_view.current(db,self.p.now))
-            log.View(db,self.p.now,"owner").change({k:v for k,v in dict(op,operation="unlink",link=False).items()
-                                                    if k!="op"})
-            self.assertFalse(inputs.conversation_view.current(db,self.p.now))
+            question=store.event(db,self.p.now,"owner","message","Question",
+                                 "How did the build go?",peer="coordinator",notify=True)
+
+        def call(action,data):
+            return agent_arrival.call(self.aster.agent,action,data,self.p.exchange)["result"]
+
+        message=next(m for m in call("poll",{})["messages"] if m["id"]==question)
+        request=dict(event=question,source=message["source"],lookup=dict(action="conversations",thread="task:"+key))
+        view=call("poll",request)
+        self.assertEqual(view["page"],self.aster.conversations(thread="task:"+key))
+        self.assertEqual(view["page"]["items"][0]["text"],"The compact target passes.")
+        self.assertEqual(call("poll",request),view)
+        self.owner(**dict(op,operation="unlink",link=False))
+        answer=dict(request,check=view["check"],body="The compact target passes.")
+        self.assertRaises(ValueError,call,"deliver",answer)
+        current=call("poll",request)
+        self.assertNotEqual(current["check"],view["check"])
+        self.assertEqual(current["page"]["items"],[])
+        self.assertEqual(self.aster.conversations(thread="task:"+key),current["page"])
+        call("deliver",dict(answer,check=current["check"],body="There is no linked discussion now."))
 
     def test_accepted_work_continuity_is_not_in_compact_worklog(self):
         t = self.t

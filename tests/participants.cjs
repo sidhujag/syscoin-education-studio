@@ -8442,11 +8442,19 @@ for(const [width,dir] of [[320,"ltr"],[390,"rtl"]])for(const mode of ["wheel","n
 });
 
 for(const width of [320,1180])for(const driver of ["Space","pointer"])
-for(const surface of ["member","channel"])for(const mode of ["stationary","sibling","changed","removed","newer focus"])
+for(const surface of ["member","channel"])for(const mode of ["stationary","sibling","changed","removed","newer focus",...(surface==="channel"?["reorder"]:[])])
 test("Participant directory held exact navigation · "+[width,driver,surface,mode].join(" "),async t=>{
  const p=await mount(t,width,undefined,{height:600,mouse:true}),list=p.locator(".ph-list"),main=p.locator(".ph-main"),side=p.locator(".ph-side");
  const key=surface==="member"?"member:ana":"channel:2",row=list.locator('[data-anchor="'+key+'"]'),search=p.getByRole("searchbox");
+ if(mode==="reorder")await p.evaluate(async()=>{
+   fixture.info.channels.push({id:3,title:"Training",latest:0,updated_at:0,revision:1});fixture.messages[3]=[];
+   fixture.add(2,43,"owner","Earlier plan");fixture.add(1,44,"owner","Initial release note");
+   for(const g of fixture.info.channels)if(g.latest)g.updated_at=1800000000+g.latest;
+   await home.refresh();
+ });
  await menu(p,width);await row.waitFor();
+ const order=()=>list.locator('[data-anchor^="channel:"]').evaluateAll(es=>es.map(e=>e.dataset.anchor));
+ if(mode==="reorder")assert.deepEqual(await order(),["channel:1","channel:2","channel:3"]);
  await p.waitForFunction(()=>{
    const root=document.querySelector("#participant-home"),pane=document.querySelector(".ph-list"),header=document.querySelector("body > header");
    const top=Math.ceil(root.getBoundingClientRect().top+scrollY),r=pane.getBoundingClientRect();
@@ -8483,12 +8491,18 @@ test("Participant directory held exact navigation · "+[width,driver,surface,mod
      if(surface==="member")fixture.info.members.find(m=>m.id==="ana").role="Updated role";
      else fixture.info.channels.find(c=>c.id===2).title="Updated Design";
    }
+   if(mode==="reorder"){
+     fixture.add(2,45,"owner","Current design note");fixture.add(3,46,"owner","Workshop");
+     for(const g of fixture.info.channels)g.updated_at=1800000000+g.latest;
+     fixture.info.channels.sort((a,b)=>b.latest-a.latest);
+   }
    if(mode==="removed"){
      if(surface==="member")fixture.info.members.splice(fixture.info.members.findIndex(m=>m.id==="ana"),1);
      else fixture.info.channels.splice(fixture.info.channels.findIndex(c=>c.id===2),1);
    }
    await home.refresh();
  },{mode,surface});
+ if(mode==="reorder")assert.deepEqual(await order(),["channel:3","channel:2","channel:1"]);
  if(mode==="sibling"||mode==="newer focus")assert.match(await list.locator('[data-anchor="member:kai"]').innerText(),/Reviewer/);
  if(mode==="changed")assert.match(await row.innerText(),surface==="member"?/Updated role/:/Updated Design/);
  if(mode==="removed")await row.waitFor({state:"detached"});
@@ -8498,12 +8512,13 @@ test("Participant directory held exact navigation · "+[width,driver,surface,mod
  if(driver==="Space")await p.keyboard.up("Space");else await p.mouse.up();
  const clicks=await p.evaluate(()=>heldDirectoryClicks);
  console.log("PARTICIPANT_DIRECTORY_HELD",JSON.stringify({width,driver,surface,mode,key,observed,point,after,clicks}));
- const opened=mode==="stationary"||mode==="sibling";
+ const opened=mode==="stationary"||mode==="sibling"||mode==="reorder";
  if(opened){
    assert.ok(observed.connected&&observed.active&&after?.sameHit,JSON.stringify({observed,after,point}));
    assert.deepEqual(after.rect,point.rect);assert.deepEqual(clicks,[key]);
    if(surface==="member")await side.getByRole("heading",{name:"Ana Cruz",exact:true}).waitFor();
    else await main.getByRole("heading",{name:"# Design",exact:true}).waitFor();
+   if(mode==="reorder")assert.equal(await main.locator('[data-message="45"] .ph-body').textContent(),"Current design note");
    const reads=await p.evaluate(n=>fixture.calls.slice(n),priorReads);
    if(surface==="member")assert.deepEqual(reads,[]);
    else assert.deepEqual(reads.map(r=>[r.op,new URLSearchParams(r.query).get("member")]),[["channel-read","group:2"]]);
@@ -8514,6 +8529,86 @@ test("Participant directory held exact navigation · "+[width,driver,surface,mod
    assert.deepEqual(await p.evaluate(n=>fixture.calls.slice(n),priorReads),[]);
    if(mode==="changed"||mode==="removed")assert.equal(observed.connected,false);
    if(mode==="newer focus"||mode==="removed")assert.ok(await search.evaluate(el=>el===document.activeElement));
+ }
+ assert.equal(await p.evaluate(()=>fixture.calls.filter(r=>r.op==="channel-list").length),1);
+ await noParticipantWrites(p);
+});
+
+for(const width of [320,1180])for(const driver of ["Space","pointer"])for(const mode of ["stationary","sibling","ambiguous sibling","changed","removed","newer focus"])
+test("Public task inner discussion held exact action · "+[width,driver,mode].join(" "),async t=>{
+ const p=await mount(t,width,undefined,{height:600,mouse:true}),main=p.locator(".ph-main"),side=p.locator(".ph-side");
+ // Event 38 is a distinct older current channel event, not a duplicate or a prejoin event.
+ // Initially only event 40 is explicitly linked; later the owner links event 38.
+ await p.evaluate(async()=>{
+   fixture.messages[1].splice(fixture.messages[1].findIndex(m=>m.id===38),1);
+   fixture.add(2,38,"owner","Older fictional Design discussion");
+   await home.refresh();
+ });
+ await menu(p,width);await p.locator('.ph-list [data-anchor="tasks"]').press("Enter");
+ await main.locator('[data-anchor="task:peer:3"]').press("Enter");
+ const link=side.locator('[data-anchor="discussion:1:40"]'),older=side.locator('[data-anchor="discussion:2:38"]'),back=side.getByRole("button",{name:"Back",exact:true});
+ await link.waitFor();
+ await p.waitForFunction(()=>{
+   const root=document.querySelector("#participant-home"),pane=document.querySelector(".ph-side .ph-content"),r=pane.getBoundingClientRect(),el=document.querySelector('.ph-side [data-anchor="discussion:1:40"]'),b=el.getBoundingClientRect();
+   const mark=JSON.stringify([r.top,r.bottom,b.top,b.bottom,pane.clientHeight]),old=window.heldInnerLayout;
+   window.heldInnerLayout={mark,frames:old?.mark===mark?old.frames+1:1};
+   return root.style.getPropertyValue("--ph-top")===Math.ceil(root.getBoundingClientRect().top+scrollY)+"px"&&r.height>0&&heldInnerLayout.frames>=3;
+ });
+ await link.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const old=await link.elementHandle(),label=await link.innerText();
+ assert.equal(label,"Discussion in #Release planning");assert.equal(await older.count(),0);
+ const point=await link.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+   return {x,y,rect:r.toJSON(),full:elementPlacement(el)?.full,hit:el.contains(document.elementFromPoint(x,y)),focus:el===document.activeElement};
+ });
+ assert.ok(point.full&&point.hit&&point.focus,JSON.stringify(point));
+ await p.evaluate(()=>{
+   fixture.calls.length=0;window.heldInnerClicks=[];
+   document.addEventListener("click",event=>{
+     const target=event.target.closest(".ph-side .ph-link[data-anchor]");
+     if(event.isTrusted&&target)heldInnerClicks.push(target.dataset.anchor);
+   },true);
+ });
+ if(driver==="Space")await p.keyboard.down("Space");
+ else{await p.mouse.move(point.x,point.y);await p.mouse.down();}
+ if(mode==="newer focus"){
+   await back.focus();
+   if(driver==="pointer"){const r=await back.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);}
+ }
+ await p.evaluate(async mode=>{
+   const links=fixture.info.tasks[0].links;
+   if(mode==="sibling"||mode==="newer focus")links.push({id:38,thread:"group:2"});
+   if(mode==="ambiguous sibling")links.push({id:39,thread:"group:1"});
+   if(mode==="changed")links[0].id=39;
+   if(mode==="removed")links.length=0;
+   await home.refresh();
+ },mode);
+ if(mode==="sibling"||mode==="newer focus"){
+   assert.equal(await older.innerText(),"Discussion in #Design");
+   assert.deepEqual(await side.locator(".ph-link").allTextContents(),[label,"Discussion in #Design"]);
+ }
+ if(mode==="ambiguous sibling"){
+   assert.deepEqual(await side.locator(".ph-link").allTextContents(),[label+" · Message #40",label+" · Message #39"]);
+ }
+ if(mode==="changed")assert.equal(await side.locator('[data-anchor="discussion:1:39"]').innerText(),label);
+ if(mode==="removed")assert.equal(await side.locator(".ph-link").count(),0);
+ const observed=await old.evaluate(el=>({connected:el.isConnected,active:el===document.activeElement}));
+ const after=await link.count()?await link.evaluate((el,point)=>({sameHit:el.contains(document.elementFromPoint(point.x,point.y)),rect:el.getBoundingClientRect().toJSON(),label:el.innerText}),point):null;
+ const prior=await p.evaluate(()=>fixture.calls.length);
+ if(driver==="Space")await p.keyboard.up("Space");else await p.mouse.up();
+ const clicks=await p.evaluate(()=>heldInnerClicks),opened=mode==="stationary"||mode==="sibling";
+ const reads=()=>p.evaluate(n=>fixture.calls.slice(n).map(r=>[r.op,new URLSearchParams(r.query).get("member"),new URLSearchParams(r.query).get("root")]),prior);
+ if(opened&&clicks.length)await side.locator(".ph-chat").waitFor({state:"visible"});
+ console.log("PUBLIC_TASK_INNER_HELD",JSON.stringify({width,driver,mode,observed,point,after,clicks,reads:await reads()}));
+ if(opened){
+   assert.ok(observed.connected&&observed.active&&after?.sameHit,JSON.stringify({observed,after,point}));
+   assert.deepEqual(after.rect,point.rect);assert.equal(after.label,label);assert.deepEqual(clicks,["discussion:1:40"]);
+   assert.ok(await side.locator(".ph-chat").isVisible());
+   assert.deepEqual(await reads(),[["channel-read","group:1","40"]]);
+ }else{
+   assert.deepEqual(clicks,[]);assert.equal(await side.locator(".ph-chat").count(),0);assert.deepEqual(await reads(),[]);
+   if(["ambiguous sibling","changed","removed"].includes(mode))assert.equal(observed.connected,false);
+   if(mode==="newer focus")assert.ok(await back.evaluate(el=>el===document.activeElement));
  }
  assert.equal(await p.evaluate(()=>fixture.calls.filter(r=>r.op==="channel-list").length),1);
  await noParticipantWrites(p);

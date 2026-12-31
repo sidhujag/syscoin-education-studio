@@ -63,11 +63,39 @@ async function jpeg(data,expected){
 function updateRows(feed,rows){
   const keep=new Set(rows);
   for(const old of Array.from(feed.children))if(!keep.has(old))old.remove();
-  let next=feed.firstChild;
-  for(const row of rows){
-    if(row===next)next=next.nextSibling;
-    else feed.insertBefore(row,next);
+  // Re-inserting a pressed button cancels native activation even if it ends
+  // up at exactly the same position. Order the siblings around it instead.
+  const held=feed.querySelector(":scope > button:active")||document.activeElement;
+  const pivot=held?.parentElement===feed?rows.indexOf(held):-1;
+  let before=held;
+  for(let i=pivot-1;i>=0;i--){
+    if(rows[i].nextSibling!==before)feed.insertBefore(rows[i],before);
+    before=rows[i];
   }
+  let next=pivot<0?feed.firstChild:held.nextSibling;
+  for(let i=pivot+1;i<rows.length;i++){
+    if(rows[i]===next)next=next.nextSibling;
+    else feed.insertBefore(rows[i],next);
+  }
+}
+
+function uniqueAnchors(rows){
+  const keys=new Map();
+  for(const row of rows){
+    const key=row.dataset.anchor;
+    if(key)keys.set(key,keys.has(key)?null:row);
+  }
+  return keys;
+}
+
+// A public navigation button opens the current record by stable ID. Reuse it
+// only while its destination, label and presented state are all unchanged.
+function retainActions(container,rows){
+  const previous=uniqueAnchors(container.children),current=uniqueAnchors(rows);
+  return rows.map(row=>{
+    const key=row.dataset.anchor,old=previous.get(key);
+    return current.get(key)===row&&old?.isEqualNode(row)?old:row;
+  });
 }
 
 // Keep a native press on an unchanged page destination. Each page button
@@ -119,19 +147,9 @@ function replaceDirectory(list,rows,fallback,reader){
       if(box.bottom>bounds.top&&row.dataset.anchor)anchors.set(row.dataset.anchor,box.top);
     }
   }
-  // Keep an exact unchanged destination through an unrelated directory refresh.
-  // A held native press belongs to the original control, not its replacement.
-  const unique=items=>{
-    const keys=new Map();
-    for(const row of items)if(row.dataset.anchor)keys.set(row.dataset.anchor,keys.has(row.dataset.anchor)?null:row);
-    return keys;
-  };
-  const previous=unique(list.children),current=unique(rows);
-  rows=rows.map(row=>{
-    if(row.classList.contains("ph-pages"))return retainPager(list.querySelector(":scope > .ph-pages"),row);
-    const key=row.dataset.anchor,old=previous.get(key);
-    return current.get(key)===row&&old?.isEqualNode(row)?old:row;
-  });
+  rows=retainActions(list,rows);
+  const pager=rows.findIndex(row=>row.classList.contains("ph-pages"));
+  if(pager>=0)rows[pager]=retainPager(list.querySelector(":scope > .ph-pages"),rows[pager]);
   updateRows(list,rows);list.scrollTop=scroll;
   const moves=[];
   for(const row of rows){
@@ -946,14 +964,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(!pane)return;
     const prior=taskAnchorFractions.get(pane);taskAnchorFractions.delete(pane);
     if(!active||reveal||offset<=0)return;
-    const unique=rows=>{
-      const byKey=new Map();
-      for(const row of rows)if(row.dataset.anchor){
-        const key=row.dataset.anchor;byKey.set(key,byKey.has(key)?null:row);
-      }
-      return byKey;
-    };
-    const previous=unique(pane.children),next=unique(rows),target=next.get(active.dataset.anchor);
+    const previous=uniqueAnchors(pane.children),next=uniqueAnchors(rows),target=next.get(active.dataset.anchor);
     if(previous.get(active.dataset.anchor)!==active||!target?.isEqualNode(active))return;
     const anchors=new Map(),bounds=visibleBounds(pane),aperture=taskAperture(pane);
     for(const old of pane.children){
@@ -1132,15 +1143,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       restoreHeading();watchInfoReaders();
       return;
     }
-    const rows=[...content.children],same=type==="people"&&focusedRow&&activeBefore.parentElement===previousContent&&activeBefore.matches("button.ph-member")&&
-      [...previousContent.children].filter(row=>row.dataset.anchor===focusedRow).length===1&&
-      rows.filter(row=>row.dataset.anchor===focusedRow).length===1&&rows.find(row=>row.dataset.anchor===focusedRow)?.isEqualNode(activeBefore);
-    // Preserve the exact unchanged contact's native key/pointer activation.
-    // All other rows and the heading still come from the current roster.
-    const currentRows=same?rows.map(row=>row.dataset.anchor===focusedRow?activeBefore:row):rows;
+    const rows=[...content.children];
+    const currentRows=previousContent&&(type==="people"||type==="task")?retainActions(previousContent,rows):rows;
     const anchors=captureTaskAnchor(previousContent,focusedRow&&((type==="task"||type==="people")&&activeBefore.matches(".ph-member")||
       type==="person"&&activeBefore.matches(".ph-task"))?activeBefore:null,currentRows,offset,revealRow);
-    if(same){
+    if(currentRows.some(row=>row.parentElement===previousContent)){
       el.firstElementChild.replaceWith(head);
       updateRows(previousContent,currentRows);
       content=previousContent;

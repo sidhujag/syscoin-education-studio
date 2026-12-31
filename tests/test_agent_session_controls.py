@@ -450,6 +450,46 @@ class Owner(_Wire,TestCase):
         return control.use(Agent(self.agent.path),entry,"Review sandbox work.",args or {},op,
                            current=lambda db:allow)
 
+    def _retained_menu_sessions(self, db, first, count, *, stale=True):
+        # Copy the actual signed local receipt shape. Synthetic archive rows
+        # are never dispatched, charged, or returned as provider authority.
+        request=managed._request("sample")
+        original={
+            table:dict(db.execute(f"SELECT * FROM {table} WHERE {key}=?",(request,)).fetchone())
+            for table,key in (("agent_sandboxes","request"),("agent_session_plans","request"),
+                              ("agent_model_runs","request_id"))
+        }
+        batch={table:[] for table in original}
+        for i in range(first,first+count):
+            ref=f"fixture-menu-{i}"
+            nonce=f"{i+1:032x}"
+            job=dict(original["agent_sandboxes"],request=ref,nonce=nonce,handle=managed._handle(nonce))
+            if stale:
+                if i%2:
+                    job["epoch"]=-1
+                else:
+                    job["generation"]="retired-generation"
+            batch["agent_sandboxes"].append(job)
+            batch["agent_session_plans"].append(dict(original["agent_session_plans"],request=ref))
+            batch["agent_model_runs"].append(dict(original["agent_model_runs"],request_id=ref,
+                usage_ref=ref,state="completed",started=self.now+i+1 if stale else self.now-i,reconciled=None))
+        for table in original:
+            keys=tuple(original[table])
+            db.executemany(f"INSERT INTO {table}({','.join(keys)}) VALUES({','.join('?' for _ in keys)})",
+                           (tuple(row[k] for k in keys) for row in batch[table]))
+
+    def test_owner_menu_skips_retired_session_epochs_and_grants(self):
+        expected=list(self.start().values())
+        before=list(self.wire)
+        with self.agent.store(write=True) as db:
+            self._retained_menu_sessions(db,0,12)
+        with patch.object(managed,"_live",wraps=managed._live) as current:
+            self.assertEqual(control.menu(self.agent),expected)
+            self.assertEqual(current.call_count,1,"Owner session menu reopened retired plans")
+        self.assertEqual(self.wire,before)
+        self.assertIn("waiting",self.act(expected[0],op="archive-status")["summary"])
+        self.assertEqual(self.wire,before)
+
     def test_only_owner_origin_and_the_exact_signed_seat_can_steer(self):
         choices = self.start()
         self.assertEqual(set(choices),set(control.METHODS))

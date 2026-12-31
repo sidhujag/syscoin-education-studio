@@ -248,8 +248,13 @@ def _offers(db, actor, scope):
         return
     # Include active work first and a short recent status history. No briefing,
     # account, provider session ID, costs or agent-owned work enters the packet.
+    # Retired epochs and replaced grants cannot pass _live(). Filter those
+    # exact facts before opening their original plan and checking credentials.
     refs = db.execute("""SELECT p.request FROM agent_session_plans p
-        JOIN agent_model_runs r ON r.request_id=p.request WHERE r.actor=?
+        JOIN agent_model_runs r ON r.request_id=p.request
+        JOIN agent_sandboxes j ON j.request=p.request
+        JOIN agent_model_grants g ON g.actor=r.actor AND g.route=r.route AND g.generation=j.generation
+        WHERE r.actor=? AND EXISTS(SELECT 1 FROM person WHERE epoch=j.epoch AND NOT paused)
         AND json_extract(p.settings,'$.owner')=? AND json_extract(p.settings,'$.public')=0
         ORDER BY r.state='unknown' DESC,r.started DESC,p.rowid DESC""", (actor,scope))
     history = 0

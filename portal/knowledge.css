@@ -188,14 +188,6 @@
     #knowledge.kb-selected #knowledge-refresh{margin-inline-start:auto}
   }
 }
-/* At an even narrower width the enlarged Browse heading can also consume
-   a 240px reader. Keep its full accessible name and one visible title line. */
-@media(max-height:280px){
-  @container library (width < 6em){
-    #knowledge:not(.kb-selected) #knowledge-title{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-    #knowledge:not(.kb-selected) #knowledge-title svg{display:none}
-  }
-}
 @media(max-width:700px){
   #knowledge[open]:modal{width:100vw;height:100dvh;border:0;border-radius:0;inset:0;margin:0}
   #knowledge #knowledge-detail,#knowledge-results{padding-bottom:max(20px,env(safe-area-inset-bottom))}
@@ -203,6 +195,12 @@
   #knowledge-search{font-size:16px}
 }
 @media(max-height:460px){
+  /* In very narrow Browse layouts, keep one title line and its full
+     accessible name so enlarged filters have room to wrap. */
+  @container library (width < 6em){
+    #knowledge:not(.kb-selected) #knowledge-title{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    #knowledge:not(.kb-selected) #knowledge-title svg{display:none}
+  }
   #knowledge[open]:modal{height:100dvh}
   #knowledge .kb-top{height:auto;min-height:0;padding-block:1px}
   #knowledge-results{scroll-padding-block:2px}

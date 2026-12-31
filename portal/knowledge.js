@@ -141,7 +141,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const link=document.activeElement;
     if(!valid()||!key||isDocked()||!detail.contains(link)||!link.matches(".kb-source a"))return null;
     const r=link.getBoundingClientRect(),bounds=detail.getBoundingClientRect();
-    return {link,width:innerWidth,height:innerHeight,top:Math.max(bounds.top,0),bottom:Math.min(bounds.bottom,innerHeight),
+    return {link,width:innerWidth,height:innerHeight,offset:detail.scrollTop,
+      top:Math.max(bounds.top,0),bottom:Math.min(bounds.bottom,innerHeight),
       start:r.top,end:r.bottom};
   }
   function rememberSourceFocus(){sourceFocus=sourcePosition();}
@@ -168,9 +169,12 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   window.addEventListener("resize",()=>{
     retireHiddenResult(document.activeElement);
     const previous=sourceFocus,current=sourcePosition();
+    // Native Tab can scroll the link after focusin and deliver the scroll
+    // event after resize. Include that movement in the old viewport check.
+    const shift=previous&&current?current.offset-previous.offset:0;
     if(previous&&current&&previous.link===current.link&&
        (previous.width!==current.width||previous.height!==current.height)&&
-       previous.start>=previous.top&&previous.end<=previous.bottom){
+       previous.start-shift>=previous.top&&previous.end-shift<=previous.bottom){
       // Reveal the same, formerly wholly visible source within this reader,
       // never the page/draft behind the modal or a deliberately clipped link.
       const {start,end,top,bottom}=current;

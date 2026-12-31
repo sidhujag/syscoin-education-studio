@@ -24461,7 +24461,7 @@ for(const width of [320,568])for(const mode of ["alternate visible","alternate c
  if(mode==="newer header"){await box.locator("#knowledge-refresh").focus();await nativeFocus(box.locator("#knowledge-close"));}
  const start=await detail.evaluate(el=>el.scrollTop),pane=await detail.boundingBox();
  await p.mouse.move(pane.x+pane.width/2,pane.y+pane.height/2);await p.mouse.wheel(0,450);
- await p.waitForFunction(y=>document.getElementById("knowledge-detail").scrollTop>=y-1,start+450);
+ await p.waitForFunction(y=>document.getElementById("knowledge-detail").scrollTop>=y,start+450);
  await p.waitForTimeout(100);
  const read=mark=>detail.evaluate((el,mark)=>{
    const pane=el.getBoundingClientRect(),text=el.querySelector(".kb-text").firstChild,range=new Range();
@@ -24534,7 +24534,7 @@ for(const [width,mode] of [[320,"selected"],[568,"selected"],[320,"selected enla
  }
  if(mode==="newer header"){await box.locator("#knowledge-refresh").focus();await nativeFocus(box.locator("#knowledge-close"));}
  const start=await detail.evaluate(el=>el.scrollTop),pane=await detail.boundingBox();await p.mouse.move(pane.x+pane.width/2,pane.y+pane.height/2);await p.mouse.wheel(0,450);
- await p.waitForFunction(y=>document.getElementById("knowledge-detail").scrollTop>=y-1,start+450);await p.waitForTimeout(100);
+ await p.waitForFunction(y=>document.getElementById("knowledge-detail").scrollTop>=y,start+450);await p.waitForTimeout(100);
  const read=mark=>detail.evaluate((el,{mark,minTop})=>{const pane=el.getBoundingClientRect(),text=el.querySelector(".kb-text").firstChild,range=new Range(),lines=text.data.split("\n"),length=lines[0].length+1;
    const line=n=>{range.setStart(text,n*length);range.setEnd(text,n*length+lines[n].length);return range.getBoundingClientRect();};
    if(mark===null)for(let i=0;i<lines.length;i++){const r=line(i);if(r.top>=pane.top+minTop&&r.bottom<=pane.bottom-80){mark=i;break;}}
@@ -37348,6 +37348,40 @@ for(const width of [320,1180])for(const mode of ["standalone","first blur return
  await p.waitForSelector("#messages:has-text('Hello from eng')");assert.ok(await p.locator("#draft").evaluate(e=>e===document.activeElement));assert.deepEqual(posts,[]);
  await p.locator("#close").press("Enter");await detail.getByRole("heading",{name:item.title}).waitFor();
  assert.ok(await action.isVisible());assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,568])for(const parked of [false,true])
+test("Knowledge source follows visible keyboard focus only "+width+(parked?" parked":""),async t=>{
+ const {p,open,handlers,user,posts}=await portal(t,{width:1180,nativeClock:true});
+ await p.setViewportSize({width:1180,height:700});
+ Object.assign(user,{conversations:true,briefing:true});
+ handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const item={key:"starter:"+"1".repeat(24),kind:"guide",title:"Reference",byline:"Starter library",timestamp:now-120,
+   summary:"Reading notes",scope:"Public guide",status:"reference",version:"2026-12",source:"https://example.invalid/reference",
+   body:Array.from({length:100},(_,i)=>"Public reading line "+i+".").join("\n"),checks:0,uses:0,evidence:[]};
+ handlers.knowledge=(_a,_b,_c,q)=>q.has("item")?{item}:{items:[item],before:"",total:1,disputed:0};
+ await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+ await p.locator("#knowledge-list .kb-card").press("Enter");
+ const pane=p.locator("#knowledge-detail"),link=pane.locator(".kb-source a");
+ await link.waitFor();await pane.focus();
+ for(let i=0;i<5&&!await link.evaluate(a=>a===document.activeElement);i++)await p.keyboard.press("Tab");
+ const read=()=>link.evaluate(a=>{
+   const r=a.getBoundingClientRect(),el=a.closest("#knowledge-detail"),b=el.getBoundingClientRect();
+   return {active:a===document.activeElement,visible:r.top>=b.top&&r.bottom<=b.bottom,
+     hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),offset:el.scrollTop,page:scrollY};
+ });
+ const first=await read();
+ assert.ok(first.active&&first.hit&&first.visible&&first.offset>700,JSON.stringify(first));
+ if(parked)await pane.evaluate(el=>{el.scrollTop-=700;});
+ const before=await read();assert.equal(before.visible,!parked);assert.ok(before.active);
+ for(const size of [{width,height:340},{width:1180,height:700}]){
+   await p.setViewportSize(size);
+   await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
+   const after=await read();assert.ok(after.active);assert.equal(after.page,first.page);
+   assert.equal(after.visible,!parked,JSON.stringify({before,after}));assert.equal(after.hit,!parked);
+   if(parked)assert.equal(after.offset,before.offset);
+ }
+ assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])test("Knowledge passive author removal holds the line being read "+width,async t=>{

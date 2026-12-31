@@ -361,6 +361,42 @@ class PeerBoard(TestCase):
             self.assertNotIn("work_state", owner.read(dict(item=key))["card"])
             self.assertNotIn("work_state", owner.read({})["items"][0])
 
+    def test_owner_headlines_reuses_current_view_admission(self):
+        from tests.native_pg_metrics import trace_statements
+        t=self.t
+        t.act(t.dan,"volunteer")
+        def read(state):
+            with store.database(self.p.path) as db:
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                with trace_statements() as statements:
+                    rows=org_worklog.headlines(db,self.p.now)
+            start=statements.index("SELECT * FROM org_control WHERE id=1")
+            self.assertEqual(start,3,statements[:start])
+            self.assertIn("pg_catalog.pg_class",statements[0])
+            self.assertEqual(statements[1],"SELECT * FROM org_assembly ORDER BY created DESC,ordinal DESC LIMIT 1")
+            self.assertIn("pg_catalog.pg_class",statements[2])
+            headline=rows[self.dan]
+            self.assertEqual((headline["key"],headline["state"],headline["active"],headline["work_state"]),
+                             (f"peer:{t.key}","working",True,state))
+            return {m:{k:v for k,v in row.items() if k!="work_state"} for m,row in rows.items()}
+        active=read("accepted")
+        self.p.share(False)
+        self.assertEqual(read("paused"),active)
+        self.p.share(True)
+        self.assertEqual(read("accepted"),active)
+
+    def test_owner_headlines_without_current_assembly_uses_only_view_guard(self):
+        from studio import cloud_assembly
+        from tests.native_pg_fixture import native_workspace
+        from tests.native_pg_metrics import trace_statements
+        with native_workspace("demo") as workspace, workspace.org_database() as db:
+            self.assertIsNone(cloud_assembly.current(db))
+            with trace_statements() as statements:
+                self.assertEqual(org_worklog.headlines(db,self.p.now),{})
+            self.assertEqual(len(statements),2,statements)
+            self.assertIn("pg_catalog.pg_class",statements[0])
+            self.assertEqual(statements[1],"SELECT * FROM org_assembly ORDER BY created DESC,ordinal DESC LIMIT 1")
+
     def test_owner_headlines_keep_personal_receipts_and_show_current_work(self):
         from tests.test_peer_records import evidence
 

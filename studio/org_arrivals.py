@@ -353,7 +353,8 @@ def exchange(db, now, request, *, handler=None, deployment="", vector=None, orie
                            deployment=deployment, vector=vector, recruit_key=recruit_key)
         if not probe and action != "presence":
             db.execute("UPDATE org_arrivals SET serial=%s WHERE id=%s", (fields["serial"], row["id"]))
-    row = db.execute("SELECT * FROM org_arrivals WHERE id=%s", (row["id"],)).fetchone()
+    if action != "status" or not getattr(db,"repeatable_snapshot",False):
+        row = db.execute("SELECT * FROM org_arrivals WHERE id=%s", (row["id"],)).fetchone()
     state = _state(db, row)
     if action == "status" and orientation and not row["sponsor"] and state in ("submitted", "placed"):
         result = orientation(row, state)

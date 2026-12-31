@@ -58930,3 +58930,56 @@ for(const width of [320,1180])for(const role of ["owner","viewer"])test("Communi
  }else{assert.equal(await rows.getByRole("button",{name:/Share reply/}).count(),0);}
  assert.equal(reads.filter(x=>x==="community").length,before+1);assert.deepEqual(posts,[]);
 });
+
+// A real forward/backward selection can cross multiple consecutive
+// submissions. Preserve the same native endpoints only for the entire
+// unchanged ordered range, not for a mutated or ambiguous member of it.
+for(const width of [320,1180])for(const mode of ["sibling","prepend backward","middle changed","removed","reordered","duplicate","inserted"])
+test("Work passive · exact cross-output native selection "+width+" "+mode,async t=>{
+ const {p,root,outputs,posts,reads}=await passiveCurrentWorklog(t,width,{evidence:true,extras:2,height:760});
+ const bodies=["First fictional outcome.","Second fictional outcome.","Third fictional outcome.","Other fictional outcome."];
+ for(let i=0;i<outputs.length;i++){outputs[i].body=bodies[i];delete outputs[i].source;}
+ await currentWorklogTick(p);
+ const texts=bodies.map(body=>root.locator("article.task-update .task-copy").getByText(body,{exact:true}));
+ const last=mode==="middle changed"||mode==="prepend backward"?2:1,selected=texts.slice(0,last+1),first=selected[0],end=selected.at(-1);
+ await selected[Math.floor(last/2)].evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ const point=(locator,at)=>locator.evaluate((el,at)=>{
+   const n=el.firstChild,r=new Range();r.setStart(n,at);r.setEnd(n,at+1);const b=r.getBoundingClientRect();
+   return {x:b.left+b.width/2,y:b.top+b.height/2,hit:b.width>0&&b.height>0&&el.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2))};
+ },at);
+ const start=await point(first,1),finish=await point(end,6);
+ assert.ok(start.hit&&finish.hit&&finish.y>start.y,JSON.stringify({start,finish}));
+ const backward=mode==="prepend backward",from=backward?finish:start,to=backward?start:finish;
+ await p.mouse.click(from.x,from.y);await p.keyboard.down("Shift");
+ try{await p.mouse.click(to.x,to.y);}finally{await p.keyboard.up("Shift");}
+ const before=await p.evaluate(({last,backward})=>{
+   const s=getSelection(),anchor=s.anchorNode,focus=s.focusNode,rows=[...document.querySelectorAll("#directory-work article.task-update .task-copy")].slice(0,last+1);
+   window.outputSelection={anchor,focus,first:rows[0],last:rows.at(-1),a:s.anchorOffset,f:s.focusOffset};
+   return {text:s.toString(),range:s.rangeCount,anchors:rows.map(e=>[e.contains(anchor),e.contains(focus)]),
+      anchor:s.anchorOffset,focus:s.focusOffset,backward:backward?rows.at(-1).contains(anchor):rows[0].contains(anchor)};
+ },{last,backward});
+ assert.equal(before.range,1);assert.ok(before.backward&&before.text.includes("fictional")&&before.anchors[backward?last:0][0]&&before.anchors[backward?0:last][1],JSON.stringify(before));
+ const old=await Promise.all(selected.map(el=>el.elementHandle()));
+ const count=reads.filter(op=>op==="worklog").length;
+ if(mode==="sibling")outputs[3].body="Changed unrelated fictional result.";
+ else if(mode==="prepend backward")outputs.unshift({id:99,version:1,title:"New fictional output",name:"Reviewer",body:"Separate fictional evidence.",checks:0,uses:0});
+ else if(mode==="middle changed")outputs[1].body="Changed middle selected result.";
+ else if(mode==="removed")outputs.splice(1,1);
+ else if(mode==="reordered")[outputs[0],outputs[1]]=[outputs[1],outputs[0]];
+ else if(mode==="duplicate")outputs.unshift({...outputs[1]});
+ else outputs.splice(1,0,{id:100,version:1,title:"New fictional intervening output",name:"Reviewer",body:"Inserted between selected reports.",checks:0,uses:0});
+ await currentWorklogTick(p);
+ const after=await p.evaluate(()=>{
+   const s=getSelection(),x=outputSelection;
+   return {text:s.toString(),range:s.rangeCount,sameAnchor:s.anchorNode===x.anchor,sameFocus:s.focusNode===x.focus,
+     anchor:s.anchorOffset,focus:s.focusOffset,first:x.first.isConnected,last:x.last.isConnected};
+ });
+ const connected=await Promise.all(old.map(el=>el.evaluate(e=>e.isConnected)));
+ console.log("WORK_CROSS_OUTPUT_SELECTION",JSON.stringify({width,mode,before,after,connected}));
+ if(mode==="sibling"||mode==="prepend backward"){
+   assert.ok(after.sameAnchor&&after.sameFocus&&after.range===1&&after.text===before.text&&after.anchor===before.anchor&&after.focus===before.focus&&connected.every(Boolean),JSON.stringify({before,after,connected}));
+ }else{
+   assert.equal(after.text,"");assert.ok(connected.every(v=>!v),JSON.stringify({after,connected}));
+ }
+ assert.equal(reads.filter(op=>op==="worklog").length,count+1);assert.deepEqual(posts,[]);
+});

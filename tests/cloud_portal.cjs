@@ -3572,6 +3572,13 @@ for(const width of [320,1180])test("Team roster · search above long reporting s
   assert.ok(await p.isHidden("#team-map")&&await p.isVisible("#people"));
   assert.equal(await p.textContent("#people strong"),"Lead 8");
   await field.fill("lead-8");assert.equal(await p.textContent("#people strong"),"Lead 8");
+  await field.fill("Lead\u008521");
+  assert.deepEqual(await p.locator("#people strong").allTextContents(),["Lead 21"]);
+  await field.fill("\ufefflead-8");
+  assert.equal(await p.textContent("#directory-count"),"0 of 27 members");
+  await field.fill("\u0085");
+  assert.equal(await p.textContent("#directory-count"),"27 members");
+  assert.ok(await p.isVisible("#team-map")&&await p.isHidden("#directory-clear"));
   await field.fill("");
   assert.ok(await p.isVisible("#team-map"));
   await p.click("#team-people");await field.fill("Lead 8");await field.fill("");
@@ -4119,6 +4126,10 @@ test("Departments · group search shows roles and uses the reporting tree for te
   await open("/#activity");await enterNewChannel(p);await p.fill("#group-find","design");
   assert.deepEqual(await p.locator("#group-people .copy small").allTextContents(),
     ["Coordinator · Evaluation & Design","Lead · Evaluation & Design"]);
+  await p.fill("#group-find","\ufeffsam");
+  assert.equal(await p.locator("#group-people .copy strong").count(),0);
+  await p.fill("#group-find","design\u0085sam");
+  assert.deepEqual(await p.locator("#group-people .copy strong").allTextContents(),["Sám"]);
   await p.fill("#group-find","design sam");
   assert.deepEqual(await p.locator("#group-people .copy strong").allTextContents(),["Sám"]);
   await p.check('input[aria-label="Whole team · Sám"]');

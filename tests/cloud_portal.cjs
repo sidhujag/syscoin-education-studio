@@ -69356,3 +69356,48 @@ test("Knowledge · system colors keep the current command clear of its content "
  await trigger.press("Enter");await p.waitForSelector("#knowledge",{state:"hidden"});
  assert.equal(await trigger.getAttribute("aria-expanded"),"false");assert.deepEqual(posts,[]);
 });
+for(const width of [320,1180])test("Open Profile retained assignment shows local reconnect cue at "+width,async t=>{
+ const {p,user,handlers,start,reads,posts}=await chatDesk(t,width);
+ user.standing=true;
+ const snapshot=handlers.snapshot,person=snapshot().members.find(m=>m.id==="eng");
+ person.assignment={key:"peer:31",title:"Fictional retained assignment",at:now-120,active:true};
+ handlers["member-standing"]=member=>({member,as_of:now,work:{approved:1}});
+ await start();await p.click("#rail-dms [data-thread='dm:eng']");
+ await p.locator("#profile-toggle").press("Enter");
+ const profile=p.locator("#person-more"),close=p.locator("#side-close"),assignment=p.locator("#profile-assignment");
+ await profile.getByText("1 approved",{exact:true}).waitFor();
+ assert.match(await assignment.innerText(),/Fictional retained assignment/);
+ await close.focus();const previous=await close.elementHandle();
+ handlers.snapshot=()=>({status:503,error:"Synthetic workspace unavailable."});
+ await p.clock.fastForward(5200);await p.locator('#alert[data-offline="true"]').waitFor({state:"attached"});
+ const native=async selector=>{
+   if(p.context().browser().browserType().name()!=="chromium")return null;
+   const cdp=await p.context().newCDPSession(p),{root:doc}=await cdp.send("DOM.getDocument");
+   const {nodeId}=await cdp.send("DOM.querySelector",{nodeId:doc.nodeId,selector});
+   const result=nodeId?await cdp.send("Accessibility.getPartialAXTree",{nodeId,fetchRelatives:false}):null;
+   await cdp.detach();
+   if(!result)return null;
+   const node=result.nodes[0];return {ignored:node.ignored,role:node.role?.value,live:node.properties?.find(x=>x.name==="live")?.value?.value};
+ };
+ const outage=await profile.evaluate(el=>{
+   const cue=el.querySelector("#profile-stale"),global=document.querySelector("#alert");
+   const hit=e=>{if(!e)return false;const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));};
+   return {modal:el.closest("dialog").matches(":modal"),assignment:el.querySelector("#profile-assignment").innerText,
+     standing:el.querySelector("#profile-standing").innerText,text:el.innerText,local:cue&&!cue.hidden?cue.innerText:"",hit:hit(cue),
+     global:global.innerText,globalHit:hit(global),focused:document.activeElement.id};
+ });
+ outage.nativeLocal=await native("#profile-stale");outage.nativeGlobal=await native("#alert");
+ assert.ok(await previous.evaluate(e=>e===document.activeElement&&e.isConnected));
+ person.assignment={key:"peer:32",title:"Fictional refreshed assignment",at:now,active:true};handlers.snapshot=snapshot;
+ await p.clock.fastForward(5200);await p.locator('#alert[data-offline="true"]').waitFor({state:"detached"});
+ await p.waitForFunction(()=>document.querySelector("#profile-assignment").innerText.includes("Fictional refreshed assignment"));
+ const after=await profile.evaluate(el=>({assignment:el.querySelector("#profile-assignment").innerText,
+  local:el.querySelector("#profile-stale")&&!el.querySelector("#profile-stale").hidden?el.querySelector("#profile-stale").innerText:"",focus:document.activeElement.id}));
+ console.log("PROFILE_LOCAL_RECONNECT",JSON.stringify({width,outage,after}));
+ assert.ok(outage.modal);assert.match(outage.assignment,/Fictional retained assignment/);assert.match(outage.standing,/1 approved/);
+ assert.match(outage.global,/Connection interrupted/);assert.equal(outage.globalHit,false);
+ assert.match(outage.local,/may be out of date.*Reconnecting/i);assert.ok(outage.hit);
+ if(outage.nativeLocal)assert.deepEqual(outage.nativeLocal,{ignored:false,role:"status",live:"polite"});
+ assert.equal(after.local,"");assert.equal(after.focus,"side-close");assert.equal(outage.focused,"side-close");
+ assert.ok(!reads.includes("worklog"));assert.deepEqual(posts,[]);
+});

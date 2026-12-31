@@ -63235,7 +63235,8 @@ test("Work project page · pointer then document "+key+" "+width,async t=>{
  await more.click();await started.promise;await more.waitFor({state:"hidden"});
  const position=()=>p.evaluate(()=>{
   const r=document.getElementById("work-back").getBoundingClientRect();
-  return {body:document.activeElement===document.body,y:scrollY,back:r.top>=0&&r.bottom<=innerHeight};
+  return {body:document.activeElement===document.body,y:scrollY,back:r.top>=0&&r.bottom<=innerHeight,
+   list:document.getElementById("initiatives").getBoundingClientRect().top};
  });
  await p.waitForFunction(()=>document.activeElement===document.body&&scrollY>40,null,{polling:20});
  if(key==="Space")await p.evaluate(()=>scrollTo({top:0,behavior:"instant"}));
@@ -63255,6 +63256,7 @@ test("Work project page · pointer then document "+key+" "+width,async t=>{
  if(key==="Home")assert.ok(before.back&&before.y<=1,JSON.stringify(before));
  gate.resolve(second);await p.locator('#initiatives [data-key="Project-99"]').waitFor();await p.clock.runFor(160);
  const after=await position();assert.ok(after.body&&Math.abs(after.y-before.y)<=1,JSON.stringify({before,after}));
+ assert.ok(Math.abs(after.list-before.list)<=1,JSON.stringify({before,after}));
  if(key==="Home")assert.ok(after.back,JSON.stringify(after));
  assert.deepEqual(requests,[2]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
 });

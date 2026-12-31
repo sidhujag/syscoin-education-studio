@@ -1255,9 +1255,10 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #work-tools>details[data-work-tool][open][aria-busy]::after{
  display:block;content:"Loading team details…";margin-top:10px;color:var(--muted)
 }
+#briefing #initiatives>.empty{margin:0}
 @media(max-width:750px){
  #briefing #initiatives{min-height:10.6rem}
- #briefing #initiatives>.empty{margin:0;padding-block:0;display:grid;align-items:center;min-height:inherit}
+ #briefing #initiatives>.empty{padding-block:0;display:grid;align-items:center;min-height:inherit}
 }
 #activity.awaiting-knowledge #open-knowledge[hidden]{
  display:flex!important;position:relative;visibility:hidden;pointer-events:none

@@ -170,6 +170,76 @@ class Worklog(TestCase):
             db.execute("UPDATE org_control SET goal='Current new goal'")
         with self.assertRaises(ValueError):read(new["before"])
 
+    def test_signed_project_pages_bound_current_branch_card_reads(self):
+        from studio import org_activity, org_projects, org_work
+        from studio.pg_org import Database
+        for index in range(8):
+            self.t.post(self.t.bob,dict(need(),title=f"Shared peer {index}"))
+        now = self.p.now
+        with self.p.db() as db:
+            person = store.member(db,self.person)
+            manager = store.member(db,person["parent_id"])
+            db.executemany("""INSERT INTO org_projects(proposer_id,manager_id,lead_id,title,body,status,created_at,updated_at)
+                VALUES(%s,%s,%s,%s,'Synthetic project','active',%s,%s)""",
+                ((manager["id"],manager["id"],self.person,f"Participant {i}",now,now) for i in range(64)))
+            rows = db.execute("SELECT * FROM org_projects WHERE title LIKE 'Participant %%'").fetchall()
+            ordered = sorted(rows,key=lambda r:f"project:{r['id']}",reverse=True)
+            hidden = ordered[:4]
+            for row in hidden:
+                db.execute("""INSERT INTO org_project_updates(project_id,member_id,kind,title,body,status,manager_id,lead_id,created_at)
+                    VALUES(%s,NULL,'reassign',%s,'Simulated reading · private','active',%s,%s,%s)""",
+                    (row["id"],row["title"],row["manager_id"],row["lead_id"],now))
+            other = store.member(db,self.other)["parent_id"]
+            outsider = db.execute("""INSERT INTO org_projects(proposer_id,manager_id,lead_id,title,body,status,created_at,updated_at)
+                VALUES(%s,%s,%s,'Outside branch','Synthetic','active',%s,%s) RETURNING id""",
+                (other,other,self.other,now,now)).fetchone()[0]
+            project = org_projects.apply(db,manager,now+1,dict(action="create",id=0,title="Attached current",
+                body="Exact current attachment.",status="active",lead_id=self.person))
+            spec = org_work.prepare(dict(kind="brief",title="Current evidence",body="Synthetic evidence.",revision_of=0,code="",fixture=""),None)
+            work = org_work.save(db,now+1,person,spec,[])
+            org_projects.apply(db,person,now+1,dict(action="update",id=project,title="",body="Submitted evidence.",status="active",lead_id=""),work)
+            org_work.save(db,now+2,person,dict(spec,revision_of=work,title="Private later revision"),[])
+        self.p.now += 2
+        expected = [f"project:{project}"]+[f"project:{row['id']}" for row in ordered[len(hidden):]]
+        hydrations, scopes = [], []
+        original_stream = Database.stream
+        def stream(db,query,params=None):
+            if "FROM org_projects p" in query and "ORDER BY p.updated_at DESC,key DESC" in query:
+                scopes.append((db.write,db.scoped,db.repeatable_snapshot))
+            return original_stream(db,query,params)
+        for member in ("",self.person,self.other):
+            cursor, cards = "", []
+            while True:
+                with patch.object(org_activity,"card",wraps=org_activity.card) as opened, patch.object(Database,"stream",stream):
+                    page = self.bob.worklog(member=member,before=cursor)
+                hydrations.append(opened.call_count)
+                cards.extend(page["items"])
+                cursor = page["before"]
+                if not cursor:
+                    break
+            keys = [card["key"] for card in cards]
+            self.assertEqual(len(keys),len(set(keys)))
+            self.assertEqual([key for key in keys if key.startswith("project:")],expected if member!=self.other else [])
+            self.assertNotIn(f"project:{outsider}",keys)
+            self.assertFalse(any(key.startswith("work:") for key in keys))
+            if not member:
+                self.assertGreater(sum(key.startswith("peer:") for key in keys),1)
+                attached = next(card for card in cards if card["key"]==f"project:{project}")
+                self.assertEqual(self.bob.worklog(item=f"project:{project}")["card"],attached)
+        self.assertLessEqual(max(hydrations),log._PAGE+1+len(hidden))
+        self.assertTrue(scopes)
+        self.assertTrue(all(write and not scoped for write,scoped,_ in scopes))
+        # A scoped writer lacks the exclusive project ordering guarantee.
+        # Keep its original full point-card enumeration, without streaming.
+        stream_count = len(scopes)
+        with store.database(self.p.path,write=True,scoped=True) as db:
+            self.assertTrue(db.scoped)
+            self.assertFalse(db.repeatable_snapshot)
+            with patch.object(Database,"stream",stream):
+                original = list(log.View(db,self.p.now,self.person)._legacy("",None))
+            self.assertEqual([c["key"] for c in sorted(original,key=log._order,reverse=True)],expected)
+        self.assertEqual(len(scopes),stream_count)
+
     def test_title_search_pages_before_limit(self):
         self._title_search()
 

@@ -191,6 +191,7 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativ
         if(url.searchParams.has("kind"))expected.push("kind");
         if(url.searchParams.has("page"))expected.push("page");
         if(url.searchParams.has("project_page"))expected.push("project_page");
+        if(url.searchParams.has("thread"))expected.push("thread");
       }
       assert.deepEqual([...url.searchParams.keys()],expected);
       assert.equal(req.method(),read?"GET":"POST");
@@ -30939,6 +30940,65 @@ for(const width of [320,1180])test("History modal · failed read retry and keybo
   await p.waitForSelector("#conversations [data-thread='dm:eng']:focus");
   assert.match(await p.innerText("#conversations"),/Page 1/);
   assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("History modal · Back follows a conversation moved past Show more at "+width,async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,width);
+  await pauseBeforeOpen(p,2);
+  const channel=(id,age)=>({thread:"group:"+id,title:"Channel "+id,preview:"Update",created_at:now-age});
+  const rows={retired:[],items:[],threads:[1,2,3,4,5].map(i=>channel(i,i)).concat(
+    {thread:"dm:eng",preview:"Earlier",created_at:now-6},channel(9,7))};
+  handlers.briefing=()=>rows;
+  await open();await enterHistory(p);
+  const dm=p.locator('#conversations [data-thread="dm:eng"]');
+  await dm.press("Enter");
+  await p.waitForSelector("#messages article");
+  const gate=Promise.withResolvers();handlers.briefing=()=>gate.promise;
+  const newer={...rows,threads:[channel(8,0),...rows.threads]};
+  try{
+    await p.locator("#close").press("Enter");
+    await p.waitForSelector("#history-close:focus");
+    gate.resolve(newer);
+    await p.waitForSelector('#conversations [data-thread="group:8"]');
+    assert.equal(await p.evaluate(()=>document.activeElement.dataset.thread),"dm:eng");
+    assert.ok(await p.locator("#chat-more").isVisible());
+    assert.deepEqual(posts,[]);
+  }finally{gate.resolve(newer);}
+});
+
+for(const mode of ["exact return","newer focus","explicit retry"])test("History modal · Back across server pages · "+mode,async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,1180);
+  await pauseBeforeOpen(p,2);
+  const channels=Array.from({length:127},(_,i)=>({thread:"group:"+(i+1),title:"Channel "+i,preview:"Update",created_at:now-i}));
+  const target={thread:"dm:eng",preview:"Earlier",created_at:now-128};
+  const page=(threads,thread_page,more_threads=false)=>({retired:[],items:[],threads,thread_page,more_threads});
+  handlers.briefing=()=>page([...channels,target],1);
+  await open();await enterHistory(p);await p.waitForSelector("#chat-more:visible");
+  const dm=p.locator('#conversations [data-thread="dm:eng"]');
+  for(let i=0;i<11&&!await dm.count();i++)await p.locator("#chat-more").press("Enter");
+  await dm.press("Enter");await p.waitForSelector("#messages article");
+  const gate=Promise.withResolvers(),requests=[];
+  const updated=page([{thread:"group:128",title:"New",preview:"Update",created_at:now+1},...channels],1,true);
+  handlers.briefing=(_m,_b,_j,q)=>{
+    requests.push(q.get("thread"));
+    return q.has("thread")?gate.promise:updated;
+  };
+  try{
+    await p.locator("#close").press("Enter");await p.waitForSelector("#history-close:focus");
+    const filter=p.locator('#chat-filter [data-kind=""]');
+    if(mode==="newer focus")await filter.focus();
+    if(mode==="explicit retry"){
+      gate.resolve({status:503,error:"Temporarily unavailable"});
+      await p.locator("#history-retry").press("Enter");
+    }else gate.resolve(page([target],2));
+    await p.waitForSelector("#conversations [data-thread]");
+    const exact=mode==="exact return";
+    assert.deepEqual(requests,exact?["dm:eng"]:["dm:eng",null]);
+    const focused=exact?dm:mode==="newer focus"?filter:p.locator('#conversations [data-thread="group:128"]');
+    assert.ok(await focused.evaluate(e=>e===document.activeElement));
+    assert.equal(await p.locator("#chat-back").isVisible(),exact);
+    assert.deepEqual(posts,[]);
+  }finally{gate.resolve(updated);}
 });
 
 for(const width of [320,1180])test("History modal · delayed return respects deliberate newer filter focus at "+width,async t=>{
@@ -70768,4 +70828,79 @@ test("Knowledge return after rotation from "+from+" via "+key,async t=>{
  assert.ok(await target.evaluate(e=>{const r=e.getBoundingClientRect();
    return e===document.activeElement&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
  assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);
+});
+
+for(const follows of [false,true])test("Inbox · held pointer "+(follows?"follows the same head":"stays at the old position")+" after reorder",async t=>{
+ const {p,open,handlers,posts,reads}=await inboxFixture(t,1180);
+ const dm=(sender,id,count=1)=>({thread:"dm:"+sender,sender,id,kind:"dm",count});
+ const head=dm("former-2",22),neighbor=dm("former-1",21);
+ let latest=[head,neighbor];
+ handlers.inbox=()=>({latest,unread:latest.reduce((sum,r)=>sum+r.count,0)});
+ const opened=[];
+ handlers.conversation=thread=>{
+   opened.push(thread);
+   return {thread,items:[{id:head.id,member_id:head.sender,body:"Fictional review",created_at:now}]};
+ };
+ handlers.seen=body=>body;
+ await pauseBeforeOpen(p,1);await open("/#activity");await p.locator("#open-inbox").press("Enter");
+ const row=p.locator('#inbox-items [data-thread="dm:former-2"]');
+ await row.waitFor();await p.locator("#inbox-close").focus();
+ const point=()=>row.evaluate(e=>{const r=e.getBoundingClientRect();return [r.left+r.width/2,r.bottom-8];});
+ const hit=pt=>p.evaluate(([x,y])=>document.elementFromPoint(x,y)?.closest("#inbox-items button")?.dataset.thread,pt);
+ const prior=await row.elementHandle(),from=await point();
+ assert.equal(await hit(from),head.thread);await p.mouse.move(...from);await p.mouse.down();
+ const focused=await prior.evaluate(e=>document.activeElement===e);
+ latest=[{...neighbor,id:23,count:2},head];await p.clock.fastForward(5200);
+ await p.locator('#inbox-items [data-thread="dm:former-1"] .count').filter({hasText:/^2$/}).waitFor();
+ const to=await point();assert.equal(await hit(from),neighbor.thread);assert.equal(await hit(to),head.thread);
+ assert.ok(await prior.evaluate(e=>e.isConnected),JSON.stringify({focused,follows}));
+ assert.deepEqual(opened,[]);assert.deepEqual(posts,[]);
+ if(follows)await p.mouse.move(...to);
+ await p.mouse.up();await p.clock.runFor(32);
+ if(follows){
+   await p.waitForSelector('#messages article[data-message="22"]:focus');
+   await p.locator('#open-inbox[aria-label="Inbox, 2 unread"]').waitFor({state:"attached"});
+   assert.deepEqual(opened,[head.thread]);assert.deepEqual(posts,[{op:"seen",body:{thread:head.thread,through:head.id}}]);
+ }else{
+   assert.ok(await p.isVisible("#chat-inbox[open]"));assert.deepEqual(opened,[]);assert.deepEqual(posts,[]);
+ }
+ assert.ok(!reads.includes("messages"));
+});
+
+for(const width of [320,1180])for(const mode of ["survives","changed","removed"])test("Inbox passive newer sibling moves above held exact head "+width+" "+mode,async t=>{
+ const {p,open,handlers,posts,reads}=await inboxFixture(t,width);
+ let head={thread:"dm:eng",sender:"eng",id:102,kind:"dm",count:1};
+ let other={thread:"dm:coordinator",sender:"coordinator",id:100,kind:"dm",count:1};
+ handlers.inbox=()=>{const latest=[head,other].filter(Boolean).sort((a,b)=>b.id-a.id);return {unread:latest.reduce((n,row)=>n+row.count,0),latest};};
+ const opens=[];handlers.messages=member=>{opens.push(member);return {member,items:[]};};handlers.conversation=thread=>{opens.push(thread);return {thread,items:[]};};
+ await open("/#activity");await pauseAfterSetup(p);
+ await p.locator("#open-inbox").press("Enter");
+ const row=p.locator('#inbox-items [data-thread="dm:eng"]'),neighbor=p.locator('#inbox-items [data-thread="dm:coordinator"]');
+ await row.waitFor();await row.focus();const original=await row.elementHandle();
+ await p.evaluate(()=>{
+   window.reorderedHeadClicks=[];
+   document.addEventListener("click",event=>{
+     const clicked=event.target.closest("#inbox-items button[data-thread]");
+     if(clicked&&event.isTrusted){reorderedHeadClicks.push(clicked.dataset.thread);event.preventDefault();event.stopImmediatePropagation();}
+   },true);
+ });
+ const scroll=await p.locator("#inbox-items").evaluate(e=>e.scrollTop);
+ await p.keyboard.down("Space");
+ other={...other,id:103,count:2};
+ if(mode==="changed"){head={...head,id:103,count:2};other={...other,id:104};}
+ if(mode==="removed")head=null;
+ await p.clock.fastForward(5200);
+ await neighbor.locator(".count").filter({hasText:/^2$/}).waitFor();
+ const order=await p.locator("#inbox-items button").evaluateAll(rows=>rows.map(row=>row.dataset.thread));
+ const observed=await original.evaluate(e=>({connected:e.isConnected,active:e===document.activeElement}));
+ assert.deepEqual(order,mode==="removed"?[other.thread]:[other.thread,head.thread]);
+ if(mode==="removed")assert.ok(await p.locator("#inbox-close").evaluate(e=>e===document.activeElement));
+ else assert.ok(await row.evaluate(e=>e===document.activeElement));
+ assert.equal(await p.locator("#inbox-items").evaluate(e=>e.scrollTop),scroll);
+ await p.keyboard.up("Space");await p.clock.runFor(32);
+ const clicks=await p.evaluate(()=>reorderedHeadClicks);
+ console.log("INBOX_REORDERED_HELD",JSON.stringify({width,mode,order,observed,clicks,opens,posts}));
+ assert.deepEqual(opens,[]);assert.deepEqual(posts,[]);assert.ok(await p.isVisible("#chat-inbox[open]"));
+ if(mode==="survives"){assert.deepEqual(observed,{connected:true,active:true});assert.deepEqual(clicks,[head.thread]);}
+ else{assert.equal(observed.connected,false);assert.deepEqual(clicks,[]);}
 });

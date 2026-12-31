@@ -169,37 +169,47 @@ class Relay(TestCase):
         self.a.sync()
         self.assertEqual([e["text"] for e in self.a.inbox()], ["Draft pending."])
 
-    def test_an_unclassified_legacy_outbox_needs_a_deliberate_send(self):
-        prior = self.a.message("auxpow", BRIEF, kind="question")
-        with self.a.store(write=True) as db:
-            db.execute("ALTER TABLE relay_out DROP COLUMN reserved")
+    def test_reserved_outbox_stays_reserved_after_restart_reselection_and_transfer(self):
+        opts = dict(kind="question", operation="queued-on-board")
+        prior = self.a.message("auxpow", BRIEF, **opts)
+        self.assertEqual(agent_relay.queue(self.a, "auxpow", BRIEF, reserved=True, **opts), prior)
+        self.assertEqual(self.a.message("auxpow", BRIEF, **opts), prior)
         restored, _ = self.copies(self.a)
-        for source in (self.a, restored):
+        cold = Agent(self.a.path)
+        for source in (cold, restored):
             source.connect(self.writer)
-            self.assertEqual(source.outbox()[0]["state"], "held")
+            source.sync(only=prior)
+            self.assertEqual(source.outbox()[0]["state"], "queued")
         self.b.sync()
         self.assertFalse(self.b.inbox())
-        fresh = self.a.message("auxpow", "Current personal note.")
-        self.a.sync()
+        fresh = cold.message("auxpow", "Current personal note.")
+        cold.sync()
         self.b.sync()
         self.assertEqual([e["operation"] for e in self.b.inbox()], [fresh])
-        self.a.sync(only=prior)
-        self.assertEqual(self.a.outbox()[0]["state"], "held")
-        self.a.review_message(prior)
-        self.a.sync(only=prior)
+        agent_relay.exchange(cold, only=prior, assigned=lambda: True)
         restored.sync()
         self.b.sync()
         self.assertCountEqual([e["operation"] for e in self.b.inbox()], [fresh, prior])
 
-    def test_selecting_an_offline_reply_upgrades_the_queue_before_connect(self):
+    def test_restore_requires_a_definite_outbox_reservation(self):
+        self.a.message("auxpow", BRIEF)
+        with self.a.store(write=True) as db:
+            record, = agent_relay.snapshot(db, True)
+            for value in (None, "0", 2):
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, "outgoing handoff"):
+                    agent_relay.restore(db, [dict(record, reserved=value)])
+            del record["reserved"]
+            with self.assertRaisesRegex(ValueError, "outgoing handoff"):
+                agent_relay.restore(db, [record])
+        self.assertEqual(len(self.a.outbox()), 1)
+
+    def test_selecting_an_offline_reply_survives_reopen_before_connect(self):
         question = self.a.message("auxpow", BRIEF, kind="question")
         self.a.sync()
         self.b.sync()
-        with self.b.store(write=True) as db:
-            db.execute("ALTER TABLE relay_out DROP COLUMN reserved")
         cold = Agent(self.b.path)
         reply = cold.reply(question, ANSWER)
-        cold.connect(self.reader)
+        Agent(self.b.path).connect(self.reader)
         self.a.sync()
         self.assertEqual([r["operation"] for r in self.a.inbox()], [reply])
 

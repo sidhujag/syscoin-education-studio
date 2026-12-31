@@ -69701,3 +69701,22 @@ for(const mode of ["rotated Close","rotated Escape","unchanged desktop","newer c
  assert.deepEqual(await draft.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),["Fictional unsent independent draft",4,12,"backward"]);
  assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);
 });
+for(const from of ["menu","rail"])for(const key of ["Enter","Escape"])
+test("Knowledge return after rotation from "+from+" via "+key,async t=>{
+ const {p,row,posts,reads}=await libraryDesk(t,1180);
+ const menu=from==="menu",tools=p.locator("#chat-tools"),top=p.locator("#top-knowledge"),rail=p.locator("#rail-knowledge");
+ const narrow={width:320,height:280},wide={width:1180,height:800};
+ if(menu){await p.setViewportSize(narrow);await tools.waitFor();await tools.press("Enter");await top.waitFor();}
+ else if(await rail.isHidden())await p.locator("#rail-toggle").press("Enter");
+ await (menu?top:rail).press("Enter");await row.waitFor();
+ const close=p.locator("#knowledge-close");await close.focus();
+ await p.setViewportSize(menu?wide:narrow);
+ await p.waitForFunction(()=>document.querySelector("#knowledge").matches(":modal"));
+ await (menu?tools:rail).waitFor({state:"hidden"});
+ assert.ok(await close.evaluate(e=>e===document.activeElement));
+ await close.press(key);await p.locator("#knowledge").waitFor({state:"hidden"});
+ const target=menu?top:p.locator("#rail-toggle");
+ assert.ok(await target.evaluate(e=>{const r=e.getBoundingClientRect();
+   return e===document.activeElement&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+ assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);
+});

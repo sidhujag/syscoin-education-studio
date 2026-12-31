@@ -346,11 +346,15 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     top.setAttribute("aria-expanded","false");
     launch.classList.remove("current");
     if(focus&&returnFocus?.isConnected&&returnFocus.getClientRects().length)returnFocus.focus({preventScroll:true});
-    // A desktop inline Knowledge launcher can retire when the reader
-    // rotates into the compact tools menu. Return to its current opener.
-    else if(focus&&returnFocus===top&&modal.open&&session===thread()&&$("chat-tools").getClientRects().length)
-      $("chat-tools").focus({preventScroll:true});
-    else if(focus)restoreFocus?.();
+    else if(focus){
+      // Rotation can retire either the inline action or its compact launcher.
+      // The chat list can also collapse while Knowledge owns focus.
+      const tools=$("chat-tools");
+      const next=returnFocus===top?tools:returnFocus===tools?top:
+        returnFocus===launch?$("rail-toggle"):null;
+      if(next&&modal.open&&session===thread()&&next.getClientRects().length)next.focus({preventScroll:true});
+      else restoreFocus?.();
+    }
     session=returnFocus=restoreFocus=null;
   }
   function undock(){

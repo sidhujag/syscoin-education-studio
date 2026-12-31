@@ -70,6 +70,15 @@ function updateRows(feed,rows){
   }
 }
 
+// Keep a native press on an unchanged page destination. Each page button
+// includes its label and full cursor path, so a new path gets a new control.
+function retainPager(pager,next){
+  if(!pager)return next;
+  const previous=[...pager.children];
+  updateRows(pager,[...next.children].map(button=>previous.find(old=>old.isEqualNode(button))||button));
+  return pager;
+}
+
 function restoreRowFocus(control,reveal,pane){
   control.focus({preventScroll:true});
   if(!reveal||document.activeElement!==control||fullyVisible(control,pane))return;
@@ -119,6 +128,7 @@ function replaceDirectory(list,rows,fallback,reader){
   };
   const previous=unique(list.children),current=unique(rows);
   rows=rows.map(row=>{
+    if(row.classList.contains("ph-pages"))return retainPager(list.querySelector(":scope > .ph-pages"),row);
     const key=row.dataset.anchor,old=previous.get(key);
     return current.get(key)===row&&old?.isEqualNode(row)?old:row;
   });
@@ -1074,8 +1084,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       el.querySelector(".ph-heading small").textContent=head.querySelector(".ph-heading small").textContent;
       updateRows(current,rows);
       if(paged){
-        const next=taskPager();
-        if(!pager)el.append(next);else if(!pager.isEqualNode(next))pager.replaceWith(next);
+        const next=retainPager(pager,taskPager());
+        if(!pager)el.append(next);
       }else pager?.remove();
       current.scrollTop=offset||0;
       restoreTaskAnchor(current,anchors);
@@ -1134,8 +1144,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       el.firstElementChild.replaceWith(head);
       updateRows(previousContent,currentRows);
       content=previousContent;
-    }else el.replaceChildren(head,content);
-    if(nextPager)el.append(nextPager);
+    }else if(nextPager)updateRows(el,[head,content,retainPager(pager,nextPager)]);
+    else el.replaceChildren(head,content);
     content.scrollTop=offset||0;
     restoreTaskAnchor(content,anchors);
     if(focusedReader&&[activeBefore,document.body].includes(document.activeElement)){

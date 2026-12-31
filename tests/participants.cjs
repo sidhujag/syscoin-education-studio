@@ -4363,6 +4363,44 @@ for(const width of [320,1180])test("Public task detail never renders private com
  await fits(p);
 });
 
+for(const width of [320,1180])for(const input of ["Space","pointer"])for(const changed of [false,true])
+for(const view of ["directory","member","tasks"])
+test("Participant workspace · held pager "+view+" "+input+" "+(changed?"new":"same")+" path at "+width,async t=>{
+ const p=await mount(t,width,undefined,{mouse:true});
+ await p.evaluate(async()=>{fixture.pages={
+  first:{tasks:[{key:"peer:3",title:"Current public note",workers:["ana"],state:"open"}],before:"10"},
+  "10":{tasks:[{key:"peer:8",title:"Earlier public note",workers:["ana"],state:"open"}],before:""},
+  "20":{tasks:[{key:"peer:9",title:"Another public note",workers:["ana"],state:"open"}],before:""}
+ };await home.refresh();});
+ await menu(p,width);
+ if(view==="tasks")await p.locator('.ph-nav[data-anchor="tasks"]').press("Enter");
+ if(view==="directory")await p.getByRole("searchbox").fill("public note");
+ if(view==="member")await p.locator('[data-anchor="member:ana"]').press("Enter");
+ const list=p.locator(view==="directory"?".ph-list":view==="member"?".ph-side":".ph-main");
+ const older=list.getByRole("button",{name:"Older tasks",exact:true});
+ await older.focus();
+ const original=await older.elementHandle();
+ const point=await older.evaluate(el=>{const r=el.getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2];});
+ const key=await older.getAttribute('data-page-key');
+ assert.ok(await older.evaluate((el,pt)=>el.contains(document.elementFromPoint(...pt)),point));
+ if(input==="Space")await p.keyboard.down("Space");
+ else{await p.mouse.move(...point);await p.mouse.down();}
+ await p.evaluate(async change=>{
+  fixture.pages.first.tasks[0].title="Updated public note";
+  if(change)fixture.pages.first.before="20";
+  await home.refresh();fixture.calls.length=0;
+ },changed);
+ await list.getByText("Updated public note",{exact:true}).waitFor();
+ assert.equal(await older.getAttribute('data-page-key')===key,!changed);
+ const result=await original.evaluate((el,pt)=>({connected:el.isConnected,focused:el===document.activeElement,under:el.contains(document.elementFromPoint(...pt))}),point);
+ if(input==="Space")await p.keyboard.up("Space");else await p.mouse.up();
+ const calls=await p.evaluate(()=>fixture.calls.filter(row=>row.op==="channel-list"));
+ assert.deepEqual(calls,changed?[]:[{op:"channel-list",body:null,query:"&before=10"}],JSON.stringify({result,calls}));
+ assert.equal(result.connected,!changed);
+ if(!changed)await list.getByText("Earlier public note",{exact:true}).waitFor();
+ await noParticipantWrites(p);
+});
+
 for(const width of [320,1180])test("Participant workspace · filtered directory Older read retains keyboard context at "+width,async t=>{
  const p=await passiveDirectory(t,width);
  await p.evaluate(async()=>{fixture.pages={

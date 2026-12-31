@@ -307,3 +307,68 @@ test("Stamped chunk reads assemble the declared bytes exactly once",async t=>{
   assert.deepEqual([...new Uint8Array(await data.slice(-8).arrayBuffer())],[1,2,2,2,2,2,2,2]);
   assert.deepEqual(f.calls.slice(1).map(c=>c.body.part),[0,1,2]);
 });
+
+test("Passive Shared polling joins a slow read without invalidating its accepted metadata",async t=>{
+  const f=await fixture(t),first=Promise.withResolvers(),second=Promise.withResolvers();
+  f.read=()=>first.promise;
+  const opening=f.open();
+  // Equivalent to chat refresh ticks while the initial metadata GET is slow.
+  assert.equal(f.shelf.refresh(true),undefined);
+  assert.equal(f.shelf.refresh(true),undefined);
+  f.read=()=>second.promise;
+  first.resolve(page([item(11,{media:[file("first")]})]));await tick();
+  try{
+    assert.equal(f.calls.length,1,"A timer alone must not discard/reissue a current read.");
+    assert.equal(f.find("article").dataset.event,11);
+    assert.equal(f.find(".shelf-panel")["aria-busy"],"false");
+    // An overdue subsequent timer can now really dispatch its new page.
+    const refresh=f.shelf.refresh(true);
+    assert.ok(refresh instanceof Promise);assert.equal(f.calls.length,2);
+    assert.equal(f.shelf.refresh(true),undefined);
+    second.resolve(page([item(21,{media:[file("next")]})]));await refresh;
+    assert.equal(f.calls.length,2);assert.equal(f.find("article").dataset.event,21);
+  }finally{
+    second.resolve(page([item(21,{media:[file("next")]})]));await opening;
+  }
+});
+
+test("Confirmed Shared removal still discards an overlapping obsolete page despite passive polling",async t=>{
+  const f=await fixture(t),first=Promise.withResolvers(),second=Promise.withResolvers(),old=item(11,{media:[file("old")]});
+  f.read=()=>page([old]);await f.open();
+  f.read=()=>first.promise;
+  const reading=f.shelf.refresh(true);
+  f.shelf.refresh(true);
+  f.shelf.removed(11,"old");
+  assert.equal(f.find("article"),undefined,"Confirmed removed media disappears immediately.");
+  f.read=()=>second.promise;
+  first.resolve(page([old]));await tick();
+  assert.equal(f.calls.length,3);assert.equal(f.find("article"),undefined,"The older in-flight page cannot revive the removed file.");
+  second.resolve(page([item(21,{media:[file("next")]})]));await reading;
+  assert.equal(f.find("article").dataset.event,21);
+  assert.equal(f.calls.length,3);
+});
+
+test("Shared timer records only an actually dispatched passive read",()=>{
+  const fs=require("node:fs"),path=require("node:path");
+  const source=fs.readFileSync(path.join(__dirname,"../portal/worklog.js"),"utf8");
+  const start=source.indexOf("  function updateSide(list){"),end=source.indexOf("  function hide(",start);
+  assert.ok(start>=0&&end>start);
+  const build=Function("gallery","Date","discussion","work",`
+    let panel="shared",mediaRefresh=0;
+    ${source.slice(start,end)}
+    return {updateSide,setPanel:value=>{panel=value;},last:()=>mediaRefresh};
+  `);
+  let now=13001,available=false,attempts=0,dispatched=0;const modes=[];
+  const timer=build({refresh(passive){
+    modes.push(passive);attempts++;
+    if(available){dispatched++;return Promise.resolve();}
+  }},{now:()=>now},{update(){}},{refresh(){}});
+  timer.updateSide({});
+  assert.deepEqual({attempts,last:timer.last(),dispatched,modes:[...modes]},
+    {attempts:1,last:0,dispatched:0,modes:[true]},"Busy poll must not consume the next refresh interval.");
+  now+=3000;available=true;timer.updateSide({});
+  assert.deepEqual({attempts,last:timer.last(),dispatched,modes:[...modes]},
+    {attempts:2,last:now,dispatched:1,modes:[true,true]});
+  now+=5000;timer.updateSide({});assert.equal(attempts,2);
+  now+=9000;timer.setPanel("profile");timer.updateSide({});assert.equal(attempts,2);
+});

@@ -165,6 +165,74 @@ class Channels(TestCase):
         self.assertEqual(self.ok(guest.post(POST,json=payload)),first)
         self.assertEqual(sum(row["body"]==payload["body"] for row in self.owner_page()["items"]),1)
 
+    def test_post_cannot_commit_after_last_ordinary_session_read(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from contextlib import contextmanager
+        from psycopg.pq import TransactionStatus
+        from studio.agent_store import digest
+
+        actor=self.add()
+        guest=self.sign_in()
+        other=self.sign_in()
+        token=guest.cookies[cloud.SESSION]
+        other_token=other.cookies[cloud.SESSION]
+        self.assertNotEqual(token,other_token)
+        payload=self.post(body="Independent pending participant message.")
+        path=self.service.swarm.db_path
+        original=org_store.database
+        def state(db):
+            entries=tuple(map(tuple,db.execute("""SELECT id,member_id,body FROM org_events
+                WHERE member_id=%s AND body=%s ORDER BY id""",(actor,payload["body"]))))
+            logs=tuple(map(tuple,db.execute("""SELECT event_id,thread FROM org_chat_log
+                WHERE event_id IN (SELECT id FROM org_events WHERE member_id=%s AND body=%s)
+                ORDER BY event_id""",(actor,payload["body"]))))
+            receipts=tuple(map(tuple,db.execute("""SELECT actor,request,checksum,event FROM org_people_posts
+                WHERE actor=%s AND request=%s""",(actor,payload["request_id"]))))
+            return entries,logs,receipts
+        def saved():
+            with original(path) as db:
+                return state(db)
+        prior=path.revision()
+        before=saved()
+        self.assertEqual(before,((),(),()))
+        observed=[]
+        @contextmanager
+        def revoke_after_last_read(location,write=False,**kwargs):
+            with original(location,write=write,**kwargs) as db:
+                yield db
+                if write and location is path:
+                    staged=state(db)
+                    entry,=staged[0]
+                    self.assertEqual(entry[1:],(actor,payload["body"]))
+                    self.assertEqual(staged[1],((entry[0],f"group:{self.room}"),))
+                    self.assertEqual(staged[2],((actor,payload["request_id"],digest(payload),entry[0]),))
+                    self.assertIs(db._pg,self.pool.local.connection)
+                    self.assertEqual(db._pg.info.transaction_status,TransactionStatus.INTRANS)
+                    observed.append(staged)
+                    with ThreadPoolExecutor(1) as worker:
+                        worker.submit(self.service.identity.logout,token).result(timeout=5)
+                    self.assertIsNone(self.service.identity.validate(token))
+
+        with patch.object(org_store,"database",side_effect=revoke_after_last_read):
+            reply=guest.post(POST,json=payload)
+        self.assertEqual(len(observed),1)
+        self.assertIsNone(self.service.identity.validate(token))
+        self.assertIsNotNone(self.service.identity.validate(other_token))
+        if reply.status_code==200:
+            self.assertEqual(saved(),observed[0])
+            self.assertGreater(path.revision(),prior)
+            self.fail("Participant post committed after its exact ordinary session was revoked.")
+        self.assertEqual(reply.status_code,403,reply.text)
+        self.assertEqual(saved(),before)
+        self.assertEqual(path.revision(),prior)
+        self.assertEqual(guest.post(POST,json=payload).status_code,401)
+        first=self.ok(other.post(POST,json=payload))
+        self.assertEqual(self.ok(other.post(POST,json=payload)),first)
+        entries,logs,receipts=saved()
+        self.assertEqual(entries,((first["event_id"],actor,payload["body"]),))
+        self.assertEqual(logs,((first["event_id"],f"group:{self.room}"),))
+        self.assertEqual(receipts,((actor,payload["request_id"],digest(payload),first["event_id"]),))
+
     def test_exact_logged_out_or_rotated_session_cannot_commit_channel_post(self):
         from concurrent.futures import ThreadPoolExecutor
         from studio import cloud_people,org_people_chat,org_people_view

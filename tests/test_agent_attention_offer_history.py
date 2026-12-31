@@ -111,7 +111,7 @@ class AttentionOfferHistory(TestCase):
     def test_dense_completed_attention_history_does_not_reopen(self):
         self.scale(True)
 
-    def test_idle_wake_upgrades_existing_loops_without_retrying_an_unknown_call(self):
+    def test_cold_idle_wake_keeps_the_offer_without_retrying_an_unknown_call(self):
         a=self.worker(paid=True,budget=100000)
         self.add(a,[1,2])
         self.assertEqual(attention.wake(a),"ready")
@@ -120,16 +120,14 @@ class AttentionOfferHistory(TestCase):
         with a.store(write=True) as db:
             saved=tuple(loop._standing(db))
             offer=tuple(db.execute("SELECT * FROM agent_goal_loops").fetchone())
-            db.execute("DROP INDEX agent_attention_offer")
-            db.execute("DROP INDEX agent_attention_page")
+            version=db.execute("PRAGMA schema_version").fetchone()[0]
         index="SELECT name FROM sqlite_master WHERE name IN ('agent_attention_offer','agent_attention_page')"
-        with Agent(a.path).store() as db:
-            self.assertEqual(db.execute(index).fetchall(),[])
         with patch.object(agent_models,"complete",side_effect=AssertionError("Unexpected retry")):
             for _ in range(3):
                 reopened=Agent(a.path)
                 self.assertEqual(attention.wake(reopened),"idle")
                 with reopened.store() as db:
+                    self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],version)
                     self.assertEqual({r[0] for r in db.execute(index)},{"agent_attention_offer","agent_attention_page"})
                     self.assertEqual(tuple(loop._standing(db)),saved)
                     self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM agent_goal_loops")],[offer])

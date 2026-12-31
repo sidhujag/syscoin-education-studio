@@ -39,7 +39,6 @@ def _install(db):
         id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER, profile TEXT, core TEXT,
         owner TEXT, revision INTEGER)""")
     db.execute("INSERT INTO agent_mind VALUES(1,0,'','[]','',0)")
-    db.execute("PRAGMA user_version=1")
     db.execute("""CREATE TABLE agent_insights(
         id TEXT PRIMARY KEY, scope TEXT, topic TEXT, insight TEXT, summary TEXT,
         importance INTEGER, created INTEGER, last_used INTEGER, uses INTEGER, stage INTEGER,
@@ -130,7 +129,7 @@ def orientation(db, reply):
 
 def _seed(db, key):
     row = db.execute("""SELECT text FROM memories m WHERE id=? AND
-        (provenance='personal' OR provenance LIKE 'personal-note:%') AND NOT EXISTS
+        provenance='personal' AND NOT EXISTS
         (SELECT 1 FROM selected WHERE kind='memory' AND ref=m.id
          AND state IN ('withdrawing','withdrawn'))""", (identifier(key),)).fetchone()
     if row and agent_recall._safe(key, row["text"]):
@@ -211,17 +210,12 @@ def _historical_work_record(db,key,expected):
 
 def _reflection_dependencies(db,row,memo,*,lineage=None,response_edges=False):
     """Existing parent and exact source ancestry, never text matches."""
-    from . import agent_observation_turn as attention,agent_messages
+    from . import agent_observation_turn as attention
     parents=list(json.loads(row["parents"]))
     origins=json.loads(row["origins"])
     def observations(pages):
         parents.extend(i["id"] for page in pages.values() for i in page["items"])
     observations(origins.get("observations",{}))
-    # Legacy owner rows use numeric event IDs scoped to their placement.
-    # Retire their dependents without matching another seat's event number.
-    if origins.get("events") and row["scope"]==owner(db) and (scope:=agent_messages._scope(db)):
-        parents.extend(attention.qualify("studio_chat",int(event),scope,{})
-                       for event in origins["events"])
     records=list(origins.get("local_records",{}).items())
     if lineage:
         parents.extend(lineage["parents"])
@@ -802,13 +796,26 @@ def _operative_cards(db, cards, perspectives, scope, direct=None, *, seen=None):
     return perspectives_current(db,scope,remaining)
 
 
+# Each source must have a validator below. An unrecognized dependency must
+# never turn a reflection into evidence with fewer inputs than it recorded.
+_ORIGIN_TYPES = {
+    "work": list, "iterations": dict, "notes": dict, "local_records": dict,
+    "observations": dict, "direct_observations": dict, "studio_reads": dict,
+    "apps": dict, "resources": dict,
+}
+
+
 def _validate_origins(db,origins,memo,*,historical_work=False):
+    if not isinstance(origins,dict) or any(
+            kind not in _ORIGIN_TYPES or not isinstance(value,_ORIGIN_TYPES[kind])
+            for kind,value in origins.items()):
+        return False
     if isinstance(memo, agent_recall._ContextMemo):
-        # A retained lesson can inform a private answer. Bare event and
-        # app labels cannot establish an independently qualified live pin.
-        for kind in ("events", "apps", "resources"):
+        # App and resource labels can inform a private answer, but
+        # cannot establish an independently qualified live pin.
+        for kind in ("apps", "resources"):
             if refs := origins.get(kind):
-                if memo.unqualified is None or not isinstance(refs, dict):
+                if memo.unqualified is None:
                     return False
                 memo.unqualified.update((kind, key) for key in refs)
         if memo.over_limit(origins.get("local_records", {}), origins.get("notes", {})):
@@ -818,7 +825,7 @@ def _validate_origins(db,origins,memo,*,historical_work=False):
             return False
     if reads:=origins.get("studio_reads"):
         from . import agent_studio_turn
-        if not isinstance(reads,dict) or len(reads)>agent_history.MAX_REFERENCES:
+        if len(reads)>agent_history.MAX_REFERENCES:
             return False
         for goal,stamp in reads.items():
             if isinstance(memo, agent_recall._ContextMemo) and goal in memo.studio_reads:
@@ -832,16 +839,16 @@ def _validate_origins(db,origins,memo,*,historical_work=False):
                 memo.studio_reads[goal] = stamp
                 if memo.over_limit():
                     return False
-    if direct:=origins.get("direct_observations"):
-        if (not isinstance(direct,dict) or any(value is not True for value in direct.values())
-                or not set(direct)<={item["id"] for page in origins.get("observations",{}).values() for item in page["items"]}):
-            return False
     if pages:=origins.get("observations"):
         from . import agent_observation_turn as attention
         if not attention.origins_current(db,pages):
             return False
         if isinstance(memo, agent_recall._ContextMemo):
             memo.observations.update(item["id"] for page in pages.values() for item in page["items"])
+    if direct:=origins.get("direct_observations"):
+        if (any(value is not True for value in direct.values())
+                or not set(direct)<={item["id"] for page in origins.get("observations",{}).values() for item in page["items"]}):
+            return False
     for key, expected in origins.get("notes", {}).items():
         if digest(_seed(db, key)) != expected:
             return False
@@ -853,8 +860,6 @@ def _validate_origins(db,origins,memo,*,historical_work=False):
         LIMIT 1""", (encode(work),)).fetchone():
         return False
     iterations = origins.get("iterations", {})
-    if not isinstance(iterations,dict):
-        return False
     qualified = isinstance(memo, agent_recall._ContextMemo) and memo.unqualified is None and not historical_work
     seen=set()
     for ref,pin in iterations.items():
@@ -894,49 +899,9 @@ def perspectives_current(db, scope, keys):
     return all(k in active and not active[k]["revised"] for k in keys)
 
 
-def _opaque_source_tags(draft, indexed, origins):
-    # An old source-only pointer deliberately retained no source prose. Its
-    # opaque tags are navigation hints, not proof of a word in the source.
-    # Actual recall must still reopen its exact authorized source. Legacy
-    # word and phrase-label hashes shared a column. Pair labels hash a JSON
-    # pair, not a literal term; preserve opaque hints in a label-only
-    # namespace for ordinary learned records, never as lexical matches.
-    pointer = (not (draft["insight"] or draft["summary"]) or origins.get("apps"))
-    backed = any(origins.get(k) for k in ("work","notes","observations","local_records"))
-    explicit=[tag for tag in indexed if tag.startswith("#")]
-    opaque=[tag for tag in indexed if re.fullmatch(r"[0-9a-f]{16}",tag)]
-    return explicit + (opaque if backed and pointer else
-                       ["label:"+tag for tag in opaque] if backed else [])
-
-
-def _literal_tags(db, row, indexed):
-    # Rebuild the disposable vocabulary, never the actual lesson or source links.
-    # Explicit structured references retain their original identity hashes.
-    tags = _terms(" ".join(row[k] for k in ("topic","insight","summary")))
-    origins=json.loads(row["origins"])
-    work = origins.get("work",[])
-    source=set()
-    if row["scope"]=="personal" and work and (prior:=_work(db,work[0])):
-        source=_terms(" ".join(prior)) | _labels(prior[1][:1000])
-    hints = _opaque_source_tags(row,indexed,origins)
-    return _merge_tags(source,_merge_tags(tags,hints))
-
-
-def _merge_tags(tags,hints):
-    # Keep the current lexical window independent of old opaque label hints.
-    combined=(*hints,*sorted(tags))
-    literal=list(dict.fromkeys(tag for tag in combined if not tag.startswith("label:")))[:64]
-    labels=list(dict.fromkeys(tag for tag in combined if tag.startswith("label:") and tag[6:] not in literal))[:64]
-    return [*literal,*labels]
-
-
-def _refresh_terms(db):
-    if db.execute("PRAGMA user_version").fetchone()[0] >= 1:
-        return
-    for row in db.execute("SELECT * FROM agent_insights").fetchall():
-        tags = _literal_tags(db,row,json.loads(row["terms"]))
-        db.execute("UPDATE agent_insights SET terms=? WHERE id=?",(encode(tags),row["id"]))
-    db.execute("PRAGMA user_version=1")
+def _merge_tags(tags, hints):
+    # Keep the original source order before adding more terms.
+    return list(dict.fromkeys((*hints, *sorted(tags))))[:64]
 
 
 def _insights(db, scope, views):
@@ -1033,19 +998,15 @@ def _ranked(db, scope, query, now, *, explicit=False, subject="", auxiliary=""):
     # The same literal matcher as local history; typography is only an
     # evidence hint for otherwise omitted identifiers in ambient context.
     query_identifiers = literal_query[1] | client_terms._query_words(subject)[1]
-    labels=_labels(query)
-    terms.update(labels|{"label:"+tag for tag in labels if not tag.startswith("#")})
+    terms.update(_labels(query))
     focus = _terms(subject) if subject else set()
     if focus:
-        labels=_labels(subject)
-        focus.update(labels | {"label:"+tag for tag in labels if not tag.startswith("#")})
+        focus.update(_labels(subject))
         terms.update(focus)
     identifiers=_references(terms)
     candidates = []
     views = {} if explicit else _perspectives(db, scope)
-    literal = db.execute("PRAGMA user_version").fetchone()[0] >= 1
-    rows = [(r, json.loads(r["terms"]) if literal else _literal_tags(db,r,json.loads(r["terms"])))
-            for r in _insights(db, scope, views)]
+    rows = [(r, json.loads(r["terms"])) for r in _insights(db, scope, views)]
     if not rows:
         return
     # At most 128 lessons, already loaded locally for ranking.
@@ -1428,7 +1389,6 @@ class Context:
                     or len(origins.get("studio_reads", {})) >= agent_history.MAX_REFERENCES-1)
         if self.source_terms or overflow:
             draft["terms"] = sorted(_terms(topic+" "+insight))[:36] + list(self.source_terms)
-            draft["literal_terms"] = True
         if overflow:
             # A pointer can still find the new source without retaining any
             # derived claim or words from a long chain of earlier sources.
@@ -2272,7 +2232,7 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration="", bind_con
         if learn=="remember" and not candidate.get("topic") and json.loads(frame.source).get("apps"):
             candidate=dict(topic="Studio app",insight="Check the matching app again for current information.",
                            summary="",used=[],importance=1,parents=[],
-                           terms=list(frame.source_terms),literal_terms=True,origins=json.loads(frame.source))
+                           terms=list(frame.source_terms),origins=json.loads(frame.source))
         # The model settled under the current private grant/source; this
         # local reflection neither asserts nor awaits an external delivery.
         key=digest(["reflection",request])
@@ -2411,19 +2371,17 @@ def _reflection_cues(db,draft):
 
 def _remember(db, key, scope, draft, now):
     """Consume a suggestion once. A repeated insight in the same context reinforces one row."""
-    _refresh_terms(db)
     if scope!="personal":
         raise ValueError("A learned reflection belongs to the local actor.")
-    allowed=(scope,scope)
     hidden=_retired_reflections(db)
     for entry in draft.get("used", ()):
         if entry in hidden:
             continue
-        row = db.execute("SELECT origins FROM agent_insights WHERE id=? AND scope IN (?,?)",(entry,*allowed)).fetchone()
+        row = db.execute("SELECT origins FROM agent_insights WHERE id=? AND scope=?",(entry,scope)).fetchone()
         if not row or not _valid(db,json.loads(row[0])):
             continue
         db.execute("""UPDATE agent_insights SET uses=uses+1,last_used=max(last_used,?)
-                      WHERE id=? AND scope IN (?,?)""", (now, entry, *allowed))
+                      WHERE id=? AND scope=?""", (now, entry, scope))
     memo={}
     if "topic" not in draft or not _valid(db, draft["origins"],memo):
         return
@@ -2434,8 +2392,8 @@ def _remember(db, key, scope, draft, now):
     draft=dict(draft,origins=origins,parents=parents)
     if hidden.intersection(parents):
         return
-    if parents and len(parents) != db.execute("""SELECT count(*) FROM agent_insights WHERE scope IN (?,?)
-        AND id IN (SELECT value FROM json_each(?))""", (*allowed, encode(parents))).fetchone()[0]:
+    if parents and len(parents) != db.execute("""SELECT count(*) FROM agent_insights WHERE scope=?
+        AND id IN (SELECT value FROM json_each(?))""", (scope, encode(parents))).fetchone()[0]:
         return
     topic, body = draft["topic"], draft["insight"]
     origins = encode(draft["origins"])
@@ -2448,13 +2406,9 @@ def _remember(db, key, scope, draft, now):
     if same:
         db.execute("UPDATE agent_insights SET last_used=max(last_used,?) WHERE id=?", (now,same[0]))
         return True
-    terms = draft.get("terms") or []
-    if not draft.get("literal_terms"):
-        hints=_opaque_source_tags(draft,terms,draft["origins"])
-        terms=_merge_tags(sorted(_terms(topic+" "+body))[:36],hints)
-    terms = terms or sorted(_terms(topic + " " + body))[:36]
+    terms = draft.get("terms") or sorted(_terms(topic + " " + body))[:36]
     work = draft["origins"].get("work", [])
-    if scope == "personal" and work and (prior := _work(db, work[0])):
+    if work and (prior := _work(db, work[0])):
         # Keep local references to named topics even if the lesson is abstract.
         # Only the current question can match pairs from an earlier input.
         subject = _terms(" ".join(prior))

@@ -5,7 +5,8 @@ const relative=source.slice(source.indexOf('function relativeTime('),source.inde
 // The batched formatter keeps the same actual native date options in a module constant.
 const shared=source.match(/^const taskDateOptions=\{month:"short",day:"numeric",year:"numeric"\};$/m)?.[0];
 assert.match(relative,shared?/toLocaleDateString\(undefined,taskDateOptions\)/:/toLocaleDateString\(undefined,\{month:"short",day:"numeric",year:"numeric"\}\)/);
-const format=(shared?shared+'\n':'')+relative;assert.ok(source.includes('head.append(node("span","",showKey?kind+" · "+card.key:kind),time(card.updated,now))'));assert.ok(source.includes('item.append(title(card,data.now,!!page.search),node("strong","",card.title))'));
+const format=(shared?shared+'\n':'')+relative;assert.ok(source.includes('head.append(node("span","",showKey?kind+" · "+card.key:kind),timestamp(card.updated))'));assert.ok(source.includes('item.append(title(card,timestamp,!!page.search),node("strong","",visibleTaskTitle(card)))'));
+assert.match(source,/function visibleTaskTitle\(card\)\{\s*const key=\/\^\(project\|case\):\(\[1-9\]\\d\*\)\$\/\.exec\(card\.key\);\s*return key\?authoredDisplayName\(card\.title\)\|\|\(key\[1\]==="project"\?"Project":"Case"\)\+" #"\+key\[2\]:card\.title;\s*\}/);
 const card='<div class="task-page"><div class="task-nav"><strong>All tasks</strong><button type="button" class="task-refresh">Refresh</button></div><div class="task-cards"><button type="button" class="task-card"><div class="task-byline"><span>Task</span><time></time></div><strong>Fictional task</strong><div class="task-byline"><span class="task-state">In progress</span><span class="task-team">Example member</span></div></button></div></div>';
 assert.ok(dialog.includes('<div id="team-task-work"></div>'));
 const html=dialog.replace('<div id="team-task-work"></div>','<div id="team-task-work">'+card+'</div>');

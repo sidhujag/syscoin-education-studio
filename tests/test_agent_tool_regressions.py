@@ -87,6 +87,44 @@ class Replacement(TestCase):
         self.open()
         return draft
 
+    def test_authoring_reopen_and_review_use_the_current_schema(self):
+        contract = echo("one")["contract"]
+        self.assertEqual(tools.author_batches(self.db, "maker", "echo", contract, NOW), (1, None))
+        self.assertFalse(tools.installed(self.db))
+        draft = self.author(echo("first"), "draft")
+        self.open()
+        trace = []
+        self.db.set_trace_callback(trace.append)
+        try:
+            self.assertEqual(self.author(echo("first"), "draft"), draft)
+            tools.author_batches(self.db, "maker", "echo", contract, NOW)
+            self.assertTrue(self.review(draft, identity("next", "last"), "check")["ok"])
+            self.approve(draft)
+            self.active(draft)
+        finally:
+            self.db.set_trace_callback(None)
+        self.assertFalse([s for s in trace if s.lstrip().upper().startswith(("CREATE", "ALTER"))])
+
+    def test_interrupted_registry_creation_can_retry_after_reopen(self):
+        def interrupt(action, *args):
+            return sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_CREATE_INDEX else sqlite3.SQLITE_OK
+        self.db.set_authorizer(interrupt)
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.author(echo("first"), "draft")
+        self.open()
+        self.assertFalse(tools.installed(self.db))
+        self.active(self.release(1, identity("next", "last")))
+
+    def test_missing_review_data_does_not_prevent_a_separate_review(self):
+        original = self.release(1, identity("blue", "red"))
+        self.db.execute("DROP TABLE agent_tool_holdouts")
+        self.open()
+        draft = self.author(echo("second", name="separate"), "separate")
+        self.assertTrue(self.review(draft, identity("next", "last"), "check")["ok"])
+        self.approve(draft)
+        self.active(original)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM agent_tool_holdouts").fetchone()[0], 1)
+
     def test_history_keeps_exact_cases_through_a_withdrawn_ancestor(self):
         tool, version = self.retained_lineage()
         contract = copy_tool()["contract"]

@@ -221,7 +221,7 @@ def edit(service, data, *, authorize=None, authorize_commit=None):
     if mail and action!="remove":
         raise ValueError("Mailboxes and credentials belong to each independent agent. Remove only a saved retired connection.")
     if action in ("identify","connect","update"):
-        return hosts.edit(service,data,authorize=authorize)
+        return hosts.edit(service,data,authorize=authorize,authorize_commit=authorize_commit)
     new = slot=="new" and action=="pair"
     actions = ("pair", "revoke") if new or hosts.server(slot) else ("save", "remove", "reveal", "check")
     fields = {"slot", "action", "revision"}

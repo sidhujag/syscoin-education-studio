@@ -68,7 +68,7 @@ class IdleChecks:
         self.assertTrue(all(result["accepted"] for _,result in reports))
         return len(work)
 
-    def test_signed_idle_report_legacy_migration_and_terminal_history(self):
+    def test_signed_idle_report_after_rollback_and_terminal_history(self):
         small = self.report("idle")
         with self.agent.store(write=True) as db:
             self.assertEqual(self.indexes(db),set(_INDEXES))
@@ -87,28 +87,19 @@ class IdleChecks:
                 INSERT INTO agent_model_runs("""+",".join(columns)+") SELECT "+",".join(selected)+"""
                 FROM h CROSS JOIN agent_model_runs r WHERE r.request_id=(SELECT request_id FROM agent_model_runs
                     WHERE state='completed' ORDER BY started,request_id LIMIT 1)""")
-            for name in _INDEXES:
-                db.execute("DROP INDEX "+name)
+            schema=db.execute("PRAGMA schema_version").fetchone()[0]
         def history():
             with Agent(self.agent.path).store() as db:
                 return (db.execute("SELECT count(*) FROM goals").fetchone()[0],
                         db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],
                         tuple(db.execute("SELECT state,usage_ref FROM agent_model_runs WHERE request_id='old-model-12000'").fetchone()))
         prior=history()
-        legacy=self.report("idle")
-        self.assertGreater(legacy,small+500)
-        with Agent(self.agent.path).store() as db:
-            self.assertFalse(self.indexes(db))
-        with self.assertRaises(RuntimeError):
+        with self.assertRaisesRegex(RuntimeError, "Rollback"):
             with Agent(self.agent.path).store(write=True) as db:
-                self.assertEqual(self.indexes(db),set(_INDEXES))
+                db.execute("DELETE FROM goals WHERE id='old-12000'")
                 raise RuntimeError("Rollback this ordinary write")
-        with Agent(self.agent.path).store() as db:
-            self.assertFalse(self.indexes(db))
         with Agent(self.agent.path).store(write=True) as db:
             self.assertEqual(self.indexes(db),set(_INDEXES))
-            schema=db.execute("PRAGMA schema_version").fetchone()[0]
-        with Agent(self.agent.path).store(write=True) as db:
             self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
         self.assertEqual(history(),prior)
         self.assertLessEqual(self.report("idle"),small+20)
@@ -161,6 +152,36 @@ class IdleChecks:
         with self.agent.store(write=True) as db:
             db.execute("UPDATE person SET paused=1")
         self.report("paused")
+
+
+    def test_late_ready_wait_seeks_past_declined_history(self):
+        early = self.agent.goal("An ordinary early task",text="Known input.")
+        small = self.report("waiting")
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE goals SET state='completed' WHERE id=?",(early,))
+            db.execute("""WITH RECURSIVE history(n) AS(SELECT 1 UNION ALL SELECT n+1 FROM history WHERE n<12000)
+                INSERT INTO goals(id,objective,brief,memories,context,tool,arguments,step,phase,state,reason,result,created)
+                SELECT 'prior-declined-'||n,'Declined check','','[]','minimal','','null',1,'plan','help','No action','',1 FROM history""")
+            db.execute("""INSERT INTO checkpoints SELECT id,0,'decision',
+                '{"action":"decline","state":"help","text":"No action"}','{}',1
+                FROM goals WHERE id LIKE 'prior-declined-%'""")
+        self.report("idle")
+        late = self.agent.goal("A later ordinary task",text="Known input.")
+        fresh = self.report("waiting")
+        with self.agent.store(write=True) as db:
+            db.execute("ANALYZE")
+        analyzed = self.report("waiting")
+        print("Activity late ready SQLite VM blocks:",small,fresh,analyzed)
+        self.assertLessEqual(max(fresh,analyzed),small+20)
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE goals SET state='completed' WHERE id=?",(late,))
+        self.report("idle")
+        # Retain the original help fallback: a real clarification at the
+        # same step replaces its settled decline without becoming queued.
+        with self.agent.store(write=True) as db:
+            db.execute("""UPDATE checkpoints SET value=json_set(value,'$.action','clarify')
+                WHERE goal='prior-declined-12000'""")
+        self.report("waiting")
 
 
 class LocalIdleActivity(IdleChecks,TestCase):

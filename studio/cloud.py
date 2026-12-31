@@ -32,7 +32,7 @@ _PROJECTIONS = {"snapshot","messages","conversation","conversations","inbox","th
 READS = {"meet-host","session", "snapshot", "settings", "messages", "resources", "briefing", "conversation", "conversations",
          "channel-list","channel-read","team-board",
          "inbox","cleanup","community","learning","member-inspection","member-standing","assembly","peers","knowledge","worklog","thread_files"}
-WRITES = {"channel-people","channel-post","channel-preview","set-meet-host","storyboard", "nonce", "login", "logout",    "message",  "decision",  "seen", "cleanup",
+WRITES = {"channel-people","channel-post","channel-preview","set-meet-host", "nonce", "login", "logout",    "message",  "decision",  "seen", "cleanup",
           "resource", "heartbeat", "group", "group-message", "upload", "media", "remove-media",  "voice", "contribute", "learning_action",
            "role-brief", "assembly","task-link","apps","portrait"}
 
@@ -233,9 +233,6 @@ class Service:
                     return response(org_chat.seen(db,data))
                 return response(org_chat_cleanup.move(db,now,data) if writing else
                                 org_chat_cleanup.preview(db,now,page=data.get("page",1)))
-        if op=="storyboard":
-            from . import org_storyboard
-            return response(org_storyboard.action(self.swarm,data))
         if op=="voice":
             from . import cloud_voice
             return response(cloud_voice.route(self,data,session_end=session_end,**({"session_scope":session_scope} if session_scope else {})))
@@ -408,8 +405,14 @@ class Service:
         if op in ("channel-list","channel-read","channel-post","channel-preview"):
             from . import cloud_people
             try:
-                return response(cloud_people.route(self,user,op,data,member,
-                                                  current=lambda:auth.validate(session)==user))
+                # Ordinary channel posts retain the workspace writer until
+                # the exact cookie's final auth fence commits with the edit.
+                with self.pool.connection() if op=="channel-post" and isinstance(self.swarm.db_path,Workspace) else nullcontext() as pg:
+                    result=cloud_people.route(self,user,op,data,member,
+                                              current=lambda:auth.validate(session)==user)
+                    if pg is not None and not auth.confirm_current_commit(session,user,pg):
+                        raise PermissionError()
+                return response(result)
             except PermissionError:
                 return error(403, "This account needs a current channel invitation.")
         if op == "portrait":
@@ -584,7 +587,12 @@ class Service:
             try:
                 if fresh and not authorize():
                     raise PermissionError()
-                return response(cloud_voice.route(self,data,authorize=authorize))
+                write = set(data)!={"action","member"}
+                with controls(self.pool) if write and isinstance(self.swarm.db_path,Workspace) else nullcontext() as pg:
+                    result=cloud_voice.route(self,data,authorize=authorize)
+                    if pg is not None and not auth.confirm_owner_commit(session,user,pg,fresh=fresh):
+                        raise PermissionError()
+                return response(result)
             except PermissionError:
                 return error(428, "Confirm with Google and review the current selection.")
         if op=="voice" and data.get("action") in ("start","prepare"):
@@ -607,9 +615,6 @@ class Service:
                     self.swarm.db_path, Workspace) else None
                 return self.owner_action(op,data,member,authorize=authorize,authorize_commit=commit)
             except PermissionError:
-                return error(428, "You’re signed in. Confirm with Google for this change.")
-        if op=="storyboard" and data.get("action") in ("approve","release"):
-            if not auth.validate(session, fresh=True):
                 return error(428, "You’re signed in. Confirm with Google for this change.")
         result = self.owner_action(op, data, member)
         if op in ("media", "thread_files", "team-board") and auth.validate(session) != user:

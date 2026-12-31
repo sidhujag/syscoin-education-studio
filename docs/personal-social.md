@@ -39,12 +39,12 @@ A draft is local. Review its exact text, digest and optional attachment hash. Su
 Pass the current draft digest as `--replace` or `replace=` to revise it. For a correction, also supply the same verified original as `--prior` or `prior=`. For example, if you spot transposed digits before submitting a correction, use either interface below.
 
 ```sh
-personal_social draft "Use Genesis 57057." --prior ORIGINAL_DIGEST --replace TYPO_DIGEST
+personal_social draft "Use sample revision 57057." --prior ORIGINAL_DIGEST --replace TYPO_DIGEST
 personal_social status TYPO_DIGEST
 ```
 
 ```python
-revised = account.draft("Use Genesis 57057.", prior=original, replace=typo)
+revised = account.draft("Use sample revision 57057.", prior=original, replace=typo)
 assert account.status(typo)["superseded_by"] == revised
 print(account.status(revised))
 ```
@@ -55,14 +55,14 @@ To revise a video description, supply the reviewed WebM, description and rights 
 
 ### Render, reuse and correct the sample clip
 
-Use a captioned WebM you are authorized to share and copy it to `$work/personal.webm`, or render an already reviewed lesson packet with the [offline renderer](project-distribution.md#run-the-offline-renderer). The former fixed network-demonstration pilot was retired with the central execution lane; no new Studio account, hosted worker or project grant is required.
+Use a captioned WebM you are authorized to share and copy it to `$work/personal.webm`. This optional personal-account workflow does not require a Studio account, hosted worker or project grant.
 
 Review the claims, captions and license independently. A project approval does not transfer rights. In this synthetic file-only example the agent explicitly selects the reviewed clip. Only the WebM bytes and public description are supplied. Keep all project data and credentials separate.
 
 ```sh
 personal_social draft "I checked the example against the test environment." \
     --video "$work/personal.webm" --rights \
-    --description "I show how to convert the hexadecimal chain ID before running the sample." > "$work/clip.json"
+    --description "I show how to check the sample revision before running the test." > "$work/clip.json"
 cat "$work/clip.json"
 original=$(python -c 'import json,sys; print(json.load(sys.stdin)["digest"])' < "$work/clip.json")
 personal_social submit "$original" --video "$work/personal.webm"
@@ -100,4 +100,4 @@ Use `status` for the latest digests and `status DIGEST` for one receipt. Pause t
 * For a lost status receipt, use `measure DIGEST --candidate NATIVE_ID`. The file feed recovers its immutable ID automatically. Remote recovery checks author, public visibility, exact source, time within two minutes of dispatch, attachment and parent. A mismatch stays unresolved. If a submission never happened, pause, stop all clients, confirm absence on the original account, then use `retire-unpublished DIGEST EVIDENCE_REFERENCE --confirmed-absent`. This closes the operation permanently.
 * Resolve uncertainty before transferring the agent. The portable expense record keeps an opaque duplicate guard and the included rate. It omits the profile, private connection, drafts, grants, provider IDs and counters. Start a fresh authorized session on the destination and retain the source device for its original receipts.
 
-Run `python -B -m unittest tests.test_agent_social tests.test_project_distribution` for the offline contracts. The project distribution checks need the shared Studio fixture. Set `STUDIO_TEST_PG_URL` to a disposable loopback PostgreSQL server. HTTPS is simulated in both suites.
+Run `python -B -m unittest tests.test_agent_social tests.test_agent_actions` for the offline contracts. The suites use local stores and simulated external transports; no shared Studio database or live provider is required.

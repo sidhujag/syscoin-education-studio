@@ -1,11 +1,12 @@
 // Detached History launcher focus: exercise the exact neutral opening code
 // against repository markup and styles, without a Studio session or requests.
+const withReaderClientLeft=require("./support/reader_client_left.cjs");
 const {test,before,after}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
 const {chromium,webkit}=require("playwright-core");
 const portal=path.join(__dirname,"../portal"),read=name=>fs.readFileSync(path.join(portal,name),"utf8");
 const app=process.env.STUDIO_HISTORY_PARENT?fs.readFileSync(process.env.STUDIO_HISTORY_PARENT,"utf8"):read("app.js"),ui=read("ui.js"),css=read("style.css"),html=read("index.html");
 const extract=(s,start,end)=>{const a=s.indexOf(start),b=s.indexOf(end,a);assert.ok(a>=0&&b>a);return s.slice(a,b).replace(/^export /,"");};
-const opening=extract(app,"function openHistory(","// An intervening focus move"),loading=extract(app,"function historyLoading(","function captureHistoryFocus("),placement=extract(ui,"export function elementPlacement(target){","\n}\n")+"\n}";
+const opening=extract(app,"function openHistory(","// An intervening focus move"),loading=extract(app,"function historyLoading(","function captureHistoryFocus("),placement=withReaderClientLeft(ui,extract(ui,"export function elementPlacement(target){","\n}\n")+"\n}");
 assert.ok(placement.startsWith("function elementPlacement(target){")&&!placement.includes("\nexport "));
 const dialog=html.match(/<dialog id="chat-history"[\s\S]*?<\/dialog>/)[0];
 const W=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;

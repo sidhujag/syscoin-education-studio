@@ -86,3 +86,54 @@ class Reconciliation(TestCase):
                              (1_000_012,2,0))
             self.assertEqual(db.execute("SELECT sum(cost_micros) FROM org_study_samples WHERE study=%s",
                 (kept["id"],)).fetchone()[0],12)
+
+
+    def test_read_snapshot_batches_current_linked_operation_prices(self):
+        from studio import org_study_expenses
+        from tests.native_pg_metrics import trace_statements
+
+        case=self.fixture(studies.Learning)
+        grants.issue(case.db,day_limit=128,limit_micros=10000,max_micros=50)
+        running=case.call(case.propose(),"start")
+        refs=[]
+        for i in range(24):
+            claim=grants.reserve(case.db,key=f"linked-{i}",max_micros=20)
+            self.assertIsNotNone(claim)
+            self.assertTrue(org_grants.finish(case.db,NOW,claim,"failed",spent_micros=i%4))
+            ref=f"operation:{claim}"
+            refs.append(ref)
+            running=case.observe(running,source_ref=f"Linked report {i}",expense_ref="usage:"+ref,cost_micros=i%4)
+        running=case.observe(running,source_ref="External report",expense_ref="Fictional separate invoice",
+                             cost_micros=9)
+        study=running["id"]
+
+        def check():
+            # The existing writer projection reads each current cumulative
+            # receipt independently. Keep its complete state as the oracle.
+            self.assertFalse(case.db.repeatable_snapshot)
+            projections=(org_study_expenses.rollup,lambda db:org_study_expenses.adjustment(db,study),
+                         lambda db:org_learning.get(db,NOW,study),lambda db:cloud_learning.view(db,NOW))
+            expected=[fn(case.db) for fn in projections]
+            case.finish_write()
+            with store.database(case.path) as db:
+                self.assertTrue(db.repeatable_snapshot)
+                for fn,value,limit in zip(projections,expected,(1,1,1,3)):
+                    with trace_statements() as sql:
+                        actual=fn(db)
+                    self.assertEqual(actual,value)
+                    self.assertLessEqual(sum("FROM org_grant_claims g" in q for q in sql),limit)
+                # Missing original native pins remain unresolved, including
+                # an exact zero receipt; invalid operation names are not receipts.
+                keys=refs+["operation:01","operation:0","operation:9223372036854775808","operation:missing","bill:fixture"]
+                extra=[f"operation:{n}" for n in range(200000,200520)]
+                direct={key:value for key in keys if (value:=org_cost_sources.cumulative(db,key)) is not None}
+                with trace_statements() as sql:
+                    batched=org_cost_sources.cumulatives(db,keys+extra+refs)
+                self.assertEqual(batched,{**direct,**dict.fromkeys(extra,(None,True))})
+                self.assertLessEqual(sum("FROM org_grant_claims g" in q for q in sql),3)
+        check()
+        case.start_write()
+        case.db.execute("DELETE FROM org_cost_usage WHERE usage_ref=%s",(refs[0],))
+        self.assertEqual(org_cost_sources.cumulative(case.db,refs[0]),(None,True))
+        self.assertTrue(org_study_expenses.adjustment(case.db,study)[1])
+        check()

@@ -38,6 +38,10 @@ def _request(operation):
     return "sandbox:" + digest(identifier(operation))
 
 
+def _handle(nonce):
+    return digest(nonce)[:32]
+
+
 def _installed(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_sandboxes'").fetchone()
 
@@ -188,12 +192,14 @@ def _reserve(agent, entry, purpose, args, operation, current, *, owner=False,bef
         if accounts:
             pools.reserve(db,agent.actor,request,row,index,left)
         db.execute("""CREATE TABLE IF NOT EXISTS agent_sandboxes(
-            request TEXT PRIMARY KEY, nonce TEXT UNIQUE, generation TEXT, epoch INTEGER,
+            request TEXT PRIMARY KEY, nonce TEXT UNIQUE, handle TEXT NOT NULL, generation TEXT, epoch INTEGER,
             position INTEGER, cents INTEGER, session TEXT DEFAULT '', cancel INTEGER DEFAULT 0,
             due INTEGER, lease TEXT, peak INTEGER DEFAULT 0)""")
-        db.execute("""INSERT INTO agent_sandboxes(request,nonce,generation,epoch,position,cents,due,lease)
-                      VALUES(?,?,?,?,?,?,?,?)""",
-                   (request,token_hex(16),row["generation"],row["epoch"],index,cents,now+_LEASE,token_hex(16)))
+        db.execute("CREATE INDEX IF NOT EXISTS agent_sandbox_handle ON agent_sandboxes(handle)")
+        nonce = token_hex(16)
+        db.execute("""INSERT INTO agent_sandboxes(request,nonce,handle,generation,epoch,position,cents,due,lease)
+                      VALUES(?,?,?,?,?,?,?,?,?)""",
+                   (request,nonce,_handle(nonce),row["generation"],row["epoch"],index,cents,now+_LEASE,token_hex(16)))
         db.execute("""CREATE TABLE IF NOT EXISTS agent_session_plans(
                       request TEXT PRIMARY KEY,settings TEXT NOT NULL,evidence TEXT,confirmed INTEGER)""")
         db.execute("INSERT INTO agent_session_plans(request,settings) VALUES(?,?)",(request,encode(settings)))
@@ -505,7 +511,7 @@ def _view(agent, request, current=None, *, public=False):
             return view
         if not current(db) or not _live(db,row):
             return dict(_HELD)
-        result = dict(job=digest(row["nonce"])[:32])
+        result = dict(job=_handle(row["nonce"]))
         if row["state"]=="unknown":
             return dict(result,state="waiting")
         if row["state"]!="completed" or not row["text"]:

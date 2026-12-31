@@ -20,11 +20,11 @@ const shot=async(p,name)=>{
   if(process.env.STUDIO_TEST_SHOTS)
     await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,name+".png")});
 };
-async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=true,paged=false,styleGate,summary,builtinsOnly=false,team=false,channelTitles=["Infrastructure"]}={}){
+async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=true,paged=false,styleGate,summary,builtinsOnly=false,team=false,channelTitles=["Infrastructure"],useClock=true}={}){
   const p=await browser.newPage({viewport:{width,height},hasTouch:width<600,offline:true,serviceWorkers:"block"});
   p.setDefaultTimeout(3500);
   const errors=[],assets=[],requests=[],writes=[],now=Math.floor(Date.now()/1000);
-  await p.clock.install({time:new Date(now*1000)});
+  if(useClock)await p.clock.install({time:new Date(now*1000)});
   p.on("pageerror",e=>errors.push(e.message));
   p.on("console",m=>{if(m.text().includes("Content Security Policy"))errors.push(m.text());});
   t.after(async()=>{await p.close();assert.deepEqual(errors,[]);});
@@ -6858,4 +6858,94 @@ for(const width of [320,1180])test("Apps catalog-only · exact native Unicode se
  await p.clock.fastForward(260);await host.getByText("No matches. Try a different search.",{exact:true}).waitFor();
  assert.deepEqual(requests.slice(n).map(r=>[r.action,r.query]),[["catalog",boundary]]);assert.equal(await error.count(),0);
  assert.ok(requests.every(r=>r.action==="catalog"));assert.deepEqual(writes,[]);
+});
+
+for(const [width,height] of [[320,240],[320,260],[568,180],[568,240]])for(const dir of ["ltr","rtl"])test("Pass56 App form · font-only focused footer "+[width,height,dir].join(" "),async t=>{
+ const {wheelReader}=require("./support/draft_reader.cjs");
+ // This is a native font/layout event, not a time-travel scenario.
+ const {p,requests,writes}=await mount(t,{role:"owner",width,height,useClock:false});
+ const panel=p.locator(".apps-host"),pane=panel.locator(".ap-scroll"),bar=panel.locator(".ap-bar");
+ await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
+ const run=button(panel,"Run privately"),build=panel.locator(".ap-form input").first();await run.waitFor();await build.fill("908");
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await build.focus();for(let i=0;i<18&&!await run.evaluate(e=>e===document.activeElement);i++)await nextAction(p);
+ const exact=await run.elementHandle(),count=requests.length;
+ const sample=()=>run.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js");await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+   const p=elementPlacement(e),r=p.rect,bar=document.querySelector(".ap-bar"),pane=document.querySelector(".ap-scroll"),frame=document.querySelector(".ap-panel"),main=pane.querySelector(".ap-content"),top=frame.querySelector(".ap-top"),tabs=frame.querySelector(".ap-tabs"),box=main.querySelector(".ap-settings");
+   const room=frame.clientHeight-top.offsetHeight-tabs.offsetHeight-bar.offsetHeight,controls=main.querySelectorAll(".ap-settings summary,[role=status]>.ap-setting-copy,.ap-form :is(input,select,textarea,button)");
+   const glyphs=[],n=e.firstChild;
+   for(const m of n.textContent.matchAll(/\S/gu)){const q=new Range();q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const g=q.getBoundingClientRect();
+    glyphs.push({index:m.index,full:g.width>0&&g.height>0&&g.top>=p.clip.top-.5&&g.bottom<=p.clip.bottom+.5&&g.left>=p.clip.left-.5&&g.right<=p.clip.right+.5,hit:e.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)),top:g.top,bottom:g.bottom});
+   }
+   return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:p.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),flow:bar.parentElement===pane,
+     desiredBody:box?.open||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room),dimensions:[innerWidth,innerHeight,frame.clientWidth,frame.clientHeight],
+     rect:r.toJSON(),barHeight:bar.clientHeight,barScroll:bar.scrollTop,barMax:bar.scrollHeight-bar.clientHeight,paneHeight:pane.clientHeight,paneScroll:pane.scrollTop,paneMax:pane.scrollHeight-pane.clientHeight,count:glyphs.length,glyphs:glyphs.filter(g=>g.full&&g.hit).length,details:glyphs,clip:p.clip,scrollHeight:e.scrollHeight,clientHeight:e.clientHeight};
+ });
+ const before=await sample();
+ console.log("FONT_FOOTER_BEFORE",JSON.stringify({width,height,dir,before}));
+ assert.ok(before.focus&&before.keyboard&&before.full&&before.hit&&!before.flow&&before.glyphs===before.count&&before.count>0,JSON.stringify(before));
+ // Observe actual changed browser layout on the real native page clock.
+ await p.evaluate(()=>{const frame=document.querySelector(".ap-panel"),bar=frame.querySelector(".ap-bar"),top=frame.querySelector(".ap-top"),main=frame.querySelector(".ap-content");
+  const size=()=>[top.offsetHeight,bar.clientHeight,bar.scrollHeight,main.offsetHeight].join("/"),prior=size();
+  window.fontFooterNativeResize=false;
+  const observed=new ResizeObserver(()=>{if(size()!==prior){window.fontFooterNativeResize=true;observed.disconnect();}});
+  for(const el of [top,main,bar])observed.observe(el);
+  const els=[frame,...frame.querySelectorAll("*")],sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));
+ });
+ await p.waitForFunction(()=>window.fontFooterNativeResize===true,null,{timeout:1000});
+ const initial=await sample();
+ console.log("FONT_FOOTER_INITIAL",JSON.stringify({width,height,dir,initial}));
+ assert.ok(initial.focus&&initial.keyboard&&await exact.evaluate(e=>e===document.activeElement));
+ // The native observer confirms the reflow. Wait only for the expected
+ // move of this exact keyboard action, within the original deadline.
+ if(initial.desiredBody&&!initial.flow&&initial.glyphs<initial.count)
+  await p.waitForFunction(e=>e.isConnected&&e===document.activeElement&&
+   e.closest(".ap-bar")?.parentElement.matches(".ap-scroll"),exact,{timeout:1000});
+ const after=await sample();
+ console.log("FONT_FOOTER_AFTER",JSON.stringify({width,height,dir,before,after}));
+ assert.deepEqual(after.dimensions,before.dimensions);
+ assert.ok(after.focus&&after.keyboard&&await exact.evaluate(e=>e===document.activeElement));
+ let seen=new Set(after.details.filter(g=>g.full&&g.hit).map(g=>g.index)),current=after;
+ const reader=after.flow?pane:bar;
+ // A pinned bar starts at its earliest possible scroll position. Sweep its
+ // full native range: later text may appear, but clipped leading text must
+ // not disappear for every position in a reachable control.
+ if(!after.flow&&seen.size<after.count){
+  assert.equal(after.barScroll,0);
+  for(let i=0;i<12&&current.barScroll<current.barMax-.5;i++){
+   const old=current.barScroll;await wheelReader(p,bar,Math.min(18,current.barMax-old));
+   current=await sample();assert.ok(current.focus&&current.barScroll>old,JSON.stringify({old,current}));
+   current.details.filter(g=>g.full&&g.hit).forEach(g=>seen.add(g.index));
+  }
+  assert.ok(current.barMax-current.barScroll<=1,JSON.stringify(current));
+ }
+ for(let i=0;after.flow&&i<after.details.length&&seen.size<after.count;i++){
+  const g=current.details.find(g=>!seen.has(g.index));if(!g)break;
+  const delta=Math.round((g.top+g.bottom-current.clip.top-current.clip.bottom)/2);
+  if(!delta)break;
+  const limit=current.flow?current.paneMax:current.barMax,pos=current.flow?current.paneScroll:current.barScroll;
+  if(delta<=0&&pos<=0||delta>=0&&pos>=limit)break;
+  await wheelReader(p,reader,delta);
+  current=await sample();assert.ok(current.focus);current.details.filter(g=>g.full&&g.hit).forEach(g=>seen.add(g.index));
+ }
+ console.log("FONT_FOOTER_REACH",JSON.stringify({width,height,dir,after,current,seen:[...seen]}));
+ // The existing input remains reachable via native reverse sequential focus.
+ for(let i=0;i<18&&!await build.evaluate(e=>e===document.activeElement);i++)await nextAction(p,true);
+ const frames=await build.evaluate(async e=>{
+  const {elementPlacement}=await import("/ui.js");
+  const read=()=>{const p=elementPlacement(e),r=p.rect;return {focus:e===document.activeElement,full:p.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),value:e.value};};
+  const samples=[read()];
+  // Check the same control through the browser's native focus scroll and
+  // the reader's scheduled frame. Never force focus or scroll from the test.
+  for(let n=0;n<2;n++){await new Promise(requestAnimationFrame);samples.push(read());}
+  return samples;
+ });
+ console.log("FONT_FOOTER_NATIVE_RETURN",JSON.stringify({width,height,dir,frames}));
+ assert.ok(frames.every(s=>s.focus&&s.value==="908"),JSON.stringify(frames));
+ const input=frames.at(-1);
+ console.log("FONT_FOOTER_BACK",JSON.stringify({width,height,dir,input}));
+ assert.ok(input.focus&&input.full&&input.hit&&input.value==="908",JSON.stringify(input));
+ assert.equal(requests.length,count);assert.deepEqual(writes,[]);
+ assert.equal(seen.size,after.count,JSON.stringify({after,current,seen:[...seen]}));
 });

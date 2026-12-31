@@ -319,7 +319,7 @@ def _awaiting_cost(row, design, result):
             and result["spend_micros"] is None and result["meets_threshold"])
 
 
-def _sources_current(db, now, row, design, evidence, *, lineage=None):
+def _sources_current(db, now, row, design, evidence, *, lineage=None,controls=None):
     # A study can reuse one method and compare against a different prior
     # cohort. Check both paths without recursion or counting a shared ancestor
     # twice. Each report checks its own pins against its direct inputs.
@@ -346,7 +346,7 @@ def _sources_current(db, now, row, design, evidence, *, lineage=None):
                     # Internal lineage facts do not need a second roster check
                     # for the same already-resolved coordinator's presentation.
                     report=_report(db,now,prior,evidence,coordinator,ancestors=False,
-                                   known_coordinator=coordinator)
+                                   known_coordinator=coordinator,controls=controls)
                     entry=prior,report
                     if lineage is not None:
                         # Only direct lineage facts are needed by another study.
@@ -369,7 +369,7 @@ def _sources_current(db, now, row, design, evidence, *, lineage=None):
     return True
 
 
-def _measure(db, row, design, evidence, now, *, ancestors=True,lineage=None):
+def _measure(db, row, design, evidence, now, *, ancestors=True,lineage=None,controls=None):
     """Exact count comparisons, never percentages rounded for display."""
     community=row["source"]=="community"
     extra={}
@@ -422,8 +422,8 @@ def _measure(db, row, design, evidence, now, *, ancestors=True,lineage=None):
         baseline_cost_per_success_micros=_per_success(before,design.get("baseline_cost_micros"),design["direction"]),
         change_pp=change,complete=complete,meets_threshold=reaches(design["threshold"],gain) if complete else None,
         regression=bool(design["stop_loss"] and reaches(design["stop_loss"],-gain)),**extra)
-    if (not pins.current(db,now,row,design,evidence)
-            or (ancestors and not _sources_current(db,now,row,design,evidence,lineage=lineage))):
+    if (not pins.current(db,now,row,design,evidence,controls=controls)
+            or (ancestors and not _sources_current(db,now,row,design,evidence,lineage=lineage,controls=controls))):
         result["withdrawn"]=True
     # A cumulative settlement can change after the signed sample. Show
     # current costs everywhere, but only a declared budget makes the new
@@ -522,9 +522,9 @@ def _reviews(db, row):
             AND h.action IN ('challenge','resolve','review') ORDER BY h.revision""",(row["id"],))]
 
 
-def _report(db, now, row, evidence, actor, *, ancestors=True,lineage=None,known_coordinator=None):
+def _report(db, now, row, evidence, actor, *, ancestors=True,lineage=None,known_coordinator=None,controls=None):
     design=json.loads(row["design"])
-    result=_measure(db,row,design,evidence,now,ancestors=ancestors,lineage=lineage)
+    result=_measure(db,row,design,evidence,now,ancestors=ancestors,lineage=lineage,controls=controls)
     transition=_transition(row,now,design,result)
     if transition:
         row={**row,**transition,"revision":row["revision"]+1}
@@ -632,11 +632,11 @@ def _view(db,now,actor,limit,before=None):
         return [],""
     limit=store.integer(limit,1,500,"experiment count")
     evidence=_evidence(db,now)
-    lineage={} if db.repeatable_snapshot else None
+    lineage,controls=({}, {}) if db.repeatable_snapshot else (None,None)
     rows=list(db.execute(f"""SELECT * FROM org_studies {where}
         ORDER BY status IN ('proposed','running','review') DESC,updated DESC,id DESC LIMIT %s""",
         (*params,limit+int(before is not None))))
-    reports=[report for row in rows[:limit] if visible(report:=_report(db,now,row,evidence,actor,lineage=lineage))]
+    reports=[report for row in rows[:limit] if visible(report:=_report(db,now,row,evidence,actor,lineage=lineage,controls=controls))]
     older=""
     if len(rows)>limit:
         # The order is persisted, not the measured report's derived status.
@@ -690,13 +690,13 @@ def summary(db, now: int, *, on_started=None, bills=None, owner_page=()) -> dict
         # same snapshot. Reuse only those owner reports, not the full history.
         page={report["id"]:report for report in owner_page}
         evidence=None
-        lineage={} if db.repeatable_snapshot else None
+        lineage,controls=({}, {}) if db.repeatable_snapshot else (None,None)
         for row in db.execute("SELECT * FROM org_studies"):
             report=page.get(row["id"])
             if report is None:
                 if evidence is None:
                     evidence=_evidence(db,now)
-                report=_report(db,now,row,evidence,"owner",lineage=lineage)
+                report=_report(db,now,row,evidence,"owner",lineage=lineage,controls=controls)
             if report["simulated"]:
                 exercises+=1
                 continue

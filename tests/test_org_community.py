@@ -115,19 +115,25 @@ class Community(TestCase):
             assert_read_only(statements)
             posts=[q for q in statements if "FROM org_community_posts WHERE author" in q]
             self.assertEqual(len(posts),count)
-            member_reads=[q for q in statements if "FROM org_community_members WHERE project=" in q]
-            self.assertEqual(len(member_reads),2,"Each project member list is read once")
-            self.assertTrue(all("AND (%s OR identity=%s)" in q for q in member_reads))
+            member_reads=[q for q in statements if "FROM org_community_members" in q]
+            if user.role=="owner":
+                self.assertEqual(len(member_reads),1,"The current owner projects share a member read")
+                self.assertIn("project=ANY(%s::text[])",member_reads[0])
+            else:
+                self.assertEqual(len(member_reads),1,"One exact viewer membership lookup")
+                self.assertIn("m.project=wanted.project AND m.identity=wanted.identity",member_reads[0])
+                self.assertIn("m.state IN ('active','invited')",member_reads[0])
             return result
-        report={p["id"]:p for p in read(self.a,2)}
+        report={p["id"]:p for p in read(self.a,1)}
         self.assertEqual(set(report),{project,other})
-        # The standalone evidence path still reads its own complete member lists.
+        # Standalone evidence batches exact aggregate fields in its snapshot.
         with trace_statements() as statements, store.database(self.path) as db:
             evidence=human.evidence(db,self.now)
         assert_read_only(statements)
         direct=[q for q in statements if "FROM org_community_members WHERE project=" in q]
-        self.assertEqual(len(direct),2)
-        self.assertTrue(all("AND (%s OR identity=%s)" not in q for q in direct))
+        self.assertEqual(len(direct),1)
+        self.assertIn("project=ANY(%s::text[])",direct[0])
+        self.assertIn("SELECT project,state,updated,first_action,returned",direct[0])
         for key,p in report.items():
             self.assertEqual(p["evidence"],[row for row in evidence if row["subject"]==key])
         members=report[project]["members"]
@@ -152,6 +158,115 @@ class Community(TestCase):
         invited=read(self.viewers[5],1)
         self.assertEqual(invited[0]["members"],[members[-1]])
         self.assertEqual(read(self.viewers[7],0),[])
+
+    def test_repeatable_evidence_preserves_windows_with_bounded_project_reads(self):
+        from tests.native_pg_metrics import trace_statements
+        from tests.native_signed_checks import assert_read_only
+
+        # Disposable relational fixture: cross the 128-key batch boundary,
+        # mix all participation states, missing/future observations and posts.
+        start=self.now-3*human.WEEK
+        with store.database(self.path,write=True) as db:
+            self.assertFalse(db.repeatable_snapshot)
+            projects=[f"{i:032x}" for i in range(130)]
+            db.executemany("INSERT INTO org_community_projects VALUES(%s,%s,%s,%s,%s,%s)",
+                           [(key,"Fictional cohort","Aggregate only","general",self.now+1 if i==129 else start,None)
+                            for i,key in enumerate(projects)])
+            for i,key in enumerate(projects):
+                for j in range(6):
+                    state=("invited" if i==0 else "withdrawn" if i==1 else "revoked" if j==5 else "active")
+                    member=db.execute("""INSERT INTO org_community_members(project,identity,state,updated,first_action,returned)
+                        VALUES(%s,%s,%s,%s,%s,%s) RETURNING id""",
+                        (key,f"fictional-{j}",state,self.now+1 if j==4 and i%2 else self.now,
+                         start+1 if j else None,start+human.WEEK+1 if j%2 else None)).fetchone()[0]
+                    if state=="active":
+                        for kind,decided,confirmed,repeated in (("question",start+2,1,0),
+                            ("question",None,None,0),("question",start+2*human.WEEK,0,1),("proposal",None,None,0)):
+                            db.execute("""INSERT INTO org_community_posts(author,kind,body,source,created,confirmed,decided,repeated)
+                                VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
+                                (member,kind,"Synthetic prose is not evidence","",start+1,confirmed,decided,repeated))
+            with trace_statements() as old_queries:
+                expected=human.evidence(db,self.now)
+            self.assertGreater(len(expected),128)
+            # The existing live writer path projects each selected project
+            # independently. It is also an exact complete owner read oracle.
+            viewers=frozenset(self.s.config.viewers)
+            with trace_statements() as writer_query:
+                owner=human._view(db,self.now,self.a,True,viewers)
+        with trace_statements() as statements, store.database(self.path) as db:
+            self.assertTrue(db.repeatable_snapshot)
+            self.assertEqual(human.evidence(db,self.now),expected)
+        assert_read_only(old_queries);assert_read_only(statements)
+        members=[q for q in statements if "FROM org_community_members WHERE project=" in q]
+        questions=[q for q in statements if "FROM org_community_posts q JOIN" in q]
+        self.assertEqual(len(members),2)
+        self.assertEqual(len(questions),2)
+        self.assertTrue(all("project=ANY(%s::text[])" in q for q in members+questions))
+        self.assertTrue(all("SELECT m.project,q.author,q.decided,q.confirmed,q.repeated" in q for q in questions))
+        self.assertGreater(len(old_queries),250)
+        with trace_statements() as owner_query:
+            current=human.route(self.s,self.a,now=self.now)
+        assert_read_only(writer_query);assert_read_only(owner_query)
+        self.assertEqual(current,owner)
+        self.assertEqual(len(current["projects"]),130)
+        self.assertEqual(sum("FROM org_community_members" in q for q in writer_query),130)
+        self.assertEqual(sum("FROM org_community_members" in q for q in owner_query),2)
+        self.assertEqual(sum("FROM org_community_posts WHERE author" in q for q in writer_query),130)
+        self.assertEqual(sum("FROM org_community_posts WHERE author" in q for q in owner_query),4)
+        self.assertGreater(sum("FROM org_community_posts q JOIN" in q for q in writer_query),120)
+        self.assertFalse(any("FROM org_community_posts q JOIN" in q for q in owner_query))
+        self.assertEqual(sum("FROM org_community_projects" in q for q in owner_query),1)
+        for project in current["projects"]:
+            for member in project["members"]:
+                self.assertNotIn("identity",member)
+                for post in member["posts"]:
+                    self.assertEqual(set(post),{"id","kind","body","source","state","reply","ticket","created"})
+
+    def test_viewer_membership_reads_do_not_scale_with_unrelated_projects(self):
+        from tests.native_pg_metrics import trace_statements
+        from tests.native_signed_checks import assert_read_only
+
+        def read(user, count, visible):
+            with trace_statements() as statements:
+                result=self.read(user)
+            assert_read_only(statements)
+            self.assertEqual(sum("FROM org_community_projects" in q for q in statements),1)
+            self.assertEqual(sum("FROM org_community_members" in q for q in statements),count)
+            self.assertEqual(sum("FROM org_community_posts WHERE author" in q for q in statements),visible)
+            return result
+
+        self.assertEqual(read(self.b,0,0),[])
+        first=self.invite(self.b)
+        self.submit(self.b,"join",consent=True,credit="Fictional reader")
+        self.submit(self.b,"proposal",body="Fictional earlier suggestion")
+        self.submit(self.b,"proposal",body="Fictional later suggestion")
+        self.now+=1
+        second=self.invite(self.b)
+        self.now+=1
+        self.invite(self.b)
+        self.submit(self.b,"decline")
+        expected=read(self.b,1,2)
+        self.assertEqual([p["id"] for p in expected],[second,first])
+        self.assertEqual([m["state"] for p in expected for m in p["members"]],["invited","active"])
+        self.assertEqual([p["body"] for p in expected[1]["members"][0]["posts"]],
+                         ["Fictional later suggestion","Fictional earlier suggestion"])
+        self.assertEqual(read(self.viewers[7],1,0),[])
+
+        # Unrelated historical projects are legal invitations to another viewer.
+        # None of their exact per-project identities or private records belong
+        # to either of the two readers above.
+        keys=[uuid4().hex for _ in range(1000)]
+        with store.database(self.path,write=True) as db:
+            db.executemany("""INSERT INTO org_community_projects(id,label,brief,kind,started)
+                VALUES(%s,%s,%s,'general',%s)""",
+                [(key,"Unrelated project","Unrelated fictional brief",self.now-2*human.WEEK-i)
+                 for i,key in enumerate(keys)])
+            db.executemany("""INSERT INTO org_community_members(project,identity,updated)
+                VALUES(%s,%s,%s)""",
+                [(key,human._hash(key,self.c.email),self.now-2*human.WEEK-i)
+                 for i,key in enumerate(keys)])
+        self.assertEqual(read(self.b,1,2),expected)
+        self.assertEqual(read(self.viewers[7],1,0),[])
 
     def test_general_project_accepts_exact_external_github_source(self):
         project=self.invite(self.b,kind="general")

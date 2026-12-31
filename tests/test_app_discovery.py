@@ -23,6 +23,48 @@ class Directory(TestCase):
         self.assertEqual(search(rows, limit=24)["next"], 24)
         self.assertEqual(search([], "work"), dict(items=[], next=None))
 
+    def test_early_continuations_bound_large_rankings_and_keep_exact_pages(self):
+        from studio import app_discovery, app_semantics
+        from unittest.mock import patch
+        query="review report"
+        rows=[dict(id=f"visible-{i}",name=("Release review","Review report","Review_Report","Report finder")[i%4],
+                   provider="Studio",description="Review the report.",
+                   inputSchema=dict(properties={"ticket":{},"note":{}},required=["ticket"] if i%2 else []))
+              for i in range(600)]
+        # Mixed scores, many exact ties, an actual optional semantic score,
+        # and a typed input hint all keep the full stable ordering.
+        scores={app_semantics.key(rows[-1],query):.95}
+        for semantic,base in ((None,0),(scores,app_discovery._HYBRID)):
+            ranked=list(app_discovery._rank(rows,query,semantic,{"ticket"}))
+            self.assertEqual(len(ranked),len(rows))
+            for cursor,wanted in ((12,25),(24,37),(243,256),(244,None),(500,None),(600,None)):
+                with self.subTest(hybrid=bool(base),cursor=cursor):
+                    consumed=[]
+                    def once():
+                        for row in rows:
+                            consumed.append(row["id"])
+                            yield row
+                    with patch.object(app_discovery,"nlargest",wraps=app_discovery.nlargest) as heap:
+                        page=search(once(),query,base+cursor,semantic=semantic,inputs=["ticket"])
+                    if wanted is None:
+                        heap.assert_not_called()
+                    else:
+                        heap.assert_called_once()
+                        self.assertEqual(heap.call_args.args[0],wanted)
+                    self.assertEqual(consumed,[r["id"] for r in rows])
+                    self.assertEqual(page,dict(items=[app_discovery._public(row) for row in ranked[cursor:cursor+12]],
+                        next=base+cursor+12 if cursor+12<len(ranked) else None))
+        # Small result sets (even with many irrelevant inputs) use the
+        # original stable sort and do not lose or replay a candidate.
+        small=rows[:72]
+        sparse=[dict(id=f"unrelated-{i}",name="Archive",description="Unmatched") for i in range(1000)]+small
+        for source in (small,sparse):
+            expected=list(app_discovery._rank(source,query,None,()))
+            with patch.object(app_discovery,"nlargest",wraps=app_discovery.nlargest) as heap:
+                page=search(iter(source),query,24)
+            heap.assert_not_called()
+            self.assertEqual(page,dict(items=[app_discovery._public(row) for row in expected[24:36]],next=36))
+
     def test_visible_search_labels_preserve_display_and_semantic_identity(self):
         from studio import app_discovery, app_semantics
         plain = dict(kind="person", id="p1", title="Cam", description="Reviewer")

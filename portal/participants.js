@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft,guardChatActions} from "./chat.js";
-import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,memberMatcher,memberDiscoveryText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace,selectedChildRange} from "./ui.js";
+import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,recipientLines,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,memberMatcher,memberDiscoveryText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace,selectedChildRange} from "./ui.js";
 
 const paths={
   mention:"M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8",
@@ -1670,7 +1670,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const [previous,row]=note.children;
       const heading=compact.matches?"Who can see this":"Channel members changed.";
       const same=typeof text==="string"?previous?.textContent===text:
-        previous?.contains(reviewList)&&reviewList.isEqualNode(text);
+        previous?.contains(reviewList)&&reviewList.childElementCount===text.length&&
+        text.every((label,i)=>reviewList.children[i].textContent===recipientLines([label]));
       if(same&&row?.childElementCount===actions.length&&
          actions.every((el,i)=>sameAction(row.children[i],el))){
         if(typeof text!=="string"&&message.firstChild.data!==heading)message.firstChild.data=heading;
@@ -1680,7 +1681,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       place=layout=null;
       if(typeof text==="string")message.textContent=text;
       else{
-        reviewList.replaceChildren(...text.childNodes);
+        reviewList.replaceChildren(...recipientList(text).childNodes);
         message.replaceChildren(heading,reviewList);
       }
       const buttons=node("div","ph-options");
@@ -1936,7 +1937,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         approve.onmousedown=e=>{if(e.button===0&&document.activeElement===draft)e.preventDefault();};
         // Keep a disclosed list open through edits, new posts and rotation.
         // Checking a different membership revision clears the notice in reset.
-        const show=()=>promptAction(recipientList(names),approve);
+        const show=()=>promptAction(names,approve);
         if(compact.matches&&!note.contains(reviewList)){
           const review=action("Review",()=>{
             if(panel.room!==group)return;

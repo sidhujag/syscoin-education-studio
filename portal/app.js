@@ -2242,11 +2242,20 @@ function revealChannelAction(target){
   const block=at.rect.height>at.clip.bottom-at.clip.top?"start":
     target===$("profile-work")?"center":"nearest";
   target.scrollIntoView({block,inline:"nearest",behavior:"instant"});
+  // WebKit can round the last fitting Copy border just outside the pane.
+  if(target===$("copy-calendar-tag")&&document.activeElement===target){
+    const next=elementPlacement(target);
+    if(next&&!next.full){
+      const {rect,clip}=next,delta=rect.top<clip.top?rect.top-clip.top:rect.bottom>clip.bottom?rect.bottom-clip.bottom:0;
+      if(rect.height<=clip.bottom-clip.top&&delta&&Math.abs(delta)<1)
+        channelReader.scrollBy({top:Math.sign(delta),behavior:"instant"});
+    }
+  }
 }
 const channelReader=$("person-more"),profileWork=$("profile-work");
 function profileAction(){
   const action=document.activeElement;
-  return action===profileWork||$("group-status").contains(action)||action?.matches("#person-more summary,#reports button[data-report]")?action:null;
+  return action===profileWork||$("group-status").contains(action)||action?.matches("#person-more summary,#reports button[data-report],#copy-calendar-tag,#calendar-tag")?action:null;
 }
 // Keep a selected edge through reflow until the reader moves or focus leaves.
 let profileEdge=null,profilePointer=false;
@@ -2303,7 +2312,7 @@ window.addEventListener("resize",resizeChannelAction);
 window.visualViewport?.addEventListener("resize",resizeChannelAction);
 function profileButton(){
   const button=document.activeElement;
-  return button?.matches("#person-more details button")?button:null;
+  return button?.matches("#person-more details button,#copy-calendar-tag")?button:null;
 }
 let profileOffset=null;
 function fitProfileControl(resized=false){
@@ -2319,8 +2328,10 @@ function fitProfileControl(resized=false){
   if(side.style.getPropertyValue("--profile-control")!==height)
     side.style.setProperty("--profile-control",height);
   if(follow&&(resized||before!==channelReader.clientHeight)&&button.matches(":focus-visible")&&
-     !(profilePointer&&button.matches(":active"))&&!channelMotion.focused())
-    button.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+     !(profilePointer&&button.matches(":active"))&&!channelMotion.focused()){
+    if(button===$("copy-calendar-tag"))revealChannelAction(button);
+    else button.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  }
   profileOffset=follow?channelReader.scrollTop:null;
 }
 channelReader.addEventListener("focusin",()=>fitProfileControl());
@@ -2335,7 +2346,7 @@ channelReader.addEventListener("keyup",event=>{
 const profileControlSize=new ResizeObserver(()=>{
   if(profileButton())requestAnimationFrame(()=>fitProfileControl());
 });
-for(const button of channelReader.querySelectorAll("details button"))profileControlSize.observe(button);
+for(const button of channelReader.querySelectorAll("details button,#copy-calendar-tag"))profileControlSize.observe(button);
 const channelSize=new ResizeObserver(()=>{
   followChannelAction();
   // Fit on the next frame because the label can resize the observed button.
@@ -3107,6 +3118,7 @@ function calendarTag(value=""){
   setButtonDestination(button,value?JSON.stringify([person,value]):null);
   if(tag.textContent===value)return;
   const focused=document.activeElement===status||!value&&(document.activeElement===button||document.activeElement===tag);
+  const parked=value&&document.activeElement===status&&calendarCopyReader&&!calendarCopyReader.beforeApply();
   calendarCopyReader?.close();calendarCopyReader=null;
   clearCalendarTagSelection(tag);
   tag.textContent=value;
@@ -3115,7 +3127,10 @@ function calendarTag(value=""){
   button.disabled=!value;
   if(focused){
     const next=value?button:$("side-close");
-    if(next.getClientRects().length)next.focus({preventScroll:true});
+    if(next.getClientRects().length){
+      const focus=()=>next.focus({preventScroll:true});
+      if(parked)channelMotion.park(next,focus);else focus();
+    }
   }
   button.onclick=!value?null:async function copy(){
     const current=()=>button.onclick===copy&&currentMember()===person&&!document.hidden&&$("detail").open&&
@@ -3134,7 +3149,12 @@ function calendarTag(value=""){
     status.textContent=receipt;
     const returning=document.activeElement===status;
     let preserve=false;
-    reader?.handoff(button,()=>{preserve=true;});reader?.close();
+    reader?.handoff(button,()=>{
+      preserve=true;
+      // The returned Copy control now shares the profile resize watcher.
+      // A parked receipt remains the same parked reading visit.
+      channelMotion.park(button,()=>{});
+    });reader?.close();
     // Keep the existing whole-tag reveal when it fits the stationary
     // reader, never at the expense of a later deliberate focus or scroll.
     if(returning&&document.activeElement===button&&!preserve){

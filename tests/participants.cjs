@@ -7652,3 +7652,108 @@ test("Participant current message keyboard stop during terminal channel read · 
    }
  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null,c.query])),[["channel-list",null,""],["channel-read",null,"&member=group:1"]]);await noParticipantWrites(p);
 });
+
+for(const [width,size] of [[320,100],[1180,300]])test("Participant open audience review reuses unchanged recipient projection · "+width+" "+size,async t=>{
+ const p=await mount(t,width,"UTC",{height:600}),main=p.locator(".ph-main"),draft=main.locator("textarea"),prompt=main.locator(".ph-prompt");
+ const text="Review current exact audience without sending.";
+ await p.evaluate(async size=>{
+   const people=Array.from({length:size},(_,i)=>({id:"member-"+(i+1).toString(16).padStart(32,"0"),name:"Reviewer "+(i+1),role:"Educational reviewer"}));
+   fixture.info.members.push(...people);fixture.groupMembers=fixture.info.members.map(m=>m.id);fixture.info.channels[0].revision++;
+   await home.refresh();
+ },size);
+ await draft.fill(text);
+ await p.evaluate(async()=>{
+   const newcomer={id:"member-"+"f".repeat(32),name:"New reviewer",role:"Educational reviewer"};
+   fixture.info.members.push(newcomer);fixture.groupMembers.push(newcomer.id);fixture.info.channels[0].revision++;
+   await home.refresh();
+ });
+ const approve=await reviewRecipients(main),list=prompt.locator(".recipient-list"),rows=list.getByRole("listitem");
+ await prompt.focus();await p.keyboard.press("End");
+ const original=await list.elementHandle(),last=await rows.last().elementHandle(),before=await rows.allTextContents();
+ assert.equal(before.length,size+5);assert.equal(before.at(-1),"New reviewer");assert.ok(before.includes("Reviewer 1")&&before.includes("Reviewer "+size));
+ const reading=()=>prompt.evaluate(e=>({focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),end:e.scrollTop+e.clientHeight>=e.scrollHeight-1}));
+ assert.deepEqual(await reading(),{focus:true,keyboard:true,end:true});
+ const receipt=await p.evaluate(async()=>{
+   let entries=0,lists=new Set();
+   const append=Element.prototype.append;
+   Element.prototype.append=function(...nodes){
+     if(!this.isConnected&&this.classList.contains("recipient-list"))for(const n of nodes)if(n?.role==="listitem"){entries++;lists.add(this);}
+     return append.apply(this,nodes);
+   };
+   fixture.calls.length=0;
+   const started=performance.now();
+   try{for(let i=0;i<4;i++){fixture.add(1,43+i,"kai","Unrelated current report "+i);await home.refresh();}}
+   finally{Element.prototype.append=append;}
+   return {entries,lists:lists.size,elapsed:performance.now()-started,calls:fixture.calls.map(c=>[c.op,c.body??null])};
+ });
+ assert.deepEqual(await rows.allTextContents(),before);
+ assert.ok(await original.evaluate(e=>e.isConnected&&e===document.querySelector(".ph-main .recipient-list")));
+ assert.ok(await last.evaluate(e=>e.isConnected&&e===document.querySelector(".ph-main .recipient-list").lastElementChild));
+ assert.deepEqual(await reading(),{focus:true,keyboard:true,end:true});assert.equal(await draft.inputValue(),text);
+ assert.deepEqual(receipt.calls,Array.from({length:4},()=>[["channel-list",null],["channel-read",null]]).flat());
+ console.log("PARTICIPANT_REVIEW_ALLOC",JSON.stringify({width,size,...receipt,recipients:before.length}));
+ // The current owner then changes the real ordered membership: a removal and
+ // a remove/re-add move to the last ordinal. The prior same labels cannot
+ // authorize this different current audience.
+ await p.evaluate(async()=>{
+   const first=fixture.groupMembers[2],removed=fixture.groupMembers.at(-1);
+   fixture.groupMembers=fixture.groupMembers.filter(id=>id!==first&&id!==removed);fixture.groupMembers.push(first);
+   fixture.info.channels[0].revision+=3;await home.refresh();
+ });
+ const nowApprove=await reviewRecipients(main),after=await rows.allTextContents();
+ assert.deepEqual(after,[...before.filter(name=>name!=="Reviewer 1"&&name!=="New reviewer"),"Reviewer 1"]);
+ assert.ok(!await last.evaluate(e=>e.isConnected));assert.equal(await draft.inputValue(),text);
+ await nowApprove.press("Enter");assert.ok(await main.getByRole("button",{name:"Send message",exact:true}).isEnabled());
+ assert.equal(await draft.inputValue(),text);await noParticipantWrites(p);
+ assert.equal(receipt.entries,0);assert.equal(receipt.lists,0);
+});
+
+test("Participant audience label comparison preserves literal row boundaries",async t=>{
+ const p=await mount(t,1180);
+ const results=await p.evaluate(async()=>{
+   const {recipientList,recipientLines}=await import("/ui.js");
+   // A helper-only adversarial projection, not a fabricated server roster.
+   const sets=[["Review · One","Review | Two"],["Review | Two","Review · One"],["Review · One","Review · One"],["Review · One"],["A B","C"],["A","B C"],["A\nB","C"],["A","B","C"],["",""],[""],[]];
+   return sets.flatMap(a=>sets.map(b=>{
+     const list=recipientList(a),next=recipientList(b);
+     const equal=list.childElementCount===b.length&&b.every((label,i)=>list.children[i].textContent===recipientLines([label]));
+     return {a,b,equal,expected:list.isEqualNode(next)};
+   }));
+ });
+ assert.equal(results.length,121);
+ for(const row of results)assert.equal(row.equal,row.expected,JSON.stringify(row));
+ await noParticipantWrites(p);
+});
+
+for(const width of [320,1180])test("Participant open audience review rebuilds current collision-qualified label · "+width,async t=>{
+ const p=await mount(t,width,"UTC",{height:600}),main=p.locator(".ph-main"),draft=main.locator("textarea"),list=main.locator(".recipient-list");
+ const raw="Review · Analyst",memberId="member-"+"1".repeat(32),otherId="member-"+"2".repeat(32),text="Review the current exact audience.";
+ await p.evaluate(async ({raw,memberId})=>{
+   fixture.info.members.push({id:memberId,name:raw,role:"Educational reviewer"});
+   fixture.groupMembers=["ana",memberId];fixture.info.channels[0].revision++;await home.refresh();
+ },{raw,memberId});
+ await draft.fill(text);
+ await p.evaluate(async()=>{fixture.groupMembers.push("kai");fixture.info.channels[0].revision++;await home.refresh();});
+ await reviewRecipients(main);
+ const before=await list.getByRole("listitem").allTextContents(),old=await list.getByRole("listitem").filter({hasText:raw}).elementHandle();
+ assert.ok(before.includes(raw));assert.equal(before.length,5);
+ const receipt=await p.evaluate(async ({otherId})=>{
+   const original=Element.prototype.append;let entries=0;
+   Element.prototype.append=function(...nodes){if(!this.isConnected&&this.classList.contains("recipient-list"))entries+=nodes.filter(n=>n?.role==="listitem").length;return original.apply(this,nodes);};
+   fixture.calls.length=0;const revision=fixture.info.channels[0].revision,ids=[...fixture.groupMembers];
+   try{
+     // A current directory arrival is not a change of the room's grant.
+     // U+2800 is printable and has a distinct backend name key from space.
+     fixture.info.members.push({id:otherId,name:"Review\u2800·\u2800Analyst",role:"Educational reviewer"});
+     await home.refresh();
+   }finally{Element.prototype.append=original;}
+   return {entries,revision,afterRevision:fixture.info.channels[0].revision,ids,afterIds:fixture.groupMembers,calls:fixture.calls.map(c=>[c.op,c.body??null])};
+ },{otherId});
+ const after=await list.getByRole("listitem").allTextContents();
+ console.log("PARTICIPANT_AUDIENCE_COLLISION",JSON.stringify({width,before,after,receipt}));
+ assert.deepEqual(after,before.map(label=>label===raw?raw+" · "+memberId:label));
+ assert.equal(receipt.entries,after.length);assert.equal(receipt.revision,receipt.afterRevision);assert.deepEqual(receipt.ids,receipt.afterIds);
+ assert.deepEqual(receipt.calls,[["channel-list",null],["channel-read",null]]);assert.ok(!await old.evaluate(e=>e.isConnected));
+ await button(main,"Confirm recipients").press("Enter");assert.equal(await draft.inputValue(),text);
+ assert.ok(await main.getByRole("button",{name:"Send message",exact:true}).isEnabled());await noParticipantWrites(p);
+});

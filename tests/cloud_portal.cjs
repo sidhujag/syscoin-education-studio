@@ -57439,9 +57439,10 @@ for(const width of [320,1180])for(const stage of ["read","digest"])for(const mod
 
 for(const [width,height,scale,mode] of [
   [320,180,2,"retired"],[320,240,3,"retired"],[1180,180,2,"retired"],[1180,240,3,"retired"],
-  ...[[320,180,2],[1180,240,3]].flatMap(([w,h,s])=>["wheel","rebound","programmatic","newer","unchanged"].map(m=>[w,h,s,m]))
+  ...[[320,180,2],[1180,240,3]].flatMap(([w,h,s])=>["wheel","rebound","programmatic","newer","unchanged","held wheel","held rebound"].map(m=>[w,h,s,m]))
 ])test("Shared Links · native partial entry retirement "+[width,height,scale,mode].join(" "),async t=>{
-  const {p,tab,state,posts,kept}=await passiveLinkIndex(t,width,"ready",{height,long:true,wheel:mode==="wheel"||mode==="rebound"});
+  const held=mode.startsWith("held ");
+  const {p,tab,state,posts,kept}=await passiveLinkIndex(t,width,"ready",{height,long:true,wheel:held||mode==="wheel"||mode==="rebound"});
   const pane=p.locator("#side-shared");
   await pane.evaluate((el,scale)=>{
     const es=[el,...el.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));
@@ -57457,12 +57458,14 @@ for(const [width,height,scale,mode] of [
   let before;
   // Reach a later oversized link by actual Tab, no artificial pane scroll.
   for(let i=0;i<20;i++){
-    await p.keyboard.press("Tab");before=await placement();
+    if(held)await p.keyboard.down("Tab");else await p.keyboard.press("Tab");
+    before=await placement();
     if(before.cls==="shelf-link"&&Number(before.event)<=75&&before.visible&&before.hit&&!before.full)break;
+    if(held)await p.keyboard.up("Tab");
   }
   assert.ok(before?.cls==="shelf-link"&&before.visible&&before.hit&&!before.full&&before.focus,JSON.stringify(before));
   const event=Number(before.event),old=await p.locator(`.shelf-entry[data-event="${event}"] .shelf-link`).elementHandle();
-  if(mode==="wheel"||mode==="rebound"){
+  if(held||mode==="wheel"||mode==="rebound"){
     const point=await pane.evaluate(el=>{
       const r=el.getBoundingClientRect();return {x:r.x+r.width/2,y:(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2};
     });
@@ -57480,7 +57483,14 @@ for(const [width,height,scale,mode] of [
         JSON.stringify(sharedPartialWheel)===JSON.stringify(events),{want,events});
     };
     await move(40,start+40,[40]);
-    if(mode==="rebound")await move(-40,start,[40,-40]);
+    if(mode==="rebound"||mode==="held rebound")await move(-40,start,[40,-40]);
+    if(held){
+      const moved=await placement();
+      assert.ok(moved.event===String(event)&&moved.focus&&moved.visible&&!moved.full,JSON.stringify(moved));
+      await p.keyboard.up("Tab");
+      const released=await placement();
+      assert.equal(released.scroll,moved.scroll,JSON.stringify({moved,released}));
+    }
     before=await placement();assert.ok(before.event===String(event)&&before.focus&&before.visible&&!before.full,JSON.stringify(before));
   }else if(mode==="programmatic"){
     await pane.evaluate(el=>el.scrollTop+=15);const moved=await placement();

@@ -1,4 +1,4 @@
-import {node,citation,citationURL,showProgress,watchReaderScroll,watchFocusedReader,renderedEndGap,elementPlacement,fullyInReader,visibleName,identitySuffixes} from "./ui.js";
+import {node,citation,citationURL,showProgress,watchReaderScroll,renderedEndGap,elementPlacement,fullyInReader,visibleName,identitySuffixes} from "./ui.js";
 import {mediaViewer,validMedia} from "./media.js";
 
 const categories={media:"Media",links:"Links"};
@@ -125,35 +125,44 @@ export function threadFiles({root,api,name,jump}){
   const pagerControl=control=>[older,newer,retry].includes(control);
   const paneLimit=()=>Math.max(0,root.scrollHeight-root.clientHeight);
   const panePosition=()=>({scroll:root.scrollTop,limit:paneLimit(),viewport:[innerWidth,innerHeight,root.clientWidth,root.clientHeight].join(":")});
-  // A newly tabbed oversized entry can be readable without fitting in the
-  // pane. Preserve that genuine keyboard visit, not a clipped reader who
-  // subsequently chose a different scroll position.
+  // An oversized entry may already be readable while Tab is held. Track
+  // actual reader gestures from focus arrival, before keyup fixes the
+  // final position of the browser's own focus scroll.
   let entryVisit,entryTab;
+  const entryMotion=watchReaderScroll({events:root,position:()=>root.scrollTop,limit:paneLimit,
+    focused:()=>entryControl(document.activeElement)?document.activeElement:null,
+    accepts:(event,_control,dir,from,sample)=>{
+      // The compositor can deliver the scroll sample before the wheel.
+      if(entryTab&&sampledWheel(event,from,sample)&&Math.sign(sample.to-sample.from)===dir)entryTab.wheel=event;
+      return true;
+    }});
   document.addEventListener("keydown",event=>{
     entryTab=shell.isConnected&&event.isTrusted&&event.key==="Tab"&&!event.altKey&&!event.ctrlKey&&!event.metaKey?
       {event,scroll:root.scrollTop,moved:false}:null;
   },true);
-  function clearEntryVisit(){entryVisit?.reader.close();entryVisit=null;}
+  function clearEntryVisit(){entryVisit=null;}
   root.addEventListener("focusout",clearEntryVisit);
   root.addEventListener("scroll",()=>{
     if(entryTab&&root.scrollTop!==entryTab.scroll)entryTab.moved=true;
-    if(entryVisit&&!entryVisit.reader.reveal())clearEntryVisit();
+    if(entryVisit&&root.scrollTop!==entryVisit.scroll)clearEntryVisit();
   },{passive:true});
   root.addEventListener("keyup",event=>{
     const control=document.activeElement,start=entryTab;entryTab=null;
     if(!event.isTrusted||event.key!=="Tab"||!start||start.event.defaultPrevented||start.event.target===control||
        !entryControl(control)||!control.matches(":focus-visible"))return;
     clearEntryVisit();
+    if(entryMotion.snapshot()||start.wheel&&!start.wheel.defaultPrevented)return;
     if(fullyVisible(control)||!elementPlacement(control)?.visible)return;
     // Native Tab can focus a partial entry before its default scroll.
-    // Finish only that unchanged keyboard placement before watching it.
+    // Finish only that unchanged keyboard placement.
     if(!start.moved&&root.scrollTop===start.scroll){
       control.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
       if(fullyVisible(control)||!elementPlacement(control)?.visible)return;
     }
-    entryVisit={control,reader:watchFocusedReader(control,{port:root,current:()=>entryVisit?.control===control})};
+    entryVisit={control,scroll:root.scrollTop};
   });
-  const currentEntryVisit=control=>entryVisit?.control===control&&entryVisit.reader.reveal()&&elementPlacement(control)?.visible;
+  const currentEntryVisit=control=>entryVisit?.control===control&&entryVisit.scroll===root.scrollTop&&
+    !entryMotion.focused()&&elementPlacement(control)?.visible;
   // A resize can hide a focused page button without the reader moving.
   // Follow it only for this focus lifetime, using the same scroll and
   // resize-clamp rules as the pending read.
@@ -231,6 +240,10 @@ export function threadFiles({root,api,name,jump}){
     else if(Math.abs(gap)>Math.abs(gap-step))parked.reveal=parked.followPager=false;
   }
   const boundaryWheelWindow=500; // Same bounded wheel-motion window as watchReaderScroll.
+  function sampledWheel(event,from,sample){
+    return event.type==="wheel"&&sample?.to===from&&from===root.scrollTop&&
+      event.timeStamp<sample.stamp&&sample.stamp-event.timeStamp<=boundaryWheelWindow;
+  }
   function acceptReaderGesture(parked,event,dir,from,sample){
     // A trusted outward wheel at a resize clamp can round backwards one
     // CSS pixel. The compositor may move before or after wheel delivery.
@@ -241,9 +254,7 @@ export function threadFiles({root,api,name,jump}){
     const next=panePosition();
     if(!atClampedEnd(parked,next))return true;
     const origin=from===parked.scroll;
-    const delayedWheel=event.type==="wheel"&&sample?.from===parked.scroll&&
-      sample.to===from&&from===next.scroll&&event.timeStamp<sample.stamp&&
-      sample.stamp-event.timeStamp<=boundaryWheelWindow;
+    const delayedWheel=sample?.from===parked.scroll&&sampledWheel(event,from,sample);
     if(origin&&next.scroll===parked.scroll&&event.type==="wheel")parked.outward=event;
     else if(origin||delayedWheel)adoptBoundaryRounding(parked,next);
     return true;

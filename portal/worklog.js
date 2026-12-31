@@ -422,6 +422,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
   // task read and an exact source match, never cached message content.
   function suspend(){
     if(!page)return;
+    // Recheck the task ID before displaying its title again.
+    delete page.selectedDisplay;
     const focused=document.activeElement;
     const at=page.message?page.anchor:focused===taskList?{action:"back"}:
       root.contains(focused)&&focused.matches(".task-card,.task-conversation,[data-work-control]")?anchor(focused):null;
@@ -1114,7 +1116,12 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       signature=mark;delete next.landing;delete next.selectedDisplay;
     }catch(e){
       if(valid()){
-        const message=e.status?e.message:"Couldn’t refresh this view.",mark="error:"+message;
+        // Retain only the already-visible marked choice during a temporary
+        // refusal. An unavailable task must not keep that old context.
+        if(!(e.status===408||e.status===429||e.status>=500&&e.status<600||
+             !e.status&&(e instanceof TypeError||e.name==="TimeoutError")))delete next.selectedDisplay;
+        const message=e.status?e.message:"Couldn’t refresh this view.";
+        const mark="error:"+JSON.stringify([message,next.selectedDisplay]);
         if(quiet&&previous===page&&signature===mark)return;
         signature=mark;
         const focus=document.activeElement,owned=quiet&&root.contains(focus)&&!searchBar.contains(focus);
@@ -1124,10 +1131,6 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
         const retry=action("Retry",()=>load(next,false,at),"retry");
         const back=team&&next.message?null:next.parent?backButton(next):action("Tasks",()=>{selection=null;load(home());},"tasks");
         const actions=node("div","buttons task-error-actions");actions.append(retry);if(back)actions.append(back);
-        // Retain only the already-visible marked choice during a temporary
-        // refusal. An unavailable task must not keep that old context.
-        if(!(e.status===408||e.status===429||e.status>=500&&e.status<600||
-             !e.status&&(e instanceof TypeError||e.name==="TimeoutError")))delete next.selectedDisplay;
         render(...(warning?[node("p","task-warning",warning)]:[]),describeRecovery(selectedContext(node("p","task-caption",message),next),retry,back),actions);
         resultNotice="Could not search tasks. Use Retry to check the same query.";
         if(refocused)retireRefocusedStatus(retry);

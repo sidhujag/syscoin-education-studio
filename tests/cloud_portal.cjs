@@ -69356,6 +69356,44 @@ test("Knowledge · system colors keep the current command clear of its content "
  await trigger.press("Enter");await p.waitForSelector("#knowledge",{state:"hidden"});
  assert.equal(await trigger.getAttribute("aria-expanded"),"false");assert.deepEqual(posts,[]);
 });
+// A repeated server message does not imply the same visibility. Refresh
+// the selected destination without showing old task text across a tab hide.
+for(const width of [320,1180])for(const hidden of [false,true])
+test("Team task · retire pending identity on access recheck "+width+" hidden="+hidden,async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,width);
+ const read=handlers.worklog,first=read(null,null,null,new URLSearchParams("item=peer:31")).card;
+ const second={...first,key:"peer:32"},requested=[],entered=Promise.withResolvers(),result=Promise.withResolvers();
+ const refusal={status:409,error:"Task unavailable."};
+ t.after(()=>result.resolve(refusal));
+ handlers.worklog=(...args)=>{
+   const data=read(...args),key=args[3].get("item");
+   if(!key)return {...data,items:[first,second]};
+   if(key!==second.key)return data;
+   requested.push(key);
+   if(requested.length===1)return {...refusal,status:503};
+   entered.resolve();return result.promise;
+ };
+ await pauseBeforeOpen(p,1);await open();await p.locator("#branches .task-jump").press("Enter");
+ const root=p.locator("#team-task-work"),status=root.locator("p.task-caption");
+ await root.locator(".task-title").waitFor();await p.locator("#team-task-list").press("Enter");
+ await root.locator('.task-card[data-key="peer:32"]').press("Enter");
+ const retry=root.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();
+ assert.ok((await status.innerText()).includes(second.title));assert.match(await status.innerText(),/peer:32/);
+ if(hidden){
+   await hideEditTab(p,true);assert.equal(await root.textContent(),"");await hideEditTab(p,false);
+ }else await p.clock.fastForward(5200);
+ await entered.promise;
+ if(hidden){
+   assert.match(await status.innerText(),/Loading/);
+   assert.ok(!(await status.innerText()).includes(second.title));
+   assert.doesNotMatch(await status.innerText(),/peer:32/);
+ }
+ result.resolve(refusal);await p.waitForSelector("#team-task-work:not([aria-busy])");await retry.waitFor();
+ assert.equal(await status.innerText(),refusal.error);
+ assert.equal(await retry.getAttribute("aria-describedby"),"team-task-work-read-error");
+ assert.deepEqual(requested,[second.key,second.key]);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Work pending marked task exact selected identity and temporary refusal at "+width,async t=>{
  const {p,open,handlers,posts}=await chatDesk(t,width);
  const base=handlers.worklog,existing=base(null,null,null,new URLSearchParams("item=peer:31")).card;

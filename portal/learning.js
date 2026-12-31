@@ -697,10 +697,38 @@ function serviceReviews(body,rows,people,commit){
   body.append(box);
 }
 
-function permissions(body,data,people,commit,now){
-  body.replaceChildren();
+// Retain a native selection only in a reviewed receipt with no editor or
+// operation. Every other child is freshly rendered, including all actions.
+function retainServiceReceipt(body,next){
+  const selection=document.getSelection();
+  if(!document.hasFocus()||selection?.rangeCount!==1||selection.isCollapsed||
+     document.activeElement!==document.body)return false;
+  const range=selection.getRangeAt(0),oldList=body.querySelector(":scope > details[data-service-requests]"),
+    newList=[...next.children].find(row=>row.matches("details[data-service-requests]"));
+  if(!oldList?.open||!newList)return false;
+  const receipts=list=>[...list.children].filter(row=>row.hasAttribute("data-service-request-id"));
+  const rows=receipts(oldList),selected=rows.find(row=>row.contains(range.startContainer)&&row.contains(range.endContainer));
+  if(!selected?.open||selected.querySelector("form,button,input,select,textarea,a,details"))return false;
+  const id=selected.dataset.serviceRequestId,unique=rows.filter(row=>row.dataset.serviceRequestId===id),
+    current=receipts(newList).filter(row=>row.dataset.serviceRequestId===id);
+  if(unique.length!==1||current.length!==1)return false;
+  const replacement=current[0];replacement.open=true;
+  if(!selected.isEqualNode(replacement)){replacement.open=false;return false;}
+  // Keep the exact selected receipt and its containing disclosure mounted.
+  // Rebuild around it; never restore selection from old offset/text.
+  const freshRows=[...newList.children],index=freshRows.indexOf(replacement);
+  for(const row of [...oldList.children])if(row!==selected)row.remove();
+  for(const [i,row] of freshRows.entries())if(i!==index)oldList.insertBefore(row,i<index?selected:null);
+  const fresh=[...next.children],at=fresh.indexOf(newList);
+  for(const row of [...body.children])if(row!==oldList)row.remove();
+  for(const [i,row] of fresh.entries())if(i!==at)body.insertBefore(row,i<at?oldList:null);
+  return true;
+}
+
+function permissions(body,data,people,commit,now,_ask,_plan,retainReceipt=false){
+  const next=document.createDocumentFragment();
   const targets=grantTargets(data,people,now());
-  body.append(node("p","",(data.grants.length?"":"No standing permissions. ")+
+  next.append(node("p","",(data.grants.length?"":"No standing permissions. ")+
     "Let one agent read from a shared service or run a computation without asking each time."));
   for(const g of data.grants){
     const op=permissionName(g),actor=identity(people,g.actor),spec=g.initiative;
@@ -726,17 +754,18 @@ function permissions(body,data,people,commit,now){
         title+" permission #"+g.id+"?\n"+actor+"\n"+saved+"\n"+op+" · "+address),"learn-change"));
     }
     if(buttons.childElementCount)box.append(buttons);
-    body.append(box);
+    next.append(box);
   }
   const offered=targets.filter(t=>managedService(t.action)&&!Object.hasOwn(t,"operator"));
   const eligible=new Set(Array.isArray(data.service_members)?data.service_members:[]);
   const recipients=new Map([...people].filter(([id])=>eligible.has(id)));
   if(offered.length&&[...recipients.values()].some(p=>!p.simulated)){
     const form=grantForm(offered,recipients,commit,now,data.scope);
-    form.id="service-permission";body.append(form);
-  }else if(!offered.length)body.append(node("p","","No shared services are available."));
-  if(offered.length)body.append(node("p","sharing-needed"));
-  serviceReviews(body,data.service_reviews,people,commit);
+    form.id="service-permission";next.append(form);
+  }else if(!offered.length)next.append(node("p","","No shared services are available."));
+  if(offered.length)next.append(node("p","sharing-needed"));
+  serviceReviews(next,data.service_reviews,people,commit);
+  if(!retainReceipt||!retainServiceReceipt(body,next))body.replaceChildren(next);
 }
 
 function matchesGrant(grant,intent){
@@ -1113,7 +1142,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       reportRect.bottom<=innerHeight&&reportRect.left>=0&&reportRect.right<=innerWidth;
     const report=reading?reportPlan(body,data,people):null;
     stale=false;dirty=false;
-    const retained=!staticReport(body,data,report)&&draw(body,data,people,commit,now,ask,report);
+    const retained=!staticReport(body,data,report)&&draw(body,data,people,commit,now,ask,report,!saved);
     function restoreStudyViewport(){
       // Keeping an unrelated report row attached can change the browser's
       // scroll anchor when the surrounding Study rows are replaced.

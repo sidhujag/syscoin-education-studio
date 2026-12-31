@@ -65637,3 +65637,47 @@ test("Owner composer · identical independent draft and original retry "+surface
   assert.deepEqual(sends(),[original,newer,original]);
   assert.equal(receipts.size,2,"Restoring the earlier draft must replay, not create a third message.");
 });
+
+// A selected disputed result may resolve while a distinct inline reader is
+// already active. Retire the resolved result without clearing that reader.
+for(const width of [1180,1320])for(const mode of ["rendered","pending"])
+test("Knowledge disputes · selected resolve retains alternate evidence "+width+" "+mode,async t=>{
+ const {p,open,handlers,user,posts}=await portal(t,{width});
+ await p.setViewportSize({width,height:700});Object.assign(user,{conversations:true,briefing:true});
+ handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const first={key:"method:301",kind:"method",title:"First fictional disputed note",byline:"Fictional author",timestamp:now-40,
+  summary:"First reading context",scope:"Studio",status:"contested",revision:1,citation:"method:301 · First fictional note",
+  checks:0,uses:0,body:"First fictional body",evidence:[]};
+ const second={...first,key:"method:302",title:"Independent fictional report",summary:"Separate context",
+  citation:"method:302 · Independent fictional report",evidence:[{title:"Other report",body:"Keep this independent evidence.",result:"pass",byline:"Reviewer",timestamp:now-10,independent:false}]};
+ const A=Promise.withResolvers(),B=Promise.withResolvers(),aStarted=Promise.withResolvers(),bStarted=Promise.withResolvers(),calls=[];
+ t.after(()=>{A.resolve({item:first});B.resolve({item:second});});
+ handlers.knowledge=(_a,_b,_c,q)=>{
+  const id=q.get("item");calls.push(id||q.get("kind")||"list");
+  if(id===first.key){aStarted.resolve();return A.promise;}
+  if(id===second.key){bStarted.resolve();return B.promise;}
+  return {items:[first,second],before:"",total:2,disputed:2};
+ };
+ await open("/#activity");await pauseAfterSetup(p);await p.locator("#open-knowledge").press("Enter");
+ const box=p.locator("#knowledge"),a=box.locator('[data-item="'+first.key+'"]'),b=box.locator('[data-item="'+second.key+'"]'),
+       issues=box.locator("#knowledge-issues"),detail=box.locator("#knowledge-detail"),status=box.locator("#knowledge-status");
+ await a.waitFor();await issues.press("Enter");await a.waitFor();
+ await a.press("Enter");await aStarted.promise;await detail.getByText("Opening…",{exact:true}).waitFor();
+ const evidence=b.locator("..").getByRole("button",{name:"Evidence",exact:true});
+ await evidence.press("Enter");await bStarted.promise;
+ const passage=b.locator("..").getByText("Keep this independent evidence.",{exact:true});
+ let retained;
+ if(mode==="rendered"){B.resolve({item:second});await passage.waitFor();retained=await passage.elementHandle();}
+ assert.equal(await evidence.getAttribute("aria-expanded"),"true");
+ assert.ok(await evidence.evaluate(e=>e===document.activeElement));
+ A.resolve({item:{...first,status:"proven"}});
+ await status.getByText("This entry is no longer disputed.",{exact:true}).waitFor();
+ assert.equal(await a.count(),0);assert.equal(await b.count(),1);
+ assert.equal(await detail.locator("h3").count(),0);assert.match(await box.locator("#knowledge-summary").textContent(),/^1 result/);
+ assert.ok(await evidence.evaluate(e=>e===document.activeElement));
+ assert.equal(await evidence.getAttribute("aria-expanded"),"true","A distinct inline reader must not be retired.");
+ if(mode==="pending"){B.resolve({item:second});await passage.waitFor();}
+ else assert.ok(await retained.evaluate(el=>el.isConnected));
+ assert.equal(await passage.count(),1);
+ assert.deepEqual(calls,["list","contested",first.key,second.key]);assert.deepEqual(posts,[]);
+});

@@ -5,7 +5,7 @@ const portal=path.resolve(__dirname,"../portal"),source=fs.readFileSync(path.joi
 const display=source.slice(source.indexOf("  const cardLabels="),source.indexOf("  function resolved("));
 const icons=source.slice(source.indexOf("const icons="),source.indexOf("// A citation"));
 const content=source.slice(source.indexOf("function badge("),source.indexOf("function evidence("));
-const labels=source.match(/const kindName=.*?;/)[0]+source.match(/  const revision=item=>[\s\S]*?;/)[0];
+const labels=source.match(/const kindName=.*?;/)[0]+source.match(/const visibleGuideTitle=.*?;/)[0]+source.match(/  const revision=item=>[\s\S]*?;/)[0];
 const moduleURL="data:text/javascript;base64,"+fs.readFileSync(path.join(portal,"ui.js")).toString("base64");
 let browser;before(async()=>browser=await chromium.launch({executablePath:process.env.CHROME_PATH}));after(()=>browser?.close());
 async function setup(t){
@@ -13,12 +13,12 @@ async function setup(t){
   const requests=[];await page.route("**/*",route=>{requests.push(route.request().url());return route.abort()});
   await page.setContent("<!doctype html><main></main>");t.after(()=>assert.deepEqual(requests,[]));
   await page.evaluate(async ({moduleURL,display,icons,content,labels})=>{
-    const {node,pathIcon,line,calendarDate,memberDisplayName,evidenceLabel,inReview,releaseUsage,identitySuffixes}=await import(moduleURL);
+    const {node,pathIcon,line,calendarDate,memberDisplayName,evidenceLabel,inReview,releaseUsage,identitySuffixes,authoredDisplayName}=await import(moduleURL);
     const list=document.querySelector("main"),queries=list.querySelectorAll.bind(list);
     let sweeps=0;list.querySelectorAll=selector=>{if(selector===".kb-card[data-item]")sweeps++;return queries(selector);};
-    const {present,distinguishCards}=Function("list","node","pathIcon","line","calendarDate","memberDisplayName","evidenceLabel","inReview","releaseUsage","identitySuffixes",
+    const {present,distinguishCards}=Function("list","node","pathIcon","line","calendarDate","memberDisplayName","evidenceLabel","inReview","releaseUsage","identitySuffixes","authoredDisplayName",
       'const kind="",total=0,disputes=0,summary=()=>{};'+labels+icons+content+display+";return {present,distinguishCards};")
-      (list,node,pathIcon,line,calendarDate,memberDisplayName,evidenceLabel,inReview,releaseUsage,identitySuffixes);
+      (list,node,pathIcon,line,calendarDate,memberDisplayName,evidenceLabel,inReview,releaseUsage,identitySuffixes,authoredDisplayName);
     const entries=new Map();
     window.make=(id,title="Sample "+id,summary="Fictional caption")=>({id:"note:"+id,title,summary,kind:"note",status:"local",byline:"Example",timestamp:0});
     window.appendPage=items=>{

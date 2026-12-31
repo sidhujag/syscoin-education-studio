@@ -167,6 +167,12 @@ class ThreadFiles(TestCase):
         assert_read_only(metric.statements)
         self.assertEqual(self.f.path.revision(), revision)
         self.assertLessEqual(len(metric.statements), 75)
+        # Count rows returned by each history query, including cursor lookahead.
+        from tests.native_pg_metrics import is_pure_read
+        reads = (q for q in metric.statements if is_pure_read(q))
+        windows = [plan["Actual Rows"] for q, plan in zip(reads, metric.plans)
+                   if "org_chat_log" in q and "org_events" in q]
+        self.assertEqual(windows, [library._SCAN + 1, 2] * 2)
 
     def test_invalid_selectors_rejected(self):
         for thread in ("", "trash:dm:engineering", "dm:Engineering", "pair:rpc:engineering",

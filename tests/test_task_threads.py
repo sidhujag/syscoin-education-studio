@@ -257,11 +257,14 @@ class TaskThreads(TestCase):
     def test_report_without_a_receipt_does_not_link_work(self):
         work = self.work()
         task = f"work:{work}"
-        question = self.dm()
-        report = store.event(self.db,NOW,"auxpow","progress","Example","Here it is.",work_id=work)
-        chat.answer(self.db,"auxpow",report,[dict(id=question,body="Please send it.")])
+        # Match the actual author and prove the answer is visible in this DM.
+        question = store.event(self.db,NOW,"owner","message","Request","Please send it.",peer="protocol")
+        report = store.event(self.db,NOW,"protocol","progress","Example","Here it is.",work_id=work)
+        chat.answer(self.db,"protocol",report,[dict(id=question,body="Please send it.")])
+        page = chat.history(self.db,NOW,"dm:protocol",owner=True)
+        self.assertEqual({m["id"]:m["answers"] for m in page["items"]}, {question:[],report:[question]})
         self.assertFalse(self.ids(key=task))
-        self.assertFalse(self.keys([report,question],thread=DM))
+        self.assertFalse(self.keys([report,question],thread="dm:protocol"))
 
     def test_decision_and_question_link_survive_explicit_unbind(self):
         work = self.work()

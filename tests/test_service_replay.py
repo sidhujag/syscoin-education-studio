@@ -44,6 +44,9 @@ class ServiceReplay(TestCase):
             self.assertEqual(cloud_thread_files.read(w.service.swarm,w.now,self.thread,category)["items"],[])
         with self.assertRaises(ValueError):
             cloud_briefing.details(w.service.swarm,f"update:{answer}",now=w.now)
+        self.assertEqual(self.f.call(self.f.lookup), self.result)
+        self.assertEqual(self.f.usage(), (25, 0, 1))
+        self.f.transport.assert_called_once()
 
     def test_exact_receipt_is_private_to_current_actor_not_chat_replay(self):
         f=self.f

@@ -60993,3 +60993,62 @@ test(`Knowledge copy normal receipt and newer focus ${width}`,async t=>{
   assert.ok(await close.evaluate(e=>document.activeElement===e));assert.equal(await feedback.getByRole("textbox",{name:"Reference text"}).inputValue(),item.citation);
   assert.deepEqual(await p.evaluate(()=>kbCopyCalls),[item.citation,item.citation]);assert.deepEqual(posts,[]);
 });
+
+// A sign-in return is an exact one-shot UI intent. A newer ordinary chat
+// choice while the original read waits must not revive its People dialog.
+for(const width of [320,1180])for(const mode of ["initial","different","direct member","same channel","route"])
+test("Channel sign-in return · stale People launch "+width+" "+mode,async t=>{
+ const {p,open,user,handlers,rail,posts}=await chatDesk(t,width);
+ const groups=[{id:4,title:"Fictional returned channel",revision:2,members:["eng"],people:[]},
+   {id:7,title:"Fictional newer channel",revision:2,members:["eng"],people:[]}];
+ handlers.conversations=()=>({channels:groups.map(({id,title})=>({id,title,updated_at:now})),recent:["eng"],before:null});
+ const held=Promise.withResolvers(),started=Promise.withResolvers(),calls=[];
+ t.after(()=>held.resolve());
+ let first=true;
+ handlers.conversation=async thread=>{
+   calls.push(thread);const group=groups.find(g=>"group:"+g.id===thread);
+   assert.ok(group,"Unexpected channel reader "+thread);
+   if(thread==="group:4"&&first){first=false;started.resolve();await held.promise;}
+   return {thread,group,items:[{id:group.id+100,member_id:"eng",body:group.title+" current message",created_at:now}]};
+ };
+ await open("/#channel=4");await started.promise;
+ const dialog=p.locator("#group-picker"),messages=p.locator("#messages");
+ const row=id=>p.locator('#rail-channels [data-thread="group:'+id+'"]');
+ if(mode!=="initial"&&mode!=="route"){await rail();await row(7).waitFor();}
+ assert.ok(await dialog.isHidden());assert.deepEqual(calls,["group:4"]);
+ if(mode==="same channel"){
+   await row(4).press("Enter");
+   if(width===320&&await p.locator("#rail-search").isVisible())await p.locator("#rail-toggle").press("Enter");
+ }else if(mode==="different"){
+   await row(7).press("Enter");
+   await messages.getByText(groups[1].title+" current message",{exact:true}).waitFor();
+   assert.deepEqual(calls,["group:4","group:7"]);
+   assert.ok(await dialog.isHidden());
+ }else if(mode==="direct member"){
+   await p.locator('#rail-dms [data-thread="dm:eng"]').press("Enter");
+   await messages.getByText("Hello from eng",{exact:true}).waitFor();
+   assert.ok(await dialog.isHidden());
+ }else if(mode==="route"){
+   await p.goto(origin+"/#activity");
+   await p.waitForFunction(()=>document.getElementById("heading").textContent==="Work");
+ }
+ held.resolve();
+ if(mode==="initial"||mode==="same channel"){
+   await messages.getByText(groups[0].title+" current message",{exact:true}).waitFor();
+   await dialog.waitFor();assert.ok(await dialog.locator("#people-form").isVisible());
+   await p.locator("#group-close").press("Enter");
+   await dialog.waitFor({state:"hidden"});
+   await p.clock.fastForward(12000);
+   assert.ok(await dialog.isHidden(),"The exact accepted return opens People once");
+ }else{
+   if(mode!=="route"){await rail();await row(4).press("Enter");}
+   await messages.getByText(groups[0].title+" current message",{exact:true}).waitFor();
+   await p.waitForFunction(()=>document.querySelector("#manage-group").getClientRects().length);
+   console.log("CHANNEL_RETURN_CURRENT",JSON.stringify({width,mode,calls,people:await dialog.isVisible(),focus:await p.evaluate(()=>document.activeElement.id)}));
+   assert.ok(await dialog.isHidden(),"An old sign-in return must not reopen People");
+   if(mode==="different")assert.deepEqual(calls,["group:4","group:7","group:4"]);
+   else if(mode==="direct member")assert.deepEqual(calls,["group:4","group:4"]);
+   else assert.ok(calls.every(thread=>thread==="group:4"));
+ }
+ assert.deepEqual(posts,[]);
+});

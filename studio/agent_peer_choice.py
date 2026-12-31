@@ -153,13 +153,11 @@ def step(study):
     if not calls:
         return study.exhausted("Decision allowance reached." if remaining else "")
     run=p.get("choosing")
-    # The estimate may install missing tool tables on an older personal store.
-    learning=bool(remaining and budget and spec["examples"] and p["authored"] is None)
-    with agent.store(write=learning) as db:
+    with agent.store() as db:
         receipt=ai.receipt(db,agent.actor,run["key"]) if run else None
         if receipt and receipt["state"]=="unknown":
             return "unknown"
-        if learning:
+        if remaining and budget and spec["examples"] and p["authored"] is None:
             study.revision_budget(db,budget)
     # Give untouched cases a turn before spending a decision on a retry.
     rejected=p.get("rejected",{})

@@ -3,6 +3,7 @@ const {test,before,after}=require("node:test"),assert=require("node:assert/stric
 const {chromium,webkit}=require("playwright-core"),portal=path.join(__dirname,"../portal");
 const read=name=>fs.readFileSync(path.join(portal,name),"utf8"),css=process.env.STUDIO_HISTORY_PARENT_CSS?fs.readFileSync(process.env.STUDIO_HISTORY_PARENT_CSS,"utf8"):read("style.css"),app=read("app.js"),html=read("index.html");
 const markup=html.match(/<dialog id="chat-history"[\s\S]*?<\/dialog>/)[0],start=app.indexOf('    const btn=node("div","lineitem"),copy=node("span","copy");',app.indexOf("const rows=presented.map")),end=app.indexOf("    btn.onclick=e=>",start);assert.ok(start>=0&&end>start);
+const ui="data:text/javascript;base64,"+Buffer.from(read("ui.js")).toString("base64");
 const construction=app.slice(start,end),W=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;
 before(async()=>{browser=await(W?webkit:chromium).launch(W?{}:{executablePath:process.env.CHROME_PATH});});
 after(async()=>browser?.close());
@@ -13,27 +14,31 @@ test(`History row reading aperture · ${width}×${height} ${scale}× ${dir}`,asy
   const p=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:"block"});t.after(()=>p.close());let attempted=0;
   await p.route("**/*",r=>{attempted++;return r.abort();});
   await p.setContent(`<!doctype html><html dir="${dir}"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}</style>${markup}`);
-  await p.evaluate(({construction,scale})=>{
+  await p.evaluate(async({construction,scale,ui})=>{
     const d=document.querySelector("#chat-history"),list=document.querySelector("#conversations");
-    const node=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;};
-    const historyRowMarks=new WeakMap(),make=new Function("node","row","title","elapsed","historyRowMarks","identity",construction+"return btn;");
+    const {node,authoredDisplayName,channelTitle}=await import(ui);
+    const historyRowMarks=new WeakMap(),make=new Function("node","row","title","elapsed","historyRowMarks","identity","authoredDisplayName","channelTitle",construction+"return btn;");
     const rows=[["Release review","Example!"],["Release review","اختبار!"],["مراجعة النتيجة","Example!"],["مراجعة النتيجة","اختبار!"]];
     for(const [index,[title,preview]] of rows.entries()){
-      const row={thread:"group:"+(index+1),preview,created_at:1,archived:true},identity=undefined,caption="# "+title;
-      const btn=make(node,row,caption,()=>"Just now",historyRowMarks,identity);
+      const row={thread:"group:"+(index+1),title,preview,created_at:1,archived:true},identity=undefined,caption="# "+title;
+      const btn=make(node,row,caption,()=>"Just now",historyRowMarks,identity,authoredDisplayName,channelTitle);
       if(historyRowMarks.get(btn)!==JSON.stringify([row,identity,caption]))throw Error("Missing exact History row projection mark");
       list.append(btn);
     }
     d.showModal();
     const all=[d,...d.querySelectorAll("*")].filter(el=>el instanceof HTMLElement),sizes=all.map(e=>parseFloat(getComputedStyle(e).fontSize));
     all.forEach((el,i)=>el.style.fontSize=sizes[i]*scale+"px");
-  },{construction,scale});
+  },{construction,scale,ui});
   const rows=p.locator("#conversations > [role=button].lineitem");assert.equal(await rows.count(),4);
   const measure=row=>row.evaluate(el=>{
     const d=el.closest("dialog"),copy=el.querySelector(".copy"),title=copy.querySelector("strong"),preview=copy.querySelector("small"),state=copy.querySelector(".chat-state"),stamp=el.lastElementChild;
+    function* textNodes(field){
+      const nodes=document.createTreeWalker(field,NodeFilter.SHOW_TEXT);
+      while(nodes.nextNode())yield nodes.currentNode;
+    }
     const r=new Range(),rect=e=>e.getBoundingClientRect().toJSON(),glyphs=e=>{
-      const n=e.firstChild,out=[];
-      for(const m of n.data.matchAll(/\S/gu)){r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);const q=r.getBoundingClientRect();
+      const out=[];
+      for(const n of textNodes(e))for(const m of n.data.matchAll(/\S/gu)){r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);const q=r.getBoundingClientRect();
         out.push({...q.toJSON(),hit:e.contains(document.elementFromPoint(q.x+q.width/2,q.y+q.height/2))});}
       return out;
     };
@@ -53,9 +58,8 @@ test(`History row reading aperture · ${width}×${height} ${scale}× ${dir}`,asy
         if(delta)d.scrollTop+=delta;
       }
       const initial={field:field.textContent,focus:document.activeElement===el,first:glyphs(field)[0],clip:clip()},all=[];
-      const text=field.firstChild;
       // The first glyph can remain readable while a later line is clipped.
-      for(const m of text.data.matchAll(/\S/gu)){
+      for(const text of textNodes(field))for(const m of text.data.matchAll(/\S/gu)){
         r.setStart(text,m.index);r.setEnd(text,m.index+m[0].length);
         let g=r.getBoundingClientRect();const bounds=clip();
         if(g.height<=bounds.bottom-bounds.top){

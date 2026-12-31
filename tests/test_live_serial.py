@@ -189,9 +189,14 @@ class Signed(IsolatedAsyncioTestCase):
 
     async def test_close_while_waiting_for_signed_read(self):
         self.hold = "events"
+        status = await asyncio.to_thread(self.grant.self_status)
         refresh = asyncio.create_task(self.relay.refresh_context())
         try:
             self.assertTrue(await asyncio.to_thread(self.entered.wait, 3))
+            # Private activity was sent before the signed read began.
+            opening = list(self.socket.sent)
+            self.assertTrue(all(e["type"] == "session.thinking.append" for e in opening))
+            self.assertEqual("".join(e["content"] for e in opening), status)
             self.socket.events.put_nowait(command())
             async with asyncio.timeout(2):
                 while "one" not in self.relay.pending:
@@ -203,7 +208,7 @@ class Signed(IsolatedAsyncioTestCase):
             self.release.set()
             await asyncio.wait_for(refresh,3)
         self.assertNotIn("tool",[k for k,_ in self.signed])
-        self.assertEqual(self.socket.sent,[dict(type="session.close")])
+        self.assertEqual(self.socket.sent, [*opening, dict(type="session.close")])
 
 
 class ReadFailure(IsolatedAsyncioTestCase):

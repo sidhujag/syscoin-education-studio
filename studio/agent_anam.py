@@ -529,6 +529,9 @@ class Conversation:
                          and row.get("call_id") in self.private_tools}
         private=set(private_outputs)
         pending={row["_chat_event"] for row in items if "_chat_event" in row}
+        # A fresh request also needs current authority for each earlier
+        # direct input that survived packing, including a shortened passage.
+        history={row["_chat_source"] for row in items if "_chat_source" in row}
         # Only the direct history groups that actually survived this
         # request's count/byte fit can deduplicate a linked quotation.
         presented={row.get("_chat_source",row.get("_chat_event")) for row in items
@@ -543,6 +546,7 @@ class Conversation:
             query=self.question
             try:
                 _,_,admit=await asyncio.to_thread(self.private_input_context,query,private|pending,
+                                                  **({"history":history} if history else {}),
                                                   **({"presented":presented} if presented else {}),
                                                   **({"outputs":private_outputs} if private else {}))
                 # A completed proof may wait on the event loop while the
@@ -563,6 +567,9 @@ class Conversation:
                    for row in items]
         if not self._reply_current(turn):
             return
+        if history:
+            # Keep the original call history intact. Filter this request only.
+            items=[row for row in items if "_chat_source" not in row or row["_chat_source"] in current]
         if pending:
             # A queued call update becomes ordinary call history only on
             # its first actual request. Keep local IDs out of model input.

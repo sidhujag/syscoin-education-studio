@@ -213,6 +213,48 @@ class ConversationIdentity(TestCase):
         self.assertEqual(surviving,[card for card in projection["reminders"] if card["kind"]=="observation"])
         self.assertNotIn(first,store.encode(surviving))
 
+    def test_signed_budget_keeps_current_and_preceding_call_inputs(self):
+        from types import MethodType, SimpleNamespace
+        from studio import agent_live, agent_live_sdk
+
+        first,second,source,_=self.exact
+        self.linked_report([source])
+        with self.agent.store() as db:
+            rows=attention.open_ids(db,self.agent,list(self.exact))
+            events={item["id"]:item["source_id"] for item in rows}
+            scope=rows[0]["scope"]
+        previous,current=events[first],events[second]
+        seat=dict(zip(("workspace","reference","member"),scope))
+        grant=SimpleNamespace(_agent=self.agent,_record=seat,_anam=None,context="private",
+            current=lambda db=None:True,ticket="test-signed-call",
+            _cfg=SimpleNamespace(live_route=practice.ROUTE,origin=self.origin))
+        for method in ("context_access","turn_reminders","source_snapshot"):
+            setattr(grant,method,MethodType(getattr(agent_live.Grant,method),grant))
+        relay=agent_live_sdk._Relay(grant,None,None,set(),"local")
+        relay._chat_inputs.update((first,second))
+        sent=[]
+        def exchange(request):
+            sent.append(wire._verify(self.device,b"request",request)["data"]["sources"]["events"])
+            event=previous if len(sent)==1 else current
+            stamp=agent_messages.event_body_stamp(scope,self.events[event-1])
+            result=dict(state="open",authorized=True,seconds=0,final=False,
+                        sources=dict(events={str(event):stamp},authored={},native=[]))
+            return wire._signed(self.signer,b"reply",dict(request=store.digest(request),
+                id=1,state="placed",member="reader",result=result))
+        exchange.studio_origin=self.origin
+        with (patch.object(agent_messages,"_EVENT_STAMP_LIMIT",2),
+              patch.object(agent_live,"_private_keys",return_value=()),
+              patch.object(wire,"https",return_value=exchange)):
+            _,_,initial=relay._renderer_context("",{previous},history=[previous])
+            self.assertEqual(initial()[1],{previous})
+            prompt,allowed,admit=relay._renderer_context("Inspect the crate",{current},history=[current])
+            self.assertEqual(admit(),(prompt,allowed))
+        self.assertEqual([sorted(ids) for ids in sent],[[previous],sorted([previous,current])])
+        self.assertEqual(allowed,{current})
+        self.assertIn(first,prompt)
+        self.assertNotIn("reflection:report",prompt)
+        self.assertEqual(prompt.count(agent_context.HISTORY_HINT),1)
+
     def test_cached_reflection_never_survives_a_denied_or_changed_parent(self):
         from types import MethodType, SimpleNamespace
         from studio import agent_call_memory, agent_live, agent_live_sdk
@@ -273,10 +315,11 @@ class ConversationIdentity(TestCase):
         from collections import deque
         from types import MethodType, SimpleNamespace
         from unittest.mock import AsyncMock
-        from studio import agent_anam, agent_live, agent_live_sdk
+        from studio import agent_anam, agent_call_memory, agent_live, agent_live_sdk
 
         text="Direct C: Inspect the crate. "+"C"*300
-        self.replay([dict(self.events[-1],id=5,at=1800000005,text=text)])
+        event=dict(self.events[-1],id=5,at=1800000005,text=text)
+        self.replay([event])
         first=next(row["id"] for row in self.agent.observations()["items"] if row["text"]==text)
         second=next(iter(self.exact))
         self.linked_report([first,second])
@@ -293,7 +336,7 @@ class ConversationIdentity(TestCase):
                 return SimpleNamespace(type="response.completed",
                     response=SimpleNamespace(id="synthetic",usage=None))
 
-        async def run(channel,count,size,expected,*,multipart=False,repeat=False,interleave=False):
+        async def run(channel,count,size,expected,*,multipart=False,repeat=False,interleave=False,lookup=None):
             grant=SimpleNamespace(_agent=self.agent,_cfg=SimpleNamespace(live_route=practice.ROUTE),
                 _record=seat,_anam=None,current=lambda db=None:True,
                 source_snapshot=lambda batch,checks:(verified,set()),context=channel,
@@ -339,8 +382,8 @@ class ConversationIdentity(TestCase):
                 links=[s["id"] for c in projection["reminders"] for s in c.get("sources",())]
                 self.assertEqual(first in links,not visible)
                 self.assertIn(second,links)
-            async def reply():
-                live.question="Inspect the crate"
+            async def reply(query="Inspect the crate"):
+                live.question=query
                 live._request=[dict(role="user",content=live.question)]
                 live._remember(live._request)
                 await live._reply(0)
@@ -370,6 +413,72 @@ class ConversationIdentity(TestCase):
                 await reply()
                 self.assertEqual(len(captured),1)
                 check(captured[0],expected)
+                if lookup:
+                    grant.observer_current=lambda:True
+                    for name in ("local_recall_allowed","local_recall","recall_current"):
+                        setattr(grant,name,MethodType(getattr(agent_live.Grant,name),grant))
+                    args=store.encode(dict(query="",cursor="",open=[lookup]))
+                    result=grant.local_recall(args)
+                    page=result["result"]
+                    self.assertEqual([row["id"] for row in page["items"]],[lookup])
+                    live.calls["open"]=(0,dict(type="function_call",name="local_recall",call_id="open",arguments=args))
+                    await live.send_current_tool(dict(type="response.item.create",item=dict(
+                        type="function_call_output",call_id="open",output=store.encode(page))))
+                    relay.remember_recall("open",page,result)
+                    # Only a still-present historical source or its lesson
+                    # needs the current limitation on the following request.
+                    with patch.dict(verified):
+                        del verified[first]
+                        notice=store.encode(agent_call_memory.unavailable([first]))
+                        for warn in (True,lookup!=second):
+                            await reply()
+                            self.assertIn(store.encode(page),[row.get("output") for row in captured[-1]["input"]])
+                            self.assertEqual(notice in captured[-1]["instructions"],warn)
+                    await reply()
+                    self.assertNotIn("corrected or withdrawn",captured[-1]["instructions"])
+                    # Evict just the direct row. The later lookup must survive
+                    # each question, even when its source is outside the read.
+                    for _ in range(live.history.maxlen-len(live.history)+1):
+                        await live.send(dict(type="session.thinking.append",content="Later context."))
+                    self.assertFalse(any("_chat_source" in row for group in live.history for row in group))
+                    scope=rows[0]["scope"]
+                    other=attention.qualify("studio_chat",5,[*scope[:-1],"other"],{})
+                    grant._cfg.origin=self.origin
+                    grant.ticket="fixture"
+                    def snapshot(batch,checks):
+                        if phase=="trimmed" and batch:
+                            raise wire.RequestTooLarge("Optional context does not fit")
+                        return agent_live.Grant.source_snapshot(grant,batch,checks)
+                    grant.source_snapshot=snapshot
+                    def exchange(request):
+                        wire._verify(self.device,b"request",request)
+                        self.assertEqual(request["action"],"voice")
+                        reads.append(request["data"]["sources"]["events"])
+                        events={"5":agent_messages.event_body_stamp(scope,event)} if phase=="restore" else {}
+                        result=dict(state="open",authorized=True,seconds=0,final=False,
+                                    sources=dict(events=events,authored={},native=[]))
+                        return wire._signed(self.signer,b"reply",dict(request=store.digest(request),id=1,
+                            state="placed",member="reader",result=result))
+                    exchange.studio_origin=self.origin
+                    checked=("lost","denied","restore","lost again","denied again")
+                    with patch.object(wire,"https",return_value=exchange):
+                        for phase in (*checked,"private","other scope","stale","trimmed"):
+                            reads=[]
+                            key=other if phase=="other scope" else first
+                            pins={key:"0"*64 if phase=="stale" else verified[first]}
+                            relay.renderer_context=None if phase=="private" else (text,{"studio_chat"},pins,pins)
+                            before=len(captured)
+                            await reply("Anything new?")
+                            request=captured[-1]
+                            self.assertEqual(len(captured),before+1)
+                            self.assertEqual(reads,[[5] if phase in checked else []])
+                            self.assertIn(store.encode(page),[row.get("output") for row in request["input"]])
+                            self.assertFalse(any(text in row.get("content","") for row in request["input"]))
+                            self.assertEqual(text in request["instructions"],phase=="restore")
+                            warn=phase in ("lost","lost again") or phase.startswith("denied") and lookup!=second
+                            with self.subTest(phase=phase):
+                                self.assertEqual(notice in request["instructions"],warn)
+                                self.assertEqual(request["instructions"].count("corrected or withdrawn"),int(warn))
                 if repeat:
                     before=pending.call_count
                     await reply()
@@ -393,6 +502,9 @@ class ConversationIdentity(TestCase):
                     asyncio.run(run(channel,95,8,False,multipart=True))
                 with self.subTest(channel=channel,repeat=True):
                     asyncio.run(run(channel,1,8,True,repeat=True))
+                for lookup in (first,"reflection:report",second):
+                    with self.subTest(channel=channel,lookup=lookup):
+                        asyncio.run(run(channel,16,8,True,lookup=lookup))
                 with self.subTest(channel=channel,interleave=True):
                     asyncio.run(run(channel,0,8,True,multipart=True,interleave=True))
         with self.agent.store() as db:
@@ -585,6 +697,10 @@ class ConversationIdentity(TestCase):
                 event_id=f"chat-{event}-end-"+"a"*32)
             updates=[dict(type="session.thinking.append",delegation_id=None,content=str(i)+"X"*size)
                      for i in range(count)]
+            if change=="switch":
+                item=self.events[-1]
+                other=attention.qualify("studio_chat",item["id"],rows[0]["scope"],{})
+                updates.insert(0,dict(direct,content=item["text"],event_id=f"chat-{item['id']}-end-"+"b"*32))
             if cache_first:
                 await relay.refresh_context()
             with self.assertRaises(StopAsyncIteration):
@@ -621,9 +737,9 @@ class ConversationIdentity(TestCase):
                                           text="Corrected status",supersedes=event)])
                     return result
                 live.private_input_context=qualified
-            async def reply():
-                live.question=""
-                live._request=[dict(role="user",content="What is happening?")]
+            async def reply(query=""):
+                live.question=query
+                live._request=[dict(role="user",content=query or "What is happening?")]
                 live._remember(live._request)
                 await live._reply(0)
             await reply()
@@ -635,6 +751,55 @@ class ConversationIdentity(TestCase):
             if sibling:
                 self.assertEqual(str(request).count(sibling),1)
                 self.assertNotIn("Corrected status",str(request))
+            if change=="switch":
+                # Each question evicts one direct message. The first loses
+                # authority just as it leaves the previous request's history.
+                for i in range(live.history.maxlen-len(live.history)):
+                    await live.send(dict(type="session.thinking.append",content=str(i)))
+                stamp=verified.pop(ident)
+                await reply("What changed?")
+                verified[ident]=stamp
+                self.assertNotIn(words,str(captured[-1]))
+                self.assertIn(store.encode(agent_call_memory.unavailable([ident])),captured[-1]["instructions"])
+                await reply("What changed?")
+                self.assertNotIn("corrected or withdrawn",captured[-1]["instructions"])
+                self.assertIn(ident,captured[-1]["instructions"])
+                self.assertIn(other,captured[-1]["instructions"])
+                # The sweep and the actual request disagree on which one was withdrawn.
+                stamp=verified.pop(ident)
+                await relay.refresh_context()
+                verified[ident]=stamp
+                stamp=verified.pop(other)
+                await reply("What changed?")
+                self.assertEqual(str(captured[-1]).count(words),1)
+                notice=agent_call_memory.unavailable([other])
+                self.assertIn(store.encode(notice),captured[-1]["instructions"])
+                await relay.refresh_context()
+                await reply("What changed?")
+                self.assertNotIn("corrected or withdrawn",captured[-1]["instructions"])
+                verified[other]=stamp
+            if change=="restore":
+                stamp=verified.pop(ident)
+                await relay.refresh_context()
+                await reply("What changed?")
+                self.assertNotIn(words,str(captured[-1]))
+                self.assertIn(ident,captured[-1]["instructions"])
+                verified[ident]=stamp
+                for refresh in (False,True):
+                    if refresh:
+                        await relay.refresh_context()
+                    await reply("What changed?")
+                    self.assertEqual(str(captured[-1]).count(words),1)
+                    self.assertNotIn("corrected or withdrawn",captured[-1]["instructions"])
+                verified.pop(ident)
+                await relay.refresh_context()
+                await reply("What changed?")
+                self.assertIn(ident,captured[-1]["instructions"])
+                for i in range(live.history.maxlen):
+                    await live.send(dict(type="session.thinking.append",content=str(i)))
+                await reply("What changed?")
+                self.assertNotIn(ident,captured[-1]["instructions"])
+                verified[ident]=stamp
             if withdraw:
                 self.agent.consume_observations([key],retain=False)
                 await relay.refresh_context()
@@ -650,6 +815,9 @@ class ConversationIdentity(TestCase):
         with patch.object(agent_live,"_private_keys",return_value=()), \
              patch.object(wire,"https",return_value=exchange):
             for channel in ("private","meet"):
+                with self.subTest(channel=channel,change="switch"):
+                    asyncio.run(run(channel,0,8,True,change="switch"))
+                asyncio.run(run(channel,0,8,True,change="restore"))
                 for count,size,visible in ((94,8,True),(95,8,False),(34,1775,True),(35,1775,False)):
                     with self.subTest(channel=channel,count=count,size=size):
                         asyncio.run(run(channel,count,size,visible))

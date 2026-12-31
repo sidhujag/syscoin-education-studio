@@ -3170,8 +3170,15 @@ function drawBriefing(next){
     btn.tabIndex=0;
     btn.dataset.thread=row.thread;
     historyRowMarks.set(btn,JSON.stringify([row,identity,title]));
-    copy.append(node("strong","",title),node("small","",row.preview||"New conversation"));
-    if(row.thread.startsWith("pair:"))copy.firstChild.prepend("↔ ");
+    const caption=node("strong","",title);
+    if(row.thread.startsWith("group:")&&authoredDisplayName(row.title||"")){
+      // A channel's authored punctuation and exact room marker are separate
+      // text runs, while the complete visible caption remains unchanged.
+      caption.replaceChildren(node("bdi","",channelTitle(row.title,row.thread.slice(6),"# ")));
+      if(identity){const exact=node("bdi","",identity);exact.dir="ltr";caption.append(" · ",exact);}
+    }
+    copy.append(caption,node("small","",row.preview||"New conversation"));
+    if(row.thread.startsWith("pair:"))caption.prepend("↔ ");
     for(const kind of ["stale","concluded","archived"]){
       if(row[kind])copy.append(node("span","chat-state "+kind,kind[0].toUpperCase()+kind.slice(1)));
     }

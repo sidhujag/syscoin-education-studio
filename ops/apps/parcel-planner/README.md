@@ -49,7 +49,7 @@ For Studio, use this server block inside a reviewed installation. Replace both p
     "views": {
       "compare_parcels": {
         "uri": "ui://parcel-planner/compare",
-        "sha256": "1890f25319cf7c3c670a8a1fbd667a5b7431e38590cfa8ad318c181e923bb834"
+        "sha256": "afe7d9b5bd90246c9c2c5130f18a978d8f7c4bbef29de3c4f17c106094d4df59"
       }
     }
   }

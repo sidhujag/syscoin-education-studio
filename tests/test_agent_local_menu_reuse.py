@@ -6,6 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_discovery, agent_iterative, agent_mission, agent_studio_turn, agent_synthesis
+from studio import cloud_services, org_peer_services
 from studio.agent import Agent
 from studio.agent_store import digest, encode
 
@@ -18,17 +19,50 @@ class StudioMenu(TestCase):
             agent_arrival.seed(db)
             db.execute("""UPDATE arrival_link SET workspace=?,reference=?,serial=10,id=1,
                 state='placed',origin='https://synthetic.invalid',member='worker'""",("a"*64,"b"*32))
-        service=dict(grant_id="grant-1",revision=1,target="target-1",available_micros=5,
-            remaining=100,connection="Synthetic service",operations=[])
-        inputs={}
-        for index in range(128):
-            op=dict(operation=f"read-{index}",max_micros=index%3)
-            service["operations"].append(op)
-            inputs[agent_studio_turn.service_key(service,op["operation"])]=dict(
-                arguments={"query":f"fixture {index}"},purpose="Check synthetic result",max_micros=4)
-        plan=dict(studio="services",after="page-1",grant="signed-fixture")
-        value=agent_studio_turn._compact(plan,dict(grant="signed-fixture",services=[service],after=""))
-        records=[dict(kind="services",plan=plan,value=value)]
+        # Build complete operation descriptors through the current catalogue,
+        # then use the actual signed-page projection and continuation cursor.
+        # Synthetic grants are exact integer IDs for those eight targets.
+        profiles=[];env={}
+        for c in range(8):
+            name=f"synthetic{c}"
+            paths={};allow={}
+            for index in range(16):
+                op=f"read-{index:02d}"
+                paths[f"/items/{index:02d}"]={"get":dict(operationId=op,
+                    parameters=[dict(name="query",required=True,**{"in":"query"},schema={"type":"string"})],
+                    responses={"200":{"description":"OK"}})}
+                allow[op]=dict(action="service_read",fields=["state"],max_micros=index%3)
+            profiles.append(dict(name=name,root="https://api.example.invalid/v1",auth="bearer",
+                spec=dict(openapi="3.1.1",info=dict(title=name,version="1"),paths=paths),allow=allow))
+            env[f"STUDIO_CONNECTION_{name.upper()}_KEY"]=f"synthetic-offline-fixture-{c}"
+        env["CLOUD_SERVICE_CONNECTIONS"]=json.dumps(profiles)
+        with patch.dict("os.environ",env,clear=True):
+            catalogue=list(cloud_services.catalogue().values())
+        self.assertEqual(len(catalogue),8)
+        services=[];inputs={}
+        for grant,service in enumerate(catalogue,1):
+            self.assertEqual(len(service["operations"]),16)
+            service=dict(service,grant_id=grant,revision=1,remaining=100,available_micros=5,
+                expires_at=1800003600,evidence="Synthetic approved result",remedy="Review the receipt.")
+            services.append(service)
+            for op in service["operations"]:
+                inputs[agent_studio_turn.service_key(service,op["operation"])]=dict(
+                    arguments={"query":f"fixture {grant} {op['operation']}"},
+                    purpose="Check synthetic result",max_micros=4)
+        seat=digest(["synthetic-seat","worker"]);deployment="synthetic-build"
+        records=[];pages=[];request={}
+        while True:
+            value=org_peer_services._page(services,seat,deployment,request)
+            plan=dict(studio="services",**request)
+            recorded=agent_studio_turn._compact(plan,value)
+            records.append(dict(kind="services",plan=plan,value=recorded));pages.append(recorded)
+            if not value["after"]:
+                break
+            self.assertRegex(value["after"],r"^[a-f0-9]{64}$")
+            request=dict(after=value["after"],grant=seat)
+        self.assertEqual(sum(len(s["operations"]) for page in pages for s in page["services"]),128)
+        expected=[(service,op) for page in reversed(pages) for service in page["services"]
+                  for op in service["operations"]][:30]
         row=dict(arguments=encode(dict(studio_inputs=inputs)))
         self.assertLess(len(row["arguments"].encode()),64000)
         with agent.store() as db:
@@ -39,17 +73,18 @@ class StudioMenu(TestCase):
             plans=[p for p in menu.values() if p["studio"]=="service_preview"]
             self.assertEqual(len(menu),32)
             self.assertEqual(len(plans),30)
-            for index,p in enumerate(plans):
-                self.assertEqual(p["request"],dict(grant="signed-fixture",grant_id="grant-1",
-                    revision=1,target="target-1",method=f"read-{index}",
-                    arguments={"query":f"fixture {index}"},purpose="Check synthetic result"))
+            for p,(service,op) in zip(plans,expected,strict=True):
+                self.assertEqual(p["request"],dict(grant=seat,grant_id=service["grant_id"],
+                    revision=1,target=service["target"],method=op["operation"],
+                    arguments={"query":f"fixture {service['grant_id']} {op['operation']}"},
+                    purpose="Check synthetic result"))
                 self.assertEqual(p["max_micros"],4)
             # Mutation of a returned local dictionary must not alter the
             # immutable goal arguments or a later independently built menu.
             plans[0]["request"]["arguments"]["query"]="changed output"
             fresh=agent_studio_turn.menu(db,row,config,records)
             actual=next(p for p in fresh.values() if p["studio"]=="service_preview")
-            self.assertEqual(actual["request"]["arguments"],{"query":"fixture 0"})
+            self.assertEqual(actual["request"]["arguments"],{"query":f"fixture {expected[0][0]['grant_id']} {expected[0][1]['operation']}"})
             empty=agent_studio_turn.menu(db,dict(arguments='{"studio_inputs":{}}'),config,records)
             self.assertFalse(any(p["studio"]=="service_preview" for p in empty.values()))
             with patch.object(agent_studio_turn,"_typed",wraps=agent_studio_turn._typed) as parsed:
@@ -123,13 +158,23 @@ class MissionHistory(TestCase):
             participants={"worker":["parent","child"]},reviewers={"reviewer":["parent","child"]},
             requires={"child":["parent"]})
         Offer=agent_mission.Offer
-        parent=Offer("worker","parent","current-parent",1,"Current synthetic parent")
+        def complete(offer):
+            selected=mission.select([offer],version=mission.inspect()["version"])
+            self.assertIsNotNone(selected)
+            self.assertTrue(mission.begin(selected["operation"]))
+            return mission.finish(selected["operation"],reviewer="reviewer",outcome="verified",
+                evidence=digest(selected),note="Synthetic independently checked result.",calls=1,peak=1,elapsed_ms=1)
+        retired=complete(Offer("worker","parent","retired-parent",1,"Earlier synthetic parent"))
+        old_child=complete(Offer("worker","child","method-0",1,"Earlier synthetic child"))
+        self.assertEqual(old_child["inputs"],{"parent":retired["operation"]})
+        self.assertEqual(set(mission.withdraw(retired["operation"],"Earlier result corrected.")),
+            {retired["operation"],old_child["operation"]})
+        parent=complete(Offer("worker","parent","current-parent",1,"Current synthetic parent"))
         with agent.store(write=True) as db:
             plan=mission._load(db)
-            plan["jobs"]=[dict(parent.record(),inputs={},state="verified",operation="current-parent",measured_peak=1)]
-            for i in range(400):
+            for i in range(1,400):
                 old=Offer("worker","child",f"method-{i}",1,"Retained synthetic report")
-                plan["jobs"].append(dict(old.record(),inputs={"parent":"current-parent" if i else "retired-parent"},
+                plan["jobs"].append(dict(old.record(),inputs={"parent":parent["operation"]},
                     state=("withdrawn","rejected","inconclusive")[i%3],operation=f"old-{i}",measured_peak=1))
             mission._save(db,plan)
         version=mission.inspect()["version"]
@@ -150,12 +195,12 @@ class MissionHistory(TestCase):
             selected=mission.select(offers,version=version)
         self.assertLess(count,1000)
         self.assertEqual((selected["member"],selected["method"],selected["inputs"]),
-            ("worker","method-0",{"parent":"current-parent"}))
+            ("worker","method-0",{"parent":parent["operation"]}))
         after=mission.inspect()
         self.assertEqual(after["jobs"][:-1],previous)
         self.assertEqual(len(after["considered"]),30)
         self.assertTrue(all(row["disposition"]=="declined" for row in after["considered"]))
-        self.assertEqual(after["available"],598)
+        self.assertEqual(after["available"],597)
         self.assertEqual(after["active"],selected)
         with self.assertRaises(ValueError):
             mission.select(offers,version=version)

@@ -109,7 +109,7 @@ def _sample(db, slot, rev, info, now, result, *, probe=None):
     return accepted
 
 
-def edit(service, data, *, authorize=None):
+def edit(service, data, *, authorize=None, authorize_commit=None):
     from . import cloud_ssh
     slot,action,rev=(data.get(k) for k in ("slot","action","revision"))
     expected={"slot","action","revision"}
@@ -161,6 +161,8 @@ def edit(service, data, *, authorize=None):
             _sample(db,slot,rev+1,info,now,result)
         response={**vault._report(service,pg,cipher),"selected":slot}
         vault._authorize(authorize)
+        if authorize_commit is not None and not authorize_commit(pg):
+            raise PermissionError("Confirm your current owner session.")
         return response
 
 

@@ -120,7 +120,7 @@ class OperatorOnly(TestCase):
                 self.assertTrue(result["private_transcript"])
                 send.assert_called_once()
             forged=dict(id="speech",role="user",text="Never persist this private line.",**{"from":0,"to":500})
-            with patch.object(org_spoken,"write",side_effect=AssertionError("No transcript")):
+            with patch("studio.org_chat.history",side_effect=AssertionError("No prior DM replay")):
                 with self.assertRaises(ValueError):
                     voice.route(self.service,dict(action="update",ticket=ticket,payload=json.dumps(dict(lines=[forged],seconds=7))))
             voice.end(self.service,ticket)
@@ -128,7 +128,7 @@ class OperatorOnly(TestCase):
                 call=db.execute("SELECT * FROM org_calls WHERE ticket=%s",(ticket,)).fetchone()
                 self.assertTrue(access.operator_call(db,call) and access.private_transcript(db,call))
                 self.assertIsNone(call["live_seconds"])
-                self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
+                self.assertFalse(db.table_exists("org_spoken"))
             self.assertEqual(agent_arrival.call(self.agent,"voice",dict(ticket=ticket),self.exchange)["result"],
                              dict(state="ended",seconds=None,final=False))
             self.consent(False)
@@ -217,4 +217,4 @@ class OperatorOnly(TestCase):
         self.assertEqual(leaves,["/bot_synthetic/leave"])
         with self.db() as db:
             self.assertEqual(tuple(db.execute("SELECT status,live_seconds,usage_final FROM org_calls").fetchone()),("ended",7,1))
-            self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
+            self.assertFalse(db.table_exists("org_spoken"))

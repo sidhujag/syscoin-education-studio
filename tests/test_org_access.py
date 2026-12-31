@@ -44,7 +44,7 @@ class MemberAccess(TestCase):
 
     def test_private_context_guard_for_retained_records(self):
         self.assertTrue(org_access.private({}))
-        self.assertTrue(org_access.private({"voice_request":{"source":"Studio call"}}))
+        self.assertFalse(org_access.private({"voice_request":{"source":"Studio call"}}))
         for context in ({"group_request":{"posts":[1]}},{"huddle":{}},{"simulation":True},
                         {"decision_request":{"id":1}},{"voice_request":{"source":"Meet"}},
                         {"team_result":{}}, {"reading_project":1}):

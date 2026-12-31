@@ -281,18 +281,17 @@ class VoiceMail(TestCase):
         self.assertEqual(queued["saved"],0)
         self.assertNotIn("message_id",queued)
         with self.p.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
+            self.assertFalse(db.table_exists("org_spoken"))
         explicit=self.worker.ask(question)
         from studio import agent_messages
         msg,=[m for m in agent_messages.poll(self.f.a,self.p.exchange)["result"]["messages"] if m["id"]==explicit]
         self.assertNotIn("reply_card",msg)
-        typed=voice.process(self.service,ticket,{})
-        self.assertIn(question,str(typed["events"]))
+        self.assertIn(question,str(msg))
         row = self.reply(answer, lesson="Check Balsam before signing off.")
         self.assertEqual(row["answers"], [explicit])
-        update = voice.process(self.service, ticket, dict(through=typed["through"]))
-        self.assertIn(answer,str(update["events"]))
-        self.assertFalse(voice.process(self.service,ticket,dict(through=update["through"]))["events"])
+        update = voice.process(self.service,ticket,{},status_only=True)
+        self.assertEqual(update["events"],[])
+        self.assertNotIn(answer,str(update))
         self.assertIn("Balsam", str(self.f.a.reflections()))
         self.check_separate(profile, queued, update)
         self.assertEqual(len(self.f.runs()), 1)
@@ -545,7 +544,7 @@ class VoiceMail(TestCase):
         self.assertNotIn(heard["text"], str(self.frames))
         self.assertEqual(self.model.call_count, 1)
         with self.p.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
+            self.assertFalse(db.table_exists("org_spoken"))
             self.assertFalse(db.table_exists("org_meet_speech_replies"))
             anchors = org_agent_history.anchors(db, self.p.now, self.actor, answer["id"], [answer["id"]])
             self.assertNotIn(heard["text"], str(anchors))
@@ -912,5 +911,5 @@ class VoiceMail(TestCase):
         self.assertTrue(self.frames[1]["content"].endswith(response))
         self.assertNotIn(speech,str((self.frames,self.chat(),self.p.sent)))
         with self.p.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
+            self.assertFalse(db.table_exists("org_spoken"))
             self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE body=%s",(speech,)).fetchone())

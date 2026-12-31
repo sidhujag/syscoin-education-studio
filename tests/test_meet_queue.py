@@ -458,9 +458,8 @@ class GuidanceTiming(IsolatedAsyncioTestCase):
         self.assertEqual(len(self.frames),1)
         self.assertIn(REQUEST,self.frames[0]["content"])
         self.assertEqual(self.q.deliveries(),{message:"received"})
-        self.assertEqual(self.q.f.one("SELECT dm_cursor FROM org_calls WHERE ticket=%s",self.visit.ticket)[0],message)
-        self.assertFalse(any("SELECT id,dm_cursor FROM org_calls" in q for q in statements))
-        self.assertFalse(self.q.f.rows("SELECT 1 FROM org_spoken"))
+        self.assertFalse(any("UPDATE org_calls SET dm_cursor" in q for q in statements))
+        self.assertFalse(self.q.f.rows("SELECT 1 WHERE to_regclass('org_spoken') IS NOT NULL"))
 
     async def test_correction_after_claim_follows_original_as_private_context(self):
         message=self.q.send()

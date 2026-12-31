@@ -57,8 +57,7 @@ class Recall(TestCase):
         self.assertEqual(self.requests(),[])
         self.assertNotIn("sources",self.call.wire[-1])
         with self.f.db() as db:
-            if db.table_exists("org_voice_reminders"):
-                self.assertFalse(db.execute("SELECT * FROM org_voice_reminders").fetchone())
+            self.assertFalse(db.table_exists("org_voice_reminders"))
         return instructions
 
     def test_owner_reflection_stays_local_and_only_profile_opens_private_call(self):
@@ -87,9 +86,8 @@ class Recall(TestCase):
         event=self.teach()
         self.ask("Use Cherry for the compiler instead.",reply_to=event)
         self.ask("Please discuss compiler testing.")
-        with patch.object(gateway,"_witness",side_effect=AssertionError("No private central source lookup")) as lookup:
-            self.assertIn(self.call.secret,self.private_start())
-        lookup.assert_not_called()
+        self.assertIn(self.call.secret,self.private_start())
+        self.assertEqual(self.requests(),[])
 
     def test_shared_work_paused_does_not_export_reminders_or_disable_private_audio(self):
         self.teach()
@@ -104,16 +102,11 @@ class Recall(TestCase):
             return self.call.sdk.create.return_value
         self.call.sdk.create.side_effect=create
         self.assertIn(self.call.secret,self.private_start())
-        events=cloud_voice.process(self.call.service,voice.TICKET,{})["events"]
-        self.assertIn("Mountain routes",str(events))
-        self.assertNotIn(LESSON,str(events))
-
-    def test_lookup_count_and_positive_integer_limits(self):
-        self.teach()
-        with self.f.db() as db:
-            for ids in [[], [True], [1]*2, list(range(1,9)), ["1"], [2**63]]:
-                with self.subTest(ids=ids), self.assertRaises(ValueError):
-                    gateway._witness(db,self.call.clock,"coordinator",ids)
+        from studio import agent_messages
+        page=agent_messages.events(self.f.agent,self.f.send,after=0)
+        self.assertIn("Mountain routes",str(page["events"]))
+        self.assertNotIn(LESSON,str(page))
+        self.assertEqual(cloud_voice.process(self.call.service,voice.TICKET,{},status_only=True)["events"],[])
 
     def owner_label(self):
         return dict(type="message",role="user",content=[dict(type="input_text",
@@ -204,8 +197,7 @@ class SourceTiming(TestCase):
         self.assertIn('"audience":"direct"',observations)
         self.assertNotIn("sources",self.call.wire[-1])
         with self.r.f.db() as db:
-            if db.table_exists("org_voice_reminders"):
-                self.assertFalse(db.execute("SELECT * FROM org_voice_reminders").fetchone())
+            self.assertFalse(db.table_exists("org_voice_reminders"))
         status=cloud_voice.process(self.call.service,voice.TICKET,{"tools":[],"responses":[]},status_only=True)
         self.assertEqual(status["events"],[])  # Actual browser path never receives raw DMs.
         self.assertNotIn("Magnolia",str(status))

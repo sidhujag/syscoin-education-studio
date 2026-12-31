@@ -1357,7 +1357,7 @@ async def visit(service, api, lobby, invite, floor, *, authorize=None):
                         from .cloud_captions import Captions
                         from .cloud_meet_presence import Attendance
                         owner=Attendance()
-                        speakers=Captions(api,bot,int(time.time()*1000),transient=True)
+                        speakers=Captions(api,bot,int(time.time()*1000))
                         guidance.organizer=lambda:(speakers.present(floor.organizer(invite))
                             if speakers.watermark and 0<=time.time()*1000-speakers.watermark<5000 else "")
                     reconciled=0

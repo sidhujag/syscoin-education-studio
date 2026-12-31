@@ -98,7 +98,7 @@ def suggestion(db,page,before):
     if before or not page["items"] or page["thread"].startswith("pair:"):
         return {}
     last=page["items"][-1]
-    if (last.get("held") or last["member_id"]=="owner" or not db.table_exists("org_chat_suggestions")):
+    if last["member_id"]=="owner" or not db.table_exists("org_chat_suggestions"):
         return {}
     row=db.execute("SELECT question FROM org_chat_suggestions WHERE report=%s",(last["id"],)).fetchone()
     return {"follow_up":row[0]} if row else {}
@@ -201,10 +201,9 @@ def inbox(db,now):
             AND CASE WHEN starts_with(l.thread,'group:')
                 THEN CASE WHEN q.member_id='owner' THEN TRUE ELSE strpos(lower(e.body COLLATE "C"),'@owner')>0 END
                 ELSE l.thread='dm:'||e.member_id END"""))
-    hidden=_held(db,now,[row["id"] for row in rows]) if rows else set()
     threads={}
     for key,event,sender,mention in rows:
-        if event in hidden or (mention is not None and not owner_tag(mention)):
+        if mention is not None and not owner_tag(mention):
             continue
         prior=threads.get(key)
         if not prior or event>prior["id"]:
@@ -245,11 +244,6 @@ def seen(db, data):
     return {"through":key}
 
 
-def _held(db, now, ids):
-    from . import org_voice_followup
-    return org_voice_followup.hidden(db, now, tuple(ids))
-
-
 def index(db, now, *, kind="", page=1):
     """Include quiet and brand-new groups, regardless of other threads' activity."""
     if kind not in ("","dm","pair","group","stale","archived"):
@@ -283,27 +277,20 @@ def index(db, now, *, kind="", page=1):
     start=(page-1)*per_page
     more=len(items)>start+per_page
     items=items[start:start+per_page]
-    # Count after paging. A correction can hide an older unread message even
-    # when the latest preview in the same thread is still current.
+    # Count only the selected page. Return one count per conversation.
     page_items={row["thread"]:row for row in items}
-    pending=dict(db.execute("""WITH threads(thread) AS (SELECT unnest(%s::text[]) COLLATE "C")
-        SELECT l.event_id,l.thread"""+_UNREAD+"""
+    for thread,count in db.execute("""WITH threads(thread) AS (SELECT unnest(%s::text[]) COLLATE "C")
+        SELECT l.thread,count(*)"""+_UNREAD+"""
         WHERE e.member_id!='owner'
           AND NOT EXISTS (SELECT 1 FROM org_decision_queue d WHERE d.event_id=e.id
-              AND d.action IN ('escalate','direct'))""",(list(page_items),)))
-    hidden=_held(db,now,{i["last"] for i in items if i["last"]}.union(pending))
-    for event_id,thread in pending.items():
-        if event_id not in hidden:
-            page_items[thread]["unread"]+=1
-    # Read text only for the selected, still-visible heads in this same
-    # snapshot. The placeholder above retains the existing packet order.
-    wanted=[item["last"] for item in items if item["last"] and item["last"] not in hidden]
+              AND d.action IN ('escalate','direct'))
+        GROUP BY l.thread""",(list(page_items),)):
+        page_items[thread]["unread"]=count
+    wanted=[item["last"] for item in items if item["last"]]
     previews=dict(db.execute("""SELECT id,substr(body,1,140) FROM org_events
         WHERE id=ANY(%s::bigint[])""",(wanted,))) if wanted else {}
     for item in items:
-        if item["last"] in hidden:
-            item["preview"]="Source on hold"
-        elif item["last"] in previews:
+        if item["last"] in previews:
             item["preview"]=previews[item["last"]]
     retired = [dict(r) for r in db.execute("SELECT id,name FROM org_members WHERE active=0 ORDER BY ordinal")]
     return {"items":items,"retired":retired,"more":more,**counts}
@@ -323,8 +310,8 @@ def reply_target(db, now, thread, data):
     if "reply_to" not in data:
         return None
     target = store.integer(data["reply_to"],1,2**63-1,"message")
-    if (not db.execute("SELECT 1 FROM org_chat_log WHERE thread=%s AND event_id=%s",
-                       (thread,target)).fetchone() or _held(db,now,[target])):
+    if not db.execute("SELECT 1 FROM org_chat_log WHERE thread=%s AND event_id=%s",
+                      (thread,target)).fetchone():
         raise store.Conflict("Reopen the conversation to choose an available message.")
     return target
 
@@ -336,36 +323,22 @@ def empty_or(table, predicate):
 
 def replay_filter(db, *, guard_empty=False):
     """SQL for model-facing events e, matching exact recorded sources, not message wording."""
-    tables={name for name in ("org_private_exchanges","org_voice_followups") if db.table_exists(name)}
-    def allowed(table, condition):
-        return " AND "+(empty_or(table,condition) if guard_empty else condition)
-    extra=""
-    if "org_private_exchanges" in tables:
-        extra+=allowed("org_private_exchanges","e.id NOT IN (SELECT event FROM org_private_exchanges)")
-    if "org_voice_followups" in tables:
-        # A voice request can span several fragments. Losing any one of
-        # them retires both the copied question and its actual answers.
-        extra+=allowed("org_voice_followups","""NOT EXISTS (SELECT 1 FROM org_voice_followups f
-            JOIN org_notes n ON n.id=f.note WHERE f.message IN (
-                SELECT e.id UNION ALL SELECT message FROM org_chat_answers WHERE report=e.id)
-            AND (n.withdrawn_at IS NOT NULL OR n.superseded_by IS NOT NULL))""")
-    return extra
+    if not db.table_exists("org_private_exchanges"):
+        return ""
+    allowed="e.id NOT IN (SELECT event FROM org_private_exchanges)"
+    return " AND "+(empty_or("org_private_exchanges",allowed) if guard_empty else allowed)
 
 
-def _quotes(db, now, thread, targets):
-    """Resolve quotes from their source so a hold also removes any quoted text."""
+def _quotes(db, thread, targets):
+    """Resolve each quote within the current conversation."""
     if not targets:
         return {}
-    hidden = _held(db,now,targets)
     return {r["id"]:dict(r) for r in db.execute("""SELECT e.id,e.member_id,substr(e.body,1,260) AS body
            FROM unnest(%s::bigint[]) k(id)
            CROSS JOIN LATERAL (SELECT id,member_id,body FROM org_events WHERE id=k.id LIMIT 1) e
            CROSS JOIN LATERAL (SELECT thread FROM org_chat_log WHERE event_id=k.id LIMIT 1) l
            WHERE l.thread=%s""",
-           (sorted(targets),thread)) if r["id"] not in hidden}
-
-
-_HELD_BODY = "This message is awaiting source review."
+           (sorted(targets),thread))}
 
 
 def history(db, now, thread, before=None, *, owner=False, root=None, owner_display=None):
@@ -418,23 +391,18 @@ def history(db, now, thread, before=None, *, owner=False, root=None, owner_displ
         changes=[] if head else _changes(db,meta["id"],first,before)+org_groups.markers(db,meta["id"],first,before)
         meta["changes"]=sorted(changes,key=lambda c:(c["after_event"],c["revision"],c["created_at"]))
     displayed = items + [head] if head else items
-    held = _held(db,now,[i["id"] for i in displayed])
     for item in displayed:
         item["answers"] = [int(i) for i in item["answers"].split(",")] if item["answers"] else []
-        if item["id"] in held:
-            item.update(title="Source on hold",body=_HELD_BODY,work_id=None,held=True)
-        elif meta:
+        if meta:
             if item["title"]==original:
                 item["title"]=meta["title"]
             else:
                 item["subject"]=item["title"]
     if parts[0]=="dm":
-        from . import org_voice_followup
-        org_voice_followup.annotate(db, items)
         # A decision may itself be the DM answer. Keep the actionable question
         # intact and display any linked delivery failure on that same bubble.
         decisions={i["id"]:i for i in items if i["kind"] in ("owner","delegate")
-                   and i["answers"] and not i.get("held")}
+                   and i["answers"]}
         if decisions:
             failures={}
             for key,reason in db.execute("""SELECT reply_to,body FROM org_events
@@ -444,11 +412,11 @@ def history(db, now, thread, before=None, *, owner=False, root=None, owner_displ
                 failures.setdefault(key,[]).append(reason)
             for key,reasons in failures.items():
                 decisions[key]["body"]+="\n\nI couldn't deliver every message. "+" ".join(dict.fromkeys(reasons))
-    targets = {i["id"]:i["reply_to"] or max(i["answers"],default=None) for i in displayed if not i.get("held")}
+    targets = {i["id"]:i["reply_to"] or max(i["answers"],default=None) for i in displayed}
     previews = discussions.attach(displayed) if discussions else set()
-    quotes = _quotes(db,now,thread,{v for v in targets.values() if v} | previews)
+    quotes = _quotes(db,thread,{v for v in targets.values() if v} | previews)
     for key in previews:
-        discussions.info[key]["body"] = quotes[key]["body"][:150] if key in quotes else _HELD_BODY
+        discussions.info[key]["body"] = quotes[key]["body"][:150] if key in quotes else "Message unavailable."
     for item in displayed:
         if quote := quotes.get(targets.get(item["id"])):
             item["reply"] = quote

@@ -12,8 +12,8 @@ MEET_ATTENDANCE_FIELDS=("attend","My Meet attendance",
 MEET_ATTENDANCE_REVISION="1"
 MEET_ATTENDANCE_REQUIRED=("reference","intent")
 MEET_VISIT_FIELDS=("my_visit","My Meet invitation and visit",
-    "Check your own current invitation, choices and eligible speech references.")
-MEET_VISIT_REVISION="1"
+    "Check your current invitation, connection and attendance choices.")
+MEET_VISIT_REVISION="2"
 
 
 def meet_attendance_inputs():
@@ -110,7 +110,6 @@ HINT_BYTES = 400
 # Check before attach, per UTF-8 fragment, and after all acknowledgements.
 # A split code point can leave up to three trailing bytes for the next frame.
 BACKGROUND_CHECKS = 3 + MAX_BACKGROUND // (HINT_BYTES - 3)
-RECALL = b"operator-live-recall"
 MAX_FRAME = 2 * 1024 * 1024
 _UNAVAILABLE = "The operator's Live connection is unavailable."
 

@@ -71,8 +71,7 @@ class Standing(TestCase):
             with p.db() as db:
                 self.assertEqual(db.execute('SELECT count(*) FROM org_members WHERE active=1').fetchone()[0], 5)
                 self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE sponsor!=''").fetchone()[0], 0)
-                if db.table_exists("org_turns"):
-                    self.assertEqual(db.execute('SELECT count(*) FROM org_turns').fetchone()[0], 0)
+                self.assertFalse(db.table_exists("org_turns"))
             author=clients["Author"]
             item=author.publish(need(),grant=g["Author"],operation="work-intent")["id"]
             output=author.publish(method(item),grant=g["Author"],operation="work-output")["id"]
@@ -130,8 +129,7 @@ class Standing(TestCase):
             with p.db() as db:
                 old=org_standing.view(db,members["Author"],p.now).get("work")
                 self.assertTrue(not old or old['approved'] == 0)
-                if db.table_exists("org_turns"):
-                    self.assertEqual(db.execute('SELECT count(*) FROM org_turns').fetchone()[0], 0)
+                self.assertFalse(db.table_exists("org_turns"))
                 self.assertFalse(unvalidated_fks(db))
 
     def test_legacy_hosted_members_never_qualify_as_other_operator_groups(self):

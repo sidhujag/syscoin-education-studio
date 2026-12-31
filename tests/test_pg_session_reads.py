@@ -54,18 +54,18 @@ class SessionReads(TestCase):
         def observed(db, key):
             modes.append(db.autocommit)
             return read(db, key)
-        def budget():
+        def version():
             reply = self.service.handle("snapshot",{},self.token,None,"")
             self.assertEqual(reply.status_code,200)
-            return json.loads(reply.body)["usage"]["budget"]
+            return json.loads(reply.body)["version"]
         with patch.object(self.auth, "_session", side_effect=observed):
             self.assertIsNotNone(self.auth.validate(self.token))
-            initial = budget()
+            initial = version()
             with self.assertRaisesRegex(RuntimeError, "rollback"):
                 with self.pool.connection():
                     with org_store.database(self.service.swarm.db_path, write=True) as db:
-                        db.execute("UPDATE org_control SET budget=%s", (initial+1,))
-                    self.assertEqual(budget(),initial+1)
+                        db.execute("UPDATE org_control SET version=%s", (initial+1,))
+                    self.assertEqual(version(),initial+1)
                     raise RuntimeError("rollback")
-            self.assertEqual(budget(),initial)
+            self.assertEqual(version(),initial)
             self.assertEqual(modes,[True,False,False,False])

@@ -10183,24 +10183,24 @@ for(const width of [320,1180]){
     const {p,inspect,click,posts}=await learningPage(t,width,"activity",board=>{
       const objective="goal:"+"a".repeat(32);
       board.objectives=[{objective,current:true,attempts:1,charges:1,inputs:6,outputs:1,unknown:0,
-        reported_micros:701,outcomes:0,per_outcome_micros:null,kinds:{ordinary:1}}];
-      board.confirmed_usage=[{objective,member:"eng",usage_ref:"turn:12",cost_micros:701,started:1800000000}];
+        reported_micros:701,outcomes:0,per_outcome_micros:null,kinds:{voice:1}}];
+      board.confirmed_usage=[{objective,member:"eng",usage_ref:"voice:12",cost_micros:701,started:1800000000}];
     });
     await inspect("Cost by objective");await inspect("Recent confirmed charges");
     const text=await p.innerText("#experiments");
     assert.match(text,/References for experiment invoices/);
     assert.match(text,/To use an existing charge in an experiment/);
-    assert.ok(text.includes("usage:turn:12")&&text.includes("$0.000701"));
+    assert.ok(text.includes("usage:voice:12")&&text.includes("$0.000701"));
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await inspect("Faster first transfer");await inspect("Add observation");await inspect("Shared invoice");
     await p.fill("[name=numerator]","3");await p.fill("[name=denominator]","4");
     await p.fill("[name=source_ref]","cross-reference");
-    await p.fill("[name=cost]","0.000701");await p.fill("[name=expense_ref]","usage:turn:12");
+    await p.fill("[name=cost]","0.000701");await p.fill("[name=expense_ref]","usage:voice:12");
     p.once("dialog",d=>d.accept());
     await click('#experiments button:text-is("Record observation")');
     await p.getByText(/Observation recorded/).waitFor();
     assert.equal(posts.length,1);
-    assert.equal(posts[0].body.expense_ref,"usage:turn:12");
+    assert.equal(posts[0].body.expense_ref,"usage:voice:12");
     assert.equal(posts[0].body.cost_micros,701);
   });
   test("Objective costs · late invoice confirms a formerly blank observation "+width,async t=>{
@@ -10236,15 +10236,15 @@ for(const width of [320,1180]){
     const {p,inspect,click,posts,data,handlers}=await learningPage(t,width,"activity",board=>{
       const objective="goal:"+"a".repeat(32);
       board.objectives=[{objective,current:true,attempts:51,charges:51,unknown:51,inputs:51,outputs:51,
-        reported_micros:null,outcomes:0,per_outcome_micros:null,kinds:{ordinary:51}}];
-      board.unpriced=Array.from({length:50},(_,i)=>({objective,member:"eng",usage_ref:"turn:"+(i+2),kind:"ordinary"}));
+        reported_micros:null,outcomes:0,per_outcome_micros:null,kinds:{voice:51}}];
+      board.unpriced=Array.from({length:50},(_,i)=>({objective,member:"eng",usage_ref:"voice:"+(i+2),kind:"voice"}));
     });
     await inspect("Cost by objective");await inspect("Record a missing price");
-    await p.fill("[name=earlier_usage]","turn:1");await p.fill("[name=receipt_cost]","0");
+    await p.fill("[name=earlier_usage]","voice:1");await p.fill("[name=receipt_cost]","0");
     p.once("dialog",d=>d.accept());
-    handlers.learning_action=b=>({...data,request_id:b.request_id,result:{usage_ref:"turn:1",cost_micros:0}});
-    await click('#experiments button:text-is("Confirm price")');await p.getByText(/Recorded .*turn:1/).waitFor();
-    assert.equal(posts[0].body.usage_ref,"turn:1");
+    handlers.learning_action=b=>({...data,request_id:b.request_id,result:{usage_ref:"voice:1",cost_micros:0}});
+    await click('#experiments button:text-is("Confirm price")');await p.getByText(/Recorded .*voice:1/).waitFor();
+    assert.equal(posts[0].body.usage_ref,"voice:1");
     assert.equal(posts[0].body.cost_micros,0);
   });
   test("Objective costs · unknown usage, late receipt and lost acknowledgment "+width,async t=>{
@@ -10252,29 +10252,29 @@ for(const width of [320,1180]){
       const objective="goal:"+"f".repeat(32);
       board.objectives=[{objective,current:true,attempts:4,failed:1,pending:0,charges:4,
         reported_micros:1250000,unknown:1,inputs:258,outputs:71,outcomes:2,
-        per_outcome_micros:null,kinds:{ordinary:2,helper:1,studies:1}}];
-      board.unpriced=[{objective,member:"eng",usage_ref:"turn:12",kind:"helper"}];
+        per_outcome_micros:null,kinds:{ordinary:2,voice:1,studies:1}}];
+      board.unpriced=[{objective,member:"eng",usage_ref:"voice:12",kind:"voice"}];
     });
     await inspect("Cost by objective");await inspect("Current objective");await inspect("Record a missing price");
     const text=await p.innerText("#experiments");
     assert.ok(text.includes("Unknown per verified result")&&text.includes("258 in · 71 out"));
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-    await p.selectOption("[name=usage_ref]","turn:12");await p.fill("[name=receipt_cost]","0.000001");
+    await p.selectOption("[name=usage_ref]","voice:12");await p.fill("[name=receipt_cost]","0.000001");
     p.on("dialog",d=>d.accept());
     handlers.learning_action=b=>{
       Object.assign(data.objectives[0],{reported_micros:1250001,unknown:0,per_outcome_micros:625001});
       data.unpriced=[];
       return posts.length===1?"drop":{...data,request_id:b.request_id,
-        result:{usage_ref:"turn:12",cost_micros:1}};
+        result:{usage_ref:"voice:12",cost_micros:1}};
     };
     await click('#experiments button:text-is("Confirm price")');await p.getByText(/No confirmation/).waitFor();
     await click('#experiments button:text-is("Retry same request")');
-    await p.getByText(/Recorded .*turn:12/).waitFor();
+    await p.getByText(/Recorded .*voice:12/).waitFor();
     await inspect("Cost by objective");
     assert.match(await p.innerText("#experiments"),/\$0\.625001 per verified result/);
     assert.equal(await p.locator("[name=usage_ref]").count(),0);
     assert.deepEqual(posts,[posts[0],posts[0]]);
-    assert.deepEqual(posts[0].body,{action:"cost_receipt",usage_ref:"turn:12",cost_micros:1,
+    assert.deepEqual(posts[0].body,{action:"cost_receipt",usage_ref:"voice:12",cost_micros:1,
       request_id:posts[0].body.request_id});
   });
   test("Learning · cost per outcome keeps unconfirmed spend distinct and shows member attribution "+width,async t=>{
@@ -12703,7 +12703,7 @@ for(const [width,height,scale] of [[320,240,2],[1180,760,1]])test("Learning refe
       assert.equal(await hint.innerText(),state.native);
       const geometry=await hint.evaluate(el=>{const r=document.createRange();r.selectNodeContents(el);return [...r.getClientRects()].every(b=>b.left>=-.5&&b.right<=innerWidth+.5);});
       assert.ok(geometry);
-      await input.fill(name==="source_ref"?"report-𐐀":"usage:turn:12");
+      await input.fill(name==="source_ref"?"report-𐐀":"usage:voice:12");
       assert.ok(await input.evaluate(el=>el.validity.valid));assert.notEqual(await input.getAttribute("aria-invalid"),"true");
       assert.ok(await hint.isHidden());assert.ok(await submit.isEnabled());
     }
@@ -12737,10 +12737,10 @@ for(const width of [320,1180])test("Learning reference feedback follows edits af
   await p.clock.fastForward(15000);
   await report.fill("report-日本");await valid(report);
   await p.getByText(/Outside the observation window/).waitFor();assert.ok(await submit.isDisabled());
-  await invoice.evaluate(el=>{el.value="usage:turn:12";el.dispatchEvent(new Event("change",{bubbles:true}));});
+  await invoice.evaluate(el=>{el.value="usage:voice:12";el.dispatchEvent(new Event("change",{bubbles:true}));});
   await valid(invoice);assert.ok(await submit.isDisabled());
   await report.fill("x");await invalid(report);await report.fill("report-日本");await valid(report);
-  assert.equal(await report.inputValue(),"report-日本");assert.equal(await invoice.inputValue(),"usage:turn:12");
+  assert.equal(await report.inputValue(),"report-日本");assert.equal(await invoice.inputValue(),"usage:voice:12");
   assert.ok(await submit.isDisabled());assert.deepEqual(posts,[]);
 });
 
@@ -51351,9 +51351,9 @@ for(const width of [320,1180]) for(const mode of ["selection","static selection"
       progress:{owner_wait:{open:1,oldest_seconds:60}},
       outcomes:[{title:"Adjacent result before",source:"receipt",status:"verified",detail:"Before"}],
       objectives:[{objective,current:true,attempts:1,charges:1,inputs:6,outputs:1,unknown:0,
-        reported_micros:701,outcomes:0,per_outcome_micros:null,kinds:{ordinary:1}}],
-      confirmed_usage:[{objective,member:"eng",usage_ref:"turn:12",cost_micros:701,started:now}],
-      unpriced:mode==="existing price editor"?[{objective,member:"eng",usage_ref:"turn:14",kind:"ordinary"}]:[]});
+        reported_micros:701,outcomes:0,per_outcome_micros:null,kinds:{voice:1}}],
+      confirmed_usage:[{objective,member:"eng",usage_ref:"voice:12",cost_micros:701,started:now}],
+      unpriced:mode==="existing price editor"?[{objective,member:"eng",usage_ref:"voice:14",kind:"voice"}]:[]});
   },{wheel:mode==="nested wheel"});
   await p.setViewportSize({width,height:420});
   const section=p.locator("#experiments"),refresh=section.getByRole("button",{name:"Refresh",exact:true}),
@@ -51365,7 +51365,7 @@ for(const width of [320,1180]) for(const mode of ["selection","static selection"
   const count=reads.filter(op=>op==="learning").length;
   await refresh.press("Enter");await started.promise;
   await outer.press("Enter");await category.press("Enter");
-  const label=card.getByText("usage:turn:12",{exact:true});await label.waitFor();
+  const label=card.getByText("usage:voice:12",{exact:true});await label.waitFor();
   if(mode.startsWith("nested")){
     await category.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
     await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
@@ -51376,7 +51376,7 @@ for(const width of [320,1180]) for(const mode of ["selection","static selection"
       assert.ok((await outcomeGeometry(category)).top>=before.height);
     }
     const replaced=mode==="nested replacement";
-    const change=replaced?{confirmed_usage:[{...data.confirmed_usage[0],usage_ref:"turn:13",cost_micros:1830}]}:
+    const change=replaced?{confirmed_usage:[{...data.confirmed_usage[0],usage_ref:"voice:13",cost_micros:1830}]}:
       {studies:[...data.studies,...Array.from({length:7},(_,i)=>({...data.studies[0],id:80+i,hypothesis:"Additional study "+i}))]};
     held.resolve({...data,now:data.now+1,...change});await waitPassiveLearningRefresh(p);await p.clock.runFor(100);
     const owner=replaced?section.locator(":scope > summary"):category,after=await outcomeGeometry(owner);
@@ -51404,15 +51404,15 @@ for(const width of [320,1180]) for(const mode of ["selection","static selection"
   const state=()=>p.evaluate(()=>{const r=window.agent2ObjectiveReader;
     return {connected:r.isConnected,allOpen:[...document.querySelectorAll("#experiments details")].filter(x=>x.contains(r)).every(x=>x.open),
       open:r.open,selected:getSelection().toString(),owns:r.contains(getSelection().anchorNode)&&r.contains(getSelection().focusNode),text:r.textContent,scroll:scrollY,active:document.activeElement.tagName==="BODY"?"BODY":document.activeElement.textContent};});
-  const before=await state();assert.ok(before.owns&&before.selected==="usage:turn:12"&&before.allOpen&&before.open,JSON.stringify(before));
+  const before=await state();assert.ok(before.owns&&before.selected==="usage:voice:12"&&before.allOpen&&before.open,JSON.stringify(before));
   if(mode==="newer focus"){await study.press("Enter");assert.ok(await study.evaluate(e=>e===document.activeElement));}
   let next={...data,now:data.now+1};
   if(mode==="adjacent selection")next={...next,progress:{owner_wait:{open:2,oldest_seconds:120}},
     costs:{ordinary:{...data.costs.ordinary,reported_micros:2000}},
     outcomes:[{...data.outcomes[0],title:"Adjacent result after"}],
     studies:data.studies.map(s=>({...s,revision:s.revision+1,hypothesis:"New hypothesis"}))};
-  if(mode==="changed")next={...next,confirmed_usage:[{...data.confirmed_usage[0],usage_ref:"turn:13",cost_micros:1830}]};
-  if(mode==="new price editor")next={...next,unpriced:[{objective,member:"eng",usage_ref:"turn:14",kind:"ordinary"}]};
+  if(mode==="changed")next={...next,confirmed_usage:[{...data.confirmed_usage[0],usage_ref:"voice:13",cost_micros:1830}]};
+  if(mode==="new price editor")next={...next,unpriced:[{objective,member:"eng",usage_ref:"voice:14",kind:"voice"}]};
   held.resolve(next);await waitPassiveLearningRefresh(p);
   assert.equal(reads.filter(op=>op==="learning").length,count+1);assert.deepEqual(posts,[]);
   const after=await state();console.log("AGENT2_OBJECTIVE_REPORT_READER",JSON.stringify({width,mode,before,after}));
@@ -51427,14 +51427,14 @@ for(const width of [320,1180]) for(const mode of ["selection","static selection"
   }else if(mode==="changed"){
     assert.ok(!after.connected);
     await outer.press("Enter");await category.press("Enter");
-    await card.getByText("usage:turn:13",{exact:true}).waitFor();
-    assert.equal(await card.getByText("usage:turn:12",{exact:true}).count(),0);
+    await card.getByText("usage:voice:13",{exact:true}).waitFor();
+    assert.equal(await card.getByText("usage:voice:12",{exact:true}).count(),0);
   }else if(mode==="newer focus"){
     assert.ok(await study.evaluate(e=>e===document.activeElement),"Newer Study focus must not be reclaimed by the report");
   }else if(mode.endsWith("price editor")){
     assert.ok(!after.connected);await outer.press("Enter");
     await section.getByText("Record a missing price",{exact:true}).waitFor();
-    assert.equal(await section.locator('[name="usage_ref"] option[value="turn:14"]').getAttribute("value"),"turn:14");
+    assert.equal(await section.locator('[name="usage_ref"] option[value="voice:14"]').getAttribute("value"),"voice:14");
   }
 });
 
@@ -58371,16 +58371,16 @@ for(const width of [320,1180])test("Independent CPU · contextual permission con
 for(const width of [320,1180])for(const mode of ["FEFF prefix","FEFF only","raw control","NEL padded","plain earlier","selected only","blank NEL","plain padded"])test("Learning manual usage receipt identity · "+mode+" at "+width,async t=>{
  const {p,inspect,posts,data,handlers}=await learningPage(t,width,"activity",board=>{
    const objective="goal:"+"a".repeat(32);
-   board.objectives=[{objective,current:true,attempts:51,charges:51,unknown:51,inputs:51,outputs:51,reported_micros:null,outcomes:0,per_outcome_micros:null,kinds:{ordinary:51}}];
-   board.unpriced=Array.from({length:50},(_,i)=>({objective,member:"eng",usage_ref:"turn:"+(i+2),kind:"ordinary"}));
+   board.objectives=[{objective,current:true,attempts:51,charges:51,unknown:51,inputs:51,outputs:51,reported_micros:null,outcomes:0,per_outcome_micros:null,kinds:{voice:51}}];
+   board.unpriced=Array.from({length:50},(_,i)=>({objective,member:"eng",usage_ref:"voice:"+(i+2),kind:"voice"}));
  });
  await inspect("Cost by objective");await inspect("Record a missing price");
  const earlier=p.locator("[name=earlier_usage]"),submit=p.locator('#experiments button:text-is("Confirm price")');
- const raw={"FEFF prefix":"\ufeffturn:1","FEFF only":"\ufeff","raw control":"\x0bturn:1","NEL padded":"\u0085turn:1\u0085","plain earlier":"turn:1","selected only":"","blank NEL":"\u0085","plain padded":"  turn:1  "}[mode];
- await p.selectOption("[name=usage_ref]","turn:2");await p.fill("[name=receipt_cost]","0");
+ const raw={"FEFF prefix":"\ufeffvoice:1","FEFF only":"\ufeff","raw control":"\x0bvoice:1","NEL padded":"\u0085voice:1\u0085","plain earlier":"voice:1","selected only":"","blank NEL":"\u0085","plain padded":"  voice:1  "}[mode];
+ await p.selectOption("[name=usage_ref]","voice:2");await p.fill("[name=receipt_cost]","0");
  await earlier.focus();await p.keyboard.insertText(raw);assert.equal(await earlier.inputValue(),raw);
  const invalid=["FEFF prefix","FEFF only","raw control"].includes(mode);
- const validRef=["selected only","blank NEL"].includes(mode)?"turn:2":"turn:1";
+ const validRef=["selected only","blank NEL"].includes(mode)?"voice:2":"voice:1";
  handlers.learning_action=b=>({...data,request_id:b.request_id,result:{usage_ref:b.usage_ref,cost_micros:b.cost_micros}});
  if(invalid){
    if(await submit.isEnabled()){
@@ -58391,7 +58391,7 @@ for(const width of [320,1180])for(const mode of ["FEFF prefix","FEFF only","raw 
    assert.equal(await earlier.inputValue(),raw);assert.equal(await earlier.getAttribute("aria-invalid"),"true");
    const hint=p.locator("#"+await earlier.getAttribute("aria-describedby"));
    assert.ok(await hint.isVisible());assert.match(await hint.innerText(),/plain text|exact usage reference/);
-   await earlier.fill("turn:1");assert.ok(await submit.isEnabled());assert.ok(await hint.isHidden());assert.deepEqual(posts,[]);
+   await earlier.fill("voice:1");assert.ok(await submit.isEnabled());assert.ok(await hint.isHidden());assert.deepEqual(posts,[]);
  }else{
    assert.ok(await submit.isEnabled());
    let question;p.once("dialog",d=>{question=d.message();return d.accept();});

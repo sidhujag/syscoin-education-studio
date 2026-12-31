@@ -54,7 +54,7 @@ class Calendar(TestCase):
             update = read.handler(c, {"member": name}).data["calendar"]
             self.assertEqual(update["recent_changes"][0]["change"], "cancelled")
             self.assertEqual(update["invitations"], [])
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         f.api.assert_not_called()
         t.service.swarm.org_api_request.assert_not_called()
 

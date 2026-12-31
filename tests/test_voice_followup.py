@@ -44,7 +44,7 @@ class Followup(TestCase):
         with self.team.db() as db:
             self.assertFalse(db.table_exists("org_spoken"))
             self.assertFalse(db.execute("SELECT 1 FROM org_voice_tools").fetchone())
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
 
     def test_speech_cannot_queue_even_with_exact_request_replay_or_changed_words(self):
         for i,(lines,words) in enumerate((([],QUESTION),([calls.line(QUESTION)],QUESTION),
@@ -105,7 +105,7 @@ class Followup(TestCase):
         with self.team.agent.store() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],1)
         with self.team.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertFalse(db.table_exists("org_spoken"))
 
     def test_wrong_audience_or_unknown_ticket_cannot_originate_private_work(self):

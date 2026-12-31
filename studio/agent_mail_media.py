@@ -143,6 +143,6 @@ def recheck(agent, transport, msg, member):
     reply = recheck_inbox(agent,transport,msg)
     inbox = reply["result"]
     if (reply["state"] != "placed" or reply["member"] != member or not isinstance(inbox, dict)
-            or inbox.get("enabled") is not True or inbox.get("busy") is not False
+            or inbox.get("enabled") is not True
             or not isinstance(inbox.get("messages"), list) or not reply_current(msg,inbox["messages"])):
         raise ValueError(_CHECK)

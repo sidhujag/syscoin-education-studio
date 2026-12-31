@@ -12,7 +12,6 @@ class InboxNoise(TestCase):
         self.f=f=scripted.History()
         self.addCleanup(f.doCleanups)
         f.setUp()
-        f.update("UPDATE org_control SET started_at=%s",f.now)
         self.title="Studio inbox readiness and member choice"
         self.body="Ask each report if they want an individual inbox."
 

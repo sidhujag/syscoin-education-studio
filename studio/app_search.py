@@ -34,10 +34,8 @@ def _binding(ctx, intent, kinds):
         raise PermissionError()
     if not kinds.difference(("app", "operation")):
         return ctx.actor, row["id"], None
-    busy = ctx.db.execute("""SELECT 1 FROM org_turns WHERE member_id=%s AND deadline>%s
-        AND status IN ('preparing','working')""", (ctx.actor, ctx.now)).fetchone()
     try:
-        shared = None if busy else library.binding(ctx.db, ctx.now, ctx.actor)
+        shared = library.binding(ctx.db, ctx.now, ctx.actor)
     except store.Conflict:
         # Current-context-only limits Studio reads. An independently authorized
         # app listing still comes from the ingress's fresh access check.

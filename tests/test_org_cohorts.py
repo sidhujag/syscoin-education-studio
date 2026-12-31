@@ -315,7 +315,7 @@ class CohortTiming(TestCase):
         self.assertEqual((kept["status"],kept["verified"],kept["cost_per_success_micros"]),("kept",True,0))
         with store.database(f.path) as db:
             self.assertEqual(studies.summary(db,f.now)["unknown_costs"],0)
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         f.now+=1
         f.submit(self.people[0],"withdraw")
         f.path=f.s.swarm.db_path=reopen_workspace(self,f.path)

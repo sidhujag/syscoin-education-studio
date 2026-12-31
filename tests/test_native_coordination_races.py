@@ -169,4 +169,4 @@ class CurrentRaces(TestCase):
         with f.team.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_chat_log WHERE event_id=%s",(low_id,)).fetchone())
             self.assertEqual(db.execute("SELECT count(*) FROM org_coord_audience WHERE event=%s",(low_id,)).fetchone()[0],1)
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))

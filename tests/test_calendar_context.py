@@ -62,7 +62,7 @@ class Calendar(TestCase):
         self.assertEqual(t.view()["state"],"return" if reversal else "leaving")
         with t.db() as db:
             self.assertFalse(org_attendance.allowed(db,ticket,f.now))
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         f.restart()
         f.now+=6
         if change!="disconnect":

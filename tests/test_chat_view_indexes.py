@@ -10,8 +10,7 @@ from tests.native_signed_checks import measured, schema
 
 class ViewIndexes(TestCase):
     now = 1800000000
-    indexes = ("org_activity_member", "org_activity_feed", "org_chat_returned", "org_chat_question",
-               "org_last_member_turn")
+    indexes = ("org_activity_member", "org_activity_feed", "org_chat_returned", "org_chat_question")
 
     def setUp(self):
         self.path=self.enterContext(native_workspace("demo",now=self.now))
@@ -115,34 +114,13 @@ class ViewIndexes(TestCase):
             self.assertEqual(data["members"],[])
             self.assertEqual([row["id"] for row in data["activity"]],[event])
 
-    def test_owner_snapshot_turn_projection_skips_historical_turns(self):
-        with store.database(self.path, write=True) as db:
-            # Completion order is not necessarily rowid order. An answered
-            # turn counts; unfinished, failed and currently working turns don't.
-            db.executemany("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,finished_at)
-                VALUES('engineering',0,%s,%s, 'fixture',%s,%s)""",
-                ((self.now-30,self.now-20,status,finished) for status,finished in (
-                    ("answered",self.now-3),("completed",self.now-5),
-                    ("completed",None),("failed",self.now-1))))
-            pending = db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-                VALUES('marketing',0,%s,%s,'fixture','working') RETURNING id""", (self.now-1,self.now+60)).fetchone()[0]
-            db.execute("INSERT INTO org_reasoning VALUES(%s,'low','Private reply')", (pending,))
-        original, small = self.read()
-        people = {person["id"]:person for person in original[0]["members"]}
-        self.assertNotIn("last_turn",people["engineering"])
-        self.assertNotIn("last_turn",people["marketing"])
-        self.assertNotIn("live",people["marketing"])
-        with store.database(self.path, write=True) as db:
-            db.executemany("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,finished_at)
-                VALUES('engineering',0,%s,%s, 'fixture',%s,%s)""",
-                ((self.now-100,self.now-90,("completed","answered","failed")[i%3],self.now-80)
-                 for i in range(10000)))
-            db.execute("""INSERT INTO org_reasoning SELECT id,'low','Private reply' FROM org_turns
-                WHERE member_id='engineering' AND finished_at=%s""",(self.now-80,))
-        after, large = self.read()
-        self.assertEqual(after,original)
-        # Actual native row work is independent of wall clock, CPU contention and DB cache.
-        self.assertLess(large,small+100)
+    def test_fresh_workspace_has_no_central_turn_storage(self):
+        with store.database(self.path) as db:
+            for name in ("org_turns", "org_reasoning", "org_counted_failures", "org_work_lengths",
+                         "org_route_uses", "org_primary_uses", "org_primary_preferences", "org_influences"):
+                self.assertFalse(db.table_exists(name), name)
+            columns = set(store.settings(db).keys())
+            self.assertEqual(columns, {"id", "enabled", "version", "epoch", "goal", "staffing"})
 
     def test_chat_indexes_survive_a_rollback_and_reopen(self):
         original, _ = self.read()

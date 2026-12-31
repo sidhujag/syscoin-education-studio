@@ -35,8 +35,8 @@ class Reconciliation(TestCase):
                     self.assertEqual(owner["objectives"],org_outcome_costs.oversight(db,NOW+3)["objectives"])
                     self.assertEqual(len(owner["objectives"]),2)
                     rows={row["objective"]:row for row in owner["objectives"]}
-                    self.assertEqual(set(rows),{original,org_expenses.LEGACY})
-                    for key,amount in ((original,share),(org_expenses.LEGACY,1_250_000-share)):
+                    self.assertEqual(set(rows),{original,org_expenses.UNATTRIBUTED})
+                    for key,amount in ((original,share),(org_expenses.UNATTRIBUTED,1_250_000-share)):
                         row=rows[key]
                         self.assertEqual((row["charges"],row["reported_micros"],row["unknown"],row["current"]),
                                          (1,amount,0,key==original))

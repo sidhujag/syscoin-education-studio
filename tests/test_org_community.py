@@ -293,7 +293,7 @@ class Community(TestCase):
         with store.database(self.path) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_community_posts").fetchone()[0],1)
             self.assertFalse(db.execute("SELECT 1 FROM org_case_threads").fetchone())
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         self.assertEqual(self.submit(self.b,"withdraw"),[])
         with store.database(self.path) as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_community_posts").fetchone())
@@ -332,7 +332,7 @@ class Community(TestCase):
             self.assertNotIn("violet",str(context))
             self.assertEqual(case["status"],"unanswered")
             self.assertEqual(db.execute("SELECT count(*) FROM org_case_threads").fetchone()[0],0)
-            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)
+            self.assertFalse(db.table_exists("org_turns"))
         member=self.member(self.b)
         with self.assertRaises(PermissionError):
             self.act(self.b,"answer",member,post=q["id"],body="Forged",approved=True)

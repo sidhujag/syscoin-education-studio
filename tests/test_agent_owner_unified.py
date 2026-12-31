@@ -126,7 +126,7 @@ class OwnerUnified(TestCase):
             elif "checksum" in data:
                 result=dict(event=self.delivered[-1]["id"]) if self.delivered else {}
             else:
-                result=dict(enabled=True,busy=False,messages=[] if self.delivered else [self.msg],
+                result=dict(enabled=True,messages=[] if self.delivered else [self.msg],
                             private_text=[self.msg["id"]],contacts=[])
         else:
             self.assertEqual(action,"deliver")

@@ -1,6 +1,6 @@
 """Native PostgreSQL accounting for Studio shared receipts, not private actor usage."""
 from . import client_expenses
-from .client_expenses import (MAX, LEGACY, _OPEN, _OK, _TERMINAL, _NATIVE, _id,
+from .client_expenses import (MAX, UNATTRIBUTED, _OPEN, _OK, _TERMINAL, _NATIVE, _id,
                               _number, objective_id)
 
 
@@ -157,7 +157,7 @@ def bind(db, now, usage_ref, kind, actor, *, parent_ref=""):
 
 
 def identities(db, *, ref=None):
-    """Private lookup for joins to native ledgers. Missing links predate this migration."""
+    """Private lookup for joins to native ledgers. An unlinked charge has no confirmed objective."""
     if not installed(db):
         return {}
     where, args = ("", ()) if ref is None else (" AND usage_ref=%s", (ref,))

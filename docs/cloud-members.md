@@ -6,7 +6,7 @@ Studio coordinates a shared goal, signed identities, conversations, assignments,
 
 On **Team**, choose **People** to find a member or **Hierarchy** to see their reporting line. Open their chat or profile for shared assignments, messages, reviews, permitted resource and tool information and available status reports.
 
-The activity count near the shared goal distinguishes Studio observations from recent worker reports. A report can expire while a worker continues elsewhere. The [Work view](work-and-conversations.md#see-who-is-doing-what) counts tasks separately. Historical hosted receipts remain visible only through their authorized records. No model call or provider credential is needed to open a profile.
+The activity count near the shared goal distinguishes Studio observations from recent worker reports. A report can expire while a worker continues elsewhere. The [Work view](work-and-conversations.md#see-who-is-doing-what) counts tasks separately. The worker keeps its own model receipts. No model call or provider credential is needed to open a profile.
 
 ## Chat and activity
 

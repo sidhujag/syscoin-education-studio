@@ -395,8 +395,9 @@ def _reconcile(root, workspace):
            and task["state"] == "answered" and not retries, "Unexpected assignment replay.")
     with org_store.database(writer.workspace) as db:
         events, = db.execute("SELECT count(*) FROM org_portable_relay").fetchone()
-        hosted, = db.execute("SELECT count(*) FROM org_turns").fetchone()
-    _check(events == 3 and not hosted, "Unexpected extra hosted work.")
+    _check(events == 3, "Unexpected relay event count.")
+    costs = _costs(writer.workspace)
+    _check(not costs["attempts"], "Private work was counted as shared usage.")
     # A stale selection can no longer read the examples after withdrawal.
     # Previously learned personal methods remain on their own workers.
     from studio.client_connector import Unavailable
@@ -411,8 +412,8 @@ def _reconcile(root, workspace):
     agent.disconnect()
     _save(folder / "inspection.json", agent.inspect())
     return dict(identity=agent.identity, sent=delivered, received=received, acknowledged=acknowledgments,
-                repeated=retries, records=records, task=task, events=events, hosted=hosted, held=held,
-                workspace_costs=_costs(writer.workspace))
+                repeated=retries, records=records, task=task, events=events, held=held,
+                workspace_costs=costs)
 
 
 _OFFLINE = {"begin": _begin, "calibrate": _calibrate, "finish": _finish}
@@ -545,7 +546,7 @@ def connected(directory):
             scores=scores, additional_exact=gain, summarized=summaries,
             usage=dict(alone=alone["usage"], opted=opted["usage"]),
             assignment=dispatch["operation"], offline_correct=resume["correct"],
-            assignment_state=reconciled["task"]["state"], hosted_turns=reconciled["hosted"],
+            assignment_state=reconciled["task"]["state"],
             relay_events=reconciled["events"], replay=reconciled["repeated"],
             withdrawn_selection=reconciled["held"], workspace_costs=reconciled["workspace_costs"],
             scope="Synthetic logs. Equal per-case ceilings. Private training excluded from arm usage. "

@@ -106,7 +106,7 @@ class HumanChat(TestCase):
                              (self.t.member, event, [event]))
             self.assertEqual(org_chat.inbox(db, self.p.now)["unread"], 0)
             self.assertFalse(db.execute("SELECT 1 FROM org_members WHERE id=%s", (self.actor,)).fetchone())
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertFalse(org_replies.pending(db, self.p.now))
             self.assertFalse(unvalidated_fks(db))
 
@@ -437,7 +437,7 @@ class HumanChat(TestCase):
             page = org_people_view.conversation(db, self.p.now, self.actor, self.room, root=first)
             self.assertEqual([r["id"] for r in page["items"]], [sent["event_id"]])
             self.assertFalse(org_replies.pending(db, self.p.now))
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
 
     def test_human_channel_survives_last_agent_removal(self):
         self.check_last_agent("remove")

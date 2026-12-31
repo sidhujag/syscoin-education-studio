@@ -33,8 +33,8 @@ class Pods(TestCase):
             assert_read_only(queries)
             self.assertEqual((schema(db),stored_text(db)),prior)
             self.assertFalse(db.execute("SELECT 1 FROM org_pod_settings").fetchone())
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
-        self.assertEqual(cloud_view.snapshot(self.w.swarm,self.w.now)["usage"]["calls"],0)
+            self.assertFalse(db.table_exists("org_turns"))
+        self.assertNotIn("usage",cloud_view.snapshot(self.w.swarm,self.w.now))
 
     def test_personal_settings_apply_to_private_and_meet_only_for_this_identity(self):
         actor="rpc"
@@ -56,6 +56,6 @@ class Pods(TestCase):
             self.assertEqual(org_pods.preferences(db,successor),org_pods.Settings(successor))
             with self.assertRaises(store.Conflict):
                 org_pods.configure(db,actor,revision=1,voice="marin",recall=6)
-        self.assertEqual(cloud_view.snapshot(self.w.swarm,self.w.now)["usage"]["calls"],0)
+        self.assertNotIn("usage",cloud_view.snapshot(self.w.swarm,self.w.now))
         with store.database(self.w.path) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))

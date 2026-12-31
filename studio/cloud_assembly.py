@@ -26,8 +26,6 @@ def current(db):
 def _sharing(service,db,row):
     ctl=store.settings(db)
     state=org_shared_work.summary(db,ctl)
-    editable=not ctl["enabled"] and not db.execute(
-        "SELECT 1 FROM org_turns WHERE status IN ('preparing','working')").fetchone()
     available=bool(row and row["state"]=="active" and state["explicit"])
     # No model account, replacement roster or paid call is needed for
     # owner-authorized exchange. Pending formation has its own consent.
@@ -36,7 +34,7 @@ def _sharing(service,db,row):
     data=store.compact(["access",namespace,
                         row["batch"] if row else "",ctl["version"],state])
     preview=hmac.new(cloud_vault._material(service.config.encryption),data.encode(),sha256).hexdigest()
-    return dict(state,can_change=available,can_edit_goal=bool(available and editable),
+    return dict(state,can_change=available,can_edit_goal=bool(available and not ctl["enabled"]),
                 preview=preview if available else "")
 
 
@@ -155,9 +153,6 @@ def _shared_topic(db, now, request, *, media=None):
                 or data["grant"] != permit or data["ids"] != []):
             return ""
         org_peer_resources._purpose(data["purpose"])
-    elif db.execute("""SELECT 1 FROM org_turns WHERE member_id=%s AND deadline>%s
-            AND status IN ('preparing','working')""", (actor, now)).fetchone():
-        return ""
     if action in ("history", "poll"):
         data, _ = agent_history.verify_intent(request)
     if action in ("poll", "deliver"):

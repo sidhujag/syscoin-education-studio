@@ -298,7 +298,7 @@ class Dispatch(TestCase):
         self.swarm.org_api_model="fixture"
         self.swarm.org_api_request=Mock()
         with store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1,budget=32")
+            db.execute("UPDATE org_control SET enabled=1")
         servers.tick(self.service,self.runners)
         self.runners.submit.assert_called_once()
         args=self.runners.submit.call_args.args[2:]

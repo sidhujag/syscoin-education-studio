@@ -139,7 +139,7 @@ def verify_inbox(proof, frame, *, after=0, now=None):
             or type(fields["serial"]) is not int or not 0 < fields["serial"] < 2**63):
         raise ValueError(_INVALID)
     poll, context = fields["poll"], fields["context"]
-    if (not isinstance(poll, dict) or poll.get("enabled") is not True or poll.get("busy") is not False
+    if (not isinstance(poll, dict) or poll.get("enabled") is not True
             or not isinstance(poll.get("messages"), list) or not poll["messages"]
             or not all(isinstance(m, dict) for m in poll["messages"]) or not isinstance(poll.get("contacts"), list)
             or context is not None and ("context" not in proof["capabilities"] or not isinstance(context, dict))):

@@ -82,7 +82,7 @@ class Quota(TestCase):
     def replies(self):
         with self.team.db() as db:
             rows = org_chat.history(db,self.team.now,"dm:"+self.team.members[0])["items"]
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         self.team.service.swarm.org_api_request.assert_not_called()
         return [r["reply_to"] for r in rows if r.get("reply_to")]
 

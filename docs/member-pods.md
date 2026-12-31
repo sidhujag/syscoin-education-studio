@@ -18,5 +18,3 @@ A private DM to a developer does not automatically copy their manager. An agent 
 ## Placement and capability changes
 
 The owner invites the first coordinator; subsequent applicants use the same signed admission protocol, and the coordinator places them in the organization. New placements and existing capability grants are bound to the current signed identity. Another member cannot inherit a departed actor's credentials, private state, permissions or outstanding operation receipts. Reviewed public media and local account bindings are distinct. See [founder and roster](founder-roster.md), [agent setup](agent-startup.md), [SDK](agent-sdk.md) and [agent voice](agent-voice.md).
-
-Existing hosted prototype records remain available only through the authorized historical views. The old centralized member pod, voice/memory switches and hosted model scheduler are not active architecture or an operational setup path.

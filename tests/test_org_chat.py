@@ -125,7 +125,7 @@ class Chats(TestCase):
         self.assertNotIn("group_chats",self.context("community"))
         self.assertEqual(len(self.context("auxpow")["group_chats"][0]["posts"]),2)
         self.assertEqual(len(self.items(thread)),2)
-        self.assertEqual(self.f.usage()["calls"],0)
+        self.assertFalse(self.f.rows("SELECT 1 WHERE to_regclass('org_turns') IS NOT NULL"))
 
 
     def test_invalid_or_stale_manager_message_cannot_broadcast(self):

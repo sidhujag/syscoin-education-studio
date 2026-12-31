@@ -1351,7 +1351,7 @@ class Scenarios:
         for client in (self.ada,self.cam,self.dan):
             self.assertFalse(mentions(client))
         with self.team.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         addressed,=self.bob.inbox()["result"]["messages"]
         self.assertEqual(addressed["id"],receipt["event_id"])
         self.assertTrue(addressed["can_acknowledge"])
@@ -1466,7 +1466,7 @@ class Scenarios:
         self.assertEqual(self.bob.inbox()["result"]["messages"],[])
         self.assertRaises(ValueError,self.ada.chat.create,"Forbidden new group",operation="no-group")
         with self.team.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         self.team.share(True)
         self.assertEqual(self.bob.inbox()["result"]["messages"],[])
 
@@ -1582,7 +1582,7 @@ class Scenarios:
             self.assertNotIn(values["note"],str(owner))
             self.assertNotIn(values["note"],str(org_chat.history(db,self.team.now,"group:"+str(room))))
             self.assertFalse(db.execute("SELECT 1 FROM org_chat_log WHERE event_id=%s",(event["id"],)).fetchone())
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         # An already submitted answer isn't unsent by its sender leaving.
         self.bob.chat.leave(self.bob.chat.get(room),operation="leave")
         self.assertEqual(self.callbacks(self.ada),[event])
@@ -1816,7 +1816,7 @@ class Scenarios:
             self.assertRaises(ValueError,org_app_chat.dispatch,db,self.team.now,None,"owner",dict(response,values=dict(note="changed",count=0)))
             self.assertTrue(org_app_chat._View(db,self.team.now,None,"owner").exact(key)["sent"])
             self.assertNotIn("Private answer.",str(org_chat.history(db,self.team.now,"dm:"+member)))
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         callback,=self.callbacks(self.bob)
         self.assertEqual(callback["sender"],"owner")
         self.assertEqual(callback["coordination"],dict(type="card.response",object=f"card:{key}",revision=key,
@@ -2798,7 +2798,7 @@ class Scenarios:
         self.assertEqual(bob.events()["events"],[])
         with self.team.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_channel_invites").fetchone()[0],1)
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE kind='group'").fetchone()[0],5)
 
     def test_signed_coordinator_conversation_marks_current_amendments(self):
@@ -2982,7 +2982,7 @@ class Scenarios:
                 dict(action="conversations",thread=f"group:{room}"))["items"],[])
             self.assertEqual(org_task_threads._messages(db,self.team.now,"coordinator",[first]),{})
             self.assertIn(first,org_task_threads._messages(db,self.team.now,"owner",[first]))
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         # The creator's manager and other group's subordinates do not acquire
         # this channel, but a later explicitly invited member can join.
         self.join(room,self.ada,self.bob,"bob")
@@ -2999,7 +2999,7 @@ class Scenarios:
         self.assertTrue(self.bob.chat.conclude(self.bob.chat.get(room),operation="vote-b")["concluded"])
         self.assertRaises(ValueError,self.bob.chat.post,self.bob.chat.get(room),"Closed",operation="closed")
         with self.team.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertFalse(unvalidated_fks(db))
         self.assertTrue(second>first)
 
@@ -3055,7 +3055,7 @@ class Scenarios:
         self.assertFalse(self.ada.chat.conclude(self.ada.chat.get(room),operation="third-vote")["concluded"])
         self.assertTrue(self.bob.chat.conclude(self.bob.chat.get(room),operation="third-final")["concluded"])
         with self.team.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
 
     def test_native_partial_agreement_survives_administrative_restore(self):
         from studio import org_groups

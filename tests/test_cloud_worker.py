@@ -165,7 +165,7 @@ class Pairing(TestCase):
         with org_store.database(service.swarm.db_path) as db:
             self.assertFalse(org_founder.pending(db))
             self.assertFalse(org_store.settings(db)["enabled"])
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
 
     def test_nonblank_profile_model_does_not_configure_worker(self):
         from studio import cloud

@@ -50,7 +50,7 @@ class Workers(TestCase):
             isinstance(agent.path, Slot) and agent.path.file.parent in self.team.directories)
         self.packets = []
         self.presence = []
-        self.hosted = pilot._hosted(self.team)
+        self.workspace_costs = pilot._workspace_costs(self.team)
         self.grants = self.authority()
 
     def authority(self):
@@ -536,7 +536,7 @@ class Collaboration(Workers):
         self.assertEqual(self.report(0,"offline-own"),final)
         self.assertEqual(self.tick(0),"idle")
         self.assertEqual(self.authority(),self.grants)
-        self.assertEqual(pilot._hosted(self.team),self.hosted)
+        self.assertEqual(pilot._workspace_costs(self.team),self.workspace_costs)
         pilot._reconcile(self.team,0,final["attempts"])
 
     def test_own_tested_method_continues_offline_then_shares_once(self):
@@ -662,7 +662,7 @@ class Collaboration(Workers):
         with self.assertRaises(ValueError):
             work.report(author, "waiting")
         self.assertEqual(self.authority(), self.grants)
-        self.assertEqual(pilot._hosted(self.team), self.hosted)
+        self.assertEqual(pilot._workspace_costs(self.team), self.workspace_costs)
         pilot._reconcile(self.team, 0, made["attempts"])
         pilot._reconcile(self.team, 1, read["attempts"])
 
@@ -856,7 +856,7 @@ class Collaboration(Workers):
                                if p["data"]["action"] == "receipt"], lost)
         self.assertEqual(pilot._evidence(self.team)["fresh_uses"], 1)
         self.assertEqual(self.authority(), self.grants)
-        self.assertEqual(pilot._hosted(self.team), self.hosted)
+        self.assertEqual(pilot._workspace_costs(self.team), self.workspace_costs)
 
     def test_same_operator_counts_local_use_only(self):
         self.start(one_operator=True)

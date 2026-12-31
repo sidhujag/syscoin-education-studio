@@ -69074,3 +69074,89 @@ test("Knowledge · focused result stays in place through "+(retry?"retry":"appen
  assert.deepEqual(pages,[{op:"knowledge"},...Array(retry?2:1).fill({op:"knowledge",before:cursor})]);
  assert.equal(await p.inputValue("#draft"),"Keep my place.");assert.deepEqual(posts,[]);
 });
+
+// A native glyph's side bearing may overlap its neighbour's Range by a
+// CSS pixel. Compare the actual visual placement with an independent
+// same-font native direction reference and the exact opposite control.
+function nativeAuthoredPunctuationGeometry(e,{title,mark,authored}){
+  function find(value){const w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n;while(n=w.nextNode())if(n.data.includes(value))return {n,at:n.data.indexOf(value)};}
+  function rect(part,start,end){const r=document.createRange();r.setStart(part.n,part.at+start);r.setEnd(part.n,part.at+end);return r.getBoundingClientRect();}
+  const a=find(title),b=find(mark);if(!a||!b)return null;
+  function shape(part){
+    const word=rect(part,0,title.length-1),punct=rect(part,title.length-1,title.length);
+    return {word:{left:word.left,right:word.right,top:word.top,width:word.width,height:word.height},
+      punct:{left:punct.left,right:punct.right,top:punct.top,width:punct.width,height:punct.height},
+      delta:(punct.left+punct.right-word.left-word.right)/2,
+      valid:word.width>0&&word.height>0&&punct.width>0&&punct.height>0&&word.top===punct.top};
+  }
+  const actual=shape(a),style=getComputedStyle(a.n.parentElement);
+  function reference(direction){
+    const sample=document.createElement("span");sample.dir=direction;sample.textContent=title;
+    sample.style.cssText="position:fixed;left:0;top:0;visibility:hidden;display:inline-block;white-space:nowrap;pointer-events:none";
+    for(const key of ["font-family","font-size","font-style","font-weight","font-stretch","font-variant","font-kerning",
+        "font-feature-settings","font-variation-settings","font-optical-sizing","font-synthesis","letter-spacing",
+        "word-spacing","line-height","text-transform","text-rendering","writing-mode","text-orientation","text-size-adjust","-webkit-text-size-adjust"]){
+      sample.style.setProperty(key,style.getPropertyValue(key));
+    }
+    document.body.append(sample);
+    try{return shape({n:sample.firstChild,at:0});}finally{sample.remove();}
+  }
+  const hit=[actual.word,actual.punct].every(r=>r.width>0&&r.height>0&&e.contains(document.elementFromPoint((r.left+r.right)/2,r.top+r.height/2)));
+  const letters=[];for(let j=0;j<mark.length;j++){const r=rect(b,j,j+1);if(mark[j]!==" ")letters.push({ch:mark[j],x:r.x,y:r.y,hit:r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))});}
+  return {actual,native:reference(authored),opposite:reference(authored==="rtl"?"ltr":"rtl"),hit,letters,
+    direction:style.direction,titleTag:a.n.parentElement.localName,titleDir:a.n.parentElement.dir,
+    marker:b.n.parentElement.textContent,markerIsolate:b.n.parentElement.localName==="bdi"&&b.n.parentElement.dir==="ltr"};
+}
+function matchesNativeAuthoredPunctuation(g,authored,mark){
+  if(!g||!g.hit||!g.actual.valid||!g.native.valid||!g.opposite.valid)return false;
+  const sign=authored==="rtl"?-1:1;
+  return g.direction===authored&&Math.sign(g.native.delta)===sign&&Math.sign(g.opposite.delta)===-sign&&
+    Math.abs(g.actual.delta-g.native.delta)<=.5&&
+    Math.abs(g.actual.word.width-g.native.word.width)<=.5&&Math.abs(g.actual.punct.width-g.native.punct.width)<=.5&&
+    Math.abs(g.actual.delta-g.native.delta)<Math.abs(g.actual.delta-g.opposite.delta)&&
+    g.markerIsolate&&g.marker===mark&&g.letters.length>0&&g.letters.every(r=>r.hit)&&
+    g.letters.map(r=>r.ch).join("")===mark.replace(/\s/gu,"");
+}
+
+for(const width of [320,1180])for(const dir of ["ltr","rtl"])test("Inbox passive channel subtitle authored punctuation direction "+width+" "+dir,async t=>{
+ const {p,open,handlers,posts}=await inboxFixture(t,width);
+ const latest=[
+  {thread:"group:7",id:24,title:"مرحبا!",sender:"eng",count:1,kind:"mention"},
+  {thread:"group:8",id:23,title:"مرحبا!",sender:"eng",count:1,kind:"reply"},
+  {thread:"group:9",id:22,title:"Ready!",sender:"eng",count:1,kind:"mention"},
+  {thread:"group:10",id:21,title:"Ready!",sender:"eng",count:1,kind:"reply"}
+ ];
+ handlers.inbox=()=>({unread:4,latest});await open("/#activity");await p.setViewportSize({width,height:600});await p.evaluate(dir=>document.documentElement.dir=dir,dir);await p.click("#open-inbox");
+ const rows=p.locator("#inbox-items button[data-thread]");await rows.nth(3).waitFor();const observed=[];
+ for(const [i,item] of latest.entries()){
+  const row=rows.nth(i),sub=row.locator(".copy small"),title=item.title,mark="Channel #"+item.thread.slice(6);await sub.scrollIntoViewIfNeeded();
+  const authored=i<2?"rtl":"ltr",glyphs=await sub.evaluate(nativeAuthoredPunctuationGeometry,{title,mark,authored});
+  const expected=(item.kind==="mention"?"Mentioned you in ":"Replied in ")+title+" · "+mark;
+  const text=await sub.textContent(),ax=(await row.ariaSnapshot()).split("\n")[0];assert.equal(text,expected);assert.ok(ax.includes(expected));
+  observed.push({thread:item.thread,authored,mark,glyphs,text,ax});
+ }
+ console.log("INBOX_CHANNEL_TITLE_DIRECTION",JSON.stringify({width,dir,observed}));
+ assert.equal(new Set(observed.map(x=>x.ax)).size,4);assert.deepEqual(posts,[]);
+ assert.ok(observed.every(({glyphs:g,authored,mark})=>matchesNativeAuthoredPunctuation(g,authored,mark)&&g.titleTag==="bdi"),JSON.stringify(observed));
+});
+
+for(const width of [320,1180])for(const dir of ["ltr","rtl"])test("Chat passive Knowledge citation title authored punctuation direction "+width+" "+dir,async t=>{
+ const {p,start,aster,handlers,posts}=await chatDesk(t,width);
+ const items=[{key:"peer:5:2",title:"مرحبا!"},{key:"peer:6:2",title:"مرحبا!"},{key:"peer:7:2",title:"Ready!"},{key:"peer:8:2",title:"Ready!"}];
+ const line=item=>item.key+" · "+item.title+" · Revision 2";
+ handlers.messages=member=>({member,items:[{id:78,member_id:member,created_at:now,body:items.map(line).join("\n")}]});
+ const requested=[];handlers.knowledge=(_m,_b,_j,q)=>{requested.push(q.toString());return {items:[],total:0,disputed:0,before:""};};
+ await start();await p.setViewportSize({width,height:640});await p.evaluate(dir=>document.documentElement.dir=dir,dir);await p.click(aster);
+ const links=p.locator('#messages [data-message="78"] .kb-link');await links.nth(3).waitFor();assert.equal(await links.count(),4);
+ const observed=[];
+ for(const [i,item] of items.entries()){
+  const link=links.nth(i);await link.scrollIntoViewIfNeeded();
+  const authored=i<2?"rtl":"ltr",glyphs=await link.evaluate(nativeAuthoredPunctuationGeometry,{title:item.title,mark:item.key,authored});
+  const visible=await link.textContent(),title=await link.getAttribute("title"),ax=(await link.ariaSnapshot()).split("\n")[0];
+  assert.equal(visible,item.title+" · "+item.key);assert.equal(title,line(item));assert.ok(ax.includes("Open knowledge · "+line(item)));
+  observed.push({authored,item,visible,title,ax,glyphs});
+ }
+ console.log("KNOWLEDGE_CITATION_TITLE_DIRECTION",JSON.stringify({width,dir,observed}));
+ assert.deepEqual(posts,[]);assert.deepEqual(requested,[]);
+ assert.ok(observed.every(({authored,item,glyphs:g})=>matchesNativeAuthoredPunctuation(g,authored,item.key)&&g.titleTag==="span"&&g.titleDir==="auto"),JSON.stringify(observed));
+});

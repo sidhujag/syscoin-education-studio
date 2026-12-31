@@ -41,7 +41,10 @@ export function linkReferences(body,open){
       if([...title].length>240)continue;
       const b=button("",()=>open(key),"kb-link");
       b.title=match[0];b.ariaLabel="Open knowledge · "+match[0];
-      const caption=node("span","",title);
+      const caption=node("span"),authored=node("span","",title);
+      // Keep title punctuation in the authored direction, separately from
+      // the exact LTR identity marker appended to the surrounding caption.
+      authored.dir="auto";caption.append(authored);
       b.append(icon("book"),caption);
       links.push({id:key,title,caption});
       content.push(value.slice(offset,match.index),b);

@@ -376,7 +376,8 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   function preserveGoal(){
     if(team?.access&&!founder()&&(goalDraft()||checking))
       suspended={batch:team.batch,value:goal.value,edited,
-        checking:checking&&{enabled:checking.enabled,goal:checking.goal}};
+        checking:checking&&{enabled:checking.enabled,goal:checking.goal,
+          batch:checking.batch,founderRevision:checking.founderRevision}};
   }
   // WebKit does not implicitly tab into overflowing text. Give the saved
   // overview a named local reader only while it can actually scroll.
@@ -494,9 +495,14 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       goal.value=a.goal;
     }
     if(checking&&a!==previous?.access){
-      const matched=unavailableAt===null&&latest?.revision<=a.revision&&a.explicit&&a.enabled===checking.enabled&&a.goal===checking.goal;
+      // A successor inherits the paused goal, not an approval for the
+      // previous coordinator. Matching values across that boundary do not
+      // settle the old request or rebase its draft onto the new scope.
+      const sameAuthority=checking.batch===team.batch&&checking.founderRevision===team.founder_revision;
+      const matched=sameAuthority&&unavailableAt===null&&latest?.revision<=a.revision&&a.explicit&&a.enabled===checking.enabled&&a.goal===checking.goal;
       text("shared-notice",matched?(a.enabled?"Shared work is open.":"Shared work is paused.")+
-        (edited!==null?" Your draft is unsaved.":""):"Change unconfirmed. Review the current settings.");
+        (edited!==null?" Your draft is unsaved.":""):sameAuthority?"Change unconfirmed. Review the current settings.":
+          "Change unconfirmed. Team authorization changed. Review the current settings.");
       if(matched&&edited!==null)edited=a.revision;
       checking=null;
     }
@@ -789,8 +795,10 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       if(kind!=="pulse"&&body?.action!=="compute_inspect")cpu.clear();
       inFlight=true;clearTimeout(timer);lock(sharedAction);
       if(cpuAction)cpu.busy(body.action==="compute_inspect"?"Checking CPU job…":"Updating CPU access…");
-      else if(sharedAction){checking=body;text("shared-notice","Saving…");}
-      else if(kind==="assembly")say("Updating invitations…");
+      else if(sharedAction){
+        checking={...body,batch:team.batch,founderRevision:team.founder_revision};
+        text("shared-notice","Saving…");
+      }else if(kind==="assembly")say("Updating invitations…");
       else if(kind!=="pulse")text("hosting-message",body?"Saving…":"Checking…");
     };
     if(reader){

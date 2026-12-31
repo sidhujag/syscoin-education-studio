@@ -111,9 +111,9 @@ def move(db, now, data):
             raise store.Conflict(_STALE)
     groups = [r["group_id"] for r in rows]
     ids = [r["event"] for r in rows if r["event"]]
-    trash._trash(db,now,batch,groups,ids,dict(archives=groups))
+    trash._trash(db,now,batch,groups,ids)
     # Trash advances the membership revision. Preserve the archive decision
-    # on that revision now so either release can restore the original index.
+    # on that revision so restoring keeps the channel archived.
     for room in groups:
         original = current[room]
         org_groups._record(db,now,dict(original,revision=original["revision"]+1),"owner","archived")

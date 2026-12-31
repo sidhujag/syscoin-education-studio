@@ -102,7 +102,7 @@ def install(db, now=None):
     now = int(time.time() if now is None else now)
     from . import org_app_forms, org_apps, org_app_chat, org_app_results, app_native, app_directory
     from . import org_chat, org_decisions, org_discussions, org_guide_catalog, org_signoffs
-    from . import org_readers, org_projects, org_growth, org_semantic, org_agenda, org_inboxes
+    from . import org_readers, org_projects, org_growth, org_semantic, org_inboxes
     from . import org_cases, org_improve
     from . import org_arrivals, org_peer_access, org_peers, org_shared_work
     from . import org_expenses, org_peer_methods, org_tool_review, org_worklog, org_field_reports
@@ -119,7 +119,7 @@ def install(db, now=None):
     # executescript, which previously committed a SQLite transaction).
     for schema in (knowledge.SCHEMA, org_readers.SCHEMA, org_projects.SCHEMA,
                    org_readers.ASSIGNMENTS, org_growth.SCHEMA, org_semantic.SCHEMA,
-                   org_agenda.SCHEMA, org_inboxes.SCHEMA,
+                   org_inboxes.SCHEMA,
                    org_chat.SCHEMA, org_decisions.SCHEMA,
                    org_cases.SCHEMA,
                    org_improve.SCHEMA):

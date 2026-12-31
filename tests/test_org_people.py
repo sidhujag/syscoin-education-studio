@@ -207,7 +207,7 @@ class People(TestCase):
     def test_trash_and_restore_do_not_copy_human_grants(self):
         key = self.first
         who = self.add(key)
-        trash._trash(self.db, NOW, "removed", [key], [], {})
+        trash._trash(self.db, NOW, "removed", [key], [])
         self.assertIsNone(api.identity(self.db, ADDRESS))
         self.assertEqual(api.channels(self.db, who), [])
         with self.assertRaises(store.Conflict):

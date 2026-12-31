@@ -472,7 +472,7 @@ class Discussion(TestCase):
         reply=self.post("community","Second.",root)
         original=self.read(root=root)
         with store.database(self.path,write=True) as db:
-            org_chat_cleanup._trash(db,self.now,"receipt",[self.room],[root,reply],{})
+            org_chat_cleanup._trash(db,self.now,"receipt",[self.room],[root,reply])
             self.assertFalse(org_discussions.indexed(db,self.thread))
             self.assertFalse(Discussions(db,self.thread).visible([root,reply]))
             db.execute("SET CONSTRAINTS ALL IMMEDIATE")

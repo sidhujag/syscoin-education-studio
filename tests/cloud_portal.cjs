@@ -69070,3 +69070,61 @@ test("Knowledge · focused result stays in place through "+(retry?"retry":"appen
  assert.deepEqual(pages,[{op:"knowledge"},...Array(retry?2:1).fill({op:"knowledge",before:cursor})]);
  assert.equal(await p.inputValue("#draft"),"Keep my place.");assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const dir of ["ltr","rtl"])test("Inbox passive channel subtitle authored punctuation direction "+width+" "+dir,async t=>{
+ const {p,open,handlers,posts}=await inboxFixture(t,width);
+ const latest=[
+  {thread:"group:7",id:24,title:"مرحبا!",sender:"eng",count:1,kind:"mention"},
+  {thread:"group:8",id:23,title:"مرحبا!",sender:"eng",count:1,kind:"reply"},
+  {thread:"group:9",id:22,title:"Ready!",sender:"eng",count:1,kind:"mention"},
+  {thread:"group:10",id:21,title:"Ready!",sender:"eng",count:1,kind:"reply"}
+ ];
+ handlers.inbox=()=>({unread:4,latest});await open("/#activity");await p.setViewportSize({width,height:600});await p.evaluate(dir=>document.documentElement.dir=dir,dir);await p.click("#open-inbox");
+ const rows=p.locator("#inbox-items button[data-thread]");await rows.nth(3).waitFor();const observed=[];
+ for(const [i,item] of latest.entries()){
+  const row=rows.nth(i),sub=row.locator(".copy small"),title=item.title,mark="Channel #"+item.thread.slice(6);await sub.scrollIntoViewIfNeeded();
+  const glyphs=await sub.evaluate((e,{title,mark})=>{
+    function find(value){const w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n;while(n=w.nextNode())if(n.data.includes(value))return {n,at:n.data.indexOf(value)};}
+    function rect(part,start,end){const r=document.createRange();r.setStart(part.n,part.at+start);r.setEnd(part.n,part.at+end);return r.getBoundingClientRect();}
+    const a=find(title),b=find(mark);if(!a||!b)return null;
+    const word=rect(a,0,title.length-1),punct=rect(a,title.length-1,title.length),marker=rect(b,0,mark.length);
+    const hit=[word,punct].every(r=>r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+    const letters=[];for(let j=0;j<mark.length;j++){const r=rect(b,j,j+1);if(mark[j]!==" ")letters.push({x:r.x,y:r.y,hit:r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))});}
+    return {word:{left:word.left,right:word.right,top:word.top},punct:{left:punct.left,right:punct.right,top:punct.top},marker:{left:marker.left,right:marker.right,top:marker.top},hit,letters,isolate:a.n.parentElement.localName==="bdi",markIsolate:b.n.parentElement.localName==="bdi"};
+  },{title,mark});
+  const expected=(item.kind==="mention"?"Mentioned you in ":"Replied in ")+title+" · "+mark;
+  const text=await sub.textContent(),ax=(await row.ariaSnapshot()).split("\n")[0];assert.equal(text,expected);assert.ok(ax.includes(expected));
+  observed.push({thread:item.thread,authored:i<2?"rtl":"ltr",glyphs,text,ax});
+ }
+ console.log("INBOX_CHANNEL_TITLE_DIRECTION",JSON.stringify({width,dir,observed}));
+ assert.equal(new Set(observed.map(x=>x.ax)).size,4);assert.deepEqual(posts,[]);
+ assert.ok(observed.every(({glyphs:g,authored})=>g?.hit&&g.word.top===g.punct.top&&(authored==="rtl"?g.punct.right<=g.word.left+.5:g.punct.left>=g.word.right-.5)&&g.letters.length>=9&&g.letters.every(r=>r.hit)),JSON.stringify(observed));
+});
+
+for(const width of [320,1180])for(const dir of ["ltr","rtl"])test("Chat passive Knowledge citation title authored punctuation direction "+width+" "+dir,async t=>{
+ const {p,start,aster,handlers,posts}=await chatDesk(t,width);
+ const items=[{key:"peer:5:2",title:"مرحبا!"},{key:"peer:6:2",title:"مرحبا!"},{key:"peer:7:2",title:"Ready!"},{key:"peer:8:2",title:"Ready!"}];
+ const line=item=>item.key+" · "+item.title+" · Revision 2";
+ handlers.messages=member=>({member,items:[{id:78,member_id:member,created_at:now,body:items.map(line).join("\n")}]});
+ const requested=[];handlers.knowledge=(_m,_b,_j,q)=>{requested.push(q.toString());return {items:[],total:0,disputed:0,before:""};};
+ await start();await p.setViewportSize({width,height:640});await p.evaluate(dir=>document.documentElement.dir=dir,dir);await p.click(aster);
+ const links=p.locator('#messages [data-message="78"] .kb-link');await links.nth(3).waitFor();assert.equal(await links.count(),4);
+ const observed=[];
+ for(const [i,item] of items.entries()){
+  const link=links.nth(i);await link.scrollIntoViewIfNeeded();
+  const glyphs=await link.evaluate((e,item)=>{
+    const w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n;while(n=w.nextNode())if(n.data===item.title)break;
+    const marker=e.querySelector('bdi[dir="ltr"]');if(!n||!marker)return null;
+    const r=document.createRange();r.setStart(n,0);r.setEnd(n,n.length-1);const word=r.getBoundingClientRect();r.setStart(n,n.length-1);r.setEnd(n,n.length);const punct=r.getBoundingClientRect();
+    const hit=[word,punct].every(q=>q.width>0&&q.height>0&&e.contains(document.elementFromPoint(q.x+q.width/2,q.y+q.height/2)));
+    const text=marker.firstChild,glyphs=[];for(const m of text.data.matchAll(/\S/gu)){r.setStart(text,m.index);r.setEnd(text,m.index+m[0].length);const q=r.getBoundingClientRect();glyphs.push(q.width>0&&q.height>0&&e.contains(document.elementFromPoint(q.x+q.width/2,q.y+q.height/2)));}
+    return {word:{left:word.left,right:word.right,top:word.top},punct:{left:punct.left,right:punct.right,top:punct.top},hit,marker:marker.textContent,glyphs};
+  },item);
+  const visible=await link.textContent(),title=await link.getAttribute("title"),ax=(await link.ariaSnapshot()).split("\n")[0];
+  assert.equal(visible,item.title+" · "+item.key);assert.equal(title,line(item));assert.ok(ax.includes("Open knowledge · "+line(item)));
+  observed.push({authored:i<2?"rtl":"ltr",item,visible,title,ax,glyphs});
+ }
+ console.log("KNOWLEDGE_CITATION_TITLE_DIRECTION",JSON.stringify({width,dir,observed}));
+ assert.deepEqual(posts,[]);assert.deepEqual(requested,[]);
+ assert.ok(observed.every(({authored,item,glyphs:g})=>g?.hit&&g.word.top===g.punct.top&&(authored==="rtl"?g.punct.right<=g.word.left+.5:g.punct.left>=g.word.right-.5)&&g.marker===item.key&&g.glyphs.length===item.key.length&&g.glyphs.every(Boolean)),JSON.stringify(observed));
+});

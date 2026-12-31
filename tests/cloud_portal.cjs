@@ -70002,3 +70002,38 @@ test("Inbox · newer sibling clears above a held message · "+driver,async t=>{
   }
   assert.ok(!reads.includes("messages"));
 });
+for(const width of [320,1180])test("Settings ordinary service status distinguishes first pending settled failure and healthy at "+width,async t=>{
+ const {p,open,config,handlers,posts}=await portal(t,{width});
+ await open("/");
+ const held=Promise.withResolvers(),entered=Promise.withResolvers();
+ handlers.settings=()=>{entered.resolve();return held.promise;};
+ t.after(()=>held.resolve({status:503,error:"Fictional settings unavailable."}));
+ await p.locator("#prefs").press("Enter");await entered.promise;
+ const health=p.locator("#service-health"),heartbeat=health.locator("#heartbeat");
+ const sample=async()=>{
+   await heartbeat.scrollIntoViewIfNeeded();
+   return health.evaluate(el=>{
+     const hb=el.querySelector("#heartbeat"),n=hb.firstChild,q=document.createRange(),glyph=[];
+     for(let i=0;i<n.length;i++){if(/\s/.test(n.data[i]))continue;q.setStart(n,i);q.setEnd(n,i+1);
+       for(const r of q.getClientRects())if(r.width&&r.height)glyph.push(hb.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));}
+     return {heartbeat:hb.innerText,invitation:el.querySelector("#invitation-health").innerText,
+       meet:el.querySelector("#calendar-health").innerText,warning:!el.querySelector("#worker-warning").hidden,glyphs:glyph.filter(Boolean).length,total:glyph.length};
+   });
+ };
+ const pending=await sample();
+ held.resolve({status:503,error:"Fictional settings unavailable."});
+ await p.locator('#alert[data-offline="true"]').waitFor({state:"attached"});
+ const failed=await sample();
+ const offline=await p.locator("#alert").innerText();
+ handlers.settings=()=>({...config,worker_online:true,last_seen:now-10,invitation_check:{state:"checked",seen:now,matched:0},calendar:{state:"checked",seen:now}});
+ await p.clock.fastForward(5200);await p.locator('#settings[data-ready="true"]').waitFor();
+ const recovered=await sample();
+ console.log("SETTINGS_SERVICE_READ_STATE",JSON.stringify({width,pending,failed,recovered,offline}));
+ assert.equal(pending.heartbeat,"Checking Studio service…");
+ assert.equal(failed.heartbeat,"Studio service status unavailable. Reconnecting…");
+ assert.equal(failed.invitation,"Invitation status unavailable.");assert.equal(failed.meet,"Meet connector status unavailable.");
+ assert.match(offline,/Connection interrupted/);assert.match(recovered.heartbeat,/Studio service online.*Last heartbeat/i);
+ assert.match(recovered.invitation,/No eligible invitations/);assert.match(recovered.meet,/Meet connector checked in/);
+ assert.ok([pending,failed,recovered].every(x=>!x.warning&&x.glyphs===x.total));
+ assert.deepEqual(posts,[]);
+});

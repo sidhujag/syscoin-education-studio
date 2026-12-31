@@ -589,6 +589,16 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     detail.append(...parts.slice(start+rows.length));
   }
   const get=(params,controller)=>api("knowledge",null,"&"+new URLSearchParams(params),false,controller.signal);
+  function identifyPending(){
+    if(!key||!target||displayed||detail.querySelector(".kb-pending-context"))return;
+    // A narrow detail hides its originating card. Keep an already-visible
+    // collision marker with that exact pending or temporarily refused read.
+    const title=target.querySelector(":scope > strong")?.textContent,
+      mark=target.querySelector(":scope > .kb-meta > .kb-identity")?.textContent.replace(/^ · /,"");
+    if(!title||!mark)return;
+    const context=node("p","kb-meta kb-pending-context"),exact=node("bdi","",mark);
+    exact.dir="ltr";context.append(node("bdi","",title)," · ",exact);detail.prepend(context);
+  }
   async function inspect(id,from,top,loaded){
     if(!valid())return;
     anchor=top??offsetOf(from);
@@ -597,7 +607,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const request=pick=new AbortController(),sourceVersion=loaded?loaded.sourceVersion:contact?.version();
     target?.setAttribute("aria-current","true");
     box.classList.add("kb-selected");
-    detail.replaceChildren(showProgress(node("p","kb-info"),"Opening…","Still opening this record…"));
+    const progress=showProgress(node("p","kb-info"),"Opening…","Still opening this record…");
+    detail.replaceChildren(progress);
+    identifyPending();
     detail.focus({preventScroll:true});
     // A fresh selection can enlarge the short dock's header. Reveal its
     // reader within that dock only, leaving an existing Retry position and
@@ -628,7 +640,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         if(target===from)returnVisible=reveal;
         return opening;
       });
-      detail.replaceChildren(node("p","kb-info",lost?"This reference is no longer available.":"Couldn’t open this reference."),retry);
+      const info=node("p","kb-info",lost?"This reference is no longer available.":"Couldn’t open this reference.");
+      if(lost)detail.replaceChildren(info,retry);
+      else progress.replaceWith(info,retry);
     }
   }
   function card(item,page){
@@ -898,6 +912,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         elementPlacement(status)?.full&&!retained;
       first.hidden=!cursors[0];
       list.append(...rows);distinguishCards();
+      // A page requested before opening a result can reveal a new duplicate.
+      if(append)identifyPending();
       const cards=rows.map(row=>row.querySelector("[data-item]"));
       more.hidden=!before;
       summary(data.total??list.childElementCount,data.disputed??list.querySelectorAll(".contested").length);

@@ -3415,7 +3415,11 @@ function openPage(cursor,trail=[],preferred=null,keyboard=false,target){
   requestHistory();
 }
 function setFormer(value){
-  if(value)apps?.leave();
+  if(value){
+    // The former-member style hides composer buttons before the chat draw.
+    if(document.activeElement===$("follow-up")&&$("detail").open)focusMessages();
+    apps?.leave();
+  }
   $("detail").classList.toggle("former",value);
   $("former-note").hidden=!value;
   $("draft").readOnly=value;

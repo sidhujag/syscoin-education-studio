@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft,guardChatActions} from "./chat.js";
-import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,memberMatcher,memberSearchText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace} from "./ui.js";
+import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,memberMatcher,memberSearchText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace,selectedChildRange} from "./ui.js";
 
 const paths={
   mention:"M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8",
@@ -1011,8 +1011,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       restoreHeading();watchInfoReaders();
       return;
     }
-    const anchors=captureTaskAnchor(previousContent,type==="task"&&focusedRow&&activeBefore.matches(".ph-member")?activeBefore:null,
-      [...content.children],offset,revealRow);
+    const anchors=captureTaskAnchor(previousContent,focusedRow&&(type==="task"&&activeBefore.matches(".ph-member")||
+      type==="person"&&activeBefore.matches(".ph-task"))?activeBefore:null,[...content.children],offset,revealRow);
     el.replaceChildren(head,content);
     if(nextPager)el.append(nextPager);
     content.scrollTop=offset||0;
@@ -1335,6 +1335,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const dayLabel=new Intl.DateTimeFormat([], {weekday:"short",month:"short",day:"numeric",year:"numeric"});
       const format=shortTime.key(),formatChanged=displayFormat!==format;
       displayFormat=format;
+      const [selected]=selectedChildRange(feed,row=>row.matches("article[data-message]"));
+      const selectedBody=selected?.querySelector(":scope > .ph-message > .ph-body");
+      const selection=document.getSelection();
+      const reading=selectedBody&&selectedBody.contains(selection.anchorNode)&&selectedBody.contains(selection.focusNode)?selectedBody:null;
       function keep(key,version,create){
         const prior=drawn.get(key);
         const cell=prior?.version===version?prior:{version,row:create()};
@@ -1355,7 +1359,22 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         const {app_card,...message}=post;
         const version=JSON.stringify([message,apps()?!!app_card:app_card?.summary,original,name(post.member_id),!!member(post.member_id),
           post.reply&&name(post.reply.member_id)]);
-        keep(post.id,version,()=>postRow(post,original,shortTime));
+        keep(post.id,version,()=>{
+          const fresh=postRow(post,original,shortTime);
+          if(reading&&selected===drawn.get(post.id)?.row&&selected.className===fresh.className&&
+             !post.held&&!app_card&&!previews(post).length){
+            const body=fresh.querySelector(":scope > .ph-message > .ph-body");
+            // Keep the selected plain text connected; all surrounding author,
+            // quote and discussion actions belong to the current projection.
+            if(body?.isEqualNode(reading)){
+              const text=reading.parentElement;
+              updateRows(text,[...body.parentElement.children].map(child=>child===body?reading:child));
+              updateRows(selected,[fresh.firstChild,text]);
+              return selected;
+            }
+          }
+          return fresh;
+        });
         const row=next.get(post.id).row;
         if(formatChanged&&drawn.get(post.id)?.row===row)time(post.created_at,shortTime,row.querySelector(".ph-meta>time"));
         paintPortrait(row.firstChild,portrait(post.member_id,entry.room));

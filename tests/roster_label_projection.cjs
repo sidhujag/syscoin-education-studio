@@ -98,15 +98,15 @@ test("A fresh ordinary label projection normalizes each source name and role onl
  String.prototype.normalize=function(...args){calls++;return normalize.apply(this,args);};
  try{
   assert.deepEqual([...memberDisambiguators(rows.values(),context.values())],[]);
-  // Source fields plus the five complete collision-label variants.
-  assert.ok(calls<=7*rows.length+2*context.length,"normalized "+calls+" display strings");
+  // Source fields plus distinct consecutive complete label variants.
+  assert.ok(calls<=4*rows.length+2*context.length,"normalized "+calls+" display strings");
   calls=0;
   const first=projectMemberLabels(rows.values()),changed=rows.map((p,i)=>i===2?{...p,name:"New name"}:p);
   const second=projectMemberLabels(changed.values(),first);
   assert.notStrictEqual(second,first);
   assert.deepEqual([...first.labels],[]);
   assert.deepEqual([...second.labels],[]);
-  assert.ok(calls<=14*rows.length,"normalized "+calls+" fresh snapshot strings");
+  assert.ok(calls<=8*rows.length,"normalized "+calls+" fresh snapshot strings");
   calls=0;
   assert.strictEqual(projectMemberLabels(changed.values(),second),second);
   assert.equal(calls,0);

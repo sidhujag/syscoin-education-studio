@@ -109,7 +109,9 @@
 .kb-row button[aria-expanded=true] svg{transform:rotate(180deg)}
 #knowledge-status:not(:empty){color:var(--sub);padding:20px 4px;line-height:1.5}
 #knowledge-more{width:100%;margin-top:12px}
-#knowledge-detail{display:none;outline:none;padding:26px;background:#15231f;overflow-wrap:anywhere}
+/* Keep the reading offset when the split view changes width. Focused
+   source links are revealed explicitly inside this pane. */
+#knowledge-detail{display:none;outline:none;padding:26px;background:#15231f;overflow-wrap:anywhere;overflow-anchor:none}
 #knowledge-detail:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 #knowledge.kb-selected #knowledge-detail{display:block}
 #knowledge.kb-selected .kb-browser{flex:0 0 41%;border-inline-end:1px solid var(--line)}

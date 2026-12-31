@@ -24504,7 +24504,16 @@ for(const [width,mode] of [[320,"selected"],[568,"selected"],[320,"selected enla
  await current.waitFor();await current.press("Enter");await detail.locator("h3").getByText(rows[0].title,{exact:true}).waitFor();
  if(mode==="selected enlarged")await box.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
  const setContainer=content=>box.evaluate((el,content)=>{const style=getComputedStyle(el),inset=parseFloat(style.borderLeftWidth)+parseFloat(style.borderRightWidth)+parseFloat(style.paddingLeft)+parseFloat(style.paddingRight);el.style.width=(content+inset)+"px";const r=el.getBoundingClientRect();return {content:r.width-inset,client:el.clientWidth,viewport:innerWidth,display:getComputedStyle(el.querySelector(".kb-browser")).display};},content);
- let wide;if(container){wide=await setContainer(740.25);assert.deepEqual(wide,{content:740.25,client:740,viewport:1180,display:"flex"});}
+ let boundary;
+ if(container){
+   // Engines can evaluate the 740px query at fractional or whole CSS pixels.
+   // Cross the rendered seam while keeping the same integer clientWidth.
+   assert.equal((await setContainer(740)).display,"none");
+   assert.equal((await setContainer(741)).display,"flex");
+   boundary=(await setContainer(740.25)).display==="flex"?740:741;
+   const wide=await setContainer(boundary+.25);
+   assert.deepEqual(wide,{content:boundary+.25,client:boundary,viewport:1180,display:"flex"});
+ }
  const nativeFocus=async target=>{for(let i=0;i<70&&!await target.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Tab");assert.ok(await target.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));};
  if(mode.includes("search")){
    await box.locator("#knowledge-close").focus();await nativeFocus(search);
@@ -24535,7 +24544,10 @@ for(const [width,mode] of [[320,"selected"],[568,"selected"],[320,"selected enla
  const expectedPrior=mode==="deliberate blur"?"BODY":mode==="newer detail"?"Copy reference":mode==="newer header"?"knowledge-close":mode.includes("search")?"knowledge-search":mode==="container alternate"?rows[4].key:mode==="row action"?"Details":mode==="filter"?"All":paging?"knowledge-status":rows[0].key;
  assert.equal(before.focus,expectedPrior);
  await p.evaluate(()=>{window.ux364=[];const note=(type,e)=>ux364.push({type,active:document.activeElement.id||document.activeElement.dataset.item||document.activeElement.tagName,target:e?.target?.id||e?.target?.dataset?.item||e?.target?.tagName,related:e?.relatedTarget?.id||e?.relatedTarget?.tagName,w:innerWidth});for(const type of ["blur","focusout","focusin"])document.addEventListener(type,e=>note(type,e),true);window.addEventListener("resize",e=>note("resize",e));});
- if(container){const narrow=await setContainer(739.75);assert.deepEqual(narrow,{content:739.75,client:740,viewport:1180,display:"none"});}
+ if(container){
+   const narrow=await setContainer(boundary-.25);
+   assert.deepEqual(narrow,{content:boundary-.25,client:boundary,viewport:1180,display:"none"});
+ }
  else await p.setViewportSize({width,height:340});
  await p.waitForFunction(()=>getComputedStyle(document.querySelector(".kb-browser")).display==="none");await p.waitForTimeout(100);
  const after=await read(before.mark),trace=await p.evaluate(()=>ux364),expected=mode==="deliberate blur"?"BODY":mode==="newer detail"?"Copy reference":mode==="newer header"?"knowledge-close":"knowledge-detail";
@@ -24543,8 +24555,24 @@ for(const [width,mode] of [[320,"selected"],[568,"selected"],[320,"selected enla
  if(container)assert.ok(!trace.some(e=>e.type==="resize"));
  assert.equal(await current.getAttribute("aria-current"),"true");assert.equal(await detail.locator("h3").textContent(),rows[0].title);
  if(paging){held.resolve(extra);await box.locator('[data-item="'+next.key+'"]').waitFor({state:"attached"});assert.ok(await detail.evaluate(el=>el===document.activeElement));assert.equal((await read(before.mark)).y,before.y);}
- if(container)await setContainer(740.25);else await p.setViewportSize({width:1180,height:700});
+ if(container)await setContainer(boundary+.25);else await p.setViewportSize({width:1180,height:700});
  await current.waitFor();const returned=await read(before.mark);assert.equal(returned.focus,expected);assert.equal(returned.y,before.y);assert.ok(returned.visible);
+ if(mode==="selected"||mode==="selected enlarged"){
+   // Repeat after an actual change of reading position. A delayed browser
+   // adjustment must not undo a newer wheel movement or change focus.
+   await p.mouse.move(pane.x+pane.width/2,pane.y+pane.height/2);await p.mouse.wheel(0,105);
+   await p.waitForFunction(y=>document.getElementById("knowledge-detail").scrollTop>y,before.y);
+   const settle=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
+   await settle();
+   const moved=await read(null);assert.ok(moved.visible&&moved.mark!==null&&moved.y>before.y);
+   for(let cycle=0;cycle<2;cycle++){
+     await p.setViewportSize({width,height:340});await settle();
+     assert.equal((await read(moved.mark)).y,moved.y);
+     await p.setViewportSize({width:1180,height:700});await current.waitFor();await settle();
+     const back=await read(moved.mark);
+     assert.deepEqual(back,moved);
+   }
+ }
  await box.locator("#knowledge-back").press("Enter");await current.waitFor();assert.equal(await current.getAttribute("aria-current"),null);
  assert.deepEqual(calls,["list",rows[0].key,...(paging?["next:synthetic"]:[])]);assert.deepEqual(posts,[]);
 });

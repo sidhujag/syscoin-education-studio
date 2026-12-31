@@ -21,7 +21,8 @@ import { teamBoard } from "./team-board.js";
 const labels={progress:"Reported progress",blocked:"Needs help",waiting:"Waiting for input",work:"Added work",interruption:"Turn interrupted"};
 let session, state, config, view="team", filter="", selected=null, currentUser, busy=false, retired=false;
 let tick,viewRead,version=0,refreshNumber=0,pendingPost=null;
-let sessionTimer,freshTimer,lastWorkspaceUpdate="";
+let sessionTimer,freshTimer,activityTimer,lastWorkspaceUpdate="";
+let reportDeadlines=new Map();
 let roster=new Map(), reportsByManager=new Map(), rosterLabels=new Map();
 let rosterLabelProjection;
 const branchChoices=new Map();
@@ -830,7 +831,7 @@ function clean(){
   workReturning=false;workOrigin="team";returnHistory=focusHistory=null;closeHistory(false);
   chatPage=1;chatKind="";maxChats=6;filterRemote=revealChats=false;
   portraits.close();
-  clearTimeout(sessionTimer);clearTimeout(freshTimer);
+  clearTimeout(sessionTimer);clearTimeout(freshTimer);clearTimeout(activityTimer);reportDeadlines.clear();
   appLoad=null;apps?.clear();apps=null;
   for(const row of $("alert").querySelectorAll(".delivery-notice"))row.remove();
   notice();
@@ -986,6 +987,39 @@ function expireRosterActivity(){
     delete p.live;
     p.activity_status={state:"unknown"};
   }
+}
+// A repeated report keeps its original deadline. Its remaining lifetime
+// can reflect a later server sample than the dispatch of a queued read.
+function recordReportDeadlines(readAt){
+  const next=new Map(),now=state.now*1000;
+  for(const p of state.members){
+    const report=p.activity_status;
+    if(report?.source!=="reported"||!Number.isFinite(report.expires))continue;
+    const key=JSON.stringify([report.at,report.expires,report.state]),old=reportDeadlines.get(p.id);
+    const remaining=report.expires*1000-now;
+    next.set(p.id,old?.key===key&&remaining>0?old:{key,end:readAt+Math.max(0,remaining)});
+  }
+  reportDeadlines=next;
+  expireReportedActivity(false);
+}
+function expireReportedActivity(repaint=true){
+  clearTimeout(activityTimer);
+  if(retired||!owner()||!state||document.hidden)return;
+  const now=performance.now();
+  let changed=false,next=Infinity;
+  for(const p of state.members){
+    const deadline=reportDeadlines.get(p.id)?.end;
+    if(p.activity_status?.source!=="reported"||!Number.isFinite(deadline))continue;
+    if(deadline<=now){
+      p.activity_status={state:"unknown"};changed=true;
+      if(repaint&&$("detail").open&&!thread&&p.id===selected)drawMemberDescription(p);
+    }else next=Math.min(next,deadline);
+  }
+  if(changed&&repaint){
+    if(view==="team")render();
+    else renderWorkingCount();
+  }
+  if(Number.isFinite(next))activityTimer=setTimeout(expireReportedActivity,Math.min(2147483647,Math.ceil(next-now)));
 }
 function reportedActivity(p){
   // A placement or an old report is not evidence of present activity.
@@ -1729,6 +1763,20 @@ function restoreViewerSharedFocus(anchor){
     }
   }
 }
+function renderWorkingCount(){
+  if($("working-label").textContent!=="Working now")text("working-label","Working now");
+  const activeMembers=state.members.filter(workingNow);
+  if($("working").textContent!==String(activeMembers.length))text("working",activeMembers.length);
+  // The roster distinguishes Studio-observed activity from self-reports.
+  const reported=activeMembers.filter(p=>!p.working).length;
+  const counts=["idle","waiting","paused","unknown"].map(kind=>
+    state.members.filter(p=>!p.working&&reportedActivity(p)===kind).length+" "+kind);
+  const summary=state.members.some(p=>p.independent||p.activity_status)?activeMembers.length-reported+" observed · "+reported+
+    " reported working · "+counts.join(" · "):"Studio-observed activity";
+  if($("working").title!==summary)$("working").title=summary;
+  if($("working").ariaLabel!==summary)$("working").ariaLabel=summary;
+  return {activeMembers,reported};
+}
 function render(scrollFocus=null,updatedAt="",directoryFocus=teamDirectoryFocus()){
   const sharedFocus=viewerSharedFocus(scrollFocus),active=memberFocus();
   if(updatedAt)text("sync","Updated "+updatedAt);
@@ -1764,17 +1812,7 @@ function render(scrollFocus=null,updatedAt="",directoryFocus=teamDirectoryFocus(
       pauseLink.focus({preventScroll:true});
   }
   if(!keepWelcome)restoreRetiredLauncher(sharingFocus,keepPause?goalLink:pauseLink,revealSharing);
-  if($("working-label").textContent!=="Working now")text("working-label","Working now");
-  const activeMembers=state.members.filter(workingNow);
-  if($("working").textContent!==String(activeMembers.length))text("working",activeMembers.length);
-  // The roster distinguishes Studio-observed activity from self-reports.
-  const reported=activeMembers.filter(p=>!p.working).length;
-  const counts=["idle","waiting","paused","unknown"].map(kind=>
-    state.members.filter(p=>!p.working&&reportedActivity(p)===kind).length+" "+kind);
-  const summary=state.members.some(p=>p.independent||p.activity_status)?activeMembers.length-reported+" observed · "+reported+
-    " reported working · "+counts.join(" · "):"Studio-observed activity";
-  if($("working").title!==summary)$("working").title=summary;
-  if($("working").ariaLabel!==summary)$("working").ariaLabel=summary;
+  const {activeMembers,reported}=renderWorkingCount();
   $("team-threads").hidden=!historyAllowed()||hasRail();
   $("rail-history").hidden=!historyAllowed();
   $("new-group").hidden=hasRail();
@@ -2753,9 +2791,10 @@ $("activity").addEventListener("toggle",event=>{
     event.stopPropagation();
   }else box.removeAttribute("aria-busy");
 },true);
-function adoptRoster(next){
+function adoptRoster(next,readAt){
   // A reserved seat in an older snapshot is not a person the owner can contact.
   state=next.founder_pending?{...next,members:[]}:next;
+  recordReportDeadlines(readAt);
   if(teamTask&&!teamTaskAllowed())closeTeamTask();
   roster=new Map(state.members.map(p=>[p.id,p]));
   rosterLabelProjection=projectMemberLabels(roster.values(),rosterLabelProjection);
@@ -4045,11 +4084,11 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     }
     const messages=overview||skipMessages?null:readChat(auth);
     sharedScroll=watchSharedScroll();
-    const snapshot=read("snapshot");
+    const snapshotStarted=performance.now(),snapshot=read("snapshot");
     // A slow briefing needn't stall an explicitly requested section.
     const early=!state&&view==="activity"&&owner()&&Promise.all([auth,snapshot]).then(([user,next])=>{
       if(!pending||v!==version||seq!==refreshNumber||!currentSession(user))return;
-      adoptRoster(next);
+      adoptRoster(next,snapshotStarted);
       inbox.update(next.inbox);
       rail.update(contactReader);
     });
@@ -4065,7 +4104,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     if(teamEnabled)retainAction=board.retainAction();
     const scrollFocus=sharedScroll?.focused();
     stream.start();
-    if(!early)adoptRoster(next);
+    if(!early)adoptRoster(next,snapshotStarted);
     if(owner()&&apps?.changed(next.app_revision,findReader)&&overview&&selected)requestHistory();
     community.sync(view==="activity"&&user.community?user:null);
     if(member){
@@ -4363,7 +4402,9 @@ $("send").onsubmit=e=>{
   const recipients=thread?[...audience.members]:[member];
   const fields={...draft.fields,...(thread?{group_id:audience.id,revision:audience.revision}:{member_id:member})};
   let signature=JSON.stringify(fields);
-  if(pendingPost?.signature!==signature){
+  // Identical payloads can belong to independently composed drafts.
+  // Only the active original/explicitly restored copy can retry its ID.
+  if(pendingPost?.signature!==signature||pendingPost?.draft.separateDraft()){
     // Editing the restored unconfirmed message is not an ordinary new
     // draft. The first delivery may already have committed. A separately
     // composed next draft has its original copy parked and identified.
@@ -4511,13 +4552,16 @@ document.addEventListener("visibilitychange",()=>{
   edits.visibility();
   meetRead=null;chat.showDelivery();
   inbox.visibility();
+  // Recheck known deadlines on return while the workspace read is pending.
+  learning.lock({checking:true});
   if(document.hidden){
     board.cancel();
     if(taskDialog.open)teamReader.suspend();
     refreshNumber++;shownSequence=chatSequence;
-    stream.stop();pool.reset();hosting.suspend();learning.lock();peers.clear();tools.hide(true);clearTimeout(tick);
+    stream.stop();pool.reset();hosting.suspend();peers.clear();tools.hide(true);clearTimeout(tick);clearTimeout(activityTimer);
   }
   else{
+    expireReportedActivity();
     if(roster.get(currentMember())?.independent){
       shownSequence=chatSequence;
       if(voice.active())chat.previews(false);else staleMember();

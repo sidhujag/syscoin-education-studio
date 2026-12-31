@@ -601,6 +601,19 @@ export function threadFiles({root,api,name,jump}){
   retry.onclick=event=>turnPage(event,pages);
   return {
     reset,
+    rememberReader(){
+      if(!scope||!root.clientHeight||root.scrollTop<=0)return;
+      const saved=scope,row=[...entries.values()].find(row=>elementPlacement(row)?.visible);
+      if(!row)return;
+      const offset=row.getBoundingClientRect().top-root.getBoundingClientRect().top;
+      // Chats hides this scrollport, so a passive list update cannot
+      // anchor it. Resume only the same connected row in the same visit.
+      return ()=>{
+        if(scope!==saved||!root.clientHeight||!list.contains(row))return;
+        const delta=row.getBoundingClientRect().top-root.getBoundingClientRect().top-offset;
+        if(Math.abs(delta)>1)root.scrollBy({top:Math.round(delta),behavior:"instant"});
+      };
+    },
     removed(event,id){
       if(category!=="media")return;
       for(const [key,row] of entries){

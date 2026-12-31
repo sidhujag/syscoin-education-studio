@@ -33,7 +33,7 @@ export function meetVideoSettings(api,member){
   const camera=$("meet-camera"),present=$("meet-present"),save=$("meet-video-save");
   const retry=$("meet-video-retry"),confirm=$("meet-video-confirm");
   const writing=new Map();
-  let person,voice,saved,generation=0;
+  let person,voice,saved,readback,generation=0;
   const active=()=>person&&person.id===member()&&panel.open&&!panel.hidden&&
     $("detail").open&&!pane.hidden;
   const same=(a,b)=>a.camera===b.camera&&a.present===b.present;
@@ -43,7 +43,7 @@ export function meetVideoSettings(api,member){
     typeof data.present==="boolean"&&(!person.portrait||data.portrait===person.portrait);
   function close(){
     generation++;
-    saved=null;panel.open=false;
+    saved=readback=null;panel.open=false;
     camera.checked=present.checked=false;
     options.hidden=save.hidden=retry.hidden=confirm.hidden=true;
     status.textContent="";
@@ -145,17 +145,20 @@ export function meetVideoSettings(api,member){
         else if(data.revision>submitted.revision)message="Confirmed.";
         else message="Save unconfirmed. Current choices shown.";
       }
+      readback=null;
       reader?.beforeApply();display(data,message);
-      if(reader)reader.handoff(submitted?status:!camera.disabled?camera:!present.disabled?present:summary);
-      else if(!submitted&&pane.scrollTop===at&&document.activeElement===focus)reveal();
+      if(reader)reader.handoff(submitted&&!fromRetry?status:!camera.disabled?camera:!present.disabled?present:summary);
+      else if((!submitted||fromRetry)&&pane.scrollTop===at&&document.activeElement===focus)reveal();
     }catch{
       if(!current())return;
+      // An explicit check again must retain the exact unresolved save comparison.
+      readback=submitted||null;
       reader?.beforeApply();status.textContent=submitted?"Save unconfirmed. Check the settings.":"Couldn’t load settings.";
       retry.hidden=false;reader?.handoff(retry);
     }finally{reader?.close();}
   }
   panel.ontoggle=()=>panel.open?read():close();
-  retry.onclick=()=>read(undefined,null,true);
+  retry.onclick=()=>read(readback,null,true);
   camera.onchange=present.onchange=()=>{if(saved)controls();};
   save.onclick=async()=>{
     if(!active()||document.hidden||!saved||save.disabled||writing.has(person.id)||same(saved,choice()))return;

@@ -388,9 +388,19 @@ def own_post(db,now,applicant,event,kind,*,admission=None):
                 pass
     return item
 
-def _names(db):
-    return {"owner": "Owner", **dict(db.execute("""SELECT id,name FROM org_members m WHERE active=1
-        AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)"""))}
+def _names(db, *, actor=None, ids=None):
+    if ids is None:
+        return {"owner": "Owner", **dict(db.execute("""SELECT id,name FROM org_members m WHERE active=1
+            AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)"""))}
+    # Exact sources already name their event endpoints. Keep the actor and
+    # owner for earlier direct context, not the unrelated current directory.
+    return {"owner": "Owner", **dict(db.execute("""WITH wanted AS MATERIALIZED (
+        SELECT member_id,peer_id FROM org_events WHERE id=ANY(%s::bigint[])
+        ) SELECT m.id,m.name FROM org_members m
+        WHERE m.id IN (SELECT member_id FROM wanted UNION ALL SELECT peer_id FROM wanted
+            UNION ALL SELECT %s::text UNION ALL SELECT 'owner')
+        AND m.active=1 AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)
+        """,(list(ids),actor)))}
 
 
 def _earlier(db, now, params, names, question):
@@ -447,7 +457,7 @@ def anchors(db, now, actor, event, ids, *, pending_after=None):
     visit=org_meet_chat.context(db,actor,event)
     if visit:
         params.update(visit=True,visit_call=visit["call"],visit_reference=visit["reference"])
-    names = _names(db)
+    names = _names(db,actor=actor,ids=ids)
     found = {item["id"]: item for item in _items(db, now, params, names, ())}
     items = [found[key] for key in ids if key in found]
     # Bind the original passages to their question. Future reflection reads
@@ -571,7 +581,7 @@ def _event_view(db,now,applicant,after,limit,*,ids=None,scope=None):
     # text must not be reopened as historical context. Include precisely the
     # existing eligible delivery, not arbitrary private historical text.
     from . import org_arrival_mail, org_shared_work
-    who, names = store.member(db,actor), _names(db)
+    who, names = store.member(db,actor), _names(db,actor=actor,ids=ids)
     # Replay annotates the combined history and incoming-only delivery once.
     visible = {item["id"]:item for item in islice(_items(db,now,params,names,(),annotate=False),limit)}
     # An exact read already covering every requested ID cannot gain an

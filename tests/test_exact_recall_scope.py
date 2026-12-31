@@ -166,6 +166,130 @@ class ExactRecallScope(TestCase):
             self.assertRaises(ValueError,recalled,ids)
         self.assertRaises(ValueError,recalled,ids)
 
+    def test_exact_event_names_do_not_project_unrelated_current_roster(self):
+        f=self.f
+        room=f.create()
+        f.join(room,f.ada,f.bob);f.join(room,f.ada,f.cam,"cam");f.join(room,f.ada,f.lead,"lead")
+        cam_group=f.cam.chat.post(f.cam.chat.get(room),"Retained group author.",
+            operation="names-cam-group")["event_id"]
+        quinn_group=f.lead.chat.post(f.lead.chat.get(room),"Other active group author.",
+            operation="names-quinn-group")["event_id"]
+        ada_group=f.ada.chat.post(f.ada.chat.get(room),"Current group author.",
+            operation="names-ada-group")["event_id"]
+        cam_pair=f.cam.post(self.actor,"Former peer source.",
+            operation="names-cam-pair")["result"]["event"]
+        peer=f.ada.post(self.actor,"Current peer source.",
+            operation="names-ada-pair")["result"]["event"]
+        own=f.bob.post(f.ids["Ada"],"Own peer source.",
+            operation="names-own-pair")["result"]["event"]
+        hidden=self.owner(f.ids["Dan"],"Unrelated private owner source.")
+        with f.team.db() as db:
+            gap=db.execute("SELECT nextval(pg_get_serial_sequence('org_events','id'))").fetchone()[0]
+        earlier=self.owner(self.actor,"Earlier exact private context.")
+        owner=self.owner(self.actor,"Current exact owner question?",reply_to=earlier)
+        anchor_ids=[owner,hidden,cam_group,peer,gap,ada_group,cam_pair,own]
+        all_ids=[quinn_group,*anchor_ids]
+
+        def broad(db,**_):
+            return {"owner":"Owner",**dict(db.execute("""SELECT id,name FROM org_members m WHERE active=1
+                AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)"""))}
+
+        def point(db, *, actor=None, ids=None):
+            if ids is None:
+                return {"owner": "Owner", **dict(db.execute("""SELECT id,name FROM org_members m WHERE active=1
+                    AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)"""))}
+            # Exact sources already name their event endpoints. Keep the actor and
+            # owner for earlier direct context, not the unrelated current directory.
+            return {"owner": "Owner", **dict(db.execute("""WITH wanted AS MATERIALIZED (
+                SELECT e.member_id,e.peer_id FROM unnest(%s::bigint[]) i(id)
+                CROSS JOIN LATERAL (SELECT member_id,peer_id FROM org_events WHERE id=i.id LIMIT 1) e
+                ), wanted_actors(actor) AS (
+                SELECT member_id FROM wanted UNION SELECT peer_id FROM wanted
+                UNION SELECT %s::text UNION SELECT 'owner')
+                SELECT m.id,m.name FROM wanted_actors w CROSS JOIN LATERAL (
+                    SELECT id,name,active FROM org_members WHERE id=w.actor LIMIT 1) m
+                WHERE m.active=1 AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)
+                """,(list(ids),actor)))}
+
+        def anchors(keys):
+            with store.database(f.team.path) as db:
+                return history.anchors(db,f.team.now,self.actor,owner,keys)
+
+        def read():
+            return f.bob.event_stamps(all_ids),anchors(anchor_ids)
+
+        def observed():
+            with measure_reads() as work:
+                value=read()
+            pairs=zip((q for q in work.statements if is_pure_read(q)),work.plans)
+            plans=[p for q,p in pairs
+                   if "SELECT id,name FROM org_members m WHERE active=1" in q
+                   or "SELECT m.id,m.name FROM wanted_actors" in q
+                   or ("WITH wanted AS MATERIALIZED" in q and "SELECT m.id,m.name FROM org_members m" in q)]
+            self.assertEqual(len(plans),2)
+            return value,sum(p["Actual Rows"] for p in plans),sum(plan_blocks(p) for p in plans)
+
+        # Preserve the original participant visibility when the current author
+        # is a reader, then when their active membership is retired. Only the
+        # exact current name lookup changes, not reply or group stay checks.
+        for status in ("active","reader","retired"):
+            if status=="reader":
+                with f.team.db() as db:
+                    db.execute("INSERT INTO org_reading(member_id) VALUES(%s)",(f.ids["Cam"],))
+            elif status=="retired":
+                with f.team.db() as db:
+                    db.execute("DELETE FROM org_reading WHERE member_id=%s",(f.ids["Cam"],))
+                    store.retire(db,f.team.now,store.member(db,f.ids["Cam"]),"Retired.",False,owner=True)
+            with patch.object(history,"_names",side_effect=broad):
+                expected=read()
+                reversed_anchors=anchors(anchor_ids[::-1])
+                original_page=f.bob.events(after=0)["events"]
+            self.assertEqual(read(),expected)
+            self.assertEqual(anchors(anchor_ids[::-1]),reversed_anchors)
+            self.assertEqual(reversed_anchors,expected[1][::-1])
+            self.assertEqual(f.bob.event_stamps(all_ids[::-1]),expected[0])
+            self.assertEqual(f.bob.events(after=0)["events"],original_page)
+            self.assertNotIn(hidden,expected[0]);self.assertNotIn(gap,expected[0])
+            if status!="reader":
+                self.assertIn(cam_group,expected[0])
+            self.assertEqual({i["id"]:i["name"] for i in expected[1]}[owner],"Owner")
+            self.assertEqual({i["id"]:i["name"] for i in expected[1]}[peer],"Ada")
+            anchored=next(i for i in expected[1] if i["id"]==owner)
+            self.assertIn(earlier,{i["id"] for i in anchored["earlier"]})
+            self.assertTrue(all(i["sender"] in ("owner",self.actor) for i in anchored["earlier"]))
+            if status=="retired":
+                self.assertNotIn(cam_pair,expected[0])
+                self.assertEqual(next(i["name"] for i in expected[1] if i["id"]==cam_group),"Cam")
+
+        count=0
+        samples=[]
+        for size in (10,100,1000,10000):
+            with f.team.db() as db:
+                active=db.execute("SELECT count(*) FROM org_members WHERE active=1").fetchone()[0]
+                add=max(0,size-active)
+                db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                    personality,interests,active,created_at)
+                    VALUES(%s,'coordinator','studio','staff',%s,'Fixture reviewer','Global','','',1,%s)""",
+                    [(f"exact-event-name-{count+i}",f"Unrelated current name {count+i}",f.team.now) for i in range(add)])
+                count+=add
+                db.execute("ANALYZE org_members,org_reading,org_events")
+                active=db.execute("""SELECT count(*) FROM org_members m WHERE active=1
+                    AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)""").fetchone()[0]
+            with patch.object(history,"_names",side_effect=broad):
+                read();old=observed()
+            with patch.object(history,"_names",side_effect=point):
+                read();prior=observed()
+            read();new=observed()
+            self.assertEqual(old[0],expected);self.assertEqual(prior[0],expected);self.assertEqual(new[0],expected)
+            self.assertEqual(old[1],2*active);self.assertEqual(prior[1],new[1])
+            samples.append((size,old[1:],prior[1:],new[1:]))
+        print("EXACT_EVENT_NAME_PLANNER_WORK",samples,flush=True)
+        _,old,prior,new=samples[-1]
+        self.assertLess(new[0],old[0],"Candidate still projects unrelated roster")
+        self.assertLessEqual(new[0],2*(len(anchor_ids)+len(all_ids)+2))
+        self.assertEqual(samples[0][3][0],new[0],"Exact endpoint projection must not grow with unrelated roster")
+        self.assertLess(new[1],old[1],"Exact names projection must reduce native PostgreSQL buffer work")
+
     def test_source_only_owner_recall_leaves_current_card_offer_and_delivery_exact(self):
         f=self.f
         prior=self.owner(self.actor,"Earlier owner card context.")

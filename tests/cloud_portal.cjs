@@ -61546,3 +61546,43 @@ for(const width of [320,1180])for(const kind of ["audio","video"])test("Owner re
  for(let i=0;i<3;i++)if(players[i].native)assert.deepEqual(players[i].native,{role:video?"Video":"Audio",name:expectedPlayers[i],ignored:false});
 });
 
+
+// Two authorized quotes can have the same real author/body, including an
+// authored decoy ID suffix. Only the actual reply ID identifies the target.
+for(const width of [320,1180])for(const mode of ["direct","historical pair"])
+test("Owner transcript quote exact accessible destination "+width+" "+mode,async t=>{
+  const f=await chatDesk(t,width),{p,open,start,aster,handlers,posts}=f;
+  const source=mode==="direct"?"coordinator":"dev-1",body="Fictional report · Message #999";
+  const row=(id,member_id,text)=>({id,member_id,body:text,created_at:now-90+id});
+  const sources=[row(41,source,body),row(42,source,body)];
+  const replies=[43,44,45].map((id,i)=>({...row(id,"eng","Fictional reply "+id),
+    reply:{id:sources[i===1?1:0].id,member_id:source,body}}));
+  const items=[...sources,...replies],reads=[];
+  if(mode==="direct"){
+    handlers.messages=(member,before)=>{reads.push([member,before]);return {member,items};};
+    await start();await p.click(aster);
+  }else{
+    handlers.briefing=()=>({items:[],threads:[{thread:"pair:dev-1:eng",preview:"Historical fictional review",created_at:now}],retired:[]});
+    handlers.conversation=(thread,before)=>{reads.push([thread,before]);return {thread,group:{},items};};
+    await open("/#activity");await enterHistory(p);await p.locator('#conversations button[data-thread="pair:dev-1:eng"]').click();
+  }
+  const quotes=p.locator("#messages button.quote");await quotes.last().waitFor();assert.equal(await quotes.count(),3);
+  const observed=await quotes.evaluateAll(rows=>rows.map(b=>({title:b.title,aria:b.getAttribute("aria-label"),
+    author:b.querySelector(".quoted strong").textContent,body:b.querySelector(".quoted > span").textContent,
+    visible:b.innerText})));
+  const expected=observed.map((q,i)=>"View quoted message · Message #"+(i===1?42:41)+" · "+q.author+" · "+body);
+  assert.deepEqual(observed.map(q=>q.body),[body,body,body]);
+  assert.ok(observed.every(q=>q.visible===observed[0].visible&&q.author===observed[0].author));
+  const names=[];
+  for(let i=0;i<3;i++)names.push(await p.locator('#messages [data-message="'+replies[i].id+'"]').getByRole("button",{name:expected[i],exact:true}).count());
+  // Verify the existing exact target action independently of the name oracle.
+  for(const [i,id] of [[0,41],[1,42],[2,41]]){
+    await quotes.nth(i).scrollIntoViewIfNeeded();
+    await quotes.nth(i).focus();assert.ok(await quotes.nth(i).evaluate(b=>b===document.activeElement));
+    await p.keyboard.press("Enter");await p.waitForSelector('#messages [data-message="'+id+'"].target-message:focus');
+  }
+  console.log("OWNER_QUOTE_IDENTITY",JSON.stringify({width,mode,observed,expected,names,reads}));
+  assert.deepEqual(names,[1,1,1]);
+  assert.deepEqual(observed.map(q=>q.title),[41,42,41].map(id=>"View quoted message · Message #"+id));
+  assert.deepEqual(posts,[]);
+});

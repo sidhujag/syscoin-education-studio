@@ -105,7 +105,7 @@ def _public_host(host):
 
 class _View:
     """Reconstruct the audience from the current transaction, never a cached membership."""
-    def __init__(self, db, now, deployment=""):
+    def __init__(self, db, now, deployment="", *, actors=None):
         self.db, self.now, self.deployment = db, int(now), deployment
         self.hosts = _hosts(db,self.now)
         self.members = {}
@@ -115,8 +115,13 @@ class _View:
         from . import cloud_assembly, org_coord_events
         workspace = wire._public(org_arrivals._signer(db))
         batch = cloud_assembly.current(db)["batch"]
-        self.scope = access.Scope(db,self.now,"owner",owner=True)
-        for row in org_coord_events.current_placements(db, self.scope._members).values():
+        if actors is None:
+            self.scope = access.Scope(db,self.now,"owner",owner=True)
+            actors = self.scope._members
+        else:
+            lineage = org_roster.active_lineages(db,actors)
+            self.scope = access.Scope(db,self.now,"owner",owner=True,_lineage=lineage.values())
+        for row in org_coord_events.current_placements(db, actors).values():
             actor = row["member"]
             seat = self.scope.eligible_seat(actor)
             if (not seat or not org_arrivals._hex(row["public_key"],64)
@@ -466,8 +471,10 @@ def _pull(db, grant, ident):
 
 def exchange(db, now, row, data, state, *, signed, deployment=""):
     """Only the signed arrival route supplies the authenticated application and packet."""
-    view = _View(db,now,deployment)
     actor = row["member"]
+    action = data.get("action")
+    actors = [actor] if action in ("status","submit","pull") else None
+    view = _View(db,now,deployment,actors=actors)
     member = view.members.get(actor)
     if (state!="placed" or not member or member[3]!=row["reference"] or row["sponsor"]
             or row["state"]!="placed"):
@@ -477,7 +484,6 @@ def exchange(db, now, row, data, state, *, signed, deployment=""):
             or fields["identity"]!=row["identity"] or fields["public_key"]!=row["public_key"]
             or fields["serial"]<=row["serial"] or digest(fields["data"])!=digest(data)):
         raise store.Conflict(_CHANGED)
-    action = data.get("action")
     expire(db,now)
     if action=="status":
         _shape(data)
@@ -596,8 +602,8 @@ def eligible(db, now, slot, revision, task, *, deployment=""):
     if (not deployment or not job or job["state"]!="claimed" or not job["created"]<=now<job["deadline"]
             or job["created"]<=now-1800 or busy(db,now,slot,exclude=job["id"])):
         return False
-    view = _View(db,now,deployment)
     grant = _grant(db,job["grant_id"])
+    view = _View(db,now,deployment,actors=[grant["actor"]])
     return (view.state(grant) in ("active","exhausted") and view.hosts[slot]["available"])
 
 

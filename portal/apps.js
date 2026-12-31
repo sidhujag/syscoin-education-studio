@@ -1737,6 +1737,14 @@ export function createApps(host){
       return load(append,park);
     }
     function releasePark(park){park?.reader.close();park?.guard.abort();}
+    // An append may invalidate the earlier page while a newer keyboard
+    // reader is on one of its rows. Repair only that exact retired focus;
+    // the previous paging action cannot reclaim a surviving newer control.
+    function retireResultFocus(active,target){
+      if(active&&!active.isConnected&&document.hasFocus()&&
+         [document.body,host.root].includes(document.activeElement)&&target?.getClientRects().length)
+        target.focus({preventScroll:true});
+    }
     async function load(append=false,park=null){
       clearTimeout(timer);
       const initial=seq===0&&!append&&!park&&directoryView(v);
@@ -1824,8 +1832,10 @@ export function createApps(host){
             rememberScroll();
             if(filter)filters(filter,input);
             if(page.restart){
+              const active=out.contains(document.activeElement)?document.activeElement:null;
               out.replaceChildren();more.hidden=true;
               notice.replaceChildren("Search order changed. ",button("Start from the first page",event=>{v.pages=1;retryRead(false,event);},"ap-link"));
+              retireResultFocus(active,notice.querySelector("button"));
               return;
             }
             // A later page can be slow or fail. Never flash unrelated rows
@@ -1868,8 +1878,10 @@ export function createApps(host){
         if(!live(token)||number!==seq)return;
         const restore=preservePending();
         rememberScroll();
+        const active=filter&&definite(e)&&out.contains(document.activeElement)?document.activeElement:null;
         if(filter&&definite(e)){out.replaceChildren();more.hidden=true;v.pages=1;append=false;}
         notice.replaceChildren(message(e)+" ",button("Try again",event=>retryRead(append,event),"ap-link"));
+        retireResultFocus(active,notice.querySelector("button"));
         restore();
       }finally{
         if(pendingSubmit?.number===number)pendingSubmit=null;

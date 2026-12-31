@@ -1470,6 +1470,7 @@ test("Interactive shared search and private sent status after actual reload",asy
   assert.match(await row.textContent(),/Interactive/);
   assert.doesNotMatch(await row.textContent(),/Snapshot/);
   assert.equal(await row.locator(".ap-kind").count(),0);
+  assert.equal(await row.locator("bdi").innerText(),"Message #42");
   await row.click();
   await click(p,"Choose next");
   await p.getByLabel("Your note",{exact:true}).fill("Lost private note");
@@ -2342,4 +2343,95 @@ test("Apps overview recovery · actual accepted lookup "+width+" "+mode,async t=
  }
  assert.equal((await calls(p,"tools")).length,1);
  for(const op of ["call","describe","preferences","share","vote","acknowledge"])assert.deepEqual(await calls(p,op),[]);
+});
+
+for(const width of [320,1180])for(const view of ["Shared","Updates"])
+test("Apps shared exact event identities "+width+" "+view,async t=>{
+ const p=await mount(t,width,640,{guest:width===320});
+ await p.evaluate(()=>{
+  fx.shared=[41,42].map((event,i)=>({event,app:fx.app.id,name:fx.app.name,provider:fx.app.provider,revision:fx.app.revision,
+   tool:fx.tool.name,mode:"live",author:"Ari",audience:"Release · 6 members",destination:fx.ctx.destination,
+   summary:"Release ready.",stamp:"stamp"+event,choices:["Tuesday","Thursday"],counts:[i,0],choice:null,updated:1800000000,
+   data:{build:i?"Build B has distinct evidence":"Build A has distinct evidence",release_windows:["Tuesday","Thursday"]}}));
+  fx.hook=d=>{
+   if(d.action==="shared")return {items:d.events?fx.shared.filter(c=>d.events.includes(c.event)):fx.shared.slice().reverse(),next:null};
+   if(d.action==="updates")return {items:fx.shared,after:52,more:false};
+  };
+  fx.panel.shared();
+ });
+ await click(p,view);const host=p.locator(".ap-panel"),rows=host.locator(".ap-row");
+ await rows.nth(1).waitFor();
+ const ids=[41,42],labels={},snapshots={};
+ for(const id of ids){
+  const row=host.locator('.ap-row[data-return-key="'+id+'"]');
+  labels[id]=await row.innerText();snapshots[id]=await row.ariaSnapshot();
+ }
+ const exact=[];
+ for(const id of ids){
+  const row=host.locator('.ap-row[data-return-key="'+id+'"]');await row.focus();await p.keyboard.press("Enter");
+  const card=host.locator('[data-app-event="'+id+'"]');await card.waitFor();
+  await card.getByText(id===41?"Build A has distinct evidence":"Build B has distinct evidence",{exact:true}).waitFor();
+  exact.push((await calls(p,"shared")).filter(d=>d.events).at(-1).events);
+  await click(p,"Back");await host.locator('.ap-row[data-return-key="'+id+'"]').waitFor();
+ }
+ console.log("APPS_SHARED_EVENT",JSON.stringify({width,view,labels,snapshots,exact}));
+ assert.deepEqual(exact,[[41],[42]]);
+ assert.notEqual(labels[41],labels[42]);assert.notEqual(snapshots[41],snapshots[42]);
+ assert.ok(labels[41].includes("Message #41")&&labels[42].includes("Message #42"));
+ assert.ok(snapshots[41].includes("Message #41")&&snapshots[42].includes("Message #42"));
+ assert.ok((await p.evaluate(()=>fx.calls)).every(d=>["catalog","shared","updates"].includes(d.action)));
+ assert.deepEqual(await p.evaluate(()=>[fx.writes.size,fx.shared.length]),[0,2]);
+});
+
+for(const width of [320,1180])for(const view of ["Shared","Updates"])
+test("Apps shared event identity stable through exact pagination "+width+" "+view,async t=>{
+ const p=await mount(t,width,640,{guest:width===320});
+ await p.evaluate(()=>{
+  fx.shared=Array.from({length:13},(_,i)=>({event:41+i,app:fx.app.id,name:fx.app.name,provider:fx.app.provider,revision:fx.app.revision,
+   tool:fx.tool.name,mode:"live",author:"Ari",audience:"Release · 6 members",destination:fx.ctx.destination,
+   summary:i===0||i===12?"Release ready.":"Earlier result "+i,stamp:"stamp"+i,choices:["Tuesday","Thursday"],
+   counts:[0,0],choice:null,updated:1800000000,data:{build:"Build "+i,release_windows:["Tuesday","Thursday"]}}));
+  fx.hook=d=>{
+   if(d.action==="shared"){
+    if(d.events)return {items:fx.shared.filter(c=>d.events.includes(c.event)),next:null};
+    const items=fx.shared.slice().reverse().filter(c=>!d.cursor||c.event<d.cursor);
+    return {items:items.slice(0,12),next:items.length>12?items[11].event:null};
+   }
+   if(d.action==="updates"){
+    const offset=d.after?d.after-100:0,items=fx.shared.slice(offset,offset+12);
+    return {items,after:100+offset+items.length,more:offset+items.length<fx.shared.length};
+   }
+  };
+  fx.panel.shared();
+ });
+ await click(p,view);const host=p.locator(".ap-panel"),first=view==="Shared"?53:41,last=view==="Shared"?41:53;
+ const row=host.locator('.ap-row[data-return-key="'+first+'"]'),tail=host.locator('.ap-row[data-return-key="'+last+'"]');
+ await row.waitFor();const retained=await row.elementHandle(),base=await row.innerText(),snapshot=await row.ariaSnapshot();
+ await click(p,"Show more");await tail.waitFor();
+ assert.equal(await host.locator(".ap-row").count(),13);
+ assert.ok(await retained.evaluate(e=>e.isConnected&&e===Array.from(document.querySelectorAll(".ap-panel .ap-row")).find(row=>row.dataset.returnKey===e.dataset.returnKey)));
+ assert.equal(await row.innerText(),base);assert.equal(await row.ariaSnapshot(),snapshot);await retained.dispose();
+ const other=await tail.innerText();
+ // Check the actual marker at enlarged text, where the authored summary can clamp.
+ await p.evaluate(scale=>{
+  const panel=document.querySelector(".ap-panel"),els=[panel,...panel.querySelectorAll("*")].filter(e=>e instanceof HTMLElement);
+  const sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },width===320?2:3);
+ const marker=row.locator("bdi").filter({hasText:"Message #"+first});
+ assert.equal(await marker.count(),1);
+ {
+  await marker.scrollIntoViewIfNeeded();
+  const geometry=await marker.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),range=document.createRange();range.selectNodeContents(e);
+   const rs=[...range.getClientRects()].filter(r=>r.width>0&&r.height>0);
+   const inside=rs.every(r=>r.left>=g.clip.left-1&&r.right<=g.clip.right+1&&r.top>=g.clip.top-1&&r.bottom<=g.clip.bottom+1);
+   const hit=rs.every(r=>e.closest("button").contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+   return {pieces:rs.length,inside,hit};
+  });
+  assert.ok(geometry.pieces>0&&geometry.inside&&geometry.hit,JSON.stringify(geometry));
+ }
+ assert.ok(base.includes("Message #"+first)&&other.includes("Message #"+last));
+ assert.notEqual(base,other);
+ if(view==="Updates"){const prior=(await p.evaluate(()=>fx.calls)).length;await host.getByLabel("Filter shared updates").fill("Release ready.");assert.equal(await host.locator(".ap-row:visible").count(),2);assert.equal((await p.evaluate(()=>fx.calls)).length,prior);}
+ assert.ok((await p.evaluate(()=>fx.calls)).every(d=>["catalog","shared","updates"].includes(d.action)));
 });

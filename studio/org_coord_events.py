@@ -70,6 +70,9 @@ def visible(db, now, applicant, key, payload, pin, *, scope=None, committed=Fals
         from . import org_agent_chat
         return org_agent_chat.event_visible(db, now, applicant, key, payload, pin, scope=scope, committed=committed,
                                             _memo=_channel_memo)
+    if payload["type"]=="meet.started":
+        from . import org_attendance
+        return org_attendance.event_visible(db,now,applicant,payload,pin,scope=scope)
     if payload["type"]=="work.lease":
         from . import org_peer_tasks
         return org_peer_tasks.lease_visible(db,now,applicant,payload,pin,scope=scope)
@@ -127,7 +130,7 @@ def items(db, now, applicant, after, limit, *, scope,ids=None):
         # Work leases and interactive result permissions are epoch-bound.
         # Pause invalidates those grants; do not expose their payloads or
         # treat their prior audience as an execution authority.
-        if not scope.enabled and not payload["type"].startswith("channel."):
+        if not scope.enabled and not payload["type"].startswith(("channel.","meet.")):
             continue
         # Ordinary channel facts need only the recipient's current seat.
         # Cross-member grants and native card audiences still use the full
@@ -192,7 +195,7 @@ def recipients(db, now, event, placed):
     if not rows:
         return
     payload = json.loads(rows[0]["payload"])
-    if not (scope.enabled or payload["type"].startswith("channel.")):
+    if not (scope.enabled or payload["type"].startswith(("channel.","meet."))):
         return
     memos = _recipient_memos(db, now, scope, rows, payload)
     for row in rows:

@@ -348,10 +348,22 @@ def price(db, agent, msg, seat, options, frame, *, route, sender, mail_tools, re
     required = ("media_previews",) if slots or offer.media and offer.channel else ()
     now = agent_local.now()
     frame = frame or _draft(db, agent, msg, prompt, now)
-    bound = ai.message_bound(db, agent.actor, now, encode(prompt), offer, frame, route=route, preview_count=len(slots))
-    return ai.choose(db, agent.actor, **options, tools=required, match_structure=True, match_provider=True,
-                     now=now, input_bound=bound,
-                     output_limit=1024, steering="resources" in methods or "apps" in methods)
+    payer_windows={}
+    def quote(target,decision,view):
+        bound=ai.message_bound(db,agent.actor,now,encode(prompt),view,frame,route=target,preview_count=len(slots),
+                              peer_reply=options.get("peer_reply",False),payer_windows=payer_windows)
+        return ai.choose(db,agent.actor,**decision,tools=required,match_structure=True,match_provider=True,
+                         now=now,input_bound=bound,output_limit=1024,_payer_windows=payer_windows,
+                         steering="resources" in methods or "apps" in methods)
+    chosen=quote(route,options,offer)
+    if chosen["available"] and chosen["route"]!=route:
+        # The actual alternate's own remaining allowance has its own wire
+        # representation. Reprice that exact choice before reading previews.
+        target=chosen["route"]
+        view=_offer(db,agent,msg,methods,sender=sender,card=msg.get("reply_card",""),
+                    mail_route=_private_route(msg,private_text,target))
+        return quote(target,dict(options,route=target,effort=chosen["effort"]),view)
+    return chosen
 
 
 def _memory_request(key,check):

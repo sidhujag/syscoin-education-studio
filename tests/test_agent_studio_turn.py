@@ -16,6 +16,67 @@ ROUTE="llama:private-studio"
 ORIGIN="https://studio.example"
 
 
+class DescriptorProjection(TestCase):
+    def test_same_native_offer_serializes_identically_before_and_after_persistence(self):
+        from studio import app_meet,client_live
+        from studio.agent_store import encode
+        self.assertEqual(client_live.meet_app_profile(),app_meet.APP.profile())
+        for scope in ("","fixture-consent-scope"):
+            self.assertEqual(client_live.meet_attendance_profile(scope),app_meet.own_attendance_tool(scope).describe())
+        plan=dict(studio="meet_attendance",placement=["https://studio.example.org","workspace","reference","member"],
+            app=agent_studio_turn._pin(app_meet.APP.profile()),tool=app_meet.own_attendance_tool().describe())
+        for candidate in (plan,dict(plan,studio="call",arguments={"reference":"a"*20,"intent":"join"}),
+                          dict(studio="service_preview",label="Lab",request={"method":"read","arguments":{"z":1,"a":2}},max_micros=0)):
+            with self.subTest(kind=candidate["studio"]):
+                first=agent_studio_turn.describe(candidate)
+                second=agent_studio_turn.describe(json.loads(encode(candidate)))
+                self.assertEqual(first,second)
+                self.assertEqual(encode(first),encode(second))
+                self.assertEqual(first["input_fields"],sorted(first["input_fields"]))
+
+
+class CurrentVisit(TestCase):
+    def test_current_read_contract_and_exact_receipt_no_silent_retarget(self):
+        from studio import app_meet,client_live
+        from studio.agent_store import digest
+        consent="current-consent"
+        self.assertEqual(client_live.meet_visit_profile(consent),app_meet.own_visit_tool(consent).describe())
+        app=agent_studio_turn._pin(client_live.meet_app_profile())
+        profile=client_live.meet_visit_profile()
+        plan=dict(studio="meet_visit",placement=["https://studio.example","workspace","reference","member"],
+                  app=app,tool=profile,arguments={})
+        current="b"*20
+        receipt=dict(app=app["id"],revision=app["revision"],tool="my_visit",
+                     version=client_live.meet_visit_profile(consent)["version"],request_id="original-read",
+                     state="succeeded",data={"meet":{"reference":current,"state":"connected","actions":["leave"]}},
+                     source_stamp=digest(["own-visit",current]))
+        class Apps:
+            calls=[]
+            def tools(self,a,*,query):
+                self.calls.append(("tools",query))
+                return {"items":[client_live.meet_visit_profile(consent)]}
+            def describe(self,a,t,*,source_check):
+                self.calls.append(("describe",source_check))
+                return dict(t,source_check=True)
+            def call(self,a,t,args,*,request_id,source_check):
+                self.calls.append(("call",args,request_id,source_check))
+                return receipt
+            def receipt(self,a,request_id):
+                self.calls.append(("receipt",request_id))
+                return receipt
+        apps=Apps();pins=[]
+        data=agent_studio_turn.native_meet(apps,plan,"original-read",dispatch=pins.append)
+        self.assertEqual(data["data"]["meet"]["reference"],current)
+        self.assertEqual(apps.calls,[("tools","my_visit"),("describe",True),("call",{},"original-read",True)])
+        self.assertEqual(len(pins),1)
+        self.assertEqual(agent_studio_turn.native_meet(apps,plan,"original-read",attempted=True,
+            pinned=pins[0],dispatch=lambda _:self.fail("No second invocation")),data)
+        self.assertEqual(apps.calls[-1],("receipt","original-read"))
+        receipt["request_id"]="different-read"
+        with self.assertRaises(ValueError):
+            agent_studio_turn.native_meet(apps,plan,"original-read",attempted=True,pinned=pins[0])
+
+
 class Turn(TestCase):
     def setUp(self):
         self.enterContext(patch.object(test_agent_apps.SignedApps.exchange,"studio_origin",ORIGIN,create=True))
@@ -903,7 +964,7 @@ class ContactPreference(TestCase):
         def choose(route,prompt,**kw):
             packet=json.loads(prompt)
             key,=[k for k,v in packet["methods"].items() if v["name"]=="preference"]
-            self.assertEqual(set(packet["methods"]),{key})
+            self.assertEqual(set(packet["methods"]),{key,"studio:meet","studio:visit"})
             self.assertEqual(packet["methods"][key]["contract"]["properties"]["member"]["enum"],[self.target])
             self.assertIsNone(kw["schema"])
             self.assertIn("studio_action",actual_functions(kw))
@@ -1084,7 +1145,7 @@ class ContactPreference(TestCase):
         self.assertEqual(attention.wake(self.agent),"ready")
         def answer(route,prompt,**kw):
             packet=json.loads(prompt)
-            self.assertEqual(packet["methods"],{})
+            self.assertEqual(set(packet["methods"]),{"studio:meet","studio:visit"})
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                 consider=[dict(id=packet["local_observations"][0]["id"],retain=True)])),(30,10)
         self.models.side_effect=answer

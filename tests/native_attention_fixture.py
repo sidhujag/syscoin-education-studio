@@ -2,7 +2,7 @@
 import json
 
 
-def native_attention_fixture(result,kw):
+def native_attention_fixture(result,kw,prompt):
     from studio import agent_models
     if not isinstance(result,tuple) or not isinstance(result[0],str):
         return result
@@ -35,7 +35,7 @@ def native_attention_fixture(result,kw):
     # source deliberately deferred in that scenario is an explicit optional
     # manage call; plain retain-all is the default actual consideration.
     if 'consider' in old and (action=='answer' or preference):
-        ids=functions['manage_observations']['properties']['discard']['items']['enum']
+        ids=[row['id'] for row in json.loads(prompt)['local_observations']]
         values=old['consider']
         keys=[v['id'] for v in values]
         discard=[v['id'] for v in values if not v['retain']]

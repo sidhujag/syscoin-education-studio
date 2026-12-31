@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_meet, cloud_voice
+from studio import cloud_meet, cloud_voice, org_attendance, org_voice_access, org_store as store
 from tests import test_app_meet_pages as pages, test_independent_voice as voice
 
 
@@ -18,7 +18,7 @@ class MeetPermissions(TestCase):
         f.voice.consent(True)
         visit = f.voice.account()
         calendar = SimpleNamespace(poll=lambda now, *, replies: {visit.actor: visit})
-        self.assertIn(visit.actor, cloud_meet._poll(self.service, calendar, None, f.team.now, {}))
+        self.assertFalse(cloud_meet._poll(self.service,calendar,None,f.team.now,{}))
 
     def test_worker_and_api_both_require_the_current_approval(self):
         from unittest.mock import MagicMock
@@ -47,7 +47,10 @@ class MeetPermissions(TestCase):
             connect.return_value.__enter__.return_value = session
             def poll():
                 return cloud_meet._poll(self.service, calendar, None, f.team.now, {})
-            self.assertIn(voice.ACTOR, poll())
+            self.assertFalse(poll())
+            with f.team.db() as db:
+                offered=org_attendance.view(db,voice.ACTOR,f.team.now)
+                self.assertTrue(org_attendance.request(db,voice.ACTOR,f.team.now,offered["reference"],"join")["accepted"])
             self.assertFalse(poll())
             self.assertIn(voice.ACTOR, exported[-1]["visits"])
             self.assertFalse(poll())
@@ -57,44 +60,47 @@ class MeetPermissions(TestCase):
             self.assertFalse(poll())
             self.assertIn(voice.ACTOR, exported[-1]["visits"])
             visit, = f.page()["items"]
-            self.assertEqual(visit["state"], "staying out")
-            f.call("attend", member=voice.ACTOR, reference=visit["reference"], intent="join")
+            self.assertEqual(visit["state"], "offered")
+            with f.team.db() as db:
+                self.assertTrue(org_attendance.request(db,voice.ACTOR,f.team.now,visit["reference"],"join")["accepted"])
             self.assertIn(voice.ACTOR, poll())
             self.assertEqual(session.get.call_count, 5)
         self.assertNotIn("@example.invalid", str(exported))
         with f.team.db() as db:
             self.assertIsNone(db.execute("SELECT 1 FROM org_calls").fetchone())
 
-    def test_owner_reads_and_writes_agree_after_downgrade(self):
-        f = self.app
+    def test_owner_status_is_read_only_and_downgrade_removes_own_join(self):
+        f=self.app
         self.assertTrue(f.voice.messages()["meet_voice"])
-        self.assertIn("join", f.voice.messages()["meet"]["actions"])
-        f.voice.consent(True, worker=True)
-        dm = f.voice.messages()
+        self.assertNotIn("actions",f.voice.messages()["meet"])
+        with f.team.db() as db:
+            self.assertIn("join",org_voice_access.meet_view(db,voice.ACTOR,f.team.now,self.service.config.deployment,own=True)["actions"])
+        f.voice.consent(True,worker=True)
+        dm=f.voice.messages()
         self.assertTrue(dm["voice"])
         self.assertFalse(dm["meet_voice"])
-        visit, = f.page()["items"]
-        self.assertEqual(visit["reference"], dm["meet"]["reference"])
-        self.assertEqual(visit["actions"], [])
-        self.assertEqual(dm["meet"]["actions"], [])
-        args = dict(member=visit["member"], reference=visit["reference"], intent="join")
+        visit,=f.page()["items"]
+        self.assertEqual(visit["reference"],dm["meet"]["reference"])
+        self.assertNotIn("actions",visit)
+        self.assertNotIn("actions",dm["meet"])
+        self.assertNotIn("attend",f.tools)
         with self.assertRaises(ValueError):
-            cloud_voice.route(self.service, dict(action="meet", **args))
-        with self.assertRaises(ValueError):
-            f.call("attend", **args)
-        self.assertEqual(dm["meet"], f.voice.messages()["meet"])
+            cloud_voice.route(self.service,dict(action="meet",member=voice.ACTOR,reference=visit["reference"],intent="join"))
+        with f.team.db() as db:
+            self.assertNotIn("join",org_voice_access.meet_view(db,voice.ACTOR,f.team.now,self.service.config.deployment,own=True)["actions"])
+        self.assertEqual(dm["meet"],f.voice.messages()["meet"])
 
-    def test_loss_of_voice_preserves_exact_leave_and_filters_the_response(self):
-        f = self.app
-        with patch.dict(os.environ, STUDIO_SHARED_VOICE="0"):
-            visit = f.voice.messages()["meet"]
-            self.assertEqual(visit["actions"], ["leave"])
-            self.assertEqual(visit["actions"], f.page()["items"][0]["actions"])
-            result = cloud_voice.route(self.service, dict(action="meet", member=voice.ACTOR,
-                                       reference=visit["reference"], intent="leave"))["meet"]
-            self.assertEqual(result["state"], "staying out")
-            self.assertEqual(result["actions"], [])
-        self.assertEqual(f.voice.messages()["meet"]["actions"], ["join"])
+    def test_loss_of_voice_never_exposes_owner_actions_or_own_join(self):
+        f=self.app
+        with patch.dict(os.environ,STUDIO_SHARED_VOICE="0"):
+            visit=f.voice.messages()["meet"]
+            self.assertNotIn("actions",visit)
+            self.assertNotIn("actions",f.page()["items"][0])
+            with f.team.db() as db:
+                self.assertNotIn("join",org_voice_access.meet_view(db,voice.ACTOR,f.team.now,self.service.config.deployment,own=True)["actions"])
+        self.assertNotIn("actions",f.voice.messages()["meet"])
+        with f.team.db() as db:
+            self.assertIn("join",org_voice_access.meet_view(db,voice.ACTOR,f.team.now,self.service.config.deployment,own=True)["actions"])
 
     def private(self):
         cloud_voice.reserve(self.service, voice.ACTOR, voice.PRIVATE)
@@ -115,7 +121,7 @@ class MeetPermissions(TestCase):
             self.assertFalse(result.get("leaving"))
             self.assertFalse(json.loads(result["events"][0]["item"]["output"])["accepted"])
         self.assertEqual(visit["actions"], [])
-        self.assertEqual(visit, self.app.voice.messages()["meet"])
+        self.assertEqual({k:v for k,v in visit.items() if k!="actions"},self.app.voice.messages()["meet"])
         with self.app.team.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_calls WHERE channel='Meet'").fetchone())
 

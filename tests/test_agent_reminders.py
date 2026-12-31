@@ -1,0 +1,383 @@
+"""Local timer intents share the ordinary private goal and native receipt."""
+import json
+from unittest import TestCase
+from unittest.mock import Mock,patch
+
+from studio import agent_local, agent_models, agent_reminders
+from studio.agent import Agent
+from tests import test_agent_iterative as fixture
+
+A = fixture.A
+
+
+class Reminders(TestCase):
+    setUp = fixture.Loops.setUp
+    grant = fixture.Loops.grant
+    response = fixture.Loops.response
+
+    def approve(self):
+        self.a.continuation(dict(route=A, effort="low", steps=4, budget_micros=0))
+
+    def pending(self):
+        with self.a.store() as db:
+            return agent_reminders.pending(db)
+
+    @staticmethod
+    def call(at,reason="Revisit the pending question"):
+        return dict(id="timer",name="schedule_reminder",arguments=dict(at=at,reason=reason))
+
+    def test_independent_timer_and_actual_work_continue_then_wake_after_restart(self):
+        self.approve()
+        now=1800000000
+        first=self.a.goal("Finish this unrelated computation")
+        due=now+60
+        with patch.object(agent_local,"now",return_value=now) as clock:
+            def model(route,prompt,**kw):
+                body=json.loads(prompt)
+                functions={f["name"] for f in kw["functions"]}
+                if self.provider.call_count==1:
+                    self.assertIn("schedule_reminder",functions)
+                    actual=dict(id="work",name="work_tool",arguments=dict(choice="reconsider",text="Try a second view.",next="keep"))
+                    return agent_models.NativeTurn("I'll finish this first.",(actual,self.call(due))), (30,8)
+                if self.provider.call_count==2:
+                    self.assertEqual(body["previous_decision"]["note"],"Try a second view.")
+                    return self.response("answer","The answer is 2.")
+                self.assertIn("Revisit the pending question",prompt)
+                return self.response("answer","I revisited the question.")
+            self.provider.side_effect=model
+            self.assertEqual(self.a.run()["state"],"completed")
+            self.assertEqual(self.provider.call_count,2)
+            reminder,=self.pending()
+            self.assertEqual(reminder["at"],due)
+            self.assertNotEqual(first,reminder["id"])
+            restarted=Agent(self.path)
+            self.assertEqual(restarted.run()["state"],"idle")
+            self.assertEqual(restarted.run(goal=reminder["id"])["retry_at"],due)
+            self.assertEqual(self.provider.call_count,2)
+            clock.return_value=due
+            self.assertEqual(restarted.run()["text"],"I revisited the question.")
+            self.assertEqual(restarted.run()["state"],"idle")
+            self.assertEqual(self.provider.call_count,3)
+            self.assertFalse(self.pending())
+
+    def test_timer_does_not_supply_unrelated_result_and_invalid_timer_keeps_prose(self):
+        self.approve()
+        now=1800000000
+        with patch.object(agent_local,"now",return_value=now):
+            self.a.goal("Need a real answer")
+            self.provider.return_value=agent_models.NativeTurn("",self.call(now+60)),(30,8)
+            self.assertNotEqual(self.a.run()["state"],"completed")
+            self.assertEqual(len(self.pending()),1)
+            for at in (now,now-1):
+                goal=self.a.goal("Another real answer")
+                self.provider.return_value=agent_models.NativeTurn("Actual text.",self.call(at)),(30,8)
+                self.assertEqual(self.a.run(goal=goal)["text"],"Actual text.")
+                self.assertEqual(len(self.pending()),1)
+
+    def test_explicit_cancel_only_pending_and_other_work_unchanged(self):
+        self.approve()
+        now=1800000000
+        with patch.object(agent_local,"now",return_value=now) as clock:
+            self.a.goal("Plan tomorrow")
+            self.provider.return_value=agent_models.NativeTurn("Scheduled.",self.call(now+10)),(30,8)
+            self.assertEqual(self.a.run()["state"],"completed")
+            pending,=self.pending()
+            other=self.a.goal("Keep this unrelated work")
+            def model(route,prompt,**kw):
+                cancel=next(f for f in kw["functions"] if f["name"]=="cancel_reminder")
+                self.assertIn(pending["id"],cancel["description"])
+                self.assertIn("Revisit the pending question",cancel["description"])
+                return agent_models.NativeTurn("Done.",dict(id="cancel",name="cancel_reminder",
+                    arguments=dict(id=pending["id"]))),(30,8)
+            self.provider.side_effect=model
+            self.assertEqual(self.a.run(goal=other)["state"],"completed")
+            self.assertEqual(self.pending(),[])
+            clock.return_value=now+20
+            self.assertEqual(self.a.run()["state"],"idle")
+            self.assertEqual(self.provider.call_count,2)
+
+    def test_no_approval_and_replaced_standing_cannot_schedule_or_wake(self):
+        now=1800000000
+        with patch.object(agent_local,"now",return_value=now) as clock:
+            def model(route,prompt,**kw):
+                self.assertNotIn("schedule_reminder",{f["name"] for f in kw["functions"]})
+                return self.response("answer","Actual answer")
+            self.a.goal("No standing approval",loop=dict(route=A,effort="low",steps=2,budget_micros=0))
+            self.provider.side_effect=model
+            self.assertEqual(self.a.run()["state"],"completed")
+            self.approve()
+            self.a.goal("One approved alarm")
+            self.provider.side_effect=None
+            self.provider.return_value=agent_models.NativeTurn("Scheduled.",self.call(now+60)),(30,8)
+            self.assertEqual(self.a.run()["state"],"completed")
+            self.assertEqual(len(self.pending()),1)
+            self.a.continuation(False)
+            clock.return_value=now+60
+            self.assertEqual(self.a.run()["state"],"idle")
+            self.assertEqual(self.provider.call_count,2)
+
+    def test_same_operation_replay_never_rearms_or_moves_deadline(self):
+        self.approve()
+        now=1800000000
+        args=dict(at=now+60,reason="Check a later event")
+        with self.a.store(write=True) as db:
+            generation,_=agent_reminders.approval(db,self.a.actor)
+            goal=agent_reminders.schedule(db,self.a.actor,generation,"exact-call",args,now=now)
+            self.assertEqual(agent_reminders.schedule(db,self.a.actor,generation,"exact-call",args,now=now),goal)
+            with self.assertRaises(ValueError):
+                agent_reminders.schedule(db,self.a.actor,generation,"exact-call",dict(args,at=now+70),now=now)
+            self.assertTrue(agent_reminders.cancel(db,self.a.actor,generation,dict(id=goal)))
+            self.assertFalse(agent_reminders.cancel(db,self.a.actor,generation,dict(id=goal)))
+            self.assertEqual(agent_reminders.schedule(db,self.a.actor,generation,"exact-call",args,now=now),goal)
+            self.assertEqual(agent_reminders.pending(db),[])
+        self.assertEqual(self.provider.call_count,0)
+
+    def test_live_and_meet_local_grant_effect_retries_only_observer_read(self):
+        from types import SimpleNamespace
+        from studio.agent_live import Grant
+        self.approve()
+        now=1800000000
+        # Stub only the signed read: actual remote denial is tested with the
+        # signed native fixture, and the local effect never retries.
+        request="live:synthetic-session"
+        with self.a.store(write=True) as db:
+            generation,_=agent_reminders.approval(db,self.a.actor)
+            tools=agent_reminders.contract(db,self.a.actor,now,include_cancel=True)
+            db.execute("""INSERT INTO agent_model_runs(actor,request_id,kind,scope,started,state)
+                        VALUES(?,?,'live','private',?,'completed')""",(self.a.actor,request,now))
+        active=True
+        observer=Mock(return_value=True)
+        grant=SimpleNamespace(_agent=self.a,_reminder_generation=generation,_reminder_tools=tools,
+                              ticket="synthetic-voice",context="meet",current=lambda db=None:active,
+                              _cfg=None,_anam=None,
+                              observer_current=observer)
+        receipt={"request":request,"state":"ready","session":None}
+        with patch("studio.agent_live.time.time",return_value=now),patch(
+                "studio.agent_live._row",return_value=receipt),patch("studio.agent_live._source",return_value=(None,("synthetic-local-key",))):
+            self.assertIsNone(Grant.local_reminder(grant,"schedule_reminder","voice-call",
+                json.dumps(dict(at=now+60,reason="Check another task"))))
+            self.assertFalse(self.pending())
+            receipt.update(state="open",session="admitted-local-session")
+            args=json.dumps(dict(at=now+60,reason="Check another task"))
+            from studio.agent_arrival import Superseded
+            observer.reset_mock();observer.side_effect=(Superseded("Concurrent signed read"),True)
+            result=Grant.local_reminder(grant,"schedule_reminder","voice-call",args)["result"]
+            self.assertEqual(observer.call_count,2);observer.side_effect=None
+            self.assertEqual(result["at"],now+60)
+            self.assertEqual(Grant.local_reminder(grant,"schedule_reminder","voice-call",args)["result"],result)
+            self.assertEqual(len(self.pending()),1)
+            active=False
+            self.assertIsNone(Grant.local_reminder(grant,"cancel_reminder","cancel",json.dumps(dict(id=result["id"]))))
+            self.assertEqual(len(self.pending()),1)
+            active=True
+            observer.return_value=False
+            self.assertIsNone(Grant.local_reminder(grant,"cancel_reminder","denied",json.dumps(dict(id=result["id"]))))
+            self.assertEqual(len(self.pending()),1)
+            observer.return_value=True
+            observer.reset_mock();observer.side_effect=Superseded("Concurrent read remains stale")
+            with self.assertRaises(Superseded):
+                Grant.local_reminder(grant,"cancel_reminder","exhausted",json.dumps(dict(id=result["id"])))
+            self.assertEqual(observer.call_count,3);observer.side_effect=None
+            self.assertEqual(len(self.pending()),1)
+            self.assertEqual(Grant.local_reminder(grant,"cancel_reminder","cancel",
+                json.dumps(dict(id=result["id"])))["result"],dict(canceled=result["id"]))
+            self.assertFalse(self.pending())
+            self.a.continuation(False)
+            denied=Grant.local_reminder(grant,"schedule_reminder","revoked",args)
+            self.assertIn("error",denied["result"])
+            self.assertFalse(self.pending())
+        results=self.a.history("Check another task")["personal"]["items"]
+        self.assertEqual([r["tool"] for r in results],["cancel_reminder","schedule_reminder"])
+        self.assertTrue(all(r["source_kind"]=="tool_result" and r["audience"]=="agent_private" for r in results))
+        self.assertEqual(self.provider.call_count,0)
+
+    def test_live_own_effects_refuse_configured_keys_before_local_mutation(self):
+        from types import SimpleNamespace
+        from studio.agent_live import Grant
+        from studio import agent_notepad
+        self.approve()
+        self.a.memory(enabled=True)
+        now=1800000000
+        request="live:credential-control"
+        provider='fictional-provider"key\\value'
+        renderer='fictional-renderer"key\\value'
+        with self.a.store(write=True) as db:
+            generation,_=agent_reminders.approval(db,self.a.actor)
+            tools=agent_reminders.contract(db,self.a.actor,now,include_cancel=True)
+            db.execute("""INSERT INTO agent_model_runs(actor,request_id,kind,scope,started,state)
+                        VALUES(?,?,'live','private',?,'completed')""",(self.a.actor,request,now))
+        grant=SimpleNamespace(_agent=self.a,_reminder_generation=generation,_reminder_tools=tools,
+            ticket="synthetic-voice",context="meet",current=lambda db=None:True,
+            _cfg=None,_anam=SimpleNamespace(key=renderer),context_access=lambda db=None:True,
+            observer_current=lambda: True)
+        receipt=dict(request=request,state="open",session="admitted-local-session")
+        with patch("studio.agent_live.time.time",return_value=now),patch("studio.agent_live._row",return_value=receipt),patch(
+                "studio.agent_live._source",return_value=(None,(provider,))),patch.object(
+                agent_reminders,"settle",wraps=agent_reminders.settle) as settle,patch.object(
+                agent_notepad,"write",wraps=agent_notepad.write) as write:
+            for secret in (provider,renderer):
+                for form in (secret,json.dumps(secret)[1:-1]):
+                    with self.subTest(form=form):
+                        reason="Remember "+form
+                        args=json.dumps(dict(at=now+60,reason=reason))
+                        self.assertIn("error",Grant.local_reminder(grant,"schedule_reminder","timer",args)["result"])
+                        self.assertIn("error",Grant.local_notepad(grant,"note",json.dumps(dict(text=reason)))["result"])
+            settle.assert_not_called();write.assert_not_called()
+            self.assertFalse(self.pending())
+            self.assertEqual(self.a.history("fictional-provider")["personal"]["items"],[])
+            self.assertIn("id",Grant.local_reminder(grant,"schedule_reminder","valid",json.dumps(dict(at=now+60,reason="Check progress")))["result"])
+            self.assertEqual(settle.call_count,1)
+            self.assertIn("id",Grant.local_notepad(grant,"valid-note",json.dumps(dict(text="Check progress")))["result"])
+            self.assertEqual(write.call_count,1)
+
+    def test_actual_local_effects_are_searchable_before_wake_without_rewriting_authored_text(self):
+        from studio import agent_context, agent_recall, agent_inference
+        self.approve()
+        self.a.memory(enabled=True)
+        now=1800000000
+        phrase="Inspect turquoise marmot later"
+        authored="The current analysis remains useful."
+        with patch.object(agent_local,"now",return_value=now) as clock:
+            goal=self.a.goal("Continue ordinary task")
+            self.provider.return_value=agent_models.NativeTurn(authored,self.call(now+60,phrase)),(30,8)
+            self.assertEqual(self.a.run(goal=goal)["state"],"completed")
+            timer,=self.pending()
+            row,=self.a.history(phrase)["personal"]["items"]
+            self.assertEqual((row["source_kind"],row["tool"],row["at"]),("tool_result","schedule_reminder",now))
+            self.assertIn(timer["id"],row["text"])
+            self.assertIn(str(now+60),row["text"])
+            self.assertIn(authored,str(self.a.history("current analysis")))
+            selector=dict(query="",cursor="",open=[row["id"]])
+            with self.a.store() as db:
+                actual=agent_recall.model_page(db,self.a,selector)
+                self.assertEqual(actual["items"],[row])
+                self.assertEqual(agent_recall.model_page(db,self.a,dict(query=phrase,cursor="",open=[]))["items"],[row])
+                self.assertNotIn(phrase,json.dumps(agent_inference.export_state(db,self.a.actor)))
+                self.assertTrue(agent_recall.record_pin(db,row["id"],self.a))
+                pin=agent_context.recall_pin(db,self.a,["work"],row)
+                self.assertTrue(pin)
+                self.assertEqual(agent_context.families({row["id"]:pin}),{"work"})
+                self.assertEqual(agent_context.open_ids(db,self.a,["work"],[row["id"]]),
+                    [dict(id=row["id"],source="work",body_stamp=pin)])
+                self.assertEqual(agent_context.open_ids(db,self.a,[],[row["id"]]),[])
+                unknown=row["id"].rsplit(":",1)[0]+":999"
+                self.assertEqual(agent_context.open_ids(db,self.a,["work"],[unknown]),[])
+            # Cancel is a second genuine result and does not erase history.
+            clock.return_value=now+10
+            second=self.a.goal("Cancel unnecessary task")
+            self.provider.return_value=agent_models.NativeTurn("I will not need this.",dict(
+                id="cancel",name="cancel_reminder",arguments=dict(id=timer["id"]))),(30,8)
+            self.assertEqual(self.a.run(goal=second)["state"],"completed")
+            self.assertEqual(self.pending(),[])
+            cold=Agent(self.path)
+            events=cold.history(phrase)["personal"]["items"]
+            self.assertEqual([(r["tool"],r["at"]) for r in events],
+                             [("cancel_reminder",now+10),("schedule_reminder",now)])
+            self.assertEqual(events[-1],row)
+            self.assertIn(timer["id"],events[0]["text"])
+            # Exact pending timer never became a fake completed work answer.
+            with cold.store() as db:
+                self.assertEqual(db.execute("SELECT state FROM goals WHERE id=?",(timer["id"],)).fetchone()[0],"failed")
+                self.assertEqual(agent_recall.model_page(db,cold,selector)["items"],[row])
+                self.assertNotIn(phrase,json.dumps(agent_inference.export_state(db,cold.actor)))
+                pins={item["id"]:agent_context.recall_pin(db,cold,["work"],item) for item in events}
+                self.assertEqual(pins[row["id"]],pin)
+                self.assertEqual(agent_context.families(pins),{"work"})
+                self.assertEqual({item["id"]:item["body_stamp"] for item in
+                    agent_context.open_ids(db,cold,["work"],list(pins))},pins)
+                stranger=Agent.create(self.path.parent/"other-authority","Another worker")
+                self.assertFalse(agent_context.open_ids(db,stranger,["work"],list(pins)))
+            cold.memory(enabled=False)
+            with cold.store() as db:
+                self.assertEqual(agent_context.open_ids(db,cold,["work"],list(pins)),[])
+            # Disabling context does not erase the actor's actual experience.
+            self.assertEqual(cold.history(phrase)["personal"]["items"],events)
+        self.assertEqual(self.provider.call_count,2)
+
+    def test_many_actual_local_effects_share_one_session_without_truncating_or_rearming(self):
+        from studio import agent_inference, agent_local_effects, agent_recall
+        self.approve()
+        now=1800000000
+        request="live:many-local-callbacks"
+        reasons=[f"Review distinct item {i:03d}. "+"x"*3500 for i in range(128)]
+        with self.a.store(write=True) as db:
+            generation,_=agent_reminders.approval(db,self.a.actor)
+            # Existing local session receipt, independent of any paid provider.
+            db.execute("""INSERT INTO agent_model_runs(actor,request_id,kind,scope,started,state)
+                        VALUES(?,?,'live','private',?,'completed')""",(self.a.actor,request,now))
+            for i,reason in enumerate(reasons):
+                args=dict(at=now+60+i,reason=reason)
+                first=agent_reminders.settle(db,self.a.actor,generation,f"synthetic-{i}",request,
+                    f"callback-{i}","schedule_reminder",args,now=now+i,source="private_call",origins={})
+                self.assertEqual(first["at"],args["at"])
+                if i==0:
+                    self.assertEqual(agent_reminders.settle(db,self.a.actor,generation,"synthetic-0",request,
+                        "callback-0","schedule_reminder",args,now=now+1,source="private_call",origins={}),first)
+            raw=db.execute("SELECT proposed FROM agent_model_runs WHERE request_id=?",(request,)).fetchone()[0]
+            self.assertGreater(len(raw.encode()),64*1024)
+            self.assertEqual(len(json.loads(raw)["own_effects"]),128)
+            with self.assertRaises(ValueError):
+                agent_local_effects.record(db,self.a.actor,request,"oversize","actual_local_tool",
+                    {"result":"x"*64001},at=now,source="private_call",origins={})
+            self.assertEqual(db.execute("SELECT proposed FROM agent_model_runs WHERE request_id=?",(request,)).fetchone()[0],raw)
+        cold=Agent(self.path)
+        with cold.store() as db:
+            ids=[f"effect:{request}:0",f"effect:{request}:127"]
+            for i,ident in zip((0,127),ids):
+                row,=agent_recall.model_page(db,cold,dict(query="",cursor="",open=[ident]))["items"]
+                self.assertEqual((row["tool"],row["at"]),("schedule_reminder",now+i))
+                self.assertTrue(reasons[i] in row["text"])
+            self.assertNotIn("Review distinct item",json.dumps(agent_inference.export_state(db,cold.actor)))
+        self.assertEqual(self.provider.call_count,0)
+
+    def test_all_native_wire_parsers_preserve_prose_and_optional_timer(self):
+        self.approve()
+        with self.a.store() as db:
+            tools=agent_reminders.contract(db,self.a.actor,1800000000)
+        for valid in (True,False):
+            args=dict(at=1800000060 if valid else "not a time",reason="Check later")
+            message="I am finishing the current work."
+            openai=[dict(type="message",role="assistant",content=[dict(type="output_text",text=message)]),
+                    dict(type="function_call",call_id="native-id",name="schedule_reminder",arguments=json.dumps(args))]
+            anthropic=dict(type="message",role="assistant",stop_reason="tool_use",
+                content=[dict(type="text",text=message),dict(type="tool_use",id="native-id",
+                    name="schedule_reminder",input=args)])
+            llama=dict(choices=[dict(finish_reason="tool_calls",message=dict(role="assistant",content=message,
+                tool_calls=[dict(type="function",id="native-id",function=dict(name="schedule_reminder",
+                    arguments=json.dumps(args)))]))])
+            parsed=(agent_models._openai_native(openai,tools),
+                    agent_models._generated_native(anthropic,"anthropic",tools),
+                    agent_models._generated_native(llama,"llama",tools))
+            for turn in parsed:
+                self.assertEqual(turn.text,message)
+                self.assertEqual(turn.call,dict(id="native-id",name="schedule_reminder",arguments=args) if valid else None)
+        self.assertFalse(self.pending())
+        self.assertEqual(self.provider.call_count,0)
+
+    def test_reference_fleet_polls_other_work_then_due_reminder(self):
+        import os
+        from studio import agent_cloud, agent_inference
+        from tests.agent_fixture import operator_directory
+        root=operator_directory(self)
+        key=os.urandom(32)
+        fleet=agent_cloud.Fleet(root,key)
+        actor=Agent.create(fleet.slot("one"),"Local timer worker")
+        with actor.store(write=True) as db:
+            agent_inference.grant(db,actor.actor,route=A,payer="own",calls=12,private=True)
+        actor.continuation(dict(route=A,effort="low",steps=3,budget_micros=0))
+        now=1800000000
+        with patch.object(agent_local,"now",return_value=now) as clock:
+            actor.goal("Plan later")
+            self.provider.return_value=agent_models.NativeTurn("Planned.",self.call(now+10)),(30,8)
+            self.assertEqual(fleet.tick(["one"]),{"one":"completed"})
+            actor.goal("Finish other work")
+            self.provider.return_value=self.response("answer","Finished other work.")
+            cold=agent_cloud.Fleet(root,key)
+            self.assertEqual(cold.tick(["one"]),{"one":"completed"})
+            self.assertEqual(cold.tick(["one"]),{"one":"idle"})
+            self.assertEqual(self.provider.call_count,2)
+            clock.return_value=now+10
+            self.provider.return_value=self.response("answer","Finished alarm work.")
+            self.assertEqual(cold.tick(["one"]),{"one":"completed"})
+            self.assertEqual(cold.tick(["one"]),{"one":"idle"})
+            self.assertEqual(self.provider.call_count,3)

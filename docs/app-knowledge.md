@@ -38,7 +38,7 @@ for hit in page["items"]:
     print(hit["release"], hit["title"])
 ```
 
-To continue, pass `cursor=page["next"]` with the same search while that value is nonzero. Choose a release and use its exact `release` value as `key`. The worker needs current tool access and its own board grant.
+Repeat the same search with `cursor=page["next"]` until `page["next"]` is `None`. Choose a release and use its exact `release` value as `key`. The worker needs current tool access and its own board grant.
 
 ```python
 work = client.work

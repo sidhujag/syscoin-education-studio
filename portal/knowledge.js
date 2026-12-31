@@ -664,7 +664,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         if(mode==="source")openingFocus?.addEventListener("blur",abandon,{once:true,signal:request.signal});
         activeRow={control,inline,mode};
         if(mode==="evidence"||mode==="source")control.setAttribute("aria-expanded","true");
-        showProgress(inline,"Opening…","Still opening…");
+        showProgress(inline,"Opening…","Still opening…",{announce:false});
         inline.scrollIntoView({block:"nearest"});
         try{
           const {item:current}=await get({item:item.key},request);
@@ -750,7 +750,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const initial=append?before:saved?.path?.[0];
     if(initial)params.before=initial;
     const oldKey=key;
-    more.hidden=true;showProgress(status,"Searching…","Still searching…",{updateSlow:update=>{
+    more.hidden=true;showProgress(status,"Searching…","Still searching…",{announce:false,updateSlow:update=>{
       // Record pending reader motion before the delayed label changes.
       // WebKit may synchronously move its anchor when the label reflows.
       observe();update();

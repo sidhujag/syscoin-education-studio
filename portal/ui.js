@@ -1579,7 +1579,7 @@ export function citation(raw,title=""){
 }
 
 function linkEnd(raw){
-  const pairs={")":"(","]":"[","}":"{"};
+  const pairs={")":"(","]":"[","}":"{","）":"（","］":"［","｝":"｛","】":"【","」":"「","』":"『","》":"《","〉":"〈"};
   const balance={};
   for(const c of raw)balance[c]=(balance[c]||0)+1;
   while(raw){

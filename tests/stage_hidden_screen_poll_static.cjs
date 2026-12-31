@@ -94,3 +94,41 @@ test("A terminal denial or closed screen cannot restart on a later visibility tr
     assert.equal(closed.pending.length,1);assert.equal(closed.stats().decodes,0);
   }finally{await closed.finish();}
 });
+
+test("Visibility resumes no earlier than the exact transient read deadline",async()=>{
+  const f=fixture(false);
+  try{
+    await f.reject(0,Object.assign(Error("Synthetic rate limit"),{status:429}));
+    assert.match(f.container.firstChild.textContent,/Reconnecting/);
+    await f.advance(500);f.visibility(true);
+    await f.advance(250);f.visibility(false);f.visibility(true);f.visibility(false);
+    assert.equal(f.pending.length,1);
+    await f.advance(249);assert.equal(f.pending.length,1);
+    await f.advance(1);assert.equal(f.pending.length,2);
+    f.visibility(true);await f.reject(1,Object.assign(Error("Synthetic unavailable"),{status:503}));
+    await f.advance(1000);assert.equal(f.pending.length,2);
+    f.visibility(false);await f.advance(999);assert.equal(f.pending.length,2);
+    await f.advance(1);assert.equal(f.pending.length,3);
+    await f.settle(2);assert.equal(f.stats().draws,1);
+    await f.advance(199);assert.equal(f.pending.length,3);
+    await f.advance(1);assert.equal(f.pending.length,4);
+    await f.reject(3,Object.assign(Error("Synthetic denied"),{status:403}));
+    f.visibility(true);await f.advance(6000);f.visibility(false);
+    assert.equal(f.pending.length,4);
+    assert.equal(f.container.firstChild.textContent,"Screen unavailable.");
+  }finally{await f.finish();}
+});
+
+test("A hidden late timeout retries once only when its deadline and visibility agree",async()=>{
+  const f=fixture(false);
+  try{
+    f.visibility(true);await f.reject(0,Object.assign(Error("Synthetic timeout"),{status:408}));
+    await f.advance(2000);assert.equal(f.pending.length,1);
+    f.visibility(false);assert.equal(f.pending.length,2);
+    f.visibility(true);f.visibility(false);assert.equal(f.pending.length,2);
+    await f.settle(1);assert.equal(f.stats().draws,1);
+    await f.advance(200);assert.equal(f.pending.length,3);
+    f.close();assert.equal(f.pending[2].signal.aborted,true);
+    f.visibility(true);f.visibility(false);await f.advance(6000);assert.equal(f.pending.length,3);
+  }finally{await f.finish();}
+});

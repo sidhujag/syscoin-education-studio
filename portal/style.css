@@ -178,6 +178,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 @media(any-pointer:coarse){
  .trace>summary{min-height:24px}
  #initiatives>.initiative>details.trace>summary{min-height:44px;align-content:center}
+ #community-panel>details.trace[data-key="new"]>summary,#community-panel>[data-project]>details.trace[data-key]>summary{min-height:44px;align-content:center}
 }
 .trace .answer{white-space:pre-wrap;unicode-bidi:plaintext}
 .trace small,.trace code{display:block;margin-top:10px}

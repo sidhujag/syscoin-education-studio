@@ -888,35 +888,71 @@ class Assigned(TestCase):
         with cold.store() as db:
             self.assertEqual(tuple(db.execute("SELECT lease,deadline FROM goals WHERE id=?",(goal,)).fetchone()),("",0))
 
-    def test_legacy_unleased_retirement_repairs_once_with_lease_index(self):
+    def test_lease_index_precedes_first_work_and_survives_portable_restore(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from studio.agent import Agent
+
+        def check_index(worker):
+            with worker.store() as db:
+                index=db.execute("""SELECT partial FROM pragma_index_list('goals')
+                    WHERE name='agent_assignment_leases'""").fetchone()
+                self.assertEqual(index[0],1)
+                self.assertEqual([col["name"] for col in db.execute(
+                    "PRAGMA index_info(agent_assignment_leases)")],["deadline","id"])
+
+        with TemporaryDirectory() as folder:
+            path=Path(folder)
+            check_index(Agent.create(path/"fresh","Reader"))
+            self.prepare()
+            goal=self.start()
+            check_index(self.w.reopen(0))
+            archive=path/"archive"
+            self.agent.export(archive)
+            restored=Agent.restore(path/"restored",archive)
+            check_index(restored)
+            with restored.store() as db:
+                self.assertEqual(tuple(db.execute("SELECT state,lease,deadline FROM goals WHERE id=?",
+                                                  (goal,)).fetchone()),("held","",0))
+            with self.agent.store() as db:
+                self.assertEqual(tuple(db.execute("SELECT state,lease FROM goals WHERE id=?",
+                                                  (goal,)).fetchone()),(agent_iterative.READY,""))
+            self.assertEqual(self.status(stop=True)["state"],"stopped")
+            cold=self.w.reopen(0)
+            self.assertEqual(cold.run()["state"],"idle")
+            self.assertEqual(cold.run(goal=goal)["state"],"held")
+            self.assertEqual(self.model.call_count,2)
+            with cold.store() as db:
+                self.assertEqual(tuple(db.execute("SELECT state,reason FROM goals WHERE id=?",
+                                                  (goal,)).fetchone()),("held","The initiative approval was stopped."))
+
+    def test_expired_retirement_rolls_back_and_retries_without_schema_changes(self):
         self.prepare();self.tools();goal=self.start()
-        self.lose_lease_release_transaction(goal,lambda: self.assertEqual(self.status(stop=True)["state"],"stopped"))
+        lease,deadline=self.lose_lease_release_transaction(goal,
+            lambda: self.assertEqual(self.status(stop=True)["state"],"stopped"))
         cold=self.w.reopen(0)
         with cold.store(write=True) as db:
-            db.execute("DROP INDEX agent_assignment_leases_v2")
-            db.execute("CREATE INDEX agent_assignment_leases ON goals(deadline,id) WHERE state='loop_ready' AND lease!=''")
-            db.execute("UPDATE goals SET lease='',deadline=0 WHERE id=?",(goal,))
-            db.execute("SAVEPOINT migration")
-            agent_assignment.recover_retired(db,cold,agent_local.now())
+            trace=[]
+            db.execute("SAVEPOINT interrupted")
+            db.set_trace_callback(trace.append)
+            try:
+                agent_assignment.recover_retired(db,cold,deadline)
+            finally:
+                db.set_trace_callback(None)
+            self.assertFalse(any(q.lstrip().upper().startswith(("CREATE ","DROP ","ALTER ")) for q in trace))
             self.assertEqual(db.execute("SELECT state FROM goals WHERE id=?",(goal,)).fetchone()[0],"held")
-            self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_assignment_leases_v2'").fetchone())
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_assignment_leases'").fetchone())
-            db.execute("ROLLBACK TO migration")
-            db.execute("RELEASE migration")
-            self.assertEqual(db.execute("SELECT state FROM goals WHERE id=?",(goal,)).fetchone()[0],agent_iterative.READY)
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_assignment_leases_v2'").fetchone())
-            self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_assignment_leases'").fetchone())
-        self.assertEqual(self.wake(),"idle")
+            db.execute("ROLLBACK TO interrupted")
+            db.execute("RELEASE interrupted")
+            self.assertEqual(tuple(db.execute("SELECT state,lease,deadline FROM goals WHERE id=?",
+                                              (goal,)).fetchone()),(agent_iterative.READY,lease,deadline))
+        with patch.object(agent_local,"now",return_value=deadline):
+            self.assertEqual(self.wake(),"idle")
         self.held_assignment(goal,"The initiative approval was stopped.")
-        with cold.store() as db:
-            self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_assignment_leases_v2'").fetchone())
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_assignment_leases'").fetchone())
 
     def test_cold_assignment_recovery_skips_unleased_and_terminal_history(self):
         self.prepare();self.tools();goal=self.start()
         now=agent_local.now()
         with self.agent.store(write=True) as db:
-            agent_assignment.recover_retired(db,self.agent,now)  # complete any one-time migration
             def work():
                 ticks=[]
                 db.set_progress_handler(lambda: ticks.append(1) or 0,100)

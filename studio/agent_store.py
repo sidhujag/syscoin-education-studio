@@ -28,6 +28,8 @@ _SCHEMA = (
        tool TEXT NOT NULL, arguments TEXT NOT NULL, step INTEGER NOT NULL, phase TEXT NOT NULL,
        state TEXT NOT NULL, reason TEXT NOT NULL, result TEXT NOT NULL, created INTEGER NOT NULL,
        lease TEXT NOT NULL DEFAULT '', deadline INTEGER NOT NULL DEFAULT 0)""",
+    """CREATE INDEX agent_assignment_leases ON goals(deadline,id)
+       WHERE state IN ('loop_ready','unknown') AND lease!=''""",
     """CREATE TABLE checkpoints (
        goal TEXT REFERENCES goals(id), step INTEGER, phase TEXT NOT NULL, value TEXT NOT NULL,
        receipt TEXT NOT NULL, recorded INTEGER NOT NULL, PRIMARY KEY(goal,step))""",

@@ -110,18 +110,16 @@ class PrivateAudience(TestCase):
             selector=dict(query="",cursor="",open=ids)
             with self.subTest(exact=bool(ids)),a.store() as db:
                 fresh,pin=agent_recall.capture_page(db,a,selector)
-                self.assertEqual(pin["labels"],[["audience"] for _ in fresh["items"]])
+                self.assertNotIn("labels",pin)
                 self.assertEqual(agent_recall.restore_page(db,a,selector,pin),fresh)
                 self.assertEqual({r["audience"] for r in fresh["items"]},{"agent_private"})
-                # The source digest covers the full record. The view digest
-                # includes derived audience labels and any ranked excerpt.
+                # Both source and displayed view include the audience.
                 def source_stamp(key):
                     record=agent_recall.exact_record(db,key,a)
-                    return agent_store.digest({k:v for k,v in record.items() if k!="audience"})
+                    return agent_store.digest(record)
                 rows=[[r["id"],source_stamp(r["id"])] for r in fresh["items"]]
                 self.assertEqual((pin["rows"],pin["view"]),(rows,agent_store.digest(fresh)))
-                prior=dict(pin)
-                prior.pop("labels")
+                prior=dict(pin,labels=[[] for _ in fresh["items"]])
                 with self.assertRaises(ValueError):
                     agent_recall.restore_page(db,a,selector,prior)
         with a.store(write=True) as db:
@@ -147,20 +145,17 @@ class SharedAudience(TestCase):
             self.assertEqual([r["audience"] for r in page["items"]],["direct","group","agent_private"])
             self.assertEqual(agent_recall.restore_page(db,a,selector,pin),page)
             self.assertIn("supersedes",page["items"][1])
-            # Removing only the private note's derived audience must not
-            # change any part of either shared observation.
-            saved=dict(page,items=[*page["items"][:2],{k:v for k,v in page["items"][2].items() if k!="audience"}])
-            with patch.object(agent_recall,"model_page",return_value=saved):
-                _,prior=agent_recall.capture_page(db,a,selector)
-            self.assertEqual(agent_recall.restore_page(db,a,selector,prior),saved)
-            # A prior genuine presentation keeps its exact room audiences
-            # without displaying a link acquired later.
-            earlier=dict(saved,items=[{k:v for k,v in row.items() if k!="supersedes"} for row in saved["items"]])
-            with patch.object(agent_recall,"model_page",return_value=earlier):
-                _,previous=agent_recall.capture_page(db,a,selector)
-            self.assertEqual(agent_recall.restore_page(db,a,selector,previous),earlier)
-            with self.assertRaises(ValueError):
-                agent_recall.restore_page(db,a,selector,dict(pin,labels=prior["labels"]))
+            for index in range(len(page["items"])):
+                items=list(page["items"])
+                items[index]={k:v for k,v in items[index].items() if k!="audience"}
+                with self.subTest(index=index),patch.object(agent_recall,"model_page",return_value=dict(page,items=items)):
+                    _,invalid=agent_recall.capture_page(db,a,selector)
+                    with self.assertRaises(ValueError):
+                        agent_recall.restore_page(db,a,selector,invalid)
+            self.assertEqual(pin["linked"],[ids[1]])
+            for invalid in ([],ids,[ids[0]],[ids[1],ids[1]],["unknown"],None):
+                with self.assertRaises(ValueError):
+                    agent_recall.restore_page(db,a,selector,dict(pin,linked=invalid))
             for row in page["items"][:2]:
                 self.assertNotEqual(agent_recall._record_stamp(row),
                                     agent_recall._record_stamp(dict(row,audience="agent_private")))

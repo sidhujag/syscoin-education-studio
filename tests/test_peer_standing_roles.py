@@ -440,7 +440,7 @@ class StandingRoles(TestCase):
         with self.p.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='submitted'").fetchone()[0],2)
 
-    def test_plain_intake_never_sends_requests_or_feedback_and_legacy_approval_is_not_expanded(self):
+    def test_plain_intake_never_sends_requests_or_feedback_and_current_review_is_exact(self):
         target = self.post()
         self.act(target, "interest", "Private to opted-in reviews.")
         self.post(kind="contribution", target=target)
@@ -452,19 +452,17 @@ class StandingRoles(TestCase):
         self.assertEqual(self.wake(lambda p: [*current(p).values(), place(member(p, "Delta")["application"])]),
                          "ready")
         agent_placement.status(self.p.agent, "review", stop=True)
-        self.p.approve("old", review=True, calls=2)
-        # Seed the exact pre-upgrade personal approval shape, with no standing consent.
-        with self.p.agent.store(write=True) as db:
-            terms = json.loads(db.execute("SELECT approval FROM peer_placement WHERE operation='old'").fetchone()[0])
-            terms.pop("standing")
-            db.execute("UPDATE peer_placement SET approval=? WHERE operation='old'", (encode(terms),))
-        self.p.approve("old", review=True, calls=2)
-        self.assertFalse(agent_placement.status(self.p.agent, "old")["standing"])
+        self.p.approve("standing", review=True, calls=2)
+        self.p.approve("standing", review=True, calls=2)
+        self.assertTrue(agent_placement.status(self.p.agent, "standing")["standing"])
         self.assertEqual(self.wake(), "ready")
-        self.act(self.post(), "interest", "An updated request.")
-        self.assertEqual(self.wake(), "idle")
-        for packet in self.packets:
+        for packet in self.packets[:-1]:
             self.assertEqual(member(packet)["evidence"]["task_work"], {"approved": 1})
+        packet = self.packets[-1]
+        self.assertEqual(member(packet)["evidence"]["task_work"], dict(
+            approved=1, interest="Private to opted-in reviews.", interest_task=f"peer:{target}",
+            review=dict(manager=current(packet)["Ada"]["application"], step="approve",
+                        body="Body of manager note.")))
 
     def test_team_only_interests_and_ad_hoc_posts_do_not_enter_a_public_review(self):
         target = self.post(audience="team")

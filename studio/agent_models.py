@@ -128,7 +128,7 @@ class NativeTurn(NamedTuple):
 
 # These actual actor-local functions are independently optional. They never
 # authorize a second external/tool effect, and must be offered for this turn.
-_OPTIONAL_LOCAL_FUNCTIONS=frozenset(("remember_reflection","manage_observations"))
+_OPTIONAL_LOCAL_FUNCTIONS=frozenset(("remember_reflection","manage_observations","schedule_reminder","cancel_reminder","write_notepad"))
 
 
 def _parallel_functions(functions):
@@ -153,7 +153,7 @@ def native_turn(text, call, functions):
         ids.append(call["id"]);names.append(call["name"])
     if (len(set(ids))!=len(ids) or len(set(names))!=len(names)
             or sum(name not in _OPTIONAL_LOCAL_FUNCTIONS for name in names)>1):
-        raise ValueError("Only one actual operation and distinct offered optional local memory actions can share a turn.")
+        raise ValueError("Only one actual operation and distinct offered optional local actions can share a turn.")
     valid=[]
     for call in calls:
         args=call["arguments"]
@@ -165,7 +165,7 @@ def native_turn(text, call, functions):
             json.dumps(args,ensure_ascii=False,allow_nan=False).encode("utf-8")
         except (KeyError,TypeError,ValueError,RecursionError):
             if call["name"] in _OPTIONAL_LOCAL_FUNCTIONS:
-                continue  # Invalid optional local memory cannot mutate or cancel independent valid work.
+                continue  # Invalid optional local action cannot mutate or cancel independent valid work.
             raise
         valid.append(dict(call,arguments=args))
     if not valid and not text.strip():

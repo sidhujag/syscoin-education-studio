@@ -42,7 +42,7 @@ class Pages(TestCase):
                             "Reviewer", "Global", "", "", now) for member, name in members))
             org_attendance._install(db)
             db.execute("""INSERT INTO org_attendance(actor,room,binding,expires,cleanup_until,checked,
-                    state,after_event,ticket) SELECT id,'room',id,%s,%s,%s,'ready',0,id FROM org_members
+                    state,ticket) SELECT id,'room',id,%s,%s,%s,'ready',id FROM org_members
                     WHERE id LIKE 'worker-%%'""", (now+600, now+660, now))
         return members
 
@@ -80,8 +80,8 @@ class Pages(TestCase):
             db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id=%s", (self.team.now, last))
             db.execute("UPDATE org_attendance SET checked=0 WHERE actor=%s", (members[cut][0],))
             db.execute("""INSERT INTO org_attendance(actor,room,binding,expires,cleanup_until,checked,
-                    state,after_event,ticket) SELECT actor,'other',binding,expires,cleanup_until,checked,
-                    state,after_event,'other-'||ticket FROM org_attendance WHERE actor>=%s AND actor<%s""",
+                    state,ticket) SELECT actor,'other',binding,expires,cleanup_until,checked,
+                    state,'other-'||ticket FROM org_attendance WHERE actor>=%s AND actor<%s""",
                        (members[cut+1][0], members[cut+21][0]))
         second = self.page(cursor=first["next"])
         self.assertEqual(second["items"][0]["member"], members[cut+21][0])
@@ -98,8 +98,8 @@ class Pages(TestCase):
             db.execute("UPDATE org_attendance SET checked=0 WHERE actor>=%s AND actor<%s",
                        (members[20][0],members[40][0]))
             db.execute("""INSERT INTO org_attendance(actor,room,binding,expires,cleanup_until,checked,
-                state,after_event,ticket) SELECT actor,'other',binding,expires,cleanup_until,checked,
-                state,after_event,'other-'||ticket FROM org_attendance WHERE actor>=%s AND actor<%s""",
+                state,ticket) SELECT actor,'other',binding,expires,cleanup_until,checked,
+                state,'other-'||ticket FROM org_attendance WHERE actor>=%s AND actor<%s""",
                        (members[40][0],members[60][0]))
         first=self.page()
         self.assertEqual([(x["member"],x["name"]) for x in first["items"]],members[60:76])
@@ -133,7 +133,7 @@ class Pages(TestCase):
             db.execute("UPDATE org_calls SET last_ping=%s WHERE ticket=%s", (self.team.now, visit.ticket))
             self.assertTrue(org_voice_access.permitted(db, visit.actor, self.team.service.config.deployment,
                                                        meeting=True))
-        self.assertIn("rejoin", self.page()["items"][0]["actions"])
+        self.assertNotIn("actions",self.page()["items"][0])
         self.team.now += 40
         self.assertFalse(self.owner(action="changes")["items"])
         self.team.now += 1
@@ -145,7 +145,10 @@ class Pages(TestCase):
         visit = self.voice.account()
         with self.team.db() as db:
             db.execute("UPDATE org_members SET name='Zara Vale' WHERE id=%s", (visit.actor,))
-            org_attendance.claim(db, visit, self.team.now)
+            org_attendance._register(db,visit,self.team.now,self.team.service.config.deployment)
+            offered=org_attendance.view(db,visit.actor,self.team.now)
+            self.assertTrue(org_attendance.request(db,visit.actor,self.team.now,offered["reference"],"join")["accepted"])
+            org_attendance.claim(db,visit,self.team.now)
         self.voice.consent(True)
         self.owner(action="preferences", **self.app, subscribed=True)
         cursor = self.page()["next"]
@@ -160,13 +163,11 @@ class Pages(TestCase):
         change, = self.owner(action="changes")["items"]
         now = self.page(cursor=cursor)["items"][-1]
         self.assertNotEqual(now["reference"], worker["reference"])
-        self.assertNotIn("join", now["actions"])
+        self.assertNotIn("actions",now)
         self.assertEqual(now["state"], "staying out")
         self.assertEqual(self.page(member=visit.actor)["items"], [now])
-        with self.assertRaises(store.Conflict):
-            self.call("attend", member=visit.actor, reference=worker["reference"], intent="leave")
-        with self.assertRaises(ValueError):
-            self.call("attend", member=visit.actor, reference=now["reference"], intent="join")
+        self.assertNotIn("attend",self.tools)
+        self.assertNotIn("attend",{t["name"] for t in self.owner(action="tools",**self.app)["items"]})
         self.owner(action="acknowledge", **self.app, stamp=change["stamp"])
         self.assertEqual(self.owner(action="changes")["items"], [])
         signed = agent_apps.Client(self.team.agent, self.team.exchange)

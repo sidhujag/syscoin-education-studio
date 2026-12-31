@@ -84,7 +84,7 @@ class Invited(TestCase):
 
     def test_only_the_organizer_and_the_invited_member_with_one_read(self):
         self.assertFalse(self.offers())
-        self.assertEqual(list(self.poll(event())),[MEMBER])
+        self.assertFalse(self.poll(event()))
         receipt,=self.offers()
         self.assertEqual(set(receipt),{"id","origin","sender","title","at","ends"})
         self.assertEqual((receipt["sender"],receipt["title"],receipt["at"],receipt["ends"]),
@@ -132,7 +132,7 @@ class Invited(TestCase):
         self.assertEqual(a["origin"],b["origin"])
         self.assertNotEqual(a["id"],b["id"])
         self.assertIsNone(self.check(b))
-        self.assertEqual(list(self.poll(both,event(id="other"))),[OTHER])
+        self.assertFalse(self.poll(both,event(id="other")))
         self.assertFalse(self.offers())
         self.assertEqual(self.offers(OTHER),[b])
         self.assertIsNone(self.check(a))
@@ -169,15 +169,15 @@ class Invited(TestCase):
             self.assertIsNone(org_attendance.view(db,MEMBER,self.now))
             self.assertIsNone(db.execute("SELECT 1 FROM org_calls").fetchone())
         self.now+=15
-        self.assertEqual(list(self.poll(soon,later)),[MEMBER])
+        self.assertFalse(self.poll(soon,later))
         self.assertEqual(self.check(first),first)
         self.assertEqual(self.check(second),second)
-        self.assertEqual(list(self.poll(soon,later,dict(later,id="cross"))),[MEMBER])
+        self.assertFalse(self.poll(soon,later,dict(later,id="cross")))
         self.assertEqual(self.offers(),[first])
 
     def test_upcoming_conflict_does_not_cut_off_an_active_target_before_the_overlap(self):
         next_event=event(id="next",start=when(NOW+30),end=when(NOW+120))
-        self.assertEqual(list(self.poll(event(),next_event)),[MEMBER])
+        self.assertFalse(self.poll(event(),next_event))
         active,=self.offers()
         self.assertEqual(active["ends"],NOW+600)
         self.now+=29
@@ -250,7 +250,9 @@ class Invited(TestCase):
     def test_masked_retitle_after_restart_revokes_only_the_email_choice(self):
         first,second="Release / Engineering","Support / Onboarding"
         visit=self.poll(event(summary=first))
-        self.assertEqual(list(visit),[MEMBER])
+        self.assertFalse(visit)
+        with self.db() as db:
+            self.assertEqual(org_attendance.view(db,MEMBER,self.now)["state"],"offered")
         original,=self.offers()
         self.assertEqual(original["title"],"Google Meet")
         self.now+=5
@@ -334,7 +336,9 @@ class Invited(TestCase):
         self.poll(event())
         self.assertTrue(self.offers())
         live=self.poll(event(),future,nextPageToken="more")
-        self.assertEqual(list(live),[MEMBER])
+        self.assertFalse(live)
+        with self.db() as db:
+            self.assertEqual(org_attendance.view(db,MEMBER,self.now)["state"],"offered")
         self.assertFalse(self.offers())
         with self.assertRaises(RuntimeError):
             self.poll(event(),nextPageToken="more")
@@ -347,9 +351,13 @@ class Invited(TestCase):
         with self.assertRaises(RuntimeError):
             self.poll(event(),*others)
         self.assertFalse(self.offers())
-        self.assertEqual(list(self.poll(event(),*others[:-1],upcoming,nextPageToken="more")),[MEMBER])
+        self.assertFalse(self.poll(event(),*others[:-1],upcoming,nextPageToken="more"))
+        with self.db() as db:
+            self.assertEqual(org_attendance.view(db,MEMBER,self.now)["state"],"offered")
         self.assertFalse(self.offers())
-        self.assertEqual(list(self.poll(event(),dict(upcoming,organizer=None))),[MEMBER])
+        self.assertFalse(self.poll(event(),dict(upcoming,organizer=None)))
+        with self.db() as db:
+            self.assertEqual(org_attendance.view(db,MEMBER,self.now)["state"],"offered")
         self.assertEqual(len(self.offers()),1)
 
     def test_duration_edits_beyond_the_meet_limit_still_refresh_the_scope(self):

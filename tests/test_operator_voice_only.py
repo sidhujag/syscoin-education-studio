@@ -207,6 +207,8 @@ class OperatorOnly(TestCase):
             yield Live()
         async def visit():
             async with asyncio.timeout(5):
+                from tests.meet_fixtures import choose_join
+                choose_join(self.service,invite)
                 await cloud_meet.visit(self.service,api,Box(slot=slot),invite,cloud_meet.Floor())
         with patch.object(paired,"meeting",side_effect=meeting) as transport:
             asyncio.run(visit())

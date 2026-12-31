@@ -51,7 +51,7 @@ def _body(original,source="studio_chat"):
     if original.get("kind")=="coordination":
         from .agent_messages import coordination
         event=coordination(original)
-        if (event["type"].startswith("channel.") or event["type"]=="work.lease") and source=="studio_chat":
+        if (event["type"].startswith("channel.") or event["type"] in ("work.lease","meet.started")) and source=="studio_chat":
             body["coordination"]=event
         elif event["type"]=="card.response" and source=="studio_callbacks":
             # The signed envelope already bound this to the original author
@@ -263,7 +263,7 @@ def _audience(original,source):
     kind=original.get("coordination",{}).get("type")
     if kind=="channel.mention":
         return "targeted"  # The separate notification is not the room post.
-    if kind in ("card.response","work.lease","channel.invited","channel.invitation_state"):
+    if kind in ("card.response","work.lease","channel.invited","channel.invitation_state","meet.started"):
         # These signed receipts are for exact recipient placements, not the
         # whole room or board named by the source object.
         return "direct"

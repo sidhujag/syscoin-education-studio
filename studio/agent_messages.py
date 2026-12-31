@@ -215,6 +215,12 @@ def coordination(item):
             ok=False
         if not ok:
             raise ValueError("Check the signed channel facts.")
+    if value["type"]=="meet.started":
+        facts=value["facts"]
+        if (not re.fullmatch(r"meet:[0-9a-f]{20}",value["object"])
+                or set(facts)!={"starts"} or type(facts["starts"]) is not int
+                or not 0<facts["starts"]<value["expires"]):
+            raise ValueError("Check the signed Meet invitation.")
     if value["type"]=="work.lease":
         facts=value["facts"]
         if (not re.fullmatch(r"work:[1-9][0-9]{0,18}",value["object"]) or value["expires"]

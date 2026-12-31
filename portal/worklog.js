@@ -1809,7 +1809,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
   const gallery=threadFiles({root:targets.shared,api,name,jump:id=>openChat({id,thread:identity})});
   const discussion=discussionPanel({pane:targets.discussion,api,name,recipientLabels,rememberAudience,thread,ready,busy,version,changed,posted,settled,renderPost,edits,focusMessage,apps,
     seen,validate,decorate:decoratePosts,removed:gallery.removed,current:()=>inside()&&panel==="discussion",show:()=>setPanel("discussion"),channelActionState,channelRestricted,acceptThreadStatus});
-  const {syncSize,restoreDock,readerMotion,parkReaderFocus}=sizeChat({resize});
+  const {syncSize,restoreDock}=sizeChat({resize});
   // WebKit can focus the dialog between a press and its click. Start each
   // profile at the active pane and only switch when a pane takes focus.
   const body=$("chat-body"),main=$("chat-main");
@@ -2044,7 +2044,6 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       return true;
     },
     closeKnowledge(){if(panel==="knowledge")setPanel("");},
-    readerMotion,parkReaderFocus,
     workContactFocus:all.contactFocus,restoreWorkContact:all.restoreContact,watchWorkContacts:all.watchContacts,
     reset,begin,decoratePosts,updateSide,hide,openTask,hasDraft:discussion.hasDraft,busy:discussion.busy,uncertain:discussion.uncertain,
     tasks(item=""){setPanel("work",item,null,item?person:"");},

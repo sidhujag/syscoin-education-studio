@@ -158,6 +158,19 @@ def _grant(db, actor, deployment, *, route=None, meeting=False):
         return active[0]["id"], active[0]["revision"]
 
 
+def event_grant(db, placed):
+    """Recheck the recipient's current voice consent for a signed Calendar observation."""
+    if os.getenv("STUDIO_SHARED_VOICE")!="1":
+        return None
+    g=db.execute("SELECT revision,seat FROM org_voice_grants WHERE applicant=%s",(placed["id"],)).fetchone()
+    if not g or not g["seat"]:
+        return None
+    mode=_mode(g["seat"])
+    route=_connection(mode)
+    if mode!="worker" and route and route!="unavailable" and g["seat"]==_seat(db,placed,route,mode):
+        return placed["id"],g["revision"]
+
+
 def worker(db, actor, deployment, *, meeting=False):
     """Only the placed signer's current worker-owned voice consent."""
     active = _active(db, actor, deployment, meeting=meeting)
@@ -185,11 +198,14 @@ def permitted(db, actor, deployment, *, meeting=False):
     return bool(_grant(db, actor, deployment, meeting=meeting))
 
 
-def meet_view(db, actor, now, deployment):
-    """Owner chat, Apps and private voice share the same current Meet choices."""
+def meet_view(db, actor, now, deployment, *, own=False):
+    """Owner status is read-only; only the actor sees its attendance choices."""
     visit = org_attendance.view(db, actor, now)
-    if visit and not permitted(db, actor, deployment, meeting=True):
-        visit["actions"] = [action for action in visit["actions"] if action == "leave"]
+    if visit:
+        if not own:
+            visit.pop("actions",None)
+        elif not permitted(db, actor, deployment, meeting=True):
+            visit["actions"] = [action for action in visit["actions"] if action == "leave"]
     return visit
 
 

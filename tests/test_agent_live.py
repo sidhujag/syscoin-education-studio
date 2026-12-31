@@ -492,6 +492,30 @@ class Live(TestCase):
         [run] = self.rows("agent_model_runs")
         self.assertEqual((run["state"],run["cost"]), ("completed",None))
 
+    def test_local_effects_reject_remote_terminal_before_local_watchdog(self):
+        import json
+        from studio import agent_reminders
+        route="llama:local-reminder"
+        with self.agent.store(write=True) as db:
+            ai.grant(db,self.agent.actor,route=route,private=True,payer="own",calls=12)
+        self.agent.continuation(dict(route=route,effort="low",steps=3,budget_micros=0))
+        self.agent.memory(enabled=True)
+        call=self.open()
+        self.outside(call.ticket,state="live",seconds=37)
+        with patch.object(wire,"https",return_value=self.f.send):
+            self.assertTrue(call.current());self.assertTrue(call.observer_current())
+            # A terminal recorded on Studio is not yet received by the worker.
+            with self.f.db() as db:
+                db.execute("UPDATE org_calls SET status='ended',live_seconds=38 WHERE ticket=%s",(call.ticket,))
+            self.assertTrue(call.current())
+            self.assertFalse(call.observer_current())
+            self.assertIsNone(call.local_reminder("schedule_reminder","denied-timer",
+                json.dumps(dict(at=self.now+60,reason="Not an admitted callback"))))
+            self.assertIsNone(call.local_notepad("denied-note",json.dumps(dict(text="Not an admitted callback"))))
+        with self.agent.store() as db:
+            self.assertFalse(agent_reminders.pending(db))
+            self.assertIsNone(db.execute("SELECT text FROM memories WHERE id='working-notepad'").fetchone())
+
     def test_direct_observer_receipt_keeps_original_usage_separate(self):
         call = self.open()
         self.outside(call.ticket,state="live",seconds=37)

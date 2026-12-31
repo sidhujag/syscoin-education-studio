@@ -348,6 +348,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     else (current?search:title).focus();
   }
   search.oninput=()=>list(true);
+  search.onkeydown=e=>{if(e.key==="Enter"&&!e.isComposing&&e.keyCode!==229)e.preventDefault();};
   title.oninput=()=>{boundedName(title,72);if(mode==="create")$("group-save").disabled=saving||!trimUnicodeWhitespace(title.value);else count();};
   $("group-add").onclick=()=>setMode("add");$("group-remove").onclick=()=>setMode("remove");
   $("group-close").onclick=close;

@@ -66109,6 +66109,65 @@ test("Work pager after cancelling History New channel · "+width+" "+(remote?"ol
  assert.equal(before.count,remote?1:8);
 });
 
+// A clipped author/body preview can hide the only differing character.
+// Keep source names and destinations exact regardless of the visual cue.
+for(const width of [320,1180])for(const mode of ["repeated source","identical","distinct prefix","hidden tail","last word"])
+test("Owner quote comparison at a clipped line · "+mode+" at "+width,async t=>{
+ const {p,items,link,row,posts,requests}=await editDesk(t,width);
+ const resize=mode==="last word";
+ const prefix=resize?"The delivery report is ready for review by the office in ":"Delivery report".padEnd(259," with another observation");
+ const source=(id,body)=>({id,member_id:"eng",body:body.slice(0,260),created_at:now-10+id});
+ const a=source(7,prefix+(resize?"Paris":"A")),b=mode==="repeated source"?a:
+   source(8,resize?prefix+"Rome":mode==="distinct prefix"?"Separate update "+a.body:mode==="hidden tail"?prefix+"B":a.body);
+ Object.assign(items.find(e=>e.id===9),{kind:"message",reply:{...a},reply_to:a.id});
+ items.unshift(...(a===b?[a]:[a,b]));
+ items.push({id:11,member_id:"owner",kind:"message",body:"Second review",created_at:now+11,reply_to:b.id,reply:{...b}});
+ link.changed();
+ const first=row.locator("button.quote"),other=p.locator('#messages [data-message="11"] button.quote');
+ await other.waitFor();await p.fill("#draft","Keep this separate draft.");
+ const draft=p.locator("#draft");
+ const selection=()=>draft.evaluate(e=>[e===document.activeElement,e.selectionStart,e.selectionEnd,e.selectionDirection]);
+ await draft.evaluate(e=>e.setSelectionRange(2,8,"backward"));
+ const markers=p.locator("#messages button.quote .quote-source-identity");
+ if(resize){
+   await p.clock.resume();
+   if(width===1180){
+     assert.ok(await first.locator(".quoted > span").evaluate(el=>el.scrollWidth<=el.clientWidth));
+     assert.equal(await markers.count(),0);
+     await resizeViewport(p,320,640);
+   }
+ }
+ for(const [button,src] of [[first,a],[other,b]]){
+   const label="View quoted message · Message #"+src.id;
+   assert.equal(await button.getAttribute("title"),label);
+   const author=await button.locator(".quoted > strong").textContent();
+   assert.equal(await button.getAttribute("aria-label"),[label,author,src.body].join(" · "));
+   const marker=button.locator(".quote-source-identity"),expected=mode!=="repeated source";
+   if(expected)await marker.waitFor();
+   assert.deepEqual(await marker.allTextContents(),expected?["Message #"+src.id]:[]);
+   const body=button.locator(".quoted > span");assert.equal(await body.textContent(),src.body);
+   if(mode==="hidden tail"||resize){
+     await button.scrollIntoViewIfNeeded();
+     assert.ok(await body.evaluate(el=>el.scrollWidth>el.clientWidth));
+     assert.ok(await marker.evaluate(m=>{
+       const r=m.getBoundingClientRect(),a=m.nextElementSibling.getBoundingClientRect();
+       return r.width>0&&r.top<a.bottom&&a.top<r.bottom&&m.closest("button.quote").contains(
+         document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+     }));
+   }
+ }
+ if(resize){
+   await resizeViewport(p,1180,640);
+   assert.ok(await first.locator(".quoted > span").evaluate(el=>el.scrollWidth<=el.clientWidth));
+   assert.deepEqual(await markers.allTextContents(),["Message #7","Message #8"]);
+ }
+ assert.deepEqual(await selection(),[true,2,8,"backward"]);
+ await first.press("Enter");await p.waitForSelector('#messages [data-message="7"].target-message:focus');
+ if(a!==b){await other.click();await p.waitForSelector('#messages [data-message="8"].target-message:focus');}
+ assert.equal(await p.inputValue("#draft"),"Keep this separate draft.");
+ assert.equal(requests("message").length,0);assert.deepEqual(posts,[]);
+});
+
 // Two parents can quote the same event. Follow only the original parent,
 // quoted event and authored caption when a refreshed page changes its marks.
 for(const width of [320,1180])
@@ -70727,6 +70786,37 @@ test("Portrait picker · keyboard focus on initials and dismissal "+[width,heigh
  }
 });
 
+for(const width of [320,1180])test("Portrait choice passive roster sharing status is current "+width,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width});
+ const snapshot=handlers.snapshot();
+ snapshot.owner_portrait="p01";
+ for(const member of snapshot.members)member.portrait="p01";
+ const first=snapshot.members.find(m=>m.id==="eng"),other=snapshot.members.find(m=>m.id==="dev-1");
+ handlers.snapshot=()=>snapshot;
+ await open("/#settings");await p.waitForSelector("#portraits > summary");
+ await pauseAfterSetup(p);await p.locator("#portraits > summary").press("Enter");
+ await p.locator("#portraits button").press("Enter");
+ const dialog=p.locator(".portrait-picker[open]"),radio=dialog.locator('input[value="p02"]'),note=dialog.locator(".portrait-note");
+ await dialog.waitFor();await dialog.locator('input[value="p01"]').press("ArrowRight");
+ assert.ok(await radio.isChecked());assert.ok(await radio.evaluate(e=>e===document.activeElement));
+ assert.equal(await note.textContent(),"Portrait 2");
+ const original=await radio.elementHandle(),preview=await dialog.locator(".portrait-preview").evaluate(e=>e.getAttribute("style"));
+ first.portrait="p02";await passiveReadingPulse(p);
+ const shared=await note.textContent(),noteNode=await note.evaluate(e=>{window.selectedPortraitNote=e.firstChild;return e.textContent;});
+ other.portrait="p03";await passiveReadingPulse(p);
+ const unchanged=await note.evaluate(e=>e.firstChild===window.selectedPortraitNote&&e.textContent);
+ first.portrait="p01";await passiveReadingPulse(p);
+ const unique=await note.textContent(),current=await original.evaluate(e=>({connected:e.isConnected,active:e===document.activeElement,checked:e.checked}));
+ const after=await dialog.locator(".portrait-preview").evaluate(e=>e.getAttribute("style"));
+ console.log("PORTRAIT_CHOICE_CURRENT",JSON.stringify({width,shared,noteNode,unchanged,unique,current,preview,after}));
+ assert.equal(shared,"Portrait 2 · Also used by "+first.name);
+ assert.equal(unchanged,shared);assert.equal(unique,"Portrait 2");
+ assert.deepEqual(current,{connected:true,active:true,checked:true});assert.equal(after,preview);
+ assert.ok(!await dialog.locator('input[value="p03"]').isChecked());
+ await dialog.getByRole("button",{name:"Cancel",exact:true}).press("Enter");
+ await dialog.waitFor({state:"detached"});assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const dir of ["ltr","rtl"])test("History passive channel title authored punctuation direction "+width+" "+dir,async t=>{
  const {p,user,handlers,open,posts,reads}=await portal(t,{width});user.briefing=true;
  const names=["مرحبا!","مرحبا!","Ready!","Ready!"];
@@ -71092,4 +71182,38 @@ test("Knowledge return after rotation from "+from+" via "+key,async t=>{
  assert.ok(await target.evaluate(e=>{const r=e.getBoundingClientRect();
    return e===document.activeElement&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
  assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);
+});
+
+// Fictional global startup status only; no real session or setup action.
+async function startupStatusRoots(p,selector){
+ const cdp=await p.context().newCDPSession(p);
+ try{
+  const {root}=await cdp.send("DOM.getDocument");
+  const {nodeId}=await cdp.send("DOM.querySelector",{nodeId:root.nodeId,selector});assert.ok(nodeId,selector);
+  const {node}=await cdp.send("DOM.describeNode",{nodeId,depth:-1});
+  const ids=new Set(),visit=n=>{ids.add(n.backendNodeId);for(const child of n.children||[])visit(child)};visit(node);
+  const {nodes}=await cdp.send("Accessibility.getFullAXTree");
+  return {root:node.backendNodeId,roles:nodes.filter(n=>!n.ignored&&ids.has(n.backendDOMNodeId)&&n.role?.value==="status").map(n=>n.backendDOMNodeId)};
+ }finally{await cdp.detach();}
+}
+for(const [width,mode] of [[320,"success"],[1180,"failure"]])
+test("Workspace first startup · one native live status root "+width+" "+mode,async t=>{
+ const {p,handlers,user,reads,posts}=await portal(t,{role:"owner",width});
+ const first=Promise.withResolvers(),started=Promise.withResolvers();let attempts=0;
+ handlers.session=()=>{if(++attempts===1){started.resolve();return first.promise;}return user;};
+ await p.goto(origin+"/",{waitUntil:"domcontentloaded"});await started.promise;
+ const alert=p.locator("#alert"),samples=[];
+ try{
+  await alert.getByText("Checking your workspace…",{exact:true}).waitFor();samples.push(await startupStatusRoots(p,"#alert"));
+  await p.clock.fastForward(2100);await alert.getByText("Still connecting to Studio…",{exact:true}).waitFor();samples.push(await startupStatusRoots(p,"#alert"));
+  assert.ok(await p.isHidden("#workspace"));
+ }finally{first.resolve(mode==="failure"?{status:503,error:"Fictional temporary unavailable"}:user);}
+ if(mode==="failure"){
+  const retry=alert.getByRole("button",{name:"Retry now",exact:true});await retry.waitFor();
+  const settled=await startupStatusRoots(p,"#alert");assert.deepEqual(settled.roles,[settled.root]);
+  await retry.press("Enter");
+ }
+ await p.waitForSelector("#workspace:visible");assert.ok(await alert.isHidden());assert.deepEqual(posts,[]);
+ assert.ok(reads.includes("snapshot"));console.log("GLOBAL_FIRST_STATUS_AX",JSON.stringify({width,mode,samples}));
+ assert.ok(samples.every(s=>s.roles.length===1&&s.roles[0]===s.root),JSON.stringify(samples));
 });

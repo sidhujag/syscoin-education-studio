@@ -45,9 +45,9 @@ function portraitSaveVisible(control){
 // The caller supplies only people in the current signed-in view. The server
 // makes the same check and compares the prior portrait on each explicit save.
 export function portraitPicker({api,refresh,person,members}){
-  let active,holding;
+  let active,holding,choiceNote;
   function close(){
-    holding?.close();holding=null;
+    holding?.close();holding=choiceNote=null;
     if(active){active.close();active.remove();active=null;}
   }
   function open(id,returnTo){
@@ -87,12 +87,18 @@ export function portraitPicker({api,refresh,person,members}){
     options.setAttribute("role","radiogroup");options.ariaLabel="Portrait";
     options.append(choices);
     let chosen=previous,pending=false;
+    function updateChoiceNote(){
+      if(active!==modal)return;
+      const shared=chosen&&members().filter(m=>m.id!==id&&m.portrait===chosen);
+      const caption=chosen?"Portrait "+Number(chosen.slice(1))+
+        (shared.length?" · Also used by "+(shared.length===1?shared[0].name:shared.length+" agents"):""):"Use initials";
+      if(note.textContent!==caption)note.textContent=caption;
+    }
     function choose(key){
       chosen=key;
       paintPortrait(preview,chosen);
-      const shared=chosen&&members().filter(m=>m.id!==id&&m.portrait===chosen);
-      note.textContent=chosen?"Portrait "+Number(chosen.slice(1))+
-        (shared.length?" · Also used by "+(shared.length===1?shared[0].name:shared.length+" agents"):""):"Use initials";
+      choiceNote=updateChoiceNote;
+      updateChoiceNote();
       save.disabled=chosen===previous;
     }
     function option(key){
@@ -130,6 +136,7 @@ export function portraitPicker({api,refresh,person,members}){
     modal.showModal();
     async function submit(){
       if(pending||save.disabled||active!==modal)return;
+      choiceNote=null;
       if(person(id)?.portrait!==previous){
         options.inert=save.disabled=true;
         note.textContent="Portrait changed. Close and reopen to review.";
@@ -183,7 +190,7 @@ export function portraitPicker({api,refresh,person,members}){
       reader?.close();holding=null;
     }
   }
-  return {open,close};
+  return {open,close,update:()=>choiceNote?.()};
 }
 
 // Owner side only. Reuse the same editor from setup, Settings and a profile.
@@ -238,6 +245,7 @@ export function workspacePortraits({api,refresh,owner,state,member}){
   let signature;
   function update(){
     const data=state();
+    if(owner())picker.update();
     card.hidden=!owner()||typeof data.owner_portrait!=="string";
     const fromSetup=setup.contains(document.activeElement);
     setup.hidden=card.hidden||!data.founder_pending||!!data.owner_portrait;

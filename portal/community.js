@@ -303,7 +303,10 @@ export function communityPanel(api){
       entry.control=check;
       check.dataset.communityRetry="true";
       if(context)check.ariaDescription=context;
-      if(multiple)check.ariaLabel=line(check.textContent,context);
+      // Once named among independent retries, keep that accessible identity
+      // until this exact update settles, even after its sibling retires.
+      if(multiple)entry.named=true;
+      if(entry.named)check.ariaLabel=line(check.textContent,context);
       const original=node("small","",action==="invite"?"Original invitation · ":"Original update · ");
       original.append(node("bdi","",context));
       original.style.overflowWrap="anywhere";

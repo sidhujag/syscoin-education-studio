@@ -695,7 +695,8 @@ def _local_effect_observations(db,agent=None,*,only=None,recent=None,memo=None):
         if not _safe(row["request_id"],item["name"],result) or not agent_memory._valid(db,origins,memo):
             continue
         yield ident,"work",item["at"],row["rowid"],(item["source"],item["name"],result),dict(
-            audience="agent_private",source_kind="tool_result",tool=item["name"],who=item["name"],origin="internal",ok=True)
+            audience="agent_private",source_kind="tool_result",tool=item["name"],who=item["name"],origin="internal",
+            ok=True,source_context=item["source"])
         count+=1
         if recent is not None and count>=recent:
             return
@@ -1049,7 +1050,7 @@ def exact_record(db,ident,agent=None,memo=None,*,current_work=False):
 
 # Full source pins and exact displayed-page pins serve different purposes.
 # A page binds each row's presentation even when a derived label is added later.
-_PRESENTATION_LABELS=("direction","claimed_sender","recalled_provenance","audience","supersedes","recipient","source_status",*_CONVERSATION)
+_PRESENTATION_LABELS=("direction","claimed_sender","recalled_provenance","audience","supersedes","recipient","source_status",*_CONVERSATION,"source_context")
 
 
 def _presentation_fields(record):
@@ -1065,6 +1066,9 @@ def _presentation_fields(record):
         return ("direction","recalled_provenance","audience")
     if record.get("source_kind")=="task_update":
         return ("direction","audience","source_status")
+    if record.get("source")=="work" and effect_observation_key(record.get("id")):
+        # This source label is derived from the already stamped text.
+        return ("direction","audience","source_context")
     if record.get("source") in ("note","practice","work"):
         return ("direction","audience")
     return _PRESENTATION_LABELS[:1]

@@ -25,6 +25,11 @@ class _Mail(Choices):
     card: str = ""  # Exact current signed card offer, independent of ordinary source.
     signed_sender: bool = False
 
+    @property
+    def local_effect_source(self):
+        # This offer comes only from an actual signed Studio message.
+        return "group" if self.channel else "direct"
+
     def native_enabled(self):
         return True
 

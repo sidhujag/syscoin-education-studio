@@ -1692,6 +1692,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                  AND state='unknown' AND ended IS NULL""",
                  (now+elapsed//1000, state, reason, text, proposal, elapsed, inputs, outputs, cost,
                   estimate, estimate or 0, actor, request_id))
+        local_effect_source=getattr(personal,"local_effect_source","work")
         if updated.rowcount and reminder_ready and not input_retired:
             # Settle the private one-shot intent atomically with the exact
             # terminal provider receipt. An invalid optional timer cannot
@@ -1703,7 +1704,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 db.execute("SAVEPOINT local_reminder")
                 try:
                     agent_reminders.settle(db,actor,reminder_generation,request_id,request_id,call["id"],
-                        call["name"],call["arguments"],now=now+elapsed//1000,source="work",origins={})
+                        call["name"],call["arguments"],now=now+elapsed//1000,source=local_effect_source,origins={})
                 except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
                     db.execute("ROLLBACK TO local_reminder")
                 finally:
@@ -1735,7 +1736,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 else:
                     result=agent_notepad.write(db,actor,note_call["arguments"],now=at)
                     agent_local_effects.record(db,actor,request_id,note_call["id"],agent_notepad.NAME,result,
-                        at=at,source="work",origins={})
+                        at=at,source=local_effect_source,origins={})
             except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
                 db.execute("ROLLBACK TO local_notepad")
             finally:

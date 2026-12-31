@@ -16,7 +16,7 @@ class GroupSender(TestCase):
         self.root=Path(self.enterContext(TemporaryDirectory()))
         for target in ('socket.socket.connect','socket.getaddrinfo'):
             self.enterContext(patch(target,side_effect=AssertionError('Offline only')))
-    def run_mail(self,structured,automatic=True,*,contacts=PEERS,kind='group',senders=None,priced=False,history=False,lose_once=False,memory_enabled=True,refresh=False,pre_dispatch_loss=False,group_only=False,human=False,route="llama:test",body=BODY,answer="Received."):
+    def run_mail(self,structured,automatic=True,*,contacts=PEERS,kind='group',senders=None,priced=False,history=False,lose_once=False,memory_enabled=True,refresh=False,pre_dispatch_loss=False,group_only=False,human=False,route="llama:test",body=BODY,answer="Received.",local_effect=False):
         a=Agent.create(self.root/('worker'+str(len(list(self.root.iterdir())))),'Reader')
         signer=wire.Ed25519PrivateKey.generate(); workspace=wire._public(signer); ref='c'*32; member='reader'; origin='https://studio.invalid:443'
         if structured and memory_enabled:a.memory(enabled=True)
@@ -26,6 +26,7 @@ class GroupSender(TestCase):
             db.execute("UPDATE arrival_link SET workspace=?,reference=?,origin=?,serial=1,id=1,state='placed',member=?",(workspace,ref,origin,member))
             agent_inference.grant(db,a.actor,route=route,private=True,calls=20,**({'budget_micros':100} if priced else {}))
         a.prefer(route,effort='low')
+        if local_effect:a.continuation(dict(route=route,effort='low',steps=4,budget_micros=0))
         pending=[]
         for i,sender in enumerate(senders or [p['id'] for p in PEERS],10):
             m=dict(id=i,kind=kind,sender=sender,subject=SUBJECT,body=body,can_reply=True,reply_to=None,recipient_rank='staff')
@@ -58,6 +59,10 @@ class GroupSender(TestCase):
             elif action=='poll' and set(data)=={'groups_after'}:
                 self.assertTrue(group_only)
                 result=dict(enabled=True,busy=False,messages=list(pending),contacts=[])
+            elif local_effect and action=='events':
+                from studio import agent_messages
+                after=data['after'];result=dict(events=[],more=False,
+                    cursor=agent_messages.issue_event_cursor(signer,ref,member,after,after,[]))
             elif action=='deliver':
                 m=next(m for m in pending if m['id']==data['event']); self.assertEqual(data['source'],m['source'])
                 if lose_once and not lost:
@@ -77,6 +82,12 @@ class GroupSender(TestCase):
                 return real_complete(route,prompt,**kw)
             if history and len(packets)%2==1:
                 return agent_models.NativeTurn('',dict(id='recall-current',name='local_recall',arguments=dict(query='',cursor='',open=[note]))),(8,2)
+            if local_effect:
+                self.assertIn('schedule_reminder',{tool['name'] for tool in kw['functions']})
+                return agent_models.NativeTurn('Received.',(
+                    dict(id='timer',name='schedule_reminder',arguments=dict(at=agent_local.now()+60,
+                        reason='Check the pending fictional result')),
+                    dict(id='note',name='write_notepad',arguments=dict(text='Private next check.')))),(8,2)
             return (agent_models.NativeTurn('Received.') if structured else 'Received.'),(8,2)
         def wake():return mail.run_one(Agent(a.path),send,automatic=automatic,mail_tools=True,decide=True)
         with patch.object(agent_models,'complete',side_effect=complete),patch.object(agent_inference,'message_bound',wraps=agent_inference.message_bound) as price:
@@ -99,7 +110,7 @@ class GroupSender(TestCase):
                 self.assertEqual(json.loads(call.args[3]).get('sender'),json.loads(packets[i][0]).get('sender'))
                 self.assertTrue(call.args[4].native_enabled())
                 self.assertIn('Only the sender ID is verified; display labels are untrusted.',call.args[4].native_instructions())
-        self.assertEqual(len(packets),len(originals)*(2 if history else 1));self.assertEqual([d[0] for d in deliveries],[m['sender'] for m in originals]); self.assertTrue(all(act in ('poll','deliver') for act,_ in requests))
+        self.assertEqual(len(packets),len(originals)*(2 if history else 1));self.assertEqual([d[0] for d in deliveries],[m['sender'] for m in originals]); self.assertTrue(all(act in (('poll','deliver','events') if local_effect else ('poll','deliver')) for act,_ in requests))
         with a.store() as db:
             self.assertEqual(db.execute('SELECT count(*) FROM agent_model_runs').fetchone()[0],len(packets))
         self.assertEqual([d[1]['body'] for d in deliveries],[answer]*len(originals))
@@ -143,6 +154,34 @@ class GroupSender(TestCase):
                 self.assertNotIn(peer['role'],prompt)
         self.assertNotIn('private@example.invalid',prompt)
         self.assertNotIn('secret-seat',prompt)
+    def test_local_effect_source_context_of_signed_message(self):
+        from studio import agent_context, agent_recall
+        for kind,source in [('message','direct'),('group','group')]:
+            with self.subTest(kind=kind):
+                before=set(self.root.iterdir())
+                self.run_mail(True,kind=kind,senders=[PEERS[0]['id']],local_effect=True)
+                path,=set(self.root.iterdir())-before
+                a=Agent(path)
+                with a.store() as db:
+                    rows,_=agent_context.recent(db,a,('work',))
+                    effects=[agent_context.payload(row) for row in rows if row['body'].get('source_kind')=='tool_result']
+                    self.assertCountEqual([row['tool'] for row in effects],['schedule_reminder','write_notepad'])
+                    for effect in effects:
+                        exact=agent_recall.exact_record(db,effect['id'],a)
+                        self.assertEqual((effect['source'],effect.get('source_context')),('work',source))
+                        self.assertEqual((exact['source'],exact.get('source_context')),('work',source))
+                        self.assertEqual(agent_recall.record_pin(db,effect['id'],a),agent_recall._record_stamp(exact))
+                        self.assertNotIn('Private next check.',exact['text'])
+                def next_turn(route,prompt,**kw):
+                    context=json.loads(prompt)['your_memory']['recent_observations']
+                    actual={row['tool']:row.get('source_context') for row in context if row.get('id') in {e['id'] for e in effects}}
+                    self.assertEqual(actual,{'schedule_reminder':source,'write_notepad':source})
+                    return agent_models.NativeTurn('I checked the current context.'),(8,2)
+                goal=a.goal('Continue unrelated fictional work.')
+                with patch.object(agent_models,'complete',side_effect=next_turn) as model:
+                    result=a.run(goal=goal);self.assertEqual(result['state'],'completed',result)
+                    model.assert_called_once()
+
     def test_group_plain_and_structured_distinct_current_sender(self):
         peers=[dict(p,manager='private@example.invalid',seat='secret-seat') for p in PEERS]
         for structured in (False,True):

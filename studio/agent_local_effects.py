@@ -6,7 +6,8 @@ import json
 from .agent_store import digest, encode, identifier, text
 
 FIELD="own_effects"
-SOURCES=("work","private_call","meet")
+LIVE_SOURCES=("private_call","meet")
+SOURCES=("work","direct","group",*LIVE_SOURCES)
 
 def record(db, actor, request, call, name, result, *, at, source, origins):
     """Record one exact completed local effect in the same writer as its action."""
@@ -18,7 +19,7 @@ def record(db, actor, request, call, name, result, *, at, source, origins):
     row=db.execute("""SELECT kind,scope,proposed FROM agent_model_runs
         WHERE actor=? AND request_id=?""",(actor,request)).fetchone()
     if (not row or row["scope"]!="private"
-            or row["kind"]!=("ordinary" if source=="work" else "live")):
+            or row["kind"]!=("live" if source in LIVE_SOURCES else "ordinary")):
         raise ValueError("Check the original private local tool request.")
     proposal=json.loads(row["proposed"] or "{}")
     if not isinstance(proposal,dict):

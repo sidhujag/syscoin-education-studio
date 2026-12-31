@@ -70172,7 +70172,7 @@ test("Chats rail · Knowledge task exact current destination "+width+" "+mode,as
 
 for(const [width,height,scale,dir] of [[320,480,1,"ltr"],[1180,600,1,"rtl"],[320,240,3,"rtl"],[568,220,3,"ltr"]])
 test("Pass154 Shared passive category focus and selected ink "+[width,height,scale,dir].join(" "),async t=>{
- const {p,posts,reads,tab}=await passiveHandoutIndex(t,width,"empty",{height,rasterScreenshot:true});
+ const {p,posts,reads,tab}=await keyboardLinkIndex(t,width,"empty",{height,rasterScreenshot:true});
  const tabs=p.locator("#side-shared .shelf-tabs [role=tab]");
  await p.emulateMedia({forcedColors:"active",colorScheme:"light"});
  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
@@ -70195,7 +70195,7 @@ test("Pass154 Shared passive category focus and selected ink "+[width,height,sca
    }
    assert.fail("WebKit screencast did not settle: "+JSON.stringify({phase,settled}));
  }
- for(const category of ["media","files","links"]){
+ for(const category of ["media","links"]){
    const key=category==="media"?(dir==="rtl"?"ArrowRight":"ArrowLeft"):(dir==="rtl"?"ArrowLeft":"ArrowRight");
    await p.keyboard.press(key);
    const active=p.locator("#side-shared [role=tab][data-category='"+category+"']");
@@ -70310,7 +70310,7 @@ async function exactPassiveLiveRoots(p,selector){
  return roots;
 }
 for(const width of [320,1180])test("Shared passive metadata Retry has one exact native live status at "+width,async t=>{
- const {p,state,posts,reads}=await passiveHandoutIndex(t,width,"failure");
+ const {p,state,posts,reads}=await keyboardLinkIndex(t,width,"failure");
  const status=p.locator(".shelf-status"),retry=p.locator(".shelf-retry"),selector=".shelf-status[role=status], .shelf-status [role=status]";
  const first={started:Promise.withResolvers(),response:Promise.withResolvers()};state.held=first;
  t.after(()=>first.response.resolve({status:503,error:"Synthetic refusal."}));
@@ -70324,17 +70324,17 @@ for(const width of [320,1180])test("Shared passive metadata Retry has one exact 
  const second={started:Promise.withResolvers(),response:Promise.withResolvers()};state.held=second;
  t.after(()=>second.response.resolve({status:503,error:"Old refused metadata."}));
  await retry.press("Enter");await second.started.promise;
- await p.locator('.shelf-tab[data-category="links"]').press("Enter");
+ await p.locator('.shelf-tab[data-category="media"]').press("Enter");
  await p.waitForSelector('.shelf-panel[aria-busy="false"]');
  state.held=null;second.response.resolve({status:503,error:"Old refused metadata."});
  await p.clock.fastForward(100);
  const current=await exactPassiveLiveRoots(p,selector);
  console.log("SHARED_LIVE_ROOTS",JSON.stringify({width,pending,slow,refused,current}));
  assert.deepEqual([pending,slow,refused,current].map(x=>x.length),[1,1,1,1]);
- assert.match(pending[0].text,/Loading/);assert.match(slow[0].text,/Still loading files/);
- assert.equal(refused[0].text,"Couldn’t load files.");assert.equal(current[0].text,"No links yet.");
+ assert.match(pending[0].text,/Loading/);assert.match(slow[0].text,/Still loading links/);
+ assert.equal(refused[0].text,"Couldn’t load links.");assert.equal(current[0].text,"No media yet.");
  assert.ok([pending,slow,refused,current].flat().every(x=>!x.native||x.native.role==="status"&&x.native.live==="polite"));
- assert.ok(await p.locator('.shelf-tab[data-category="links"]').evaluate(e=>e===document.activeElement));
+ assert.ok(await p.locator('.shelf-tab[data-category="media"]').evaluate(e=>e===document.activeElement));
  assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);assert.deepEqual(posts,[]);
 });
 for(const width of [320,1180])test("Knowledge passive search and inline evidence have one exact native live status at "+width,async t=>{
@@ -70371,7 +70371,7 @@ for(const width of [320,1180])test("Knowledge passive search and inline evidence
  assert.deepEqual(posts,[]);
 });
 for(const width of [320,1180])test("Shared passive metadata recovery has one exact native live status at "+width,async t=>{
- const {p,state,posts,reads}=await passiveHandoutIndex(t,width,"failure");
+ const {p,state,posts,reads}=await keyboardLinkIndex(t,width,"failure");
  const retry=p.locator(".shelf-retry"),panel=p.locator(".shelf-panel"),selector=".shelf-status[role=status], .shelf-status [role=status]";
  await retry.focus();
  const held=state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
@@ -70386,8 +70386,8 @@ for(const width of [320,1180])test("Shared passive metadata recovery has one exa
  assert.ok(await retry.evaluate(e=>e===document.activeElement));
  console.log("SHARED_RECOVERY_LIVE_ROOTS",JSON.stringify({width,pending,slow,finish}));
  assert.deepEqual([pending,slow,finish].map(x=>x.length),[1,1,1]);
- assert.equal(pending[0].text,"Checking files…");assert.equal(slow[0].text,"Still checking files…");
- assert.equal(finish[0].text,"Couldn’t load files.");
+ assert.equal(pending[0].text,"Checking links…");assert.equal(slow[0].text,"Still checking links…");
+ assert.equal(finish[0].text,"Couldn’t load links.");
  assert.ok([pending,slow,finish].flat().every(x=>!x.native||x.native.role==="status"&&x.native.live==="polite"));
  assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);assert.deepEqual(posts,[]);
 });

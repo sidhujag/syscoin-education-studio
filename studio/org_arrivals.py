@@ -108,7 +108,6 @@ def _available(db, identity, public_key, reference):
 
 def invite(db, now, *, batch="", sponsor="", identity="", public_key=""):
     """Issue one private invitation. Only a trusted issuer can pin an existing person's slot."""
-    install(db)
     reference = token_hex(16)
     if sponsor or identity or public_key:
         old = db.execute("""SELECT * FROM org_arrivals WHERE batch=%s AND sponsor=%s

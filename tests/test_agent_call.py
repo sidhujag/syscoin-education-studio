@@ -408,7 +408,7 @@ class WorkerSocket(TestCase):
             dict(lines=[workers.calls.line(workers.SPOKEN),dict(workers.calls.line(workers.SPOKEN_REPLY,500),role="assistant")],seconds=2))
         self.assertEqual(result["saved"],0)
         with p.f.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
+            self.assertFalse(db.table_exists("org_spoken"))
         workers.cloud_voice.end(p.call.service,workers.live.TICKET)
         p.call.clock += 30
         with patch.object(workers.hire,"NOW",p.call.clock):

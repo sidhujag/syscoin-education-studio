@@ -252,7 +252,7 @@ def private_transcript(db,call):
     """Immutable admission choice, even after withdrawal or route changes.
 
     The existing Meet channel is itself a private external audience, regardless
-    of payer. Also refuse new speech on older Meet tickets after upgrade.
+    of payer.
     """
     return call["channel"]=="Meet" or bool(org_peer_access.installed(db,"org_private_voice_calls") and db.execute(
         "SELECT 1 FROM org_private_voice_calls WHERE call=%s",(call["id"],)).fetchone())

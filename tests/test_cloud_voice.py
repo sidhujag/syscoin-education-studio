@@ -185,7 +185,7 @@ class Live(TestCase):
         self.assertEqual(self.commands(speaking=False)["events"],[])
         self.assertEqual(label(),"On a call")
         with store.database(self.path) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
+            self.assertFalse(db.table_exists("org_spoken"))
             self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE body LIKE '%blue diagram%'").fetchone())
 
     def test_current_call_marker_skips_retired_history(self):
@@ -212,7 +212,7 @@ class Live(TestCase):
         self.assertEqual(self.commands()["events"],[])
         with store.database(self.path) as db:
             self.assertEqual(db.execute("SELECT unread FROM org_events WHERE id=%s",(key,)).fetchone()[0],1)
-            self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
+            self.assertFalse(db.table_exists("org_spoken"))
 
     def test_mid_call_unicode_message_is_complete_and_remains_unread_for_worker(self):
         body="Café con música. "*22+"🪴 La lámpara se llama Violeta. "+("Luz cálida. "*36).strip()
@@ -248,7 +248,7 @@ class Live(TestCase):
             self.assertIn("error",self.tool(task)["result"])
         with store.database(self.path) as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_voice_tools").fetchone())
-            self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
+            self.assertFalse(db.table_exists("org_spoken"))
 
     def test_quiet_private_call_stays_on_original_session_past_thirty_minutes(self):
         self.start()
@@ -277,7 +277,7 @@ class Live(TestCase):
                 self.commands(speaking=False)
         self.end()
         self.assertEqual(self.receipt(),{"state":"ended","seconds":None,"final":False})
-        self.assertEqual(self.f.rows(self.f.owner,"SELECT count(*) FROM org_spoken"),[(0,)])
+        self.assertEqual(self.f.rows(self.f.owner,"SELECT to_regclass('org_spoken')"),[(None,)])
 
     def test_browser_cannot_forge_usage_or_model_receipts(self):
         self.start()

@@ -29,12 +29,6 @@ def role(who):
     return _key(*(who[k] for k in ("id","role","rank","sector","parent_id")))
 
 
-def _private(context):
-    return not any(context.get(k) for k in ("simulation","group_request","team_result","reading_project")) and (
-        "huddle" not in context and all(not context.get(k) or context[k].get("source")=="Studio call"
-                                      for k in ("voice_request","voice_followup")))
-
-
 def discover(db,actor,now,target=None,*,seat_grant):
     """Project shared operations and balances approved for the current signed seat."""
     if not org_grants.installed(db):

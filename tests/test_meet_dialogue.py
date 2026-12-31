@@ -1,13 +1,11 @@
-"""Current signed Meet/mail privacy and historical source rechecks, offline."""
+"""Current signed Meet and typed message privacy, offline."""
 import asyncio
 from threading import Event
 from unittest import TestCase
 
-from studio import cloud_captions, cloud_meet, cloud_voice, org_knowledge, org_spoken, org_store as store
-from studio import org_voice_recall
+from studio import org_chat, cloud_meet, cloud_voice
 from tests import test_meet_receipts as live, test_independent_voice_mail as room
 from tests import test_agent_memory_mail as mail
-from tests.meet_legacy_fixture import seed
 
 
 QUESTION="What do you think of the launch color?"
@@ -52,7 +50,7 @@ class SignedMeetDialogue(TestCase):
 
     def no_speech(self):
         with self.p.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
+            self.assertFalse(db.table_exists("org_spoken"))
 
     def more(self):
         self.p.now+=3
@@ -122,14 +120,14 @@ class SignedMeetDialogue(TestCase):
         self.ask()
         self.no_speech()
 
-    def test_restricted_history_does_not_add_transcript(self):
+    def test_owner_dm_receipt_can_be_read_without_a_call_history(self):
         key=self.v.dm(QUESTION)
-        packet=dict(messages=[dict(id=key,body=QUESTION)])
-        trace=[]
         with self.p.db() as db:
-            org_spoken.attach(db,store.member(db,self.v.actor),self.p.now,packet,trace,include_history=False)
-        self.assertNotIn("recent_dialogue",packet)
-        self.assertFalse(trace)
+            rows=org_chat.history(db,self.p.now,"dm:"+self.v.actor)["items"]
+            self.assertEqual([(m["id"],m["body"]) for m in rows if m["id"]==key],[(key,QUESTION)])
+            self.assertNotIn(HUMAN,str(rows))
+            self.assertNotIn(AGENT,str(rows))
+        self.no_speech()
 
     def test_other_signed_actor_has_no_transcript(self):
         self.ask()
@@ -138,34 +136,3 @@ class SignedMeetDialogue(TestCase):
         for text in (HUMAN,AGENT):
             self.assertNotIn(text,str((own,other)))
         self.no_speech()
-
-    def legacy(self):
-        lines=[dict(id=str(ms),role=role,text=body,**{"from":ms,"to":ms+750})
-               for ms,role,body in ((0,"user",HUMAN),(900,"assistant",AGENT))]
-        self.assertEqual(seed(self.v.service,self.ticket,lines,now=self.p.now),2)
-        with self.p.db() as db:
-            return org_voice_recall.rows(db,self.v.actor,self.p.now)
-
-    def test_legacy_speaker_correction_invalidates_only_original_read(self):
-        track=cloud_captions.Captions(None,"test",0)
-        self.legacy()
-        track.spacing([dict(id="0",role="user",text=HUMAN,**{"from":0,"to":750})])
-        def identify(name):
-            track.ingest([dict(speaker_uuid="a",speaker_name=name,timestamp_ms=0,duration_ms=750,
-                               transcription=dict(transcript=HUMAN))],[],self.p.now)
-            self.assertTrue(track.reconcile(self.p.service.swarm.db_path,self.ticket))
-        identify("Blair")
-        with self.p.db() as db:
-            old=org_voice_recall.rows(db,self.v.actor,self.p.now)
-            self.assertTrue(org_voice_recall.current(db,self.v.actor,old,self.p.now))
-        identify("Jordan")
-        with self.p.db() as db:
-            self.assertFalse(org_voice_recall.current(db,self.v.actor,old,self.p.now))
-
-    def test_legacy_withdrawn_line_invalidates_original_read(self):
-        old=self.legacy()
-        with self.p.db() as db:
-            self.assertTrue(org_voice_recall.current(db,self.v.actor,old,self.p.now))
-            note=db.execute("SELECT note FROM org_spoken WHERE speaker='user'").fetchone()[0]
-            org_knowledge.withdraw(db,note,now=self.p.now)
-            self.assertFalse(org_voice_recall.current(db,self.v.actor,old,self.p.now))

@@ -80,7 +80,7 @@ class Attendance(TestCase):
         result=cloud_voice.process(self.service,ticket,dict(lines=lines,seconds=7),meeting=True,terminal=True)
         self.assertEqual(result["saved"],0)
         self.assertNotIn("relay_until",result)
-        self.assertEqual(self.f.one("SELECT count(*) FROM org_spoken")[0],0)
+        self.assertIsNone(self.f.one("SELECT to_regclass('org_spoken')")[0])
         self.assertEqual(self.f.one("SELECT expires FROM org_calls WHERE ticket=%s",ticket)[0],self.f.now-1)
 
 
@@ -210,7 +210,7 @@ class Attendance(TestCase):
             result=save()
             self.assertEqual(result["saved"],0)
             self.assertNotIn("relay_until",result)
-        self.assertEqual(self.f.one("SELECT count(*) FROM org_spoken")[0],0)
+        self.assertIsNone(self.f.one("SELECT to_regclass('org_spoken')")[0])
         self.assertEqual(tuple(self.f.one("SELECT live_seconds,usage_final FROM org_calls")),(6,1))
 
 
@@ -353,7 +353,7 @@ class Attendance(TestCase):
         self.assertEqual(saved["saved"],0)
         cloud_voice.end(self.service,second,failed=True,departed=True,disrupted=True)
         self.assertNotIn(self.actor,self.sync())
-        self.assertEqual(self.f.one("SELECT count(*) FROM org_spoken")[0],0)
+        self.assertIsNone(self.f.one("SELECT to_regclass('org_spoken')")[0])
         self.assertEqual(self.f.one("SELECT live_seconds FROM org_calls WHERE ticket=%s",second)[0],6)
 
 
@@ -369,7 +369,7 @@ class Attendance(TestCase):
         late={"id":"after","role":"user","text":"Secret","from":8920,"to":9080}
         saved=cloud_voice.process(self.service,ticket,dict(lines=[early,late],seconds=10),meeting=True,terminal=True)
         self.assertEqual(saved["saved"],0)
-        self.assertEqual(self.f.one("SELECT count(*) FROM org_spoken")[0],0)
+        self.assertIsNone(self.f.one("SELECT to_regclass('org_spoken')")[0])
         self.assertEqual(self.f.one("SELECT count(*) FROM org_voice_tools")[0],0)
         self.assertEqual(tuple(self.f.one("SELECT live_seconds,usage_final FROM org_calls")),(10,1))
 

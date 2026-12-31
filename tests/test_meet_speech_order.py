@@ -25,12 +25,12 @@ class SpeechOrder(TestCase):
         self.start = self.p.now
         self.p.now += 2
         self.assertEqual(self.write(calls.line(HEARD,0)),0)
-        self.initial = self.cursor()
 
-    def cursor(self, ticket=None):
+    def receipts(self, ticket=None):
         with self.p.db() as db:
-            return db.execute("SELECT dm_cursor FROM org_calls WHERE ticket=%s",
-                              (ticket or self.ticket,)).fetchone()[0]
+            return {row[0] for row in db.execute("""SELECT message FROM org_meet_chat
+                WHERE received IS NOT NULL AND call=(SELECT id FROM org_calls WHERE ticket=%s)""",
+                (ticket or self.ticket,))}
 
     def anchor(self, event):
         with self.p.db() as db:
@@ -43,7 +43,7 @@ class SpeechOrder(TestCase):
         event = self.h.ask(QUESTION)
         offset = (self.p.now - self.start)*1000 + 220
         self.v.pump()
-        self.assertEqual(self.cursor(), event)
+        self.assertIn(event,self.receipts())
         original = self.anchor(event)
         def later():
             self.p.now += 2
@@ -62,7 +62,7 @@ class SpeechOrder(TestCase):
         self.assertFalse(self.h.speech())
         self.assertEqual(self.v.chat()["items"][-1]["body"], "I can answer the private message.")
         with self.p.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
+            self.assertFalse(db.table_exists("org_spoken"))
         self.h.w.wake("idle")
         self.assertEqual(self.h.model.call_count, 1)
         self.assertEqual(len(self.h.w.c.requests("deliver")), 1)
@@ -80,7 +80,7 @@ class SpeechOrder(TestCase):
         self.p.now += 2
         earlier = "The gear manufacturer confirmed the new schedule."
         self.assertEqual(self.write(calls.line(earlier,1600), calls.line(LATER,3220)), 0)
-        captions = cloud_captions.Captions(None, "test_bot", 0, transient=True)
+        captions = cloud_captions.Captions(None, "test_bot", 0)
         captions.ingest([dict(speaker_uuid="a", speaker_name="Rowan Dale", timestamp_ms=1600,
                               duration_ms=400, transcription=dict(transcript=earlier))], [], self.p.now)
         self.assertFalse(captions.reconcile_live())
@@ -90,34 +90,34 @@ class SpeechOrder(TestCase):
         for text in (earlier,HEARD,LATER,"Rowan Dale"):
             self.assertNotIn(text,str(anchor))
         with self.p.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
+            self.assertFalse(db.table_exists("org_spoken"))
 
-    def test_partial_frames_cannot_advance_the_cursor(self):
+    def test_partial_frames_cannot_complete_the_receipt(self):
         message = self.h.ask("A"+"🌿"*830+"Z")
         observed = []
         async def receipt(key):
             self.v.ack(key)
             await self.v.guide.flush()
-            observed.append(self.cursor())
+            observed.append(self.receipts())
         asyncio.run(queue.GuidanceTiming.pump(self.v, receipt))
         self.assertGreater(len(observed), 1)
-        self.assertEqual(observed[:-1], [self.initial]*(len(observed)-1))
-        self.assertEqual(observed[-1], message)
+        self.assertEqual(observed[:-1], [set()]*(len(observed)-1))
+        self.assertEqual(observed[-1], {message})
 
-    def test_only_claimed_receipts_on_the_same_ticket_advance_and_never_rewind(self):
+    def test_only_claimed_messages_on_this_visit_receive_independent_receipts(self):
         old = self.h.ask(QUESTION)
         new = self.h.ask("Please check again.")
         self.v.guide._received(new)
-        self.assertEqual(self.cursor(), self.initial)
+        self.assertFalse(self.receipts())
         self.assertEqual(self.v.guide._claim()[0], old)
         self.assertEqual(self.v.guide._claim()[0], new)
         with self.p.db() as db:
             org_meet_chat.received(db,"unknown-visit",new,self.p.now)
-        self.assertEqual(self.cursor(), self.initial)
+        self.assertFalse(self.receipts())
         self.v.guide._received(new)
         self.v.guide._received(old)
         self.v.guide._received(new)
-        self.assertEqual(self.cursor(), new)
+        self.assertEqual(self.receipts(), {old,new})
 
     def test_late_ack_after_departure_cannot_move_either_visit(self):
         old = self.h.ask(QUESTION)
@@ -126,12 +126,12 @@ class SpeechOrder(TestCase):
         cloud_voice.end(self.v.service,self.ticket,departed=True)
         self.p.now += 960
         current = self.v.join()
-        baseline = self.cursor(current)
+        baseline = self.receipts(current)
         message = self.h.ask("Who spoke in this session?")
         self.assertEqual(self.v.guide._claim()[0], message)
         original._received(old)
         original._received(message)
-        self.assertEqual(self.cursor(), self.initial)
-        self.assertEqual(self.cursor(current), baseline)
+        self.assertNotIn(message,self.receipts())
+        self.assertEqual(self.receipts(current),baseline)
         self.v.guide._received(message)
-        self.assertEqual(self.cursor(current), message)
+        self.assertEqual(self.receipts(current), {message})

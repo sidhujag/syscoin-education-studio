@@ -5,7 +5,7 @@ targets or attachments. Each send and acknowledgement belongs to one visit.
 """
 import re
 
-from . import org_attendance, org_chat, org_peer_access, org_spoken, org_store as store
+from . import org_attendance, org_chat, org_peer_access, org_store as store
 
 
 LIFETIME = 45
@@ -85,8 +85,6 @@ def queue(db,now,actor,message,reference):
     # heartbeat can delay delivery but must not eat the owner's follow-up.
     # Both claim and send require a fresh heartbeat.
     call=_connected(db,actor,now,reference,saving=True)
-    if not org_attendance.installed(db):
-        org_spoken.install(db)
     db.execute("INSERT INTO org_meet_chat(message,call,reference,deadline) VALUES(%s,%s,%s,%s)",
                (message,call["id"] if call else None,reference,
                 min(now+LIFETIME,call["expires"]) if call else now))
@@ -289,11 +287,5 @@ def unsent(db,ticket,message,*,retry=False):
 
 
 def received(db,ticket,message,now):
-    saved=db.execute("""UPDATE org_meet_chat SET received=%s WHERE message=%s AND sent IS NOT NULL
+    db.execute("""UPDATE org_meet_chat SET received=%s WHERE message=%s AND sent IS NOT NULL
         AND received IS NULL AND call=(SELECT id FROM org_calls WHERE ticket=%s)""",(now,message,ticket))
-    # This exact visit acknowledged every frame. Subsequent transcript
-    # segments can now distinguish speech and DMs in the same second.
-    if saved.rowcount:
-        db.execute("""UPDATE org_calls SET dm_cursor=GREATEST(dm_cursor,%s)
-            WHERE ticket=%s AND channel='Meet' AND room!='' AND status='live' AND expires>%s""",
-            (message,ticket,now))

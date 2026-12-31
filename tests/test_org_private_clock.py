@@ -1,12 +1,10 @@
 """Historical source times and current private DM replay keep original timestamps."""
 from unittest import TestCase
 
-from studio import cloud_voice, org_spoken, org_store as store
+from studio import agent_messages, cloud_voice, org_spoken, org_store as store
 from tests import test_operator_voice_only as signed
 
 ACTOR="coordinator"
-OLD="The Wisteria fee is 0.250 SYS."
-NEW="Correction. The Wisteria fee is 0.125 SYS."
 
 
 class PrivateClock(TestCase):
@@ -21,18 +19,16 @@ class PrivateClock(TestCase):
         self.assertIn(org_spoken.utc(f.now),str(profile["input"][-1]))
         cloud_voice.mark_live(f.service,signed.TICKET,"synthetic-session")
         f.now+=15
-        at=org_spoken.utc(f.now)
+        at=f.now
         body="Revisión de la tarifa para mañana. "*22+"Fin."
         with f.db() as db:
-            store.event(db,f.now,"owner","message","Question",body,peer=ACTOR,notify=True)
+            event=store.event(db,f.now,"owner","message","Question",body,peer=ACTOR,notify=True)
         f.now+=17
-        offered=cloud_voice.process(f.service,signed.TICKET,{})
+        page=agent_messages.events(f.agent,f.exchange,after=event-1)
         f.now+=9
-        self.assertEqual(cloud_voice.process(f.service,signed.TICKET,{}),offered)
-        chunks=[e["content"] for e in offered["events"] if e["type"]=="session.thinking.append"]
-        self.assertGreater(len(chunks),1)
-        self.assertEqual("".join(chunks).count(at),1)
-        self.assertTrue(all(len(part.encode())<512 for part in chunks))
-        self.assertEqual("".join(part.split("wrote ",1)[1] for part in chunks),body)
-        self.assertFalse(cloud_voice.process(f.service,signed.TICKET,dict(through=offered["through"]))["events"])
+        self.assertEqual(agent_messages.events(f.agent,f.exchange,after=event-1),page)
+        row,=page["events"]
+        self.assertEqual((row["id"],row["at"],row["text"]),(event,at,body))
+        self.assertFalse(agent_messages.events(f.agent,f.exchange,cursor=page["cursor"])["events"])
+        self.assertEqual(cloud_voice.process(f.service,signed.TICKET,{},status_only=True)["events"],[])
         cloud_voice.end(f.service,signed.TICKET)

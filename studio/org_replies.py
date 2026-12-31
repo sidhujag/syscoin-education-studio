@@ -79,8 +79,6 @@ def origin(db, context, mail):
         return {"event":mail["for_owner"]}
     if ids:
         return None
-    if request:=context.get("voice_request") or context.get("voice_followup"):
-        return {"note":request["note"]}
     if request:=context.get("group_request"):
         if mail.get("needs_reply") is False:
             return None

@@ -31,7 +31,7 @@ class Speech(TestCase):
         self.assertNotIn(lesson,str(worker.packet()))
         self.assertNotIn(SPEECH,str(worker.packet()))
         with worker.p.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
+            self.assertFalse(db.table_exists("org_spoken"))
 
     def test_explicit_quoted_dm_keeps_same_authorized_dialogue_despite_call_wording(self):
         for query in ("What did I say in this call?", "What did I say during the previous call?"):

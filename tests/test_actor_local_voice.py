@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from studio import agent_arrival, agent_appearance, cloud_appearance, cloud_operator_live as paired, cloud_voice, cloud_ice, client_turn, org_store, org_voice_access, org_appearance, org_spoken
+from studio import agent_arrival, agent_appearance, cloud_appearance, cloud_operator_live as paired, cloud_voice, cloud_ice, client_turn, org_store, org_voice_access, org_appearance
 from tests.borrowed_fixture import setup_fixture
 from tests import test_peer_placement, test_appearance
 
@@ -356,7 +356,7 @@ class ActorLocalCalls(TestCase):
                                    transport=SimpleNamespace(type="webrtc",sdp=self.sdp(answer=True)))
         with patch.dict(os.environ,STUDIO_TURN=json.dumps(self.relay_config())), \
                 patch.object(paired,"private",side_effect=ring), \
-                patch.object(org_spoken,"history",side_effect=AssertionError("Do not load old shared history")):
+                patch("studio.org_chat.history",side_effect=AssertionError("Do not load old shared history")):
             data,auth,prep=self.prepared(0)
             self.assertEqual(cloud_voice.start(self.service,data,**auth)["voice_transport"],"worker_relay")
         ticket=data["ticket"]
@@ -366,8 +366,7 @@ class ActorLocalCalls(TestCase):
         def tool(name,args,call_id):
             return agent_arrival.call(self.agents[0],"voice",dict(ticket=ticket,tool=dict(name=name,call_id=call_id,
                                       arguments=json.dumps(args))),self.team.exchange)["result"]["result"]
-        with patch.object(org_spoken,"write",side_effect=AssertionError("No private transcript write")), \
-                patch.object(org_spoken,"history",side_effect=AssertionError("No old history lookup")):
+        with patch("studio.org_chat.history",side_effect=AssertionError("No prior DM replay")):
             with self.assertRaises(ValueError):
                 browser({"lines":[forged],"seconds":4,"responses":[{"id":"receipt","inputs":8,"outputs":2}],
                          "tools":[{"name":"studio_work","call_id":"forged-work","arguments":json.dumps({"request":forged["text"]})}]})
@@ -379,7 +378,7 @@ class ActorLocalCalls(TestCase):
             call=db.execute("SELECT * FROM org_calls WHERE ticket=%s",(ticket,)).fetchone()
             self.assertTrue(org_voice_access.private_transcript(db,call))
             self.assertIsNone(call["live_seconds"])
-            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
+            self.assertFalse(db.table_exists("org_spoken"))
             self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE body LIKE '%private-spoken-fixture%'").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE body LIKE '%private-spoken-fixture%'").fetchone())
             self.assertTrue(db.execute("SELECT 1 FROM org_events WHERE body='deliberately shared message'").fetchone())
@@ -395,7 +394,7 @@ class ActorLocalCalls(TestCase):
             browser({"lines":[forged]})
         self.assertTrue(browser({})["leaving"])
         with self.team.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
+            self.assertFalse(db.table_exists("org_spoken"))
 
     def test_audio_worker_without_renderer_still_requires_exact_relay(self):
         with patch.dict(os.environ,STUDIO_CANONICAL_APPEARANCE="0",STUDIO_TURN=json.dumps(self.relay_config())):

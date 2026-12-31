@@ -9,11 +9,11 @@ from types import SimpleNamespace as Item
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import patch
 
+from studio import org_chat
 from studio import cloud_calendar, cloud_meet as meet, cloud_usage, cloud_voice, cloud_operator_live
-from studio import cloud_captions, org_improve, org_knowledge, org_spoken, org_store, org_voice_recall
+from studio import cloud_captions, org_improve, org_spoken, org_store
 from tests.borrowed_fixture import drain_fixture_executor
 from tests import meet_fixtures
-from tests.native_pg_fixture import native_workspace
 
 
 def words(text, start, end, who="output"):
@@ -97,7 +97,7 @@ class Output(IsolatedAsyncioTestCase):
         meet._bot(service,ticket,"bot_test")
         cloud_voice.preflight(service,ticket,address=invite.address,admitted=True)
         cloud_voice.mark_live(service,ticket,"fixture")
-        track=cloud_captions.Captions(None,"test",0,transient=True)
+        track=cloud_captions.Captions(None,"test",0)
         first,last="Does the preview show the fee","sí, antes de confirmar"
         async def events():
             yield words(first,100,900,"input")
@@ -119,9 +119,8 @@ class Output(IsolatedAsyncioTestCase):
                          [dict(display="unknown",heard=first),dict(display="unknown",heard=last)])
         # Matching labels never produces a Studio note, history or shared event.
         with org_store.database(path) as db:
-            self.assertFalse(org_spoken.history(db,"coordinator",int(time.time())+10))
-            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
-            self.assertFalse(org_voice_recall.rows(db,"coordinator",int(time.time())+10))
+            self.assertFalse(org_chat.history(db,int(time.time())+10,"dm:coordinator")["items"])
+            self.assertFalse(db.table_exists("org_spoken"))
 
     async def test_muted_transcript_immediate_and_after_release(self):
         for late in (False,True):
@@ -1164,7 +1163,7 @@ class Departures(IsolatedAsyncioTestCase):
         with org_store.database(path) as db:
             # Final receipts survive any exit; private last words never
             # cross into the shared Studio transcript.
-            self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
+            self.assertFalse(db.table_exists("org_spoken"))
             status,finished=db.execute("SELECT status,finished FROM org_calls").fetchone()
             # The simulated withdrawal advances nine seconds and can cross
             # a UTC hour boundary. Report the bucket containing the outcome.
@@ -1485,37 +1484,18 @@ class ReturnWatch(IsolatedAsyncioTestCase):
 
 
 class CaptionParts(TestCase):
-    ticket="meet_pali_test_000000000"
     first="The Pali amount is 0."
     last="0025 SYS, not 25."
 
     def setUp(self):
-        now=int(time.time())
-        self.path=self.enterContext(native_workspace("demo",now=now))
-        self.now=now+10
-        with org_store.database(self.path,write=True) as db:
-            org_spoken.install(db)
-            db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,deployment,room)
-                        VALUES(%s,'coordinator','Meet','studio',%s,%s,'live',1,'historical','pali')""",
-                       (self.ticket,now,now+120))
         self.track=cloud_captions.Captions(None,"test",0)
-        lines=[{"id":"one","role":"user","from":200,"to":710,"text":self.first},
-               {"id":"two","role":"user","from":955,"to":1550,"text":self.last}]
-        self.track.spacing(lines)
-        with org_store.database(self.path,write=True) as db:
-            call=db.execute("SELECT * FROM org_calls WHERE ticket=%s",(self.ticket,)).fetchone()
-            org_spoken.write(db,call,org_store.member(db,"coordinator"),lines,self.now)
-            # Seed historical notes only: new Meet receipts never write speech.
+        self.track.observe([{"id":"one","role":"user","from":200,"to":710,"text":self.first},
+                            {"id":"two","role":"user","from":955,"to":1550,"text":self.last}])
 
     def evidence(self,text,*,end=1550):
         self.track.ingest([dict(speaker_uuid="a",timestamp_ms=200,duration_ms=end-200,
-                          speaker_name="Mark",transcription=dict(transcript=text))],[],self.now)
-        return self.track.reconcile(self.path,self.ticket)
-
-    def history(self):
-        with org_store.database(self.path) as db:
-            return [(r.get("display_name"),r["text"]) for r in
-                    org_spoken.history(db,"coordinator",self.now,include_text=False)]
+                          speaker_name="Mark",transcription=dict(transcript=text))],[],end)
+        return self.track.reconcile_live()
 
     def test_long_speaker_updates_and_revocations_preserve_the_entire_correction(self):
         first=("To make sure everyone understands the Pali fee before we publish the updated wallet example, "
@@ -1523,15 +1503,13 @@ class CaptionParts(TestCase):
         second="Revisemos el importe. "*8+"−0,0025 SYS"
         line=dict(id="three",role="user",text=first+" "+second)
         line.update({"from":2200,"to":5200})
-        with org_store.database(self.path,write=True) as db:
-            call=db.execute("SELECT * FROM org_calls WHERE ticket=%s",(self.ticket,)).fetchone()
-            org_spoken.write(db,call,org_store.member(db,"coordinator"),[line],self.now)
+        self.track.observe([line])
         def caption(uid,name,start,end,text):
             return dict(speaker_uuid=uid,timestamp_ms=start,duration_ms=end-start,
                         speaker_name=name,transcription=dict(transcript=text))
         def update(*rows):
-            self.track.ingest(rows,[],self.now)
-            return self.track.reconcile(self.path,self.ticket)
+            self.track.ingest(rows,[],5200)
+            return self.track.reconcile_live()
         self.assertEqual(update(caption("a","Ana",2200,5200,line["text"])),
                          [dict(display="Ana",heard=line["text"])])
         self.assertEqual(update(caption("a","Ana",2200,5200,"")),
@@ -1539,50 +1517,26 @@ class CaptionParts(TestCase):
         self.track.boundary("three",len(first),4100)
         self.assertEqual(update(caption("a","Ana",2200,4100,first),caption("b","Luis",4100,5200,second)),
                          [dict(display="Ana",heard=first),dict(display="Luis",heard=second)])
-        self.assertEqual(self.history()[-2:],[("Ana",first),("Luis",second)])
 
-    def test_chat_during_call_rechecks_the_speaker_before_sending_and_saving(self):
-        from studio import org_lineage
-        self.evidence(self.first+self.last)
-        with org_store.database(self.path) as db:
-            lines=org_spoken.history(db,"coordinator",self.now,include_text=False)
-            self.assertEqual(lines[0]["display_name"],"Mark")
-            prior=org_lineage.Inputs()
-            prior.prepare(db,self.now,{"recent_dialogue":lines,"messages":[],"you":{"id":"coordinator"},
-                                      "contacts":[],"memory":[]},[])
-            self.assertTrue(prior.current(db,self.now))
-        self.evidence("A different sentence.")
-        with org_store.database(self.path) as db:
-            self.assertFalse(prior.current(db,self.now))
-            self.assertTrue(all("display_name" not in line for line in
-                org_spoken.history(db,"coordinator",self.now,include_text=False)))
+        self.assertEqual(update(caption("a","Ana",2200,4100,first),caption("b","Luis",4100,5200,second)),[])
 
-    def test_one_caption_links_immutable_notes_until_correction(self):
-        separate=[(None,self.first),(None,self.last)]
+    def test_one_caption_joins_only_the_heard_parts_until_correction(self):
         whole=self.first+self.last
-        self.assertEqual(self.history(),separate)
-        self.assertFalse(self.evidence(whole,end=710))
-        self.assertFalse(self.evidence(whole.replace("0.0025","-0.0025")))
         self.assertEqual(self.evidence(whole),[dict(display="Mark",heard=whole)])
-        self.assertEqual(self.history(),[("Mark",whole)])
-        with org_store.database(self.path) as db:
-            saved=org_voice_recall.rows(db,"coordinator",self.now)
-            self.assertTrue(org_voice_recall.current(db,"coordinator",saved,self.now))
-            self.assertEqual([r["text"] for r in saved],[whole])
-            self.assertFalse(org_knowledge.search(db,"Pali",sector="studio",member_id="coordinator"))
-            self.assertEqual([r[0] for r in db.execute("SELECT body FROM org_notes ORDER BY id")],
-                             [self.first,self.last])
+        self.assertEqual(self.evidence(whole),[])
         self.assertEqual(self.evidence(""),[dict(display="unknown",heard=whole)])
-        self.assertEqual(self.history(),separate)
-        with org_store.database(self.path) as db:
-            self.assertFalse(org_voice_recall.current(db,"coordinator",saved,self.now))
+        self.assertEqual([r["text"] for r in self.track.live_lines],[self.first,self.last])
+        self.assertEqual(self.evidence("A different sentence."),[])
+        self.assertEqual(self.evidence(whole),[dict(display="Mark",heard=whole)])
 
-    def test_withdrawing_the_tail_hides_the_join_and_never_replays_it(self):
+    def test_a_partial_expired_run_never_replays_the_join(self):
         whole=self.first+self.last
-        self.evidence(whole)
-        with org_store.database(self.path,write=True) as db:
-            tail=db.execute("SELECT note FROM org_spoken WHERE event='two'").fetchone()[0]
-            org_knowledge.withdraw(db,tail,now=self.now)
-        self.assertEqual(self.history(),[])
-        self.assertFalse(self.evidence(whole))
-        self.assertEqual(self.history(),[(None,self.first)])
+        self.assertEqual(self.evidence(whole),[dict(display="Mark",heard=whole)])
+        self.track.ingest([],[],61000)
+        self.assertEqual(self.track.reconcile_live(),[])
+        self.assertEqual([r["id"] for r in self.track.live_lines],["two"])
+        self.assertFalse(self.track.labels)
+        self.track.ingest([],[],62000)
+        self.assertEqual(self.track.reconcile_live(),[])
+        self.assertFalse(self.track.live_lines)
+        self.assertFalse(self.track.captions)

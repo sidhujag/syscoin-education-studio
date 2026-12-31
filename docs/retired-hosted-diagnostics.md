@@ -67,7 +67,7 @@ The following former hosted-response cases have been archived; current shared ch
 - `test_public_cooldown.py` and prior paid/auto-retry cases in `test_public_measurements.py`: central paid provider posting, timing/backoff and scheduled observations retired. Actual prior unresolved claims remain accounted in `test_service_plane_receipts`; the former central measurement reader is retired; passive distribution receipts retain their recorded counters without promising a retry. Local agent-owned provider budget, cooldown, uncertainty and restart tests remain separate.
 - `test_cloud_understand.py`: old central original-recording provider analysis/upload/cleanup retired. Active signed independent media grant/recipient, per-item exact source, cut-off/revocation, no unknown request replay and historic read-only receipt tests remain in `test_agent_channel_media`, `test_agent_mail_media`, `test_arrival_media`, and `test_thread_files`.
 
-- `test_cloud_perspective.py`: retired centrally hosted mood, step, perspective and reflective turns. Agent-local reflection, private memory and explicit status tests remain in the independent worker suite. The unused central affect and influence writers are removed; no archived rows are dropped. `test_org_voice_window` now checks retained raw delivery/performance and exact historical voice receipts without exposing private mood in current status or renderer choices. Current receipt-bound delivery/performance ordering, invalid optional choices and expiry remain in `test_agent_memory_mail`; Current private-focus absence and exact note dependency withdrawal remain in `test_org_private_focus` and `test_org_review_memory`. The unshipped hosted perspective projection, including its historic owner-display adapter, is removed; the fresh-schema assertion remains in `test_historical_perspective_read`.
+- `test_cloud_perspective.py`: retired centrally hosted mood, step, perspective and reflective turns. Agent-local reflection, private memory and explicit status tests remain in the independent worker suite. Current receipt-bound delivery and performance ordering, invalid optional choices and expiry remain in `test_agent_memory_mail`. Current private-focus absence and exact note dependency withdrawal remain in `test_org_private_focus` and `test_org_review_memory`. The unshipped hosted perspective projection, including its historic owner-display adapter, is removed; the fresh-schema assertion remains in `test_historical_perspective_read`.
 - `test_org_contributor.Exchanges` former hosted query opening, moderated followup dispatch and automatic scheduling cases: retired creation and checking→new response. Current normal contributor/owner messages and exact old review/confirm/withdraw, private draft, stale binding and no provider dispatch are tested explicitly.
 - See [retired portal diagnostics](retired-portal-diagnostics.md) for equivalent current signed owner HTTP/auth/receipt and historical reader coverage.
 
@@ -442,3 +442,14 @@ checks are unchanged.
 The unscheduled retired `cloud_operations` rollout lane is also removed; the current daemon queue test still checks exact signed service admission, absence of the retired adapter, and unknown receipt accounting.
 
 The unreachable hosted perspective reader and implicit note-result linker are removed. Reviewed-result extraction remains unchanged in `org_review_links`; historical lookup tests seed explicit source dependencies using the current review-link and knowledge functions. No stored records, current source readers, shared authority or independent-agent memory change.
+
+## Private call and Meet history
+
+The shared PostgreSQL schema has no transcript archive. The participant retains speech in its own memory. Studio keeps call admission, usage, explicit typed messages and tool receipts.
+
+The previous central voice window, speaker-note joins and keyword-based episode lenses are retired. The old tests created those rows with a test-only transcript writer. Current coverage follows the available sources.
+
+- `test_meet_text` and `test_meet_receipts` exercise the live caption stream, corrections, split speakers, joined amounts, expiry and isolation between visits.
+- `test_org_voice_window` checks typed DM order, visible quotes across the recent window, read-only reopen and the exact owner source accepted during a call.
+- `test_agent_speech_history`, `test_agent_call`, `test_meet_dialogue` and `test_actor_local_voice` exercise worker memory, forgetting, interruption and signed text during a call. `test_app_meet_worker` checks that visit details expose attendance without a speech history.
+- `test_native_pg_workspace` checks fresh creation, restart and refusal of unsupported formats without rewriting the database.

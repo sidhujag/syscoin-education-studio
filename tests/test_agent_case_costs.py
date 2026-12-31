@@ -2,7 +2,7 @@
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_inference as ai, agent_local, agent_models, client_expenses, model
+from studio import agent_inference as ai, agent_local, agent_models, agent_outcomes, client_expenses, model
 from studio.agent import Agent
 from tests import test_agent_affordability as paid, test_agent_reply_recovery as peers
 
@@ -67,18 +67,37 @@ class RetryCosts(TestCase):
 
         goal = self.goal()
         with patch.object(agent_models, "complete", side_effect=revoked):
-            self.assertEqual(self.a.run(goal=goal, route=paid.CHEAP)["state"], "failed")
+            result = self.a.run(goal=goal, route=paid.CHEAP)
+        self.assertEqual((result["state"], result["reason"]), ("failed", agent_outcomes.GRANT_CHANGED))
         self.f.grant(paid.CHEAP, 1, budget_micros=10000)
         self.a.retry(goal)
         self.call(goal, ms=10)
         self.settle(40, 10)
         self.assertEqual(self.score(Agent(self.a.path)), (1, 1, 1, 10, 10, 10))
         self.assertEqual(self.f.evidence()[0]["known_micros"], 50)
-        # Restore the previous importer's generic status. The exact failed
-        # checkpoint still records why the first response was discarded.
-        with self.a.store(write=True) as db:
-            db.execute("UPDATE agent_model_runs SET reason='No final answer.' WHERE state='failed'")
-        self.assertEqual(self.score(Agent(self.a.path)), (1, 1, 1, 10, 10, 10))
+        archive = self.f.f.root / "archive"
+        self.a.export(archive)
+        restored = Agent.restore(self.f.f.root / "restored", archive)
+        with restored.store() as db:
+            receipt = ai.receipt(db, restored.actor, result["request_id"])
+            self.assertEqual((receipt["reason"], receipt["cost_micros"]), (agent_outcomes.GRANT_CHANGED, 40))
+        self.assertEqual(self.score(restored), (1, 1, 1, 10, 10, 10))
+
+    def test_reconciled_missing_answer_counts_as_a_failed_attempt(self):
+        goal = self.goal()
+        with patch.object(agent_models, "complete", side_effect=TimeoutError):
+            result = self.a.run(goal=goal, route=paid.CHEAP)
+        self.assertEqual(result["state"], "unknown")
+        self.settle(40)
+        with patch.object(agent_models, "complete") as send:
+            failed = Agent(self.a.path).run(goal=goal)
+            send.assert_not_called()
+        self.assertEqual((failed["state"], failed["reason"]), ("failed", agent_outcomes.NO_ANSWER))
+        self.assertEqual(self.score(self.a)[:5], (1, 0, 1, 40, 40))
+        self.a.retry(goal)
+        self.call(goal, ms=10)
+        self.settle(40, 10)
+        self.assertEqual(self.score(Agent(self.a.path))[:5], (1, 1, 2, 50, 50))
 
     def test_withdrawn_private_input_keeps_its_charge_without_a_ranking_sample(self):
         def withdrawn(*args, **kwargs):

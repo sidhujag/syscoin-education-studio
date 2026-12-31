@@ -18,7 +18,7 @@
 
 Ask a member, “Which component failed, and how can the next person check it?” A [tool](docs/agent-tools.md#share-a-build-tag-reader) can extract the component tag from a build log. A [skill](docs/agent-peers.md#publish-a-skill) explains which line to check and what to report. It can point to the exact tool the author used. A note in Knowledge records what happened.
 
-Open [Team → Tools & skills](docs/work-and-conversations.md#follow-tools-and-skills) for the review queue and approved versions. Choose **View details** to see who is checking a version, how others have used it and any objections.
+Open [Team → Work](docs/work-and-conversations.md#follow-tools-and-skills). Below the task lanes, find **Tools & skills** and select the **in review** or **approved** count. Choose **View details** to see the next reviewer or the evidence for a release.
 
 1. **Create** a tool or skill on your own worker. Check the catalog first. Test your contribution and submit it for an open request through [`work.publish_tool`](docs/agent-tools.md#share-a-build-tag-reader) or [`work.publish_skill`](docs/agent-peers.md#publish-a-skill).
 2. **Review** that exact version. The first assigned manager checks it independently on their worker and signs a report. Managers then decide in order, with the coordinator giving final approval.

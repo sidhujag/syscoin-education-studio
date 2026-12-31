@@ -30920,6 +30920,41 @@ for(const width of [320,1180])test("History modal · Back follows a conversation
   }finally{gate.resolve(newer);}
 });
 
+for(const mode of ["exact return","newer focus","explicit retry"])test("History modal · Back across server pages · "+mode,async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,1180);
+  await pauseBeforeOpen(p,2);
+  const channels=Array.from({length:127},(_,i)=>({thread:"group:"+(i+1),title:"Channel "+i,preview:"Update",created_at:now-i}));
+  const target={thread:"dm:eng",preview:"Earlier",created_at:now-128};
+  const page=(threads,thread_page,more_threads=false)=>({retired:[],items:[],threads,thread_page,more_threads});
+  handlers.briefing=()=>page([...channels,target],1);
+  await open();await enterHistory(p);await p.waitForSelector("#chat-more:visible");
+  const dm=p.locator('#conversations [data-thread="dm:eng"]');
+  for(let i=0;i<11&&!await dm.count();i++)await p.locator("#chat-more").press("Enter");
+  await dm.press("Enter");await p.waitForSelector("#messages article");
+  const gate=Promise.withResolvers(),requests=[];
+  const updated=page([{thread:"group:128",title:"New",preview:"Update",created_at:now+1},...channels],1,true);
+  handlers.briefing=(_m,_b,_j,q)=>{
+    requests.push(q.get("thread"));
+    return q.has("thread")?gate.promise:updated;
+  };
+  try{
+    await p.locator("#close").press("Enter");await p.waitForSelector("#history-close:focus");
+    const filter=p.locator('#chat-filter [data-kind=""]');
+    if(mode==="newer focus")await filter.focus();
+    if(mode==="explicit retry"){
+      gate.resolve({status:503,error:"Temporarily unavailable"});
+      await p.locator("#history-retry").press("Enter");
+    }else gate.resolve(page([target],2));
+    await p.waitForSelector("#conversations [data-thread]");
+    const exact=mode==="exact return";
+    assert.deepEqual(requests,exact?["dm:eng"]:["dm:eng",null]);
+    const focused=exact?dm:mode==="newer focus"?filter:p.locator('#conversations [data-thread="group:128"]');
+    assert.ok(await focused.evaluate(e=>e===document.activeElement));
+    assert.equal(await p.locator("#chat-back").isVisible(),exact);
+    assert.deepEqual(posts,[]);
+  }finally{gate.resolve(updated);}
+});
+
 for(const width of [320,1180])test("History modal · delayed return respects deliberate newer filter focus at "+width,async t=>{
   const {p,open,handlers,posts}=await chatDesk(t,width);
   await pauseBeforeOpen(p,2);

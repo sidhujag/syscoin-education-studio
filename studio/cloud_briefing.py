@@ -18,7 +18,7 @@ def _projects(db, now, page):
     return [dict(row) for row in rows[:size]],len(rows)>size
 
 
-def read(swarm, now=None, *, kind="", page=1, project_page=None):
+def read(swarm, now=None, *, kind="", page=1, project_page=None, thread=None):
     now=int(time.time()) if now is None else now
     with org_store.database(swarm.db_path) as db:
         cards=list(org_operations.owner_notices(db))
@@ -31,7 +31,7 @@ def read(swarm, now=None, *, kind="", page=1, project_page=None):
         cases=db.execute("""SELECT c.id,c.title,c.lead_id,c.status,c.updated_at,c.revision FROM org_cases c
             ORDER BY c.status='answered',c.updated_at DESC,c.id DESC LIMIT 40""")
         cards.extend(dict(r,category="Case") for r in cases)
-        inbox=org_chat.index(db,now,kind=kind,page=page)
+        inbox=org_chat.index(db,now,kind=kind,page=page,thread=thread)
         threads=[{k:row[k] for k in ("thread","preview","created_at","title","revision","unread",
                                      "stale","archived","concluded") if k in row}
                  for row in inbox["items"]]
@@ -40,7 +40,7 @@ def read(swarm, now=None, *, kind="", page=1, project_page=None):
                                 r["status"] in ("done","paused","answered","accepted","historical","cancelled","completed"),
                                 -r["updated_at"]))
         return dict(items=cards,threads=threads,owner_wait=owner_wait,
-                    retired=inbox["retired"],more_threads=inbox["more"],
+                    retired=inbox["retired"],more_threads=inbox["more"],thread_page=inbox["page"],
                     more_projects=more_projects,
                     stale_groups=inbox["stale_groups"],archived_groups=inbox["archived_groups"])
 

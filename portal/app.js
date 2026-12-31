@@ -4182,11 +4182,13 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       inbox.update(next.inbox);
       rail.update(contactReader);
     });
+    const returning=historyOpen()&&document.activeElement===$("history-close")&&focusHistory;
     const [user,next,prefs,readMember,brief]=await Promise.all([auth,snapshot,
       owner()&&view==="settings"?read("settings"):null,
       messages,
       owner()&&session.briefing&&(view==="activity"||historyOpen())?read("briefing",(historyOpen()&&filterRemote?"&kind="+chatKind:"")+
-        (historyOpen()&&chatPage>1?"&page="+chatPage:"")+(projectPage>1||historyOpen()&&chatPage>1?"&project_page="+projectPage:"")):null,early]);
+        (historyOpen()&&chatPage>1?"&page="+chatPage:"")+(projectPage>1||historyOpen()&&chatPage>1?"&project_page="+projectPage:"")+
+        (returning?"&thread="+encodeURIComponent(returning):"")):null,early]);
     if(retired||v!==version||seq!==refreshNumber)return;
     if(!currentSession(user))return;
     // A new goal or pause notice can move the focused launcher before
@@ -4231,7 +4233,16 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     board.refresh();
     if(!owner()||!session.voice||!roster.has(selected))voice.select(null);
     if(prefs)drawSettings(prefs);
-    if(brief){historyStale(false);drawBriefing(brief);}
+    if(brief){
+      if(returning&&historyOpen()&&brief.thread_page&&brief.thread_page!==chatPage){
+        // The reader may have released Back while this page was pending.
+        // Fetch their original page instead of switching under a newer focus.
+        if(focusHistory!==returning||document.activeElement!==$("history-close"))
+          return refresh(undefined,false,undefined,true);
+        chatPage=brief.thread_page;maxChats=12;
+      }
+      historyStale(false);drawBriefing(brief);
+    }
     if(view==="activity"&&($("briefing").hidden||briefing)){
       $("activity").removeAttribute("aria-busy");
       $("activity").classList.remove("awaiting-knowledge");

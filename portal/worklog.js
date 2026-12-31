@@ -884,7 +884,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
         const post=node("article","task-update");
         if(Number.isSafeInteger(out.id)&&Number.isSafeInteger(out.version))outputKeys.set(post,JSON.stringify([out.id,out.version]));
         const byline=node("small","",out.name+" · v"+out.version);
-        post.append(node("strong","",out.title),byline,node("p","task-copy",out.body));
+        const title=node("strong","",out.title);title.dir="auto";
+        post.append(title,byline,node("p","task-copy",out.body));
         const assessment=out.contested?"Contested":out.recommended?"Used by a peer":"Reported";
         post.append(node("small","",assessment+" · "+operatorGroupEvidence(out.checks,out.uses)));
         if(out.source){

@@ -63,7 +63,8 @@ function workFile(row,item,request){
   const work=item.work,details=node("details","shelf-work"),body=node("div");
   const top=node("summary"),revision="Work #"+work.id+" · Revision "+work.version;
   const label=work.title+" · "+revision;
-  top.append(node("strong","",work.title),node("small","",revision));
+  const title=node("strong","",work.title);title.dir="auto";
+  top.append(title,node("small","",revision));
   details.append(top,body);row.append(details);
   let serial=0,url,readerSize;
   function release(){

@@ -501,7 +501,15 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #chat-inbox .row{justify-content:space-between}
 #chat-inbox h2{margin:0}
 @media(any-pointer:coarse){#inbox-close,#inbox-notify{min-width:44px;min-height:44px}}
-#inbox-items{margin:18px 0;max-height:max(44dvh,1lh + 16px);overflow:auto}
+#inbox-items{margin:18px 0;max-height:max(44dvh,1lh + 16px);overflow:auto;container:inbox-rows / inline-size}
+/* At enlarged text sizes a multi-digit unread count must not fragment the
+   readable sender and context. Keep exact counts on their own line only
+   when the available text-relative width is too narrow. */
+@container inbox-rows (width < 10em){
+  #inbox-items .lineitem:has(>.count){flex-wrap:wrap;gap:4px 13px}
+  #inbox-items .lineitem:has(>.count)>.copy{flex:1 0 100%}
+  #inbox-items .lineitem>.count{margin:0;margin-inline-start:auto}
+}
 #inbox-items .lineitem{text-align:start}
 /* Keep the focused full-width row visible inside its clipped scrollport. */
 #inbox-items .lineitem:focus-visible{outline-offset:-2px}
@@ -1512,6 +1520,11 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-search input:placeholder-shown::-webkit-search-cancel-button{display:none}
 .task-search input::placeholder{color:var(--muted);opacity:1}
 .task-search :is(input,button){min-height:44px}
+/* A full-height search field can meet the short reader's clipping edge.
+   Paint its keyboard indicator inside the control, not below the reader. */
+@container chat (max-height:280px){
+  #side-work .task-search input:focus-visible{outline-offset:-2px}
+}
 .task-filter{margin:2px 0 14px}
 .task-filter button{border:1px solid var(--hair);color:var(--muted);border-radius:24px;padding:6px 12px}
 .task-filter [aria-pressed=true]{color:var(--fg);background:#28503f;border-color:#42755f}

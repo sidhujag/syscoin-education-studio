@@ -2064,10 +2064,14 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
         const chip=links.get(key)||button(label,()=>postTask(chip,ref.key),"linked-task");
         links.delete(key);
         chip.dataset.workTrigger=key;
+        // Only the authored title owns its reading direction. When a key
+        // is shown separately the button follows the surrounding layout.
         if(mark){
+          chip.removeAttribute("dir");
           let titleText=chip.querySelector(":scope > .linked-task-title"),keyText=chip.querySelector(":scope > .linked-task-key");
           if(!titleText||!keyText){
-            titleText=node("span","linked-task-title",title);keyText=node("small","linked-task-key",mark);
+            titleText=node("span","linked-task-title",title);titleText.dir="auto";
+            keyText=node("small","linked-task-key",mark);
             chip.replaceChildren(titleText,keyText);
           }else{
             if(titleText.textContent!==title)titleText.textContent=title;
@@ -2075,6 +2079,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
           }
           chip.ariaLabel=label;
         }else{
+          chip.dir="auto";
           if(chip.firstElementChild||chip.textContent!==label)chip.textContent=label;
           chip.removeAttribute("aria-label");
         }

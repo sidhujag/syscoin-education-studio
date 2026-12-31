@@ -398,6 +398,65 @@ class Review(TestCase):
         signed=self.notice()["page"]
         self.assertEqual(signed,final[0][0])
 
+    def test_current_resource_cards_reuse_only_the_verified_reporting_paths(self):
+        from studio import org_peer_access, org_roster
+
+        ids = {self.search("Check current references.")["use"]}
+        with self.p.db() as db:
+            member_scope = org_peer_access.Scope(db,self.p.now,self.actor)
+            for resource in ("tools","services"):
+                # Same typed receipt producer and current seat binding as the
+                # adjacent native category fixture; no external service call.
+                ids.add(resources._record(db,member_scope,resource,dict(action="fixture"),
+                    "Check current references.","Review summary",[],operation="lineage-"+resource))
+        other_grant = self.send(self.other,"catalog")["resources"]["knowledge"]
+        outsider = self.send(self.other,"knowledge",grant=other_grant,
+            purpose="Check the other department",query="Synthetic local references",ids=[])["use"]
+        self.assertEqual({r["id"] for r in self.notice()["page"]["events"]},ids)
+
+        with store.database(self.p.path) as db:
+            scope = org_peer_access.Scope(db,self.p.now,self.lead)
+            current_scope = (scope,[self.actor,self.outsider,self.lead])
+            strict = org_roster._lineage
+            review_row = resources._can_review
+
+            # Independently evaluate every canonical row with the original
+            # strict rule, not the optimization's verified path set.
+            def independent(db,view,row,*,members=None,**kwargs):
+                return (view.seat(view.actor).key == json.loads(row["supervisors"]).get(view.actor)
+                        and view.seat(row["actor"]) and view.actor in
+                        {m["id"] for m in strict(db,row["actor"],members=members)[1:]})
+
+            with patch.object(resources,"_can_review",side_effect=independent):
+                expected = resources.overview(db,self.lead,self.p.now,current=current_scope)
+            with patch.object(org_roster,"_lineage",wraps=strict) as paths:
+                actual = resources.overview(db,self.lead,self.p.now,current=current_scope)
+            self.assertEqual(actual,expected)
+            self.assertEqual([r["id"] for r in actual["events"]],sorted(ids,reverse=True))
+            self.assertNotIn(outsider,{r["id"] for r in actual["events"]})
+            self.assertEqual(sum(c.args[1]==self.actor for c in paths.call_args_list),1)
+            self.assertTrue(all(c.kwargs["members"] is scope._members for c in paths.call_args_list))
+
+            # A historical receipt still evaluates its current reporting chain
+            # and exact recorded supervisor, not any previous current page.
+            selected = db.execute("SELECT * FROM org_peer_use WHERE id=%s",(min(ids),)).fetchone()
+            with patch.object(org_roster,"_lineage",wraps=strict) as paths:
+                self.assertTrue(review_row(db,scope,selected,members=scope._members))
+            paths.assert_called_once_with(db,self.actor,members=scope._members)
+            wrong_key = dict(selected,supervisors=json.dumps({self.lead:"wrong-seat"}))
+            self.assertFalse(review_row(db,scope,wrong_key,members=scope._members))
+
+        preview = self.founder.placements()
+        plan = current(preview["packet"])
+        plan["Worker"].update(sector="community",manager=plan["Other"]["application"])
+        self.p.now += 1
+        self.assertEqual(self.founder.place(preview,dict(placements=list(plan.values())),
+            operation="lineage-transfer")["changed"],1)
+        self.assertFalse(self.notice()["page"].get("events"))
+        for event in ids:
+            with self.assertRaises(ValueError):
+                self.send(self.other,"inspect",id=event)
+
     def test_current_limit_snapshot_preserves_categories_and_native_read(self):
         from studio import org_peer_access
 

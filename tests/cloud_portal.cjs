@@ -60460,3 +60460,42 @@ for(const width of [320,1180])test("Viewer directory · intervening removal pres
  assert.ok(Math.abs(drift)<=1&&after.markers.some(([id])=>id===marker[0]),JSON.stringify({before,marker,after,drift}));
  assert.deepEqual(posts,[]);assert.equal(reads.filter(x=>x==="snapshot").length,count+1);
 });
+
+// A real parked viewer remains reading the exact visible card while a
+// failed workspace snapshot warning disappears on the next successful poll.
+for(const width of [320,1180])for(const mode of ["removal","same-height","newer focus"])
+test("Viewer directory reconnect · current parked landmark "+width+" "+mode,async t=>{
+ const {p,open,handlers,posts,reads}=await portal(t,{role:"viewer",width,wheel:true});
+ const snapshot=handlers.snapshot,members=snapshot().members;
+ for(let i=0;i<48;i++)members.push({id:"reader-"+i,name:"Reader QA "+i,sector:"testing",manager_id:"eng",role:"Reviewer"});
+ await p.setViewportSize({width,height:460});await open();await p.fill("#find","Reader QA");
+ const focus=p.locator('#people [data-member="reader-12"]');await focus.focus();await pauseAfterSetup(p);
+ handlers.snapshot=()=>({status:503,error:"Synthetic workspace offline."});
+ const count=reads.filter(op=>op==="snapshot").length;
+ await p.clock.fastForward(5200);await p.locator('#alert[data-offline="true"]').waitFor({state:"attached"});
+ assert.equal(reads.filter(op=>op==="snapshot").length,count+1);
+ // Choose the current reading position *after* the warning has appeared.
+ const origin=await p.evaluate(()=>scrollY);await p.mouse.move(width/2,300);await boardWheel(p,680);
+ await p.clock.runFor(200);await p.waitForFunction(y=>scrollY>y,origin);
+ const sample=()=>p.evaluate(()=>{
+   const active=document.activeElement,rows=[...document.querySelectorAll("#people button.person[data-member]")];
+   return {focus:active.dataset.member,active:active.id||active.tagName,y:scrollY,
+     activeTop:active.getBoundingClientRect().top,markers:rows.filter(e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}).map(e=>[e.dataset.member,e.getBoundingClientRect().top])};
+ });
+ const before=await sample(),marker=before.markers[0];assert.ok(before.focus==="reader-12"&&before.activeTop<0&&marker,JSON.stringify(before));
+ if(mode==="newer focus"){
+   const search=p.locator("#find");await search.focus();await search.evaluate(e=>e.setSelectionRange(2,6,"backward"));
+   assert.ok(await search.evaluate(e=>e===document.activeElement));
+ }
+ if(mode==="removal")members.splice(members.findIndex(m=>m.id==="reader-0"),1);
+ else members.find(m=>m.id==="reader-47").role="Index reviewer";
+ handlers.snapshot=snapshot;await p.clock.fastForward(5200);
+ await p.locator('#alert[data-offline="true"]').waitFor({state:"detached"});
+ if(mode==="removal")await p.locator('#people [data-member="reader-0"]').waitFor({state:"detached"});
+ else await p.locator('#people [data-member="reader-47"] .copy small').filter({hasText:"Index reviewer"}).waitFor({state:"attached"});
+ const after=await sample(),top=await p.locator('#people [data-member="'+marker[0]+'"]').evaluate(e=>e.getBoundingClientRect().top);
+ const drift=top-marker[1];console.log("VIEWER_DIRECTORY_RECONNECT_MARKER",JSON.stringify({width,mode,before,marker,after,top,drift}));
+ if(mode==="newer focus")assert.deepEqual(await p.locator("#find").evaluate(e=>[e===document.activeElement,e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),[true,"Reader QA",2,6,"backward"]);
+ else assert.ok(after.focus==="reader-12"&&after.markers.some(([id])=>id===marker[0])&&Math.abs(drift)<=1,JSON.stringify({before,after,marker,drift}));
+ assert.equal(reads.filter(op=>op==="snapshot").length,count+2);assert.deepEqual(posts,[]);
+});

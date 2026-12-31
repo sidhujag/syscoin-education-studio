@@ -66732,3 +66732,43 @@ test("Workspace and Resources · actual visible Tab retry origin "+width+" "+dir
  assert.equal(await status.textContent(),"");assert.ok(await refresh.evaluate(e=>e===document.activeElement));
  assert.equal(reads.filter(op=>op==="resources").length,prior+2);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Passive Team hierarchy · exact branch disclosure identity "+width,async t=>{
+ const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+ const members=handlers.snapshot().members;
+ const managers=[
+  {id:"fictional-manager-a",manager_id:"coordinator",sector:"Design",name:"Same fictional manager",role:"Lead"},
+  {id:"fictional-manager-b",manager_id:"coordinator",sector:"Research",name:"Same fictional manager",role:"Lead"}
+ ];
+ for(const [i,m] of managers.entries()){
+  members.push(m,{id:"fictional-report-"+i,manager_id:m.id,sector:m.sector,name:"Exact fictional report "+i,role:"Contributor"});
+ }
+ await open();
+ const branches=managers.map(m=>p.locator('#branches .report-summary[data-report-branch="'+m.id+'"]'));
+ const observed=[];
+ for(const [i,m] of managers.entries()){
+  const branch=branches[i],card=p.locator('#branches [data-member="'+m.id+'"]');
+  await branch.waitFor();assert.equal(await branch.innerText(),"1 direct report");
+  const caption=await card.locator(".copy small").first().innerText();
+  const expected=m.name+" · "+caption+" · 1 direct report";
+  const name=await branch.getAttribute("aria-label");
+  let native=null;
+  if(p.context().browser().browserType().name()==="chromium"){
+    const cdp=await p.context().newCDPSession(p);const {root}=await cdp.send("DOM.getDocument");
+    const {nodeId}=await cdp.send("DOM.querySelector",{nodeId:root.nodeId,selector:'#branches .report-summary[data-report-branch="'+m.id+'"]'});
+    const {nodes}=await cdp.send("Accessibility.getPartialAXTree",{nodeId,fetchRelatives:false});
+    native={role:nodes[0].role?.value,name:nodes[0].name?.value,ignored:nodes[0].ignored};await cdp.detach();
+  }
+  observed.push({expected,native,name});
+  const own=p.locator('#branches [data-member="fictional-report-'+i+'"]'),other=p.locator('#branches [data-member="fictional-report-'+(1-i)+'"]');
+  assert.equal(await own.count(),0);assert.equal(await other.count(),0);
+  await branch.focus();await p.keyboard.press("Enter");await own.waitFor();
+  assert.equal(await other.count(),0);assert.ok(await branch.evaluate(e=>e===document.activeElement&&e.parentElement.open));
+  await p.keyboard.press("Enter");await own.waitFor({state:"detached"});
+  assert.ok(await branch.evaluate(e=>e===document.activeElement&&!e.parentElement.open));
+ }
+ console.log("PASSIVE_BRANCH_EXACT_IDENTITY",JSON.stringify({width,observed}));
+ assert.ok(observed.every(r=>r.name===r.expected&&(!r.native||r.native.name===r.expected&&!r.native.ignored)),JSON.stringify(observed));
+ assert.equal(new Set(observed.map(r=>r.name)).size,2);
+ assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});

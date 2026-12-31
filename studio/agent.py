@@ -611,7 +611,7 @@ class Agent:
                               and not current["proposal"]):
                             goal.update(state="held", reason="The recovered receipt has no confirmed action. Review it first.")
                         elif use_decision:
-                            notice = agent_local.decision_origin_notice(db, goal["id"])
+                            notice = agent_local.decision_origin_notice(db, goal, current)
                             goal.update(state="held", reason=notice or
                                         "Run this goal by ID with --decide to apply the saved decision receipt.")
                         else:

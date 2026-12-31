@@ -205,6 +205,31 @@ class InspectUnresolved(TestCase):
                     self.assertEqual(refused["reason"], item["reason"])
             self.assertEqual(send.call_count, 1)
 
+    def test_restored_failed_tool_decision_needs_a_new_goal(self):
+        goals = [self.a.goal(OBJECTIVE, text=TEXT, **options)
+                 for options in (dict(tool="auto"), dict(examples=decisions.CASES))]
+        with patch.object(agent_models, "complete", side_effect=TimeoutError) as send:
+            keys = [self.a.run(goal=g, route=ROUTE, decide=True)["request_id"] for g in goals]
+            root = Path(self.enterContext(TemporaryDirectory()))
+            self.a.export(root / "archive")
+            restored = Agent.restore(root / "worker", root / "archive")
+            with restored.store(write=True) as db:
+                for key in keys:
+                    agent_inference.reconcile(db, restored.actor, key, now=NOW,
+                                              evidence="missing-" + key, spent_micros=0)
+            restored.resume()
+            before = restored.inspect()["goals"]
+            for item, key in zip(before, keys):
+                self.assertEqual((item["state"], item["request_id"]), ("held", key))
+                self.assertIn("new goal", item["reason"])
+                self.assertNotIn("continue locally", item["reason"])
+                for options in ({}, dict(route="local:extractive"), dict(decide=True)):
+                    result = Agent(restored.path).run(goal=item["id"], **options)
+                    self.assertEqual((result["state"], result["request_id"], result["reason"]),
+                                     ("held", key, item["reason"]))
+            self.assertEqual(Agent(restored.path).inspect()["goals"], before)
+            self.assertEqual(send.call_count, len(goals))
+
     @decisions.ENGINE
     def test_settled_summary_needs_a_named_run_not_another_bill(self):
         self.a.synthesize("reader", decisions.CASES, objective=OBJECTIVE)

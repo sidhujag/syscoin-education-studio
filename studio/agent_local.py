@@ -56,8 +56,10 @@ def _step(identity, row):
     return Step(key)
 
 
-def decision_origin_notice(db, goal):
-    if not db.execute("SELECT 1 FROM originated WHERE goal=?", (goal,)).fetchone():
+def decision_origin_notice(db, row, receipt):
+    if not db.execute("SELECT 1 FROM originated WHERE goal=?", (row["id"],)).fetchone():
+        if receipt and receipt["state"] == "failed" and row["phase"] != "answer":
+            return "The decision failed before a tool was approved. Start a new goal with your chosen input."
         return "A restored goal can continue locally. Use a new goal for a new decision."
     return ""
 
@@ -642,8 +644,9 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
             # A failed decision is not approval to run a tool on the original input.
             if (prior and prior["state"] == "failed" and row["phase"] != "answer"
                     and not agent_inference.receipt(db, agent.actor, _step(agent.identity, row).key)):
-                return dict(state="failed", goal=row["id"], request_id=key,
-                            reason="Retry the decision or replan with a chosen input.")
+                notice = decision_origin_notice(db, row, prior)
+                return dict(state="held" if notice else "failed", goal=row["id"], request_id=key,
+                            reason=notice or "Retry the decision or replan with a chosen input.")
             # A local answer can finish the named goal using its brief after
             # revocation. Never execute the stale proposal, repeat a charge,
             # or block recovery of an already recorded ordinary attempt.

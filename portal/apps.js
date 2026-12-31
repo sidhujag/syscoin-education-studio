@@ -3937,7 +3937,8 @@ export function createApps(host){
         }
         const retry=button("Retry",e=>send(e.currentTarget,job.body,job),"ap-link");
         retry.ariaLabel=retry.title="Retry same response";
-        notice.replaceChildren(node("bdi","",editing?"Your draft is unsent. Delivery of the other response is unconfirmed.":"Delivery unconfirmed.")," ",retry);
+        const unclear=editing?"Your draft is unsent. Delivery of the other response is unconfirmed.":"Delivery unconfirmed.";
+        notice.replaceChildren(node("bdi","",unclear+(job.limited?" Rate limited. Try again later.":""))," ",retry);
         return retry;
       }
       if(parked){
@@ -4007,7 +4008,11 @@ export function createApps(host){
       }catch(e){
         if(votes.get(c.event)!==job||entry!==session)return;
         job.pending=false;
-        if(definite(e)){
+        // A rate limit can stop a retry before its original receipt is
+        // checked. Keep the exact response rather than offer a new send.
+        job.limited=e.status===429;
+        const refused=definite(e)&&!job.limited;
+        if(refused){
           votes.delete(c.event);
           if([400,422].includes(e.status)&&job.response.draft){
             // The submitting row can be temporarily absent. Keep the reason
@@ -4016,7 +4021,7 @@ export function createApps(host){
             job.response.refusal=message(e)||"Check your answer and try again.";
           }else retireResponse(job.response);
         }
-        updateVotes(job,null,definite(e)&&mounted()?message(e):"");
+        updateVotes(job,null,refused&&mounted()?message(e):"");
       }finally{releaseReceiptReader(job);}
     }
   }

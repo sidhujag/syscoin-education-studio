@@ -1079,8 +1079,9 @@ def reflection_pin(db,goal,prompt):
 
 def origins_current(db,pages,*,retained=False):
     """Validate source lineage in the current private local store."""
+    if find_spec("cryptography") is None:
+        return False
     from types import SimpleNamespace
-    from . import agent_messages as events
     if not isinstance(pages,dict) or not 1<=len(pages)<=4:
         return False
     agent=SimpleNamespace(identity=db.execute("SELECT identity FROM person").fetchone()[0],path=None)

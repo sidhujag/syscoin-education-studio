@@ -2968,7 +2968,8 @@ export function createApps(host){
       main.append(hint("Couldn’t verify this receipt."),button("Check receipt",()=>paint(),"ap-retry"));return;
     }
     if(app.native&&r.state==="not_recorded"){
-      main.append(heading("No receipt yet"),hint("The original request may still arrive."));
+      const pending=heading("No receipt yet");pending.classList.add("ap-pending-receipt");
+      main.append(pending,hint("The original request may still arrive."));
       const check=button("Check receipt",()=>paint(),"ap-retry");
       bar.append(check);
       const [key,job]=Array.from(calls).find(([,record])=>record.request_id===source)||[];

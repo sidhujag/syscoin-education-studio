@@ -1000,6 +1000,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // Only the exact authorized, rendered discussion destinations affect
     // this task panel. An unrelated room rename must not retire a held link.
     const discussions=type==="task"?taskDiscussions(item):null;
+    // A selected task may be absent from a partial public page without
+    // being unavailable in the workspace. Do not infer a withdrawal.
+    const offTaskPage=type==="task"&&!item&&!!(pages.length||overview.before);
     // An unrelated roster change should leave a detail panel intact.
     // The public Tasks list uses the same current read-only row projection
     // as the member view; unrelated activity and portraits are not rendered.
@@ -1007,7 +1010,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       [person,directoryNames.get(id),visible.map(taskRow),pages,overview.before]:
       type==="people"?[group,group?.members.map(member),group&&[owner,...group.people,...group.members.map(member)]
         .map(p=>channelNames.get(p?.id)),overview.owner_portrait,overview.portrait]:
-      type==="task"?[item,item?.workers.map(member),item&&workerNames(item),taskMarks.get(key),discussions]:
+      type==="task"?[item,item?.workers.map(member),item&&workerNames(item),taskMarks.get(key),discussions,offTaskPage]:
       type==="tasks"?[visible.map(taskRow),pages,overview.before]:
       [visible,overview.members,pages,overview.before]);
     if(this.version===signature){
@@ -1059,7 +1062,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       for(const who of group.members)if(member(who))content.append(memberButton(member(who),channelNames));
     }else{
       head=heading("Details","",true);
-      content.append(node("p","ph-empty","This item is no longer available."));
+      content.append(node("p","ph-empty",offTaskPage?"This task is not on the current public tasks page.":"This item is no longer available."));
     }
     const previousContent=el.querySelector(":scope > .ph-content"),activeBefore=document.activeElement;
     const focusedReader=previousContent===activeBefore;

@@ -20028,6 +20028,36 @@ test("Chat Send · holding a typed space cannot post an edited draft after a los
   assert.deepEqual(state.replies.filter(r=>r.member_id==="owner").map(r=>r.body),[message]);
 });
 
+for(const [scope,width,accepted] of [["DM",320,false],["DM",1180,true],["channel",320,true],["channel",1180,false]])
+test("Chat Send · edited unconfirmed delivery requires new-message consent "+scope+" "+width,async t=>{
+ const channel=scope==="channel",fixture=channel?await channelFixture(t,width):await chatDesk(t,width);
+ const {p,handlers,posts}=fixture,op=channel?"group-message":"message";
+ const delivered=new Map(),original="Review the Monday change",revised="Review the Friday change",warnings=[];
+ const apply=channel?handlers[op]:body=>({event_id:70+delivered.size,responders:[]});
+ handlers[op]=body=>{
+   if(!delivered.has(body.request_id))delivered.set(body.request_id,{body,receipt:apply(body)});
+   const result=delivered.get(body.request_id).receipt;
+   return posts.length===1?{status:503,error:"Try later"}:result;
+ };
+ if(channel)await fixture.enter();else{await fixture.start();await p.click(fixture.aster);}
+ const draft=p.locator("#draft"),send=p.locator("#post");
+ await draft.fill(original);await send.press("Enter");await p.waitForSelector("#receipt:has-text('Try later')");await send.waitFor();
+ assert.equal(await draft.inputValue(),original);
+ await draft.fill(revised);
+ p.on("dialog",async dialog=>{warnings.push(dialog.message());await (accepted?dialog.accept():dialog.dismiss());});
+ await send.press("Enter");
+ if(!warnings.length||accepted)await p.waitForFunction(()=>document.querySelector("#draft").value==="");
+ else{
+   assert.equal(posts.length,1);assert.equal(await draft.inputValue(),revised);
+   await draft.fill(original);await send.press("Enter");await p.waitForFunction(()=>document.querySelector("#draft").value==="");
+ }
+ console.log("EDITED_MESSAGE_CONFIRM",JSON.stringify({scope,width,accepted,warnings,posts,deliveries:[...delivered.values()].map(r=>r.body)}));
+ assert.deepEqual(warnings,["Your message may have arrived. Send these changes as a new message?"]);
+ assert.equal(posts.length,2);
+ if(accepted){assert.notEqual(posts[0].body.request_id,posts[1].body.request_id);assert.equal(posts[1].body.body,revised);assert.equal(delivered.size,2);}
+ else{assert.deepEqual(posts[1],posts[0]);assert.equal(delivered.size,1);}
+});
+
 test("Channel threads · recipient changes require review, closing cannot silently discard a draft",async t=>{
   const {p,enter,state,posts}=await channelFixture(t,390);
   await enter();await p.click("#messages .thread-summary");
@@ -64636,4 +64666,34 @@ for(const width of [320,1180])for(const surface of ["chat task","Work task","Tea
    }
  }
  assert.deepEqual((await read()).map(x=>[x.visible,x.name]),Object.values(names).map(name=>["Older","Older "+name]));assert.deepEqual(posts,[]);
+});
+
+
+// The desktop rail can disappear while the nested Inbox owns focus. Closing
+// the Inbox must return to the surviving chat navigation, not hidden rail UI.
+for(const [width,close] of [[320,"Escape"],[390,"button"]])
+test("Chats Inbox · current conversation return after rail collapse "+width+" "+close,async t=>{
+ const {p,start,channel,handlers,posts,reads}=await chatDesk(t,1180);
+ handlers.inbox=()=>({unread:1,latest:[{thread:"decision:13",id:20,kind:"decision",sender:"eng",title:"Fictional current decision",count:1}]});
+ await p.setViewportSize({width:1180,height:640});await pauseBeforeOpen(p,2);await start();
+ await p.click(channel);await p.waitForSelector("#messages article");
+ const draft=p.locator("#draft"),inbox=p.locator("#rail-inbox"),toggle=p.locator("#rail-toggle");
+ await draft.fill("Fictional unchanged local draft");await inbox.focus();
+ assert.ok(await inbox.evaluate(e=>e===document.activeElement));
+ await p.keyboard.press("Enter");await p.waitForSelector("#chat-inbox[open]");await p.waitForSelector("#inbox-close:focus");
+ const before=reads.length,hash=await p.evaluate(()=>location.hash);
+ await p.setViewportSize({width,height:640});
+ await p.waitForFunction(()=>document.querySelector("#chat-rail").hidden);
+ if(close==="Escape")await p.keyboard.press("Escape");else await p.keyboard.press("Enter");
+ await p.waitForSelector("#chat-inbox",{state:"hidden"});
+ const measured=await toggle.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();
+   return {active:document.activeElement.id||document.activeElement.tagName,focus:el===document.activeElement,
+     full:elementPlacement(el)?.full,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const context={draft:await draft.inputValue(),hash:await p.evaluate(()=>location.hash),chat:await p.isVisible("#detail[open]"),rail:await p.isVisible("#chat-rail"),
+  newReads:reads.slice(before)};
+ console.log("CHAT_INBOX_COLLAPSED_RETURN",JSON.stringify({width,close,measured,context}));
+ assert.ok(measured.focus&&measured.full&&measured.hit);
+ assert.equal(context.draft,"Fictional unchanged local draft");assert.equal(context.hash,hash);assert.ok(context.chat&&!context.rail);
+ assert.ok(!context.newReads.some(op=>["conversation","messages","briefing"].includes(op)));
+ assert.deepEqual(posts,[]);
 });

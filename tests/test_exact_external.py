@@ -24,7 +24,7 @@ class ExternalIdentity(TestCase):
                 sequence,called=db.execute("SELECT last_value,is_called FROM org_events_id_seq").fetchone()
                 db.execute("SAVEPOINT exact_message")
                 try:
-                    return organization._modify(db,org_store.settings(db),dict(action="message",member_id=actor,
+                    return organization._modify(db,dict(action="message",member_id=actor,
                         body="Check the exact independent receiver."),w.now)
                 finally:
                     db.execute("ROLLBACK TO exact_message")

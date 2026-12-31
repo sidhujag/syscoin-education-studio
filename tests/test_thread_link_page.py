@@ -35,8 +35,7 @@ class LinkPage(TestCase):
             # The actual current owner message writer in one setup transaction;
             # every entry has the normal validated body, thread and sender.
             with w.db(write=True) as db:
-                ctl = org_store.settings(db)
-                return [organization._modify(db, ctl, dict(action="message", member_id=actor,
+                return [organization._modify(db, dict(action="message", member_id=actor,
                     body=text), w.now)["event_id"] for text in texts]
 
         def page(before=0, *, member=actor, status=200, calls=None):

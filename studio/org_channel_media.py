@@ -1,7 +1,7 @@
 """Explicit permission to show a channel's visual previews, never the originals.
 
 The channel and attachment readers independently check present access, the
-message's audience and any withdrawals. Legacy attachments have no marker.
+message's audience and any withdrawals. Only explicit preview sharing adds a marker.
 """
 from . import org_peer_access, org_store
 

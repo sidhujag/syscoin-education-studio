@@ -8041,3 +8041,109 @@ test("Participant preview · obsolete verification same-generation later check "
    if(!verificationReleased)await p.evaluate(()=>fixture.releasePreviewVerification?.());
  }
 });
+
+// The current workspace already supplies agent and account portraits. Only a
+// changed channel projection (including its other-human portrait revision)
+// needs another signed-off conversation read. No user operation occurs.
+const portraitSyncCalls=p=>p.evaluate(()=>fixture.calls.map(({op,query})=>[op,query]));
+const portraitOnlyRefresh=(p,kind)=>p.evaluate(async kind=>{
+  fixture.calls.length=0;
+  if(kind==="outside")fixture.info.members.find(m=>m.id==="outside").portrait="p03";
+  else if(kind==="visible"){
+    fixture.info.members.find(m=>m.id==="ana").portrait="p04";
+    fixture.info.owner_portrait="p05";fixture.info.portrait="p06";
+  }else if(kind==="remove"){
+    delete fixture.info.members.find(m=>m.id==="ana").portrait;
+    delete fixture.info.owner_portrait;delete fixture.info.portrait;
+  }else if(kind==="older"){
+    fixture.info.members.find(m=>m.id==="kai").portrait="p08";
+  }else if(kind==="guest"){
+    fixture.people.find(m=>m.id===fixture.joined.id).portrait="p07";
+    fixture.info.channels[0].portrait_revision="new-guest-image";
+  }else if(kind==="rename"){
+    fixture.info.members.find(m=>m.id==="outside").name="Ana Cruz";
+  }
+  await home.refresh();
+},kind);
+test("Participant portrait-only overview · unrelated image does not reread either visible conversation",async t=>{
+  const p=await mount(t,1280,"UTC"),main=p.locator(".ph-main"),side=p.locator(".ph-side");
+  await p.evaluate(async()=>{
+    fixture.info.members.push({id:"outside",name:"Outside member",role:"Independent agent"});
+    await home.refresh();
+  });
+  await main.locator('[data-message="40"] .ph-reply').click();
+  const root=side.locator('[data-message="40"]'),message=main.locator('[data-message="40"]');
+  await root.waitFor();
+  const prior=await root.elementHandle(),original=await message.elementHandle(),draft=side.locator("textarea");
+  await draft.fill("Unsaved exact reply");await draft.focus();
+  await draft.evaluate(e=>e.setSelectionRange(2,8,"backward"));
+  await portraitOnlyRefresh(p,"outside");
+  assert.ok(await prior.evaluate(e=>e.isConnected)&&await original.evaluate(e=>e.isConnected));
+  assert.ok(await draft.evaluate(e=>e===document.activeElement));
+  assert.deepEqual(await draft.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),["Unsaved exact reply",2,8,"backward"]);
+  assert.deepEqual(await portraitSyncCalls(p),[["channel-list",""]]);
+});
+for(const width of [320,1280])test("Participant portrait-only overview · repaint exact retained authors without another read at "+width,async t=>{
+  const p=await mount(t,width,"UTC"),main=p.locator(".ph-main"),side=p.locator(".ph-side");
+  const ana=main.locator('[data-message="40"] .ph-face'),owner=main.locator('[data-message="39"] .ph-face'),me=main.locator('[data-message="41"] .ph-face');
+  await ana.waitFor();const original=await ana.elementHandle();
+  if(width===1280){await main.locator('[data-message="40"] .ph-reply').click();await side.locator('[data-message="40"] .ph-face').waitFor();}
+  const faces=width===1280?[ana,owner,me,side.locator('[data-message="40"] .ph-face'),side.locator('[data-message="41"] .ph-face')]:[ana,owner,me];
+  const values=()=>Promise.all(faces.map(face=>face.getAttribute("data-portrait")));
+  await portraitOnlyRefresh(p,"visible");
+  assert.deepEqual(await values(),width===1280?["p04","p05","p06","p04","p06"]:["p04","p05","p06"]);
+  assert.ok(await original.evaluate(e=>e.isConnected));
+  assert.deepEqual(await portraitSyncCalls(p),[["channel-list",""]]);
+  await portraitOnlyRefresh(p,"remove");
+  assert.deepEqual(await values(),faces.map(()=>null));
+  assert.deepEqual(await portraitSyncCalls(p),[["channel-list",""]]);
+});
+test("Participant portrait-only overview · other-human revision and global name change still reread authorized panes",async t=>{
+  const p=await mount(t,1280,"UTC"),main=p.locator(".ph-main"),side=p.locator(".ph-side");
+  await p.evaluate(async()=>{
+    fixture.info.members.push({id:"outside",name:"Outside member",role:"Independent agent"});
+    fixture.people.push(fixture.joined);
+    fixture.info.channels[0].revision++;
+    fixture.add(1,43,fixture.joined.id,"Guest note");
+    await home.refresh();
+  });
+  await main.locator('[data-message="40"] .ph-reply').click();
+  await side.locator('[data-message="40"]').waitFor();
+  await portraitOnlyRefresh(p,"guest");
+  assert.equal(await main.locator('[data-message="43"] .ph-face').getAttribute("data-portrait"),"p07");
+  const changed=[["channel-list",""],["channel-read","&member=group:1"],["channel-read","&member=group:1&root=40"]];
+  assert.deepEqual(await portraitSyncCalls(p),changed);
+  await portraitOnlyRefresh(p,"rename");
+  assert.deepEqual(await portraitSyncCalls(p),changed);
+  // The newly identical global name must still change both displayed author labels.
+  assert.match(await main.locator('[data-message="40"] .ph-author').textContent(),/Ana Cruz · ana/);
+  assert.match(await side.locator('[data-message="40"] .ph-author').textContent(),/Ana Cruz · ana/);
+});
+
+test("Participant portrait-only overview · repaint older mounted history without latest-page reread",async t=>{
+  const p=await mount(t,1280,"UTC"),feed=p.locator(".ph-main .ph-feed");
+  await feed.getByRole("button",{name:"Earlier messages",exact:true}).press("Enter");
+  const old=feed.locator('[data-message="1"] .ph-face'),latest=feed.locator('[data-message="42"] .ph-face');
+  await old.waitFor();const prior=await old.elementHandle();
+  await portraitOnlyRefresh(p,"older");
+  assert.equal(await old.getAttribute("data-portrait"),"p08");
+  assert.equal(await latest.getAttribute("data-portrait"),"p08");
+  assert.ok(await prior.evaluate(e=>e.isConnected));
+  assert.deepEqual(await portraitSyncCalls(p),[["channel-list",""]]);
+});
+test("Participant portrait-only overview · re-exposed phone conversation repaints while retaining draft",async t=>{
+  const p=await mount(t,320,"UTC"),main=p.locator(".ph-main"),side=p.locator(".ph-side");
+  const ana=main.locator('[data-message="40"] .ph-face'),draft=main.locator("textarea"),original=await ana.elementHandle();
+  await draft.fill("Saved only in this browser");
+  await main.locator('[data-message="40"] .ph-reply').click();
+  await side.locator('[data-message="40"] .ph-face').waitFor();
+  await portraitOnlyRefresh(p,"visible");
+  assert.equal(await side.locator('[data-message="40"] .ph-face').getAttribute("data-portrait"),"p04");
+  assert.deepEqual(await portraitSyncCalls(p),[["channel-list",""]]);
+  await button(side,"Back").click();
+  await ana.waitFor();
+  assert.equal(await ana.getAttribute("data-portrait"),"p04");
+  assert.ok(await original.evaluate(e=>e.isConnected));
+  assert.equal(await draft.inputValue(),"Saved only in this browser");
+  assert.deepEqual(await portraitSyncCalls(p),[["channel-list",""]]);
+});

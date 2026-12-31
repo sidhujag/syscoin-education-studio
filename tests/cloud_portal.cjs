@@ -54614,7 +54614,7 @@ for(const width of [320,1180])test("Inbox exact decision identities · same send
  console.log("INBOX_DECISION_EXACT_IDENTITY",JSON.stringify({width,before,names}));assert.equal(new Set(names).size,4,"Each distinct open decision needs a distinct action name");
  assert.deepEqual(before.map(r=>r.label),["Decision needed · Release review · Decision #13","Decision needed · Release review · Decision #12","Decision needed · Release review · Decision #13 · Decision #11","Decision needed · Other review"]);
  await rows.nth(0).focus();await p.keyboard.press("Tab");assert.ok(await rows.nth(1).evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
- const mark=rows.nth(1).locator(".copy small");await mark.scrollIntoViewIfNeeded();const labelGeometry=await mark.evaluate(async e=>{const {rect:r,clip}= (await import("/ui.js")).elementPlacement(e),n=e.firstChild,first=n.length-12,g=[],owner=e.closest("button"),b=owner.getBoundingClientRect();for(let i=first;i<n.length;i++){if(/\s/u.test(n.data[i]))continue;const q=new Range();q.setStart(n,i);q.setEnd(n,i+1);g.push(...q.getClientRects());}return {count:g.length,full:g.every(v=>v.width>0&&v.height>0&&v.left>=Math.max(r.left,clip.left)-.5&&v.right<=Math.min(r.right,clip.right)+.5&&v.top>=Math.max(b.top,clip.top)-.5&&v.bottom<=Math.min(b.bottom,clip.bottom)+.5),hits:g.every(v=>owner.contains(document.elementFromPoint(v.x+v.width/2,v.y+v.height/2))),rect:r.toJSON(),clip,boxes:g.map(v=>v.toJSON())};});console.log("INBOX_DECISION_LABEL_GEOMETRY",JSON.stringify({width,labelGeometry}));assert.ok(labelGeometry.count===11&&labelGeometry.full&&labelGeometry.hits,JSON.stringify(labelGeometry));
+ const mark=rows.nth(1).locator(".copy small");await mark.scrollIntoViewIfNeeded();const labelGeometry=await mark.evaluate(async e=>{const {rect:r,clip}= (await import("/ui.js")).elementPlacement(e),n=e.querySelector("bdi:last-child")?.firstChild||e.firstChild,first=n.length-12,g=[],owner=e.closest("button"),b=owner.getBoundingClientRect();for(let i=first;i<n.length;i++){if(/\s/u.test(n.data[i]))continue;const q=new Range();q.setStart(n,i);q.setEnd(n,i+1);g.push(...q.getClientRects());}return {count:g.length,full:g.every(v=>v.width>0&&v.height>0&&v.left>=Math.max(r.left,clip.left)-.5&&v.right<=Math.min(r.right,clip.right)+.5&&v.top>=Math.max(b.top,clip.top)-.5&&v.bottom<=Math.min(b.bottom,clip.bottom)+.5),hits:g.every(v=>owner.contains(document.elementFromPoint(v.x+v.width/2,v.y+v.height/2))),rect:r.toJSON(),clip,boxes:g.map(v=>v.toJSON())};});console.log("INBOX_DECISION_LABEL_GEOMETRY",JSON.stringify({width,labelGeometry}));assert.ok(labelGeometry.count===11&&labelGeometry.full&&labelGeometry.hits,JSON.stringify(labelGeometry));
  latest[0].title="Changed unique question";await p.clock.fastForward(16000);await p.waitForFunction(()=>document.querySelector('[data-thread="decision:13"] .copy small')?.textContent==="Decision needed · Changed unique question");
  const after=await observe();assert.equal(after[1].label,"Decision needed · Release review");assert.ok(after[1].focus);assert.deepEqual(after.map(r=>r.thread),latest.map(r=>r.thread));assert.deepEqual(posts,[]);
 });
@@ -69018,4 +69018,97 @@ test("Inbox held exact current head · "+[width,driver,mode].join(" "),async t=>
    assert.equal(await inbox.isVisible(),mode!=="no inbox");
  }
  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const dir of ["ltr","rtl"])test("Inbox decision subtitle · isolate authored title direction "+width+" "+dir,async t=>{
+ const {p,open,handlers,posts}=await inboxFixture(t,width);
+ await p.setViewportSize({width,height:600});
+ const latest=[
+   {thread:"decision:13",id:18,kind:"decision",sender:"eng",title:"مرحبا!",count:1},
+   {thread:"decision:12",id:17,kind:"decision",sender:"eng",title:"Decision needed · مرحبا!",count:1},
+   {thread:"decision:11",id:16,kind:"decision",sender:"eng",title:"Ready!",count:1},
+   {thread:"decision:10",id:15,kind:"decision",sender:"eng",title:"Decision needed · Ready!",count:1},
+ ];
+ handlers.inbox=()=>({unread:latest.length,latest});
+ await open("/#activity");await p.evaluate(dir=>document.documentElement.dir=dir,dir);await p.click("#open-inbox");
+ const rows=p.locator("#inbox-items button[data-thread]");await rows.nth(3).waitFor();
+ const observed=[];
+ for(const [i,row] of latest.entries()){
+   const item=rows.nth(i),subtitle=item.locator(".copy small"),title=i<2?"مرحبا!":"Ready!",authored=i<2?"rtl":"ltr";
+   await subtitle.scrollIntoViewIfNeeded();
+   const glyphs=await subtitle.evaluate((e,title)=>{
+     const walker=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n;
+     while(n=walker.nextNode())if(n.data.includes(title))break;
+     if(!n)return null;
+     const start=n.data.indexOf(title),end=start+title.length,w=document.createRange(),p=document.createRange();
+     w.setStart(n,start);w.setEnd(n,end-1);p.setStart(n,end-1);p.setEnd(n,end);
+     const a=w.getBoundingClientRect(),b=p.getBoundingClientRect();
+     return {word:{left:a.left,right:a.right,top:a.top},punct:{left:b.left,right:b.right,top:b.top},
+       isolate:n.parentElement.localName==="bdi",hit:[a,b].every(r=>r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))};
+   },title);
+   const expected="Decision needed · "+title+" · Decision #"+row.thread.slice(9);
+   const text=await subtitle.textContent(),ax=(await item.ariaSnapshot()).split("\n")[0];
+   observed.push({thread:row.thread,authored,glyphs,text,ax});
+   assert.equal(text,expected);assert.ok(ax.includes(expected),JSON.stringify({ax,expected}));
+ }
+ console.log("INBOX_DECISION_TITLE_DIRECTION",JSON.stringify({width,dir,observed}));
+ assert.equal(new Set(observed.map(r=>r.ax)).size,4);assert.deepEqual(posts,[]);
+ assert.ok(observed.every(({glyphs:g,authored})=>g?.hit&&g.word.top===g.punct.top&&(authored==="rtl"?g.punct.right<=g.word.left+.5:g.punct.left>=g.word.right-.5)),JSON.stringify(observed));
+});
+
+// History's ordinary navigation controls remain distinct and readable at
+// high contrast and enlarged text without opening a conversation.
+for(const [width,height,scale,dir] of [[320,560,1,"ltr"],[1180,640,1,"rtl"],[320,240,3,"rtl"],[568,180,3,"ltr"]])
+test("Conversation History passive controls high contrast aperture "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,open,user,handlers,posts,reads}=await portal(t,{width});
+ user.briefing=true;user.conversations=true;
+ const threads=Array.from({length:8},(_,i)=>({thread:"group:"+(i+1),title:"Release "+(i+1),preview:"Ordinary note",created_at:now-i*60}));
+ handlers.briefing=()=>({items:[],threads,retired:[]});
+ await open("/#activity");await enterHistory(p);
+ const dialog=p.locator("#chat-history"),back=p.locator("#history-close"),more=p.locator("#chat-more");
+ await more.waitFor();await pauseAfterSetup(p);
+ await p.emulateMedia({forcedColors:"active",colorScheme:dir==="rtl"?"light":"dark",reducedMotion:"reduce"});
+ await p.evaluate(({scale,dir})=>{
+   document.documentElement.dir=dir;const pane=document.getElementById("chat-history"),nodes=[pane,...pane.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+   nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },{scale,dir});await p.setViewportSize({width,height});
+ const sample=target=>target.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=g.rect,c=g.clip,s=getComputedStyle(e),n=e.firstChild;
+   const glyphs=[];if(n?.nodeType===Node.TEXT_NODE)for(const m of n.data.matchAll(/\S+/gu)){
+     const boxes=[];for(let i=0;i<m[0].length;i++){
+       const q=new Range();q.setStart(n,m.index+i);q.setEnd(n,m.index+i+1);const b=q.getBoundingClientRect();
+       boxes.push({top:b.top,full:b.width>0&&b.left>=Math.max(r.left,c.left)-.5&&b.right<=Math.min(r.right,c.right)+.5&&b.top>=Math.max(r.top,c.top)-.5&&b.bottom<=Math.min(r.bottom,c.bottom)+.5,hit:e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))});
+     }
+     glyphs.push({word:m[0],lines:new Set(boxes.map(b=>b.top)).size,full:boxes.every(b=>b.full&&b.hit)});
+   }
+   const pad=parseFloat(s.outlineOffset)+parseFloat(s.outlineWidth);
+   return {id:e.id||e.dataset.kind,label:e.textContent,focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:g.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r.toJSON(),clip:c,glyphs,pressed:e.getAttribute("aria-pressed"),decoration:s.textDecorationLine,
+    outline:[s.outlineStyle,parseFloat(s.outlineWidth),parseFloat(s.outlineOffset)],outlineFull:r.top-pad>=c.top-.5&&r.bottom+pad<=c.bottom+.5&&r.left-pad>=c.left-.5&&r.right+pad<=c.right+.5,
+    horizontal:document.getElementById("chat-history").scrollWidth-document.getElementById("chat-history").clientWidth};
+ });
+ await p.locator("#work-history-title").focus();await p.keyboard.press("Tab");
+ assert.ok(await back.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ await p.clock.runFor(80);const records=[await sample(back)];
+ const controls=[...await p.locator("#new-group:visible, #chat-filter button:visible, #chat-more:visible").all()];
+ for(const target of controls){
+   for(let i=0;i<14&&!await target.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+   assert.ok(await target.evaluate(e=>e===document.activeElement),await target.evaluate(e=>e.id||e.dataset.kind));
+   await p.clock.runFor(80);records.push(await sample(target));
+ }
+ console.log("PASS150_HISTORY_CONTROL_APERTURE",JSON.stringify({width,height,scale,dir,records}));
+ if(scale===1){
+   const {rasterChange}=require("./support/static_raster.cjs"),snap=()=>more.screenshot({animations:"disabled",caret:"hide"});
+   const marked=await snap();await more.evaluate(e=>e.style.setProperty("outline","none","important"));
+   const bare=await snap();await more.evaluate(e=>e.style.removeProperty("outline"));
+   const r=records.at(-1).rect,region={left:8,right:Math.floor(r.width)-8,top:Math.floor(r.height)-5,bottom:Math.ceil(r.height)+1};
+   const raster=await rasterChange(p,bare,marked,region);
+   console.log("PASS150_HISTORY_PAGER_RING",JSON.stringify({width,height,dir,raster,region}));
+   assert.ok(raster.sameSize&&raster.insideChanged>=12&&raster.insideMaxRGB>=20,JSON.stringify(raster));
+ }
+ for(const x of records)assert.ok(x.focus&&x.keyboard&&x.full&&x.hit&&x.outline[0]!=="none"&&x.outline[1]>=2&&x.horizontal<=1&&x.glyphs.every(g=>g.lines===1&&g.full),JSON.stringify(x));
+ assert.ok(records.at(-1).outlineFull,JSON.stringify(records.at(-1)));
+ assert.equal(records.filter(x=>x.pressed==="true").length,1);
+ for(const x of records.filter(x=>x.pressed!==null))assert.equal(x.decoration,x.pressed==="true"?"underline":"none");
+ await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
 });

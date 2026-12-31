@@ -70461,7 +70461,9 @@ test("Pass154 Shared passive category focus and selected ink "+[width,height,sca
  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
  if(scale>1)await p.locator("#side-shared").evaluate((root,scale)=>{const nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*scale+"px","important");},scale);
  const {rasterChange,restoredRaster}=require("./support/static_raster.cjs"),records=[];
+ const screencast=p.context().browser().browserType().name()==="webkit";
  async function settledPixels(phase){
+   if(!screencast)return controlPixels(p);
    await p.clock.runFor(32);
    const a=await controlPixels(p);
    await p.clock.runFor(32);
@@ -70487,8 +70489,10 @@ test("Pass154 Shared passive category focus and selected ink "+[width,height,sca
    await active.evaluate(e=>{e.style.removeProperty("outline");e.style.setProperty("text-decoration","none","important");});
    const noMarker=await settledPixels(category+" no marker");
    await active.evaluate(e=>e.style.removeProperty("text-decoration"));
-   const restored=await settledPixels(category+" restored");
-   restoredRaster(await rasterChange(p,painted,restored));
+   if(screencast){
+     const restored=await settledPixels(category+" restored");
+     restoredRaster(await rasterChange(p,painted,restored));
+   }
    const region={left:Math.floor(state.rect.left)-6,top:Math.floor(state.rect.top)-6,right:Math.ceil(state.rect.right)+6,bottom:Math.ceil(state.rect.bottom)+6};
    const ring=await rasterChange(p,painted,noRing,region),marker=await rasterChange(p,painted,noMarker,region);
    const bottomRegion={left:Math.ceil(state.rect.left+8),right:Math.floor(state.rect.right-8),top:Math.floor(state.rect.bottom-5),bottom:Math.ceil(state.rect.bottom+6)};

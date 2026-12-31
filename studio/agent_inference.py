@@ -1114,7 +1114,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
           tools=(), delegate=False, modality="text", allow_external=True, check_id="", kind="ordinary",
           output_limit=1024, before_send=None, plan_digest=None, select_line=False, personal=None,
           goal="", replan=False, memory=None, previews=(), public_visuals=(), owner_control=False, dialogue=False, bind_context=False,
-          verify_source=None, mail_turn=None, peer_reply=False, input_origins=None, previous_requests=()):
+          verify_source=None, mail_turn=None, peer_reply=False, input_origins=None, previous_requests=(),
+          local_effect_source="work"):
     """Reserve once. Repeating a request, including after a crash, only returns its receipt.
 
     A signed personal source verifier must confirm current evidence after
@@ -1145,7 +1146,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             raise ValueError("Choose a single tested local tool for this plan.")
     elif select_line:
         raise ValueError("Choose a local tool before selecting its input.")
-    request = [prompt, options, kind, check_id, output_limit]
+    request = [prompt, options, kind, check_id, output_limit, local_effect_source]
     if previous_requests:
         # Existing earlier receipt identities, not a saved or projected prompt.
         # A replay keeps the same request even if local memory has since changed.
@@ -1703,7 +1704,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 db.execute("SAVEPOINT local_reminder")
                 try:
                     agent_reminders.settle(db,actor,reminder_generation,request_id,request_id,call["id"],
-                        call["name"],call["arguments"],now=now+elapsed//1000,source="work",origins={})
+                        call["name"],call["arguments"],now=now+elapsed//1000,source=local_effect_source,origins={})
                 except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
                     db.execute("ROLLBACK TO local_reminder")
                 finally:
@@ -1735,7 +1736,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 else:
                     result=agent_notepad.write(db,actor,note_call["arguments"],now=at)
                     agent_local_effects.record(db,actor,request_id,note_call["id"],agent_notepad.NAME,result,
-                        at=at,source="work",origins={})
+                        at=at,source=local_effect_source,origins={})
             except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
                 db.execute("ROLLBACK TO local_notepad")
             finally:

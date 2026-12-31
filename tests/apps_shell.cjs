@@ -7223,3 +7223,51 @@ test(`Full Apps catalog exact installation source paint ${width} ${scale} ${dir}
  for(const r of records){assert.ok(r.initial.glyphs.length===[...r.exact].filter(c=>!/\s/.test(c)).length&&r.initial.glyphs.every(g=>g.width>0&&g.height>0));assert.equal(r.suffixSeen,r.suffix.length,"Exact installation suffix must be fully readable and painted");assert.equal(r.seen.length,r.initial.glyphs.length,"Full source and enabled status must be readable and painted");assert.ok(r.overflow<=1);assert.equal(r.descriptionClamp,"3");assert.ok(r.descriptionClipped,"The long description stays a bounded preview");}
  assert.ok(requests.length&&requests.every(d=>d.action==="catalog"));assert.deepEqual(writes,[]);
 });
+
+for(const [role,width] of [["owner",320],["participant",1320]])for(const outcome of ["lost","saved","draft"])
+test("Inline poll retry survives a peer tally · "+role+" "+width+" "+outcome,async t=>{
+  const {p,dm,card,channel,writes}=await mount(t,{role,width});
+  if(role==="owner")await dm();
+  const row=p.locator((role==="owner"?"#messages":".ph-main .ph-feed")+' [data-message="39"]');
+  const choices=row.locator(".ap-choice"),retry=row.getByRole("button",{name:"Retry same vote"});
+  const draft=p.locator(role==="owner"?"#draft":".ph-main .ph-compose textarea");
+  const votes=[],held=Promise.withResolvers(),started=Promise.withResolvers();
+  t.after(()=>held.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="vote")return route.fallback();
+    votes.push(body);
+    if(votes.length===1)return route.abort();
+    started.resolve();
+    await held.promise;
+    if(outcome!=="saved")return route.abort();
+    // This ACK predates the other person's vote. Keep the fresher total.
+    const item={...card,counts:[1,1],choice:0,stamp:"s2",updated:card.updated-1};
+    Object.assign(card,{counts:[5,3],choice:0,stamp:"s2"});
+    return route.fulfill({json:{item}});
+  });
+  await choices.first().press("Enter");
+  await retry.waitFor();await retry.focus();await retry.scrollIntoViewIfNeeded();
+  await p.keyboard.press("Enter");await started.promise;
+  const notice=row.getByText("Saving vote…",{exact:true});
+  await notice.waitFor();
+  const active=el=>el.evaluate(e=>document.activeElement===e);
+  assert.ok(await active(notice));
+  if(outcome==="draft"){
+    await draft.fill("Keep this draft");await draft.evaluate(e=>e.setSelectionRange(2,7,"backward"));
+  }
+  card.counts=[4,3];card.updated++;channel.app_revision++;
+  await p.clock.fastForward(6000);
+  await row.locator(".ap-choice strong").filter({hasText:/^4$/}).waitFor();
+  const pending=await active(outcome==="draft"?draft:notice);
+  held.resolve();
+  if(outcome==="saved")await row.locator('.ap-choice[aria-pressed="true"]').waitFor();
+  else await retry.waitFor();
+  const target=outcome==="draft"?draft:outcome==="saved"?choices.first():retry;
+  const resumed=await active(target);
+  assert.deepEqual({pending,resumed},{pending:true,resumed:true});
+  assert.deepEqual(await row.locator(".ap-choice strong").allTextContents(),outcome==="saved"?["5","3"]:["4","3"]);
+  if(outcome==="draft")assert.deepEqual(await draft.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),["Keep this draft",2,7,"backward"]);
+  assert.equal(votes.length,2);assert.deepEqual(votes[1],votes[0]);assert.equal(votes[0].choice,0);
+  assert.deepEqual(writes,[]);
+});

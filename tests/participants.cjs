@@ -3650,6 +3650,52 @@ for(const width of [320,390,1280]){
   });
 }
 
+for(const width of [1180,1280])test("Participant public selected task distinguishes off-page from complete absence "+width,async t=>{
+  const p=await mount(t,width,"UTC");
+  await p.locator('.ph-list [data-anchor="tasks"]').press("Enter");
+  await p.evaluate(async()=>{
+    // A full public page ends at the numeric task ID that breaks the timestamp tie.
+    const tasks=Array.from({length:41},(_,i)=>({key:"peer:"+(41-i),title:"Public outcome "+(41-i),
+      updated:1800000000,state:"open",workers:[],links:[]}));
+    Object.assign(tasks[0],{state:"working",workers:["ana"],links:[{thread:"group:1",id:40}]});
+    Object.assign(fixture.info,{portrait:"",owner_portrait:""});
+    fixture.pages={first:{tasks:tasks.slice(0,40),before:"1800000000:2"},"1800000000:2":{tasks:tasks.slice(40)}};
+    await home.refresh();fixture.calls.length=0;
+  });
+  const main=p.locator(".ph-main"),side=p.locator(".ph-side");
+  const row=id=>main.locator('[data-anchor="task:peer:'+id+'"]');
+  const title=id=>side.getByText("Public outcome "+id,{exact:true});
+  const discussion=side.locator('[data-anchor="discussion:1:40"]');
+  const offPage=async()=>{
+    const note=side.getByText("This task is not on the current public tasks page.",{exact:true});
+    await note.waitFor();
+    assert.equal(await side.locator(".ph-title,.ph-link").count(),0);
+    assert.ok(await note.evaluate(e=>{
+      const r=e.getBoundingClientRect();return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    }));
+  };
+  await row(41).press("Enter");await title(41).waitFor();await discussion.waitFor();
+  assert.ok(await main.isVisible()&&await side.isVisible());
+  await button(main,"Older tasks").press("Enter");await row(1).waitFor();await offPage();
+  await button(main,"Newer tasks").press("Enter");await title(41).waitFor();await discussion.waitFor();
+  await button(side,"Back").press("Enter");
+  assert.ok(await row(41).evaluate(el=>el===document.activeElement));
+
+  await button(main,"Older tasks").press("Enter");await row(1).press("Enter");await title(1).waitFor();
+  await button(main,"Newer tasks").press("Enter");await row(41).waitFor();await offPage();
+  // Withdraw only the older task. The same 40 rows now form the complete list.
+  await p.evaluate(async()=>{
+    fixture.pages={first:{tasks:fixture.pages.first.tasks}};
+    await home.refresh();
+  });
+  await side.getByText("This item is no longer available.",{exact:true}).waitFor();
+  await button(side,"Back").press("Enter");
+  assert.ok(await main.getByRole("heading",{name:"Tasks",exact:true}).evaluate(el=>el===document.activeElement));
+  const calls=await p.evaluate(()=>fixture.calls),older="&before=1800000000%3A2";
+  assert.ok(calls.every(c=>c.op==="channel-list"&&c.body==null));
+  assert.deepEqual(calls.map(c=>c.query),[older,"",older,"",""]);
+});
+
 
 // Passive directory and public task metadata only. Never activate a channel,
 // member, task card, send, download or preview operation under test.

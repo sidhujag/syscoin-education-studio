@@ -62,7 +62,7 @@
 .apps-chooser .apps-found>small{display:block;padding:11px}
 .apps-chooser .apps-found>*{scroll-margin-block:3px}
 .apps-chooser .apps-result{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 10px}
-.apps-chooser .apps-result .apps-letter{grid-row:span 2;display:grid;place-items:center;width:max-content;min-width:max(34px,1.75em);aspect-ratio:1;
+.apps-chooser .apps-result .apps-letter{grid-row:span 2;display:grid;place-items:center;width:max-content;min-width:max(34px,1.75em);max-width:max(34px,1.75em);aspect-ratio:1;
  background:#224b3b;color:#92eac0;border-radius:10px;font-size:16px;font-weight:650}
 .apps-chooser .apps-result>*{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .apps-chooser .apps-result strong{font-weight:580;white-space:normal;overflow-wrap:anywhere}

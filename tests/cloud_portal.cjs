@@ -60993,3 +60993,103 @@ test(`Knowledge copy normal receipt and newer focus ${width}`,async t=>{
   assert.ok(await close.evaluate(e=>document.activeElement===e));assert.equal(await feedback.getByRole("textbox",{name:"Reference text"}).inputValue(),item.citation);
   assert.deepEqual(await p.evaluate(()=>kbCopyCalls),[item.citation,item.citation]);assert.deepEqual(posts,[]);
 });
+
+// Exact nonempty owner Tasks board, with ordinary pre-existing read-only synthetic task.
+// Scroll each native visible aperture, not an assumed full card at enlarged sizes.
+for(const [width,height,scale,dir] of [[568,118,3,"ltr"],[568,118,3,"rtl"],[320,180,3,"ltr"],[320,180,3,"rtl"],[568,118,1,"ltr"],[568,240,2,"rtl"],[320,640,3,"ltr"],[320,640,1,"rtl"]])
+test(`Chats Tasks board reader severe aperture ${width} ${height} ${scale} ${dir}`,async t=>{
+  const {p,start,reads,posts}=await chatDesk(t,1180,{nativeClock:true,wheel:true});
+  await start();await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  await p.locator("#rail-tasks").press("Enter");
+  const board=p.locator("#rail-board"),root=await board.elementHandle(),title=board.locator(".task-card>strong");
+  await title.waitFor();assert.equal(await title.textContent(),"Check the wallet upgrade");
+  const field=board.getByRole("searchbox");await field.focus();
+  const exactField=await field.elementHandle();
+  if(scale!==1)await p.evaluate(scale=>{
+    const d=document.querySelector("#detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement);
+    const sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
+    els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+  },scale);
+  await p.setViewportSize({width,height});await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  await p.waitForFunction(()=>document.querySelector("#detail").classList.contains("board-only")&&document.querySelector("#chat-rail").hidden);
+  assert.ok(await root.evaluate(el=>el.isConnected&&el===document.querySelector("#rail-board")));
+  assert.ok(await exactField.evaluate(el=>el.isConnected&&el===document.activeElement));
+  const sample=()=>title.evaluate(e=>{
+    const board=e.closest("#rail-board"),start=board.closest("#rail-start"),dialog=start.closest("dialog"),n=e.firstChild;
+    const clip=el=>{const r=el.getBoundingClientRect();return {top:r.top+el.clientTop,bottom:r.top+el.clientTop+el.clientHeight,left:r.left+el.clientLeft,right:r.left+el.clientLeft+el.clientWidth}};
+    const bounds=[clip(board),clip(start),clip(dialog),{top:0,bottom:innerHeight,left:0,right:innerWidth}];
+    const c={top:Math.max(...bounds.map(b=>b.top)),bottom:Math.min(...bounds.map(b=>b.bottom)),left:Math.max(...bounds.map(b=>b.left)),right:Math.min(...bounds.map(b=>b.right))};
+    const glyphs=[];for(const m of n.data.matchAll(/\S/gu)){const q=new Range();q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const r=q.getBoundingClientRect(),hit=e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));glyphs.push({i:m.index,text:m[0],h:r.height,w:r.width,top:r.top,bottom:r.bottom,hit,full:r.width>0&&r.height>0&&r.top>=c.top-.5&&r.bottom<=c.bottom+.5&&r.left>=c.left-.5&&r.right<=c.right+.5&&hit});}
+    return {board:board.getBoundingClientRect().toJSON(),start:start.getBoundingClientRect().toJSON(),header:start.querySelector(":scope>.row").getBoundingClientRect().toJSON(),clip:c,client:board.clientHeight,inner:board.scrollTop,innerMax:board.scrollHeight-board.clientHeight,outer:start.scrollTop,outerMax:start.scrollHeight-start.clientHeight,glyphs,focus:document.activeElement?.outerHTML.slice(0,150)};
+  });
+  const initial=await sample(),seen=new Set(),steps=[];
+  const wheel=async(x,y,delta,prior)=>{
+    await p.evaluate(()=>{
+      const outer=document.querySelector("#rail-start"),inner=document.querySelector("#rail-board"),events={wheel:[],end:[]};
+      const wheel=e=>events.wheel.push({trusted:e.isTrusted,delta:e.deltaY});
+      const end=e=>events.end.push({trusted:e.isTrusted,id:e.currentTarget.id,y:e.currentTarget.scrollTop,wheels:events.wheel.length});
+      outer.addEventListener("wheel",wheel,{capture:true,passive:true});
+      for(const port of [outer,inner])port.addEventListener("scrollend",end,{passive:true});
+      window.boardWheel={events,stop:()=>{outer.removeEventListener("wheel",wheel,true);for(const port of [outer,inner])port.removeEventListener("scrollend",end);}};
+    });
+    try{
+      await p.mouse.move(x,y);await p.mouse.wheel(0,delta);
+      await p.waitForFunction(delta=>boardWheel.events.wheel.some(e=>e.trusted&&e.delta===delta),delta);
+      await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r)))));
+      const next=await sample(),changed=[];
+      if(next.inner!==prior.inner)changed.push("rail-board");
+      if(next.outer!==prior.outer)changed.push("rail-start");
+      if(changed.length)await p.waitForFunction(ids=>ids.every(id=>boardWheel.events.end.some(e=>e.trusted&&e.id===id&&e.wheels>0&&e.y===document.getElementById(id).scrollTop)),changed,{timeout:3000});
+      return await sample();
+    }finally{await p.evaluate(()=>boardWheel.stop());}
+  };
+  const record=s=>{for(const g of s.glyphs)if(g.full)seen.add(g.i);steps.push({inner:s.inner,outer:s.outer,clip:s.clip,glyphs:s.glyphs.filter(g=>g.full).map(g=>g.i)});};
+  let s=initial;record(s);
+  // The real header may occupy the whole first viewport. Wheel on its
+  // exposed portion before entering the nested task reader.
+  if(s.clip.bottom-s.clip.top<Math.min(s.client,height)-1){
+    const delta=Math.max(0,Math.min(s.outerMax-s.outer,Math.ceil(s.board.top)));
+    if(delta>0){
+      s=await wheel(width/2,Math.max(2,Math.min(height-2,s.header.top+Math.min(height,s.header.height)/2)),delta,s);record(s);
+    }
+  }
+  // Genuine wheel into the pane can expose text within the local reader or
+  // its containing board. Sample all reachable offsets in small increments.
+  let stalled=0;for(let i=0;i<180&&seen.size<initial.glyphs.length&&stalled<3;i++){
+    const aperture=s.clip.bottom-s.clip.top, x=(s.clip.left+s.clip.right)/2;
+    const y=aperture>2?(s.clip.top+s.clip.bottom)/2:Math.max(2,Math.min(height-2,s.header.bottom-2));
+    const move=aperture>2?Math.max(4,Math.min(25,Math.floor(aperture/3))):20;
+    // Start at current native position, sweep up first if the search focus
+    // parked the reader below its original position, then down.
+    const delta=i===0&&s.inner>0?-10000:move;
+    const next=await wheel(Math.max(2,Math.min(width-2,x)),Math.max(2,Math.min(height-2,y)),delta,s);record(next);stalled=next.inner===s.inner&&next.outer===s.outer?stalled+1:0;s=next;
+  }
+  // A genuine user wheel parks the field while reading. Rotation keeps
+  // the exact task-browser root and field; native clamping is allowed.
+  if(scale===3&&height<200&&seen.size===initial.glyphs.length){
+    assert.ok(await exactField.evaluate(el=>el.isConnected&&el===document.activeElement));
+    for(const dimensions of [{width,height:640},{width,height}]){
+      await resizeViewport(p,dimensions.width,dimensions.height);
+      assert.ok(await root.evaluate(el=>el.isConnected&&el===document.querySelector("#rail-board")));
+      assert.ok(await exactField.evaluate(el=>el.isConnected&&el===document.activeElement));
+      assert.equal(await title.textContent(),"Check the wallet upgrade");
+    }
+  }
+  const back=p.locator("#rail-back");
+  const control=l=>l.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),a=elementPlacement(e),r=a.rect;return {focus:e===document.activeElement,full:a.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r.toJSON(),clip:a.clip};});
+  // Keyboard return, never activate the task card. Back and Close are
+  // ordinary navigation only and never submit anything.
+  const keyboardTo=async target=>{
+    for(let i=0;i<12&&!(await target.evaluate(el=>el===document.activeElement));i++)await nextAction(p,true);
+    assert.ok(await target.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+  };
+  await keyboardTo(back);const backState=await control(back);
+  await p.keyboard.press("Enter");await p.waitForSelector("#rail-search");
+  const close=p.locator("#rail-close");await keyboardTo(close);const closeState=await control(close);
+  await p.keyboard.press("Enter");await p.waitForSelector("#detail:not([open])",{state:"attached"});
+  console.log("CHAT_TASK_BOARD_APERTURE",JSON.stringify({width,height,scale,dir,initial,seen:[...seen],total:initial.glyphs.length,last:s,steps,backState,closeState}));
+  assert.ok(initial.glyphs.length>0&&initial.glyphs.every(g=>g.w>0&&g.h>0));
+  assert.equal(seen.size,initial.glyphs.length,"Every authored task title glyph must have a fully visible, physically hittable reading position");
+  assert.ok(backState.focus&&backState.full&&backState.hit&&closeState.focus&&closeState.full&&closeState.hit,JSON.stringify({backState,closeState}));
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});

@@ -5,7 +5,7 @@ from psycopg import errors
 
 from studio import (org_store, org_roster, org_knowledge, org_projects, org_readers,
                     org_lineage, org_chat, org_growth,
-                    org_inboxes, org_decisions, org_work, org_delivery, pg_workspace)
+                    cloud_calendar, org_decisions, org_work, org_delivery, pg_workspace)
 from tests.native_pg_fixture import native_workspace
 
 
@@ -82,14 +82,12 @@ class ProjectSpine(TestCase):
         with self.workspace.org_database(write=True) as db:
             first=self.member(db,"Nia")
             second=self.member(db,"İpek")
-            db.execute("INSERT INTO org_mail_pool(provider,revision,enabled) VALUES('agentmail',1,2)")
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at,next_at)
-                VALUES(%s,'email','agentmail','a','Mailbox@example.invalid','fixture',100,220)""",(first["id"],))
-            self.assertEqual(org_inboxes.health(db,101),{"linked":1,"attention":0,"recent":1})
-            self.assertEqual(org_inboxes._email_state(db,first["id"])["state"],"personal")
-            self.assertEqual(org_inboxes._email_state(db,second["id"])["state"],"unassigned")
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
+                VALUES(%s,'email','agentmail','a','Mailbox@example.invalid',100)""",(first["id"],))
+            contacts={first["id"]:"mailbox@example.invalid"}
+            self.assertEqual(cloud_calendar.contacts(db),contacts)
             with self.assertRaises(errors.UniqueViolation):
                 with db.transaction():
-                    db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref)
-                        VALUES(%s,'email','agentmail','b','mailbox@example.invalid','fixture')""",(second["id"],))
-            self.assertEqual(org_inboxes.health(db,101)["linked"],1)
+                    db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle)
+                        VALUES(%s,'email','agentmail','b','mailbox@example.invalid')""",(second["id"],))
+            self.assertEqual(cloud_calendar.contacts(db),contacts)

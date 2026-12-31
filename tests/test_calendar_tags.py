@@ -299,8 +299,8 @@ class CalendarTags(TestCase):
             # An unrelated current mailbox can make this selected proof ambiguous.
             # Neither the prior cached invitation nor the previous tag can revive.
             db.execute("SAVEPOINT conflicting_mailbox")
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(%s,'email','agentmail','synthetic-duplicate',%s,'fake',%s)""",
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
+                VALUES(%s,'email','agentmail','synthetic-duplicate',%s,%s)""",
                 (ACTOR,verified.GUEST.upper(),self.team.now))
             self.assertIsNone(self.reader.member(db,actor,self.team.now))
             self.assertIsNone(self.reader.member(db,ACTOR,self.team.now))

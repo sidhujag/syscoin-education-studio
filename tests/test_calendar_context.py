@@ -55,7 +55,7 @@ class Calendar(TestCase):
             f.update("UPDATE org_accounts SET issue='Recheck' WHERE member_id=%s",actor)
         elif change=="disconnect":
             # Simulate loss of the account binding during a live call.
-            f.update("UPDATE org_accounts SET key_ref='',issue='Disconnected' WHERE member_id=%s",actor)
+            f.update("UPDATE org_accounts SET issue='Disconnected' WHERE member_id=%s",actor)
         else:
             # A retained alias had lost its verification across an earlier
             # revision. Seed that metadata; no ordinary provider is called.

@@ -24,8 +24,8 @@ class Attendance(TestCase):
         self.service=f.service
         self.events={a:event(a,f.now) for a in (self.actor,self.peer)}
         with self.db(True) as db:
-            db.executemany("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-               VALUES(%s,'email','agentmail',%s,%s,'test',%s)""",[(a,a,i.address,f.now) for a,i in self.events.items()])
+            db.executemany("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
+               VALUES(%s,'email','agentmail',%s,%s,%s)""",[(a,a,i.address,f.now) for a,i in self.events.items()])
         self.sync()
 
     def db(self, write=False):

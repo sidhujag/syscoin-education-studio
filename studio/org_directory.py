@@ -2,7 +2,7 @@
 import re
 
 from .client_dialogue import JUDGMENT
-from . import org_inboxes, org_projects, org_readers, org_roster, org_store as store
+from . import org_projects, org_readers, org_roster, org_store as store
 
 
 GUIDANCE = """
@@ -126,41 +126,6 @@ def chart(db, query="", *, mentions=False):
             **({"partial":True,"mentions":True} if mentions else {})}
 
 
-def email(db, actor):
-    # Use the portal/Calendar eligibility check. Never expose an account ID, key or another address.
-    from . import cloud_calendar
-    address=cloud_calendar.contacts(db).get(actor)
-    if address:
-        return {"state":"verified","address":address}
-    row=org_inboxes._email_state(db,actor)
-    if row["linked"]:
-        return {"state":"linked but unverified"}
-    return {"state":"no linked inbox","setup":row["state"],"connected_providers":[]}
-
-
-def current(db,context):
-    """Fence only roster information actually available in this turn."""
-    who=context["you"]
-    actor=who["id"]
-    if "management_chain" in who and any(who.get(k)!=v for k,v in position(db,actor).items()):
-        return False
-    if "email" in who and who["email"]!=email(db,actor):
-        return False
-    if "organization" in who and who["organization"]!=overview(db):
-        return False
-    if chart_used:=context.get("org_chart"):
-        return chart_used==chart(db,topic(context),mentions=chart_used.get("mentions",False))
-    return True
-
-
-def topic(context):
-    if request:=context.get("group_request"):
-        return " ".join(p["body"] for g in context["group_chats"] for p in g["posts"]
-                        if p["id"] in request["posts"] and p.get("body"))
-    return " ".join(m["body"] for m in context["messages"] if m.get("sender")=="owner"
-                    and m.get("body") and m.get("kind") in ("message","decision"))
-
-
 def work(db,who,now,query="",*,recent=False):
     """Only summaries of active responsibilities and explicitly named records, never their contents."""
     from . import org_delivery
@@ -197,5 +162,5 @@ def private(db, who, now, query=""):
     waiting=list(db.execute("""SELECT id,title FROM org_events WHERE peer_id=%s AND unread=1
         AND kind IN ('handoff','coach') ORDER BY id LIMIT 5""",(actor,)))
     pending=[r["title"] for r in waiting if org_readers.visible(who,r["title"])]
-    return dict(email=email(db,actor),org_chart=chart(db,query),pending_handoffs=pending,
+    return dict(org_chart=chart(db,query),pending_handoffs=pending,
                 **work(db,who,now,query,recent=True))

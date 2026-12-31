@@ -79,12 +79,11 @@ class Outbound(TestCase):
         # Current shared tables contain only their existing coordination data;
         # the actor's provider parser and send must not create central mail.
         with store.database(workspace) as db:
-            for table in ("org_mail_contacts", "org_mail_outbox"):
+            for table in ("org_mail_contacts", "org_mail_outbox", "org_mail_pool",
+                          "org_mail_requests", "org_notifications"):
                 self.assertFalse(db.table_exists(table))
-            self.assertFalse(db.execute("SELECT 1 FROM org_mail_pool WHERE provider='agentmail'").fetchone())
             return {table: sorted(map(tuple, db.execute("SELECT * FROM " + table)), key=repr)
-                    for table in ("org_events", "org_notes", "org_mail_pool", "org_accounts",
-                                  "org_mail_requests", "org_notifications")}
+                    for table in ("org_events", "org_notes", "org_accounts")}
 
     def test_agent_inquiry_reopens_privately_and_replies_only_to_original_author(self):
         workspace = self.enterContext(native_workspace("demo", now=NOW-10))

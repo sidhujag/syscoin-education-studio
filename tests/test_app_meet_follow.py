@@ -26,8 +26,8 @@ class DepartureFollow(TestCase):
             self.assertTrue(agent_arrival.voice(agent, w.transport, enabled=True)["enabled"])
             invite = event(actor, w.now)
             with w.db(write=True) as db:
-                db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                    VALUES(%s,'email','agentmail',%s,%s,'fixture',%s)""", (actor, actor, invite.address, w.now))
+                db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
+                    VALUES(%s,'email','agentmail',%s,%s,%s)""", (actor, actor, invite.address, w.now))
 
             def unresolved(visit):
                 # A named participant was admitted, but its departure was not

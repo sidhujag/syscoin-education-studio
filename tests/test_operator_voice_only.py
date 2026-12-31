@@ -168,8 +168,8 @@ class OperatorOnly(TestCase):
         invite=cloud_calendar.Invitation(ACTOR,"room","https://meet.google.com/abc-defg-hij",
                     self.now-30,self.now+900,"coordinator@example.invalid")
         with self.db() as db:
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-               VALUES(%s,'email','agentmail',%s,%s,'fixture',%s)""",(ACTOR,ACTOR,invite.address,self.now))
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
+               VALUES(%s,'email','agentmail',%s,%s,%s)""",(ACTOR,ACTOR,invite.address,self.now))
         opened=[];leaves=[]
         class Peer:
             async def send(self,frame):

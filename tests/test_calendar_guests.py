@@ -179,8 +179,8 @@ class CalendarGuests(TestCase):
         self.assertFalse(self.poll(base, dict(base, id="same-time")))
         _, actor = self.applicant()
         with self.team.db(True) as db:
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(%s,'email','agentmail','test',%s,'fake',%s)""", (actor, mail.ADDRESS.upper(), fixture.NOW))
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
+                VALUES(%s,'email','agentmail','test',%s,%s)""", (actor, mail.ADDRESS.upper(), fixture.NOW))
         self.assertFalse(self.poll(event(mail.ADDRESS, GUEST)))
         self.assertRaises(store.Conflict, self.verify, invite)
 
@@ -212,8 +212,8 @@ class CalendarGuests(TestCase):
         self.calendar.workspace=t.path
         with t.db(True) as db:
             mail.active(db, t.now)
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES('engineering','email','agentmail','test',%s,'fake',%s)""", (GUEST, t.now))
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
+                VALUES('engineering','email','agentmail','test',%s,%s)""", (GUEST, t.now))
         t.api(mail.action(email=mail.ADDRESS))
         agent_email_invite.request(t.agent, t.code(), t.send)
         t.join(t.code())

@@ -110,8 +110,8 @@ class Stream(IsolatedAsyncioTestCase):
         self.invite=self.invites["coordinator"]
         with store.database(self.service.swarm.db_path,write=True) as db:
             db.executemany("""INSERT INTO org_accounts
-                (member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(%s,'email','agentmail',%s,%s,'agentmail',%s)""",
+                (member_id,channel,provider,account_id,handle,checked_at)
+                VALUES(%s,'email','agentmail',%s,%s,%s)""",
                 [(actor,actor,email,f.now) for actor,email in self.names.items()])
         self.frames=[]
         self.errors=[]
@@ -134,8 +134,8 @@ class Stream(IsolatedAsyncioTestCase):
         self.assertEqual(calendar.poll(now),{})
         with store.database(calendar.workspace,write=True) as db:
             db.executemany("""INSERT INTO org_accounts
-                (member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(%s,'email','agentmail',%s,%s,'agentmail',%s)""",[
+                (member_id,channel,provider,account_id,handle,checked_at)
+                VALUES(%s,'email','agentmail',%s,%s,%s)""",[
                      (self.marketing,"one","ethel@example.invalid",now),
                      (self.engineer,"two","engineering@example.invalid",None)])
         self.assertEqual(set(calendar.poll(now+20)),{self.marketing})

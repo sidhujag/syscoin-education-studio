@@ -31,8 +31,8 @@ class InvitationCheck(TestCase):
         self.deploy("dpl_one")
         with store.database(f.owner.swarm.db_path, write=True) as db:
             db.executemany("""INSERT INTO org_accounts
-                (member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(%s,'email','agentmail',%s,%s,'fixture',%s)""",
+                (member_id,channel,provider,account_id,handle,checked_at)
+                VALUES(%s,'email','agentmail',%s,%s,%s)""",
                 [(f.members[key],key,key+"@example.org",f.now) for key in ("engineering","coordinator")])
 
     def deploy(self, deployment):

@@ -220,8 +220,8 @@ class Linked(IsolatedAsyncioTestCase):
         self.service.calendar_reader=Obj(owner=fixtures.OWNER,reader="only-reader",provider="wif")
         self.service.config.owner=fixtures.OWNER
         with self.f.db(True) as db:
-            db.executemany("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-              VALUES(%s,'email','agentmail',%s,%s,'fake',%s)""",[(actor,actor,fixtures.guest(actor)["email"],team.now)
+            db.executemany("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
+              VALUES(%s,'email','agentmail',%s,%s,%s)""",[(actor,actor,fixtures.guest(actor)["email"],team.now)
                 for actor in (self.member,self.other)])
         self.status=[]
         self.service.calendar_checked=Mock()
@@ -358,8 +358,8 @@ class Linked(IsolatedAsyncioTestCase):
         from urllib.parse import parse_qs
         self.capacity=2
         with self.f.db(True) as db:
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                        VALUES(%s,'email','agentmail',%s,%s,'fake',%s)""",
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
+                        VALUES(%s,'email','agentmail',%s,%s,%s)""",
                        (self.third,self.third,fixtures.guest(self.third)["email"],self.f.now))
         self.page["items"][0]["attendees"].append(fixtures.guest(self.third))
         bots={}

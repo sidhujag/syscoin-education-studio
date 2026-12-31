@@ -3,11 +3,16 @@ const root=path.join(__dirname,"../portal"),source=fs.readFileSync(path.join(roo
 const start=source.indexOf("function drawBriefing(next){"),end=source.indexOf("\n}\nfor(const b of",start);assert.ok(start>=0&&end>start);
 const shared=import("data:text/javascript;base64,"+Buffer.from(ui).toString("base64"));
 async function fixture(){
- const {channelDisambiguators,channelTitle,identitySuffixes,line}=await shared;
+ const {channelDisambiguators,channelTitle,authoredDisplayName,identitySuffixes,line}=await shared;
  let made=0,rows=0,age="Now";const visits=[];
  class El{
   constructor(tag,cls="",value=""){this.tagName=tag;this.className=cls;this.own=String(value??"");this.children=[];this.dataset={};this.parent=null;this.hidden=false;this.scrollTop=0;this.id="";}
-  append(...nodes){for(const n of nodes){n.parent=this;this.children.push(n);}}
+  append(...nodes){
+   for(const value of nodes){
+    const n=typeof value==="string"?new El("#text","",value):value;
+    n.parent=this;this.children.push(n);
+   }
+  }
   prepend(value){this.own=value+this.own;}
   get firstChild(){return this.children[0];}
   get lastElementChild(){return this.children.at(-1);}
@@ -32,14 +37,14 @@ async function fixture(){
  for(const id of ["stale-filter","archived-filter","chat-back","chat-more","history-close","work-history-title"]){const el=fields[id]=new El("button");el.id=id;dialog.append(el);}
  const $=id=>fields[id];
  const node=(tag,cls,value)=>{made++;if(tag==="div"&&cls==="lineitem")rows++;return new El(tag,cls,value);};
- const build=Function("document","$","node","channelDisambiguators","channelTitle","identitySuffixes","line","elapsed","visit",`
+ const build=Function("document","$","node","channelDisambiguators","channelTitle","authoredDisplayName","identitySuffixes","line","elapsed","visit",`
    const historyRowMarks=new WeakMap();let historyProjection,briefing=null,view="history",chatPage=1,projectPage=1,maxChats=66,chatKind="",filterRemote=false,revealChats=false,focusHistory=null,returnHistory;
    const historyOpen=()=>true,coordinatorId=()=>"agent",roster=new Map(),threadTitle=row=>row.title,innerHeight=800;
    const conversation=()=>null,switchReason=()=>null,canLeaveChat=()=>true,closeHistory=()=>{},showConversation=visit,chat={focusComposer(){}},text=(id,v)=>$(id).textContent=v;
    const captureHistoryFocus=()=>{const dialog=$("chat-history"),focused=document.activeElement,rect=focused.getBoundingClientRect(),bounds=dialog.getBoundingClientRect();return {dialog,focused,rect,bounds,visible:true,restoreHistoryFocus:target=>target?.focus()};};
    ${source.slice(start,end+2)}
    return (threads,explicit=false)=>{if(explicit){briefing=null;revealChats=true;}drawBriefing({items:[],threads,more_threads:false});};`);
- const draw=build(document,$,node,channelDisambiguators,channelTitle,identitySuffixes,line,()=>ageRow(),row=>visits.push(row));
+ const draw=build(document,$,node,channelDisambiguators,channelTitle,authoredDisplayName,identitySuffixes,line,()=>ageRow(),row=>visits.push(row));
  function ageRow(){return age;}
  filterControl.focus();
  return {draw,list,document,filterControl,visits,counts:()=>({made,rows}),age:value=>age=value};
@@ -52,7 +57,7 @@ test("Passive History sibling change allocates only its changed row",async()=>{
  const f=await fixture(),items=heads();f.draw(items);const old=[...f.list.children],count=f.counts();
  old[30].focus();f.age("Later");items[41]={...items[41],preview:"Changed preview",last:9001};f.draw(items);
  const after=f.counts();console.log("HISTORY_ALLOCATIONS",{rows:after.rows-count.rows,nodes:after.made-count.made});
- assert.equal(after.rows-count.rows,1);assert.equal(after.made-count.made,5);
+ assert.equal(after.rows-count.rows,1);assert.equal(after.made-count.made,6); // Includes the isolated channel title.
  assert.equal(f.document.activeElement,old[30]);assert.equal(old[30].lastElementChild.textContent,"Later");
  for(let i=0;i<64;i++)assert.equal(f.list.children[i]===old[i],i!==41);
  f.list.children[41].onclick({detail:0});assert.equal(f.visits[0].preview,"Changed preview");
@@ -69,4 +74,18 @@ test("Changed focused row, explicit page restore and order retain original repla
  assert.notEqual(f.list.children[0],second[0]);assert.notEqual(f.list.children[1],second[1]);assert.equal(f.list.children[2],second[2]);
  const third=[...f.list.children];f.draw([items[1],items[0],items[2]],true);
  for(let i=0;i<3;i++)assert.notEqual(f.list.children[i],third[i]);
+});
+
+test("History displays the exact channel marker and opens the selected conversation",async()=>{
+ const f=await fixture(),rows=heads().slice(0,2).map(row=>({...row,title:"مرحبا!"}));
+ rows.push({thread:"pair:a:b",title:"Ana & Lee",created_at:1});
+ f.draw(rows);
+ for(const [i,identity] of ["Channel #64","Channel #63"].entries()){
+  const button=f.list.children[i],caption=button.firstChild.firstChild;
+  assert.equal(caption.textContent,"# مرحبا! · "+identity);
+  assert.equal(caption.firstChild.tagName,"bdi");
+  assert.equal(caption.lastElementChild.dir,"ltr");
+  button.onclick({detail:0});assert.deepEqual(f.visits[i],{...rows[i],identity});
+ }
+ assert.equal(f.list.children[2].firstChild.firstChild.textContent,"↔ Ana & Lee");
 });

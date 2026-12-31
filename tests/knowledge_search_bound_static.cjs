@@ -1,5 +1,6 @@
 // Detached native search field with the exact input validator and edit handler.
 // A local recorder stands in for the read; no application or network is mounted.
+const withReaderClientLeft=require("./support/reader_client_left.cjs");
 const {test,before,after}=require("node:test");
 const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
 const {chromium,webkit}=require("playwright-core");
@@ -14,7 +15,7 @@ function block(text,start,end){
 const trim=block(ui,"export function trimUnicodeWhitespace", "\n// Enter acts immediately").replace("export ","");
 const validation=block(source,"const searchText=()=>", "\n  const first=");
 const edit=block(source,"function editSearch(event)", "\n  const firstResult=");
-const placement=(block(ui,"export function elementPlacement(target){","\n}\n")+"\n}").replace("export ","");
+const placement=withReaderClientLeft(ui,(block(ui,"export function elementPlacement(target){","\n}\n")+"\n}").replace("export ",""));
 assert.ok(placement.startsWith("function elementPlacement(target){")&&!placement.includes("\nexport "));
 const reveal=block(source,"function revealSearch()","function toResults(");
 const useW=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;

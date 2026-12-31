@@ -1,4 +1,5 @@
 // Exact neutral Knowledge launcher/field and browser focus, no Studio session.
+const withReaderClientLeft=require("./support/reader_client_left.cjs");
 const {test,before,after}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
 const {chromium,webkit}=require("playwright-core"),portal=path.join(__dirname,"../portal");
 const read=name=>fs.readFileSync(path.join(portal,name),"utf8");
@@ -10,7 +11,7 @@ const opening=extract(knowledge,"  function show({kind:","  for(const [value,lab
   helper=extract(knowledge,"  function revealSearch()","  function toResults(",true),
   tab=extract(knowledge,"  // A fresh native Tab","  // A newer reader gesture",true),
   gestures=extract(knowledge,'  for(const type of ["wheel","touchstart","pointerdown"])','  search.onkeydown='),
-  placement=(extract(ui,"export function elementPlacement(target){","\n}\n")+"\n}").replace("export ","");
+  placement=withReaderClientLeft(ui,(extract(ui,"export function elementPlacement(target){","\n}\n")+"\n}").replace("export ",""));
 assert.ok(placement.startsWith("function elementPlacement(target){")&&!placement.includes("\nexport "));
 const W=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;
 before(async()=>{browser=await(W?webkit:chromium).launch(W?{}:{executablePath:process.env.CHROME_PATH});});

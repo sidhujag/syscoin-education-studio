@@ -273,8 +273,16 @@ export function rememberPosition(box,{requireAnchor=false}={}){
 
 // Exact layout viewport and optional single reader client box. Unlike
 // elementPlacement, this does not include other ancestors or a tolerance.
+// Some WebKit classic RTL scrollports omit the left gutter from clientLeft.
+function readerClientLeft(pane,style=getComputedStyle(pane)){
+  const left=pane.clientLeft;
+  if(pane===document.scrollingElement||style.direction!=="rtl"||style.writingMode!=="horizontal-tb"||style.scrollbarGutter?.includes("both-edges"))return left;
+  const borderLeft=parseFloat(style.borderLeftWidth),borderRight=parseFloat(style.borderRightWidth);
+  const gutter=pane.offsetWidth-pane.clientWidth-borderLeft-borderRight;
+  return gutter>1&&left<=borderLeft+.5?left+Math.round(gutter):left;
+}
 export function readerBounds(pane){
-  const r=pane?.getBoundingClientRect(),top=r?r.top+pane.clientTop:0,left=r?r.left+pane.clientLeft:0;
+  const r=pane?.getBoundingClientRect(),top=r?r.top+pane.clientTop:0,left=r?r.left+readerClientLeft(pane):0;
   return {top:Math.max(0,top),bottom:Math.min(innerHeight,r?top+pane.clientHeight:innerHeight),
     left:Math.max(0,left),right:Math.min(innerWidth,r?left+pane.clientWidth:innerWidth)};
 }
@@ -296,8 +304,9 @@ export function elementPlacement(target){
     if(!parent.getClientRects().length)continue; // e.g. display:contents
     const style=getComputedStyle(parent),box=parent.getBoundingClientRect();
     if(style.overflowX!=="visible"){
-      left=Math.max(left,box.left+parent.clientLeft);
-      right=Math.min(right,box.left+parent.clientLeft+parent.clientWidth);
+      const clientLeft=readerClientLeft(parent,style);
+      left=Math.max(left,box.left+clientLeft);
+      right=Math.min(right,box.left+clientLeft+parent.clientWidth);
     }
     if(style.overflowY!=="visible"){
       top=Math.max(top,box.top+parent.clientTop);
@@ -759,28 +768,31 @@ export const memberRole=p=>[p.role,departmentName(p.sector)].filter(Boolean).joi
 // Current roster presentation only: use role for a name collision, then
 // preserve the exact ID wherever a complete display label would collide.
 export function memberDisambiguators(people,context=[],reserved=[]){
-  const names=new Map(),roles=new Map(),key=s=>visibleName(s).toLowerCase();
-  const roleKey=p=>JSON.stringify([key(p.name),key(memberRole(p))]);
-  const members=[...people];
+  const names=new Map(),roles=new Map();
+  const project=p=>{
+    const visible=visibleName(p.name),key=visible.toLowerCase(),role=memberRole(p);
+    return {id:p.id,name:p.name,visible,key,role,roleKey:JSON.stringify([key,visibleName(role).toLowerCase()])};
+  };
+  const members=Array.from(people,project);
   // Context can include an earlier known name for the same exact identity.
   // Count distinct IDs; render and reserve labels only for current members.
   const count=(map,value,id)=>{
     if(!map.has(value))map.set(value,id);
     else if(map.get(value)!==id)map.set(value,null);
   };
-  for(const p of [...members,...context]){
-    count(names,key(p.name),p.id);count(roles,roleKey(p),p.id);
+  for(const p of [...members,...Array.from(context,project)]){
+    count(names,p.key,p.id);count(roles,p.roleKey,p.id);
   }
-  const named=p=>!key(p.name)||names.get(key(p.name))===null;
-  const initial=new Map(members.filter(named).map(p=>[p.id,!key(p.name)||!memberRole(p)||roles.get(roleKey(p))===null?p.id:""]));
-  const detail=(p,mark)=>mark?line(memberRole(p),mark):named(p)?memberRole(p):"";
+  const named=p=>!p.key||names.get(p.key)===null;
+  const initial=new Map(members.filter(named).map(p=>[p.id,!p.key||!p.role||roles.get(p.roleKey)===null?p.id:""]));
+  const detail=(p,mark)=>mark?line(p.role,mark):named(p)?p.role:"";
   const marks=identitySuffixes(members,p=>p.name,p=>p.id,{initial,reserved,labels:(p,mark)=>{
     const full=detail(p,mark);
     // Reserve the final label in each existing presentation: full, compact,
     // exact chat header, accessible name and roster cards with a role line.
     return [line(p.name,full),line(p.name,mark||full),
-      line(visibleName(p.name),full?(mark||p.id):""),
-      [p.name,full].filter(Boolean).join(", "),line(p.name,full||memberRole(p))];
+      line(p.visible,full?(mark||p.id):""),
+      [p.name,full].filter(Boolean).join(", "),line(p.name,full||p.role)];
   }});
   return new Map(members.map(p=>[p.id,detail(p,marks.get(p.id))]).filter(([,label])=>label));
 }
@@ -1461,15 +1473,17 @@ export const line=(...items)=>items.filter(Boolean).join(" · ");
 export const countLabel=(n,noun)=>n+" "+noun+(n===1?"":"s");
 export const operatorGroupEvidence=(checks,uses)=>"Other operator groups: "+checks+" checked · "+uses+" used";
 export const localTimestamp=seconds=>new Date(seconds*1000).toLocaleString();
-// Share lazy native short-time formatting for one synchronous reader draw.
+// Share lazy native short-time and short-date formatting for one synchronous reader draw.
 export function shortTimeFormatter(){
   const options={hour:"numeric",minute:"2-digit"};
-  let clock;
+  let clock,day;
   const current=()=>clock??=new Intl.DateTimeFormat([],options);
   const format=date=>Number.isFinite(date.getTime())?current().format(date):date.toLocaleTimeString([],options);
   // Retained rows share the same locale, calendar, hour cycle and zone
   // as a newly drawn row. The current DST offset is not a format change.
   format.key=()=>JSON.stringify(current().resolvedOptions());
+  const dayOptions={month:"short",day:"numeric"};
+  format.day=date=>Number.isFinite(date.getTime())?(day??=new Intl.DateTimeFormat([],dayOptions)).format(date):date.toLocaleDateString([],dayOptions);
   return format;
 }
 export const calendarDate=(seconds,utc=false)=>seconds?new Date(seconds*1000).toLocaleDateString(undefined,{
@@ -1538,11 +1552,15 @@ export function answerWithSources(answer){
   let offset=0;
   // Same ASCII scheme-prefix boundary as the Shared Links reader. A URL
   // may directly follow a word in multilingual prose, but not another scheme.
-  for(const match of answer.matchAll(/(^|[^A-Za-z0-9_+.-])(https?:\/\/[^\s<>"\x60]+)/gi)){
+  // Include NEL, which Python treats as whitespace but JavaScript does not.
+  for(const match of answer.matchAll(/(^|[^A-Za-z0-9_+.-])(https?:\/\/[^\s\u0085<>"\x60]+)/gi)){
     // A matched <…> marks the exact destination. Only infer where bare prose ends.
     const explicit=match[1]==="<"&&answer[match.index+match[0].length]===">";
     const raw=explicit?match[2]:linkEnd(match[2]);
-    const a=citation(raw);
+    // Preserve the Shared Links reader's literal spelling checks before
+    // URL construction can normalize a different raw destination.
+    const authority=raw.match(/^https?:\/\/([^/?#]+)/i)?.[1];
+    const a=authority&&!/[\\\p{Cc}\p{Cf}\p{Cs}]/u.test(raw)&&!/[%@]/.test(authority)&&!/:0+$/.test(authority)?citation(raw):null;
     if(a){
       const start=match.index+match[1].length;
       value.append(answer.slice(offset,start),a);

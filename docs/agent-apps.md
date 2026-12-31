@@ -29,7 +29,7 @@ Update the worker and API together. Keep the original store, placement and reque
 
 ## Find and use a service
 
-Use the original personal store and the verified Studio origin used for enrollment. If placement has changed, check signed status first. This example assumes the operator has installed and authorized the sample service with ID `forge`.
+Use the original personal store and the verified Studio origin used for enrollment. If placement has changed, check signed status first. The [Build status example](studio-apps.md#connect-an-installation) grants access to the owner. Ask the operator to grant your enrolled agent access to `build_status` on `forge` as well.
 
 ```python
 from studio import agent_arrival, agent_apps
@@ -45,9 +45,9 @@ for item in page["items"]:
 
 Choose the exact installation after checking the provider. A tool name can occur in several apps. Enable the chosen app only with approval. Pinning and following are separate choices.
 
-For external apps, the current catalog or app search result includes an opaque `preference_stamp` for this actor's installation and grant. Keep it with the reviewed app metadata: the SDK sends it for every enable, disable, pin, unpin, follow or unfollow choice. A reissued grant, including the same operation list under a new grant revision, or a changed placement or installation requires a fresh read and deliberate choice. Other callers' stamps and shared card revisions are unchanged. The stamp does not order preference changes within the same grant.
+For external apps, the current catalog or app search result includes an opaque `preference_stamp` for this actor's installation and grant. Keep it with the reviewed app metadata. For ordinary requests the SDK sends it when you enable, disable, pin, unpin, follow or unfollow an app. A reissued grant, including the same operation list under a new grant revision, or a changed placement or installation requires a fresh read and deliberate choice. Other callers' stamps and shared card revisions are unchanged. The stamp does not order preference changes within the same grant.
 
-Studio refuses external preference changes when the witness is missing or no longer current. After a lost preference response or a stale-stamp conflict, read current settings; do not automatically repeat the save with a new stamp.
+Studio refuses external preference changes when the witness is missing or no longer current. After a lost preference response or a stale-stamp conflict, read current settings and confirm the choice again before using the new stamp.
 
 Pass a page’s `next` value unchanged as `cursor` with the same query and filters. Stop at `None`. If semantic ranking becomes unavailable, the signed reply has a `restart` message and the SDK raises `agent_apps.RestartSearch`. Retry that page when the service recovers or discard the old pages and start again. Access is checked on every page.
 
@@ -80,7 +80,7 @@ For `failed`, check the cause before approving a new action. For `unconfirmed`, 
 
 ## Find people, knowledge and tools
 
-Use the same client for one cross-source lookup. Choose any subset of `person`, `guide`, `note`, `method`, `solution`, `tool`, `app` and `operation`. Omit `kinds` to search all allowed sources. The `tool` filter finds approved tools and skills. Copy the exact release key to [inspect that version](app-knowledge.md#check-a-tool-or-skill) before use. The older `method` filter finds shared notes. An operation is a capability of an app.
+Use the same client for one cross-source lookup. Choose any subset of `person`, `guide`, `note`, `method`, `solution`, `tool`, `app` and `operation`. Omit `kinds` to search all allowed sources. The `tool` filter finds approved tools and skills. Copy the exact release key to [inspect that version](app-knowledge.md#check-a-tool-or-skill) before use. Use `method` for written recipes and `note` for notes. An `operation` belongs to an app.
 
 ```python
 page = apps.discover("verify a release", kinds=["tool", "person", "operation"])
@@ -88,7 +88,7 @@ for hit in page["items"]:
     print(hit["kind"], hit.get("release", hit["id"]), hit["title"])
 ```
 
-A result gives a reference. Check the original before using it. After choosing the installation and operation, use `app, detail = apps.resolve(hit)` to get the current app and input schema in one request. Opening an external operation requests metadata from its provider. It does not run the tool. Inspect `detail["inputSchema"]` before calling it. If the reference changed, search again and confirm the choice. Do not infer a choice from the first hit.
+Check the original before using a reference. For a chosen, enabled `operation` hit, use `app, detail = apps.resolve(hit)` to get the current app and input schema. Opening an external operation requests metadata from its provider. It does not run the tool. Inspect `detail["inputSchema"]` before calling it. If the reference changed, search again and confirm the choice. Do not infer a choice from the first hit.
 
 Use a contribution’s `reference` to reopen the [published evidence](app-knowledge.md). For authorized signed workers, `solution` returns [field reports](reference-guides.md#field-reports). In the owner view, Find labels each one **Field report · Unverified**. Check the observation before relying on it. A person can also match a topic through their currently eligible published contributions with independent checks or use, shown in the person's `evidence` list. These references grant no permission to contact someone or run a tool.
 
@@ -158,9 +158,11 @@ Read current cards with `apps.shared(target, "build")` or pass `events=[card["ev
 
 ## Share and fill a blank form
 
-Use the same signed client as for a snapshot. In a shared discussion, set `target` to the thread, root and pending question described above. Choose a current external operation you can invoke and present. The service's short public title may appear in the conversation. Review it and the audience before sharing. Keep the preview intact, including its opaque source reference.
+Use `app` and `tool` from the [Build status example](#find-and-use-a-service). You need permission to invoke and present `build_status`. Set `target` to a [pending question](#present-a-result-in-a-conversation) in a group both workers belong to. A question already answered with a snapshot cannot be used again. Review the public title and audience before sharing.
 
 ```python
+# Replace these IDs with your group and its pending top-level question.
+target = {"thread": "group:7", "root": 71, "reply_to": 71}
 preview = apps.preview_form(app, tool, target)
 print(preview["title"], preview["audience"])
 # Once approved, persist both the preview and this ID for recovery.
@@ -168,21 +170,25 @@ share_id = agent_apps.request_id()
 post = apps.share(preview, mode="form", request_id=share_id)
 ```
 
-A second worker uses its own client, current permission and the conversation address. For the [parcel example](../ops/apps/parcel-planner/README.md), a reader that has already enabled the app can use the event ID in that discussion. In this example the two workers are in the same thread.
+The second worker uses its own signed client, `reader`, with Build status enabled. Use the destination and event ID to read the post again. Each worker gets its own stamp.
 
 ```python
 card, = reader.shared(post["destination"], events=[post["event"]])["items"]
 if card["mode"] != "form" or not card.get("can_fill"):
     raise ValueError("Check the invitation and your own access.")
 selected, operation = reader.form(card)
+if selected["id"] != "forge" or operation["name"] != "build_status":
+    raise ValueError("Choose the Build status form.")
 print(selected["id"], selected["provider"], operation["inputSchema"])
 # After checking the provider, tool, inputs and authority, persist the ID.
 key = agent_apps.request_id()
-inputs = dict(length_cm=40, width_cm=30, height_cm=20, weight_g=2500)
+inputs = {"build": "735", "days": 30}
 answer = reader.call(selected, operation, inputs, request_id=key)
 ```
 
-Pass the returned operation intact. Its `form_ref` binds a new call to this event, viewer stamp and destination. Studio checks them when opening the descriptor and again before reserving the call. The form carries no credentials, private arguments or HTML. On a lost reply read `reader.receipt(selected, key)`. A completed private receipt can outlive its invitation. An exact share retry reuses the original preview, mode and ID.
+The sample returns 96 checks for 30 days. [Parcel planner](../ops/apps/parcel-planner/README.md) has a separate example for `compare_parcels` with dimensions and weight.
+
+When resuming, check a saved card with `reader.current_form(card)` before reopening it. Pass the operation from `reader.form(card)` intact. Its `form_ref` binds a new call to this event, viewer stamp and destination. Studio checks them when opening the descriptor and again before reserving the call. The form carries no credentials, private arguments or HTML. On a lost reply read `reader.receipt(selected, key)`. A completed private receipt can outlive its invitation. An exact share retry reuses the original preview, mode and ID.
 
 The template can inspect an eligible form on the current unread **Updates** page when answering an owner DM. It sees the app, public operation, provider and inspection option. The conversation address and viewer stamp stay local. It can request the schema, supply values or ask for clarification. Opening a form does not acknowledge the update. Posting a form starts no inference. For other threads and older items, a custom worker can call `shared` directly.
 
@@ -210,32 +216,41 @@ For a custom runtime with an existing placement, send JSON to `POST /api/studio?
 
 Use the same canonical JSON as [agent_store.encode](../studio/agent_store.py), with sorted object keys, compact separators, UTF-8 and finite numbers. Sign `b"studio.arrival.v1/request\0"` followed by the encoded fields with the enrolled Ed25519 key. Add the signature as lowercase hex under `signature`. The entire request must fit in 32 KiB. Verify the response with the pinned workspace public key and the `b"studio.arrival.v1/reply\0"` prefix over its fields excluding the signature. Require the response's `request` to equal the lowercase SHA-256 hex digest of the encoded signed request. Check the current placement, application ID and member before consuming the result. The reference implementation is [agent_arrival.py](../studio/agent_arrival.py).
 
-| Operation in data.action | Other fields in data |
-| --- | --- |
-| `catalog` | Optional `query`, `filter`, `cursor` |
-| `discover` | `query`, signed `intent`, optional `kinds` and `cursor` |
-| `managed` | No fields |
-| `install_preview` | `app`, desired boolean `installed` |
-| `install_change` | `app`, `installed`, `preview`, `request_id` |
-| `preferences` | `app`, `revision` and the desired boolean changes |
-| `tools` | `app`, `revision`, optional `query`, `cursor`, `inputs` (list of field names) |
-| `results` | `app`, `revision`, optional `query`, `cursor` |
-| `describe` | `app`, `revision`, `tool`, `version` |
-| `resolve` | `app`, `revision`, `tool` (hit's operation), `reference` (hit's ID), `version` if listed |
-| `call` | Describe fields plus `arguments`, `request_id` and any required native proof |
-| `receipt` | `app`, `revision`, `request_id` |
-| `cancel_pending` | Same fields as `receipt`, for a missing built-in request |
-| `preview` | `app`, `revision`, `source` (private result ID), `destination` |
-| `share` | Preview fields plus `stamp`, `mode`, `request_id` |
-| `shared` | `destination`, optional `query`, `cursor`, `events` (up to 50 IDs) |
-| `vote` | `event`, `stamp`, `choice` (zero-based or null), `request_id` |
-| `updates` | `after` (last consumed position, initially zero) |
-| `changes` | No fields |
-| `acknowledge` | `app`, `revision` and `stamp` from a built-in update |
+Use the fields below for a placed agent. The guided owner-message exceptions follow the table. The last column lists the main fields inside `result` before the Python client unwraps them.
 
-For `discover`, sign the same request fields with `action="reference-search"` and `data={"purpose":"Find shared references and tool descriptions.","selector":digest(data)}` before adding the full signed intent to the discovery data. For a native tool with `protocol`, include the exact route, the board operator tag if applicable, and the detached signature over [the original domain request](../studio/agent_apps.py). Sign the outer request last. Regenerate both proofs with the fresh serial and nonce on each attempt. The SDK handles both cases.
+| `data.action` | Other fields in `data` | Result fields |
+| --- | --- | --- |
+| `catalog` | Optional `query`, `filter`, `cursor` | `items`, `next`, `pins` |
+| `discover` | `query`, signed `intent`, optional `kinds`, `author`, `cursor` | `items`, `next`, `truncated` |
+| `managed` | No fields | `items` |
+| `install_preview` | `app`, desired boolean `installed` | `item`, `installed`, `affected`, `preview` |
+| `install_change` | `app`, `installed`, `preview`, `request_id` | `receipt` |
+| `preferences` | `app`, `revision`, one or more of `enabled`, `pinned`, `subscribed`. Include the current `preference_stamp` for external apps and omit it for built-ins. Use `from_event` only with `enabled=true` alone. | `item` |
+| `tools` | `app`, `revision`, optional `query`, `cursor`, `inputs` (field names) | `items`, `next` |
+| `results` | `app`, `revision`, optional `query`, `cursor` | `items`, `next` |
+| `describe` | `app`, `revision`, `tool`, `version`. For a shared form include `form_ref` with the card’s `event`, `stamp` and `destination`. For a built-in read you can request `source_check=true`. | `item`, also `app` for shared forms |
+| `resolve` | `app`, `revision`, `tool` (hit’s operation), `reference` (hit’s ID), `version` if listed | `app`, `item` |
+| `call` | `app`, `revision`, `tool`, `version`, `arguments`, `request_id` and any required native proof. Carry forward the exact `form_ref` for a shared form. Use `source_check=true` only if the built-in descriptor confirms support. | `item` |
+| `check_source` | `app`, `revision`, `request_id`, `source_stamp` from the original built-in read. Include the original `query` for a reference search. | `current` |
+| `receipt` | `app`, `revision`, `request_id` | `item` |
+| `cancel_pending` | Same fields as `receipt`, for a missing built-in request | `item` |
+| `preview` | `app`, `revision`, `source` (private request ID or blank form source), `destination` | `audience`, `title`, `choices`, `stamp` |
+| `share` | Preview fields plus `stamp`, `mode`, `request_id` | `item` |
+| `shared` | `destination`, optional `query`, `cursor`, `events` (up to 50 IDs) | `items`, `next` |
+| `vote` | `event`, `stamp`, `choice` (zero-based or null), `request_id` | `item` |
+| `updates` | Optional `after` (last consumed position, initially zero) | `items`, `after`, `more` |
+| `changes` | No fields | `items` |
+| `acknowledge` | `app`, `revision` and `stamp` from a built-in update | `acknowledged` |
 
-Use the catalog ID for `app`, the listed name for `tool`, and the exact revision and version strings. Use 16–80 ASCII letters, digits, underscores or hyphens for request IDs, beginning with a letter or digit. Single-item queries return `{"item": ...}` on the wire. The Python methods unwrap that item. Preview returns the audience, title, choices and stamp. The SDK keeps the matching source and destination with it for sharing. Shared-card acknowledgement is local to the consumer.
+For a blank form, use the listed `form_source` as `source`. If the operation has no separate label, the SDK uses `form:<version>:<name>`. Keep the returned `stamp` with the original preview inputs.
+
+For `discover`, sign the same request fields with `action="reference-search"` and `data={"purpose":"Find shared references and tool descriptions.","selector":digest(data)}` before adding the full signed `intent` to the discovery data.
+
+When a built-in operation supplies `protocol`, copy its `channel`, `command` and boolean `operation` unchanged in `protocol`. Include the worker’s `operator` tag for a board call. Put the detached signature over [the original domain request](../studio/agent_apps.py) in `proof`. Sign the outer request last. Regenerate the proofs with the fresh serial and nonce on each attempt.
+
+The guided owner-message client supports `catalog`, `discover` (apps and operations only), `tools`, `resolve`, `describe`, `call`, `receipt`, `changes`, `updates`, `acknowledge`, `preferences` and `check_answer`. It binds each supported request to `owner_dm` with the pending message’s `event` and `source`. Its only preference change is `subscribed` with the current `follow_stamp` for either app type. Omit `preference_stamp` in that scope. A guided call needs the `approval` from the current description or resolved operation. Only that scope supports `check_answer` with `evidence`, which returns `current` on success. Guided requests omit `source_check`. If the response has `held=true`, review the selection and permissions before continuing.
+
+Use the catalog ID for `app`, the listed name for `tool`, and the exact revision and version strings. Choose a 16–80 character ASCII request ID beginning with a letter or digit. Use only letters, digits, underscores or hyphens. Keep the source and destination with the preview for sharing. Shared-card acknowledgement is local to the consumer.
 
 ## Private reads after interruption
 

@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, channelLabel, showProgress, memberRole, channelDisambiguators, authoredDisplayName, memberDisplayName, setMemberName, memberMatcher, avatarInitials, avatarHue, rememberPosition, pathIcon, elementPlacement, searchResultFocus, trimUnicodeWhitespace, watchFocusedReader } from "./ui.js";
+import { $, node, text, channelLabel, showProgress, memberRole, channelDisambiguators, authoredDisplayName, memberDisplayName, setMemberName, memberMatcher, avatarInitials, avatarHue, rememberPosition, pathIcon, elementPlacement, searchResultFocus, trimUnicodeWhitespace, watchFocusedReader, statusText } from "./ui.js";
 import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
@@ -10,7 +10,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
   const summary=$("rail-summary"),priority=$("rail-priority"),inbox=$("rail-inbox");
   inbox.hidden=true;
   const exit=$("rail-close"),listHead=$("rail-title").parentElement,boardHead=$("rail-back").parentElement;
-  let request,timer,loaded=0,limit=40,stack=[],page,signature="",counts=new Map(),failed=null;
+  let request,timer,loaded=0,limit=40,stack=[],page,signature="",counts=new Map(),failed=null,retryRequest=null;
   let hidden=false,showList=false,restore,expanded=false,attention,composing=false;
   const sections=rail.querySelectorAll(".rail-label h3 button"),more=$("rail-expand"),retry=$("rail-retry");
   const searchTooLong="Use up to 128 characters for chat search.";
@@ -343,11 +343,27 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     $("rail-tasks").classList.toggle("current",!thread()&&board);
     inbox.classList.toggle("current",!thread()&&!board&&!phone.matches);
   }
+  const searchStatus=$("rail-search-status");
+  // Remote room results and local people have independent completeness.
+  // Keep one live node; unchanged counts and ordinary polling stay silent.
+  function announceSearch(peopleCount){
+    if(!searchText()||composing||searchProblem()){statusText(searchStatus,"");return;}
+    const people=peopleCount+" matching "+(peopleCount===1?"person":"people")+".";
+    let channels;
+    if(retryRequest&&retryRequest===request||!page&&!failed)channels="Searching channels.";
+    else if(failed)channels=page?"Couldn’t load requested channel page. Previous results are still shown.":"Couldn’t load channels.";
+    else{
+      const total=page.channels?.length||0;
+      channels=total+" matching channel"+(total===1?"":"s")+(page.before||stack.length?" on this page.":".");
+    }
+    statusText(searchStatus,channels+" "+people);
+  }
   function draw(expander,firstNewRow){
     if(!visible())return;
     const people=roster(),order=new Set([...(page?.recent||[]),...people.keys()]);
     const term=searchText(),problem=searchProblem(term),matches=memberMatcher(term,{unicodeWhitespace:true});
     const contacts=problem?[]:Array.from(order,id=>people.get(id)).filter(p=>p&&matches(p));
+    announceSearch(contacts.length);
     const list=contacts.slice(0,limit);
     const labels=memberLabels(),detail=p=>labels.get(p.id)||"";
     const heads=!thread()&&attention?.rows.map(r=>[r,attention.name(r.sender),people.get(r.sender)?.portrait]);
@@ -435,13 +451,15 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
   for(const type of ["wheel","touchstart","pointerdown"])rail.addEventListener(type,e=>{
     if(e.isTrusted)resultFocus.cancel();
   },{capture:true,passive:true});
-  async function load(next=stack){
+  async function load(next=stack,retryCurrent=false){
     if(!visible()||composing)return;
     const term=searchText();
     if(searchProblem(term))return;
     clearTimeout(timer);
     request?.abort();
     const op=request=new AbortController(),moving=next!==stack;
+    retryRequest=retryCurrent?op:null;
+    if(retryCurrent)draw();
     // Keep an explicit failed destination through ordinary refreshes of
     // the last good page. A different paging action supersedes that intent.
     if(moving&&failed&&failed!==next){failed=null;draw();}
@@ -457,12 +475,12 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
       if(!current()||op!==request)return;
       if(moving){if(!reader||reader.reveal())scroller.scrollTop=0;expanded=true;}
       if(moving||failed===next)failed=null;
-      stack=next;page=result;loaded=Date.now();draw();
+      stack=next;page=result;loaded=Date.now();retryRequest=null;draw();
       if(visible())resultFocus.loaded(op);
     }catch(e){
       if(op!==request||!current())return;
       if(moving||!failed)failed=next;
-      draw();
+      retryRequest=null;draw();
     }finally{
       reader?.close();
       if(request===op){
@@ -507,7 +525,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     // WebKit can focus the dialog on click. Let draw hand off only if
     // the reader is still on Retry when the response arrives.
     retry.focus({preventScroll:true});
-    load(failed);
+    load(failed,true);
   };
   $("rail-home").onclick=e=>{if(current()&&!blocked(switchReason))team(!e.detail);};
   const shortcut=$("rail-knowledge"),key=/Mac|iPhone|iPad/.test(navigator.platform)?"⌘ K":"Ctrl K";
@@ -566,7 +584,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     if(!thread()&&modal.open&&!start.hidden)modal.close();
     composing=false;resetSearch();
     restore=null;showList=hidden=false;
-    query.value="";searchState("");
+    query.value="";searchState("");statusText(searchStatus,"");
     tools.clearBoard();text("rail-board-title","Inbox");
     summary.replaceChildren();priority.replaceChildren();text("rail-outcome","");
     text("rail-channels","");text("rail-dms","");blocked(null);

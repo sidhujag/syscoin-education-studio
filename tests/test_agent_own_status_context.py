@@ -264,9 +264,59 @@ class OwnStatus(TestCase):
                     self.assertEqual(record.get("excerpt",False),len(value.encode())>512)
                 if len(value.encode())>512:
                     start,end=label.split(" … ")
-                    self.assertTrue(start and end and value.startswith(start) and value.endswith(end))
+                    self.assertTrue(start and end and " ".join(value.split()).startswith(start) and " ".join(value.split()).endswith(end))
                 else:
                     self.assertEqual(label,value)
+
+    def test_padded_legal_objective_keeps_its_content_and_exact_source(self):
+        from studio import agent_inference, agent_models, agent_recall
+        route="llama:padded-objective"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=10,payer="own")
+            db.execute("UPDATE goals SET state='completed',lease='',deadline=0 WHERE id=?",(self.current,))
+        self.agent.prefer(route)
+        self.agent.memory(enabled=True)
+        self.agent.continuation(dict(route=route,effort="low",steps=4,budget_micros=0))
+        for value,label in ((" "*260+"Review checksum"+" "*260,"Review checksum"),
+                            ("　"*100+"棚卸記録"+"　"*100,"棚卸記録"),
+                            ("A"+" "*260+"Review checksum"+" "*260+"Z","A Review checksum Z"),
+                            ("A"+"\n"*260+"Review checksum"+"\n"*260+"Z","A Review checksum Z"),
+                            ("A"+"\u00a0"*140+"Review checksum"+"\u00a0"*140+"Z","A Review checksum Z"),
+                            ("A"+"　"*100+"棚卸記録"+"　"*100+"Z","A 棚卸記録 Z"),
+                            (" Short exact label "," Short exact label ")):
+            with self.subTest(size=len(value.encode())):
+                goal=self.agent.goal(value)
+                with self.agent.store(write=True) as db:
+                    self.assertEqual(db.execute("SELECT objective FROM goals WHERE id=?",(goal,)).fetchone()[0],value)
+                observed=[]
+                reply=agent_models.NativeTurn("Continue later.",dict(id="pause",name="work_tool",
+                    arguments=dict(choice="pause",text="Continue later.",next="keep")))
+                def complete(*args,**kwargs):
+                    observed.extend(self.view()["active_objectives"])
+                    return reply,(30,8)
+                with patch.object(agent_models,"complete",side_effect=complete) as model:
+                    self.assertEqual(self.agent.run(goal=goal)["state"],"ready")
+                model.assert_called_once()
+                active,=observed
+                self.assertEqual(active["text"],label)
+                self.assertEqual(active.get("excerpt",False),label!=value)
+                cold=Agent(self.agent.path)
+                key=agent_recall.work_observation_id(goal,0)
+                with cold.store() as db:
+                    exact=agent_recall.exact_record(db,key,cold)
+                    pin=agent_recall.record_pin(db,key,cold)
+                    self.assertIn("Work objective\n"+value,exact["text"])
+                    rows,_=agent_context.recent(db,cold,("work",))
+                    row,=[r for r in rows if r["id"]==key]
+                    view=agent_context.payload(row)
+                    self.assertEqual((view["objective"],view["text"]),(label,"Continue later."))
+                    self.assertEqual(view.get("excerpt",False),label!=value)
+                    selected,_=agent_context.pack([(row,view)],budget=875)
+                    (_,packed),=selected
+                    self.assertEqual(packed["objective"],active["text"])
+                    self.assertEqual(agent_recall.record_pin(db,key,cold),pin)
+                    self.assertEqual(row["body_stamp"].stamp,pin)
+                    self.assertEqual(agent_recall.exact_record(db,key,cold),exact)
 
     def test_own_route_allowance_uses_actual_window_peer_reserve_and_no_private_payer_data(self):
         from studio import agent_inference as ai

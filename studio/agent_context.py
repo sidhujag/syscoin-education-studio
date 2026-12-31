@@ -267,6 +267,11 @@ def objective_text(value):
     raw=value.encode()
     if len(raw)<=budget:
         return value
+    from .agent_store import task_title
+    value=task_title(value)
+    raw=value.encode()
+    if len(raw)<=budget:
+        return value
     excerpt=_excerpt(value)
     if excerpt and len(excerpt.encode())<=budget:
         return excerpt

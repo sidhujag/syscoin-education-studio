@@ -50,7 +50,8 @@ class _Find:
 def _action(db, now, hub, actor, data, session=None):
     action = data.get("action")
     if action=="respond":
-        return org_app_chat.dispatch(db,now,hub,actor,data)
+        return org_app_chat.dispatch(db,now,hub,actor,data,
+            on_change=session.mark_response if session and actor!="owner" else None)
     if hub.unavailable and not hub.native and action!="shared":
         raise store.Conflict("Check the Apps connection.")
     if action in ("view", "view_check"):
@@ -155,8 +156,12 @@ class _Session:
         self.service, self.actor, self.authorize = service, actor, authorize
         self.fresh, self.fields, self.intent = fresh, fields, None
         self.controls = self.requires_fresh = False
+        self.response_changed = False
         self.identity = None
         self.question = self.approval = None
+
+    def mark_response(self):
+        self.response_changed = True
 
     def attach(self, db, now, hub):
         row = placement(db, self.actor) if self.fields else None
@@ -316,6 +321,8 @@ def portal(service, token, user, data):
             if not fresh() or pg is not None and not service.identity.confirm_owner_commit(token, user, pg):
                 raise app_native.ConfirmAccount()
         elif not active():
+            raise PermissionError()
+        if session.response_changed and not service.identity.confirm_current_commit(token,user,db._pg):
             raise PermissionError()
     return session.resolve(result)
 

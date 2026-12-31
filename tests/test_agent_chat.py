@@ -2065,6 +2065,7 @@ class Scenarios:
     def test_interactive_authenticated_portal_owner_human_no_provider(self):
         from studio import cloud_apps,org_apps,org_app_chat,org_people
         from types import SimpleNamespace
+        from unittest.mock import Mock
         room=self.create()
         self.join(room,self.ada,self.bob)
         with self.team.db() as db:
@@ -2078,7 +2079,9 @@ class Scenarios:
         service.apps=org_apps.Hub(owner="owner@example.org")
         for actor,role in [("owner","owner"),(human,"participant")]:
             user=SimpleNamespace(role=role,email=actor,expires_at=self.team.now+7200)
-            service.identity=SimpleNamespace(validate=lambda token:user if token=="session" else None)
+            commit=Mock(side_effect=lambda token,expected,pg: token=="session" and expected is user and pg is self.team.path.pool.local.connection)
+            service.identity=SimpleNamespace(validate=lambda token:user if token=="session" else None,
+                                              confirm_current_commit=commit)
             def portal(data,token="session"):
                 with patch.object(cloud_apps,"time",SimpleNamespace(time=lambda:self.team.now)):
                     return cloud_apps.portal(service,token,user,data)
@@ -2113,6 +2116,7 @@ class Scenarios:
                 self.assertEqual(portal(dict(data,request_id="explicit_new_response",
                            values=dict(note="Another private response",count=0))),
                            dict(event=event,submitted=True))
+            self.assertEqual(commit.call_count,2 if role=="participant" else 0)
         callbacks=self.callbacks(self.ada)
         self.assertEqual([e["coordination"]["facts"]["values"]["note"] for e in callbacks],
                          ["Private owner","Private participant","Another private response"])

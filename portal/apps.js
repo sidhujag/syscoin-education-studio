@@ -1885,26 +1885,20 @@ export function createApps(host){
           if(park.end){const limit=paneLimit();if(body.scrollTop!==limit)body.scrollTop=limit;}
           else revealInPane(notice,body);
         }
-        park.pending=body.scrollTop;park.layout=paneLayout();park.limit=paneLimit();park.reader.reset();
+        park.pending=body.scrollTop;park.layout=paneLayout();park.reader.reset();
       };
       const rememberScroll=()=>{
         if(!park)return;
-        // A boundary gesture is not a reading move, but an actual trip
-        // away and back still is. A responsive pane may also natively
-        // clamp or retain its exact end without any reader input.
-        let scroll=body.scrollTop;
-        const layout=paneLayout(),limit=paneLimit(),moved=park.reader.snapshot()===notice;
-        // Preserve the same owned boundary when the pane reflows. Native
-        // focus relocation may otherwise leave the held notice above its end.
-        if(layout!==park.layout&&scroll!==limit&&Math.abs(park.pending-park.limit)<=1&&park.reveal&&!park.moved&&!moved&&
-           document.activeElement===notice){
-          body.scrollTop=limit;scroll=body.scrollTop;park.reader.reset();
+        // Reflow can move the focused loading line even before the resize
+        // event. A reader who has not moved still owns that same line.
+        const scroll=body.scrollTop,layout=paneLayout(),moved=park.reader.snapshot()===notice;
+        if(layout!==park.layout&&park.reveal&&!park.moved&&!moved&&document.activeElement===notice){
+          placeProgress();
+          return;
         }
-        const boundary=layout!==park.layout&&Math.abs(scroll-limit)<=1&&
-          (park.pending>limit&&scroll<park.pending||Math.abs(park.pending-park.limit)<=1);
-        if(moved||scroll!==park.pending&&!boundary)park.reveal=false;
+        if(moved||scroll!==park.pending)park.reveal=false;
         if(!park.reveal&&(moved||scroll!==park.pending))park.scroll=scroll;
-        park.pending=scroll;park.layout=layout;park.limit=limit;
+        park.pending=scroll;park.layout=layout;
       };
       const restoreLoading=preservePending();
       progressInStatus(notice,"Loading…","Still loading results…",update=>{
@@ -1999,10 +1993,9 @@ export function createApps(host){
             target.focus({preventScroll:true});
             if(park.reveal){
               target.scrollIntoView({block:"nearest",behavior:"instant"});
-              const r=target.getBoundingClientRect(),b=body.getBoundingClientRect(),top=b.top+body.clientTop;
-              const bottom=top+body.clientHeight;
-              const delta=r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
-              if(document.activeElement===target&&r.height<=body.clientHeight&&delta&&Math.abs(delta)<=1)body.scrollTop+=delta;
+              // Scroll padding may not fit beside a tall row. Leave the row
+              // itself readable in the pane, or show its start if oversized.
+              if(document.activeElement===target)revealInPane(target,body);
             }else if(body.scrollTop!==park.scroll)body.scrollTop=park.scroll;
           }
         }

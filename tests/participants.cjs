@@ -8307,3 +8307,98 @@ test("Participant local search · live result scope through keyboard rotation "+
  assert.ok(await element.evaluate(e=>e.isConnected&&document.querySelector(".ph-directory-status")===e));
  assert.equal(await p.evaluate(()=>fixture.calls.length),0);
 });
+
+// Two threads in one channel may have identical root and reply content.
+// Retain the exact accepted root in ordinary metadata and native heading.
+for(const width of [320,1180])test("Participant thread · exact opened root identity "+width,async t=>{
+ const p=await mount(t,width,"UTC",{height:640}),main=p.locator(".ph-main"),side=p.locator(".ph-side");
+ await p.evaluate(async()=>{
+   fixture.add(1,43,"ana","Fictional identical question.");
+   fixture.add(1,44,"kai","Fictional identical reply.",43);
+   fixture.add(1,45,"ana","Fictional identical question.");
+   fixture.add(1,46,"kai","Fictional identical reply.",45);
+   const rows=fixture.messages[1];
+   rows.find(x=>x.id===45).created_at=rows.find(x=>x.id===43).created_at;
+   rows.find(x=>x.id===46).created_at=rows.find(x=>x.id===44).created_at;
+   await home.refresh("chat");
+ });
+ const draft=main.locator("textarea");await draft.fill("Fictional unsent main draft");
+ const observed=[];
+ for(const [child,root] of [[44,43],[46,45]]){
+   const launch=main.locator('[data-message="'+child+'"] .ph-quote');await launch.waitFor();
+   assert.ok((await launch.ariaSnapshot()).includes("Message #"+root));await launch.focus();await p.keyboard.press("Enter");
+   const original=side.locator('.ph-original[data-message="'+root+'"]'),head=side.locator(".ph-head h2");await original.waitFor();
+   const marker=original.locator(".ph-thread-root");
+   observed.push({root,heading:await head.ariaSnapshot(),reader:await side.locator(".ph-feed").innerText(),
+     marker:await marker.count()?await marker.textContent():null});
+   const back=side.getByRole("button",{name:"Back",exact:true});await back.focus();await p.keyboard.press("Enter");
+   await draft.waitFor();assert.ok(await launch.evaluate(el=>el===document.activeElement));
+   assert.equal(await draft.inputValue(),"Fictional unsent main draft");
+ }
+ console.log("PARTICIPANT_EXACT_THREAD_ROOT",JSON.stringify({width,observed}));
+ assert.notEqual(observed[0].reader,observed[1].reader);
+ assert.deepEqual(observed.map(x=>x.marker),["Message #43","Message #45"]);
+ assert.ok(observed.every(x=>x.heading.includes("Message #"+x.root)));
+ await noParticipantWrites(p);
+});
+
+// Follow exact public task/member details and their native Back path without
+// opening a discussion, sending a message, or requesting new private data.
+for(const [width,height,scale,dir] of [[320,600,1,"ltr"],[390,640,1,"rtl"],[320,240,3,"ltr"],[390,280,3,"rtl"]])test("Participant public detail keyboard aperture "+[width,height,scale,dir].join(" "),async t=>{
+ const p=await mount(t,width,undefined,{height:640,mouse:true}),main=p.locator(".ph-main"),side=p.locator(".ph-side");
+ await p.evaluate(async()=>{fixture.info.members[0].role="Independent review coordinator for operational evidence";fixture.info.tasks[0].title="Review release evidence";fixture.info.tasks[0].links=[];await home.refresh();});
+ await menu(p,width);await p.locator('.ph-list [data-anchor="tasks"]').press("Enter");const task=main.locator('[data-anchor="task:peer:3"]');
+ await task.press("Enter");await side.locator(".ph-title").waitFor();await p.evaluate(dir=>document.documentElement.dir=dir,dir);await p.setViewportSize({width,height});
+ const enlarge=()=>p.evaluate(scale=>{const root=document.getElementById("participant-home"),nodes=[root,...root.querySelectorAll("*")];nodes.forEach(n=>n.style.removeProperty("font-size"));const sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));if(scale!==1)nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ await enlarge();
+ const back=()=>side.getByRole("button",{name:"Back",exact:true}),member=()=>side.locator('[data-anchor="member:ana"]'),records=[];
+ const sample=(control,part)=>control.evaluate(async(e,part)=>{
+  const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect(),s=getComputedStyle(e),text=part?e.querySelector(part):e,glyphs=[];
+  if(part){const n=text.firstChild;for(const m of n.textContent.matchAll(/\S/gu)){const q=new Range;q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const b=q.getBoundingClientRect();glyphs.push({ch:m[0],full:b.width>0&&b.height>0&&b.left>=g.clip.left-.5&&b.right<=g.clip.right+.5&&b.top>=g.clip.top-.5&&b.bottom<=g.clip.bottom+.5,hit:e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))});}}
+  return {key:e.dataset.anchor||e.ariaLabel,focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:g?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r.toJSON(),clip:g?.clip,glyphs,outline:[s.outlineStyle,parseFloat(s.outlineWidth),parseFloat(s.outlineOffset)]};
+ },part);
+ await back().focus();records.push(await sample(back(),null));
+ await p.keyboard.press("Tab");records.push(await sample(member(),"strong"));
+ await p.keyboard.press("Enter");await side.getByRole("heading",{name:"Ana Cruz",exact:true}).waitFor();await enlarge();
+ // Read the first role glyph and a task title by natural scroll access.
+ const role=side.locator(".ph-heading small");assert.equal(await role.textContent(),"Agent · Independent review coordinator for operational evidence");
+ await role.evaluate(e=>e.scrollIntoView({block:"start",behavior:"instant"}));
+ const caption=await role.evaluate(e=>{const n=e.firstChild,q=new Range();q.setStart(n,0);q.setEnd(n,1);const g=q.getBoundingClientRect();return {ink:g.width>0&&g.height>0&&g.top>=0&&g.bottom<=innerHeight,hit:e.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2))};});
+ assert.ok(caption.ink&&caption.hit,JSON.stringify(caption));
+ await back().focus();records.push(await sample(back(),null));
+ await p.keyboard.press("Tab");const profileTask=side.locator('[data-anchor="task:peer:3"]');records.push(await sample(profileTask,"strong"));
+ // Back returns to the actual member launcher of the previous Task.
+ await back().focus();await p.keyboard.press("Enter");await side.getByRole("heading",{name:"Task",exact:true}).waitFor();await enlarge();records.push(await sample(member(),"strong"));
+ await back().focus();await p.keyboard.press("Enter");await side.waitFor({state:"hidden"});await enlarge();records.push(await sample(task,"strong"));
+ console.log("PARTICIPANT_PUBLIC_DETAIL_APERTURE",JSON.stringify({width,height,scale,dir,records}));
+ for(const r of records)assert.ok(r.focus&&r.keyboard&&r.outline[0]!=="none"&&r.outline[1]>0&&(r.full&&r.hit||r.rect.height>r.clip.bottom-r.clip.top&&r.glyphs.some(g=>g.full&&g.hit)),JSON.stringify(r));
+ assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+ await noParticipantWrites(p);
+});
+
+// A held Tab is not permission to undo a later deliberate reader movement
+// or newer focus. Test the actual keydown and keyup as separate events.
+for(const [width,dir] of [[320,"ltr"],[390,"rtl"]])for(const mode of ["wheel","newer focus"])test("Participant public detail held Tab reader intent "+[width,dir,mode].join(" "),async t=>{
+ const p=await mount(t,width,undefined,{height:640,mouse:true}),side=p.locator(".ph-side");
+ await p.evaluate(async()=>{for(const m of fixture.info.members)m.role="Independent review coordinator for operational evidence";fixture.info.tasks[0].title="Review release evidence";fixture.info.tasks[0].workers=["ana","kai"];fixture.info.tasks[0].links=[];await home.refresh();});
+ await menu(p,width);await p.locator('.ph-list [data-anchor="tasks"]').press("Enter");await p.locator('.ph-main [data-anchor="task:peer:3"]').press("Enter");
+ await side.locator(".ph-title").waitFor();await p.setViewportSize({width,height:width===320?240:280});
+ await p.evaluate(dir=>{document.documentElement.dir=dir;const root=document.getElementById("participant-home"),nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*3+"px","important"));},dir);
+ const back=side.getByRole("button",{name:"Back",exact:true}),first=side.locator('[data-anchor="member:ana"]'),second=side.locator('[data-anchor="member:kai"]'),pane=side.locator(".ph-content");
+ const measure=control=>control.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),name=e.querySelector("strong"),r=name.getBoundingClientRect(),g=elementPlacement(name),port=e.closest(".ph-content");return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),key:e.dataset.anchor,scroll:port.scrollTop,panel:port.parentElement.scrollTop,page:scrollY,nameFull:g?.full,nameTop:r.top,clip:g?.clip};});
+ await back.focus();await p.keyboard.down("Tab");await p.waitForTimeout(80);const landed=await measure(first);assert.ok(landed.focus&&landed.keyboard&&!landed.nameFull,JSON.stringify(landed));
+ let chosen=first;
+ if(mode==="wheel"){
+  await pane.evaluate(e=>{window.publicHeldWheel=[];e.addEventListener("wheel",ev=>publicHeldWheel.push([ev.isTrusted,ev.deltaY]),{capture:true,passive:true});});
+  const b=await pane.boundingBox();await p.mouse.move(b.x+b.width/2,Math.min((width===320?240:280)-10,b.y+b.height/2));await p.mouse.wheel(0,90);
+  await p.waitForFunction(({y,panel,page})=>{const port=document.querySelector(".ph-side .ph-content");return publicHeldWheel.some(([trusted,d])=>trusted&&d===90)&&(port.scrollTop!==y||port.parentElement.scrollTop!==panel||scrollY!==page);},{y:landed.scroll,panel:landed.panel,page:landed.page});
+  await pane.evaluate(async e=>{let prior="",stable=0;for(let i=0;i<90&&stable<4;i++){await new Promise(requestAnimationFrame);const now=[e.scrollTop,e.parentElement.scrollTop,scrollY].join("/");stable=now===prior?stable+1:0;prior=now;}if(stable<4)throw Error("Wheel did not settle");});
+ }else{
+  await second.focus();chosen=second;
+  await chosen.evaluate(e=>{const port=e.closest(".ph-content"),name=e.querySelector("strong"),b=port.getBoundingClientRect(),r=name.getBoundingClientRect();port.scrollTop+=r.bottom-Math.max(b.top,0)+18;});
+ }
+ const parked=await measure(chosen);assert.ok(parked.focus&&parked.keyboard&&!parked.nameFull,JSON.stringify(parked));
+ await p.keyboard.up("Tab");const after=await measure(chosen);
+ console.log("PARTICIPANT_HELD_TAB_INTENT",JSON.stringify({width,dir,mode,landed,parked,after}));
+ assert.deepEqual(after,parked);await noParticipantWrites(p);
+});

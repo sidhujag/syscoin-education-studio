@@ -625,11 +625,15 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       }
     },move);
   }
+  const retryTargets=new WeakMap();
   function notify(message){
+    // Keep an identical failure only while Retry still owns the exact pending turn.
+    if(!status.hidden&&status.firstElementChild?.textContent===message&&retryTargets.get(status.lastElementChild)===pendingTurn)return;
     const note=node("p","",message);
     note.setAttribute("role","status");
     const retry=action("Retry",()=>{cancel();refresh(pendingTurn,true);},"quiet board-retry");
     retry.dataset.boardAction="retry";
+    retryTargets.set(retry,pendingTurn);
     status.hidden=false;
     status.replaceChildren(note,retry);
   }

@@ -365,6 +365,16 @@ def overview(db, actor, now, *, before=0, current=None, scope=None, current_limi
         if view.owner:
             extra, params = (" AND id<%s", [seek]) if seek else ("", [])
             rows=db.execute(statement+extra+" ORDER BY id DESC LIMIT %s", (*args,*params,page_size+1)).fetchall()
+            if db.repeatable_snapshot:
+                # All owner rows are visible. Batch only this returned page's
+                # current actor/category checks, not the historical lookahead.
+                pairs=dict.fromkeys((r["actor"],r["resource"]) for r in rows[:page_size])
+                if len(pairs)>1:
+                    limits=_limits(db,{p[0] for p in pairs}) if seats.installed(db,"org_peer_limits") else {}
+                    running=seats.active(db)
+                    for pair in pairs:
+                        limit=_limit(db,*pair,current=limits)
+                        active[pair]=(_binding(view,*pair,limit) if running else None,limit)
         else:
             # The ordered index is only a candidate directory. Each current
             # actor contributes its newest raw IDs; merge before parent reads.

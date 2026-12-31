@@ -704,7 +704,9 @@ def _with_services(client, cfg, prompt):
 def _protected(page, reminder=None):
     notes={note for key in ("onboarding_context","role_brief") if (note:=page.get(key,"").strip())}
     if reminder and page.get("personal_reminder")==reminder["purpose"]:
-        notes.update(reminder.get("protected",()))
+        # Without source information the original reminder was private in
+        # full. An explicit empty list identifies an actor-owned purpose.
+        notes.update(reminder.get("protected",(reminder["purpose"],)))
     return sorted(notes)
 
 
@@ -844,8 +846,7 @@ def _schedule(db, operation, run, proposal, posted, undertaking):
     # A later changed brief cannot turn its copied text into an owned source.
     protected=[note for note in _protected(json.loads(run["prompt"]),run.get("reminder"))
                if encode(note)[1:-1] in encode(purpose)]
-    _followup(db,operation,run,max(30,minutes),posted,purpose=purpose,origin=origin,
-              **({"protected":protected} if protected else {}))
+    _followup(db,operation,run,max(30,minutes),posted,purpose=purpose,origin=origin,protected=protected)
 
 
 def idle(agent, transport=None, *, participate=0, allow_paid_participation=False, oversee_participation=False,

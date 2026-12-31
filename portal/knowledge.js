@@ -172,15 +172,16 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     // A real move to another current control never follows this fallback.
     if(event.isTrusted&&!event.relatedTarget&&document.activeElement===document.body)retireHiddenResult(event.target);
   });
-  window.addEventListener("resize",()=>{
+  function followReaderResize(){
     retireHiddenResult(document.activeElement);
-    const previous=sourceFocus,current=sourcePosition();
+    const previous=sourceFocus;
+    if(!previous||previous.width===innerWidth&&previous.height===innerHeight)return;
+    const current=sourcePosition();
     // Compare with the old position inside the new range. A native Tab may
     // precede its scroll event, while a reader gesture owns its own movement.
     const moved=sourceReader.snapshot();
     const shift=previous&&current?current.offset-Math.min(previous.offset,detail.scrollHeight-detail.clientHeight):0;
-    if(!moved&&previous&&current&&previous.link===current.link&&
-       (previous.width!==current.width||previous.height!==current.height)&&
+    if(!moved&&current&&previous.link===current.link&&
        previous.start-shift>=previous.top&&previous.end-shift<=previous.bottom){
       // Reveal the same, formerly wholly visible source within this reader,
       // never the page/draft behind the modal or a deliberately clipped link.
@@ -191,6 +192,12 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       }else if(end<=top||start>=bottom)detail.scrollTop+=Math.floor(start-top);
     }
     rememberSourceFocus();
+  }
+  // A pane may reflow before the browser sends window.resize. Handle the
+  // first delivery for this viewport and leave subsequent reader motion alone.
+  new ResizeObserver(followReaderResize).observe(detail);
+  window.addEventListener("resize",()=>{
+    followReaderResize();
     followFilterResize();
   });
   function summary(size,flagged){

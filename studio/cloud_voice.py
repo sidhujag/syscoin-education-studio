@@ -366,7 +366,12 @@ def end(service,ticket,*,failed=False,disrupted=False,departed=False):
         if org_spoken.installed(db):
             now=int(time.time())
             before=db.execute("SELECT status,room,id,expires,channel FROM org_calls WHERE ticket=%s",(ticket,)).fetchone()
-            if before and before["room"]:
+            if not before:
+                # End can arrive while the prepared Start is still waiting to reserve.
+                from . import cloud_ice
+                cloud_ice.retire(db,ticket)
+                return {"ended":True}
+            if before["room"]:
                 org_attendance.finished(db,ticket,now,disrupted=disrupted,departed=departed)
             if db.execute("""UPDATE org_calls SET status=%s,finished=%s WHERE ticket=%s
                           AND status IN ('live','opening')""",
@@ -374,7 +379,7 @@ def end(service,ticket,*,failed=False,disrupted=False,departed=False):
                 from . import org_improve
                 outcome=("delivery_failed" if before[0]=="live" else "unavailable") if failed else "listening"
                 org_improve.voice_outcome(db,now,outcome)
-            if before and before["channel"]=="Studio call":
+            if before["channel"]=="Studio call":
                 from . import cloud_presence
                 return dict(ended=True,expires=before["expires"],call_ref=cloud_presence.call_ref(
                     service.swarm.db_path.record_namespace,before["id"]))

@@ -56735,7 +56735,7 @@ for(const width of [320,1180])for(const [action,mode] of [
  await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
  const panel=p.locator("#community-panel"),first=panel.locator(action==="new"?':scope > [data-key="new"]':'[data-project="first"]'),summary=first.locator(":scope > summary");
  await summary.click();if(action==="invite")await first.getByText("Invite one more viewer",{exact:true}).click();
- const target=first.getByRole("button",{name:action==="invite"||action==="new"?"Invite in Studio":action==="answer"?"Share reply":"Remove invitation",exact:true}).first();
+ const target=first.getByRole("button",{name:action==="invite"||action==="new"?"Invite in Studio":action==="answer"?"Share reply":"Remove participant",exact:true}).first();
  const field=action==="invite"||action==="new"?first.locator('input[name="email"]').first():first.locator('textarea[name="body"]').first();
  const draft=action==="answer"?"Fictional unsent answer":"reader@example.invalid";
  if(action==="new"){await first.locator('[name="label"]').fill("Fictional new project");await first.locator('[name="brief"]').fill("Fictional unsent description");if(mode.startsWith("baseline "))await first.locator('[name="baseline"]').selectOption("prior");}
@@ -64553,4 +64553,43 @@ test("Worklog authored heading · readable exact list and focused detail "+kind+
   if(detail.paint)assert.ok(detail.paint.sameSize&&detail.paint.changed>3&&detail.paint.maxRGB>=24,JSON.stringify(detail.paint));
  }
  assert.ok(listInk.every(paint=>paint.sameSize&&paint.changed>3&&paint.maxRGB>=24),JSON.stringify(listInk));
+});
+
+
+for(const width of [320,1180])for(const surface of ["chat task","Work task","Team task"])test("Work detail pagers · unique native section names "+surface+" "+width,async t=>{
+ const f=surface==="chat task"?await taskChat(t,width):await chatDesk(t,width);
+ const {p,handlers,posts}=f,original=handlers.worklog,queries=[];
+ const cursors={links:"44",outputs:"60",events:"14"},params={links:"linked_before",outputs:"outputs_before",events:"before"};
+ const source=(id,earlier)=>({id,member_id:"eng",thread:"dm:eng",title:(earlier?"Earlier":"Current")+" linked discussion "+id,body:"Fictional linked message.",created_at:now-id,explicit:false});
+ const output=(id,earlier)=>({id,version:1,title:(earlier?"Earlier":"Current")+" submission "+id,name:"Sam",body:"Fictional evidence.",checks:1,uses:0});
+ const event=(id,earlier)=>({id,kind:"update",actor:"eng",at:now-id,body:(earlier?"Earlier":"Current")+" update "+id});
+ handlers.worklog=(...args)=>{
+   const data=original(...args),q=args[3];if(!data.card)return data;
+   const selected=Object.fromEntries(Object.entries(params).map(([k,v])=>[k,q.get(v)]));queries.push(selected);
+   return {...data,links:{items:selected.links?[source(33,true),source(32,true)]:[source(45,false),source(44,false)],before:selected.links?null:44},
+     outputs:selected.outputs?[output(50,true),output(49,true)]:[output(61,false),output(60,false)],outputs_before:selected.outputs?null:60,
+     events:selected.events?[event(12,true),event(11,true)]:[event(15,false),event(14,false)],before:selected.events?null:14};
+ };
+ await p.setViewportSize({width,height:640});let scope;
+ if(surface==="chat task"){await p.click(".linked-task");scope=p.locator("#side-work");}
+ else if(surface==="Work task"){await f.open();await p.click("#workspace-work");scope=p.locator("#directory-work");await scope.locator(".task-card").first().press("Enter");}
+ else{await f.open();await p.click("#branches .task-jump");scope=p.locator("#team-task-work");}
+ await scope.locator(".task-title").waitFor();await pauseAfterSetup(p);
+ const names={links:surface==="Team task"?"linked discussions":"discussions",outputs:"submissions",events:"updates"};
+ const read=()=>scope.locator('button[data-work-control*=":older:"],button[data-work-control*=":newer:"]').evaluateAll(es=>es.map(e=>({control:e.dataset.workControl,visible:e.textContent,name:e.ariaLabel||e.textContent})));
+ const initial=await read();console.log("WORK_DETAIL_PAGER_NAMES",JSON.stringify({width,surface,initial}));
+ assert.deepEqual(initial.map(x=>[x.visible,x.name]),Object.values(names).map(name=>["Older","Older "+name]));
+ const selected={links:null,outputs:null,events:null};
+ for(const direction of ["Older","Newer"]){
+   for(const field of Object.keys(names)){
+     const name=direction+" "+names[field],control=scope.getByRole("button",{name,exact:true});
+     assert.equal(await control.count(),1);assert.equal(await control.textContent(),direction);assert.match(await control.ariaSnapshot(),new RegExp(name));
+     await control.focus();assert.ok(await control.evaluate(e=>{const r=e.getBoundingClientRect();return e===document.activeElement&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+     const n=queries.length;selected[field]=direction==="Older"?cursors[field]:null;
+     await p.keyboard.press("Enter");
+     await scope.getByRole("button",{name:(direction==="Older"?"Newer":"Older")+" "+names[field],exact:true}).waitFor();
+     assert.deepEqual(queries.slice(n),[{...selected}]);
+   }
+ }
+ assert.deepEqual((await read()).map(x=>[x.visible,x.name]),Object.values(names).map(name=>["Older","Older "+name]));assert.deepEqual(posts,[]);
 });

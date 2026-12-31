@@ -278,6 +278,21 @@ class Identity:
                     return None
         return None if fresh and int(self._clock()) >= user.fresh_until else user
 
+    def confirm_current_commit(self, token, expected, pg):
+        """Fence the exact ordinary session committing an authorized workspace edit."""
+        if (expected.role not in ("participant","viewer")
+                or getattr(self._pool.local, "connection", None) is not pg or pg.autocommit):
+            return False
+        key = _key(token)
+        with self._db() as db:
+            original = self._session(db,key)
+        # Membership resolves the workspace, so do it before acquiring
+        # studio_auth. The caller already holds the workspace writer lock.
+        if self._principal(original)!=expected:
+            return False
+        with self._db(write=True) as db:
+            return self._session(db,key)==original
+
     def confirm_owner_commit(self, token, expected, pg, *, fresh=True):
         """Recheck one owner session inside the transaction committing its edit."""
         # The workspace and controls locks are already held. The auth lock

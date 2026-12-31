@@ -198,8 +198,22 @@ export function threadFiles({root,api,name,jump}){
   // subsequently chose a different scroll position.
   let entryVisit,entryTab;
   document.addEventListener("keydown",event=>{
+    entryTab?.intent.abort();
     entryTab=shell.isConnected&&event.isTrusted&&event.key==="Tab"&&!event.altKey&&!event.ctrlKey&&!event.metaKey?
-      {event,scroll:root.scrollTop,moved:false}:null;
+      {event,scroll:root.scrollTop,moved:false,intent:new AbortController(),landing:null,canceled:false}:null;
+    if(!entryTab)return;
+    const visit=entryTab,options={capture:true,signal:visit.intent.signal};
+    const cancel=()=>{visit.canceled=true;visit.intent.abort();};
+    document.addEventListener("focusin",e=>{
+      if(visit.landing||!root.contains(e.target))cancel();
+      else visit.landing=e.target;
+    },options);
+    for(const type of ["wheel","touchstart","pointerdown"])
+      document.addEventListener(type,e=>{if(e.isTrusted)cancel();},options);
+    window.addEventListener("blur",cancel,{signal:visit.intent.signal});
+    document.addEventListener("keyup",e=>{
+      if(e.isTrusted&&e.key==="Tab"){visit.intent.abort();if(entryTab===visit)entryTab=null;}
+    },{signal:visit.intent.signal});
   },true);
   function clearEntryVisit(){entryVisit?.reader.close();entryVisit=null;}
   root.addEventListener("focusout",clearEntryVisit);
@@ -208,11 +222,30 @@ export function threadFiles({root,api,name,jump}){
     if(entryVisit&&!entryVisit.reader.reveal())clearEntryVisit();
   },{passive:true});
   root.addEventListener("keyup",event=>{
-    const control=document.activeElement,start=entryTab;entryTab=null;
-    if(!event.isTrusted||event.key!=="Tab"||!start||start.event.defaultPrevented||start.event.target===control||
+    if(!event.isTrusted||event.key!=="Tab")return;
+    const control=document.activeElement,start=entryTab;entryTab=null;start?.intent.abort();
+    if(!start||start.event.defaultPrevented||start.event.target===control||
        !entryControl(control)||!control.matches(":focus-visible"))return;
     clearEntryVisit();
-    if(fullyVisible(control)||!elementPlacement(control)?.visible)return;
+    const placement=elementPlacement(control);
+    if(fullyVisible(control)||!placement?.visible)return;
+    // A long file disclosure can exceed the aperture. Native Tab (especially
+    // backwards) may expose its middle or revision but hide the actual title.
+    // Only the original keyboard landing may reveal its first line.
+    if(control.matches(".shelf-work > summary")&&placement.rect.height>placement.clip.bottom-placement.clip.top){
+      if(start.canceled||start.landing!==control)return;
+      const text=control.querySelector("strong")?.firstChild;
+      const character=text?.nodeType===Node.TEXT_NODE?text.data.match(/\S/u):null;
+      if(character){
+        const first=new Range();first.setStart(text,character.index);first.setEnd(text,character.index+character[0].length);
+        const glyph=first.getBoundingClientRect();
+        if(glyph.top<placement.clip.top-.5||glyph.bottom>placement.clip.bottom+.5)
+          control.scrollIntoView({block:"start",inline:"nearest",behavior:"instant"});
+      }
+      if(!elementPlacement(control)?.visible)return;
+      entryVisit={control,reader:watchFocusedReader(control,{port:root,current:()=>entryVisit?.control===control})};
+      return;
+    }
     // Native Tab can focus a partial entry before its default scroll.
     // Finish only that unchanged keyboard placement before watching it.
     if(!start.moved&&root.scrollTop===start.scroll){

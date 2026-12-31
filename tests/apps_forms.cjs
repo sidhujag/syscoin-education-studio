@@ -1522,9 +1522,9 @@ test("Hidden provider receipt settlement preserves "+focus+" "+role+" "+outcome,
  state.wait="call";state.gate=new Promise(ok=>{release=ok;});t.after(release);
  if(outcome==="lost")state.drop="call";
  if(outcome==="refused"){state.fail="call";state.status=400;}
- const outgoing=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON()?.action==="call");
  const approve=button(p,"Run privately");await approve.waitFor();assert.ok(await approve.isEnabled());
- await approve.click();const call=await outgoing,original=call.postDataJSON();
+ const [call]=await Promise.all([p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON()?.action==="call"),approve.click()]);
+ const original=call.postDataJSON();
  await visibility(p,true);await visibility(p,false);
  const receipt=button(p,"Check receipt"),back=button(p,"Back to Studio"),close=button(p,"Close Apps");
  await receipt.waitFor();assert.ok(await receipt.isDisabled());

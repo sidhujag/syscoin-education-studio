@@ -3486,6 +3486,34 @@ for(const width of [320,1180])test("Viewer profile keeps the unchanged public ac
   assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Viewer profile retires a selection spanning a renamed manager and keeps an activity-only selection at "+width,async t=>{
+  const {p,open,handlers,posts}=await portal(t,{role:"viewer",width});
+  const manager=handlers.snapshot().members.find(m=>m.id==="coordinator");
+  await open();await p.locator("#team-people").press("Enter");
+  await p.locator('#people [data-member="eng"]').press("Enter");
+  const caption=p.locator("#description"),contact=caption.locator('[data-manager="coordinator"]');
+  await contact.waitFor();await p.locator("#close").focus();
+  const select=whole=>caption.evaluate((box,whole)=>{
+    const activity=box.querySelector(".profile-activity").firstChild,selection=getSelection();
+    selection.setBaseAndExtent(activity,activity.length,whole?box.firstChild:activity,0);
+    return selection.getRangeAt(0).intersectsNode(box.querySelector("[data-manager]"));
+  },whole);
+  const rename=async name=>{
+    manager.name=name;await p.clock.fastForward(5300);await contact.filter({hasText:name}).waitFor();
+    assert.equal(await p.evaluate(()=>document.activeElement.id),"close");
+  };
+  assert.equal(await select(true),true);
+  await rename("New reviewer");
+  assert.ok(await p.evaluate(()=>getSelection().isCollapsed));
+  assert.equal(await select(false),false);
+  await rename("Updated reviewer");
+  assert.ok(await caption.evaluate(box=>{
+    const activity=box.querySelector(".profile-activity").firstChild,s=getSelection();
+    return s.anchorNode===activity&&s.anchorOffset===activity.length&&s.focusNode===activity&&s.focusOffset===0;
+  }));
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Viewer profile fits its public content and scrolls long reports at "+width,async t=>{
   const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
   const roster=handlers.snapshot().members;

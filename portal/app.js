@@ -3590,6 +3590,7 @@ function drawMemberDescription(person){
   const selection=document.getSelection(),range=same&&selection?.rangeCount===1&&!selection.isCollapsed&&
     box.contains(selection.anchorNode)&&box.contains(selection.focusNode)?selection.getRangeAt(0):null;
   if(range&&(profileActivity.textContent!==suffix&&range.intersectsNode(profileActivity)||
+     prior&&manager&&range.intersectsNode(prior)&&prior.textContent!==memberDisplayName(rosterContact(manager))||
      box.firstChild instanceof Text&&box.firstChild.data!==prefix&&range.intersectsNode(box.firstChild)))
     selection.removeAllRanges();
   if(profileActivity.textContent!==suffix)profileActivity.textContent=suffix;

@@ -60142,3 +60142,53 @@ test("Member inspection · fresh read retains current expanded sections "+width+
  assert.ok(actor);assert.equal(reads.filter(op=>op==="member-inspection").length,mode==="failure"?4:3);
  assert.equal(await p.inputValue("#draft"),"Keep this fictional private draft");assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["normal","removed","replacement","mixed"])
+test("Inbox alerts · queued native browser lock uses current heads · "+width+" "+mode,async t=>{
+ const {p,open,handlers,posts}=await inboxFixture(t,width),row=(id,member)=>({thread:"dm:"+member,id,kind:"dm",sender:member,count:1});
+ let latest=[];handlers.inbox=()=>({unread:latest.reduce((sum,r)=>sum+r.count,0),latest});
+ // The actual browser lock manager is untouched. Only OS notification
+ // delivery is replaced with a local recorder; no external notification.
+ await p.addInitScript(()=>{
+  window.notices=[];
+  window.Notification=class{
+   static permission="granted";static async requestPermission(){return "granted";}
+   constructor(title,options){Object.assign(this,{title,options,closed:false});notices.push(this);}
+   close(){this.closed=true;this.onclose?.();}
+  };
+ });
+ await open("/#activity");await p.click("#open-inbox");await p.click("#inbox-notify");
+ await p.waitForSelector('#inbox-notify[aria-pressed="true"]');await p.click("#inbox-close");
+ assert.equal(await p.evaluate(()=>localStorage.getItem("studio.chat.last")),"0");
+ assert.ok(await p.evaluate(()=>typeof navigator.locks?.request==="function"&&typeof navigator.locks?.query==="function"),"Native Web Locks are required for this test");
+ // A second tab may hold this origin-wide lock while its notification
+ // callback settles. Keep an actual exclusive lock pending here.
+ await p.evaluate(()=>new Promise(resolve=>{
+  navigator.locks.request("studio-inbox",()=>new Promise(release=>{window.releaseInboxTestLock=release;resolve();}));
+ }));
+ t.after(async()=>{await p.evaluate(()=>window.releaseInboxTestLock?.()).catch(()=>{});});
+ const unread=async n=>{
+  const label=n?"Inbox, "+n+" unread":"Inbox";
+  await p.waitForFunction(label=>document.getElementById("open-inbox").getAttribute("aria-label")===label,label);
+ };
+ const change=async rows=>{latest=rows;await p.clock.fastForward(5200);await unread(latest.reduce((sum,r)=>sum+r.count,0));};
+ const pending=()=>p.waitForFunction(async()=>{const state=await navigator.locks.query();return state.held.some(l=>l.name==="studio-inbox")&&state.pending.some(l=>l.name==="studio-inbox");});
+ const done=()=>p.waitForFunction(async()=>{const state=await navigator.locks.query();return ![...state.held,...state.pending].some(l=>l.name==="studio-inbox");});
+ await change([row(101,"eng")]);await pending();assert.equal(await p.evaluate(()=>notices.length),0);
+ if(mode==="removed")await change([]);
+ else if(mode==="replacement")await change([{...row(102,"eng"),count:2}]);
+ else if(mode==="mixed")await change([row(103,"coordinator"),row(102,"dev-1")]);
+ assert.equal(await p.evaluate(()=>notices.length),0);
+ // A stale queued callback must use the current accepted projection, not
+ // the earlier head it had captured before the lock became available.
+ await p.evaluate(()=>releaseInboxTestLock());await done();
+ const observed=()=>p.evaluate(()=>({notices:notices.map(n=>({tag:n.options.tag,body:n.options.body,closed:n.closed})),mark:localStorage.getItem("studio.chat.last")}));
+ const result=await observed(),tags=mode==="removed"?[]:mode==="mixed"?["studio-dm:coordinator","studio-dm:dev-1"]:["studio-dm:eng"];
+ const mark=mode==="removed"?"0":mode==="mixed"?"103":mode==="replacement"?"102":"101";
+ console.log("INBOX_QUEUED_ALERTS",JSON.stringify({width,mode,result}));
+ assert.deepEqual(result.notices.map(n=>n.tag),tags);assert.ok(result.notices.every(n=>!n.closed&&n.body==="New direct message"));assert.equal(result.mark,mark);
+ // A genuinely later current head continues to announce once.
+ await change([row(104,"dev-1")]);await done();
+ const later=await observed();assert.equal(later.notices.length,tags.length+1);assert.equal(later.notices.at(-1).tag,"studio-dm:dev-1");assert.equal(later.mark,"104");
+ assert.deepEqual(posts,[]);
+});

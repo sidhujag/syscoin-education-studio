@@ -69019,3 +69019,55 @@ test("Inbox held exact current head · "+[width,driver,mode].join(" "),async t=>
  }
  assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Shared Files · distinguish identical revision publications by exact source message "+width,async t=>{
+ const {p,state,item,posts,reads}=await passiveHandoutIndex(t,width,"ready",{height:600});
+ const first=item(81,"Same reading notes"),second={...first,id:80},unique={...first,id:79,work:{...first.work,version:2}};
+ state.rows=[first,second,unique];
+ async function refresh(){const response=p.waitForResponse(r=>{const q=new URL(r.url()).searchParams;return q.get("op")==="thread_files"&&q.get("category")==="files";});await p.clock.fastForward(16000);await response;await p.waitForSelector('.shelf-panel[aria-busy="false"]');}
+ await refresh();await p.locator('.shelf-entry[data-event="80"]').waitFor();
+ const detail=async id=>{
+  const row=p.locator('.shelf-entry[data-event="'+id+'"]'),jump=row.locator('.shelf-jump');await jump.scrollIntoViewIfNeeded();
+  const text=await jump.innerText(),ax=await jump.getAttribute("aria-label"),native=(await jump.ariaSnapshot()).split("\n")[0];
+  const summary=await row.locator('summary').innerText();const closed=await row.locator('details').evaluate(e=>!e.open);
+  return {id,text,ax,native,summary,closed};
+ };
+ const initial=await Promise.all([81,80,79].map(detail));const [a,b,c]=initial;
+ const prior=await p.locator('.shelf-entry[data-event="81"] .shelf-jump').elementHandle();
+ state.rows=[first,unique];await refresh();await p.locator('.shelf-entry[data-event="80"]').waitFor({state:"detached"});
+ const after=await detail(81);assert.ok(await prior.evaluate(e=>e.isConnected));
+ console.log("SHARED_FILE_SOURCE_IDENTITY",JSON.stringify({width,initial,after}));
+ assert.equal(a.summary,b.summary);assert.notEqual(a.summary,c.summary);assert.ok(initial.every(x=>x.closed));
+ assert.ok(initial.every(x=>x.ax.startsWith("Go to message #"+x.id+" · ")&&x.native.toLowerCase().includes(x.ax.toLowerCase())));
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);
+ assert.ok(a.text.startsWith("Message #81 · ")&&b.text.startsWith("Message #80 · "),JSON.stringify(initial));
+ assert.ok(!c.text.includes("Message #"));assert.equal(after.text,a.text);assert.equal(after.ax,a.ax);
+ assert.ok([a,b].every(x=>x.ax.toLowerCase().includes(x.text.toLowerCase())));
+});
+
+for(const [width,height,scale,dir] of [[320,240,3,"rtl"],[568,220,3,"ltr"],[1180,620,1,"rtl"],[390,340,2,"ltr"]])
+test("Pass155 portrait local initials and dismiss keyboard controls "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width,rasterScreenshot:true});const snapshot=handlers.snapshot;
+ handlers.snapshot=()=>({...snapshot(),owner_portrait:"p01"});await p.emulateMedia({forcedColors:"active",colorScheme:"light",reducedMotion:"reduce"});
+ await open("/#settings");await p.waitForSelector("#portraits > summary");
+ await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.locator("#portraits > summary").press("Enter");const opener=p.locator("#portraits button");await opener.press("Enter");
+ const modal=p.locator(".portrait-picker[open]");await modal.waitFor();
+ await modal.evaluate((box,scale)=>{const nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ await p.keyboard.press(dir==="rtl"?"ArrowRight":"ArrowLeft");
+ const initials=modal.getByRole("radio",{name:"Use initials",exact:true});assert.ok(await initials.isChecked());assert.ok(await initials.evaluate(e=>document.activeElement===e));
+ const records=[];
+ const state=async(locator,label)=>locator.evaluate(async(e,label)=>{
+  const {rect:r,clip}= (await import("/ui.js")).elementPlacement(e),s=getComputedStyle(e),owner=e.type==="radio"?e.parentElement:e;
+  const rr=owner.getBoundingClientRect(),range=document.createRange(),text=[...owner.childNodes].find(n=>n.nodeType===Node.TEXT_NODE&&n.data.trim());range.selectNodeContents(text);
+  const glyphs=[...range.getClientRects()].filter(q=>q.width&&q.height);
+  return {label,focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:r.left>=clip.left-.5&&r.right<=clip.right+.5&&r.top>=clip.top-.5&&r.bottom<=clip.bottom+.5,hit:e.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2)),glyphs:glyphs.length>0&&glyphs.every(q=>q.left>=clip.left-.5&&q.right<=clip.right+.5&&q.top>=clip.top-.5&&q.bottom<=clip.bottom+.5),glyphRects:glyphs.map(q=>q.toJSON()),outline:[s.outlineStyle,s.outlineWidth,s.outlineOffset],rect:r.toJSON(),owner:rr.toJSON(),clip,horizontal:document.documentElement.scrollWidth-innerWidth};
+ },label);
+ records.push(await state(initials,"Use initials"));
+ const save=modal.getByRole("button",{name:"Save portrait",exact:true}),cancel=modal.getByRole("button",{name:"Cancel",exact:true});
+ await p.keyboard.press("Tab");records.push(await state(cancel,"Cancel"));
+ await p.keyboard.press("Tab");records.push(await state(save,"Save portrait"));
+ console.log("PASS155_PORTRAIT_CONTROLS",JSON.stringify({width,height,scale,dir,records}));
+ assert.ok(records.every(s=>s.focus&&s.keyboard&&s.full&&s.hit&&s.glyphs&&s.horizontal===0),JSON.stringify(records));
+ await p.keyboard.press("Shift+Tab");assert.ok(await cancel.evaluate(e=>document.activeElement===e));await p.keyboard.press("Enter");await modal.waitFor({state:"detached"});assert.ok(await opener.evaluate(e=>document.activeElement===e));assert.deepEqual(posts,[]);
+});

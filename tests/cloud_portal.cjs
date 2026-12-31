@@ -33098,6 +33098,114 @@ for(const width of [320,1180])test("Team activity · distinguish observed calls 
  assert.ok(posts.every(post=>post.op==="apps"));
 });
 
+for(const width of [320,1180])test("Team activity · a queued refresh cannot shorten the same live report at "+width,async t=>{
+ const {p,ready,members,handlers,posts}=await boardDesk(t,width);
+ const lead=members.find(m=>m.id==="eng"),snapshot=handlers.snapshot;
+ lead.activity_status={source:"reported",state:"working",at:now,expires:now+12};
+ await pauseBeforeOpen(p,30);await ready();
+ await p.locator("#team-people").press("Enter");
+ const row=p.locator("#people [data-member=eng] .time"),count=p.locator("#working");
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve());
+ handlers.snapshot=async()=>{started.resolve();await held.promise;return {...snapshot(),now:now+9};};
+ const stamp=await p.textContent("#sync");
+ await p.clock.fastForward(5200);await started.promise;
+ await p.clock.runFor(3800);held.resolve();
+ await p.waitForFunction(old=>document.getElementById("sync").textContent!==old,stamp);
+ assert.equal(await row.innerText(),"Working (reported)");
+ await p.clock.runFor(2999);assert.equal(await count.textContent(),"3");
+ await p.clock.runFor(1);assert.equal(await count.textContent(),"2");
+ assert.equal(await row.innerText(),"Activity unknown");
+ assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+});
+
+for(const width of [320,1180])test("Team activity · Work count follows report expiry at "+width,async t=>{
+ const {p,ready,members,reads}=await boardDesk(t,width);
+ for(const m of members)if(m.activity_status)m.activity_status.at=now;
+ members.find(m=>m.id==="eng").activity_status={source:"reported",state:"working",at:now-118,expires:now+2};
+ await pauseBeforeOpen(p,30);await ready();
+ await p.locator("#workspace-work").press("Enter");await p.waitForSelector("#work-back:focus");
+ const count=p.locator("#working");
+ const summary=async()=>[await count.textContent(),await count.getAttribute("title"),await count.getAttribute("aria-label")];
+ await p.clock.runFor(1999);
+ const [total,description,label]=await summary();
+ assert.equal(total,"3");assert.equal(label,description);assert.match(description,/3 reported working/);
+ const before=reads.length;
+ await p.clock.runFor(1);
+ const [expired,details,updated]=await summary();
+ assert.equal(expired,"2");assert.equal(updated,details);assert.match(details,/2 reported working/);
+ assert.ok(await p.locator("#work-back:focus").count());
+ assert.equal(reads.slice(before).filter(op=>op==="snapshot").length,0);
+});
+
+for(const width of [320,1180])test("Team activity · open Profile follows report expiry and recovery at "+width,async t=>{
+ const {p,ready,members,handlers,reads,posts}=await boardDesk(t,width);
+ const lead=members.find(m=>m.id==="eng"),snapshot=handlers.snapshot;
+ for(const m of members)if(m.activity_status)m.activity_status.at=now;
+ lead.activity_status={source:"reported",state:"working",at:now-118,expires:now+2};
+ await pauseBeforeOpen(p,30);await ready();
+ await p.locator("#team-people").press("Enter");await p.locator("#people [data-member=eng]").press("Enter");
+ await p.waitForSelector("#messages article");
+ const caption=p.locator("#description .profile-activity");
+ if(!await caption.isVisible())await p.locator("#profile-toggle").press("Enter");
+ await caption.waitFor();
+ const before=reads.length,original=await caption.elementHandle();
+ const visible=()=>p.evaluate(()=>[document.querySelector("#description .profile-activity").textContent.split(" · ").at(-1),
+   document.querySelector("#people [data-member=eng] .time").textContent,document.getElementById("working").textContent]);
+ await p.clock.runFor(1999);
+ assert.deepEqual(await visible(),["Working (reported)","Working (reported)","3"]);
+ const focused=await p.evaluateHandle(()=>document.activeElement);
+ await p.clock.runFor(1);
+ assert.deepEqual(await visible(),["Activity unknown","Activity unknown","2"]);
+ assert.ok(await original.evaluate(el=>el===document.querySelector("#description .profile-activity")));
+ assert.ok(await focused.evaluate(el=>el===document.activeElement));
+ assert.equal(reads.slice(before).filter(op=>op==="snapshot").length,0);
+ lead.activity_status={source:"reported",state:"idle",at:now+4,expires:now+124};
+ handlers.snapshot=()=>({...snapshot(),now:now+7});await p.clock.fastForward(5200);
+ await caption.filter({hasText:"Idle (reported)"}).waitFor();
+ assert.deepEqual((await visible()).slice(0,2),["Idle (reported)","Idle (reported)"]);
+ assert.ok(posts.every(x=>x.op==="apps"&&x.body.action==="catalog"));
+});
+
+for(const width of [320,1180])for(const mode of ["all members","working only"])
+test("Team activity · known report expiry during delayed read "+mode+" at "+width,async t=>{
+ const {p,ready,members,handlers,reads,posts}=await boardDesk(t,width);
+ const lead=members.find(m=>m.id==="eng"),snapshot=handlers.snapshot;
+ lead.activity_status={source:"reported",state:"working",at:now,expires:now+8};
+ // Keep only one working report. The current tracked call remains independent.
+ for(const m of members)if(m!==lead&&m.activity_status?.state==="working")m.activity_status={source:"reported",state:"idle",at:now,expires:now+120};
+ const active=members.find(m=>m.id==="com1");active.working=true;active.live=[{label:"In Meet"}];
+ await pauseBeforeOpen(p,30);await ready();
+ await p.locator(mode==="working only"?"#team-working":"#team-people").press("Enter");
+ const row=p.locator("#people [data-member=eng]"),other=p.locator("#people [data-member=com1]");
+ assert.equal(await row.locator(".time").innerText(),"Working (reported)");assert.equal(await other.locator(".time").innerText(),"In Meet");
+ assert.match(await p.locator("#team-working .team-activity").innerText(),/1 reported working/);
+ await row.focus();
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve());
+ handlers.snapshot=async()=>{started.resolve();await held.promise;return {...snapshot(),now:now+5};};
+ const before=reads.length,stamp=await p.textContent("#sync");await p.clock.fastForward(5200);await started.promise;
+ assert.equal(await row.locator(".time").innerText(),"Working (reported)");
+ await p.clock.runFor(2799);
+ assert.equal(await row.locator(".time").innerText(),"Working (reported)");
+ await p.clock.runFor(1);
+ const elapsed=await p.evaluate(()=>({time:document.querySelector("#people [data-member=eng] .time")?.textContent,
+   active:document.querySelector("#team-working .team-activity").textContent,focus:document.activeElement.id||document.activeElement.dataset.member}));
+ console.log("REPORT_DEADLINE",JSON.stringify({width,mode,elapsed}));
+ if(mode==="working only"){assert.equal(await row.count(),0);assert.equal(elapsed.focus,"find");}
+ else{assert.equal(elapsed.time,"Activity unknown");assert.equal(elapsed.focus,"eng");}
+ assert.doesNotMatch(elapsed.active,/reported working/);assert.equal(await other.locator(".time").innerText(),"In Meet");
+ assert.equal(await p.textContent("#sync"),stamp);assert.equal(reads.slice(before).filter(op=>op==="snapshot").length,1);assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+ // A late copy of the old report was projected at the start of the read.
+ // Its rounded server clock cannot restart the already-known local deadline.
+ held.resolve();await p.waitForFunction(old=>document.getElementById("sync").textContent!==old,stamp);
+ if(mode==="working only")assert.equal(await row.count(),0);
+ else assert.equal(await row.locator(".time").innerText(),"Activity unknown");
+ // Only a genuinely newer report can restore the badge.
+ lead.activity_status={source:"reported",state:"working",at:now+10,expires:now+130};
+ handlers.snapshot=()=>({...snapshot(),now:now+10});await p.clock.fastForward(5200);
+ await row.waitFor();await row.locator(".time:text-is('Working (reported)')").waitFor();
+ assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+});
+
 for(const width of [320,1180])test("Team activity · retire stale observations through failure and recovery at "+width,async t=>{
  const {p,ready,members,handlers,reads,posts}=await boardDesk(t,width);
  const lead=members.find(m=>m.id==="eng"),snapshot=handlers.snapshot;
@@ -65365,4 +65473,167 @@ test("Knowledge author read denial preserves newer independent evidence",async t
  assert.equal(await row.count(),0);assert.equal(await detail.locator(".kb-actions").count(),0);
  assert.ok(await retained.evaluate(e=>e.isConnected));assert.ok(await evidence.evaluate(e=>e===document.activeElement));
  assert.equal(await evidence.getAttribute("aria-expanded"),"true");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["visible","visibility return"])
+test("Team profile · known report expiry during delayed read "+mode+" at "+width,async t=>{
+ const {p,ready,members,handlers,reads,posts}=await boardDesk(t,width);
+ const lead=members.find(m=>m.id==="eng"),snapshot=handlers.snapshot;
+ lead.activity_status={source:"reported",state:"working",at:now,expires:now+8};
+ for(const m of members)if(m!==lead&&m.activity_status?.state==="working")m.activity_status={source:"reported",state:"idle",at:now,expires:now+120};
+ const active=members.find(m=>m.id==="com1");active.working=true;active.live=[{label:"In Meet"}];
+ await pauseBeforeOpen(p,30);await ready();await p.locator("#team-people").press("Enter");
+ const row=p.locator("#people [data-member=eng]"),other=p.locator("#people [data-member=com1]");
+ assert.equal(await row.locator(".time").innerText(),"Working (reported)");
+ await row.press("Enter");await p.waitForSelector("#messages article");
+ await p.fill("#draft","Independent profile draft");await p.locator("#draft").evaluate(el=>el.setSelectionRange(1,9,"backward"));
+ if(!await p.isVisible("#person-more"))await p.locator("#profile-toggle").press("Enter");
+ const activity=p.locator("#description .profile-activity"),manager=p.locator("#description [data-manager=coordinator]");
+ await activity.waitFor();assert.match(await activity.innerText(),/Working \(reported\)/);
+ await manager.scrollIntoViewIfNeeded();await manager.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ const handle=await manager.elementHandle();
+ const witness=()=>p.evaluate(async()=>{const e=document.activeElement,r=e.getBoundingClientRect(),{elementPlacement}=await import("/ui.js");return {
+    member:document.getElementById("person").textContent,activity:document.querySelector("#description .profile-activity").textContent,
+    row:document.querySelector("#people [data-member=eng] .time").textContent,
+    tracked:document.querySelector("#people [data-member=com1] .time").textContent,
+    count:document.querySelector("#team-working .team-activity").textContent,focus:e.dataset.manager||e.id,
+    full:elementPlacement(e)?.full??false,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+    draft:[document.getElementById("draft").value,document.getElementById("draft").selectionStart,document.getElementById("draft").selectionEnd,document.getElementById("draft").selectionDirection]};
+ });
+ const before=await witness();assert.ok(before.focus==="coordinator"&&before.full&&before.hit,JSON.stringify(before));
+ assert.equal(before.member,"Sam");assert.match(before.activity,/Working \(reported\)/);
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve());
+ handlers.snapshot=async()=>{started.resolve();await held.promise;return {...snapshot(),now:now+5};};
+ const readsAt=reads.length,stamp=await p.textContent("#sync");
+ if(mode==="visible"){
+   await p.clock.fastForward(5200);await started.promise;
+   assert.match(await activity.innerText(),/Working \(reported\)/);
+   await p.clock.runFor(2799);assert.match(await activity.innerText(),/Working \(reported\)/);
+   await p.clock.runFor(1);
+ }else{
+   await p.evaluate(()=>{Object.defineProperty(document,"hidden",{value:true,configurable:true});document.dispatchEvent(new Event("visibilitychange"));});
+   await p.clock.fastForward(8000);
+   assert.equal(reads.slice(readsAt).filter(op=>op==="snapshot").length,0);
+   await p.evaluate(()=>{Object.defineProperty(document,"hidden",{value:false,configurable:true});document.dispatchEvent(new Event("visibilitychange"));});
+   await started.promise;
+ }
+ const after=await witness(),connected=await handle.evaluate(el=>el.isConnected&&el===document.activeElement);
+ console.log("PROFILE_REPORT_EXPIRY",JSON.stringify({width,mode,before,after,connected}));
+ assert.equal(after.row,"Activity unknown");assert.equal(after.tracked,"In Meet");assert.doesNotMatch(after.count,/reported working/);
+ assert.equal(after.member,before.member);assert.ok(connected&&after.focus===before.focus&&after.full&&after.hit,JSON.stringify(after));
+ assert.deepEqual(after.draft,before.draft);assert.equal(await p.textContent("#sync"),stamp);
+ assert.equal(reads.slice(readsAt).filter(op=>op==="snapshot").length,1);assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+ assert.match(after.activity,/Activity unknown/,"Open current profile must expire the same known report before a held read resolves.");
+ held.resolve();await p.waitForFunction(old=>document.getElementById("sync").textContent!==old,stamp);
+ assert.match(await activity.innerText(),/Activity unknown/);
+ lead.activity_status={source:"reported",state:"working",at:now+10,expires:now+130};
+ handlers.snapshot=()=>({...snapshot(),now:now+10});await p.clock.fastForward(5200);
+ await activity.filter({hasText:"Working (reported)"}).waitFor();
+ assert.equal(await p.textContent("#person"),"Sam");assert.equal(await p.inputValue("#draft"),"Independent profile draft");
+ assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+});
+
+for(const width of [320,1180])test("Team profile · private report never becomes viewer activity at "+width,async t=>{
+ const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+ const person=handlers.snapshot().members.find(m=>m.id==="eng");
+ Object.assign(person,{independent:true,working:false,activity_status:{source:"reported",state:"working",at:now,expires:now+8}});
+ await pauseBeforeOpen(p,30);await open();await p.locator("#team-people").press("Enter");
+ const row=p.locator("#people [data-member=eng]");assert.doesNotMatch(await row.locator(".time").innerText(),/reported|Activity unknown/);
+ await row.press("Enter");await p.waitForSelector("#detail[open].view-only");
+ const activity=p.locator("#description .profile-activity");await activity.waitFor();
+ assert.doesNotMatch(await activity.innerText(),/reported|Activity unknown/);
+ assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Team profile · Work selected member follows report expiry before delayed read at "+width,async t=>{
+ const {p,ready,members,handlers,reads,posts}=await boardDesk(t,width);
+ const lead=members.find(m=>m.id==="dev-1"),originalSnapshot=handlers.snapshot;
+ const snapshot=()=>{const data=originalSnapshot(),event=data.activity.find(e=>e.member_id==="dev-1");
+  assert.ok(event);return {...data,activity:data.activity.map(e=>e===event?{...e,id:10}:e)};};
+ handlers.snapshot=snapshot;
+ for(const m of members)if(m.activity_status)m.activity_status.at=m.activity_status.expires-120;
+ lead.activity_status={source:"reported",state:"working",at:now-112,expires:now+8};
+ for(const m of members)if(m!==lead&&m.activity_status?.state==="working")m.activity_status={source:"reported",state:"idle",at:now,expires:now+120};
+ const active=members.find(m=>m.id==="com1");active.working=true;active.live=[{label:"In Meet"}];
+ await pauseBeforeOpen(p,30);await ready();await p.locator("#workspace-work").press("Enter");
+ await p.waitForSelector("#work-back:focus");
+ const count=p.locator("#working"),row=p.locator('#timeline [data-shared-row="event:10"][data-member=dev-1]');
+ assert.equal(await count.textContent(),"2");assert.match(await count.getAttribute("title"),/1 reported working/);
+ await row.press("Enter");await p.waitForSelector("#messages article");
+ await p.fill("#draft","Exact Work profile draft");await p.locator("#draft").evaluate(el=>el.setSelectionRange(1,9,"backward"));
+ if(!await p.isVisible("#person-more"))await p.locator("#profile-toggle").press("Enter");
+ const activity=p.locator("#description .profile-activity"),manager=p.locator("#description [data-manager=eng]");
+ await activity.waitFor();assert.match(await activity.innerText(),/Working \(reported\)/);
+ await manager.scrollIntoViewIfNeeded();await manager.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ const handle=await manager.elementHandle();
+ const witness=()=>p.evaluate(async()=>{const e=document.activeElement,r=e.getBoundingClientRect(),{elementPlacement}=await import("/ui.js");return {
+   view:!document.getElementById("activity").hidden,member:document.getElementById("person").textContent,
+   activity:document.querySelector("#description .profile-activity").textContent,count:document.getElementById("working").textContent,
+   focus:e.dataset.manager||e.id,full:elementPlacement(e)?.full??false,
+   hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+   draft:[document.getElementById("draft").value,document.getElementById("draft").selectionStart,document.getElementById("draft").selectionEnd,document.getElementById("draft").selectionDirection]};
+ });
+ const before=await witness();assert.ok(before.view&&before.member==="Alex Reed"&&before.focus==="eng"&&before.full&&before.hit,JSON.stringify(before));
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve());
+ handlers.snapshot=async()=>{started.resolve();await held.promise;return {...snapshot(),now:now+5};};
+ const readsAt=reads.length,stamp=await p.textContent("#sync");
+ await p.clock.fastForward(5200);await started.promise;
+ await p.clock.runFor(2799);assert.match(await activity.innerText(),/Working \(reported\)/);await p.clock.runFor(1);
+ const after=await witness(),connected=await handle.evaluate(el=>el.isConnected&&el===document.activeElement);
+ console.log("WORK_PROFILE_REPORT_EXPIRY",JSON.stringify({width,before,after,connected}));
+ assert.equal(after.count,"1");assert.equal(after.member,before.member);assert.ok(after.view&&connected&&after.focus===before.focus&&after.full&&after.hit,JSON.stringify(after));
+ assert.deepEqual(after.draft,before.draft);assert.equal(await p.textContent("#sync"),stamp);
+ assert.equal(reads.slice(readsAt).filter(op=>op==="snapshot").length,1);assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+ assert.match(after.activity,/Activity unknown/,"Open Work profile must expire the same known report before a held read resolves.");
+ held.resolve();await p.waitForFunction(old=>document.getElementById("sync").textContent!==old,stamp);assert.match(await activity.innerText(),/Activity unknown/);
+ lead.activity_status={source:"reported",state:"working",at:now+10,expires:now+130};
+ handlers.snapshot=()=>({...snapshot(),now:now+10});await p.clock.fastForward(5200);await activity.filter({hasText:"Working (reported)"}).waitFor();
+ assert.equal(await p.textContent("#person"),"Alex Reed");assert.equal(await p.inputValue("#draft"),"Exact Work profile draft");
+ assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+});
+// Equal text can belong to two independent drafts. Keep an explicitly
+// restored unconfirmed copy on its original receipt; send the separately
+// composed copy under a new request even when its fields happen to match.
+for(const width of [390,1180])for(const surface of ["DM","channel"])
+test("Owner composer · identical independent draft and original retry "+surface+" "+width,async t=>{
+  const {p,handlers,posts,start,aster,channel}=await chatDesk(t,width);
+  const op=surface==="DM"?"message":"group-message",body="Please check the current report.";
+  const reached=Promise.withResolvers(),delivery=Promise.withResolvers(),receipts=new Map();
+  t.after(()=>delivery.resolve("drop"));
+  const sends=()=>posts.filter(r=>r.op===op).map(r=>r.body);
+  handlers[op]=request=>{
+    if(!receipts.has(request.request_id))receipts.set(request.request_id,{event_id:90+receipts.size});
+    if(sends().length===1){reached.resolve();return delivery.promise;}
+    return receipts.get(request.request_id);
+  };
+  await start();await p.click(surface==="DM"?aster:channel);
+  await p.fill("#draft",body);await p.press("#draft","Enter");await reached.promise;
+  // Native typing while the earlier send is held creates a *new* draft.
+  await p.keyboard.type(body);
+  assert.equal(await p.inputValue("#draft"),body);
+  delivery.resolve("drop");
+  const unsent=p.locator("#messages .unsent"),restore=unsent.getByRole("button",{name:"Restore draft",exact:true});
+  await unsent.waitFor();
+  assert.match(await unsent.innerText(),/Delivery unconfirmed/);
+  assert.equal(await p.inputValue("#draft"),body);
+  await restore.press("Enter");assert.equal(sends().length,1);
+  assert.match(await p.innerText("#receipt"),/Send or clear the current draft first/);
+  const original=sends()[0];
+  await p.press("#draft","Enter");
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.equal(sends().length,2);
+  const newer=sends()[1];
+  assert.equal(newer.body,original.body);
+  const {request_id:oldId,...a}=original,{request_id:newId,...b}=newer;
+  assert.deepEqual(b,a);
+  assert.notEqual(newId,oldId,"An independent draft is not a retry even if its payload is identical.");
+  assert.equal(receipts.size,2);
+  await restore.press("Enter");
+  assert.equal(await p.inputValue("#draft"),body);
+  assert.equal(await unsent.count(),0);
+  assert.match(await p.innerText("#receipt"),/Draft restored. Delivery unconfirmed/);
+  await p.press("#draft","Enter");
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.deepEqual(sends(),[original,newer,original]);
+  assert.equal(receipts.size,2,"Restoring the earlier draft must replay, not create a third message.");
 });

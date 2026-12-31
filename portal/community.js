@@ -1,4 +1,4 @@
-import { $, node, button, ownedReader, watchReaderScroll, localTimestamp as date, statusText, identitySuffixes, line, trimUnicodeWhitespace } from "./ui.js";
+import { $, node, button, ownedReader, watchReaderScroll, elementPlacement, localTimestamp as date, statusText, identitySuffixes, line, trimUnicodeWhitespace } from "./ui.js";
 
 // Each existing measure has its own sample unit. Withdrawals are people
 // even on question-level measures, not omitted or withdrawn questions.
@@ -94,6 +94,7 @@ export function communityPanel(api){
   const root=$("community"),panel=$("community-panel");
   let account,seq=0,busy=false,last="",retry=null,checked=0;
   const readingProjects=new WeakSet(),readerRows=new WeakMap(),carriedMotion=new WeakSet(),projectActions=new WeakMap();
+  const fieldAnchors=new WeakMap();
   const baselineContexts=new WeakMap();
   const info=node("p"),readInfo=node("p");
   info.setAttribute("role","status");readInfo.setAttribute("role","status");
@@ -119,28 +120,83 @@ export function communityPanel(api){
     const matches=boxes.filter(box=>box.dataset.project===id);
     return id&&matches.length===1?matches[0]:null;
   }
+  const draftField=field=>field?.matches("input,select,textarea")&&panel.contains(field)&&field.closest("[data-key]");
   const projectMotion=watchReaderScroll({events:document,scrollEvents:window,focused:()=>{
     if(!account||root.hidden||!root.open||panel.inert)return null;
     const summary=document.activeElement,box=summary?.parentElement;
+    if(draftField(summary))return summary;
     if(projectActions.has(summary)&&panel.contains(summary))return summary;
     return box?.parentElement===panel&&box.dataset.project&&projectSummary(box)===summary?summary:null;
-  },position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+  },position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight),
+     sampled(){
+       // Native scroll samples can distinguish a real away-and-back reading
+       // gesture from the fractional correction we recorded after layout.
+       const field=document.activeElement,anchor=fieldAnchors.get(field);
+       if(anchor&&scrollY!==anchor.scroll)fieldAnchors.delete(field);
+     }});
+  panel.addEventListener("focusout",event=>fieldAnchors.delete(event.target));
+  panel.addEventListener("input",event=>{
+    // A fresh edit resumes the exact form visit, even after reading elsewhere.
+    if(event.isTrusted&&event.target===document.activeElement&&draftField(event.target)){
+      projectMotion.reset();carriedMotion.delete(event.target);fieldAnchors.delete(event.target);
+    }
+  });
+  function visibleProjectMarker(boxes,candidate,exclude){
+    if(!candidate||candidate===exclude||uniqueProject(boxes,candidate.dataset.project)!==candidate)return null;
+    const summary=projectSummary(candidate),bounds=summary.getBoundingClientRect();
+    if(bounds.top<0||bounds.bottom>innerHeight||bounds.width<=0||bounds.height<=0)return null;
+    if(!summary.contains(document.elementFromPoint(bounds.left+bounds.width/2,bounds.top+bounds.height/2)))return null;
+    return {id:candidate.dataset.project,text:summary.textContent,top:bounds.top};
+  }
+  function projectMarker(boxes,exclude){
+    for(const candidate of boxes){
+      const marker=visibleProjectMarker(boxes,candidate,exclude);
+      if(marker)return marker;
+    }
+  }
+  function restoreProjectMarker(marker,boxes){
+    const box=marker&&uniqueProject(boxes,marker.id),summary=box&&projectSummary(box);
+    if(!summary||summary.textContent!==marker.text)return false;
+    const delta=summary.getBoundingClientRect().top-marker.top;
+    if(Math.abs(delta)>1)scrollBy({top:delta,behavior:"instant"});
+    return true;
+  }
+  const fieldAperture=()=>[innerWidth,innerHeight,window.visualViewport?.width,window.visualViewport?.height,
+    window.visualViewport?.offsetLeft,window.visualViewport?.offsetTop].join(":");
+  function parkedFieldReading(motionOwner){
+    const field=document.activeElement;
+    if(!document.hasFocus()||!draftField(field)||
+       motionOwner!==field&&!carriedMotion.has(field))return null;
+    const boxes=projectBoxes(),exclude=field.closest("[data-project]"),aperture=fieldAperture(),prior=fieldAnchors.get(field);
+    const retained=prior&&prior.scroll===scrollY&&prior.aperture===aperture&&
+      visibleProjectMarker(boxes,uniqueProject(boxes,prior.marker.id),exclude);
+    // Keep the original desired coordinate across integral native scroll
+    // rounding; sampling each slightly shifted top would accumulate drift.
+    const marker=retained&&retained.text===prior.marker.text?prior.marker:projectMarker(boxes,exclude);
+    return {field,marker,scroll:scrollY,aperture};
+  }
+  function restoreParkedField(reading,target){
+    if(!reading||document.activeElement!==target)return;
+    fieldAnchors.delete(target);
+    const marker=reading.marker,box=marker&&uniqueProject(projectBoxes(),marker.id),summary=box&&projectSummary(box);
+    if(!summary||summary.textContent!==marker.text){
+      if(scrollY!==reading.scroll)scrollTo({top:reading.scroll,behavior:"instant"});
+      return;
+    }
+    const delta=summary.getBoundingClientRect().top-marker.top,ideal=scrollY+delta;
+    const limit=Math.max(0,document.scrollingElement.scrollHeight-innerHeight);
+    if(Math.abs(delta)>.5)
+      scrollTo({top:Math.max(0,Math.min(limit,Math.round(ideal))),behavior:"instant"});
+    if(document.activeElement===target&&fieldAperture()===reading.aperture&&ideal>=0&&ideal<=limit&&
+       Math.abs(summary.getBoundingClientRect().top-marker.top)<=1)
+      fieldAnchors.set(target,{marker,scroll:scrollY,aperture:reading.aperture});
+  }
   function projectReading(boxes,focused,motionOwner){
     const box=boxes.find(box=>projectSummary(box)===focused);
     if(!box)return null;
     const r=focused.getBoundingClientRect(),moved=motionOwner===focused||carriedMotion.has(focused);
     const reveal=!moved&&r.top>=0&&r.bottom<=innerHeight;
-    let marker;
-    if(moved||r.bottom<=0||r.top>=innerHeight){
-      for(const candidate of boxes){
-        if(candidate===box||uniqueProject(boxes,candidate.dataset.project)!==candidate)continue;
-        const summary=projectSummary(candidate),bounds=summary.getBoundingClientRect();
-        if(bounds.top<0||bounds.bottom>innerHeight||bounds.width<=0||bounds.height<=0)continue;
-        if(!summary.contains(document.elementFromPoint(bounds.left+bounds.width/2,bounds.top+bounds.height/2)))continue;
-        marker={id:candidate.dataset.project,text:summary.textContent,top:bounds.top};
-        break;
-      }
-    }
+    const marker=moved||r.bottom<=0||r.top>=innerHeight?projectMarker(boxes,box):null;
     return {id:box.dataset.project,unique:uniqueProject(boxes,box.dataset.project)===box,moved,reveal,scroll:scrollY,marker};
   }
   function restoreProjectReading(reading){
@@ -161,12 +217,8 @@ export function communityPanel(api){
       if(r.top<0||r.bottom>innerHeight)restoreFocus(target,target,true);
     }
     if(document.activeElement!==target||reading.reveal)return;
-    const marker=reading.marker&&uniqueProject(boxes,reading.marker.id);
-    const summary=marker&&projectSummary(marker);
-    if(summary&&summary.textContent===reading.marker.text){
-      const delta=summary.getBoundingClientRect().top-reading.marker.top;
-      if(Math.abs(delta)>1)scrollBy({top:delta,behavior:"instant"});
-    }else if(scrollY!==reading.scroll)scrollTo({top:reading.scroll,behavior:"instant"});
+    if(!restoreProjectMarker(reading.marker,boxes)&&scrollY!==reading.scroll)
+      scrollTo({top:reading.scroll,behavior:"instant"});
   }
   function updateReaderRows(children){
     // A current selection belongs to its actual retained DOM, not to saved
@@ -248,16 +300,19 @@ export function communityPanel(api){
       if(!payload&&redraw&&!data.can_invite&&!data.projects.length&&
          root.contains(document.activeElement))hiddenOwned=document.activeElement;
       const motionOwner=!payload&&passive?projectMotion.snapshot():null;
+      // Removing the old warning is already a layout change. Sample the
+      // exact parked field and its visible landmark before that mutation.
+      const fieldReading=!payload&&passive&&(redraw||readInfo.isConnected)?parkedFieldReading(motionOwner):null;
       readInfo.replaceChildren();readInfo.remove();
       if(redraw){
-        last=tag;draw(data,payload,!payload&&passive,motionOwner);
-      }
+        last=tag;draw(data,payload,!payload&&passive,motionOwner,fieldReading);
+      }else if(fieldReading)restoreParkedField(fieldReading,fieldReading.field);
       if(restoreRead)restoreFocus(refreshControl());
       else if(restoreRefresh)restoreFocus(refreshControl(),document.body,bounds.top>=0&&bounds.bottom<=innerHeight);
     }catch(e){
       if(call!==seq||!account)return;
       reader?.beforeApply();
-      if(!payload&&passive)projectMotion.snapshot();
+      const fieldReading=!payload&&passive?parkedFieldReading(projectMotion.snapshot()):null;
       const feedback=payload?info:readInfo;
       const restoreRead=!payload&&readInfo.contains(document.activeElement);
       if(e.status===428){
@@ -274,6 +329,7 @@ export function communityPanel(api){
           "Could not confirm the update. Try again or refresh.";
       }
       if(!feedback.isConnected)panel.prepend(feedback);
+      if(fieldReading)restoreParkedField(fieldReading,fieldReading.field);
       if(restoreRead)restoreFocus(readInfo.querySelector("a")||refreshControl());
     }finally{
       if(reader)parking.removeEventListener("click",reader.close);
@@ -386,7 +442,7 @@ export function communityPanel(api){
     }
     return box;
   }
-  function draw({owner,can_invite,projects,now},sent,passive=false,motionOwner=null){
+  function draw({owner,can_invite,projects,now},sent,passive=false,motionOwner=null,parkedReading=null){
     root.hidden=!can_invite&&!projects.length;
     const passiveReader=passive&&!owner&&!can_invite;
     // Every visible top-level project can own its disclosure focus. Only
@@ -397,6 +453,11 @@ export function communityPanel(api){
     // Carry a draft only to the same form, topic and audience. The account's
     // whole panel is cleared when the user or permission changes.
     const forms=new Map(),focused=document.activeElement;
+    const fieldReading=passive&&document.hasFocus()&&draftField(focused);
+    const fieldMoved=fieldReading&&(motionOwner===focused||carriedMotion.has(focused));
+    const fieldReveal=fieldReading&&!fieldMoved&&elementPlacement(focused)?.full;
+    const fieldAnchor=fieldMoved&&parkedReading?.field===focused?parkedReading:null;
+    let parkedField=null;
     const action=passive&&document.hasFocus()&&panel.contains(focused)&&projectActions.get(focused);
     const actionMoved=action&&(motionOwner===focused||carriedMotion.has(focused));
     const bounds=action&&focused.getBoundingClientRect();
@@ -484,13 +545,30 @@ export function communityPanel(api){
         replacement.value=field.value;
         fieldChecks.get(replacement)?.();
         baselineContexts.get(replacement)?.();
-        if(field===focused)replacement.focus({preventScroll:true});
+        if(field===focused){
+          if(fieldReading){
+            // Follow a stationary exact field only. A genuine reading
+            // gesture still owns the viewport, including across replacement.
+            const from=document.activeElement;
+            if(from===document.body||from===focused||from===replacement)
+              restoreFocus(replacement,from,fieldReveal);
+            if(fieldMoved&&document.activeElement===replacement&&replacement!==focused){
+              parkedField=replacement;
+              carriedMotion.add(replacement);
+              replacement.addEventListener("blur",()=>carriedMotion.delete(replacement),{once:true});
+            }
+          }else replacement.focus({preventScroll:true});
+        }
         // A reader can move from an exact draft to its project disclosure
         // before a refresh; preserve the draft's selection for their return.
         if((field===focused||retainedReadingProject&&retainedReadingProject.contains(replacement))&&field.selectionStart!=null)
           replacement.setSelectionRange(field.selectionStart,field.selectionEnd,field.selectionDirection);
       });
     }
+    // The parked editor's exact visit still owns the reading position.
+    // DOM replacement and native anchoring vary by engine; preserve the
+    // same visible project summary, not merely the old absolute offset.
+    if(parkedField)restoreParkedField(fieldAnchor,parkedField);
     restoreProjectReading(reading);
     // The passive read may replace an unchanged authorized contribution
     // action while another project changed. Only its exact current revision

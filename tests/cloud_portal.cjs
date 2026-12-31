@@ -64726,3 +64726,42 @@ for(const width of [320,1180])test("Correction actions · visible phrase and exa
  }
  assert.equal(await p.inputValue("#draft"),"Keep this fictional draft.");assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["unknown","changed","retired","other retired"])
+test("Channel People · uncertain removal returns exact reviewed target "+width+" "+mode,async t=>{
+ const {p,state,enter,handlers,posts}=await channelFixture(t,width),room=state.group;
+ const first={id:"human-"+"1".repeat(32),name:"Morgan Bay"},other={id:"human-"+"2".repeat(32),name:"Morganᅟ Bay"};
+ room.people=[first,other];
+ handlers["channel-people"]=body=>{
+   assert.equal(body.action,"remove");assert.equal(body.id,other.id);assert.equal(body.revision,2);
+   if(mode==="changed"){room.revision++;room.people.reverse();return {status:409,error:"Fictional membership changed"};}
+   if(mode==="other retired"){room.revision++;room.people=[other];return {status:409,error:"Fictional other removal"};}
+   if(mode==="retired"){room.revision++;room.people=[first];}
+   return {status:503,error:"Fictional removal response unconfirmed"};
+ };
+ await p.setViewportSize({width,height:640});await enter();if(!await p.locator("#manage-group").isVisible())await p.locator("#chat-tools").press("Enter");
+ await p.locator("#manage-group").press("Enter");await p.locator("#group-humans").press("Enter");
+ const label=other.name+" · "+other.id,source=p.getByRole("button",{name:"Remove "+label,exact:true}),status=p.locator("#people-status");
+ await source.focus();await source.scrollIntoViewIfNeeded();await p.keyboard.press("Enter");
+ await p.waitForFunction(mode=>{
+   const text=document.getElementById("people-status").textContent;
+   return mode==="changed"||mode==="other retired"?text.startsWith("Membership changed"):text.startsWith("No confirmation")||text.startsWith("Removal unconfirmed");
+ },mode);
+ const actual=await p.evaluate(async()=>{
+   const active=document.activeElement,{elementPlacement}=await import("/ui.js"),r=active.getBoundingClientRect();
+   return {id:active.id,label:active.getAttribute("aria-label"),visible:elementPlacement(active)?.visible,full:elementPlacement(active)?.full,
+     hit:active.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),text:document.getElementById("people-status").textContent,
+     row:active.closest("#people-list .contact")?.querySelector("strong").textContent};
+ });
+ console.log("PEOPLE_REMOVAL_RECOVERY",JSON.stringify({width,mode,actual}));
+ assert.equal(posts.filter(x=>x.op==="channel-people").length,1);
+ if(mode==="retired"){
+   assert.equal(await source.count(),0);assert.equal(actual.id,"people-status");assert.match(actual.text,/no longer in the current list/);
+ }else{
+   const current=mode==="other retired"?p.getByRole("button",{name:"Remove "+other.name,exact:true}):source;
+   assert.ok(await current.evaluate(e=>e===document.activeElement));assert.equal(actual.row,mode==="other retired"?other.name:label);assert.match(actual.text,/Review /);
+ }
+ assert.ok(actual.text.includes(other.id));assert.ok(actual.visible&&actual.hit);
+ assert.equal(await p.locator("#people-list .contact").count(),mode.endsWith("retired")?1:2);
+ assert.ok(posts.every(x=>x.op==="channel-people"));assert.equal(await p.inputValue("#people-name"),"");
+});

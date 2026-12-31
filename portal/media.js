@@ -513,6 +513,7 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
     function failed(){
       label.textContent="Try again";
       if(picture)label.classList.add("photo-retry");
+      else label.classList.add("media-retry");
       button.ariaLabel="Try again · "+(action??=button.ariaLabel);
     }
     const full=()=>original??=load(false).catch(error=>{original=null;throw error;});

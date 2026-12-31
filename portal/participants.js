@@ -773,7 +773,17 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // The drawer's Back button survives changes to the displayed profile.
     let mine=face(overview.name,overview.id,overview.portrait);
     if(editable){
-      const edit=button("portrait-self","",()=>portraits.open(overview.id));
+      const edit=button("portrait-self","",()=>{
+        const id=overview.id,visit=epoch,fromMain=main,fromDetail=detail;
+        portraits.open(id,{opener:edit,restore(){
+          // A modal owns focus outside the sidebar when rotation hides it.
+          // Only the same current editable directory visit may reopen it.
+          if(!isCurrent(visit)||overview?.id!==id||main!==fromMain||detail!==fromDetail||
+             !edit.isConnected||typeof overview.portrait!=="string")return;
+          if(compact.matches&&sidebar.hidden){menu=true;layout();}
+          focusNavigation(edit);
+        }});
+      });
       edit.title=edit.ariaLabel="Change your portrait";
       edit.append(mine);
       mine=edit;
@@ -793,8 +803,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const tasks=q?(overview.tasks||[]).filter(t=>match(t.title,t.state,taskState(t.state))):[];
     // A filtered-out namesake can affect a visible label. Include names of
     // workers on matching tasks even when those members are themselves hidden.
+    // The rendered query state is only empty versus filtered; matching rows
+    // already encode any change in the actual query results.
     const current=JSON.stringify([overview.name,overview.portrait,channels.map(g=>[g.id,g.title,channelLabels.get(g.id)]),members.map(p=>[p,directoryNames.get(p.id)]),
-      q?tasks.map(taskRow):overview.tasks?.length,pages,overview.before,q,main.id,main.type]);
+      q?tasks.map(taskRow):overview.tasks?.length,pages,overview.before,Boolean(q),main.id,main.type]);
     if(current===directoryVersion)return;
     directoryVersion=current;
     myProfile();
@@ -1463,14 +1475,15 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     function readError(unavailable,...content){
       const interrupted=position,reveal=followPendingFeed(feed);
       const active=document.activeElement;
-      const owned=unavailable&&active!==feed&&feed.contains(active)&&el.getClientRects().length;
+      const owned=unavailable&&active!==feed&&(feed.contains(active)||write.el.contains(active))&&el.getClientRects().length;
       if(unavailable)reset();
       note.replaceChildren(...content);
       interrupted?.reveal(note);
-      // A terminal read retires the current message actions, including
-      // the Earlier pager. Keep that exact keyboard stop in the empty
-      // named reader, without taking focus from a later workspace choice.
-      if(owned&&!active.isConnected&&[active,document.body].includes(document.activeElement))
+      // A terminal read retires current message actions and the composer.
+      // A hidden editor can remain connected. Keep only that exact retired
+      // keyboard stop in the empty named reader, never a later focus.
+      const retired=owned&&(!active.isConnected||write.el.hidden&&write.el.contains(active)&&!active.getClientRects().length);
+      if(owned&&retired&&[active,document.body].includes(document.activeElement))
         focusNavigation(feed,false);
       if(reveal&&document.activeElement===feed)fitPendingFeed();
     }

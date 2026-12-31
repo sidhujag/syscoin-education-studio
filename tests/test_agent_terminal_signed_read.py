@@ -314,3 +314,30 @@ class TerminalSignedRead(TestCase):
         with self.agent.store() as db:
             self.assertEqual(wire._link(db)["serial"],10)
             self.assertIsNone(db.execute("SELECT result FROM peer_outbox WHERE operation='staged-before-exit'").fetchone()[0])
+
+    def test_board_terminal_observed_after_signing_before_transport(self):
+        # The outbox was legitimately staged while placed. Do not erase
+        # it, but do not send the original private payload after a status
+        # observation retires the seat on the reserved operation serial.
+        sent=[]
+        def refused(message):
+            sent.append(message)
+            return self.reply(message,"left",None)
+        original=wire._bound
+        def between(transport, link, **kwargs):
+            bound=original(transport,link,**kwargs)
+            def before(message):
+                self.assertEqual(wire.call(self.agent,"status",{},self.terminal("left"))["state"],"left")
+                return bound(message)
+            before.studio_origin=bound.studio_origin
+            return before
+        client=agent_peers.Client(self.agent,refused)
+        with patch.object(wire,"_bound",side_effect=between), self.assertRaises(ValueError):
+            client.close(9,grant="fictional-grant",operation="before-transport",reason="Private reason.")
+        self.assertEqual(sent,[])
+        self.assertEqual(self.calls,[("status",11)])
+        with self.agent.store() as db:
+            row=client._saved(db,"before-transport")
+            self.assertIsNone(row["result"])
+            self.assertEqual(wire._link(db)["serial"],11)
+            self.assertEqual(wire._link(db)["state"],"left")

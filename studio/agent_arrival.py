@@ -442,7 +442,7 @@ class Connection:
         def check():
             # Recheck the owner's approval after acquiring the serial, even on retry.
             with self.agent.store() as db:
-                self._guard(db, settle=settle)
+                _check_terminal_request(self._guard(db, settle=settle), channel, request)
                 if not settle and ((self.before_dispatch and not self.before_dispatch(db))
                         or before_submit and not before_submit(db)):
                     raise ValueError("This personal approval is no longer active.")

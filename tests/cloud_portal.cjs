@@ -60405,6 +60405,17 @@ for(const [width,id,mode] of passiveCases)test("Resources passive action reader 
  else assert.ok(after.focus&&after.full&&after.hit&&!after.disabled,JSON.stringify(after));
 });
 
+// Native focus can precede its scroll. Establish the newer reader while
+// the response is still held, without issuing a scroll or refocusing it.
+async function focusWorkBack(p,back){
+ const button=await back.elementHandle();await button.focus();
+ assert.ok(await button.evaluate(e=>e===document.activeElement));
+ await p.waitForFunction(e=>{
+  const r=e.getBoundingClientRect();
+  return e===document.activeElement&&r.top>=0&&r.bottom<=innerHeight;
+ },button,{polling:20});
+}
+
 // An explicit trusted keyboard page turn retires its own pager while the
 // next read is pending. Reuse the existing named Work title handoff; do not
 // take focus for a pointer turn or from a later keyboard choice.
@@ -60464,7 +60475,7 @@ test("Work project page · explicit keyboard reader "+width+" "+mode,async t=>{
      assert.ok(chosen.focus&&chosen.keyboard&&chosen.full&&chosen.hit&&Math.abs(chosen.outer-target)<=1,JSON.stringify({pending,chosen,target}));
    }
    if(mode==="newer"){
-     const newer=p.locator("#work-back");await newer.focus();
+     const newer=p.locator("#work-back");await focusWorkBack(p,newer);
      chosen=await geo(newer);assert.ok(chosen.focus&&chosen.full&&chosen.hit,JSON.stringify(chosen));
    }
    held=false;gate.resolve(targetPage===2?older:currentPage);
@@ -62899,7 +62910,7 @@ test("Work project page · pointer then newer keyboard choice "+width+(retry?" r
  if(retry){
   await p.waitForFunction(()=>document.activeElement.id==="workspace-notice");
   for(let i=0;i<4&&!await outside.evaluate(e=>document.activeElement===e);i++)await p.keyboard.press("Tab");
- }else await outside.focus();
+ }else await focusWorkBack(p,outside);
  const position=()=>outside.evaluate(e=>{
   const r=e.getBoundingClientRect();
   return {focus:e===document.activeElement,y:scrollY,full:r.top>=0&&r.bottom<=innerHeight,
@@ -62949,7 +62960,7 @@ test("Work project page · explicit failure and exact manual recovery "+width+" 
  else{await pager.focus();assert.ok((await geo(pager)).focus);await p.keyboard.press("Enter");}
  assert.equal(await held.started.promise,page);
  await pager.waitFor({state:"hidden"});await p.locator("#initiatives").getByText("Loading…",{exact:true}).waitFor();
- let chosen;if(mode==="newer"){const outside=p.locator("#work-back");await outside.focus();chosen=await geo(outside);assert.ok(chosen.focus&&chosen.full&&chosen.hit);}
+ let chosen;if(mode==="newer"){const outside=p.locator("#work-back");await focusWorkBack(p,outside);chosen=await geo(outside);assert.ok(chosen.focus&&chosen.full&&chosen.hit);}
  await completeFailure(held);
  const failure=await p.evaluate(()=>({
   busy:document.getElementById("activity").hasAttribute("aria-busy"),pageBusy:document.getElementById("initiatives").hasAttribute("aria-busy"),

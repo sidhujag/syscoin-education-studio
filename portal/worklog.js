@@ -45,10 +45,17 @@ function relativeTime(at,now,day=null){
   return s<60?"Just now":s<3600?Math.floor(s/60)+"m ago":s<86400?Math.floor(s/3600)+"h ago":
     s<604800?Math.floor(s/86400)+"d ago":day&&Number.isFinite(date.getTime())?day(date):date.toLocaleDateString(undefined,taskDateOptions);
 }
-function time(at,now){
-  const date=new Date(at*1000),t=node("time","",relativeTime(at,now));
+function time(at,now,day){
+  const date=new Date(at*1000),t=node("time","",relativeTime(at,now,day));
   t.dateTime=date.toISOString();t.title=date.toLocaleString();t.dataset.taskTime=at;
   return t;
+}
+// A changed page can contain many older reports from the same task.
+// Capture the local date formatter once for this synchronous render only.
+function taskTimeFormatter(now){
+  let format;
+  const day=date=>(format??=new Intl.DateTimeFormat(undefined,taskDateOptions).format)(date);
+  return at=>time(at,now,day);
 }
 function validReport(source){
   return Number.isSafeInteger(source?.id)&&source.id>0&&Number.isSafeInteger(source.at)&&source.at>0&&
@@ -56,7 +63,7 @@ function validReport(source){
 }
 // A commitment report describes an actor's stated plan, not a verified
 // scheduler state. Preserve null (unknown) versus an explicit empty field.
-function commitmentProgress(progress,source,now){
+function commitmentProgress(progress,source,timestamp){
   const authored=value=>{
     if(typeof value!=="string")return "Not reported";
     if(!value)return "None reported";
@@ -75,7 +82,7 @@ function commitmentProgress(progress,source,now){
   let provenance="Report source unavailable";
   if(validReport(source)){
     provenance=document.createDocumentFragment();
-    provenance.append("Agent-reported · Report #"+source.id+" · ",time(source.at,now));
+    provenance.append("Agent-reported · Report #"+source.id+" · ",timestamp(source.at));
   }
   if([progress.next_action,progress.wake_reason,progress.evidence_outstanding,progress.blockers,when].every(value=>value==null)){
     // A written update can exist even when the plan fields are empty.
@@ -450,13 +457,21 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     if(!previous&&!next)return;
     const bar=node("div","task-nav");
     const key=(dir,target)=>scope+":"+dir+":"+JSON.stringify(target[scope]||[]);
-    if(previous)bar.append(action("Newer",()=>load(previous),key("newer",previous)));
-    if(next)bar.append(action(caption,()=>load(next),key("older",next)));
+    // A detail can have three independent pagers. Keep the short
+    // visible command but distinguish its exact section in native names.
+    const section={links:team?"linked discussions":"discussions",outputs:"submissions",events:"updates"}[scope];
+    const pageAction=(label,dir,target)=>{
+      const control=action(label,()=>load(target),key(dir,target));
+      if(section)control.ariaLabel=label+" "+section;
+      return control;
+    };
+    if(previous)bar.append(pageAction("Newer","newer",previous));
+    if(next)bar.append(pageAction(caption,"older",next));
     parent.append(bar);
   }
-  function title(card,now,showKey=false){
+  function title(card,timestamp,showKey=false){
     const head=node("div","task-byline"),kind=types[card.key.split(":")[0]]||"Task";
-    head.append(node("span","",showKey?kind+" · "+card.key:kind),time(card.updated,now));
+    head.append(node("span","",showKey?kind+" · "+card.key:kind),timestamp(card.updated));
     return head;
   }
   function status(card){
@@ -566,7 +581,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     window.addEventListener("resize",follow);
     target.addEventListener("blur",stop,{once:true});
   }
-  function list(box,data){
+  function list(box,data,timestamp){
     if(page.filter!==data.member||(page.search||"")!==(data.search||""))throw Error();
     heading(box,selection?"Choose a task":page.filter?"Tasks with "+display(data.names,page.filter):"All tasks");
     const filter=page.filter;
@@ -589,7 +604,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       const item=button(null,()=>selection?link(card,selection,true,anchor(item),item):
         load({item:card.key,parent:page,anchor:anchor(item)}),"task-card");
       item.dataset.key=card.key;
-      item.append(title(card,data.now,!!page.search),node("strong","",visibleTaskTitle(card)));
+      item.append(title(card,timestamp,!!page.search),node("strong","",visibleTaskTitle(card)));
       const sub=node("div","task-byline");
       const people=responsibleMembers(card).map(id=>display(data.names,id));
       sub.append(status(card),node("span","task-team",people.join(", ")||"No assignee"));
@@ -722,7 +737,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     if(reading?.fullyVisible&&document.activeElement===focused&&!fullyVisible(focused))
       focusReading(focused,reading);
   }
-  function currentProgress(box,{card,names,commitments=[],events,now,current}){
+  function currentProgress(box,{card,names,commitments=[],events,current},timestamp){
     const state=workState(card)||card.state;
     if(card.historical||card.closed||state==="paused"||!team&&!workState(card)&&!current)return;
     // Submission and review keep the previous progress receipt. Never
@@ -746,7 +761,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
         if(update&&update!==blocker&&(!showNext||update!==next))report.append(node("p","task-copy",update));
         if(reporter||at){
           const by=node("div","task-reporter",reporter?"Reported by "+display(names,reporter):"Requested");
-          if(at)by.append(" · ",time(at,now));
+          if(at)by.append(" · ",timestamp(at));
           report.append(by);
         }
         box.append(report);
@@ -766,7 +781,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       if(!rows.length&&!body)continue;
       const by=node("div","task-reporter","Reported by "+display(names,member));
       const report=node("section","task-report");
-      if(sourceKnown)by.append(" · ",time(source.at,now));
+      if(sourceKnown)by.append(" · ",timestamp(source.at));
       if(rows.length)report.append(reportFacts(rows));
       if(body)report.append(node("p","task-copy",body));
       report.append(by);box.append(report);
@@ -777,21 +792,21 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     for(const value of list.querySelectorAll("dd"))value.dir="auto";
     return list;
   }
-  function detail(box,data,contacts){
-    const {card,names,now,links}=data;
+  function detail(box,data,contacts,timestamp){
+    const {card,names,links}=data;
     if(card.key!==page.item)throw Error();
     const nav=heading(box);
     const headingText=node(team?"h2":"h4","task-title",visibleTaskTitle(card));
     headingText.tabIndex=-1;headingText.dataset.workControl="detail:title:"+card.key;
     if(team){
-      const meta=title(card,now,true);
+      const meta=title(card,timestamp,true);
       const refresh=nav.querySelector(".task-refresh");
       refresh.title=refresh.ariaLabel="Refresh task";
       refresh.replaceChildren(pathIcon("M20 11a8 8 0 1 0-2 6M20 5v6h-6"));
       nav.classList.add("task-context");
       meta.append(status(card));refresh.before(meta);box.append(headingText);
-    }else box.append(title(card,now,true),headingText,status(card));
-    currentProgress(box,data);
+    }else box.append(title(card,timestamp,true),headingText,status(card));
+    currentProgress(box,data,timestamp);
     box.append(...memberFacts(card,names,contacts));
     if(card.historical)box.append(node("p","task-caption","Previous coordination · record retained. Start fresh work with a current assignment."));
     let summary=data.summary;
@@ -822,7 +837,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       },"task-conversation");
       go.dataset.source=id;
       const by=node("div","task-byline");
-      by.append(node("strong","",title),time(m.created_at,now));
+      by.append(node("strong","",title),timestamp(m.created_at));
       if(amended)by.append(node("small","",amended));
       const mark=marks.get(id);
       if(mark)by.append(node("small","task-source-id",mark));
@@ -852,12 +867,12 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
         const state=workState(card)&&c.state==="working"?"Assignment accepted":label(c.state);
         by.append(node("span","",display(names,c.member)),node("span","",state+context));
         if(Number.isSafeInteger(c.at)&&c.at>0&&Number.isFinite(new Date(c.at*1000).getTime()))
-          by.append(time(c.at,now));
+          by.append(timestamp(c.at));
         box.append(by);
         if(!card.historical&&c.progress){
           if((card.closed||c.state!=="working")&&validReport(c.progress_source))
             box.append(node("small","task-past-report","Earlier report"));
-          box.append(commitmentProgress(c.progress,c.progress_source,now));
+          box.append(commitmentProgress(c.progress,c.progress_source,timestamp));
         }
       }
     }
@@ -885,7 +900,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     if(data.events.length||page.events?.length)sectionHeading(box,"events","Updates");
     for(const e of data.events){
       const post=node("article","task-update"),by=node("div","task-byline");
-      by.append(node("strong","",display(names,e.actor)),time(e.at,now));
+      by.append(node("strong","",display(names,e.actor)),timestamp(e.at));
       post.append(by,node("small","",label(e.kind)+(e.member?" · "+display(names,e.member):"")));
       if(e.body)post.append(node("p","task-copy",e.body));
       box.append(post);
@@ -1041,8 +1056,11 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       let box=node("div","task-page");
       let grid;
       if(m)discussion(box,data);
-      else if(page.item)detail(box,data,contacts);
-      else grid=list(box,data);
+      else{
+        const timestamp=taskTimeFormatter(observed);
+        if(page.item)detail(box,data,contacts,timestamp);
+        else grid=list(box,data,timestamp);
+      }
       const top=root.scrollTop,focus=document.activeElement;
       const active=quiet&&root.contains(focus)&&focus.matches(".task-card,.task-conversation,[data-work-control]")?anchor(focus,true):null;
       if(active?.key&&page.search){

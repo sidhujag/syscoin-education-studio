@@ -3,7 +3,7 @@ const fs=require("node:fs"),path=require("node:path"),assert=require("node:asser
 const {before,after,test}=require("node:test"),{chromium,webkit}=require("playwright-core");
 const source=name=>fs.readFileSync(path.join(__dirname,"../portal",name),"utf8");
 const css=source("style.css"),js=source("worklog.js");
-assert.match(js,/item\.append\(title\(card,data\.now,!!page\.search\),node\("strong","",visibleTaskTitle\(card\)\)\)/);
+assert.match(js,/item\.append\(title\(card,timestamp,!!page\.search\),node\("strong","",visibleTaskTitle\(card\)\)\)/);
 assert.match(js,/node\(team\?"h2":"h4","task-title",visibleTaskTitle\(card\)\)/);
 assert.match(js,/function visibleTaskTitle\(card\)\{\s*const key=\/\^\(project\|case\):\(\[1-9\]\\d\*\)\$\/\.exec\(card\.key\);\s*return key\?authoredDisplayName\(card\.title\)\|\|\(key\[1\]==="project"\?"Project":"Case"\)\+" #"\+key\[2\]:card\.title;\s*\}/);
 const pairs={

@@ -56,6 +56,14 @@ def _step(identity, row):
     return Step(key)
 
 
+def decision_origin_notice(db, row, receipt):
+    if not db.execute("SELECT 1 FROM originated WHERE goal=?", (row["id"],)).fetchone():
+        if receipt and receipt["state"] == "failed" and row["phase"] == "answer":
+            return "A restored goal can continue locally. Use a new goal for a new decision."
+        return "This worker cannot apply a decision to a restored goal. Start a new goal with your chosen input."
+    return ""
+
+
 def decision_key(identity, goal, step=0):
     # Keep the original key for existing goals and archived receipts.
     values = [identity, "decision", goal]
@@ -279,6 +287,32 @@ class _Wait(Exception):
         self.details = details
 
 
+def _failed_step(db, row, reason, receipt):
+    # An observed failure keeps its current step key until an explicit replan.
+    key = (row["id"], row["step"])
+    outcome = ("failed", encode(reason), encode(receipt))
+    db.execute("""INSERT INTO checkpoints VALUES(?,?,?,?,?,?)
+        ON CONFLICT(goal,step) DO NOTHING""", (*key, *outcome, now()))
+    saved = db.execute("SELECT phase,value,receipt FROM checkpoints WHERE goal=? AND step=?", key).fetchone()
+    if tuple(saved) != outcome:
+        raise ValueError("The failed step checkpoint changed.")
+
+
+def _rejected_selection(receipt, reason=agent_discovery.RECORD_HELP):
+    # Grade only the model that selected this input. A caller-supplied
+    # argument or a later invalidation of a saved plan is not a selection.
+    return _Wait("help", reason, failed_receipt={"usage_ref": receipt["usage_ref"]})
+
+
+def _binding(row, card, value, scope, receipt, *, selected):
+    # Check the same source constraints when saving and reopening a plan.
+    if selected and scope and card.get("reader") and receipt.get("route") in agent_models.LOCAL:
+        chosen = agent_discovery.record_line(row, scope, card)
+        if not chosen or chosen[1] != value:
+            return None
+    return agent_discovery.bind_input(row, card, value, scope)
+
+
 def _planned_input(db, row, step, agent):
     """Check saved lines and argument plans before execution and before delivery."""
     saved = db.execute("SELECT value,receipt FROM checkpoints WHERE goal=? AND step=?", (row["id"], step)).fetchone()
@@ -295,13 +329,9 @@ def _planned_input(db, row, step, agent):
     scope = agent_discovery.selection(db, row)
     tool = plan["tool"]
     card = _check_tool(db, row, agent, tool)
-    binding = agent_discovery.bind_input(row, card, value, scope)
+    binding = _binding(row, card, value, scope, receipt, selected=argument is None)
     if plan.get("select_record") or binding is None or binding.get("input_ref") != plan.get("input_ref"):
         raise _Wait("help", agent_discovery.RECORD_HELP)
-    if argument is None and scope and card.get("reader") and receipt.get("route") in agent_models.LOCAL:
-        chosen = agent_discovery.record_line(row, scope, card)
-        if not chosen or chosen[1] != value:
-            raise _Wait("help", agent_discovery.RECORD_HELP)
     ref = plan.get("input_ref")
     return tool, source_ref.read(value, ref) if ref else value, ref
 
@@ -432,14 +462,14 @@ class Personal:
             if result not in source:
                 matches = {line for line in source if result in line}
                 if len(matches) != 1:
-                    raise _Wait("help", "No unique source line matched. Replan with an explicit tool input.")
+                    raise _rejected_selection(receipt, "No unique source line matched. Replan with an explicit tool input.")
                 result = matches.pop()
             if self.candidate.get("reader") and result != row["brief"]:
                 try:
                     self.passage = (source_ref.line(row["brief"], number) if number
                                     else source_ref.locate(row["brief"], result))
                 except ValueError:
-                    raise _Wait("help", agent_discovery.RECORD_HELP) from None
+                    raise _rejected_selection(receipt) from None
         return result, {k: receipt[k] for k in ("route", "effort", "usage_ref", "tokens",
                         "cost_micros", "elapsed_ms", "factors") if k in receipt}
 
@@ -468,16 +498,7 @@ class Personal:
             if field:
                 usage["input_ref"] = field
             if not record["ok"]:
-                # The attempted local tool has an actual observation even
-                # though this goal cannot advance. Keep its same retry key.
-                value,receipt=encode(record["error"]),encode(dict(tool_receipt=usage))
-                db.execute("""INSERT INTO checkpoints VALUES(?,?,?,?,?,?)
-                    ON CONFLICT(goal,step) DO NOTHING""",
-                    (self.goal,row["step"],"failed",value,receipt,now()))
-                saved=db.execute("SELECT phase,value,receipt FROM checkpoints WHERE goal=? AND step=?",
-                                 (self.goal,row["step"])).fetchone()
-                if tuple(saved)!=("failed",value,receipt):
-                    raise ValueError("The failed tool checkpoint changed.")
+                _failed_step(db, row, record["error"], dict(tool_receipt=usage))
         if not record["ok"]:
             raise _Wait("failed", record["error"], tool_receipt=usage)
         return record["value"], usage
@@ -489,9 +510,11 @@ class Personal:
             row = self._current(db, step)
             if following == "tool":
                 argument = agent_discovery.argument(db, row)
-                binding = agent_discovery.bind_input(row, value["tool"], value["plan"] if argument is None else argument,
-                                                      agent_discovery.selection(db, row))
+                binding = _binding(row, value["tool"], value["plan"] if argument is None else argument,
+                                   agent_discovery.selection(db, row), receipt, selected=argument is None)
                 if binding is None:
+                    if argument is None:
+                        raise _rejected_selection(receipt)
                     raise _Wait("help", agent_discovery.RECORD_HELP)
                 value.update(binding)
             if following == "done" and row["phase"] in ("answer","summarize"):
@@ -621,8 +644,9 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
             # A failed decision is not approval to run a tool on the original input.
             if (prior and prior["state"] == "failed" and row["phase"] != "answer"
                     and not agent_inference.receipt(db, agent.actor, _step(agent.identity, row).key)):
-                return dict(state="failed", goal=row["id"], request_id=key,
-                            reason="Retry the decision or replan with a chosen input.")
+                notice = decision_origin_notice(db, row, prior)
+                return dict(state="held" if notice else "failed", goal=row["id"], request_id=key,
+                            reason=notice or "Retry the decision or replan with a chosen input.")
             # A local answer can finish the named goal using its brief after
             # revocation. Never execute the stale proposal, repeat a charge,
             # or block recovery of an already recorded ordinary attempt.
@@ -634,7 +658,8 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
                        or (row["state"] in ("unknown", "held") or retry or revoked) and prior and prior["proposal"])
             if pending and not local and not agent_inference.receipt(db, agent.actor, _step(agent.identity, row).key):
                 return dict(state="held", goal=row["id"], request_id=key,
-                            reason="Recover the personal decision with the original options first.")
+                            reason=decision_origin_notice(db, row, prior) or
+                            "Recover the personal decision with the original options first.")
         if (row["state"] in ("routing", "route_check") and (not goal or not route)
                 and not (local_preference and row["state"] == "routing")):
             key = _step(agent.identity, row).key
@@ -713,6 +738,8 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
             if wait.state in ("help", "failed") and (options := agent_discovery.questions(db, agent, row["id"])):
                 wait.details["contacts"] = {peer: role for peer, (_, role, _) in options.items()}
             current=db.execute("SELECT * FROM goals WHERE id=?",(row["id"],)).fetchone()
+            if (failed := wait.details.pop("failed_receipt", None)) and current["lease"] == lease:
+                _failed_step(db, current, wait.reason, failed)
             return question_result(db,agent,current,dict(state=wait.state, goal=row["id"],
                 reason=wait.reason, request_id=turn.key, **wait.details))
     finally:

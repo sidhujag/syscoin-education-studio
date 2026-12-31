@@ -93,6 +93,52 @@ class Retry(TestCase):
             self.assertEqual(totals(scores(self.a)[SECOND, "low", "answer"]), (4, 4, 1, 0, 1, 0))
 
     @decisions.ENGINE
+    def test_rejected_plan_counts_only_after_the_worker_checks_its_receipt(self):
+        from tests.test_agent_tools import copy_tool
+        goal = self.a.goal(QUESTION, tool="echo", text="green apple\nred apple", evaluation=CHECK)
+        self.assertEqual(self.a.run(goal=goal)["state"], "help")  # No method yet.
+        method = dict(copy_tool(), purpose=QUESTION,
+                      tests=[dict(input=value, output=value) for value in ("red", "blue")])
+        self.assertTrue(self.a.author(method, objective=QUESTION)["ok"])
+        plan = (FIRST, "low", "plan")
+        infer = ai.infer
+
+        def interrupted(*args, **kwargs):
+            infer(*args, **kwargs)
+            raise KeyboardInterrupt
+
+        with patch.object(ai, "infer", side_effect=interrupted), \
+             patch.object(agent_models, "complete", return_value=("apple", (4, 2))):
+            with self.assertRaises(KeyboardInterrupt):
+                self.a.run(goal=goal)
+        worker = Agent(self.a.path)
+        self.assertEqual(totals(scores(worker)[plan]), (1, 1, 0, 0, 0, 0))
+        with patch.object(agent_models, "complete") as send:
+            for _ in range(2):
+                self.assertEqual(worker.run(goal=goal)["state"], "help")
+            send.assert_not_called()
+        restored = archive(worker, self.root / "copy")
+        self.assertEqual(totals(scores(restored)[plan]), (1, 1, 1, 0, 1, 0))
+        restored.replan(goal, tool="echo", args="green apple")
+        self.assertEqual(totals(scores(restored)[plan]), (1, 1, 0, 0, 0, 0))
+
+    @decisions.ENGINE
+    def test_confirmed_summary_failure_counts_before_reopening_the_goal(self):
+        self.a.synthesize("reader", decisions.CASES, objective=QUESTION)
+        goal = self.a.goal(QUESTION, text=decisions.LOG, tool="reader", **source_ref.record(decisions.LOG),
+                           evaluation=dict(CHECK, expected="stdio"))
+        self.assertEqual(self.a.run(goal=goal, route=FIRST, steps=2)["state"], "ready")
+        with patch.object(agent_models, "complete", side_effect=TimeoutError):
+            result = self.a.run(goal=goal, route=FIRST)
+        self.assertEqual(result["state"], "unknown")
+        plan = (FIRST, "low", "plan")
+        self.assertEqual(totals(scores(self.a)[plan]), (1, 3, 0, 0, 0, 0))
+        with self.a.store(write=True) as db:
+            ai.reconcile(db, self.a.actor, result["request_id"], evidence="summary",
+                         now=agent_local.now(), spent_micros=0)
+        self.assertEqual(totals(scores(Agent(self.a.path))[plan]), (1, 3, 1, 0, 1, 0))
+
+    @decisions.ENGINE
     def test_failed_continuation_stays_with_planner_when_summary_retried(self):
         method = self.a.synthesize("reader", decisions.CASES, objective=QUESTION)
         goal = self.a.goal(QUESTION, text=decisions.LOG, tool="reader", **source_ref.record(decisions.LOG),

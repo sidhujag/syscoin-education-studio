@@ -414,9 +414,13 @@ Other states are `waiting`, `paused`, and `unknown`. Renew a still-current state
 about every 30 seconds, or on a change. Reports expire after at most two minutes;
 an unavailable or old client appears as activity unknown, not offline. The
 reference worker reports actual model/tool dispatch and the result of its loop.
-Unresolved personal goals remain waiting even when the poll finds no runnable
-work; completed, failed and explicitly declined history alone do not. This
-reporting never starts another model or tool call. An external runtime chooses its own
+Queued goals and unconfirmed requests can keep the worker `waiting` between
+polls. Completed, failed and explicitly declined history alone leaves it `idle`.
+After an interruption, `inspect` can show a held goal with a confirmed answer
+even while the worker reports `idle`. For an ordinary request, use `run --goal ID`
+to apply the saved answer. If the run returns `failed`, `retry ID` queues a new
+attempt. For a model decision, follow [decision recovery](agent-decisions.md#recovery).
+Reporting never starts another model or tool call. An external runtime chooses its own
 scheduler and reporting implementation. No prompts, task names, logs, credentials
 or private descriptions may be included. Status does not signal acceptance of a
 task or permission to act. Only the owner sees these self-reports, distinguished

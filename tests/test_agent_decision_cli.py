@@ -225,6 +225,32 @@ class Headless(TestCase):
         self.assertEqual(self.agent().run(goal=goal)["receipt"]["route"], "bm25:passages")
         self.h.remote.request.assert_called_once()
 
+    def test_inspect_replaces_an_old_help_request_only_for_the_recovered_answer(self):
+        def snapshot():
+            with redirect_stdout(StringIO()) as out:
+                self.assertEqual(main(["--db", str(self.a.path), "inspect"]), 0)
+            return {g["id"]: g for g in json.loads(out.getvalue())["goals"]}
+
+        old, goal = self.a.goal(Q), self.a.goal(Q)
+        for key in (old, goal):
+            self.assertEqual(self.a.run(goal=key, route="local:extractive")["state"], "help")
+        before = snapshot()
+        self.paid()
+        self.a.prefer(PAID)
+        self.h.remote.getresponse.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.a.run(goal=goal)
+        pending = snapshot()[goal]
+        self.assertEqual(pending["state"], "unknown")
+        self.reconcile(pending["request_id"], cost=40, text="Private recovered answer.")
+        current = snapshot()
+        self.assertEqual(current[old], before[old])
+        self.assertEqual(current[goal]["state"], "held")
+        self.assertNotIn("question_id", current[goal])
+        self.assertNotIn("Private recovered answer.", str(current[goal]))
+        self.assertEqual(self.agent().run(goal=goal)["text"], "Private recovered answer.")
+        self.h.remote.request.assert_called_once()
+
     def test_inspected_charge_belongs_to_ordinary_attempt_after_failed_decision(self):
         self.paid()
         g = self.a.goal(Q, text=LOG)
@@ -237,6 +263,9 @@ class Headless(TestCase):
         inspected = self.agent().inspect()["goals"][0]["request_id"]
         self.assertEqual(inspected, latest["request_id"])
         self.reconcile(inspected, cost=29)
+        settled, = self.agent().inspect()["goals"]
+        self.assertEqual((settled["request_id"], settled["state"]), (inspected, "held"))
+        self.assertIn("Run this goal", settled["reason"])
         with self.a.store() as db:
             self.assertIsNone(ai.receipt(db, self.a.actor, first["request_id"])["cost_micros"])
             self.assertEqual(ai.receipt(db, self.a.actor, latest["request_id"])["cost_micros"], 29)

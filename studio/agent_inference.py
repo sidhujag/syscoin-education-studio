@@ -1753,50 +1753,71 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
 
 def reconcile(db, actor, request_id, *, now, evidence, spent_micros, text="", inputs=None, outputs=None):
     """Trusted receipt import. No inference or retry. A billed failure may have no usable text."""
-    row = db.execute("SELECT * FROM agent_model_runs WHERE actor=? AND request_id=?", (actor, request_id)).fetchone()
     ref = _digest(_id(evidence))
-    if (not row or row["reconciled"] not in (None, ref) or row["cost"] not in (None, spent_micros)
-            or type(now) is not int or not row["started"] <= now <= client_expenses.MAX
-            or type(spent_micros) is not int or not 0 <= spent_micros <= client_expenses.MAX
-            or not isinstance(text, str) or len(text.encode()) > 64000 or _unsafe(text) or text and not text.strip()
-            or row["state"] != "unknown" and text and text != row["text"]
-            or row["kind"]=="asset" and text and text!=row["text"]
-            or any(n is not None and (type(n) is not int or not 0 <= n <= client_expenses.MAX)
-                   for n in (inputs, outputs))
-            or row["inputs"] is not None and inputs not in (None, row["inputs"])
-            or row["outputs"] is not None and outputs not in (None, row["outputs"])):
-        raise ValueError("Receipt does not match that attempt.")
-    if row["reconciled"]:
-        return _receipt(row)
-    if db.execute("SELECT 1 FROM agent_model_runs WHERE reconciled=?", (ref,)).fetchone():
-        raise ValueError("This receipt already reconciled a different request.")
-    # Settling a known failure must not erase a withdrawal or turn it
-    # into a model failure for comparisons.
-    state, reason = row["state"], row["reason"]
-    if state == "unknown":
-        state, reason = ("completed", "") if text else ("failed", agent_outcomes.NO_ANSWER)
-    # Preserve SQLite's implicit outer write transaction when called with
-    # a legacy-mode connection outside Agent.store's explicit transaction.
-    if not db.in_transaction and db.isolation_level is not None and getattr(db,"autocommit",None) is not True:
+
+    def matching_attempt():
+        row = db.execute("""SELECT *,EXISTS(SELECT 1 FROM agent_model_runs WHERE reconciled=?) AS claimed
+            FROM agent_model_runs WHERE actor=? AND request_id=?""", (ref, actor, request_id)).fetchone()
+        if (not row or row["reconciled"] not in (None, ref) or row["cost"] not in (None, spent_micros)
+                or type(now) is not int or not row["started"] <= now <= client_expenses.MAX
+                or type(spent_micros) is not int or not 0 <= spent_micros <= client_expenses.MAX
+                or not isinstance(text, str) or len(text.encode()) > 64000 or _unsafe(text) or text and not text.strip()
+                or row["state"] != "unknown" and text and text != row["text"]
+                or row["kind"]=="asset" and text and text!=row["text"]
+                or any(n is not None and (type(n) is not int or not 0 <= n <= client_expenses.MAX)
+                       for n in (inputs, outputs))
+                or row["inputs"] is not None and inputs not in (None, row["inputs"])
+                or row["outputs"] is not None and outputs not in (None, row["outputs"])):
+            raise ValueError("Receipt does not match that attempt.")
+        if row["claimed"] and not row["reconciled"]:
+            raise ValueError("This receipt already reconciled a different request.")
+        return row
+
+    # Inside a caller transaction, isolate just this receipt. Outside one,
+    # SQLite's implicit write mode leaves successful writes for caller commit.
+    nested = db.in_transaction
+    implicit = not nested and db.isolation_level is not None and getattr(db, "autocommit", None) is not True
+    if implicit:
+        # A replay or mismatch needs no write lock. Another writer may
+        # win before BEGIN, so always validate again before settlement.
+        row = matching_attempt()
+        if row["reconciled"]:
+            return _receipt(row)
         db.execute("BEGIN "+(db.isolation_level or "DEFERRED"))
-    # The caller may catch a rejected expense or assignment effect inside
-    # its own transaction. Never leave a partially reconciled model receipt.
-    db.execute("SAVEPOINT reconcile_receipt")
+    else:
+        db.execute("SAVEPOINT reconcile_receipt")
     try:
-        db.execute("""UPDATE agent_model_runs SET cost=?,state=?,reason=?,text=?,ended=max(?,coalesce(ended,started)),
-                   inputs=coalesce(inputs,?),outputs=coalesce(outputs,?),reconciled=?
-                   WHERE actor=? AND request_id=?""",
-                   (spent_micros, state, reason, text or row["text"],
-                    now, inputs, outputs, ref, actor, request_id))
-        receipt = _record(db, actor, request_id)
-        if row["state"]=="unknown":
-            _retire_settled_assignment(db,actor,row["usage_ref"])
+        row = matching_attempt()
+        if row["reconciled"]:
+            receipt = _receipt(row)
+            if implicit:
+                db.execute("ROLLBACK")
+        else:
+            # Settling a known failure must not erase a withdrawal or turn it
+            # into a model failure for comparisons.
+            state, reason = row["state"], row["reason"]
+            if state == "unknown":
+                state, reason = ("completed", "") if text else ("failed", agent_outcomes.NO_ANSWER)
+            db.execute("""UPDATE agent_model_runs SET cost=?,state=?,reason=?,text=?,ended=max(?,coalesce(ended,started)),
+                       inputs=coalesce(inputs,?),outputs=coalesce(outputs,?),reconciled=?
+                       WHERE actor=? AND request_id=?""",
+                       (spent_micros, state, reason, text or row["text"],
+                        now, inputs, outputs, ref, actor, request_id))
+            receipt = _record(db, actor, request_id)
+            if row["state"]=="unknown":
+                _retire_settled_assignment(db,actor,row["usage_ref"])
+        if not implicit:
+            # In autocommit mode this is the commit, which can fail.
+            db.execute("RELEASE reconcile_receipt")
         return receipt
     except BaseException:
-        db.execute("ROLLBACK TO reconcile_receipt")
+        if db.in_transaction:
+            if nested:
+                db.execute("ROLLBACK TO reconcile_receipt")
+                db.execute("RELEASE reconcile_receipt")
+            else:
+                db.execute("ROLLBACK")
         raise
-    finally:
-        db.execute("RELEASE reconcile_receipt")
 
 
 _PORTABLE = ("agent_model_preferences", "agent_model_checks", "agent_model_runs")

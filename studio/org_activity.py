@@ -5,6 +5,7 @@ not a member's permission to read another person's assignments.
 """
 
 import re
+from itertools import islice
 
 from . import org_projects, org_store as store
 
@@ -53,24 +54,29 @@ def _timeline(db, key, before):
         yield _event(row["id"], row["member_id"], row["created_at"], row["kind"], row["body"])
 
 
-def _project(db, now, key, before):
-    row = db.execute("""SELECT p.id,title,status,body,updated_at,lead_id,manager_id,proposer_id,work_id
-        FROM org_projects p WHERE p.id=%s
+def _project_rows(db, keys, *, batch=False):
+    selector="p.id=ANY(%s::bigint[])" if batch else "p.id=%s"
+    return db.execute(f"""SELECT p.id,title,status,body,updated_at,lead_id,manager_id,proposer_id,work_id
+        FROM org_projects p WHERE {selector}
         AND NOT EXISTS (SELECT 1 FROM org_reading WHERE project=p.id OR member_id IN
                         (p.proposer_id,p.manager_id,p.lead_id))
         AND NOT EXISTS (SELECT 1 FROM org_project_updates u WHERE project_id=p.id AND work_id IS NOT NULL
             AND work_id IN (SELECT id FROM org_simulated_work))
         AND NOT EXISTS (SELECT 1 FROM org_project_updates u WHERE project_id=p.id
             AND member_id IS NULL AND kind='reassign' AND body LIKE 'Simulated reading · %%')""",
-        (key,)).fetchone()
-    if not row:
-        return
-    project = row
+        (keys,))
+
+
+def _project_result(project, before=None, events=()):
     state = project["status"]
-    return _result(f"project:{key}", project["title"], state, state == "done",
+    return _result(f"project:{project['id']}", project["title"], state, state == "done",
                    project["updated_at"], project["proposer_id"],
-                   project["manager_id"], project["lead_id"], project["body"],
-                   _timeline(db, key, before), before)
+                   project["manager_id"], project["lead_id"], project["body"], events, before)
+
+
+def _project(db, now, key, before):
+    if row := _project_rows(db,key).fetchone():
+        return _project_result(row,before,_timeline(db,key,before))
 
 
 def _work(db, now, key, before):
@@ -97,22 +103,30 @@ def _work(db, now, key, before):
                        row["body"], [_event(key, actor, row["created_at"], "created", row["body"])], before)
 
 
-def _case(db, now, key, before):
+def _case_rows(db, keys, *, batch=False):
     # Only support assignments. Private community conversations use separate evidence rules.
-    row = db.execute("""SELECT title,criteria,next_action,status,lead_id,updated_at FROM org_cases
-        WHERE id=%s AND lead_id NOT IN (SELECT member_id FROM org_reading)
-        AND EXISTS (SELECT 1 FROM org_case_threads WHERE case_id=org_cases.id)""", (key,)).fetchone()
+    selector="id=ANY(%s::bigint[])" if batch else "id=%s"
+    return db.execute(f"""SELECT id,title,criteria,next_action,status,lead_id,updated_at FROM org_cases
+        WHERE {selector} AND lead_id NOT IN (SELECT member_id FROM org_reading)
+        AND EXISTS (SELECT 1 FROM org_case_threads WHERE case_id=org_cases.id)""",(keys,))
+
+
+def _case_result(row, before=None, events=()):
+    return _result(f"case:{row['id']}", row["title"], row["status"], row["status"] == "answered", row["updated_at"],
+                   "owner", "", row["lead_id"], row["criteria"] + "\n" + row["next_action"], events, before)
+
+
+def _case(db, now, key, before):
+    row = _case_rows(db,key).fetchone()
     if not row:
         return
-    creator = "owner"
     events = []
     if before is not None:
         for revision, op, note, at in db.execute("""SELECT revision,operation,note,at FROM org_case_history
             WHERE case_id=%s AND revision<=%s ORDER BY revision DESC LIMIT %s""",
             (key, before - 1 if before else _MAX, _HISTORY + 1)):
-            events.append(_event(revision, creator, at, op, note))
-    return _result(f"case:{key}", row["title"], row["status"], row["status"] == "answered", row["updated_at"],
-                   creator, "", row["lead_id"], row["criteria"] + "\n" + row["next_action"], events, before)
+            events.append(_event(revision, "owner", at, op, note))
+    return _case_result(row,before,events)
 
 
 _TYPES = dict(project=_project, work=_work, case=_case)
@@ -126,6 +140,24 @@ def _lookup(db, now, key, before):
 
 def card(db, now, key):
     return _lookup(db, now, key, None)
+
+
+def _batch_cards(db, now, keys):
+    # Match the exact point-card selectors only. Submitted work can depend
+    # on a current attachment, project approval and media review; keep its
+    # original individual check.
+    pending={"project":[],"case":[]}
+    for key in keys:
+        match=_KEY.fullmatch(key)
+        if match and match[1] in pending and int(match[2])<=_MAX:
+            pending[match[1]].append(int(match[2]))
+    selected={}
+    for kind,query,projection in (("project",_project_rows,_project_result),("case",_case_rows,_case_result)):
+        if pending[kind]:
+            for row in query(db,pending[kind],batch=True):
+                selected[f"{kind}:{row['id']}"]=projection(row)
+    for key in keys:
+        yield selected.get(key) if key.startswith(("project:","case:")) else card(db,now,key)
 
 
 def detail(db, now, key, before=0):
@@ -182,13 +214,14 @@ def cards(db, now, member="", *, before=None, limit=20, search=""):
     result = []
     columns = "key,updated,title" if search else "key,updated"
     with db.stream(f'SELECT {columns} FROM ({query}) AS source {cursor} ORDER BY updated DESC,key COLLATE "C" DESC', params) as rows:
-        for row in rows:
-            key = row[0]
-            if search and needle not in title_key(row[2]):
-                continue
-            item = card(db, now, key)
-            if item and (not member or member in (item["creator"], item["supervisor"], *item["assignees"])) and (not search or title_matches(item,search)):
-                result.append(item)
-                if len(result) == limit:
-                    break
+        candidates=(row[0] for row in rows if not search or needle in title_key(row[2]))
+        snapshot=getattr(db,"repeatable_snapshot",False)
+        while len(result)<limit:
+            keys=list(islice(candidates,min(32,limit-len(result)) if snapshot else 1))
+            if not keys:
+                break
+            items=_batch_cards(db,now,keys) if len(keys)>1 else (card(db,now,keys[0]),)
+            for item in items:
+                if item and (not member or member in (item["creator"], item["supervisor"], *item["assignees"])) and (not search or title_matches(item,search)):
+                    result.append(item)
     return result

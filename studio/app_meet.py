@@ -1,13 +1,12 @@
 """Private Calendar and Meet controls. The existing connector owns admission and media."""
 from hashlib import sha256
 
-from . import org_attendance, org_peer_access, org_store as store, org_voice_access
+from . import org_attendance, org_peer_access, org_store as store, org_voice_access, client_live
 from .agent_store import digest
 from .app_native import Action, App, Reply, Tool
 
 
 _MEMBER = {"title": "Member name or ID", "type": "string", "minLength": 1, "maxLength": 100, "x-studio-picker": "member"}
-_REFERENCE = {"type": "string", "title": "Visit reference", "minLength": 20, "maxLength": 20}
 _PAGE = 16
 
 
@@ -31,7 +30,7 @@ def _reader(service):
 
 
 def owner_context(db, service, member, now, *, latest):
-    """Meet controls stay current on older DM pages. Only the latest page reads invitations."""
+    """Meet status stays current on older DM pages. Only the latest page reads invitations."""
     from . import cloud_calendar, cloud_calendar_tags
     config = getattr(service, "config", None)
     contact = cloud_calendar.contacts(db).get(member)
@@ -109,12 +108,6 @@ def _attendance(ctx, args):
         if visit := org_voice_access.meet_view(ctx.db, member, ctx.now, ctx.deployment):
             items.append(dict(member=member, name=name, **visit))
     actions = []
-    for row, visit in enumerate(items):
-        for intent in visit["actions"]:
-            args = dict(member=visit["member"], reference=visit["reference"], intent=intent)
-            effect = "Stay out until you request a return" if intent == "leave" else "May use paid voice"
-            target = f"{visit['name']} · {intent.capitalize()} visit {visit['reference']} · {effect}"
-            actions.append(Action("attend", intent.capitalize(), target, args, row=row))
     data = {"items": items}
     text = " · ".join(f"{v['name']} is {v['state']}" for v in items[:3])
     if len(items) > 3:
@@ -135,60 +128,25 @@ def _attendance_stamp(ctx):
     # the same physical-visit fence as org_attendance._another_visit.
     stamp = sha256()
     if org_attendance.installed(ctx.db):
-        # Consent can change entry actions without changing the visit.
-        # Seek only possible Meet grants of current visits; validate actual
-        # authority below, not the rest of the voice roster.
-        consent = "false"
-        if org_voice_access._offered(ctx.deployment) and org_peer_access.installed(ctx.db, "org_voice_grants"):
-            consent = """EXISTS (SELECT 1 FROM org_arrivals r JOIN org_voice_grants g ON g.applicant=r.id
-                WHERE r.member=a.actor AND r.state='placed' AND r.sponsor='' AND g.seat<>''
-                    AND g.seat NOT LIKE 'worker:%%')"""
         for row in ctx.db.execute(f"""SELECT a.actor,m.name,a.ticket,a.revision,a.expires,a.state,
                 c.status,(c.status='live' AND c.last_ping>=%s)::int,(a.state='held' AND a.bot<>'')::int,
-                CASE WHEN (a.state='ready' AND NOT (a.bot='?' AND coalesce(c.status,'')='interrupted'))
-                    OR (a.state='return' AND (a.bot='' OR coalesce(c.status,'') NOT IN ('ended','interrupted')))
+                CASE WHEN (a.state IN ('offered','ready') AND NOT (a.bot='?' AND coalesce(c.status,'')='interrupted'))
+                    OR a.state='decide'
+                    OR (a.state IN ('return','out') AND (a.bot='' OR coalesce(c.status,'') NOT IN ('ended','interrupted')))
                     OR (a.state='held' AND a.bot='' AND coalesce(c.status,'') NOT IN ('opening','live'))
                 THEN EXISTS (SELECT 1 FROM org_attendance prior WHERE prior.actor=a.actor AND prior.room<>a.room
                     AND prior.bot<>'' AND (prior.binding=a.binding OR (prior.physical=a.physical
                     AND prior.physical<>'' AND prior.begins<a.expires AND prior.cleanup_until>a.begins+%s)))
                 ELSE false END AS prior_departure,
-                a.attempt,CASE WHEN a.bot='?' THEN '?' ELSE '' END AS bot,{consent} AS consent
+                a.attempt,CASE WHEN a.bot='?' THEN '?' ELSE '' END AS bot
             FROM (SELECT a.*,count(*) OVER (PARTITION BY a.actor) AS current_count
                 FROM org_attendance a WHERE a.expires>%s AND a.checked>%s) a
             JOIN org_members m ON m.id=a.actor
             LEFT JOIN org_calls c ON c.ticket=a.ticket
             WHERE m.active=1 AND a.current_count=1 ORDER BY a.actor""",
             (ctx.now - 40, org_attendance.FRESH, ctx.now, ctx.now - org_attendance.FRESH)):
-            # Use the same entry choices as the visible row, without
-            # reprojecting it. A prior unconfirmed departure suppresses entry.
-            consented = (row["consent"] and not row["prior_departure"]
-                         and any(action != "leave" for action in org_attendance._choices(row, True))
-                         and org_voice_access._active(ctx.db, row["actor"], ctx.deployment, meeting=True))
-            stamp.update(store.compact(tuple(row)[:-3] + ((True,) if consented else ())).encode())
+            stamp.update(store.compact(tuple(row)).encode())
     return stamp.hexdigest()
-
-
-def owner_change(db, now, deployment, member, reference, intent):
-    """Apply the same authenticated owner intent from Apps or private chat."""
-    if not isinstance(member, str):
-        raise ValueError("Choose a member.")
-    who = store.member(db, member)
-    if intent != "leave":
-        org_voice_access.require(db, member, deployment, meeting=True)
-    result = org_attendance.request(db, member, now, reference, intent, owner=True)
-    if not result["accepted"]:
-        raise store.Conflict(result["status"])
-    visit = org_voice_access.meet_view(db, member, now, deployment)
-    text = intent.capitalize() + " requested."
-    if intent != "leave":
-        text += " Admission is pending."
-    return Reply(text, {"meet": visit}, actions=(_check(member, who["name"]),))
-
-
-def _attend(ctx, args):
-    if not ctx.owner or not ctx.request_id:
-        raise PermissionError()
-    return owner_change(ctx.db, ctx.now, ctx.deployment, **args)
 
 
 def _grant(ctx, *, meeting=False):
@@ -210,7 +168,7 @@ def _status(ctx, args):
     status = _voice(ctx)
     # The private result projection keeps only tools offered on this grant.
     reads = (Action("my_invitations", "My calendar", "My invitations and recent changes", {}),
-             Action("my_visit", "Check visit", "My current Meet connection", {}))
+             Action("my_visit", "Check visit", "My current Meet invitation and visit", {}))
     return Reply("Voice and Meet approved." if status["meet"] else
                  "Private voice only." if status["enabled"] else "No current voice approval.", status,
                  actions=reads if status["meet"] else ())
@@ -266,31 +224,28 @@ def _speech(ctx, call):
 
 
 def _active(ctx, args):
-    visit = _visit(ctx, speech=True)
+    visit = org_voice_access.meet_view(ctx.db,ctx.actor,ctx.now,ctx.deployment,own=True)
     if not visit:
-        return Reply("No confirmed active visit.", {"meet": None})
-    leave = Action("leave", "Leave", f"Leave visit {visit['reference']} · Stay out until the owner asks you back",
-                   {"reference": visit["reference"]})
-    return Reply("Connected to Meet.", {"meet": visit}, actions=(leave,))
+        return Reply("No current Meet invitation.", {"meet": None})
+    current = _visit(ctx,speech=True)
+    if current:
+        choices=visit["actions"]
+        visit.update(current)
+        visit["actions"]=choices
+    elif visit["state"]=="connected":
+        visit.update(state="connection unconfirmed",actions=["leave"])
+    actions = tuple(Action("attend",intent.capitalize(),f"Your current Meet visit {visit['reference']}",
+                           {"reference":visit["reference"],"intent":intent}) for intent in visit["actions"])
+    return Reply("Meet · "+visit["state"], {"meet":visit}, actions=actions)
 
 
-def _leave(ctx, args):
-    from . import cloud_voice
-    if not ctx.request_id or not _grant(ctx, meeting=True):
+def _attend(ctx, args):
+    if not ctx.placed or not ctx.request_id or not _grant(ctx,meeting=True):
         raise PermissionError()
-    # As on the voice channel, losing Calendar freshness does not prevent
-    # leaving an already known visit. Never retarget to a later call.
-    ref = args["reference"]
-    row = org_attendance._matching(ctx.db, ctx.actor, ctx.now, ref)
-    if not row or row["state"] != "active":
-        raise store.Conflict("Check your current visit.")
-    call, _ = cloud_voice.current(ctx.db, ctx.service, row["ticket"], ctx.now)
-    if call["actor"] != ctx.actor or call["channel"] != "Meet" or call["room"] != row["room"]:
-        raise store.Conflict("Check your current visit.")
-    result = org_attendance.request(ctx.db, ctx.actor, ctx.now, ref, "leave", owner=False)
+    result=org_attendance.request(ctx.db,ctx.actor,ctx.now,args["reference"],args["intent"])
     if not result["accepted"]:
         raise store.Conflict(result["status"])
-    return Reply(result["status"], result)
+    return Reply(result["status"],result)
 
 
 def changes(ctx):
@@ -299,7 +254,7 @@ def changes(ctx):
         if not status["meet"]:
             return digest(status)
         calendar = _personal_calendar(ctx, following=True)[1] if _reader(ctx.service) else None
-        return digest([status, calendar, _visit(ctx)])
+        return digest([status, calendar, org_voice_access.meet_view(ctx.db,ctx.actor,ctx.now,ctx.deployment,own=True), _visit(ctx)])
     if not ctx.owner:
         return None
     reader = getattr(ctx.service, "calendar_reader", None)
@@ -317,12 +272,6 @@ def offer(ctx):
                    _attendance, inputs={"member": _MEMBER, "cursor": {
                        "type": "string", "title": "Continue after", "minLength": 1, "maxLength": 100,
                        "description": "For the next page, copy the name shown under Next. Leave Member blank."}})
-        yield Tool("attend", "Change attendance", "Request a change for one current visit. Joining may use paid voice.",
-                   _attend, write=True, required=("member", "reference", "intent"), inputs={
-                       "member": {"type": "string", "title": "Member ID", "minLength": 1, "maxLength": 100,
-                                  "x-studio-picker": "member"},
-                       "reference": _REFERENCE,
-                       "intent": {"type": "string", "title": "Action", "enum": ["join", "rejoin", "leave"]}})
     elif ctx.placed:
         yield Tool("voice_status", "My voice permissions", "Check your own private voice and Meet approval.", _status,
                    recheck=lambda c, stamp: digest(_voice(c)) == stamp)
@@ -334,16 +283,19 @@ def offer(ctx):
             yield Tool("my_invitations", "My invitations", "Check my private invitations, changes and cancellations.",
                        _mine, scope=digest([scope, binding]),
                        recheck=lambda c, stamp: digest(_mine(c, {}).data) == stamp)
-        # Keep a just-completed request recoverable under this same approval.
-        if org_peer_access.installed(ctx.db, "org_voice_call_grants") and ctx.db.execute("""
-                SELECT 1 FROM org_voice_call_grants g JOIN org_calls c ON c.id=g.call
-                WHERE g.applicant=%s AND g.revision=%s AND c.deployment=%s AND c.actor=%s AND c.channel='Meet' LIMIT 1""",
-                (*grant, ctx.deployment, ctx.actor)).fetchone():
-            yield Tool("my_visit", "My active visit", "Check this visit and any eligible speech references.",
-                       _active, scope=scope, recheck=lambda c, stamp: digest({"meet": _visit(c, speech=True)}) == stamp)
-            yield Tool("leave", "Leave this Meet", "Request departure. Stay out until the owner asks you back.",
-                       _leave, write=True, inputs={"reference": _REFERENCE}, required=("reference",), scope=scope)
+        yield own_visit_tool(scope)
+        yield own_attendance_tool(scope)
 
 
-APP = App("studio.meet", "Calendar and Meet", "Check invitations, Meet attendance and voice permissions.",
-          offer, changes=changes)
+def own_visit_tool(scope=""):
+    return Tool(*client_live.MEET_VISIT_FIELDS,_active,scope=scope,revision=client_live.MEET_VISIT_REVISION,
+                recheck=lambda c, stamp: digest(_active(c, {}).data) == stamp)
+
+
+def own_attendance_tool(scope=""):
+    return Tool(*client_live.MEET_ATTENDANCE_FIELDS,_attend,write=True,
+                required=client_live.MEET_ATTENDANCE_REQUIRED,scope=scope,
+                inputs=client_live.meet_attendance_inputs(),revision=client_live.MEET_ATTENDANCE_REVISION)
+
+
+APP = App(*client_live.MEET_APP_FIELDS,offer,changes=changes,revision=client_live.MEET_APP_REVISION)

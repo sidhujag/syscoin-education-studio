@@ -324,9 +324,32 @@ class View:
         if self.owner:
             yield from org_activity.cards(self.db, self.now, member, before=before, limit=_PAGE + 1)
         else:
-            for ref in self._projects():
-                if row := org_activity.card(self.db, self.now, f"project:{ref}"):
+            # Seek the next visible project candidates in the same string-key
+            # order as Work's merged project/peer page. The exact card still
+            # rechecks simulated and reading exclusions before consuming a slot.
+            key = """('project:'||p.id::text) COLLATE "C" """
+            params = dict(who=self.actor)
+            filters = ""
+            if member:
+                params["member"] = member
+                filters += " AND %(member)s IN (p.proposer_id,p.manager_id,p.lead_id)"
+            if before:
+                params["at"], params["key"] = before
+                filters += f" AND (p.updated_at,{key})<(%(at)s,%(key)s)"
+            query = org_projects._BRANCH + f"""SELECT p.id FROM org_projects p
+                WHERE {org_projects._VISIBLE}{filters}
+                ORDER BY p.updated_at DESC,{key} DESC"""
+            count = 0
+            with self.db.stream(query, params) as rows:
+                for ref, in rows:
+                    row = org_activity.card(self.db, self.now, f"project:{ref}")
+                    if (not row or before and _order(row)>=before
+                            or member and member not in (row["creator"],row["supervisor"],*row["assignees"])):
+                        continue
                     yield row
+                    count += 1
+                    if count == _PAGE+1:
+                        return
 
     def summaries(self, before, limit, *, public_members=None):
         """A page-local board for the unfiltered owner or public participant list."""

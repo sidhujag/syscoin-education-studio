@@ -24,6 +24,27 @@ class RestartSearch(ValueError):
     message = "Search order changed. Start again from the first page."
 
 
+def native_app_profile(app_id,name,description,revision="1"):
+    """Pure shared native app descriptor; no local or server authorization."""
+    return dict(id=app_id,name=name,provider="Studio",description=description,native=True,
+                revision=digest([app_id,revision]))
+
+
+def native_tool_profile(name,title,description,*,inputs,required=(),write=False,fresh=False,
+                        channel="",command="",operation=False,revision="1",scope=""):
+    """Canonical native contract shared by the portable client and Studio."""
+    schema=dict(type="object",properties=inputs,required=list(required),additionalProperties=False)
+    row=dict(name=name,title=title,description=description,inputSchema=schema,native=True,
+             present=False,fresh=fresh,effect="change" if write else "read")
+    if channel:
+        row["protocol"]=dict(channel=channel,command=command,operation=operation)
+    # Presentation-only picker hints are not part of a receipt's semantic identity.
+    semantic=dict(row,inputSchema=dict(schema,properties={
+        name:{key:value for key,value in field.items() if key!="x-studio-picker"}
+        for name,field in inputs.items()}))
+    return dict(row,version=digest([semantic,revision,scope]))
+
+
 def request_id():
     """Generate once per chosen effect. Keep this ID before sending the request."""
     return uuid4().hex

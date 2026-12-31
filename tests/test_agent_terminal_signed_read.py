@@ -1,0 +1,216 @@
+"""A same-serial terminal status fences an earlier signed private read."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from studio.agent import Agent
+from studio import agent_arrival as wire, agent_peers, agent_resources, agent_store, agent_peer_compute
+
+
+class TerminalSignedRead(TestCase):
+    def setUp(self):
+        for method in ("socket.socket.connect", "socket.getaddrinfo"):
+            self.enterContext(patch(method, side_effect=AssertionError("Offline only.")))
+        directory = self.enterContext(TemporaryDirectory())
+        self.agent = Agent.create(Path(directory)/"worker", "Fictional worker")
+        self.signer = Ed25519PrivateKey.generate()
+        with self.agent.store(write=True) as db:
+            wire.seed(db)
+            db.execute("""UPDATE arrival_link SET workspace=?,reference=?,origin='',
+                          serial=10,id=1,state='placed',member='worker'""",
+                       (wire._public(self.signer),"a"*32))
+            self.epoch = db.execute("SELECT epoch FROM person").fetchone()[0]
+        self.calls = []
+
+    def reply(self, message, state, result):
+        return wire._signed(self.signer,b"reply",dict(request=agent_store.digest(message),
+            id=1,state=state,member="worker" if state=="placed" else "",result=result))
+
+    def terminal(self, state):
+        def status(message):
+            self.assertEqual(message["action"],"status")
+            self.calls.append((message["action"],message["serial"]))
+            return self.reply(message,state,None)
+        return status
+
+    def delayed(self, terminal, result):
+        def transport(message):
+            self.calls.append((message["action"],message["serial"]))
+            answer = self.reply(message,"placed",result)
+            # The server may retire a placement after the original read
+            # completed, but before its signed reply reaches this worker.
+            # Status observes that actual retirement on the same serial.
+            retired=wire.call(self.agent,"status",{},self.terminal(terminal))
+            self.assertEqual(retired["state"],terminal)
+            self.assertEqual(wire.receipt(self.agent)["state"],terminal)
+            return answer
+        return transport
+
+    def assert_terminal(self, state, channel):
+        self.assertEqual(self.calls,[(channel,11),("status",11)])
+        with self.agent.store() as db:
+            self.assertEqual(wire._link(db)["state"],state)
+            self.assertEqual(wire._link(db)["member"],"")
+            self.assertEqual(wire._link(db)["serial"],11)
+            self.assertEqual(db.execute("SELECT epoch FROM person").fetchone()[0],self.epoch)
+
+    def test_resource_read_does_not_return_delayed_private_catalog_after_departure(self):
+        client=agent_resources.Client(self.agent,self.delayed("left",dict(resources={"fictional":"old private catalog"})))
+        with self.assertRaises(ValueError):
+            client.catalog()
+        self.assert_terminal("left","resource")
+
+    def test_peer_read_does_not_return_delayed_private_board_after_departure(self):
+        client=agent_peers.Client(self.agent,self.delayed("left",dict(records=[],grant="old-private-grant",before=0)))
+        with self.assertRaises(ValueError):
+            client.sync()
+        self.assert_terminal("left","board")
+
+    def test_terminal_decline_cannot_reopen_a_signed_read(self):
+        # The same terminal receipt rule applies even to an inconsistent
+        # delayed placed receipt after a verified decline.
+        client=agent_resources.Client(self.agent,self.delayed("declined",dict(resources={"fictional":"old"})))
+        with self.assertRaises(ValueError):
+            client.catalog()
+        self.assert_terminal("declined","resource")
+
+    def test_explicit_historical_receipt_can_settle_after_departure(self):
+        saved={"fictional":"original settled receipt"}
+        result=dict(committed=True,result=saved)
+        client=agent_peers.Client(self.agent,self.delayed("left",result))
+        request=dict(action="close",operation="historical",target=1,grant="fictional-grant")
+        with self.agent.store(write=True) as db:
+            agent_peers._outbox(db)
+            db.execute("INSERT INTO peer_outbox VALUES(?,?,?,?,?,?,NULL)",
+                       (client.workspace,client.reference,"historical",self.epoch,
+                        agent_store.digest(request),agent_store.encode(request)))
+        self.assertEqual(client.reconcile("historical"),saved)
+        self.assert_terminal("left","board")
+        # The exact local acknowledgement is now durable and a later
+        # retry returns it without another signed read or write.
+        self.assertEqual(client.reconcile("historical"),saved)
+        self.assert_terminal("left","board")
+
+    def test_ordinary_read_and_newly_placed_snapshot_still_work(self):
+        result=dict(resources={"fictional":"current authorized catalog"})
+        def transport(message):
+            self.calls.append((message["action"],message["serial"]))
+            return self.reply(message,"placed",result)
+        self.assertEqual(agent_resources.Client(self.agent,transport).catalog(),result)
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE arrival_link SET state='submitted',member=''")
+        self.assertEqual(agent_resources.Client(self.agent,transport).catalog(),result)
+        self.assertEqual(wire.receipt(self.agent)["state"],"placed")
+        self.assertEqual(self.calls,[("resource",11),("resource",12)])
+
+    def test_placement_preview_does_not_return_delayed_private_chart(self):
+        chart=dict(stamp="fictional",goal="old-private-chart",grant="old-grant")
+        client=agent_peers.Client(self.agent,self.delayed("left",chart))
+        with self.assertRaises(ValueError):
+            client.placements()
+        self.assert_terminal("left","placement")
+
+    def test_host_current_check_does_not_authorize_after_departure(self):
+        # This check may record admission progress, but its result is
+        # current authorization to start work, never a final effect receipt.
+        client=agent_resources.Client(self.agent,self.delayed("left",dict(current=True)))
+        with self.assertRaises(ValueError):
+            client.resource(dict(action="host_check",host="a"*64,id=1))
+        self.assert_terminal("left","resource")
+
+    def test_delayed_board_write_still_records_original_commit(self):
+        result=dict(id=9,state="closed")
+        client=agent_peers.Client(self.agent,self.delayed("left",result))
+        self.assertEqual(client.close(9,grant="fictional-grant",operation="close-once"),result)
+        self.assert_terminal("left","board")
+        self.assertEqual(client.reconcile("close-once"),result)
+        self.assert_terminal("left","board")
+
+    def test_delayed_service_submission_still_returns_original_receipt(self):
+        # The old signed queue acknowledgement is not a fresh admission
+        # after retirement. It is the original accepted operation.
+        result=dict(state="queued",id=17,grant_id=4,method="fictional")
+        client=agent_resources.Client(self.agent,self.delayed("left",result))
+        preview=dict(request=dict(grant="fictional-grant",grant_id=4,revision=1,
+                     target="fixture",method="fictional",arguments={},purpose="Check the build."),
+                     digest="b"*64)
+        self.assertEqual(client.submit(preview,operation="submit-once"),result)
+        self.assert_terminal("left","resource")
+
+    def test_delayed_service_result_keeps_the_original_committed_outcome(self):
+        result=dict(state="succeeded",id=17,grant_id=4,method="fictional",
+                    data=dict(fictional="original committed result"))
+        client=agent_resources.Client(self.agent,self.delayed("left",result))
+        self.assertEqual(client.result(grant="fictional-grant",operation="submit-once"),result)
+        self.assert_terminal("left","resource")
+
+    def _fresh_projections_after_confirmed_terminal(self, state):
+        self.assertEqual(wire.call(self.agent,"status",{},self.terminal(state))["state"],state)
+        with self.agent.store() as db:
+            original=wire._link(db)["serial"]
+        attempted=[]
+        def refused(message):
+            attempted.append(message)
+            raise ValueError("The former origin correctly refuses current requests.")
+        resources=agent_resources.Client(self.agent,refused)
+        peers=agent_peers.Client(self.agent,refused)
+        for operation in (
+                lambda: resources.preview(grant="fictional-grant",grant_id=4,revision=1,
+                    target="fixture",method="fictional",arguments={"note":"new private fictional dependency"},
+                    purpose="Review the fictional dependency."),
+                lambda: resources.catalog(),
+                lambda: peers.fetch(9,grant="fictional-grant",purpose="Private fictional question."),
+                lambda: peers.placements(),
+                lambda: agent_peer_compute.Client(self.agent,refused).overview()):
+            with self.assertRaises(ValueError):
+                operation()
+        self.assertEqual(attempted,[])
+        self.assertEqual(self.calls,[("status",original)])
+        with self.agent.store() as db:
+            self.assertEqual(wire._link(db)["serial"],original)
+            self.assertEqual(wire._link(db)["state"],state)
+
+        # A prior operation's exact historical receipt is not fresh read
+        # authority. Its settlement must remain possible after departure.
+        result={"fictional":"original committed receipt"}
+        operation=dict(action="close",operation="historical-terminal",target=1,grant="fictional-grant")
+        def settle(message):
+            self.calls.append((message["action"],message["serial"]))
+            self.assertEqual(message["data"]["action"],"receipt")
+            return self.reply(message,state,dict(committed=True,result=result))
+        client=agent_peers.Client(self.agent,settle)
+        with self.agent.store(write=True) as db:
+            agent_peers._outbox(db)
+            db.execute("INSERT INTO peer_outbox VALUES(?,?,?,?,?,?,NULL)",
+                (client.workspace,client.reference,"historical-terminal",self.epoch,
+                 agent_store.digest(operation),agent_store.encode(operation)))
+        self.assertEqual(client.reconcile("historical-terminal"),result)
+        self.assertEqual(client.reconcile("historical-terminal"),result)
+        self.assertEqual(self.calls,[("status",original),("board",original+1)])
+        self.assertEqual(wire.receipt(self.agent)["state"],state)
+
+    def test_fresh_current_projection_never_transmits_after_confirmed_leave(self):
+        self._fresh_projections_after_confirmed_terminal("left")
+
+    def test_fresh_current_projection_never_transmits_after_confirmed_decline(self):
+        self._fresh_projections_after_confirmed_terminal("declined")
+
+    def test_compute_overview_current_projection_never_returns_after_departure(self):
+        client=agent_peer_compute.Client(self.agent,self.delayed(
+            "left",dict(fictional="old private supervised CPU grants")))
+        with self.assertRaises(ValueError):
+            client.overview()
+        self.assert_terminal("left","compute")
+
+    def test_compute_delayed_submission_keeps_original_receipt(self):
+        result=dict(id=17,state="queued")
+        client=agent_peer_compute.Client(self.agent,self.delayed("left",result))
+        self.assertEqual(client.submit(grant="a"*64,operation="compute-once",
+            purpose="Check one public value.",program="print([1])\n"),result)
+        self.assert_terminal("left","compute")
+        # Immutable job results and explicit operation outcomes are not
+        # newly authorized roster/grant projections.
+        for action in ("pull","submit","revoke","receipt","result"):
+            self.assertFalse(wire.current_projection("compute",dict(action=action)))

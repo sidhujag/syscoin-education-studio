@@ -90,6 +90,8 @@ class Output(IsolatedAsyncioTestCase):
     async def test_touching_turns_need_matching_caption_evidence_on_both_sides(self):
         path,service,invite,now=signed_meet(self)
         ticket=invite.ticket
+        from tests.meet_fixtures import choose_join
+        choose_join(service, invite)
         cloud_voice.reserve(service,invite.actor,ticket,room=invite.room,expiry=invite.end,invitation=invite)
         meet._name(service,invite)
         meet._bot(service,ticket,"bot_test")
@@ -1104,6 +1106,7 @@ class Departures(IsolatedAsyncioTestCase):
                 if exit_kind=="calendar outage":
                     raise OSError("fixture")
             return dict(events)
+        meet_fixtures.choose_join(service,invite)
         async with asyncio.timeout(5):
             watcher=asyncio.create_task(meet.watch(service,Item(poll=poll),api,
                                                   Item(slot=slot),stop,interval=.01,attend=attend))
@@ -1220,6 +1223,7 @@ class Departures(IsolatedAsyncioTestCase):
         async def attend(*args):
             active.append(asyncio.current_task())
             await meet.visit(*args)
+        meet_fixtures.choose_join(service,invite)
         with patch.object(cloud_voice,"reserve",reserve):
             async with asyncio.timeout(5):
                 watcher=asyncio.create_task(meet.watch(service,Item(poll=lambda _, *, replies:{invite.actor:invite}),
@@ -1334,6 +1338,12 @@ class ReturnWatch(IsolatedAsyncioTestCase):
             task=asyncio.create_task(meet.watch(self.service,self.calendar,self.api,self,self.stop,interval=.03))
             try:
                 async with asyncio.timeout(6):
+                    if not self.visits:
+                        # First synthetic visit chooses the actual offered
+                        # occurrence. A second watcher never re-chooses it.
+                        reference=await self.wait("offered")
+                        self.assertEqual(self.visits,[])
+                        self.change(reference,"join")
                     yield
             finally:
                 self.stop.set()
@@ -1349,8 +1359,11 @@ class ReturnWatch(IsolatedAsyncioTestCase):
             await asyncio.sleep(.015)
 
     def change(self,reference,intent):
-        return cloud_voice.route(self.service,dict(action="meet",member=self.actor,
-                                  reference=reference,intent=intent))
+        from studio import org_attendance
+        with org_store.database(self.path,write=True) as db:
+            result=org_attendance.request(db,self.actor,int(time.time()),reference,intent)
+            self.assertTrue(result["accepted"],result)
+            return result
 
     async def test_start_acknowledged_during_withdrawal_only_keeps_receipts(self):
         self.withdraw_start=True
@@ -1442,7 +1455,7 @@ class ReturnWatch(IsolatedAsyncioTestCase):
             self.assertEqual([tuple(r) for r in db.execute("SELECT live_seconds,usage_final FROM org_calls")],
                              [(7,1),(7,1)])
 
-    async def test_voice_reconnect_then_owner_privacy_while_rejoining(self):
+    async def test_voice_reconnect_then_actor_privacy_while_rejoining(self):
         async with self.worker():
             q=await self.started.get()
             self.delay=True

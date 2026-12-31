@@ -328,7 +328,18 @@ class CallMemory(IsolatedAsyncioTestCase):
         with patch.object(agent_live.Grant,"observer_current",return_value=True), \
              patch("studio.agent_arrival.https",return_value=self.f.f.send):
             await disabled.refresh_context()
-            self.assertEqual(live.private_input_context("",set())[0] if video else str(live.send.await_args_list),"" if video else "[]")
+            if video:
+                context,_,admit=live.private_input_context("",set())
+                self.assertEqual(context,"")
+                self.assertEqual(admit(),(held.self_status(),set()))
+                self.assertNotIn(text,held.self_status())
+            else:
+                live.send.assert_awaited_once()
+                packet,=live.send.await_args.args
+                self.assertEqual(packet["type"],"session.thinking.append")
+                self.assertEqual(packet["content"],held.self_status())
+                self.assertNotIn(text,str(packet))
+                self.assertNotIn(item["id"],str(packet))
         held.settle({"seconds":1},final=True)
         held.end_observer(disabled_sid,closed=True)
         self.agent.memory(enabled=True)
@@ -447,14 +458,19 @@ class CallMemory(IsolatedAsyncioTestCase):
             complete=dict(partial,type=agent_call_memory.INPUT_COMPLETE,
                           delta=partial["delta"]+" now completed.")
             prior.remember_captions(sid,[complete],admitted=True)
-            self.assertEqual(live.private_input_context("",set())[0],"")
+            _,_,admit=live.private_input_context("",set())
+            self.assertEqual(admit(),(current.self_status(),set()))
             await relay.refresh_context()
             self.assertIn(complete["delta"],live.private_input_context("",set())[0])
             self.assertIn(item["id"],live.private_input_context("",set())[0])
+            # Withdraw between selecting the passage and actual model input.
+            _,_,pending=live.private_input_context("",set())
             self.agent.consume_observations([item["id"]],retain=False)
-            self.assertEqual(live.private_input_context("",set())[0],"")
+            self.assertEqual(pending(),(current.self_status(),set()))
             await relay.refresh_context()
-            self.assertEqual(live.private_input_context("",set())[0],"")
+            context,_,admit=live.private_input_context("",set())
+            self.assertEqual(context,"")
+            self.assertEqual(admit(),(current.self_status(),set()))
         live.send.assert_not_awaited()
         current.settle({"seconds":1},final=True)
         current.end_observer(current_sid,closed=True)
@@ -509,6 +525,8 @@ class CallMemory(IsolatedAsyncioTestCase):
         output=SimpleNamespace(type="session.output_transcript.delta",event_id="out",
                                start_ms=5,end_ms=40,delta="A private unfinished sentence")
         class Stream:
+            async def send(stream,packet):
+                sent.append(packet)
             async def __aiter__(stream):
                 yield output
                 async with asyncio.timeout(3):
@@ -724,6 +742,8 @@ class CallMemory(IsolatedAsyncioTestCase):
                 invitation=dict(type="session.instructions.append",delegation_id=None,event_id="invitation",
                                 content="Ephemeral floor invitation")
                 sent=[]
+                activity=grant.self_status()
+                hints=[]
                 ready=asyncio.Event()
                 draft_received=asyncio.Event()
                 class Stream:
@@ -736,6 +756,9 @@ class CallMemory(IsolatedAsyncioTestCase):
                         await asyncio.wait_for(draft_received.wait(),3)
                         yield terminal
                     async def send(self,packet):
+                        if packet.get("content")==activity:
+                            hints.append(packet["type"])
+                            return
                         sent.append(packet)
                         if len(sent)==5:
                             ready.set()
@@ -749,6 +772,7 @@ class CallMemory(IsolatedAsyncioTestCase):
                     incoming.put_nowait(event)
                 await agent_live_sdk._Relay(grant,Stream(),send,set(),sid).pump(incoming.get)
                 self.assertEqual(sent,[keyed,keyed,unkeyed,unkeyed,invitation])
+                self.assertEqual(hints,[] if rendered else ["session.thinking.append"])
                 self.assertEqual(sum(d["type"]=="session.input_transcript.delta" for d in delivered),2)
                 with self.agent.store() as db:
                     rows=db.execute("""SELECT event,role,body FROM agent_private_captions

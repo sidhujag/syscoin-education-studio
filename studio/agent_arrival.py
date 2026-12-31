@@ -185,6 +185,23 @@ def host_probe(action, data):
             and data["action"] == "host_idle" and bool(_hex(data["host"], 64)))
 
 
+# These replies project current data or admission authority, not the
+# durable outcome of a committed operation. Unknown actions default to
+# the original receipt semantics.
+_CURRENT_READS = {
+    "board": ("sync", "fetch", "review_source", "task_history"),
+    "resource": ("catalog", "knowledge", "guides", "guide_check", "services", "preview",
+                 "worklog", "conversations", "overview", "notice", "inspect", "hosts",
+                 "host_idle", "host_pull", "host_check"),
+    "placement": ("preview", "chart", "notices", "profile"),
+    "compute": ("status", "overview", "inspect"),
+}
+
+
+def current_projection(channel, request):
+    return isinstance(request, dict) and request.get("action") in _CURRENT_READS.get(channel, ())
+
+
 def _request(agent, action, data, invitation, origin=None, *, observe=False, introduction=None):
     if (not isinstance(action, str) or not re.fullmatch("[a-z][a-z_-]{0,31}", action)
             or not isinstance(data, dict) or action in ("status", "leave") and data
@@ -221,7 +238,8 @@ def _request(agent, action, data, invitation, origin=None, *, observe=False, int
         if origin is not None and (type(origin) is not str or origin != row["origin"]):
             raise ValueError("Use the original Studio HTTPS origin.")
         # Already confirmed departure is not an uncertain receipt or pending placement.
-        if action in ("post", "deliver") and row["state"] in ("left", "declined"):
+        if row["state"] in ("left", "declined") and (action in ("post", "deliver")
+                or current_projection(action, data)):
             raise ValueError("Check the current Studio placement.")
         key = _signer(db, row)
         # Status, host readiness and separately ordered presence reports
@@ -430,7 +448,14 @@ class Connection:
         answer = call(self.agent, channel, request, _bound(self.transport, destination, before_send=check),
                       **({"received": received} if before_apply is not None else {}))
         with self.agent.store() as db:
-            self._guard(db, settle=settle)
+            seat = self._guard(db, settle=settle)
+            # Status observations do not consume an operation serial. A
+            # delayed read must not expose a projection after departure.
+            # A committed effect or explicit settlement keeps its receipt.
+            if current_projection(channel, request) and not settle and (seat["state"] != "placed"
+                    or not seat["member"] or (seat["id"],seat["member"],seat["origin"]) !=
+                    (answer["id"],answer["member"],self.origin)):
+                raise ValueError("Recheck the signed placement.")
         if (not settle and answer["state"] != "placed") or not isinstance(answer["result"], dict):
             raise ValueError("Recheck the signed placement.")
         return answer["result"]

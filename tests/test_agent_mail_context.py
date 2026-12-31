@@ -249,6 +249,103 @@ class Context(TestCase):
         self.assertEqual(len(self.requests("deliver")),1)
         self.assertEqual(self.model.call_count,1)
 
+    def test_signed_history_then_replay_keeps_lesson_until_actual_edit(self):
+        from studio import agent_messages, agent_observation_turn as attention, agent_recall
+        from tests import test_agent_practice_history_provenance as practice
+        from tests.test_agent_personal_reflections import lesson
+
+        # A checked lookup hides its question and answer from shared history.
+        # This placement still owns the reply receipt. No source rows are seeded.
+        question=self.f.owner(body="Which tasks are on the private worklog?")["event_id"]
+        self.model.return_value=decision("worklog")
+        self.assertEqual(self.wake(),"ready")
+        self.model.return_value=decision("answer","No current worklog entries.")
+        self.assertEqual(self.wake(),"completed")
+        delivered,=self.requests("deliver")
+        self.assertEqual((delivered["event"],delivered["lookup"]),(question,{"action":"worklog"}))
+        with self.p.db() as db:
+            reply,=db.execute("SELECT report FROM org_chat_answers WHERE message=%s",(question,)).fetchone()
+            self.assertEqual({row[0] for row in db.execute(
+                "SELECT event FROM org_private_exchanges WHERE event IN (%s,%s)",(question,reply))},
+                {question,reply})
+        a=self.actor
+        # Forget prior local copies so no lesson can depend on the old question.
+        # The signed receipt stays on the server, and cannot reopen either body.
+        with a.store() as db:
+            old=[row["id"] for row in attention.observations(db,a,["studio_chat"])]
+            scope=agent_messages._scope(db)
+        if old:
+            a.consume_observations(old,retain=False)
+        previous=attention.qualify("studio_chat",question,scope,{})
+        text="Confirm the tide schedule before booking."
+        edit=self.f.owner(body=text,reply_to=question,supersedes=question)["event_id"]
+        first=a.history(person="owner",transport=self.p.exchange)["studio"]["items"]
+        self.assertFalse({question,reply}.intersection(row["id"] for row in first))
+        early,=[row for row in first if row["id"]==edit]
+        self.assertEqual(early["text"],text)
+        self.assertNotIn("supersedes",early)
+        self.assertNotIn("reply_to",early)
+        ident=attention.qualify("studio_chat",edit,scope,{})
+        source,=a.open_observations([ident])["items"]
+        self.assertTrue(source["pending"])
+        self.assertNotIn("supersedes",source)
+        a.memory(enabled=True)
+        with a.store(write=True) as db:
+            ai.grant(db,a.actor,route=practice.ROUTE,payer="own",calls=6,private=True)
+        a.continuation(dict(route=practice.ROUTE,effort="low",steps=3,budget_micros=0,
+                            observation_sources=["studio_chat"],observation_wake=True))
+
+        def answer(topic,insight):
+            return json.dumps(dict(action="answer",text="Reviewed.",next="keep",
+                reflection=lesson(topic,insight,importance="high"))),(25,8)
+        self.model.return_value=answer("Ferry","Check the tide before booking.")
+        self.assertEqual(attention.wake(a),"ready")
+        self.assertEqual(Agent(a.path).run()["state"],"completed")
+        parent,=Agent(a.path).reflections("Ferry")
+        goal=practice.selected_goal(a,dict(query="",cursor="",open=["reflection:"+parent["id"]]))
+        self.model.return_value=answer("Crossing","Review the ferry schedule with the crew.")
+        self.assertEqual(Agent(a.path).run(goal=goal)["state"],"completed")
+        child,=Agent(a.path).reflections("Crossing")
+        ids=["reflection:"+row["id"] for row in (parent,child)]
+        expected=Agent(a.path).open_observations(ids)["items"]
+        self.assertEqual(len(expected),2)
+        self.assertIn(dict(id=ident,relation="source"),expected[0]["links"])
+        self.assertIn(dict(id=ids[0],relation="parent"),expected[1]["links"])
+        self.assertIn(parent["id"],child["parents"])
+        selector=dict(query="",cursor="",open=[ident])
+        with a.store() as db:
+            saved,pin=agent_recall.capture_page(db,a,selector)
+
+        # Preview the real signed cursor without advancing it, then apply it.
+        events=agent_messages.events(a,self.p.exchange)["events"]
+        self.assertFalse({question,reply}.intersection(row["id"] for row in events))
+        later,=[row for row in events if row["id"]==edit]
+        self.assertEqual(later,dict(early,supersedes=question))
+        self.assertEqual(agent_messages.catch_up(a,self.p.exchange),"caught_up")
+        fresh=Agent(a.path)
+        linked,=fresh.open_observations([ident])["items"]
+        self.assertEqual(linked,dict(source,pending=False,supersedes=previous))
+        self.assertEqual(fresh.open_observations([previous])["items"],[])
+        with fresh.store() as db:
+            self.assertEqual(agent_recall.restore_page(db,fresh,selector,pin),saved)
+        with self.subTest(change="predecessor disclosed"):
+            self.assertEqual(fresh.open_observations(ids)["items"],expected)
+            self.assertEqual({r["id"] for r in fresh.reflections()},{parent["id"],child["id"]})
+
+        # A later edit really replaces the lesson source. Even a failing
+        # predecessor check above must not skip this independent negative control.
+        with self.subTest(change="source replaced"):
+            newest=self.f.owner(body="The crossing is cancelled.",reply_to=edit,supersedes=edit)["event_id"]
+            self.assertEqual(agent_messages.catch_up(fresh,self.p.exchange),"caught_up")
+            fresh=Agent(a.path)
+            changed,=fresh.open_observations([ident])["items"]
+            self.assertTrue(changed["superseded"])
+            new,=fresh.open_observations([attention.qualify("studio_chat",newest,scope,{})])["items"]
+            self.assertEqual(new["supersedes"],ident)
+            self.assertEqual(fresh.open_observations(ids)["items"],[])
+            self.assertEqual(fresh.reflections(),[])
+            self.assertEqual(len(self.requests("deliver")),1)
+
     def test_owner_dm_after_other_lookup_remains_text_only(self):
         self.f.owner(body="What did we discuss recently?")
         self.model.return_value=decision("history")

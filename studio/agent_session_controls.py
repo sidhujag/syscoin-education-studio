@@ -48,12 +48,15 @@ def _job(db, actor, operation):
     if managed._installed(db):
         direct = db.execute(managed._QUERY, (actor, request)).fetchone()
         if re.fullmatch("[0-9a-f]{32}", operation):
-            for ref, nonce in db.execute("""SELECT j.request,j.nonce FROM agent_sandboxes j
-                    JOIN agent_model_runs r ON r.request_id=j.request WHERE r.actor=?""", (actor,)):
-                if digest(nonce)[:32] == operation:
-                    if direct and direct["request"] != ref:
-                        return None
-                    direct = db.execute(managed._QUERY, (actor, ref)).fetchone()
+            # Start with the bounded alias candidates even before ANALYZE.
+            for ref, nonce in db.execute("""SELECT j.request,j.nonce FROM agent_sandboxes j INDEXED BY agent_sandbox_handle
+                    CROSS JOIN agent_model_runs r ON r.request_id=j.request
+                    WHERE j.handle=? AND r.actor=?""", (operation,actor)):
+                # The derived lookup is not evidence in place of its nonce.
+                # Reject a corrupt alias, or any ambiguity with a direct name.
+                if managed._handle(nonce) != operation or direct and direct["request"] != ref:
+                    return None
+                direct = db.execute(managed._QUERY, (actor, ref)).fetchone()
         return direct
 
 
@@ -61,7 +64,7 @@ def _receipt(job):
     state = job["state"]
     if state=="unknown" and job["session"]:
         state = "stopping" if job["cancel"] else "waiting"
-    return dict(job=digest(job["nonce"])[:32], state=state,
+    return dict(job=managed._handle(job["nonce"]), state=state,
                 cancel=bool(job["cancel"]), started=job["started"],
                 limit_cents=job["cents"], cost_micros=job["cost"])
 

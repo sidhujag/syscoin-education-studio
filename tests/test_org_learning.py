@@ -144,6 +144,102 @@ class Learning(TestCase):
         self.finish_write()
         read(True)
 
+    def test_selected_review_history_is_batched_without_changing_receipts(self):
+        from studio import cloud_learning
+        from tests.native_pg_metrics import trace_statements
+
+        self.now+=10
+        disputed=self.verify(self.due(subject="First retained comparison",end=self.now+20))
+        disputed=self.call(disputed,"challenge","protocol",reason="Review the earlier control.")
+        disputed=self.call(disputed,"resolve","coordinator",reason="Repeat the independent check.")
+        disputed=self.verify(disputed,evidence_ref="second independent check")
+        self.now+=10
+        kept=self.call(self.verify(self.due(subject="Second retained comparison",end=self.now+20)),
+                       "decide",**LEARN)
+        self.assertTrue(kept["verified"])
+        first_control=int(disputed["baseline_ref"].split(":")[1])
+        self.now+=10
+        for i in range(102):
+            self.propose(subject=f"Current proposal {i}",end=self.now+store.DAY)
+        self.finish_write()
+
+        def queries(statements):
+            return [q for q in statements if "FROM org_study_history h LEFT JOIN org_members" in q]
+
+        def check(*,withdrawn=False):
+            with store.database(self.path) as db:
+                self.assertTrue(db.repeatable_snapshot)
+                wanted=[r[0] for r in db.execute("""SELECT id FROM org_studies
+                    ORDER BY status IN ('proposed','running','review') DESC,updated DESC,id DESC""")]
+                # Single-reference reads remain the exact projection oracle,
+                # including derived transitions and the retained review history.
+                expected={key:studies.get(db,self.now,key) for key in wanted}
+                with trace_statements() as statements:
+                    first,cursor=studies.owner_page(db,self.now)
+                self.assertEqual(len(first),100)
+                self.assertTrue(cursor)
+                self.assertEqual(first,[expected[k] for k in wanted[:100]])
+                self.assertEqual(len(queries(statements)),1)
+                self.assertIn("h.study=ANY",queries(statements)[0])
+                with trace_statements() as statements:
+                    older,end=studies.owner_page(db,self.now,before=cursor)
+                self.assertFalse(end)
+                self.assertEqual(older,[expected[k] for k in wanted[100:]])
+                self.assertEqual(sum("h.study=ANY" in q for q in queries(statements)),1)
+                self.assertLessEqual(len(queries(statements)),3)
+                started=[]
+                with trace_statements() as statements:
+                    summary=studies.summary(db,self.now,on_started=started.append)
+                self.assertEqual(sum("h.study=ANY" in q for q in queries(statements)),2)
+                self.assertLessEqual(len(queries(statements)),4)
+                self.assertEqual({r["id"]:r for r in started},
+                                 {k:r for k,r in expected.items() if r["started"] is not None})
+                self.assertEqual(summary,studies.summary(db,self.now,owner_page=expected.values()))
+                with trace_statements() as statements:
+                    desk=cloud_learning.view(db,self.now)
+                self.assertLessEqual(len(queries(statements)),5)
+                self.assertEqual(desk["studies"],[cloud_learning._study(r,db) for r in first])
+                self.assertEqual(desk["older_studies"],cursor)
+                for actor in ("rpc","marketing"):
+                    allowed=[]
+                    for key in wanted[:100]:
+                        try:
+                            allowed.append(studies.get(db,self.now,key,actor))
+                        except store.Conflict:
+                            pass
+                    self.assertEqual(studies.view(db,self.now,actor),allowed)
+                trial=expected[disputed["id"]]
+                if withdrawn:
+                    self.assertTrue(trial["withdrawn"])
+                    self.assertTrue(all(not r["current"] and not r["reason"] and not r["evidence_ref"]
+                                        for r in trial["reviewers"]))
+                    reviewed=expected[kept["id"]]
+                    self.assertFalse(reviewed["verified"])
+                    self.assertFalse(reviewed["shared"])
+                    self.assertFalse(any(r["current"] for r in reviewed["reviewers"]))
+                    with self.assertRaises(PermissionError):
+                        studies.view(db,self.now,"developers")
+                else:
+                    self.assertFalse(trial["withdrawn"])
+                    self.assertEqual([r["decision"] for r in trial["reviewers"]],
+                                     ["verify","challenge","resolve","verify"])
+                    self.assertEqual([r["current"] for r in trial["reviewers"]],
+                                     [False,False,True,True])
+                    self.assertTrue(expected[kept["id"]]["verified"])
+
+        check()
+        self.start_write()
+        with trace_statements() as statements:
+            rows=studies.view(self.db,self.now)
+        self.assertEqual(len(rows),100)
+        self.assertEqual(len(queries(statements)),100)
+        self.assertTrue(all("h.study=%s" in q for q in queries(statements)))
+        first=studies.get(self.db,self.now,first_control)
+        self.call(first,"stop_study","owner",reason="The original comparison was withdrawn.")
+        self.db.execute("INSERT INTO org_reading(member_id) VALUES('developers')")
+        self.finish_write()
+        check(withdrawn=True)
+
     def test_read_snapshot_reuses_shared_control_pins_without_hiding_withdrawal(self):
         from copy import deepcopy
         import json

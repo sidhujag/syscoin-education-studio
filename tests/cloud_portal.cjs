@@ -70002,3 +70002,38 @@ test("Inbox · newer sibling clears above a held message · "+driver,async t=>{
   }
   assert.ok(!reads.includes("messages"));
 });
+for(const width of [320,390])for(const mode of ["prepend","unchanged"])test("Shared Links retained exact landmark after Chats covers reader "+width+" "+mode,async t=>{
+ const {p,start,handlers,posts,reads}=await chatDesk(t,width,{wheel:true});
+ const item=id=>({id,member_id:"eng",created_at:now-id,links:["https://example.invalid/fictional-reference-"+id]});
+ let rows=Array.from({length:14},(_,i)=>item(81-i)),metadata=0;
+ handlers.thread_files=(thread,_prior,_job,q)=>{
+   const category=q.get("category");if(category!=="links")return {thread,category,items:[],before:0};
+   metadata++;return {thread,category,items:rows,before:0};
+ };
+ await p.setViewportSize({width,height:460});await start();await p.locator("#rail-dms [data-thread='dm:eng']").press("Enter");
+ await p.locator("#open-shared").press("Enter");await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ const tab=p.locator('.shelf-tab[data-category="links"]');await tab.press("Enter");
+ const pane=p.locator("#side-shared"),row=pane.locator('.shelf-entry[data-event="75"]');
+ await row.waitFor();await pauseAfterSetup(p);
+ const sample=()=>row.evaluate(e=>{
+   const pane=e.closest("#side-shared"),b=pane.getBoundingClientRect(),r=e.getBoundingClientRect();
+   return {top:r.top-b.top,scroll:pane.scrollTop,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+     visible:r.width>0&&r.top>=b.top&&r.bottom<=b.bottom,focus:document.activeElement.id};
+ });
+ await row.evaluate(e=>{const pane=e.closest("#side-shared"),b=pane.getBoundingClientRect(),r=e.getBoundingClientRect();pane.scrollTop+=r.top-b.top-15;});
+ await p.clock.runFor(100);const before=await sample();
+ const anchor=await row.elementHandle();assert.ok(before.visible&&before.hit&&before.scroll>0,JSON.stringify(before));
+ await p.locator("#rail-toggle").press("Enter");await p.waitForSelector("#detail.rail-only");assert.ok(await pane.isHidden());
+ const n=metadata;if(mode==="prepend")rows=[item(82),...rows];
+ const accepted=p.waitForResponse(r=>{const q=new URL(r.url()).searchParams;return q.get("op")==="thread_files"&&q.get("category")==="links";});
+ await p.clock.fastForward(17000);await (await accepted).finished();if(mode==="prepend")await p.waitForFunction(()=>!!document.querySelector('#side-shared .shelf-entry[data-event="82"]'));
+ await p.locator('.shelf-panel[aria-busy="false"]').waitFor({state:"attached"});
+ assert.ok(metadata>n);assert.ok(await pane.isHidden());assert.ok(await anchor.evaluate(e=>e.isConnected));
+ const railSearch=p.locator("#rail-search");await railSearch.focus();assert.ok(await railSearch.evaluate(e=>e===document.activeElement));
+ await p.locator("#rail-close").press("Enter");await p.waitForSelector("#detail:not(.rail-only)");
+ const after=await sample();console.log("SHARED_HIDDEN_LANDMARK",JSON.stringify({width,mode,before,after,metadata}));
+ assert.ok(await anchor.evaluate(e=>e.isConnected));assert.equal(after.focus,"rail-toggle");
+ assert.ok(Math.abs(after.top-before.top)<=1&&after.hit,JSON.stringify({before,after}));
+ if(mode==="unchanged")assert.equal(after.scroll,before.scroll);
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="media").length,0);
+});

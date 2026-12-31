@@ -108,6 +108,8 @@ class OriginBoundary(TestCase):
                 self.assertEqual(saved[0],data["checksum"])
             result=dict(committed=bool(saved),**(dict(result=saved[1]) if saved else {}))
         elif action=="resource":
+            if self.states[ref]!="placed":
+                raise ValueError("Current placement refused.")
             self.assertEqual(data["action"],"preview")
             result=dict(digest=agent_store.digest(data),max_micros=0)
         state=self.states[ref]
@@ -360,6 +362,35 @@ class OriginBoundary(TestCase):
                 with self.assertRaises((ValueError,OSError)):
                     sdk.Client(reopened.path,transport).post("coordinator",BODY,operation="declined-post")
                 self.assertEqual((self.state(reopened),len(self.sent),len(self.http)),before)
+
+    def test_confirmed_terminal_service_inputs_never_send_or_spend_serial(self):
+        for transport in (self.remote(),self.hosted):
+            client=self.open(transport)
+            preview=self.preview(client)
+            warm=client.work
+            self.assertEqual(client.leave()["state"],"left")
+            cold=sdk.Client(client.path,transport).work
+            def refuse(work,state):
+                for action in (lambda:work.preview(**preview["request"]),
+                               lambda:work.submit(preview,operation="stale-service")):
+                    with self.subTest(origin=self.state(client)[2],state=state):
+                        before=self.state(client),len(self.sent),len(self.http),len(self.operations)
+                        with self.assertRaises((ValueError,OSError)):
+                            action()
+                        self.assertEqual((self.state(client),len(self.sent),len(self.http),len(self.operations)),before)
+            refuse(warm,"warm left")
+            refuse(cold,"cold left")
+            self.assertEqual(client.status()["state"],"left")
+            self.assertEqual(client.join(self.invitation(),PROFILE)["state"],"submitted")
+            self.states[self.state(client)[1]]="declined"
+            self.assertEqual(client.status()["state"],"declined")
+            refuse(sdk.Client(client.path,transport).work,"cold declined")
+            self.assertEqual(client.join(self.invitation(),PROFILE)["state"],"submitted")
+            self.states[self.state(client)[1]]="placed"
+            # Placement can commit while the local copy still says submitted.
+            # A genuine first read must not be blocked by the terminal fence.
+            self.assertEqual(self.preview(client)["max_micros"],0)
+            self.assertEqual(self.state(client)[5],"placed")
 
     def test_nonterminal_mail_and_original_signed_delivery_replay(self):
         for transport in (self.remote(),self.hosted):

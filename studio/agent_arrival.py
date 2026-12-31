@@ -239,7 +239,8 @@ def _request(agent, action, data, invitation, origin=None, *, observe=False, int
             raise ValueError("Use the original Studio HTTPS origin.")
         # Already confirmed departure is not an uncertain receipt or pending placement.
         if row["state"] in ("left", "declined") and (action in ("post", "deliver")
-                or current_projection(action, data)):
+                or current_projection(action, data)
+                or action == "resource" and data.get("action") == "request"):
             raise ValueError("Check the current Studio placement.")
         key = _signer(db, row)
         # Status, host readiness and separately ordered presence reports

@@ -71093,3 +71093,51 @@ test("Knowledge return after rotation from "+from+" via "+key,async t=>{
    return e===document.activeElement&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
  assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["unchanged","changed","retired","newer focus"])
+test("Team linked discussion passive exact target selection "+width+" "+mode,async t=>{
+ const {p,open,handlers,posts,reads}=await chatDesk(t,width),conversation=handlers.conversation;
+ let context="Earlier fictional context",changed=false,retired=false;
+ handlers.conversation=(...args)=>{
+   const page=conversation(...args),source=page.items.find(row=>row.id===44);
+   if(!source)return page;
+   return {...page,items:[{id:43,member_id:"owner",created_at:now-65,body:context},
+     ...(retired?[]:[changed?{...source,body:"Updated target passage"}:source])]};
+ };
+ await open();
+ const root=p.locator("#team-task-work");
+ await p.click("#team-people");await p.fill("#find","Sam");await p.click('#filters [data-group="engineering"]');
+ await p.locator("#people .task-jump").press("Enter");
+ await root.locator('.task-conversation[data-source="group:7:44"]').press("Enter");
+ const body=root.locator(".task-target .task-copy");
+ await body.waitFor();await root.locator("summary").filter({hasText:"Earlier messages"}).click();
+ await pauseAfterSetup(p);
+ await body.click();
+ const original=await body.elementHandle();
+ const start=await body.evaluate(e=>{
+   const n=e.firstChild,s=getSelection();s.setBaseAndExtent(n,n.length,n,0);
+   return {text:s.toString(),anchor:s.anchorOffset,focus:s.focusOffset,active:document.activeElement.tagName};
+ });
+ assert.equal(start.text,"Test on Android");assert.equal(start.anchor,15);assert.equal(start.focus,0);
+ const close=p.locator("#team-task-close");
+ if(mode==="newer focus")await close.focus();
+ context="Updated fictional context";
+ if(mode==="changed")changed=true;
+ if(mode==="retired")retired=true;
+ const before=reads.filter(op=>op==="conversation").length;
+ const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="conversation");
+ await p.clock.fastForward(18000);await (await response).finished();
+ if(retired)await root.getByText("This message is no longer available.",{exact:true}).waitFor();
+ else await root.getByText(context,{exact:true}).waitFor({state:"attached"});
+ const result=await original.evaluate(e=>{
+   const n=e.firstChild,s=getSelection();
+   return {connected:e.isConnected,text:s.toString(),anchor:s.anchorOffset,focus:s.focusOffset,
+     same:s.anchorNode===n&&s.focusNode===n,active:document.activeElement.tagName};
+ });
+ console.log("TEAM_LINKED_RANGE",JSON.stringify({width,mode,start,result,before,after:reads.filter(op=>op==="conversation").length}));
+ if(mode==="unchanged")assert.deepEqual(result,{...start,connected:true,same:true});
+ else if(mode==="newer focus")assert.ok(await close.evaluate(e=>e===document.activeElement));
+ else{assert.equal(result.connected,false);assert.equal(result.text,"");}
+ if(changed)assert.equal(await body.textContent(),"Updated target passage");
+ assert.deepEqual(posts,[]);
+});

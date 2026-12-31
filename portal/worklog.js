@@ -283,7 +283,15 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     const old=root.childNodes.length===1&&root.firstElementChild;
     if(!old||!old.matches(".task-page"))return box;
     const keyFor=row=>outputKeys.get(row)??row.dataset.taskPassage;
-    const selected=selectedChildRange(old,row=>keyFor(row)!==undefined);
+    const linked=team&&page.message;
+    let selected=linked?[]:selectedChildRange(old,row=>keyFor(row)!==undefined);
+    // Clicking passive prose in the Team modal focuses the dialog itself.
+    // Its exact linked target is still this reader's native selection.
+    if(linked&&[dialog,document.body].includes(document.activeElement)&&document.hasFocus()){
+      const selection=document.getSelection(),target=old.querySelector(":scope > .task-target");
+      if(target&&keyFor(target)!==undefined&&selection?.rangeCount===1&&!selection.isCollapsed&&
+         target.contains(selection.anchorNode)&&target.contains(selection.focusNode))selected=[target];
+    }
     if(!selected.length)return box;
     const prior=[...old.children],children=[...box.children];
     const at=children.findIndex(row=>keyFor(row)===keyFor(selected[0]));
@@ -973,8 +981,10 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       if(item.superseded_by||item.superseded)
         post.append(node("small","","Amended · historical discussion"));
       post.append(node("p","task-copy",item.held?"Message on hold":item.body));
-      if(team&&item.id===m.id)box.append(post);
-      else log.append(post);
+      if(team&&item.id===m.id){
+        post.dataset.taskPassage=JSON.stringify([m.thread,m.id]);
+        box.append(post);
+      }else log.append(post);
     }
     if(team&&log.childElementCount){
       const earlier=node("details","task-roles"),summary=node("summary","","Earlier messages"),here=page;
@@ -1107,7 +1117,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       const restore=quiet||ownsFocus(focus),refocused=refocusedStatus(focus);
       const reveal=!active||!signature.startsWith("error:")||inView(focus);
       if(quiet&&previous===page&&!warning){
-        if(page.item&&!m)box=selectedReadingPage(box);
+        if(page.item&&!m||team&&m)box=selectedReadingPage(box);
         else if(grid&&!selection&&!linking){
           const retained=retainedTaskPage(box,grid,focus);
           if(retained){box=retained;grid=null;active.followId=false;}

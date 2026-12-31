@@ -56411,10 +56411,11 @@ test("Inbox decision passive focus · exact current revision "+width+" "+mode,as
    latest[1].id++;latest[1].count++;
  }
  handlers.snapshot=original;held.resolve();await tick;
- await p.waitForFunction(el=>!el.isConnected,old);
  if(mode==="changed revision"||mode==="newer close"){
    await decision.getByText("Decision needed · Updated fictional decision",{exact:true}).waitFor();
- }else assert.equal(await conversation.locator(".count").textContent(),"2");
+ }else await conversation.locator(".count").filter({hasText:"2"}).waitFor();
+ if(mode==="same revision")assert.ok(await old.evaluate(el=>el.isConnected),"An unrelated chat head must keep the exact current decision mounted");
+ else assert.ok(!await old.evaluate(el=>el.isConnected),"A changed head or decision revision must retire its old control");
  const target=mode==="changed revision"||mode==="newer close"?close:chosen;
  const after=await geometry(target),actual=await p.evaluate(()=>({id:document.activeElement.id,thread:document.activeElement.dataset.thread}));
  console.log("INBOX_DECISION_PASSIVE_FOCUS",JSON.stringify({width,mode,before,after,actual}));
@@ -60441,4 +60442,56 @@ test("Work project page · explicit keyboard reader "+width+" "+mode,async t=>{
      await p.keyboard.press("Enter");assert.ok(await title.evaluate(el=>el===document.activeElement));}
    assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.deepEqual(posts,[]);
  }finally{held=false;gate.resolve(targetPage===2?older:currentPage);}
+});
+
+for(const width of [320,1180])for(const mode of ["same direct head","same decision","changed direct head","changed decision"])
+test("Inbox · held exact action across another unread projection · "+width+" "+mode,async t=>{
+ const decision=mode.endsWith("decision"),changed=mode.startsWith("changed");
+ const f=decision?await decisionFixture(t,width):await inboxFixture(t,width),{p,open,handlers,posts,reads}=f;
+ const head=decision?{thread:"decision:13",id:18,kind:"decision",sender:"eng",title:"Release decision",count:1}:
+  {thread:"dm:eng",id:101,kind:"dm",sender:"eng",count:1};
+ const neighbor={thread:"dm:coordinator",id:100,kind:"dm",sender:"coordinator",count:2};
+ // The server orders event IDs newest-first, while the visible Inbox pins
+ // owner decisions before chat heads. Keep the exact chosen row in place.
+ const latest=decision?[neighbor,head]:[head,neighbor];handlers.inbox=()=>({unread:latest.reduce((n,r)=>n+r.count,0),latest});
+ const directReads=[],decisionReads=[],original=handlers.briefing;
+ handlers.messages=member=>{directReads.push(member);return {member,items:[{id:head.id,member_id:member,body:"Fictional direct note "+head.id,created_at:now}]};};
+ handlers.briefing=(...args)=>{if(args[3].get("item"))decisionReads.push(args[3].get("item"));return original(...args);};
+ handlers.seen=body=>({through:body.through});
+ await open("/#activity");await p.locator("#open-inbox").press("Enter");
+ const inbox=p.locator("#chat-inbox"),row=inbox.locator('[data-thread="'+head.thread+'"]'),other=inbox.locator('[data-thread="'+neighbor.thread+'"]');
+ await row.waitFor();const old=await row.elementHandle(),oldOther=await other.elementHandle();
+ const point=await row.evaluate(e=>{const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+  return {x,y,full:r.top>=0&&r.bottom<=innerHeight,hit:e.contains(document.elementFromPoint(x,y))};});
+ assert.ok(point.full&&point.hit,JSON.stringify(point));await p.mouse.move(point.x,point.y);
+ await old.evaluate(e=>{window.inboxHeldPress=null;document.addEventListener("pointerdown",event=>{
+  inboxHeldPress={trusted:event.isTrusted,exact:e.contains(event.target)};
+ },{capture:true,once:true});});await p.mouse.down();assert.deepEqual(await p.evaluate(()=>inboxHeldPress),{trusted:true,exact:true});
+ const count=reads.filter(op=>op==="snapshot").length;
+ if(changed){
+  head.id++;
+  if(decision){f.items[0].revision=f.detail.revision=head.id;}
+  else head.count++;
+ }else neighbor.count=1; // Another reader acknowledged an older message in this other thread.
+ await p.clock.fastForward(5200);
+ if(changed&&decision)await p.waitForFunction(id=>document.querySelector('#inbox-items [data-thread="decision:13"]').dataset.decisionIdentity===JSON.stringify([id,"eng"]),head.id);
+ else await (changed?row:other).locator(".count").filter({hasText:changed?"2":"1"}).waitFor();
+ const observation=await old.evaluate((e,point)=>{const b=document.elementFromPoint(point.x,point.y)?.closest("button");return {connected:e.isConnected,same:b===e,thread:b?.dataset.thread,identity:b?.dataset.decisionIdentity};},point);
+ assert.equal(reads.filter(op=>op==="snapshot").length,count+1);
+ if(!changed)assert.ok(!await oldOther.evaluate(e=>e.isConnected),"The changed other row must render its new head");
+ assert.deepEqual(directReads,[]);assert.deepEqual(decisionReads,[]);assert.deepEqual(posts,[]);
+ await p.mouse.up();await p.clock.runFor(300);
+ const opened=decision?await f.dialog.isVisible():await p.isVisible("#detail[open]");
+ console.log("INBOX_HELD_CURRENT",JSON.stringify({width,mode,point,observation,opened,directReads,decisionReads,posts}));
+ if(changed){
+  assert.ok(!observation.connected&&observation.thread===head.thread&&!opened,JSON.stringify(observation));
+  assert.ok(await inbox.isVisible());assert.deepEqual(directReads,[]);assert.deepEqual(decisionReads,[]);assert.deepEqual(posts,[]);
+  await row.click(); // A fresh intentional action may open the exact new head.
+ }else assert.ok(observation.connected&&observation.same&&observation.thread===head.thread&&opened,JSON.stringify({observation,opened}));
+ if(decision){
+  await f.dialog.locator("textarea").waitFor();assert.equal(await f.dialog.locator("h2").innerText(),f.detail.question);assert.deepEqual(decisionReads,["decision:13"]);assert.deepEqual(directReads,[]);assert.deepEqual(posts,[]);
+ }else{
+  await p.waitForSelector('#messages article[data-message="'+head.id+'"]');assert.equal(await p.textContent("#person"),"Sam");assert.deepEqual(directReads,["eng"]);assert.deepEqual(decisionReads,[]);
+  assert.ok(posts.every(post=>post.op==="seen"&&post.body.thread===head.thread&&post.body.through===head.id));
+ }
 });

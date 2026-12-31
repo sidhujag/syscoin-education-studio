@@ -5637,6 +5637,47 @@ test("App settings · pending access update preserves reading position · "+mode
   assert.ok(!requests.some(b=>["call","share","vote","respond","preferences"].includes(b.action)));
 });
 
+for(const [width,pinned] of [[320,false],[1180,true]])for(const saved of [true,false])
+test("Shared snapshot · lost "+(pinned?"Unpin":"Pin")+" reply · "+(saved?"saved":"retry")+" · "+width,async t=>{
+  const {p,app,card,dm,requests,writes}=await mount(t,{width,height:740});
+  Object.assign(app,{pinned,preference_stamp:"reviewed"});
+  for(const key of ["choice","choices","counts"])delete card[key];
+  Object.assign(card,{mode:"snapshot",summary:"Build passed.",data:{checks:24}});
+  await dm();await p.locator("#send .apps-add").press("Enter");
+  await p.locator(".apps-chooser .apps-result").first().waitFor();
+  await p.locator(".apps-chooser .apps-shared").press("Enter");
+  const panel=p.locator(".apps-host"),note=panel.locator(".ap-top .ap-setting-status");
+  await panel.locator('.ap-row[data-return-key="'+card.event+'"]').press("Enter");
+  const saves=[],release=Promise.withResolvers();t.after(()=>release.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="preferences")return route.fallback();
+    if(saves.push(body)===1){
+      await release.promise;
+      if(saved)app.pinned=body.pinned;
+      return route.fulfill({status:503,json:{error:"Reply unavailable."}});
+    }
+    app.pinned=body.pinned;
+    return route.fulfill({json:{item:app}});
+  });
+  const command=on=>on?"Unpin app":"Pin app";
+  await button(panel,command(pinned)).press("Enter");await note.filter({hasText:/Saving/}).waitFor();
+  const read=p.waitForResponse(r=>r.url().endsWith("?op=apps")&&r.request().postDataJSON().action==="catalog");
+  release.resolve();await (await read).finished();
+  // Check before a workspace revision can reopen the detail or move focus.
+  const ready=panel.locator(".ap-top .ap-pin:enabled:focus");
+  await ready.waitFor();assert.equal(saves.length,1);
+  assert.equal(await ready.getAttribute("aria-label"),command(saved?!pinned:pinned));
+  if(saved)assert.equal(await note.count(),0);
+  else assert.match(await note.textContent(),/Couldn’t load/);
+  await p.keyboard.press("Space");
+  await button(panel,command(saved?pinned:!pinned)).and(ready).waitFor();
+  assert.deepEqual(saves,[!pinned,saved?pinned:!pinned].map(value=>({
+    action:"preferences",app:app.id,revision:app.revision,preference_stamp:app.preference_stamp,pinned:value
+  })));
+  assert.ok(requests.every(d=>d.action==="shared"||d.action==="catalog"));assert.deepEqual(writes,[]);
+});
+
 for(const [role,width] of [["owner",320],["participant",1180]])
 for(const [field,action,after,result,key="Enter"] of [
   ["pinned","Pin app","Unpin app","saved"],

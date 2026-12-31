@@ -132,15 +132,21 @@ class Readiness(TestCase):
             sample = cloud_ssh.call(info)
         self.assertNotIn("private-detail",str(sample))
         self.assertEqual(sample[0],SAMPLE)
+        slot="server-2222222222222222"
         with store.database(self.path,write=True) as db:
-            self.assertTrue(cloud_servers._sample(db,"server-2222222222222222",1,info,NOW,sample))
-        inventory = dict(servers={"server-2222222222222222":dict(online=True,jobs=jobs,revision=1)},providers={})
+            self.assertTrue(cloud_servers._sample(db,slot,1,info,NOW,sample))
+        inventory = dict(servers={slot:dict(online=True,jobs=jobs,revision=1)},providers={})
         service = SimpleNamespace(swarm=SimpleNamespace(db_path=self.path))
         with patch.object(cloud_resources,"_inventory",return_value=inventory):
             page = cloud_resources._report(service,None,None)
         self.assertNotIn("private-detail",str(page))
-        server = page["servers"]["server-2222222222222222"]
-        self.assertEqual(page["compute"]["hosts"],int(server["available"]))
+        server = page["servers"][slot]
+        # Compare the owner report with the actual offer from the sample.
+        # A monitor-only or unhealthy server must have withdrawn it.
+        with store.database(self.path) as db:
+            offers = db.execute("SELECT slot,revision,seen FROM org_compute_hosts").fetchall()
+        self.assertEqual([(r["slot"],r["revision"],r["seen"]) for r in offers],
+                         [(slot,1,NOW)] if server["available"] else [])
         return server
 
     def test_only_known_diagnostics_cross_the_transport(self):

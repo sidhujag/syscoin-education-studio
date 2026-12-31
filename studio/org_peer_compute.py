@@ -555,15 +555,15 @@ def claim(db, now, slot, revision, image, *, deployment=""):
     if not installed(db) or not deployment:
         return None
     expire(db,now)
-    view = _View(db,now,deployment)
-    host = view.hosts.get(slot)
-    if (not host or not host["available"] or host["revision"]!=revision or host["image"]!=image
-            or busy(db,now,slot)):
-        return None
     job = db.execute("""SELECT j.* FROM org_peer_cpu_jobs j JOIN org_peer_cpu_grants g ON g.id=j.grant_id
         WHERE j.state='queued' AND g.slot=%s AND g.revision=%s AND g.image=%s AND g.deployment=%s
         ORDER BY j.id LIMIT 1""",(slot,revision,image,deployment)).fetchone()
     if not job:
+        return None
+    view = _View(db,now,deployment)
+    host = view.hosts.get(slot)
+    if (not host or not host["available"] or host["revision"]!=revision or host["image"]!=image
+            or busy(db,now,slot)):
         return None
     grant = _grant(db,job["grant_id"])
     if job["created"]>now or view.state(grant) not in ("active","exhausted"):

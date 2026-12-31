@@ -4,6 +4,7 @@
 <meta name="referrer" content="no-referrer">
 <title>Studio app viewer</title>
 <style>
+  iframe[hidden]{display:none}
   html,body,iframe{display:block;width:100%;height:100%;margin:0;border:0}
 </style>
 <body>
@@ -14,20 +15,49 @@
 if(window.origin==="null"&&parent!==window){
   const ready="ui/notifications/sandbox-proxy-ready",load="ui/notifications/sandbox-resource-ready";
   const host=location.origin;
+  // The sandbox gives the app its own opaque document. Inert on an
+  // iframe alone does not prevent its descendants taking keyboard focus.
+  function followVisibility(paused){
+    const root=document.documentElement;
+    let held=false;
+    function apply(hidden){
+      if(hidden===held||hidden&&(root.inert||root.hidden))return;
+      // The relay and its child resume on different event loops. Expose
+      // the form only when its fields can take the next edit.
+      held=hidden;
+      root.inert=hidden;
+      root.hidden=hidden;
+    }
+    apply(paused);
+    addEventListener("message",e=>{
+      if(e.source===parent&&e.origin==="null"&&!e.ports.length&&
+         e.data?.jsonrpc==="2.0"&&e.data.method==="ui/notifications/sandbox-visibility")
+        apply(e.data.params?.paused===true);
+    });
+  }
   let view;
+  function pause(paused){
+    view.inert=paused;
+    view.hidden=paused;
+  }
   addEventListener("message",e=>{
     const packet=e.data;
     if(e.ports.length||!packet||packet.jsonrpc!=="2.0")return;
     const reserved=typeof packet.method==="string"&&packet.method.startsWith("ui/notifications/sandbox-");
     if(e.source===parent&&e.origin===host){
-      if(view&&packet.method==="ui/notifications/sandbox-focus"&&document.hasFocus())view.contentWindow.focus();
+      if(view&&packet.method==="ui/notifications/sandbox-visibility"){
+        pause(packet.params?.paused===true);
+        view.contentWindow.postMessage(packet,"*");
+      }
+      if(view&&!view.inert&&packet.method==="ui/notifications/sandbox-focus"&&document.hasFocus())view.contentWindow.focus();
       if(!view&&packet.method===load&&typeof packet.params?.html==="string"){
         view=document.createElement("iframe");
         view.title="Interactive app";
         view.sandbox="allow-scripts allow-same-origin";
         view.referrerPolicy="no-referrer";
         // Inherit the relay's sandbox, CSP and permission restrictions.
-        view.srcdoc=packet.params.html;
+        pause(packet.params.paused===true);
+        view.srcdoc=packet.params.html+"<script>("+followVisibility+")("+view.inert+")<\/script>";
         document.body.append(view);
       }else if(view&&!reserved)view.contentWindow.postMessage(packet,"*");
     }else if(view&&e.source===view.contentWindow&&e.origin==="null"&&!reserved){

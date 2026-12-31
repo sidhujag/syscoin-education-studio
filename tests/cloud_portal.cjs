@@ -51544,6 +51544,50 @@ for(const width of [320,1180])test("Shared resources · new server mode reversal
  await p.clock.fastForward(61000);assert.equal(posts.length,1);
 });
 
+for(const width of [320,1180])for(const failure of [503,408,429,422])test("Shared resources · uncertain new server receipt requires authoritative inventory "+width+" "+failure,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width});
+ const info={revision:0,configured:false},inventory={servers:{},providers:{clore:{...info},runpod:{...info}}};
+ const id="server-1023456789abcdef",second="server-2123456789abcdef",token="sr_"+"x".repeat(43);
+ let reads=0,writes=0;
+ handlers.resources=()=>{reads++;return inventory;};
+ handlers.resource=body=>{
+   writes++;
+   if(writes===1){
+     assert.deepEqual(body,{action:"pair",slot:"new",revision:0,label:"Workshop host"});
+     if(failure!==422)inventory.servers[id]={revision:1,label:body.label,mode:"reporter",configured:true,online:false};
+     return {status:failure,error:failure===422?"Server label refused.":"Temporary response failure."};
+   }
+   inventory.servers[second]={revision:1,label:body.label,mode:"reporter",configured:true,online:false};
+   return {...inventory,selected:second,token};
+ };
+ await open("/#settings");await p.click("#resources summary");await p.waitForSelector("#resource-body");
+ const before=reads;
+ await p.locator("#ssh-open").press("Enter");await p.waitForSelector("#ssh");
+ await p.fill("#ssh-label","Workshop host");await p.selectOption("#server-mode","reporter");
+ await p.locator("#ssh-save").press("Enter");await p.waitForFunction(()=>document.getElementById("resource-status").textContent.includes("refused")||document.getElementById("resource-status").textContent.includes("Refresh")||document.getElementById("resource-status").textContent.includes("Temporary"));
+ const outcome=await p.evaluate(()=>({notice:document.getElementById("resource-status").textContent,editorHidden:document.getElementById("ssh").hidden,bodyHidden:document.getElementById("resource-body").hidden,active:document.activeElement.id,token:document.getElementById("enrollment").textContent}));
+ if(failure===422){
+   assert.equal(outcome.editorHidden,false);assert.equal(outcome.bodyHidden,false);
+   assert.equal(outcome.notice,"Server label refused.");assert.equal(await p.inputValue("#ssh-label"),"Workshop host");
+   assert.equal(await p.locator("#ssh-label").isEditable(),true);
+ }else if(!outcome.editorHidden){
+   // Demonstrate the old UI offered a fresh enrollment with stale inventory.
+   await p.fill("#ssh-label","Changed workshop");await p.locator("#ssh-save").press("Enter");
+   await p.waitForSelector("#pairing");
+ }
+ console.log("NEW_SERVER_RECEIPT",JSON.stringify({width,failure,outcome,posts,reads:reads-before,slots:Object.keys(inventory.servers)}));
+ if(failure===422){assert.equal(posts.length,1);assert.equal(Object.keys(inventory.servers).length,0);return;}
+ assert.equal(outcome.editorHidden,true);assert.equal(outcome.bodyHidden,true);
+ assert.match(outcome.notice,/No confirmation.*Refresh/);assert.equal(outcome.token,"");
+ assert.equal(outcome.active,"resource-status");
+ assert.equal(posts.length,1);assert.equal(reads,before);
+ await p.keyboard.press("Tab");assert.ok(await p.locator("#resource-refresh").evaluate(el=>el===document.activeElement));
+ await p.keyboard.press("Enter");await p.waitForSelector("#resource-body");
+ assert.ok(await p.locator("#server option").allTextContents().then(items=>items.includes("Workshop host")));
+ assert.equal(posts.length,1);assert.equal(Object.keys(inventory.servers).length,1);
+ assert.equal(await p.textContent("#enrollment"),"");
+});
+
 for(const width of [320,1180])for(const mode of ["newer focus","reader scroll","nonterminal scroll","owned success","owned retry"])test("Edit history · pending earlier version respects "+mode+" at "+width,async t=>{
  const {p,items,handlers,link,row,requests}=await editDesk(t,width,{wheel:mode.includes("scroll")});
  const passage=label=>Array.from({length:12},(_,i)=>label+" line "+(i+1)+": fictional reading passage.").join("\n");

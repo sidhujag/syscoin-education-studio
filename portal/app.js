@@ -1315,26 +1315,25 @@ document.addEventListener("keydown",event=>{
   filters.addEventListener("focusin",reveal,{once:true});
   setTimeout(()=>filters.removeEventListener("focusin",reveal),0);
 });
-// The resize can clip the old filter before the media query replaces it.
-// Remember only the current focus sample from its previous breakpoint.
-let filterBreakpoint=narrowRoster.matches,visibleFilter=null;
-function rememberFilterFocus(){
-  if(narrowRoster.matches!==filterBreakpoint)return;
-  const control=directoryReaderControl();
-  visibleFilter=control?.closest("#filters")&&directoryFocusVisible(control)?control:null;
-}
-document.addEventListener("focusin",rememberFilterFocus);
-document.addEventListener("keyup",event=>{if(event.key==="Tab")rememberFilterFocus();});
-window.addEventListener("scroll",rememberFilterFocus,{passive:true});
-window.addEventListener("resize",rememberFilterFocus);
+// An exact focused filter owns a breakpoint handoff unless the reader
+// moved away. Do not depend on a visible sample before native resize.
+let filterBreakpoint=narrowRoster.matches,parkedFilter=null;
+document.addEventListener("focusin",()=>{parkedFilter=null;});
+document.addEventListener("scrollend",event=>{
+  // A queued media-query event can still report the old breakpoint.
+  // Only a settled offscreen position in the old viewport is reader motion.
+  if(!event.isTrusted||(innerWidth<=959)!==filterBreakpoint||
+     event.target!==document&&event.target!==$("filters"))return;
+  const focused=directoryReaderControl();
+  parkedFilter=focused?.closest("#filters")&&!directoryFocusVisible(focused)?focused:null;
+},{capture:true,passive:true});
 narrowRoster.addEventListener("change",()=>{
-  if(!teamEnabled||!state){filterBreakpoint=narrowRoster.matches;visibleFilter=null;return;}
+  if(!teamEnabled||!state){filterBreakpoint=narrowRoster.matches;parkedFilter=null;return;}
   const anchor=teamDirectoryFocus();
-  if(anchor?.group!=null&&!anchor.moved&&visibleFilter===anchor.focused)anchor.visible=true;
+  if(anchor?.group!=null&&!anchor.moved&&anchor.focused!==parkedFilter)anchor.visible=true;
   departmentControls();
   if(anchor)restoreTeamDirectoryFocus(anchor);
   filterBreakpoint=narrowRoster.matches;
-  rememberFilterFocus();
 });
 function selectDepartment(group){
   filter=group;
@@ -1518,7 +1517,9 @@ function restoreTeamDirectoryFocus(anchor){
   const fallback=anchor.group!=null?$("filters").querySelector('select,[data-group=""]'):$("find");
   const target=available(same)?same:available(fallback)?fallback:$("find");
   if(!available(target))return;
+  const rawParked=anchor.focused===parkedFilter&&target===same;
   if(document.activeElement!==target)target.focus({preventScroll:true});
+  if(rawParked&&document.activeElement===target)parkedFilter=target;
   // A passive redraw of the same filter is not a new reader choice. Only
   // the exact surviving control inherits confirmed motion until native blur.
   if(anchor.moved&&target===same&&target!==anchor.focused&&document.activeElement===target){

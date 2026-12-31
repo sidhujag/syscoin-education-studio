@@ -58977,3 +58977,74 @@ test("Team filters · exact focus after short rotation "+[start,width,height,sca
  else assert.deepEqual(reveals,[]);
  assert.deepEqual(posts.filter(c=>!(c.op==="apps"&&c.body?.action==="catalog")),[]);
 });
+
+for(const mode of ["immediate","raw","raw return","raw passive","away and back","newer","fresh pointer"])
+test("Team filters · breakpoint handoff ownership "+mode,async t=>{
+ const {p,ready,posts,members}=await boardDesk(t,1180,{wheel:true});
+ if(mode.startsWith("raw")||mode==="away and back")for(let i=0;i<24;i++)members.push({...members[2],id:"filter-reader-"+i,name:"Reader "+i,portrait:null,assignment:undefined});
+ await ready();await p.locator("#team-people").press("Enter");
+ await p.evaluate(()=>{document.documentElement.dir="rtl";const box=document.querySelector("#workspace"),nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+  nodes.forEach((e,i)=>{if(!e.closest("#filters"))e.style.setProperty("font-size",sizes[i]*2+"px","important");});
+  const sheet=[...document.styleSheets].find(sheet=>sheet.href?.endsWith("/team-board.css"));
+  sheet.insertRule("#directory.team-operating #filters button{font-size:28px!important}",sheet.cssRules.length);
+  sheet.insertRule("#directory.team-operating #filters select{font-size:32px!important}",sheet.cssRules.length);
+ });
+ await p.setViewportSize({width:1180,height:241});
+ const chip=group=>p.locator('#filters button[data-group="'+group+'"]'),search=p.locator("#find");
+ let group="engineering",chosen=chip(group);await chosen.press("Enter");
+ if(mode==="fresh pointer"){
+  group="community";chosen=chip(group);await chosen.focus();await chosen.scrollIntoViewIfNeeded();
+  const r=await chosen.boundingBox();await p.mouse.click(r.x+r.width/2,r.y+r.height/2);
+ }
+ assert.equal(await chosen.getAttribute("aria-pressed"),"true");
+ const geo=e=>e.evaluate(async n=>{const {elementPlacement}=await import("/ui.js");const g=elementPlacement(n),r=n.getBoundingClientRect();return {focus:n===document.activeElement,full:g?.full,hit:n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,y:scrollY,group:n.dataset.group};});
+ if(mode!=="immediate"&&mode!=="fresh pointer"){await chosen.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));await p.waitForTimeout(120);}
+ const initial=await geo(chosen);
+ if(mode.startsWith("raw")||mode==="away and back"){
+  assert.ok(initial.focus&&initial.full&&initial.hit,JSON.stringify(initial));
+  await p.evaluate(()=>{window.handoffWheel=[];window.handoffEnds=[];
+   window.addEventListener("wheel",e=>{if(e.isTrusted)handoffWheel.push(e.deltaY);},{capture:true,passive:true});
+   document.addEventListener("scrollend",e=>{if(e.isTrusted)handoffEnds.push(scrollY);});});
+  await p.mouse.move(10,90);
+  if(mode.startsWith("raw"))await p.evaluate(y=>scrollTo({top:y+500,behavior:"instant"}),initial.y);
+  else await p.mouse.wheel(0,500);
+  await p.waitForFunction(y=>handoffEnds.some(n=>n>y+100),initial.y);await p.waitForTimeout(160);
+  const away=await geo(chosen);
+  assert.ok(away.focus&&!away.full&&!away.hit&&away.y>initial.y,JSON.stringify({initial,away}));
+  if(mode.startsWith("raw"))assert.deepEqual(await p.evaluate(()=>handoffWheel),[]);
+  if(mode==="raw return"||mode==="away and back"){
+   const prior=await p.evaluate(()=>handoffEnds.length);
+   if(mode==="raw return")await p.evaluate(y=>scrollTo({top:y,behavior:"instant"}),initial.y);
+   else await p.mouse.wheel(0,-500);
+   await p.waitForFunction(({prior,y})=>handoffEnds.slice(prior).some(n=>n<y-100),{prior,y:away.y});await p.waitForTimeout(160);
+   const back=await geo(chosen);assert.ok(back.focus&&back.full&&back.hit,JSON.stringify({away,back}));
+   if(mode==="raw return")assert.deepEqual(await p.evaluate(()=>handoffWheel),[]);
+   else assert.ok(await p.evaluate(()=>handoffWheel.includes(-500)));
+  }
+  if(mode==="raw passive"){
+   members.push({...members[1],id:"new-department",name:"QA lead",sector:"quality",portrait:null,assignment:undefined});
+   await p.clock.fastForward(5200);chosen=p.locator("#filters select");await chosen.waitFor();await p.waitForTimeout(160);
+   assert.equal(await chosen.inputValue(),group);const retained=await geo(chosen);
+   assert.ok(retained.focus&&!retained.full,JSON.stringify({away,retained}));
+  }
+ }
+ if(mode==="newer"){await search.focus();assert.ok(await search.evaluate(e=>e===document.activeElement));}
+ const before=await geo(chosen),count=await p.locator("#directory-count").innerText(),records=await p.locator("#people [data-member]").evaluateAll(els=>els.map(n=>n.dataset.member));
+ await p.evaluate(()=>{window.handoffReveals=[];const original=Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView=function(...args){if(this.closest("#filters"))handoffReveals.push(this.dataset.group);return original.apply(this,args);};});
+ await p.setViewportSize({width:320,height:180});const select=p.locator("#filters select");await select.waitFor();await p.waitForTimeout(240);
+ const after=await geo(select),reveals=await p.evaluate(()=>handoffReveals);
+ const current=async()=>{assert.equal(await p.locator("#directory-count").innerText(),count);assert.deepEqual(await p.locator("#people [data-member]").evaluateAll(els=>els.map(n=>n.dataset.member)),records);};
+ assert.equal(await select.inputValue(),group);await current();
+ if(mode==="newer"){assert.ok(await search.evaluate(e=>e===document.activeElement));assert.deepEqual(reveals,[]);}
+ else if(mode==="raw"||mode==="raw passive"||mode==="away and back"){assert.ok(after.focus);assert.deepEqual(reveals,[]);}
+ else if(before.focus)assert.ok(after.focus&&after.full&&after.hit,JSON.stringify({before,after}));
+ else{assert.equal(after.focus,false);assert.deepEqual(reveals,[]);}
+ if(mode==="immediate"||mode==="raw return")assert.ok(before.focus&&after.focus&&after.full&&after.hit,JSON.stringify({before,after}));
+ if(mode==="raw"){
+  await p.evaluate(()=>{handoffReveals.length=0;});await p.setViewportSize({width:1180,height:241});await chosen.waitFor();await p.waitForTimeout(240);
+  assert.ok((await geo(chosen)).focus);assert.equal(await chosen.getAttribute("aria-pressed"),"true");assert.deepEqual(await p.evaluate(()=>handoffReveals),[]);await current();
+ }
+ console.log("TEAM_FILTER_HANDOFF",JSON.stringify({mode,group,before,after,reveals,count,records}));
+ assert.deepEqual(posts.filter(c=>!(c.op==="apps"&&c.body?.action==="catalog")),[]);
+});

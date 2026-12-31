@@ -597,7 +597,9 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       box.append(bar);
     }
     if(selection)box.append(node("p","task-caption","Link message #"+selection.id+". Links keep existing chat access."));
-    if(!data.items.length)box.append(node("p","task-empty",page.search?"No matching tasks. Try a shorter title or exact ID.":
+    if(!data.items.length)box.append(node("p","task-empty",page.search?(
+      page.path.length?"No matching tasks on this page. Choose Newer to review the previous page.":
+      "No matching tasks. Try a shorter title or exact ID."):
       filter&&!page.path.length&&!data.before?"No assignments or submissions recorded yet.":"No tasks on this page."));
     const grid=node("div","task-cards"),projections=[];
     for(const card of data.items){
@@ -1080,7 +1082,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       }
       render(...(warning?[node("p","task-warning",warning)]:[]),box);
       if(!m&&!page.item)resultNotice=data.items.length?count(data.items.length,"matching task")+" on this page.":
-        "No tasks matched this search.";
+        page.path.length?"No matching tasks on this page.":"No tasks matched this search.";
       if(refocused)retireRefocusedStatus(box.querySelector(".task-title")||box.querySelector(".task-refresh"));
       else if(!searchBar.contains(document.activeElement)){
         if(quiet&&!active)root.scrollTop=top;

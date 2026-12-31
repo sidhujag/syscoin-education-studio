@@ -66563,3 +66563,33 @@ test("Workspace and Resources · actual visible Tab retry origin "+width+" "+dir
  assert.equal(await status.textContent(),"");assert.ok(await refresh.evaluate(e=>e===document.activeElement));
  assert.equal(reads.filter(op=>op==="resources").length,prior+2);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Edit history · exact opened chain identity at "+width,async t=>{
+ const {p,items,link,requests,posts}=await editDesk(t,width);
+ const originalBody="Identical fictional previous location.",currentBody="Identical fictional current location.";
+ items.unshift({id:8,member_id:"owner",body:originalBody,created_at:now});
+ items.find(x=>x.id===9).body=originalBody;
+ amendOwnerPost(items,11,{reply_to:8,supersedes:8,body:currentBody});
+ amendOwnerPost(items,12,{reply_to:9,supersedes:9,body:currentBody});
+ for(const item of items.filter(i=>i.id===11||i.id===12)){item.created_at=now+12;item.edit.created_at=now+12;}
+ link.changed();const controls=p.locator("#messages .edit-history");await controls.nth(1).waitFor();
+ await p.fill("#draft","Keep this fictional separate draft.");
+ const dialog=p.locator("#message-history"),heading=dialog.locator("#versions-title"),observed=[];
+ for(const original of [8,9]){
+   const exact=p.getByRole("button",{name:"Edited · View edit history · Message #"+original,exact:true});
+   await exact.focus();const count=requests("messages").length;await p.keyboard.press("Enter");
+   await p.waitForSelector("#edit-versions article:nth-child(2)");
+   const reader=await p.locator("#edit-versions").innerText(),ax=(await dialog.ariaSnapshot()).split("\n")[0];
+   observed.push({original,reader,ax,title:await heading.innerText()});
+   assert.deepEqual(await p.locator("#edit-versions p").allInnerTexts(),[currentBody,originalBody]);
+   assert.ok(requests("messages").slice(count).some(r=>Number(r.before)===original+1&&r.member==="eng"));
+   if(original===8)await p.keyboard.press("Escape");else await dialog.getByRole("button",{name:"Close edit history",exact:true}).press("Enter");
+   await dialog.waitFor({state:"hidden"});assert.ok(await exact.evaluate(e=>e===document.activeElement));
+ }
+ console.log("EXACT_OPENED_EDIT_HISTORY",JSON.stringify({width,observed}));
+ assert.equal(observed[0].reader,observed[1].reader);
+ assert.ok(observed.every(r=>r.title==="Edit history · Message #"+r.original&&r.ax.includes(r.title)),JSON.stringify(observed));
+ assert.equal(await heading.textContent(),"Edit history");
+ assert.equal(await p.inputValue("#draft"),"Keep this fictional separate draft.");
+ assert.deepEqual(requests("message"),[]);assert.deepEqual(posts,[]);
+});

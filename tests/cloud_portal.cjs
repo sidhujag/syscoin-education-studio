@@ -63125,3 +63125,116 @@ for(const width of [320,1180])test("Independent CPU · long exact whole-number d
  const prompts=await p.evaluate(()=>cpuLongNumberPrompts);
  assert.equal(prompts.length,2);for(const prompt of prompts)assert.match(prompt,/8 numeric jobs.*10 minutes/);assert.deepEqual(posts,[]);
 });
+
+// The direct Ask launcher creates an unsent local draft. A passive sibling
+// update must not cancel the exact user's real held native press.
+for(const width of [320,1180])for(const press of ["Space","pointer"])for(const mode of ["same","changed title","removed","newer"])
+test("Work direct Ask · native held current action "+width+" "+press+" "+mode,async t=>{
+ const {p,open,user,handlers,posts,reads}=await chatDesk(t,width);user.conversations=user.briefing=true;
+ const card={id:7,category:"Project",lead_id:"eng",title:"Checkout",status:"done",updated_at:now,revision:3};
+ const sibling={id:8,category:"Case",lead_id:"eng",title:"Other fictional report A",status:"active",updated_at:now,revision:1};
+ const items=[card,sibling];handlers.briefing=(_a,_b,_c,q)=>q.has("item")?{...card,manager_id:"eng"}:{items,threads:[],retired:[]};
+ await p.setViewportSize({width,height:420});await open("/#activity");
+ const project=p.locator('#initiatives [data-key="Project-7"]'),other=p.locator('#initiatives [data-key="Case-8"]'),action=project.getByRole("button",{name:"Ask lead",exact:true});
+ await action.waitFor();await pauseAfterSetup(p);await project.locator("details > summary").focus();
+ for(let i=0;i<4&&!await action.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ const before=await initiativeActionGeometry(action);assert.ok(before.focus&&before.full&&before.hit&&await action.evaluate(e=>e.matches(":focus-visible")),JSON.stringify(before));
+ const old=await action.elementHandle(),oldSibling=await other.elementHandle();
+ const point=await action.evaluate(e=>{const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};});
+ const privateReads=()=>reads.filter(op=>["messages","conversation","channel-read"].includes(op)), prior=privateReads(),count=reads.filter(op=>op==="briefing").length;
+ await old.evaluate(e=>{window.heldAsk=[];for(const type of ["keydown","pointerdown","keyup","pointerup","click"])document.addEventListener(type,event=>heldAsk.push({type,trusted:event.isTrusted,key:event.key,old:event.target===e}),true);});
+ if(press==="Space")await p.keyboard.down("Space");else{await p.mouse.move(point.x,point.y);await p.mouse.down();}
+ const start=await p.evaluate(()=>heldAsk.slice());assert.ok(start.some(e=>e.trusted&&e.old&&e.type===(press==="Space"?"keydown":"pointerdown")),JSON.stringify(start));
+ assert.equal(await p.inputValue("#draft"),"");assert.deepEqual(posts,[]);
+ if(mode==="changed title")items[0]={...card,title:"Revised checkout",revision:4};
+ else if(mode==="removed")items.shift();else sibling.title="Other fictional report B";
+ if(mode==="newer"){
+   await p.locator("#work-back").focus();
+   if(press==="pointer"){const b=await p.locator("#work-back").boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);}
+ }
+ await passiveBriefingTick(p);
+ if(mode==="removed")await project.waitFor({state:"detached"});else if(mode==="changed title")await project.getByText("Revised checkout",{exact:true}).waitFor();else await other.getByText("Other fictional report B",{exact:true}).waitFor();
+ assert.equal(reads.filter(op=>op==="briefing").length,count+1);
+ assert.deepEqual(privateReads(),prior);assert.deepEqual(posts,[]);
+ if(mode==="same"||mode==="newer")assert.ok(!await oldSibling.evaluate(e=>e.isConnected));
+ const observation=await old.evaluate((e,{x,y})=>({connected:e.isConnected,focused:e===document.activeElement,hit:e.contains(document.elementFromPoint(x,y)),active:document.activeElement.id||document.activeElement.tagName}),point);
+ if(press==="Space")await p.keyboard.up("Space");else await p.mouse.up();
+ await p.clock.runFor(300);
+ const result={open:await p.locator("#detail").evaluate(e=>e.open),draft:await p.inputValue("#draft"),trace:await p.evaluate(()=>heldAsk.slice())};
+ console.log("WORK_DIRECT_HELD_ASK",JSON.stringify({width,press,mode,observation,result}));
+ if(mode==="same"){
+   assert.ok(observation.connected&&observation.focused&&observation.hit,JSON.stringify(observation));
+   assert.ok(result.open&&result.draft==="Catch me up on project #7 — Checkout.",JSON.stringify(result));
+   assert.equal(result.trace.filter(e=>e.type==="click"&&e.trusted&&e.old).length,1);
+   await p.waitForSelector("#messages:has-text('Hello from eng')");
+ }else{
+   assert.ok(!result.open&&result.draft==="",JSON.stringify(result));
+   assert.deepEqual(privateReads(),prior);
+   if(mode==="newer")assert.equal(observation.active,"work-back");else assert.ok(!observation.connected);
+   if(mode==="changed title"){
+     await action.press("Enter");await p.waitForSelector("#messages:has-text('Hello from eng')");
+     assert.equal(await p.inputValue("#draft"),"Catch me up on project #7 — Revised checkout.");
+   }
+ }
+ assert.deepEqual(posts,[]);
+});
+
+// The direct Ask launcher creates an unsent local draft. A passive sibling
+// update must not cancel the exact user's real held native press.
+for(const width of [320,1180])for(const press of ["Space","pointer"])for(const mode of ["open same","aged same"])
+test("Work direct Ask · native held current action "+width+" "+press+" "+mode,async t=>{
+ const {p,open,user,handlers,posts,reads}=await chatDesk(t,width);user.conversations=user.briefing=true;
+ const card={id:7,category:"Project",lead_id:"eng",title:"Checkout",status:"done",updated_at:now,revision:3};
+ const sibling={id:8,category:"Case",lead_id:"eng",title:"Other fictional report A",status:"active",updated_at:now,revision:1};
+ const items=[card,sibling];let detailReads=0;handlers.briefing=(_a,_b,_c,q)=>{if(q.has("item")){detailReads++;return {...card,manager_id:"eng",body:"Fictional current project brief."};}return {items,threads:[],retired:[]};};
+ const snapshot=handlers.snapshot,clock={now};handlers.snapshot=()=>({...snapshot(),now:clock.now});
+ await p.setViewportSize({width,height:420});await open("/#activity");
+ const project=p.locator('#initiatives [data-key="Project-7"]'),other=p.locator('#initiatives [data-key="Case-8"]'),action=project.getByRole("button",{name:"Ask lead",exact:true});
+ await action.waitFor();await pauseAfterSetup(p);const summary=project.locator("details > summary");await summary.focus();
+ let oldDetail;
+ if(mode==="open same"){await p.keyboard.press("Enter");await project.getByText("Fictional current project brief.",{exact:true}).waitFor();oldDetail=await project.locator("details").elementHandle();assert.equal(detailReads,1);}
+ const oldClock=await project.locator("[data-initiative-updated]").textContent();
+ for(let i=0;i<4&&!await action.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ const before=await initiativeActionGeometry(action);assert.ok(before.focus&&before.full&&before.hit&&await action.evaluate(e=>e.matches(":focus-visible")),JSON.stringify(before));
+ const old=await action.elementHandle(),oldSibling=await other.elementHandle();
+ const point=await action.evaluate(e=>{const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};});
+ const privateReads=()=>reads.filter(op=>["messages","conversation","channel-read"].includes(op)), prior=privateReads(),count=reads.filter(op=>op==="briefing").length;
+ await old.evaluate(e=>{window.heldAsk=[];for(const type of ["keydown","pointerdown","keyup","pointerup","click"])document.addEventListener(type,event=>heldAsk.push({type,trusted:event.isTrusted,key:event.key,old:event.target===e}),true);});
+ if(press==="Space")await p.keyboard.down("Space");else{await p.mouse.move(point.x,point.y);await p.mouse.down();}
+ const start=await p.evaluate(()=>heldAsk.slice());assert.ok(start.some(e=>e.trusted&&e.old&&e.type===(press==="Space"?"keydown":"pointerdown")),JSON.stringify(start));
+ assert.equal(await p.inputValue("#draft"),"");assert.deepEqual(posts,[]);
+ if(mode==="changed title")items[0]={...card,title:"Revised checkout",revision:4};
+ else if(mode==="removed")items.shift();else sibling.title="Other fictional report B";
+ if(mode==="aged same")clock.now=now+120;
+ if(mode==="newer"){
+   await p.locator("#work-back").focus();
+   if(press==="pointer"){const b=await p.locator("#work-back").boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);}
+ }
+ await passiveBriefingTick(p);
+ if(mode==="removed")await project.waitFor({state:"detached"});else if(mode==="changed title")await project.getByText("Revised checkout",{exact:true}).waitFor();else await other.getByText("Other fictional report B",{exact:true}).waitFor();
+ assert.equal(reads.filter(op=>op==="briefing").length,count+1);
+ assert.deepEqual(privateReads(),prior);assert.deepEqual(posts,[]);
+ if(mode==="same"||mode.endsWith(" same")||mode==="newer")assert.ok(!await oldSibling.evaluate(e=>e.isConnected));
+ if(mode==="open same"&&oldDetail){assert.ok(await oldDetail.evaluate(e=>e.isConnected&&e.open));assert.equal(detailReads,1);}
+ if(mode==="aged same")assert.notEqual(await project.locator("[data-initiative-updated]").textContent(),oldClock);
+ const observation=await old.evaluate((e,{x,y})=>({connected:e.isConnected,focused:e===document.activeElement,hit:e.contains(document.elementFromPoint(x,y)),active:document.activeElement.id||document.activeElement.tagName}),point);
+ if(press==="Space")await p.keyboard.up("Space");else await p.mouse.up();
+ await p.clock.runFor(300);
+ const result={open:await p.locator("#detail").evaluate(e=>e.open),draft:await p.inputValue("#draft"),trace:await p.evaluate(()=>heldAsk.slice())};
+ console.log("WORK_DIRECT_HELD_ASK",JSON.stringify({width,press,mode,observation,result}));
+ if(mode==="same"||mode.endsWith(" same")){
+   assert.ok(observation.connected&&observation.focused&&observation.hit,JSON.stringify(observation));
+   assert.ok(result.open&&result.draft==="Catch me up on project #7 — Checkout.",JSON.stringify(result));
+   assert.equal(result.trace.filter(e=>e.type==="click"&&e.trusted&&e.old).length,1);
+   await p.waitForSelector("#messages:has-text('Hello from eng')");
+ }else{
+   assert.ok(!result.open&&result.draft==="",JSON.stringify(result));
+   assert.deepEqual(privateReads(),prior);
+   if(mode==="newer")assert.equal(observation.active,"work-back");else assert.ok(!observation.connected);
+   if(mode==="changed title"){
+     await action.press("Enter");await p.waitForSelector("#messages:has-text('Hello from eng')");
+     assert.equal(await p.inputValue("#draft"),"Catch me up on project #7 — Revised checkout.");
+   }
+ }
+ assert.deepEqual(posts,[]);
+});

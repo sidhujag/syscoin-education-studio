@@ -1357,6 +1357,17 @@ function memberOptions(people,term){
 // Shared current Studio member selector. Callers supply only the locally
 // authorized roster; picking changes the exact input, never grants access.
 const memberFields=new WeakMap();
+function reportMemberError(event){
+  // The browser reports the first uncanceled invalid control. When that
+  // would be a member, show its error inline so the popup cannot cover
+  // the matches, and keep later controls from stealing the same attempt.
+  const input=event.target;
+  const first=input.form?.querySelector("input:invalid,select:invalid,textarea:invalid")||input;
+  if(!memberFields.has(first))return;
+  event.preventDefault();
+  if(input!==first)return;
+  input.setAttribute("aria-invalid","true");refreshMemberLookup(input);input.focus();
+}
 export function memberLookup(input,members){
   const selected=node("div","ap-member-selected");selected.id="app-member-"+crypto.randomUUID();selected.hidden=true;
   selected.setAttribute("role","status");input.setAttribute("aria-describedby",selected.id);
@@ -1383,13 +1394,7 @@ export function memberLookup(input,members){
     selected.hidden=!label;
     return input.validity.valid;
   };
-  input.addEventListener("invalid",event=>{
-    // Keep native form validation. Its popup can cover the next match
-    // after a paste, so report the error in the field's status instead.
-    event.preventDefault();
-    input.setAttribute("aria-invalid","true");validate();
-    if(!input.form||input.form.querySelector("input:invalid,select:invalid,textarea:invalid")===input)input.focus();
-  });
+  (input.form||input.closest("fieldset")||input).addEventListener("invalid",reportMemberError,true);
   function close(){
     list.hidden=true;input.setAttribute("aria-expanded","false");
     input.removeAttribute("aria-activedescendant");index=-1;

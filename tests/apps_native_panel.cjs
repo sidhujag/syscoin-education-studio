@@ -2241,6 +2241,31 @@ for(const submit of [false,true])test("Native member picker accepts a tap after 
   assert.deepEqual((await calls(p,"call")).map(d=>d.arguments),[{recipient:"aster-001"}]);
 });
 
+test("Native member validation keeps the first invalid field in focus",async t=>{
+  const p=await mount(t,320);
+  await p.evaluate(()=>{
+    fx.read.native=true;fx.read.inputSchema={type:"object",required:["batch","recipient","scope"],properties:{
+      batch:{type:"string",title:"Batch"},recipient:{type:"string",title:"Recipient","x-studio-picker":"member"},
+      scope:{type:"string",title:"Recipient scope"}}};
+    fx.open();
+  });
+  await text(p,"Check availability").click();
+  const batch=p.getByLabel("Batch",{exact:true}),member=p.getByRole("combobox",{name:"Recipient",exact:true});
+  const scope=p.getByLabel("Recipient scope",{exact:true});
+  const blocked=async expected=>{
+    await click(p,"View privately");
+    assert.equal(await expected.evaluate(el=>el===document.activeElement),true);
+    assert.deepEqual(await calls(p,"call"),[]);
+  };
+  await member.fill("missing");await blocked(batch);
+  await batch.fill("A");await blocked(member);
+  assert.equal(await member.getAttribute("aria-expanded"),"true");
+  await member.fill("coordinator");await p.getByRole("option").tap();
+  await blocked(scope);
+  await scope.fill("Personal");await click(p,"View privately");await text(p,"Private detail").waitFor();
+  assert.deepEqual((await calls(p,"call")).map(d=>d.arguments),[{batch:"A",recipient:"aster-001",scope:"Personal"}]);
+});
+
 test("Member annotation is not a participant roster discovery permission",async t=>{
   const p=await mount(t,390,844,true);
   await p.evaluate(()=>{

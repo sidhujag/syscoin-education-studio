@@ -633,14 +633,15 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
       if(input.value===initial)draft.delete(key);
       else draft.set(key,input.value);
     };
+    wrap.append(input);
+    if(entry.exactChoice)wrap.append(entry.exactChoice);
+    if(s.description)wrap.append(node("small","ap-detail",s.description));
+    form.append(wrap);
     // Only the native Studio operation path receives a roster callback.
     const picker=app?.native&&tool.native&&members&&s["x-studio-picker"]==="member"&&input.type==="text"?
       memberLookup(input,members):null;
     if(picker){entry.validate=picker.validate;picker.validate();}
-    wrap.append(input);
-    if(entry.exactChoice)wrap.append(entry.exactChoice);
-    if(s.description)wrap.append(node("small","ap-detail",s.description));
-    form.append(wrap);if(picker)form.append(picker.selected,picker.list);
+    if(picker)form.append(picker.selected,picker.list);
     const control={id:key,entry,caption,title:input.ariaLabel};
     controls.push(control);captions.push(control);
   }

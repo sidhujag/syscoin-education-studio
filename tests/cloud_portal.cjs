@@ -68934,3 +68934,156 @@ test("Knowledge oversized result held Tab preserves reader intent "+mode+" "+wid
  assert.deepEqual(after,parked);assert.equal(after.key,mode==="wheel"?"method:2":"method:3");
  assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);
 });
+
+// Passive Task navigation controls remain readable and distinguish their
+// current filter in system colors without any task mutation or submission.
+for(const [width,height,scale,dir] of [[1180,640,1,"ltr"],[568,340,1,"rtl"],[1180,220,3,"rtl"],[568,240,3,"ltr"]])
+test("Work passive filter and search controls high contrast aperture "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,kept,posts,reads}=await taskChat(t,width===568?390:width);
+ const launch=p.locator("#open-work"),tools=p.locator("#chat-tools");
+ if(!await launch.isVisible())await tools.press("Enter");
+ await launch.press("Enter");
+ const panel=p.locator("#side-work"),field=panel.getByRole("searchbox"),search=panel.getByRole("button",{name:"Search",exact:true}),refresh=panel.getByRole("button",{name:"Refresh",exact:true});
+ const member=panel.getByRole("button",{name:"This member",exact:true}),everyone=panel.getByRole("button",{name:"Everyone",exact:true});
+ await member.waitFor();await pauseAfterSetup(p);
+ await p.emulateMedia({forcedColors:"active",colorScheme:dir==="rtl"?"light":"dark",reducedMotion:"reduce"});
+ await p.evaluate(({scale,dir})=>{
+   document.documentElement.dir=dir;const panel=document.getElementById("side-work"),nodes=[panel,...panel.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+   nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },{scale,dir});await p.setViewportSize({width,height});
+ const sample=el=>el.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=g.rect,c=g.clip,s=getComputedStyle(e),text=e.firstChild;
+   const glyphs=[];
+   if(text?.nodeType===Node.TEXT_NODE)for(const m of text.data.matchAll(/\S/gu)){
+     const q=new Range();q.setStart(text,m.index);q.setEnd(text,m.index+m[0].length);const a=q.getBoundingClientRect();
+     glyphs.push({ch:m[0],top:a.top,full:a.width>0&&a.left>=Math.max(r.left,c.left)-.5&&a.right<=Math.min(r.right,c.right)+.5&&a.top>=Math.max(r.top,c.top)-.5&&a.bottom<=Math.min(r.bottom,c.bottom)+.5,hit:e.contains(document.elementFromPoint(a.x+a.width/2,a.y+a.height/2))});
+   }
+   const pad=parseFloat(s.outlineOffset)+parseFloat(s.outlineWidth);
+   return {label:e.textContent||e.placeholder,focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:g.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r.toJSON(),clip:c,glyphs,
+    pressed:e.getAttribute("aria-pressed"),decoration:s.textDecorationLine,outline:[s.outlineStyle,parseFloat(s.outlineWidth),parseFloat(s.outlineOffset)],
+    outlineFull:r.top-pad>=c.top-.5&&r.bottom+pad<=c.bottom+.5&&r.left-pad>=c.left-.5&&r.right+pad<=c.right+.5,
+    horizontal:e.closest("#side-work").scrollWidth-e.closest("#side-work").clientWidth};
+ });
+ await field.focus();const first=await sample(field),records=[first];
+ if(width===1180&&scale===3){
+   const {rasterChange}=require("./support/static_raster.cjs");
+   const marked=await field.screenshot({caret:"hide",animations:"disabled"});
+   await field.evaluate(e=>e.style.setProperty("outline","none","important"));
+   const bare=await field.screenshot({caret:"hide",animations:"disabled"});
+   await field.evaluate(e=>e.style.removeProperty("outline"));
+   const region={left:8,right:Math.floor(first.rect.width)-8,top:Math.floor(first.rect.height)-5,bottom:Math.floor(first.rect.height)};
+   const raster=await rasterChange(p,bare,marked,region);
+   console.log("PASS146_TASK_SEARCH_RING",JSON.stringify({width,height,scale,dir,raster,region}));
+   assert.ok(raster.sameSize&&raster.insideChanged>=12&&raster.insideMaxRGB>=20,JSON.stringify(raster));
+ }
+ for(const target of [search,refresh,member,everyone]){
+   for(let i=0;i<4&&!await target.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+   await p.clock.runFor(80);records.push(await sample(target));
+ }
+ console.log("PASS146_TASK_CONTROL_APERTURE",JSON.stringify({width,height,scale,dir,records}));
+ for(const x of records)assert.ok(x.focus&&x.keyboard&&x.full&&x.hit&&x.outline[0]!=="none"&&x.outline[1]>=2&&x.outlineFull&&x.horizontal<=1&&x.glyphs.every(g=>g.full&&g.hit),JSON.stringify(x));
+ assert.equal(records.filter(x=>x.pressed==="true").length,1);
+ for(const x of records.filter(x=>x.pressed!==null))assert.equal(x.decoration,x.pressed==="true"?"underline":"none");
+ await p.keyboard.press("Escape");await panel.waitFor({state:"hidden"});await kept();assert.deepEqual(posts,[]);
+});
+
+// Passive unread counts should retain their exact digits without breaking
+// the ordinary words beside them when the row has room to reflow.
+for(const [width,height,scale,dir] of [[320,560,1,"ltr"],[390,640,1,"rtl"],[320,240,3,"ltr"],[390,280,3,"rtl"]])
+test("Inbox exact multi-digit unread count and adjacent word reflow "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,open,handlers,posts,reads}=await inboxFixture(t,width);
+ handlers.inbox=()=>({unread:11234,latest:[
+   {thread:"group:1",id:21,title:"Release review",sender:"eng",count:10000,kind:"mention"},
+   {thread:"dm:coordinator",id:20,title:"Private note",sender:"coordinator",count:1234,kind:"dm"}]});
+ await open("/#activity");await p.locator("#open-inbox").press("Enter");
+ const dialog=p.locator("#chat-inbox"),rows=p.locator("#inbox-items .lineitem");await rows.nth(1).waitFor();
+ await p.emulateMedia({forcedColors:"active",colorScheme:dir==="rtl"?"light":"dark"});
+ await p.evaluate(({scale,dir})=>{
+   document.documentElement.dir=dir;const d=document.getElementById("chat-inbox"),nodes=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+   nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },{scale,dir});await p.setViewportSize({width,height});
+ const measure=()=>rows.evaluateAll(es=>es.map(e=>{
+   function ink(el){
+     const b=el.getBoundingClientRect(),n=el.firstChild,glyphs=[];
+     if(n?.nodeType===Node.TEXT_NODE)for(const m of n.data.matchAll(/\S+/gu)){
+       const boxes=[];for(let i=0;i<m[0].length;i++){const q=new Range();q.setStart(n,m.index+i);q.setEnd(n,m.index+i+1);const r=q.getBoundingClientRect();boxes.push({ch:m[0][i],top:r.top,left:r.left,right:r.right,width:r.width,full:r.width>0&&r.left>=b.left-.5&&r.right<=b.right+.5});}
+       glyphs.push({word:m[0],lines:new Set(boxes.map(x=>x.top)).size,full:boxes.every(x=>x.full),boxes});
+     }
+     return {text:el.textContent,rect:b.toJSON(),glyphs};
+   }
+   const row=e.getBoundingClientRect(),copy=e.querySelector(".copy"),badge=e.querySelector(".count"),list=e.closest("#inbox-items");
+   return {thread:e.dataset.thread,row:row.toJSON(),sender:ink(copy.querySelector("strong")),context:ink(copy.querySelector("small")),count:ink(badge),horizontal:[e.scrollWidth-e.clientWidth,list.scrollWidth-list.clientWidth],focus:e===document.activeElement,keyboard:e.matches(":focus-visible")};
+ }));
+ await p.locator("#inbox-close").focus();
+ const focus=async row=>{for(let i=0;i<6&&!await row.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");assert.ok(await row.evaluate(e=>e===document.activeElement));};
+ await focus(rows.nth(0));const first=(await measure())[0];await focus(rows.nth(1));const second=(await measure())[1];
+ console.log("PASS147_INBOX_COUNT_REFLOW",JSON.stringify({width,height,scale,dir,first,second}));
+ for(const [i,x] of [first,second].entries()){
+   assert.equal(x.count.text,i?"1234":"10000");
+   assert.ok(x.focus&&x.keyboard&&x.horizontal.every(v=>v<=1)&&x.count.glyphs.length===1&&x.count.glyphs[0].lines===1&&x.count.glyphs[0].full,JSON.stringify(x));
+   for(const label of [x.sender,x.context])assert.ok(label.glyphs.every(g=>g.lines===1&&g.full),JSON.stringify({thread:x.thread,label}));
+ }
+ await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+async function artifactTitleGlyphs(title){
+ await title.scrollIntoViewIfNeeded();
+ return title.evaluate(e=>{
+   const n=e.firstChild,w=document.createRange(),p=document.createRange();
+   w.setStart(n,0);w.setEnd(n,n.length-1);p.setStart(n,n.length-1);p.setEnd(n,n.length);
+   const a=w.getBoundingClientRect(),b=p.getBoundingClientRect();
+   return {text:e.textContent,dir:getComputedStyle(e).direction,markup:e.dir,
+     word:{left:a.left,right:a.right,top:a.top},punct:{left:b.left,right:b.right,top:b.top},
+     hit:[a,b].every(r=>r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))};
+ });
+}
+function artifactTitleCorrect(glyphs,dir){
+ const {word,punct}=glyphs;
+ return glyphs.hit&&word.top===punct.top&&glyphs.dir===dir&&(dir==="rtl"?punct.right<=word.left+.5:punct.left>=word.right-.5);
+}
+for(const width of [320,1180])for(const dir of ["ltr","rtl"])test("Shared artifact title · authored reading direction "+width+" "+dir,async t=>{
+ const {p,state,handlers,reads,posts}=await passiveHandoutIndex(t,width,"ready",{height:640});
+ const title=dir==="ltr"?"مرحبا!":"Ready!",authored=dir==="ltr"?"rtl":"ltr";
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ state.rows[0].work.title=title;
+ await p.clock.fastForward(16000);
+ const row=p.locator('.shelf-entry[data-event="81"]'),summary=row.locator("summary"),name=summary.locator("strong");
+ await name.filter({hasText:title}).waitFor();await summary.focus();
+ const glyphs=await artifactTitleGlyphs(name),caption=await summary.innerText();
+ assert.equal(await name.textContent(),title);
+ assert.ok(caption.includes("Work #181 · Revision 1"));
+ const files=[];p.on("download",file=>files.push(file));
+ handlers.briefing=()=>({message_id:81,work:{...state.rows[0].work,body:"Fictional handout text."}});
+ const before=reads.filter(op=>op==="briefing").length;
+ await p.keyboard.press("Enter");await row.getByText("Fictional handout text.",{exact:true}).waitFor();
+ await p.keyboard.press("Enter");assert.ok(await summary.evaluate(e=>!e.parentElement.open&&e===document.activeElement));
+ console.log("SHARED_ARTIFACT_TITLE_DIRECTION",JSON.stringify({width,dir,authored,glyphs,caption}));
+ assert.equal(reads.filter(op=>op==="briefing").length,before+1);assert.deepEqual(files,[]);assert.deepEqual(posts,[]);
+ assert.ok(artifactTitleCorrect(glyphs,authored),JSON.stringify(glyphs));
+});
+for(const width of [320,1180])for(const dir of ["ltr","rtl"])test("Work submission title · authored reading direction "+width+" "+dir,async t=>{
+ const {p,open,handlers,posts,reads}=await chatDesk(t,width),base=handlers.worklog;
+ const title=dir==="ltr"?"مرحبا!":"Ready!",authored=dir==="ltr"?"rtl":"ltr";
+ const ids=[62,61],outputs=ids.map(id=>({id,actor:"eng",name:"Sam",created:now-id,title,version:2,body:"Same fictional observation.",
+   source:"https://example.invalid/evidence/"+id,checks:2,uses:1,contested:false,recommended:true}));
+ handlers.worklog=(...args)=>{const data=base(...args);return data.card?{...data,outputs}:data;};
+ await open();await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.click("#workspace-work");const root=p.locator("#directory-work"),card=root.locator(".task-card");
+ await card.waitFor();await card.press("Enter");const articles=root.locator("article.task-update:has(a.citation)"),links=articles.locator("a.citation");
+ await links.nth(1).waitFor();await pauseAfterSetup(p);
+ const before=reads.length,observed=[];
+ for(let i=0;i<2;i++){
+   const article=articles.nth(i),link=links.nth(i),name=article.locator(":scope > strong");
+   const glyphs=await artifactTitleGlyphs(name),caption=await article.locator(":scope > small").first().innerText(),ax=(await link.ariaSnapshot()).split("\n")[0];
+   observed.push({id:ids[i],glyphs,caption,ax});
+   assert.equal(await name.textContent(),title);
+   assert.equal(caption,"Sam · Submission #"+ids[i]+" · v2");
+   assert.ok(ax.includes("Submission #"+ids[i]+" · v2 · Open source"));
+   assert.equal(await link.getAttribute("href"),outputs[i].source);
+ }
+ await links.first().focus();await p.keyboard.press("Tab");assert.ok(await links.nth(1).evaluate(e=>e===document.activeElement));
+ console.log("WORK_ARTIFACT_TITLE_DIRECTION",JSON.stringify({width,dir,authored,observed}));
+ assert.equal(reads.length,before);assert.deepEqual(posts,[]);
+ assert.ok(observed.every(r=>artifactTitleCorrect(r.glyphs,authored)),JSON.stringify(observed));
+});

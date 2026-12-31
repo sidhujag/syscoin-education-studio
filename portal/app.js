@@ -1844,7 +1844,7 @@ function drawSettings(next){
 
 let thread=null, audience=null, briefing=null, maxWork=6, maxChats=6, chatKind="";
 let chatPage=1,filterRemote=false,revealChats=false;
-let projectPage=1,revealProjects=false,projectRevealFocus;
+let projectPage=1,projectRevealFocus;
 function clearProjectRevealFocus(){
   projectRevealFocus?.abort();projectRevealFocus=null;
 }
@@ -1911,7 +1911,7 @@ function resetThread(){
 function clearBriefing(){
   resetThread();briefing=null;returningWork=undefined;
   maxWork=maxChats=6;chatPage=1;filterRemote=revealChats=false;
-  projectPage=1;revealProjects=false;clearProjectRevealFocus();
+  projectPage=1;clearProjectRevealFocus();
   $("initiatives").removeAttribute("aria-busy");
   decisionWait(null);
   $("initiatives").replaceChildren();$("conversations").replaceChildren();
@@ -2316,7 +2316,7 @@ window.addEventListener("resize",resizeChannelAction);
 window.visualViewport?.addEventListener("resize",resizeChannelAction);
 function profileButton(){
   const button=document.activeElement;
-  return button?.matches("#person-more details button,#copy-calendar-tag")?button:null;
+  return button?.matches("#person-more :is(details,.portrait-profile) button,#copy-calendar-tag")?button:null;
 }
 let profileOffset=null;
 function fitProfileControl(resized=false){
@@ -2350,7 +2350,7 @@ channelReader.addEventListener("keyup",event=>{
 const profileControlSize=new ResizeObserver(()=>{
   if(profileButton())requestAnimationFrame(()=>fitProfileControl());
 });
-for(const button of channelReader.querySelectorAll("details button,#copy-calendar-tag"))profileControlSize.observe(button);
+for(const button of channelReader.querySelectorAll(":is(details,.portrait-profile) button,#copy-calendar-tag"))profileControlSize.observe(button);
 const channelSize=new ResizeObserver(()=>{
   followChannelAction();
   // Fit on the next frame because the label can resize the observed button.
@@ -2921,12 +2921,10 @@ function drawBriefing(next){
     const more=maxWork>=cards.length&&next.more_projects?"More projects":"Show more";
     if($("show-more").textContent!==more)text("show-more",more);
     pagerHandoff?.();attentionHandoff?.();
-    if(revealProjects){
-      revealProjects=false;
-      const title=$("initiatives-title"),owner=projectRevealFocus;
-      const reveal=!owner||!owner.signal.aborted&&document.activeElement===title&&!owner.reader?.snapshot();
+    if(projectRevealFocus){
+      const reveal=!projectRevealFocus.reader.snapshot();
       clearProjectRevealFocus();
-      if(reveal)title.scrollIntoView({block:"start"});
+      if(reveal)$("initiatives-title").scrollIntoView({block:"start"});
     }
   }
   if(!historyOpen())return;
@@ -3065,7 +3063,7 @@ function changeProjectPage(next,passive=false,keyboard=false){
   // requested page, but it must not inherit a new reveal entitlement.
   if(!passive||projectPagePending())titleProjectPage();
   if(!passive){
-    clearProjectRevealFocus();revealProjects=true;
+    clearProjectRevealFocus();
     // A previous failed page's retry cannot own a different page turn.
     clearWorkRetryOwner();$("workspace-notice").querySelector("[data-work-retry]")?.remove();
   }
@@ -3073,18 +3071,17 @@ function changeProjectPage(next,passive=false,keyboard=false){
   loadProjectPage();
   $("project-back").hidden=$("show-more").hidden=true;
   pagerHandoff?.();
-  if(!passive&&keyboard&&pagerHandoff){
-    // Only the same keyboard visit to the neutral title can reveal the
-    // eventual page. Leaving it cancels this reveal, even after refocus.
-    const owner=projectRevealFocus=new AbortController(),title=$("initiatives-title");
-    if(document.activeElement!==title)owner.abort();
-    else{
-      owner.reader=watchReaderScroll({events:document,scrollEvents:window,
-        focused:()=>projectRevealFocus===owner&&!owner.signal.aborted&&document.activeElement===title?title:null,
-        position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
-      owner.signal.addEventListener("abort",()=>owner.reader.close(),{once:true});
-      title.addEventListener("blur",()=>owner.abort(),{once:true,signal:owner.signal});
-    }
+  const title=$("initiatives-title"),handedOff=keyboard&&pagerHandoff;
+  if(!passive&&(!handedOff||document.activeElement===title)){
+    // The keyboard visit ends on blur. A pointer turn leaves focus alone,
+    // so the next focus choice ends its reveal. Both respect reader travel.
+    const owner=projectRevealFocus=new AbortController();
+    owner.reader=watchReaderScroll({events:document,scrollEvents:window,
+      focused:()=>title,position:()=>scrollY,
+      limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+    owner.signal.addEventListener("abort",()=>owner.reader.close(),{once:true});
+    (handedOff?title:document).addEventListener(handedOff?"blur":"focusin",clearProjectRevealFocus,
+      {capture:true,once:true,signal:owner.signal});
   }
   refresh();
 }
@@ -4021,6 +4018,8 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       // A failed page has no current cards. Offer the existing exact Retry
       // and a real earlier-page escape, without reviving stale actions.
       if(projectPagePending()&&!historyOpen()){
+        // The exact Retry owns its own return from here.
+        clearProjectRevealFocus();
         titleProjectPage();
         $("project-back").hidden=projectPage===1;
         const copy=projectPage>1?"Could not load this page. Retry or go back.":"Could not load this page. Retry.";

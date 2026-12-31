@@ -62877,6 +62877,42 @@ test("Profile standing · held exact reviewed task "+width+" "+mode,async t=>{
  assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const retry of [false,true])
+test("Work project page · pointer then newer keyboard choice "+width+(retry?" retry":" first read"),async t=>{
+ const {p,items,data,handlers,posts}=await passiveCurrentBriefing(t,width);
+ await p.setViewportSize({width,height:340});
+ const first={...data,more_projects:true},second={...data,items:[{...items[0],id:99,title:"Older fictional project"}],more_projects:false};
+ const gate=Promise.withResolvers(),started=Promise.withResolvers(),requests=[];
+ t.after(()=>gate.resolve(second));
+ handlers.briefing=(_,before,job,q)=>{
+  const page=Number(q.get("project_page")||1);requests.push(page);
+  if(page===1)return first;
+  if(retry&&requests.length===1)return {status:503,error:"Temporary project outage"};
+  started.resolve();return gate.promise;
+ };
+ await passiveBriefingTick(p);
+ const more=p.locator("#show-more"),outside=p.locator("#work-back");
+ await more.getByText("More projects",{exact:true}).waitFor();requests.length=0;
+ await more.click();
+ if(retry)await p.locator("#workspace-notice [data-work-retry]:enabled").press("Enter");
+ await started.promise;
+ if(retry){
+  await p.waitForFunction(()=>document.activeElement.id==="workspace-notice");
+  for(let i=0;i<4&&!await outside.evaluate(e=>document.activeElement===e);i++)await p.keyboard.press("Tab");
+ }else await outside.focus();
+ const position=()=>outside.evaluate(e=>{
+  const r=e.getBoundingClientRect();
+  return {focus:e===document.activeElement,y:scrollY,full:r.top>=0&&r.bottom<=innerHeight,
+   hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+ });
+ await p.clock.runFor(100);
+ const chosen=await position();assert.ok(chosen.focus&&chosen.full&&chosen.hit,JSON.stringify(chosen));
+ gate.resolve(second);await p.locator('#initiatives [data-key="Project-99"]').waitFor();await p.clock.runFor(160);
+ const after=await position();
+ assert.ok(after.focus&&after.full&&after.hit,JSON.stringify({chosen,after}));
+ assert.deepEqual(requests,retry?[2,2]:[2]);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const mode of ["forward","previous","pointer","newer","repeated","back out"])
 test("Work project page · explicit failure and exact manual recovery "+width+" "+mode,async t=>{
  const {p,items,data,handlers,reads,posts}=await passiveCurrentBriefing(t,width);
@@ -63119,6 +63155,53 @@ test("Rail late-page exact reader "+width+" "+mode,async t=>{
  }
 });
 
+// Removing Retry above a visible DM may change scrollTop. Check the actual
+// person being read when focus returns to Channels.
+for(const width of [320,1180])test("Rail late-page exact reader "+width+" wheel during Retry",async t=>{
+ const {p,start,handlers,queries,posts,reads}=await chatDesk(t,width,{wheel:true});
+ const roster=handlers.snapshot().members;
+ for(let i=0;i<26;i++)roster.push({id:"reader-"+i,name:"Fictional reader "+String(i).padStart(2,"0"),role:"Reviewer",sector:"engineering",manager_id:"eng"});
+ const original=handlers.conversations,cursor="c".repeat(34),started=Promise.withResolvers(),release=Promise.withResolvers();
+ let attempts=0;t.after(()=>release.resolve());
+ handlers.conversations=async(...args)=>{
+  if(args[1]===cursor){
+   if(++attempts===1)return {status:503,error:"Older rooms unavailable"};
+   started.resolve();await release.promise;
+  }
+  return original(...args);
+ };
+ await p.setViewportSize({width,height:380});await start();
+ const pane=p.locator("#rail-scroll"),retry=p.locator("#rail-retry");
+ await p.locator("#rail-more").press("Enter");await p.locator("#rail-retry:visible:not([aria-disabled])").press("Enter");
+ await started.promise;
+ const {x,y,delta,target}=await pane.evaluate(e=>{
+  const r=e.getBoundingClientRect(),delta=Math.min(620,e.scrollHeight-e.clientHeight-e.scrollTop);
+  window.railGesture=[];window.railSettled=[];
+  e.addEventListener("wheel",ev=>{if(ev.isTrusted)railGesture.push(ev.deltaY);},{passive:true});
+  e.addEventListener("scrollend",ev=>{if(ev.isTrusted&&ev.target===e)railSettled.push(e.scrollTop);});
+  return {x:r.x+r.width/2,y:(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2,delta,target:e.scrollTop+delta};
+ });
+ assert.ok(delta>200);await p.mouse.move(x,y);await p.mouse.wheel(0,delta);
+ await p.waitForFunction(([d,to])=>railGesture.includes(d)&&railSettled.some(y=>Math.abs(y-to)<=1),[delta,target]);
+ assert.ok(await retry.evaluate(e=>document.activeElement===e));
+ const marker=await pane.evaluateHandle(async e=>{
+  const {elementPlacement}=await import("/ui.js");
+  return [...e.querySelectorAll("#rail-dms [data-thread]")].find(b=>elementPlacement(b)?.full);
+ });
+ const position=()=>marker.evaluate(e=>{
+  const r=e.getBoundingClientRect();
+  return {top:r.top,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+ });
+ const before=await position();assert.ok(before.hit);
+ release.resolve();await p.locator('#rail-channels [data-thread="group:25"]').waitFor();await retry.waitFor({state:"hidden"});
+ await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ const after=await position();
+ assert.equal(await p.evaluate(()=>document.activeElement.getAttribute("aria-controls")),"rail-room-list");
+ assert.ok(after.hit&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+ assert.deepEqual(queries.filter(q=>q.before),Array(2).fill({before:cursor,search:""}));
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
 // Ordinary untouched paging still returns the reader to the top, even if
 // the current Older control was reached at a genuinely scrolled offset.
 for(const width of [320,1180])test("Rail late-page exact reader "+width+" unchanged scrolled pager",async t=>{
@@ -63169,17 +63252,7 @@ test(`Portrait explicit dismiss launcher aperture ${scope} ${width} ${height} ${
  if(method==="Escape")await p.keyboard.press("Escape");else {const close=dialog.getByRole("button",{name:"Cancel",exact:true});await close.scrollIntoViewIfNeeded();await close.press("Enter");}
  await dialog.waitFor({state:"detached"});const immediate=await sample();await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));const settled=await sample();
  console.log("PORTRAIT_RESIZE_DISMISS",JSON.stringify({scope,width,height,scale,method,before,underlying,immediate,settled}));
- // A control taller than its actual clipped aperture cannot be fully visible.
- // Require complete visibility when it fits, otherwise maximal intersection.
- const revealed=at=>{
-  const {rect:r,clip:c}=at;
-  if(!at.focus||!at.keyboard||!at.visible||!at.hit||!r||!c)return false;
-  const width=c.right-c.left,height=c.bottom-c.top;
-  if(r.width<=width+.5&&r.height<=height+.5)return at.full;
-  return Math.min(r.right,c.right)-Math.max(r.left,c.left)>=Math.min(r.width,width)-.5&&
-    Math.min(r.bottom,c.bottom)-Math.max(r.top,c.top)>=Math.min(r.height,height)-.5;
- };
- assert.ok(revealed(immediate)&&revealed(settled),JSON.stringify({immediate,settled}));
+ for(const at of [immediate,settled])assert.ok(at.focus&&at.keyboard&&at.full&&at.hit,JSON.stringify(at));
  if(width===1180){assert.deepEqual(immediate.rect,before.rect);assert.equal(immediate.scroll,before.scroll);assert.equal(immediate.profileScroll,before.profileScroll);}
  else assert.ok(!underlying.full,JSON.stringify(underlying));
  if(scope==="profile")assert.equal(await p.inputValue("#draft"),"Keep this fictional unrelated draft.");assert.deepEqual(posts,[]);

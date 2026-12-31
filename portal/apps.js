@@ -1380,10 +1380,13 @@ export function createApps(host){
     }
     bar.append(confirm,notice);
     function waiting(job){
+      const confirmation=host.confirmation?.();
       confirm.disabled=job.pending;
       confirm.textContent=job.pending?"Saving…":"Retry same "+(installed?"install":"removal");
       if(job.pending)notice.textContent="Waiting for confirmation.";
-      else if(job.signIn){
+      else if(job.signIn&&confirmation>job.confirmation&&confirmation*1000>Date.now()){
+        notice.textContent="The earlier change was not confirmed. Your sign-in is current. Retry to check or finish the original request.";
+      }else if(job.signIn){
         const link=node("a","ap-btn ap-link","Confirm with Google");
         link.href="/signin.html?confirm=1";link.target="_blank";link.rel="noopener";
         notice.replaceChildren(link," in a new tab, then retry here.");
@@ -1395,6 +1398,7 @@ export function createApps(host){
       if(!live(token)||confirm.disabled)return;
       const job=installs.get(app)||{body:{action:"install_change",app,installed,preview:v.preview,request_id:id()}};
       if(job.pending||job.body.installed!==installed)return;
+      job.confirmation=host.confirmation?.();
       job.pending=true;installs.set(app,job);waiting(job);
       let receipt;
       try{

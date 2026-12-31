@@ -432,13 +432,7 @@ class Conversation:
             return
         self.seen.add(msg.id)
         value = msg.content.strip()
-        if msg.role == anam.MessageRole.USER:
-            # The pinned SDK emits the stream event first. A complete-only
-            # trusted callback remains usable if no stream state was seen.
-            if (value and msg.id.lower().startswith("user::") and msg.id[6:]
-                    and self.user_chunks.pop(msg.id,None) is None):
-                await self._user_complete(msg.id,value)
-        elif msg.role == anam.MessageRole.ASSISTANT and self.stream:
+        if msg.role == anam.MessageRole.ASSISTANT and self.stream:
             # An interruption can identify the utterance before it has any text.
             chunks=self.output_chunks.pop(msg.id,None)
             if chunks:

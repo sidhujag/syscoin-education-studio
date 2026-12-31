@@ -351,7 +351,7 @@ function resultBody(result,choose,restoreDetails=false){
         table.ariaLabel=groupLabel??(group?label(group):"Data table");
         const columnNames=fieldNames(columns,String);
         for(const title of columns){
-          const cell=node("th","",columnNames.get(title).name);cell.scope="col";headers.append(cell);
+          const cell=node("th");cell.append(node("span","ap-label-text",columnNames.get(title).name));cell.scope="col";headers.append(cell);
         }
         head.append(headers);
         for(const row of rows){

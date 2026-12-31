@@ -289,7 +289,9 @@
 .ap-values dt{color:var(--ap-note)}
 .ap-values dt.ap-exact-key{white-space:pre-wrap}
 .ap-values dd,.ap-items li{margin:0;white-space:pre-wrap;font-variant-numeric:tabular-nums}
-.ap-result :is(.ap-values dt,.ap-values dd,.ap-items li,.ap-table th,.ap-table td):not(:has(>*)){unicode-bidi:plaintext}
+.ap-result :is(.ap-values dt,.ap-values dd,.ap-items li,.ap-table td):not(:has(>*)){unicode-bidi:plaintext}
+/* Keep the native header alignment separate from authored label direction. */
+.ap-result .ap-table th>.ap-label-text{unicode-bidi:plaintext}
 /* Keep authored label and scalar order without shifting a table cell to the other
    physical edge of its original column. */
 .ap-result .ap-table tr:dir(ltr)>:is(th,td){text-align:left}

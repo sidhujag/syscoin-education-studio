@@ -219,9 +219,9 @@ function unconfirmedFile(id){
   return pendingPost?.uncertain&&pendingPost.payload.media?.includes(id);
 }
 const chat=chatPanel({api,edits,name:memberName,apps:()=>apps,busy:()=>busy,refresh,
-  canRemoveFile(id){
+  canRemoveFile(id,label){
     if(!unconfirmedFile(id)||pendingPost.fileRemoved)return true;
-    if(!confirm("Your message may have arrived. Remove this file and make your next send a new message?"))return false;
+    if(!confirm("Your message may have arrived. Remove this file and make your next send a new message?\n\n"+recipientLines([label])))return false;
     pendingPost.fileRemoved=true;
     return true;
   },
@@ -1018,8 +1018,8 @@ function cardState(p){
     assignment:p.assignment&&{key:p.assignment.key,title:p.assignment.title,stage:assignmentStage(p.assignment),
       active:p.assignment.active,when:elapsed(p.assignment.at)}};
 }
-function personCard(p,cls="",depth=0){
-  const card=cardState(p),b=node("button","person "+cls);
+function personCard(p,cls="",depth=0,card=cardState(p)){
+  const b=node("button","person "+cls);
   const taskKey=hasRail()&&card.assignment?.key;
   const compact=operatingRoster();
   b.dataset.member=card.id; b.dataset.sector=card.sector;
@@ -1297,15 +1297,21 @@ function directory(passive=false){
   const visibleMark=filtered&&!owner()&&!hasRail()?JSON.stringify([people.map(cardState),empty]):null;
   if(visibleMark!==null&&visibleMark===directoryRendered&&$("people").childElementCount)return;
   directoryRendered=null;
-  const list=$("people"),rows=people.length?people.map(p=>personCard(p)):[node("p","",empty)];
+  const list=$("people"),rows=people.length?people:[null];
   // Each card action captures only the exact member and (when shown) task
-  // key in its DOM. Leave equal rows attached during unrelated updates.
+  // key in its DOM. Skip detached construction when all current display
+  // inputs, including the compact contact title, agree at this position.
+  const compact=!!operatingRoster(),rail=!!hasRail();
   let settled=!passive;
   const beforeChange=()=>{if(!settled){settled=true;settleOwnerPeopleLayout(list);}};
-  for(const [i,row] of rows.entries()){
-    const prior=list.children[i];
+  for(const [i,p] of rows.entries()){
+    const prior=list.children[i],card=p&&cardState(p);
+    const mark=JSON.stringify([compact,rail,card,p?(compact?rosterContact(p):null):empty]);
+    if(prior&&personDirectoryVersions.get(prior)===mark)continue;
+    const row=p?personCard(p,"",0,card):node("p","",empty);
     if(!prior){beforeChange();list.append(row);}
     else if(!prior.isEqualNode(row)){beforeChange();prior.replaceWith(row);}
+    personDirectoryVersions.set(list.children[i],mark);
   }
   while(list.children.length>rows.length){beforeChange();list.lastElementChild.remove();}
   directoryRendered=visibleMark;
@@ -1488,6 +1494,7 @@ function sharedRows(id,rows,empty){
 // A refresh can replace the member buttons. The same person can appear in
 // the org chart, directory and shared Work, so restore the original row too.
 let returnMemberFocus=null,teamRendered=null,directoryRendered=null;
+const personDirectoryVersions=new WeakMap();
 function memberFocus(button=document.activeElement){
   const workContact=tools.workContactFocus();if(workContact)return {workContact};
   const section=button?.closest("#root,#branches,#people,#filters,#timeline,#jobs");

@@ -69356,3 +69356,46 @@ test("Knowledge · system colors keep the current command clear of its content "
  await trigger.press("Enter");await p.waitForSelector("#knowledge",{state:"hidden"});
  assert.equal(await trigger.getAttribute("aria-expanded"),"false");assert.deepEqual(posts,[]);
 });
+for(const width of [320,1180])test("Viewer profile exact caption range retires changed activity but preserves unaffected selection at "+width,async t=>{
+ const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+ const person=handlers.snapshot().members.find(row=>row.id==="coordinator");
+ Object.assign(person,{name:"Fictional lead",role:"Documentation guide",independent:true,working:false});
+ await open();await p.locator("#team-people").press("Enter");
+ await p.locator('#people [data-member="coordinator"]').press("Enter");
+ const desc=p.locator("#description"),activity=desc.locator(".profile-activity"),close=p.locator("#close");
+ await activity.waitFor();assert.equal(await desc.locator("[data-manager]").count(),0);
+ const select=async part=>desc.evaluate((el,part)=>{
+   const role=el.firstChild,state=el.querySelector(".profile-activity").firstChild;
+   const selection=getSelection();
+   if(part==="cross")selection.setBaseAndExtent(state,state.length,role,0);
+   else if(part==="role")selection.setBaseAndExtent(role,role.length,role,0);
+   else selection.setBaseAndExtent(state,state.length,state,0);
+   window.captionSelection={anchor:selection.anchorNode,focus:selection.focusNode,a:selection.anchorOffset,f:selection.focusOffset,text:selection.toString()};
+   return selection.toString();
+ },part);
+ const sample=()=>desc.evaluate(el=>{
+   const s=getSelection(),old=window.captionSelection;
+   return {text:s.toString(),collapsed:s.isCollapsed,range:s.rangeCount,same:s.anchorNode===old.anchor&&s.focusNode===old.focus&&
+     s.anchorOffset===old.a&&s.focusOffset===old.f,caption:el.innerText,focus:document.activeElement.id};
+ });
+ async function update(change,pattern){
+   const before=reads.length;change();await p.clock.fastForward(5300);
+   await desc.getByText(pattern,{exact:false}).waitFor();
+   assert.deepEqual(reads.slice(before),["session","snapshot"]);
+ }
+ await close.focus();
+ const crossBefore=await select("cross");assert.match(crossBefore,/Documentation guide.*No shared/s);
+ await update(()=>person.working=true,/Working now/);
+ const crossAfter=await sample();
+ const roleBefore=await select("role");assert.match(roleBefore,/Documentation guide/);
+ await update(()=>person.working=false,/No shared/);
+ const roleAfter=await sample();
+ const activityBefore=await select("activity");assert.match(activityBefore,/No shared/);
+ await update(()=>person.role="Independent reviewer",/Independent reviewer/);
+ const activityAfter=await sample();
+ console.log("PROFILE_CAPTION_EXACT_RANGE",JSON.stringify({width,crossBefore,crossAfter,roleBefore,roleAfter,activityBefore,activityAfter}));
+ assert.equal(crossAfter.text,"","A selected passage must not silently become partial or different text");
+ assert.ok(crossAfter.collapsed);assert.equal(roleAfter.text,roleBefore);assert.ok(roleAfter.same);
+ assert.equal(activityAfter.text,activityBefore);assert.ok(activityAfter.same);
+ assert.ok([crossAfter,roleAfter,activityAfter].every(x=>x.focus==="close"));assert.deepEqual(posts,[]);
+});

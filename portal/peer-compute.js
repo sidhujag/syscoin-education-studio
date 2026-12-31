@@ -35,7 +35,7 @@ const choiceLabel=control=>control.value?control.selectedOptions[0]?.textContent
 const choiceContext=(agent,machine)=>line(choiceLabel(agent)&&"Agent: "+choiceLabel(agent),choiceLabel(machine)&&"Host: "+choiceLabel(machine));
 
 // The host panel owns authentication and serializes these actions with other assembly changes.
-export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}){
+export function peerCompute({ready,editable,canView,send,freshUntil,settings,followFocus}){
   const box=node("details","learn learn-item"),description=node("p"),form=node("form"),fields=node("fieldset");
   const agent=node("select"),machine=node("select"),limit=number(1),minutes=number(15),load=node("small");
   const grant=node("button","primary","Grant CPU access"),list=node("div"),detail=node("div");
@@ -163,7 +163,8 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
   function lock(){
     if(shown&&(!data||!box.open||!canView()||shown.scope!==scope()||
        shown.job!==JSON.stringify(data.jobs.find(job=>job.id===shown.id))))clear();
-    fields.disabled=!ready();
+    // A healthy passive observation locks dispatch, not local draft editing.
+    fields.disabled=!editable();
     for(const button of list.querySelectorAll("button"))button.disabled=!ready();
     const existing=prior();
     load.textContent=line(choiceContext(agent,machine),existing?"Revoke permission #"+existing.id+" first or refresh after it expires.":capacity(host()));
@@ -296,6 +297,11 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
       text(key+":usage","p",[server?.label||"Previous host",g.used+" of "+g.limit+" accepted",
         ...states.filter(k=>g[k]).map(k=>g[k]+" "+k),"Expiry "+stamp(g.expires)].join(" · "));
       if(g.state==="revoked"&&g.reason)text(key+":reason","small",g.reason);
+      // The server projects sustained pressure for this exact grant, not
+      // every grant on the same host. Display the observation as checked,
+      // never as a current job result or an instruction to revoke.
+      if(current(g)&&g.alert?.issue&&Number.isFinite(g.alert.since)&&Number.isFinite(g.alert.checked))
+        text(key+":pressure","p","CPU pressure · "+g.alert.issue+" · Observed since "+stamp(g.alert.since)+" · Checked "+stamp(g.alert.checked));
       if(current(g)&&capacity(server))text(key+":capacity","small",capacity(server));
     }
     if(data.jobs.length)text("jobs","h3","Recent CPU jobs");

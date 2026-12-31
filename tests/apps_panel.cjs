@@ -2548,3 +2548,48 @@ for(const dir of ["ltr","rtl"])for(const mode of ["same","changed","newer"])test
  else assert.ok(after.focus===(mode==="newer"?"Back":"Close Apps")&&after.full&&after.outer===0,JSON.stringify({before,after}));
  assert.deepEqual(await calls(p,"call"),[]);assert.deepEqual(await calls(p,"share"),[]);
 });
+for(const dir of ["ltr","rtl"])for(const mode of ["same","changed","newer"])test("Pass81 overlapping preview parked header "+dir+" "+mode,async t=>{
+ const p=await mount(t,320,640),summary="Fictional saved review",audience="Fictional monthly coordination channel · Thread #93 · 6 members";
+ await p.evaluate(({summary,audience})=>{fx.records.set("fixture-review",{app:fx.app.id,revision:fx.app.revision,tool:fx.tool.name,version:fx.tool.version,request_id:"fixture-review",state:"succeeded",summary,updated:1800000000,present:true,data:{marker:"Last marker omega"}});fx.hook=d=>d.action==="preview"?{audience,stamp:"same",choices:[],title:summary}:null;fx.open();},{summary,audience});
+ await click(p,"My results");await p.locator(".ap-row").filter({hasText:summary}).press("Enter");await byName(p,"Share…").press("Enter");await byName(p,"Share snapshot").waitFor();
+ await p.addStyleTag({content:".ap-panel{font-size:45px!important}.ap-top h2{font-size:51px!important}.ap-panel .ap-btn{font-size:42px!important}.ap-destination{font-size:39px!important}.ap-result .ap-answer{font-size:51px!important}.ap-values{font-size:42px!important}.ap-title{font-size:48px!important}.ap-hint{font-size:39px!important}"});
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);await p.setViewportSize({width:320,height:118});
+ const close=byName(p,"Close Apps"),panel=p.locator(".ap-panel"),body=p.locator(".ap-scroll");
+ await close.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");assert.ok(await close.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const wheel=async(port,delta)=>{const x=await port.evaluate(e=>{const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2,scroll:e.scrollTop};});
+   await port.evaluate(e=>{window.passParkWheel=false;window.passParkEnd=false;e.addEventListener("wheel",e=>{if(e.isTrusted)window.passParkWheel=true},{once:true,passive:true});e.addEventListener("scrollend",e=>{if(window.passParkWheel&&e.target===e.currentTarget)window.passParkEnd=true},{once:true});});
+   await p.mouse.move(x.x,x.y);await p.mouse.wheel(0,delta);await p.waitForFunction(()=>window.passParkWheel&&window.passParkEnd);return x;
+ };
+ // Wheel on the header, not the nested body, to park the exact Close focus.
+ const head=await close.boundingBox();await panel.evaluate(e=>{window.passParkWheel=false;window.passParkEnd=false;e.addEventListener("wheel",e=>{if(e.isTrusted)window.passParkWheel=true},{once:true,passive:true});e.addEventListener("scrollend",()=>{if(window.passParkWheel)window.passParkEnd=true},{once:true});});
+ await p.mouse.move(head.x+head.width/2,head.y+head.height/2);await p.mouse.wheel(0,71);await p.waitForFunction(()=>window.passParkWheel&&window.passParkEnd);
+ await wheel(body,240);
+ const sample=()=>p.evaluate(async()=>{const frame=document.querySelector(".ap-panel"),pane=document.querySelector(".ap-scroll"),active=document.activeElement,pr=pane.getBoundingClientRect(),{elementPlacement}=await import("/ui.js"),g=elementPlacement(active),markers=[];
+   const walker=document.createTreeWalker(pane,NodeFilter.SHOW_TEXT);let n;while(n=walker.nextNode()){const parent=n.parentElement;if(!parent||!parent.getClientRects().length)continue;for(const m of n.data.matchAll(/\S/gu)){const q=new Range();q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const r=q.getBoundingClientRect();if(r.width>0&&r.height>0&&r.top>=Math.max(0,pr.top)&&r.bottom<=Math.min(innerHeight,pr.bottom)&&parent.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))){markers.push({text:n.data,id:m.index,top:r.top});break;}}}
+   return {outer:frame.scrollTop,body:pane.scrollTop,focus:active.getAttribute("aria-label"),full:g?.full,markers};});
+ const before=await sample();assert.ok(before.outer>50&&before.focus==="Close Apps"&&!before.full&&before.markers.length,JSON.stringify(before));
+ await p.evaluate(({summary,audience,mode})=>{
+   fx.pendingPreviews=[];fx.hook=d=>d.action==="preview"?new Promise(resolve=>fx.pendingPreviews.push(resolve)):null;
+   fx.overlapResult={audience,stamp:"same",choices:[],title:summary};
+   fx.overlapLatest={...fx.overlapResult,audience:mode==="changed"?audience+" (revised)":audience,stamp:mode==="changed"?"changed":"same"};
+   fx.panel.refresh("overlap-first");
+ },{summary,audience,mode});
+ await p.waitForFunction(()=>fx.pendingPreviews.length===1);
+ await p.evaluate(()=>{fx.panel.refresh("overlap-second");});
+ await p.waitForFunction(()=>fx.pendingPreviews.length===2);
+ if(mode==="newer"){await byName(p,"Back").focus();assert.ok(await byName(p,"Back").evaluate(e=>e===document.activeElement));}
+ await p.evaluate(()=>fx.pendingPreviews[1](fx.overlapLatest));
+ const dst=p.getByRole("region",{name:"Reviewed destination"});await dst.waitFor();await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ const after=await sample(),marker=before.markers[0],matched=after.markers.find(m=>m.id===marker.id&&m.text===marker.text);
+ const currentAudience=await dst.textContent();
+ await p.evaluate(()=>fx.pendingPreviews[0](fx.overlapResult));await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ const settled=await sample();
+ console.log("OVERLAP_PARKED_HEADER_PREVIEW",JSON.stringify({dir,mode,before,after,marker,matched,settled,currentAudience}));
+ assert.deepEqual(settled,after,"late obsolete read cannot move current geometry");
+ assert.equal(await dst.textContent(),currentAudience);
+ if(mode==="same")assert.ok(after.focus==="Close Apps"&&matched&&Math.abs(matched.top-marker.top)<=1&&after.outer===before.outer&&after.body===before.body,JSON.stringify({before,after,marker,matched}));
+ else assert.ok(after.focus===(mode==="newer"?"Back":"Close Apps")&&after.full&&after.outer===0,JSON.stringify({before,after}));
+ if(mode==="changed")assert.ok(currentAudience.endsWith("(revised)"));
+ assert.equal((await calls(p,"preview")).length,3);
+ assert.deepEqual(await calls(p,"call"),[]);assert.deepEqual(await calls(p,"share"),[]);
+});

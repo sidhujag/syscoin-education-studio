@@ -1901,13 +1901,15 @@ function render(scrollFocus=null,updatedAt="",directoryFocus=teamDirectoryFocus(
   // launcher is only available after the welcome and roster have changed.
   if(keepWelcome)restoreRetiredLauncher(sharingFocus,$("team-sharing"),revealSharing);
 }
-function waitForSettings(){
+function waitForSettings(failed=false){
+  config=null;
   delete $("settings").dataset.ready;
   const prior=owner()&&Date.now()>=expires()?confirmationWarning(true):null;
   if($("resources").open)pool.update(prior);
   hosting.hideInvitation();
   drawConnections();
-  $("heartbeat").textContent="Checking Studio service…";
+  const heartbeat=failed?"Studio service status unavailable. Reconnecting…":"Checking Studio service…";
+  if($("heartbeat").textContent!==heartbeat)text("heartbeat",heartbeat);
   $("worker-warning").hidden=true;
   $("media-usage").hidden=true;text("media-usage","");
 }
@@ -4257,7 +4259,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     if(taskDialog.open)teamReader.offline();
     historyFailed();
     learning.lock();
-    if(view==="settings")waitForSettings();
+    if(view==="settings")waitForSettings(true);
     const freshness=lastWorkspaceUpdate?"Reconnecting… · Last updated "+lastWorkspaceUpdate:"Reconnecting…",sync=$("sync");
     if(sync.childNodes.length!==1||sync.firstChild.nodeType!==Node.TEXT_NODE||sync.firstChild.data!==freshness)text("sync",freshness);
     const retryFocus=takeWorkRetry();

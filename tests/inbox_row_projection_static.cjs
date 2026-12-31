@@ -40,23 +40,26 @@ async function fixture(){
  const draw=build(list,dialog,document,$,node,channelDisambiguators,channelTitle,identitySuffixes,decisionLabel,memberDisplayName,setMemberName,line,name,row=>visits.push(row));
  return {list,draw,names,document,visits,counts:()=>({made,buttons})};
 }
-const heads=()=>Array.from({length:64},(_,i)=>({thread:"dm:agent-"+i,id:1000-i,kind:"dm",sender:"agent-"+i,count:1,title:"Fictional contact"}));
+const heads=()=>Array.from({length:64},(_,i)=>({thread:"dm:agent-"+i,id:10000-10*i,kind:"dm",sender:"agent-"+i,count:1}));
 test("One changed unread head does not recreate 63 attached equivalent Inbox rows",async()=>{
  const f=await fixture(),rows=heads();f.draw(rows);const before=[...f.list.children],count=f.counts();
- f.document.activeElement=before[39];rows[41]={...rows[41],id:2000,count:2};f.draw(rows);
+ // Keep the new head between the same two neighbors, in server order.
+ const next=rows[41].id+1;
+ f.document.activeElement=before[39];rows[41]={...rows[41],id:next,count:2};
+ assert.ok(rows.every((row,i)=>!i||row.id<rows[i-1].id));f.draw(rows);
  const after=f.counts();console.log("INBOX_ROW_ALLOCATIONS",JSON.stringify({rows:after.buttons-count.buttons,nodes:after.made-count.made}));
  assert.equal(after.buttons-count.buttons,1);assert.equal(after.made-count.made,5);
  assert.notEqual(f.list.children[41],before[41]);for(let i=0;i<64;i++)if(i!==41)assert.equal(f.list.children[i],before[i]);
  assert.equal(f.document.activeElement,before[39]);assert.equal(f.list.children[41].children[1].textContent,"2");
- f.list.children[41].onclick();assert.equal(f.visits[0].id,2000);before[39].onclick();assert.equal(f.visits[1],rows[39]);
+ f.list.children[41].onclick();assert.equal(f.visits[0].id,next);before[39].onclick();assert.equal(f.visits[1],rows[39]);
 });
 test("Changed exact labels, head, decision identities and order retire native rows",async()=>{
- const f=await fixture(),rows=heads().slice(0,3);f.draw(rows);let first=f.list.children[0];
+ const f=await fixture(),rows=heads().slice(0,3).map((row,i)=>({...row,id:75-i}));f.draw(rows);let first=f.list.children[0];
  f.names.set(rows[0].sender,"Renamed contact");f.draw(rows);assert.notEqual(f.list.children[0],first);assert.match(f.list.children[0].textContent,/Renamed contact/);
  first=f.list.children[0];rows[0]={thread:"decision:1",id:77,kind:"decision",sender:"agent-0",title:"Fictional question",count:1};f.draw(rows);
  assert.notEqual(f.list.children[0],first);assert.equal(f.list.children[0].dataset.decisionIdentity,JSON.stringify([77,"agent-0"]));
  first=f.list.children[0];rows[1]={thread:"decision:2",id:76,kind:"decision",sender:"agent-0",title:"Fictional question",count:1};f.draw(rows);
  assert.notEqual(f.list.children[0],first);assert.match(f.list.children[0].textContent,/Decision #1/);assert.match(f.list.children[1].textContent,/Decision #2/);
- first=f.list.children[0];f.draw([rows[1],rows[0],rows[2]]);assert.notEqual(f.list.children[1],first);assert.equal(f.list.children[0].dataset.thread,"decision:2");
+ first=f.list.children[0];f.draw([{...rows[1],id:78},rows[0],rows[2]]);assert.notEqual(f.list.children[1],first);assert.equal(f.list.children[0].dataset.thread,"decision:2");
  f.draw([]);assert.match(f.list.children[0].textContent,/caught up/);
 });

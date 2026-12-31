@@ -347,7 +347,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
         if(target.tagName!=="BUTTON")target.tabIndex=-1;
         // An explicit new task or Retry can focus a title below the compact
         // toolbar. Reveal that owned title, not a previous reading anchor.
-        if((team||root.id==="side-work")&&!at&&focusPage&&reveal&&target.matches(".task-title"))
+        if((team||embedded||root.id==="side-work")&&!at&&focusPage&&reveal&&target.matches(".task-title"))
           focusControl(target,true);
         else target.focus({preventScroll:true});
         if(page.search&&target.matches(".task-card:focus-visible"))followTask(target);

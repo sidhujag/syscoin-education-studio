@@ -58930,3 +58930,46 @@ for(const width of [320,1180])for(const role of ["owner","viewer"])test("Communi
  }else{assert.equal(await rows.getByRole("button",{name:/Share reply/}).count(),0);}
  assert.equal(reads.filter(x=>x==="community").length,before+1);assert.deepEqual(posts,[]);
 });
+
+for(const [width,height,scale,dir] of [[320,180,2,"rtl"],[1180,241,3,"ltr"],[320,640,1,"ltr"],[1180,820,1,"rtl"]])
+test("Embedded Work task · initial visible exact title "+[width,height,scale,dir].join(" "),async t=>{
+ const f=await chatDesk(t,width,{wheel:true}),{p,handlers,posts}=f;
+ const base=handlers.worklog,queries=[];
+ handlers.worklog=(...args)=>{const data=base(...args),q=args[3];if(q.has("item")){queries.push(q.get("item"));return {...data,summary:"Review the educational evidence and note the verified result. ".repeat(25)};}return data;};
+ await f.open();await p.click("#workspace-work");
+ const root=p.locator("#directory-work"),card=root.locator(".task-card").first();await card.waitFor();
+ await p.evaluate(({scale,dir})=>{document.documentElement.dir=dir;
+  if(scale===1)return;const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/style.css"));
+  for(const [selector,size] of [[".task-page",14],[".task-page .task-title",20],[".task-page .task-nav button",14],[".task-page .task-byline",12],[".task-card > strong",15]]){
+   sheet.insertRule(`#directory-work ${selector}{font-size:${size*scale}px!important}`,sheet.cssRules.length);
+  }
+ },{scale,dir});
+ await p.setViewportSize({width,height});await card.focus();await card.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ const geometry=target=>target.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect();return {focus:e===document.activeElement,full:g?.full,visible:g?.visible,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,width:r.width,height:r.height,y:scrollY,active:document.activeElement.tagName,text:e.textContent};});
+ const before=await geometry(card),key=await card.getAttribute("data-key");assert.ok(before.focus&&before.visible&&before.hit,JSON.stringify(before));
+ await p.keyboard.press("Enter");
+ const title=root.locator(".task-title");await title.waitFor();await p.waitForFunction(()=>!document.querySelector("#directory-work").hasAttribute("aria-busy"));
+ const immediate=await geometry(title);await p.waitForTimeout(240);const settled=await geometry(title);
+ console.log("WORK_OPEN_TITLE",JSON.stringify({width,height,scale,dir,before,immediate,settled,queries}));
+ assert.deepEqual(queries,[key]);assert.equal(await title.getAttribute("data-work-control"),"detail:title:"+key);
+ assert.ok(settled.focus&&settled.full&&settled.hit,JSON.stringify({before,settled}));
+ // A new wheel gesture owns the reading position, including across a
+ // later viewport change. The explicit title reveal must not replay.
+ if(scale>1){
+  await p.evaluate(()=>{window.workTitleWheel=[];window.workTitleWheelEnd=[];window.workTitleReveals=[];
+   window.addEventListener("wheel",e=>{if(e.isTrusted)workTitleWheel.push(e.deltaY);},{capture:true,passive:true});
+   document.addEventListener("scrollend",e=>{if(e.isTrusted)workTitleWheelEnd.push(scrollY);});
+   const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){
+    if(this.matches("#directory-work .task-title"))workTitleReveals.push(this.dataset.workControl);return original.apply(this,args);};});
+  await p.mouse.move(10,height/2);await p.mouse.wheel(0,500);
+  await p.waitForFunction(y=>workTitleWheel.includes(500)&&workTitleWheelEnd.some(n=>n>y+100),settled.y);
+  const parked=await geometry(title);
+  assert.ok(parked.focus&&!parked.visible&&parked.y>settled.y,JSON.stringify({settled,parked}));
+  await p.setViewportSize({width,height:height+40});await p.waitForTimeout(240);
+  const after=await geometry(title);assert.ok(after.focus,JSON.stringify(after));
+  assert.deepEqual(await p.evaluate(()=>workTitleReveals),[]);
+ }
+ await root.locator(".task-back").press("Enter");await card.waitFor();
+ assert.ok(await card.evaluate(e=>e===document.activeElement&&e.dataset.key==="peer:31"));
+ assert.deepEqual(queries,[key]);assert.deepEqual(posts,[]);
+});

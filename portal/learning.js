@@ -51,8 +51,9 @@ function quantityFormatter(){
     format??=new Intl.NumberFormat(undefined,{maximumFractionDigits:2}).format;
     // Preserve the distinction between a measured endpoint and a rare outcome
     // that would otherwise round to it in a two-decimal display.
-    const rate=percent>0&&percent<0.01?"<"+format(0.01):
-      percent<100&&percent>99.99?">"+format(99.99):format(percent);
+    const threshold=data.denominator/10000,missing=data.denominator-data.numerator;
+    const rate=data.numerator>0&&data.numerator<threshold?"<"+format(0.01):
+      missing>0&&missing<threshold?">"+format(99.99):format(percent);
     return data.numerator+" of "+data.denominator+" ("+rate+"%)";
   };
 }

@@ -12,9 +12,9 @@ async function setup(t,ages){
   await page.setContent('<!doctype html><details class="trace" id="owner-wait" hidden></details><div id="initiatives"></div>');
   t.after(()=>assert.deepEqual(requests,[]));
   await page.evaluate(async ({display,ui,ages})=>{
-    const {$,node,waitTime}=await import(ui),rows=ages.map(age=>{const row=node("p"),label=node("span","","Initial");label.dataset.wait=String(100000-age);row.append(label);$("initiatives").append(row);return label;});
-    const decisionWait=Function("$","node","waitTime","watchWorkReader","focusedDecisionSummary","visibleWorkRead","focusWorkRead",
-      display+";return decisionWait;")($,node,waitTime,()=>({snapshot:()=>null}),()=>null,()=>false,()=>{throw Error("Unexpected focus handoff");});
+    const {$,node,waitTime,selectedChildRange}=await import(ui),rows=ages.map(age=>{const row=node("p"),label=node("span","","Initial");label.dataset.wait=String(100000-age);row.append(label);$("initiatives").append(row);return label;});
+    const decisionWait=Function("$","node","waitTime","selectedChildRange","watchWorkReader","focusedDecisionSummary","visibleWorkRead","focusWorkRead",
+      display+";return decisionWait;")($,node,waitTime,selectedChildRange,()=>({snapshot:()=>null}),()=>null,()=>false,()=>{throw Error("Unexpected focus handoff");});
     const info={open:ages.length,answered_30d:0,mean_seconds_30d:null,history:[],oldest_at:100000-Math.max(...ages)};
     window.refresh=seconds=>decisionWait(info,100000+seconds,()=> "Fictional reader");
     window.labels=rows;refresh(0);

@@ -429,6 +429,9 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
   }
   $("messages").addEventListener("scroll",seen,{passive:true});
   window.addEventListener("focus",seen);
+  // Native modal focus retires the shared reading lock before the next poll.
+  // Closing it can restore that same exact conversation. Never mark on focus alone.
+  document.addEventListener("focusin",presence);
   window.addEventListener("blur",release);
   window.addEventListener("storage",event=>{
     if(event.key!==opt||!owner())return;
@@ -438,7 +441,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
   $("open-inbox").onclick=()=>{
     if(!owner()||dialog.open)return;
     const active=document.activeElement;
-    railReturn=$("rail-priority").contains(active)?active:null;
+    railReturn=active===$("rail-inbox")||$("rail-priority").contains(active)?active:null;
     workReturn=active===$("open-inbox")||active===$("work-attention-open");
     permissions();
     dialog.showModal();release();
@@ -448,7 +451,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     dialog.close();
     // Native return works while the launching decision shortcut survives.
     // If a refresh removed it during this dialog, return to Inbox itself.
-    const fallback=$(opener?"rail-inbox":"open-inbox");
+    const fallback=$(opener?$("chat-rail").hidden?"rail-toggle":"rail-inbox":"open-inbox");
     if((opener?$("detail").open&&(!opener.isConnected||!opener.getClientRects().length):work)&&
         (document.activeElement===document.body||dialog.contains(document.activeElement))&&owner()&&
         !fallback.disabled&&fallback.getClientRects().length){

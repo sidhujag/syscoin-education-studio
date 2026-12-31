@@ -149,7 +149,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   // gesture, pane, control or destination supersedes it.
   let wheel,landing,scrolling;
   const coast=()=>AbortSignal.timeout(500);
-  function scrollEnded(){scrolling=null;}
+  function scrollEnded(event){scrolling=null;mainHandoffScrollEnd(event);}
   // A page scroll can start over the masthead or directory as well as
   // the conversation, and move the page before resize and scroll arrive.
   function trackWheel(event){
@@ -236,6 +236,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
   let activeBox,boxScroll;
   function trackBox(event){
+    if(event?.type==="focusin")mainHandoffParked=null;
     boxScroll=scrollY;
     const field=document.activeElement;
     followsDraft(field);
@@ -505,6 +506,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     compact.removeEventListener("change",layout);
     detailOnly.removeEventListener("change",handoffDetailFocus);
     root.removeEventListener("focusin",trackBox);
+    root.removeEventListener("scrollend",mainHandoffScrollEnd,true);mainHandoffParked=null;
+    mainHandoffMotion?.close();mainHandoffMotion=null;
     root.removeEventListener("scroll",taskAnchorMotion,true);
     root.removeEventListener("focusout",taskAnchorMotion,true);
     window.removeEventListener("scroll",trackBox);
@@ -526,12 +529,36 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(reveal&&anchor&&document.activeElement===target&&!elementPlacement(anchor)?.full)
       anchor.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
   }
+  // A breakpoint can reflow the still-focused main pane before the media
+  // query callback. Only settled reading motion in the old wide layout
+  // releases the exact focus visit; a layout-clipped target has not opted out.
+  let mainHandoffParked=null,mainHandoffMotion=null;
+  function watchMainHandoff(){
+    const pane=()=>base.querySelector(":scope > .ph-panel > :is(.ph-feed,.ph-content)");
+    // Page and the current main reading pane share one vertical intent.
+    // Both may move in a chained native gesture; compare their sum.
+    return watchReaderScroll({events:document,scrollEvents:window,focused:()=>{
+      const active=document.activeElement;
+      return detail&&!side.hidden&&!base.hidden&&base.contains(active)?active:null;
+    },position:()=>scrollY+(pane()?.scrollTop||0),limit:()=>{
+      const port=pane();
+      return Math.max(0,document.scrollingElement.scrollHeight-innerHeight)+
+        (port?Math.max(0,port.scrollHeight-port.clientHeight):0);
+    }});
+  }
+  function mainHandoffScrollEnd(event){
+    if(!event.isTrusted||innerWidth<=1030||!detail||side.hidden||
+       event.target!==document&&!base.contains(event.target))return;
+    const active=document.activeElement;
+    mainHandoffParked=base.contains(active)&&!elementPlacement(active)?.full?active:null;
+  }
+  const revealMainHandoff=active=>mainHandoffMotion?.snapshot()!==active&&mainHandoffParked!==active;
   // The CSS-only detail breakpoint is separate from the compact drawer.
   // Hand over only focus in the exact main pane before that pane retires.
   function handoffDetailFocus(){
     const active=document.activeElement;
     if(detailOnly.matches&&!side.hidden&&detail&&base.contains(active))
-      focusNavigation(side.querySelector(".ph-heading h2"),!!elementPlacement(active)?.full);
+      focusNavigation(side.querySelector(".ph-heading h2"),revealMainHandoff(active));
   }
   function showMenu(open){
     menu=open;layout();
@@ -633,7 +660,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // an HTML hidden flag before the separate detail breakpoint callback.
     const priorMainFocus=document.activeElement;
     const retiringMain=compact.matches&&!menu&&!!detail&&base.contains(priorMainFocus);
-    const mainReveal=retiringMain&&elementPlacement(priorMainFocus)?.full;
+    const mainReveal=retiringMain&&revealMainHandoff(priorMainFocus);
     sidebar.hidden=compact.matches&&!menu;
     base.hidden=compact.matches&&(menu||!!detail);
     side.hidden=!detail||menu;
@@ -1958,6 +1985,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       compact.addEventListener("change",layout);
       detailOnly.addEventListener("change",handoffDetailFocus);
       root.addEventListener("focusin",trackBox);
+      root.addEventListener("scrollend",mainHandoffScrollEnd,{capture:true,passive:true});
+      mainHandoffMotion=watchMainHandoff();
       root.addEventListener("scroll",taskAnchorMotion,{capture:true,passive:true});
       root.addEventListener("focusout",taskAnchorMotion,true);
       window.addEventListener("scroll",trackBox);

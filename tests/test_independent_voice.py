@@ -136,18 +136,24 @@ class IndependentVoice(TestCase):
             visit = verified_invitation(db,self.service,visit)
         return visit
 
-    def private(self):
+    def private(self,ticket=PRIVATE):
         self.consent(True,worker=True,meet=True)
-        data,auth,prep=prepare(self.service,PRIVATE,ACTOR,screen=True)
+        data,auth,prep=prepare(self.service,ticket,ACTOR,screen=True)
         profiles=[]
         def local(binding,config,sdp,*,worker_turn):
             self.assertEqual(binding.route,cloud_operator_live.WORKER)
-            self.assertEqual(worker_turn["ticket"],PRIVATE)
+            self.assertEqual(worker_turn["ticket"],ticket)
             profiles.append(config)
             return SimpleNamespace(session=SimpleNamespace(id="live_private"),
                 transport=SimpleNamespace(type="webrtc",sdp=audio_sdp(answer=True,screen=True)))
         with patch.object(cloud_operator_live,"private",side_effect=local):
-            self.assertEqual(voice.start(self.service,data,**auth)["voice_transport"],"worker_relay")
+            answer=voice.start(self.service,data,**auth)
+        self.assertEqual(answer["voice_transport"],"worker_relay")
+        self.private_ref=answer["call_ref"]
+        self.private_expiry=answer["expires"]
+        self.assertRegex(self.private_ref,r"^display:[0-9a-f]{32}$")
+        self.assertNotIn(ticket,json.dumps(answer))
+        self.assertNotIn("live_private",json.dumps(answer))
         return profiles[0]
 
     def browser(self,ticket=PRIVATE,**payload):
@@ -189,6 +195,46 @@ class IndependentVoice(TestCase):
         self.assertIsInstance(binding,cloud_operator_live.Binding)
         self.assertEqual((binding.actor,binding.route),(ACTOR,cloud_operator_live.WORKER))
         self.service.vault.read.assert_not_called()
+
+    def test_private_call_display_reference_is_exact_and_owner_only(self):
+        from studio import cloud_view, org_improve
+        def snapshot(owner):
+            return cloud_view.snapshot(self.service.swarm,self.team.now,owner=owner)["members"][0]
+
+        viewer=SimpleNamespace(identity=SimpleNamespace(validate=lambda _:SimpleNamespace(role="viewer")))
+        refs=[]
+        previous=None
+        for ticket in (PRIVATE,PRIVATE+"_next"):
+            self.private(ticket)
+            refs.append(self.private_ref)
+            self.assertEqual(snapshot(True)["live"],[{"label":"On a call","call_ref":self.private_ref}])
+            self.browser(ticket,speaking=True)
+            self.assertEqual(snapshot(True)["live"],[{"label":"Speaking","call_ref":self.private_ref}])
+            self.assertNotIn("live",snapshot(False))
+            self.assertNotIn(self.private_ref,json.dumps(self.messages()))
+            # When the admission reply is lost, only the owner can recover
+            # its display reference from the finalization of that same call.
+            end=dict(action="end",ticket=ticket,confirmed=False)
+            self.assertEqual(cloud.Service._authorized(viewer,"voice",end,"viewer","").status_code,403)
+            expected=dict(ended=True,call_ref=self.private_ref,expires=self.private_expiry)
+            # A replay of the previous exact ticket cannot retire this new call.
+            if previous:
+                old_end,old_receipt=previous
+                old=cloud.Service.owner_action(self.service,"voice",old_end,"")
+                self.assertEqual(json.loads(old.body),old_receipt)
+                self.assertEqual(snapshot(True)["live"],[{"label":"Speaking","call_ref":self.private_ref}])
+            unknown=dict(end,ticket=PRIVATE+"_unknown")
+            self.assertEqual(voice.route(self.service,unknown),dict(ended=True))
+            self.assertEqual(snapshot(True)["live"],[{"label":"Speaking","call_ref":self.private_ref}])
+            with patch.object(org_improve,"voice_outcome",wraps=org_improve.voice_outcome) as outcome:
+                reply=cloud.Service.owner_action(self.service,"voice",end,"")
+                self.assertEqual(json.loads(reply.body),expected)
+                retry=cloud.Service.owner_action(self.service,"voice",end,"")
+                self.assertEqual(json.loads(retry.body),expected)
+                outcome.assert_called_once()
+            previous=end,expected
+            self.assertNotIn("live",snapshot(True))
+        self.assertNotEqual(*refs)
 
     def test_owner_call_presence_skips_expired_history(self):
         from studio import cloud_presence, cloud_view
@@ -237,7 +283,7 @@ class IndependentVoice(TestCase):
                                                   "retired-1":[{"label":"In Meet"}]})
         owner=cloud_view.snapshot(self.service.swarm,now,owner=True)["members"][0]
         viewer=cloud_view.snapshot(self.service.swarm,now)["members"][0]
-        self.assertEqual(owner["live"],labels[ACTOR])
+        self.assertEqual(owner["live"],[dict(labels[ACTOR][0],call_ref=self.private_ref),labels[ACTOR][1]])
         self.assertTrue(owner["working"])
         self.assertFalse(viewer["working"])
         self.assertNotIn("live",viewer)

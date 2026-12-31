@@ -32,7 +32,8 @@ class ExternalIdentity(TestCase):
                     # Same counterfactual sample identity, not production rollback semantics.
                     db.execute("SELECT setval('org_events_id_seq',%s,%s)",(sequence,called))
             message,work=instruction_count(db,dm)
-            swarm=SimpleNamespace(db_path=SimpleNamespace(org_database=lambda write=False:nullcontext(db)))
+            swarm=SimpleNamespace(db_path=SimpleNamespace(record_namespace=w.workspace.record_namespace,
+                org_database=lambda write=False:nullcontext(db)))
             snapshot,ticks=instruction_count(db,lambda:cloud_view.snapshot(swarm,w.now,owner=True))
             return (message,snapshot),work,ticks
         with w.db(write=True) as db:

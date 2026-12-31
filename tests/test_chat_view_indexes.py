@@ -27,7 +27,8 @@ class ViewIndexes(TestCase):
 
     def read(self):
         with store.database(self.path) as db:
-            swarm = SimpleNamespace(db_path=SimpleNamespace(org_database=lambda write=False: nullcontext(db)))
+            swarm = SimpleNamespace(db_path=SimpleNamespace(record_namespace=self.path.record_namespace,
+                org_database=lambda write=False: nullcontext(db)))
             steps=[]
             with measured(db,work=steps):
                 data = cloud_view.snapshot(swarm, self.now, owner=True)
@@ -62,7 +63,8 @@ class ViewIndexes(TestCase):
             db.execute("INSERT INTO org_chat_log VALUES(%s,'dm:engineering',1)",(self.shared,))
         def snapshot(owner):
             with store.database(self.path) as db:
-                swarm=SimpleNamespace(db_path=SimpleNamespace(org_database=lambda write=False:nullcontext(db)))
+                swarm=SimpleNamespace(db_path=SimpleNamespace(record_namespace=self.path.record_namespace,
+                    org_database=lambda write=False:nullcontext(db)))
                 trace=[];steps=[]
                 with measured(db,work=steps,sql=trace):
                     data=cloud_view.snapshot(swarm,self.now,owner=owner)

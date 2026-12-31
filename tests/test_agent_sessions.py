@@ -332,11 +332,20 @@ class Extended(TestCase):
         self.grant()
         self.assertEqual(self.s.use()["state"], "waiting")
         with self.agent.store(write=True) as db:
-            db.execute("DELETE FROM agent_session_plans")
+            original, = db.execute("DELETE FROM agent_session_plans RETURNING request,settings")
+        cold = Agent(self.agent.path)
+        self.assertEqual(controls.steer(cold, "sample", "Another check.", request_id="later")["state"], "held")
         self.assertEqual(self.s.use()["state"], "held")
         self.assertIsNone(self.s.settle())
+        self.assertEqual(managed.status(cold, "sample")["state"], "unknown")
+        self.assertEqual(self.s.use()["state"], "held")
+        with cold.store(write=True) as db:
+            self.assertEqual(db.execute("SELECT lease FROM agent_sandboxes").fetchone()[0], "")
+            db.execute("INSERT INTO agent_session_plans(request,settings) VALUES(?,?)", tuple(original))
+        self.assertEqual(managed.reconcile(cold), "completed")
+        self.assertEqual(self.s.use()["response"], self.s.answer)
         self.assertEqual(len(self.sent), 1)
-        self.assertEqual(managed.status(self.agent, "sample")["state"], "unknown")
+        self.assertEqual(self.writes, [])
 
     def skill(self):
         if not agent_wasm.engine_path():

@@ -598,6 +598,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(detail)stack.push(detail);
       else if(event?.detail===0&&list.contains(event.currentTarget))
         next.directoryReturn=event.currentTarget.dataset.anchor;
+      if(event?.detail===0&&next.type==="chat"&&next.thread){
+        const control=event.currentTarget,post=control.closest("article[data-message]");
+        const pane=[detail,main].find(view=>view?.type==="chat"&&view.el.contains(control));
+        if(pane&&post&&control.dataset.postAction)
+          next.postReturn={pane,message:post.dataset.message,action:control.dataset.postAction};
+      }
       detail=next;
     }
     menu=false;layout();
@@ -620,7 +626,17 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
     // While membership is being checked, People is absent and the
     // composer's controls are hidden. The channel heading survives the read.
-    const pane=detail||main;
+    const pane=detail||main,visit=leaving?.postReturn;
+    if(event?.detail===0&&visit?.pane===pane){
+      const feed=pane.el.querySelector(".ph-feed");
+      const rows=[...feed.querySelectorAll("article[data-message]")].filter(row=>row.dataset.message===visit.message);
+      const controls=rows.length===1?[...rows[0].querySelectorAll("[data-post-action]")]
+        .filter(control=>control.dataset.postAction===visit.action):[];
+      // Never follow a namesake message or a different action on the same
+      // post. A retired source returns to the current authorized feed.
+      focusNavigation(controls.length===1&&controls[0].getClientRects().length?controls[0]:feed);
+      return;
+    }
     const target=pane.type==="chat"?pane.el.querySelector(".ph-head"):pane.el;
     const anchor=leaving?.type==="task"&&(pane.type==="tasks"||pane.type==="person")?"task:"+leaving.key:
       leaving?.type==="person"&&(pane.type==="task"||pane.type==="people")?"member:"+leaving.id:
@@ -1228,10 +1244,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       meta.append(author,time(item.created_at,shortTime),node("small","ph-kind",kind));
       text.append(meta);
       const target=item.discussion?.root||item.id;
-      const open=()=>inspect(chat(id,target));
+      const open=event=>inspect(chat(id,target),event);
       if(item.reply&&!original&&item.reply.id!==entry.root){
         const quote=name(item.reply.member_id)+" · "+item.reply.body;
-        text.append(thread?node("span","ph-quote",quote):postButton("ph-quote",quote,open,target));
+        const quoted=thread?node("span","ph-quote",quote):postButton("ph-quote",quote,open,target);
+        if(!thread)quoted.ariaLabel="View thread · Message #"+target+" · "+quote;
+        text.append(quoted);
       }
       if(item.app_card&&!item.held&&apps())apps().card(text,item,appTarget);
       else{

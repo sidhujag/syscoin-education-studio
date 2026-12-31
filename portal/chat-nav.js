@@ -257,15 +257,16 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     const desired=[];
     function add(key,create){
       const el=previous.get(key)||create();
-      rowKeys.set(el,key);desired.push(el);
+      rowKeys.set(el,key);desired.push(el);return el;
     }
     function line(label,tag="h4"){
       add(tag+label,()=>node(tag,"",label));
     }
     function entry(row,sender,title,info,recent=false){
       const person=people.get(row.sender);
-      const key=JSON.stringify([row.thread,row.id,row.kind,row.sender,person?.portrait,title,info]);
-      add(key,()=>{
+      const direct=row.kind==="dm";
+      const key=JSON.stringify([row.thread,row.id,row.kind,row.sender,person?.portrait,title,direct?null:info]);
+      const button=add(key,()=>{
         const b=node("button","inbox-entry"),copy=node("span","copy");
         b.type="button";b.dataset.inbox=row.thread;
         if(!recent)b.dataset.head=row.id;
@@ -283,6 +284,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
         };
         return b;
       });
+      if(direct)attention.directLabel(button.querySelector(".copy small"),row,true);
     }
     if(!attention){
       line("Inbox unavailable. You can still find a channel or person.","p");

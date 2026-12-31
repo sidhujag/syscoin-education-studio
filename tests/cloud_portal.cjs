@@ -69074,3 +69074,89 @@ test("Knowledge · focused result stays in place through "+(retry?"retry":"appen
  assert.deepEqual(pages,[{op:"knowledge"},...Array(retry?2:1).fill({op:"knowledge",before:cursor})]);
  assert.equal(await p.inputValue("#draft"),"Keep my place.");assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Inbox passive same-name former conversation exact head identity "+width,async t=>{
+ const {p,open,handlers,posts}=await inboxFixture(t,width),latest=[
+  {thread:"dm:former-1",id:22,sender:"former-1",count:1,kind:"dm"},
+  {thread:"dm:former-2",id:21,sender:"former-2",count:1,kind:"dm"},
+  {thread:"dm:eng",id:20,sender:"eng",count:1,kind:"dm"}
+ ];
+ handlers.inbox=()=>({unread:3,latest});await open("/#activity");await p.setViewportSize({width,height:600});await p.click("#open-inbox");
+ const rows=p.locator("#inbox-items button[data-thread]");await rows.nth(2).waitFor();
+ const observed=[];
+ for(let i=0;i<3;i++){
+  const row=rows.nth(i),sub=row.locator(".copy small");await sub.scrollIntoViewIfNeeded();
+  const name=await row.locator("strong").innerText(),subtitle=await sub.innerText(),count=await row.locator(":scope > .count").innerText(),full=await row.innerText(),ax=(await row.ariaSnapshot()).split("\n")[0];
+  const marker=await sub.evaluate(e=>{const m=e.querySelector("bdi");if(!m)return null;const n=m.firstChild,r=document.createRange(),glyph=[];for(let i=0;i<n.length;i++){r.setStart(n,i);r.setEnd(n,i+1);for(const box of r.getClientRects())if(box.width&&box.height)glyph.push(e.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)));}return {text:m.textContent,count:glyph.length,all:glyph.every(Boolean)};});
+  observed.push({thread:await row.getAttribute("data-thread"),name,subtitle,count,full,ax,marker});
+ }
+ console.log("INBOX_FORMER_HEAD_IDENTITY",JSON.stringify({width,observed}));
+ assert.deepEqual(observed.map(x=>x.thread),latest.map(x=>x.thread));assert.deepEqual(observed.map(x=>x.name),["Former member","Former member","Sam"]);
+ assert.deepEqual(observed.map(x=>x.count),["1","1","1"]);assert.deepEqual(posts,[]);
+ assert.deepEqual(observed.map(x=>x.subtitle),["Direct message · Message #22","Direct message · Message #21","Direct message"]);
+ assert.ok(observed.slice(0,2).every((x,i)=>x.marker?.text==="Message #"+latest[i].id&&x.marker.count>=10&&x.marker.all));
+ assert.equal(new Set(observed.map(x=>x.ax)).size,3);assert.ok(observed.every(x=>x.ax.includes(x.name+" "+x.subtitle+" "+x.count)));
+});
+for(const [where,width] of [["Inbox",320],["Inbox",1180],["Overview",1180]])
+for(const replace of [false,true])
+test("Direct message held Space across a same-name sibling read · "+[where,width,replace?"new head":"same head"].join(" "),async t=>{
+ const overview=where==="Overview";
+ const {p,open,start,handlers,reads,posts}=overview?await chatDesk(t,width):await inboxFixture(t,width);
+ const first={thread:"dm:former-1",id:22,sender:"former-1",count:1,kind:"dm"};
+ const peer={thread:"dm:former-2",id:21,sender:"former-2",count:1,kind:"dm"};
+ const other={thread:"dm:eng",id:20,sender:"eng",count:1,kind:"dm"};
+ let latest=[first,peer,other];
+ handlers.inbox=()=>({unread:latest.reduce((n,row)=>n+row.count,0),latest});
+ const opened=[];
+ handlers.conversation=thread=>{
+   opened.push(thread);
+   return {thread,items:[17,22].map(id=>({id,member_id:"former-1",body:"Fictional note "+id,created_at:now-22+id}))};
+ };
+ handlers.seen=body=>body;
+ if(overview)await start();else await open("/#activity");
+ await pauseAfterSetup(p);
+ if(!overview)await p.locator("#open-inbox").press("Enter");
+ const selector=overview?"#rail-summary button[data-inbox]":"#inbox-items button[data-thread]";
+ const rows=p.locator(selector),target=rows.first();
+ await rows.nth(2).waitFor();
+ const labels=()=>rows.evaluateAll(es=>es.map(e=>[e.dataset.thread||e.dataset.inbox,e.querySelector("strong").textContent,e.querySelector(".copy small").textContent]));
+ const before=await labels();
+ assert.deepEqual(before.map(x=>x.slice(0,2)),[[first.thread,"Former member"],[peer.thread,"Former member"],[other.thread,"Sam"]]);
+ const original=await target.elementHandle();
+ await target.focus();
+ assert.ok(await original.evaluate(e=>e===document.activeElement));
+ await p.evaluate(selector=>{
+   window.heldDirectClicks=[];
+   document.addEventListener("click",event=>{
+     const row=event.target.closest(selector);
+     if(event.isTrusted&&row)heldDirectClicks.push(row.dataset.thread||row.dataset.inbox);
+   },true);
+ },selector);
+ await p.keyboard.down("Space");
+ // Another tab has read just the older, identically named conversation.
+ // A new head for the pressed conversation must still cancel the press.
+ latest=[replace?{...first,id:23,count:2}:first,other];
+ const accepted=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+ await p.clock.fastForward(5200);await (await accepted).finished();
+ await rows.nth(2).waitFor({state:"detached"});
+ const after=await labels(),held=await original.evaluate(e=>({attached:e.isConnected,focused:e===document.activeElement}));
+ assert.deepEqual(after.map(x=>x[0]),[first.thread,other.thread]);
+ assert.deepEqual(await p.evaluate(()=>heldDirectClicks),[]);
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+ await p.keyboard.up("Space");await p.clock.runFor(32);
+ const clicks=await p.evaluate(()=>heldDirectClicks);
+ console.log("DIRECT_HELD_SIBLING",JSON.stringify({where,width,replace,before,after,held,clicks}));
+ assert.deepEqual(clicks,replace?[]:[first.thread]);
+ assert.deepEqual(held,{attached:!replace,focused:!replace});
+ if(!replace){
+   await p.locator('#messages article[data-message="22"]:focus').waitFor();
+   await p.locator('#open-inbox[aria-label="Inbox, 1 unread"]').waitFor({state:"attached"});
+ }
+ assert.deepEqual(opened,replace?[]:[first.thread]);
+ assert.deepEqual(posts,replace?[]:[{op:"seen",body:{thread:first.thread,through:first.id}}]);
+ assert.ok(!reads.includes("messages"));
+ const plain="Direct message",suffix=overview?" · 1 unread":"";
+ assert.deepEqual(before.map(x=>x[2]),[plain+" · Message #22"+suffix,plain+" · Message #21"+suffix,plain+suffix]);
+ assert.deepEqual(after.map(x=>x[2]),[plain+(overview&&replace?" · 2 unread":suffix),plain+suffix]);
+});
+

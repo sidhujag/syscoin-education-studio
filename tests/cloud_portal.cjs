@@ -64962,3 +64962,79 @@ test("Channel members · large roster exact add/remove selection without repeate
  assert.equal(observed,0,"Current membership must not repeatedly scan the full array");
  assert.deepEqual(posts,[]);
 });
+
+
+for(const width of [320,1180])for(const kind of ["project","case"])
+test("Worklog authored heading · readable exact list and focused detail "+kind+" at "+width,async t=>{
+ const {p,open,handlers,posts,reads}=await chatDesk(t,width,{rasterScreenshot:true});
+ await p.setViewportSize({width,height:480});
+ // The generic title validation fixture uses these same legal blank titles.
+ const titles=["\u2800","\u200b","\u115f","\u1160","Café","\u2800Café\u2800","회의"];
+ const category=kind==="project"?"Project":"Case",baseRead=handlers.worklog,requested=[],rows=titles.map((title,i)=>({
+  key:kind+":"+(100+i),title,updated:now-i,state:kind==="project"?"active":"unanswered",
+  closed:false,creator:"coordinator",supervisor:"coordinator",assignees:["eng"],stamp:"fictional-"+kind+"-"+i
+ }));
+ // An ordinary different category is a non-target control, not a new task.
+ rows.push({...rows[4],key:"peer:900",title:"Fictional shared task",state:"working",stamp:"fictional-peer"});
+ const expected=rows.map((row,i)=>i<4?category+" #"+(100+i):row.title);
+ const raw=JSON.stringify(rows);
+ handlers.worklog=(...args)=>{
+  const response=baseRead(...args),key=args[3].get("item");
+  if(!key)return {...response,items:rows};
+  requested.push(key);
+  const card=rows.find(row=>row.key===key);assert.ok(card,key);
+  return {...response,card,links:{items:[]},events:[],commitments:[],summary:"Fictional read-only task description."};
+ };
+ await open();await p.click("#workspace-work");
+ const root=p.locator("#directory-work"),cards=root.locator(".task-card");
+ await cards.nth(rows.length-1).waitFor();await pauseAfterSetup(p);
+ const actual=await cards.evaluateAll(es=>es.map(el=>({key:el.dataset.key,title:el.querySelector(":scope > strong").textContent})));
+ const listAX=await Promise.all(rows.map((_,i)=>cards.nth(i).ariaSnapshot()));
+ const {rasterChange}=require("./support/static_raster.cjs");
+ async function ink(target){
+  const box=await target.boundingBox();if(!box||box.width<1||box.height<1)return {sameSize:true,changed:0,maxRGB:0};
+  await target.scrollIntoViewIfNeeded();await p.clock.runFor(48);
+  const shot=()=>controlPixels(p,target,{animations:"disabled"}),shown=await shot();
+  const saved=await target.evaluate(el=>{
+   const old=el.style.getPropertyValue("-webkit-text-fill-color"),priority=el.style.getPropertyPriority("-webkit-text-fill-color");
+   el.style.setProperty("-webkit-text-fill-color","transparent","important");return {old,priority};
+  });
+  let blank;
+  try{blank=await shot();}finally{await target.evaluate((el,{old,priority})=>{
+   if(old)el.style.setProperty("-webkit-text-fill-color",old,priority);else el.style.removeProperty("-webkit-text-fill-color");
+  },saved);}
+  return rasterChange(p,shown,blank);
+ }
+ const sampled=[0,1,4],listInk=[];
+ for(const i of sampled)listInk.push({i,...await ink(cards.nth(i).locator(":scope > strong"))});
+ const details=[];
+ for(const i of [0,1,2,3,4,5,6,7]){
+  const card=root.locator('.task-card[data-key="'+rows[i].key+'"]');
+  await card.focus();await p.keyboard.press("Enter");
+  const title=root.locator(".task-title");
+  await title.waitFor({state:"attached"});await p.waitForSelector("#directory-work:not([aria-busy])");
+  const placement=await title.evaluate(el=>{
+   const r=el.getBoundingClientRect();
+   return {title:el.textContent,control:el.dataset.workControl,focused:el===document.activeElement,
+    full:r.width>0&&r.height>0&&r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight,
+    hit:r.width>0&&r.height>0&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+  });
+  const ax=await title.ariaSnapshot(),paint=sampled.includes(i)?await ink(title):null;
+  await root.locator(".task-back").press("Enter");await card.waitFor();await p.waitForSelector("#directory-work:not([aria-busy])");
+  const returned=await card.evaluate(el=>el===document.activeElement);
+  details.push({i,...placement,ax,paint,returned});
+ }
+ console.log("WORKLOG_VISIBLE_HEADING",JSON.stringify({width,kind,engine:p.context().browser().browserType().name(),actual,listAX,listInk,details,requested}));
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+ assert.equal(JSON.stringify(rows),raw);assert.deepEqual(requested,rows.map(row=>row.key));
+ assert.deepEqual(actual,rows.map((row,i)=>({key:row.key,title:expected[i]})));
+ for(let i=0;i<4;i++)assert.ok(listAX[i].includes(expected[i]),listAX[i]);
+ assert.ok(listAX[4].includes("Café")&&listAX[5].includes("Café")&&listAX[6].includes("회의")&&listAX[7].includes("Fictional shared task"));
+ for(const detail of details){
+  const {i}=detail;assert.equal(detail.title,expected[i]);assert.equal(detail.control,"detail:title:"+rows[i].key);
+  assert.ok(detail.focused&&detail.full&&detail.hit&&detail.returned,JSON.stringify(detail));
+  assert.ok(detail.ax.includes(i===5?"Café":expected[i]),detail.ax);
+  if(detail.paint)assert.ok(detail.paint.sameSize&&detail.paint.changed>3&&detail.paint.maxRGB>=24,JSON.stringify(detail.paint));
+ }
+ assert.ok(listInk.every(paint=>paint.sameSize&&paint.changed>3&&paint.maxRGB>=24),JSON.stringify(listInk));
+});

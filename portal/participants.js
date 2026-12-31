@@ -1703,7 +1703,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       // A focused retry disappears as soon as the read starts.
       if(note.contains(document.activeElement))feed.focus({preventScroll:true});
       if(entry.room)note.replaceChildren();
-      else showProgress(note,"Loading messages…","Still loading messages…");
+      else showProgress(note,"Loading messages…","Still loading messages…",{announce:false});
       const current=()=>isCurrent(visit)&&serial===ticket&&el.isConnected&&channel(id);
       try{
         const page=await api("channel-read",null,"&member=group:"+id+(cursor?"&before="+cursor:"")+(root?"&root="+root:""));
@@ -2225,7 +2225,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       // A retry may already own the neutral status. Do not detach it.
       if(!notice.isConnected)root.append(notice);
       root.append(space,viewport);
-      showProgress(notice,"Loading workspace…","Still loading workspace…");space.hidden=true;
+      showProgress(notice,"Loading workspace…","Still loading workspace…",{announce:false});space.hidden=true;
       compact.addEventListener("change",layout);
       detailOnly.addEventListener("change",handoffDetailFocus);
       root.addEventListener("focusin",trackBox);

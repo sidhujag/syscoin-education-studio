@@ -4664,7 +4664,7 @@ window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});
 (async()=>{
   try{
     const opening=node("span","opening-workspace");
-    $("workspace-notice").replaceChildren(showProgress(opening,"Checking your workspace…","Still connecting to Studio…"));
+    $("workspace-notice").replaceChildren(showProgress(opening,"Checking your workspace…","Still connecting to Studio…",{announce:false}));
     useSession(await api("session"));
     if(retired)return;
     currentUser=session.email;

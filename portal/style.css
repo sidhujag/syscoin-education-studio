@@ -331,6 +331,7 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #email-joining{margin-block:18px}
 #email-joining label{margin-block:10px 5px}
 #email-invite,.invite-entry{max-width:42rem}
+#invite-selected-role{overflow-wrap:anywhere}
 #email-invite :is(input,button){scroll-margin-block:8px}
 #invite-message-hint,#compute-key-hint:not(:empty){display:block;margin:5px 0 12px}
 #invite-message[aria-invalid="true"]+#invite-message-hint,#compute-key-hint{color:#eccb85}

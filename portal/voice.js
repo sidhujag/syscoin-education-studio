@@ -145,7 +145,8 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
     clearTimeout(c.deadline);
     clearTimeout(c.disconnect);
     clearInterval(c.watch);clearInterval(c.meter);
-    speaker(null,c.member.id);
+    // A cancelled or refused start cannot end a call in another session.
+    speaker(null,c.member.id,!!(c.ready||c.negotiated));
     c.media?.close();
     c.mic?.getTracks().forEach(t=>t.stop());
     c.audio.muted=true;

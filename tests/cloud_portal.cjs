@@ -70188,6 +70188,43 @@ for(const width of [320,1180])test("Work linked historical discussion exact deta
  assert.deepEqual(requests,[old.thread,current.thread,current.thread]);assert.deepEqual(posts,[]);
 });
 
+for(const follows of [false,true])test("Inbox · held pointer "+(follows?"follows the same head":"stays at the old position")+" after reorder",async t=>{
+ const {p,open,handlers,posts,reads}=await inboxFixture(t,1180);
+ const dm=(sender,id,count=1)=>({thread:"dm:"+sender,sender,id,kind:"dm",count});
+ const head=dm("former-2",22),neighbor=dm("former-1",21);
+ let latest=[head,neighbor];
+ handlers.inbox=()=>({latest,unread:latest.reduce((sum,r)=>sum+r.count,0)});
+ const opened=[];
+ handlers.conversation=thread=>{
+   opened.push(thread);
+   return {thread,items:[{id:head.id,member_id:head.sender,body:"Fictional review",created_at:now}]};
+ };
+ handlers.seen=body=>body;
+ await pauseBeforeOpen(p,1);await open("/#activity");await p.locator("#open-inbox").press("Enter");
+ const row=p.locator('#inbox-items [data-thread="dm:former-2"]');
+ await row.waitFor();await p.locator("#inbox-close").focus();
+ const point=()=>row.evaluate(e=>{const r=e.getBoundingClientRect();return [r.left+r.width/2,r.bottom-8];});
+ const hit=pt=>p.evaluate(([x,y])=>document.elementFromPoint(x,y)?.closest("#inbox-items button")?.dataset.thread,pt);
+ const prior=await row.elementHandle(),from=await point();
+ assert.equal(await hit(from),head.thread);await p.mouse.move(...from);await p.mouse.down();
+ const focused=await prior.evaluate(e=>document.activeElement===e);
+ latest=[{...neighbor,id:23,count:2},head];await p.clock.fastForward(5200);
+ await p.locator('#inbox-items [data-thread="dm:former-1"] .count').filter({hasText:/^2$/}).waitFor();
+ const to=await point();assert.equal(await hit(from),neighbor.thread);assert.equal(await hit(to),head.thread);
+ assert.ok(await prior.evaluate(e=>e.isConnected),JSON.stringify({focused,follows}));
+ assert.deepEqual(opened,[]);assert.deepEqual(posts,[]);
+ if(follows)await p.mouse.move(...to);
+ await p.mouse.up();await p.clock.runFor(32);
+ if(follows){
+   await p.waitForSelector('#messages article[data-message="22"]:focus');
+   await p.locator('#open-inbox[aria-label="Inbox, 2 unread"]').waitFor({state:"attached"});
+   assert.deepEqual(opened,[head.thread]);assert.deepEqual(posts,[{op:"seen",body:{thread:head.thread,through:head.id}}]);
+ }else{
+   assert.ok(await p.isVisible("#chat-inbox[open]"));assert.deepEqual(opened,[]);assert.deepEqual(posts,[]);
+ }
+ assert.ok(!reads.includes("messages"));
+});
+
 for(const width of [320,1180])for(const mode of ["survives","changed","removed"])test("Inbox passive newer sibling moves above held exact head "+width+" "+mode,async t=>{
  const {p,open,handlers,posts,reads}=await inboxFixture(t,width);
  let head={thread:"dm:eng",sender:"eng",id:102,kind:"dm",count:1};

@@ -278,6 +278,10 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       labels:(row,mark)=>[memberDisplayName(name(row.sender))+" "+line(decisionLabel(row.title),mark)]
     });
     const owned=focused&&document.activeElement===prior;
+    // A pressed pointer need not focus its button. Keep that native press
+    // attached to the same action even when another head moves above it.
+    const held=list.querySelector(":scope > button:active")||(owned?prior:null);
+    const heldAction=readingMarks.get(held)?.action;
     const ordered=[...decisions,...current.filter(row=>row.kind!=="decision")];
     // A receipt can remove earlier rows and expose older ones at the end.
     // Drop only the vanished rows when the survivors still lead the list.
@@ -293,7 +297,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       // A receipt can change the count or remove another same-name head.
       // Keep the held action while reading anchors track the full label.
       const action=JSON.stringify(fields),mark=JSON.stringify([...fields,row.count,directMarks.get(row.thread)]);
-      const previous=owned&&readingMarks.get(prior)?.action===action?prior:list.children[i],saved=readingMarks.get(previous);
+      const previous=heldAction===action?held:list.children[i],saved=readingMarks.get(previous);
       if(previous&&saved?.action===action){
         if(saved.reading!==mark){
           if(row.kind==="dm")directLabel(previous.querySelector(".copy small"),row);
@@ -334,17 +338,17 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     // A held Inbox action belongs to its exact head. Keep unchanged rows
     // attached while another conversation changes; a new head or decision
     // revision still retires the old button and requires a fresh press.
-    const retained=owned?next.indexOf(prior):-1;
-    if(retained>=0&&list.children[retained]!==prior){
-      // Move only the surrounding heads. Reparenting the unchanged focused
+    const retained=next.indexOf(held);
+    if(retained>=0&&list.children[retained]!==held){
+      // Move only the surrounding heads. Reparenting the unchanged pressed
       // button itself would cancel its native held keyboard activation.
       for(const old of [...list.children])if(!next.includes(old))old.remove();
-      for(let i=retained-1,after=prior;i>=0;i--){
+      for(let i=retained-1,after=held;i>=0;i--){
         const row=next[i];
         if(row.nextElementSibling!==after)after.before(row);
         after=row;
       }
-      for(let i=retained+1,before=prior;i<next.length;i++){
+      for(let i=retained+1,before=held;i<next.length;i++){
         const row=next[i];
         if(row.previousElementSibling!==before)before.after(row);
         before=row;

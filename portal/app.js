@@ -1953,6 +1953,9 @@ function requestHistory(fresh=false){
 function showConversation(row,fresh=false,cursor=null){
   returnHistory=null;
   const [kind,id]=row.thread.split(":");
+  // A pending People return belongs to this exact channel visit, not to
+  // another conversation chosen while its initial reader was still pending.
+  if(returnChannel!==row.thread)returnChannel=null;
   if(row.people&&kind==="group")returnChannel=row.thread;
   if(kind==="dm"&&roster.has(id)){inspect(id,cursor);return;}
   resetThread();thread=row.thread;selected=thread;version++;
@@ -3315,7 +3318,7 @@ function drawReports(id){
 }
 function inspect(id,cursor=null){
   const p=roster.get(id);if(!p)return;
-  returnHistory=null;
+  returnChannel=null;returnHistory=null;
   resetThread();
   selected=id; version++;pendingPost=null;messageCursor=cursor;$("pages").hidden=true;
   chat.begin({title:p.name,sub:rosterRole(p),person:true,owner:owner(),independent:p.independent});
@@ -3955,7 +3958,7 @@ function navigate(verified){
   const entry=history.state?.workDocument===workDocument?history.state:null;
   const outgoingFocus=target!==view&&$(view).contains(prior);
   if(target!=="activity")workIntent=false;
-  if(target!==view){portraits.close();closeTeamTask(false);}
+  if(target!==view){returnChannel=null;portraits.close();closeTeamTask(false);}
   if(channelsOnly()&&target!==view)closeChannels();
   version++;
   if(target!=="settings")clearSharing();

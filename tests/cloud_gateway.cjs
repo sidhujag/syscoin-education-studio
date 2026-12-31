@@ -290,7 +290,7 @@ test("Public and Meet builds stage only selected silent clips, never retired cam
     for(const file of ["clips/intro.webm",last])assert.deepEqual(readFileSync(path.join(root,file)),media(file));
     for(const name of ["p01.png","team.png"])
       assert.deepEqual(readFileSync(path.join(root,name)),readFileSync(path.join(cwd,"portal",name)));
-    assert.throws(()=>build(script),/clean/);
+    assert.throws(()=>build(script,options),/clean/);
   }
 });
 

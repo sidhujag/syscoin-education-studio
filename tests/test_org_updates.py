@@ -1447,7 +1447,7 @@ class PausedContactUpdates(TestCase):
         from types import SimpleNamespace
         from studio import (agent_anam_provision, agent_chat, agent_host,
                             agent_initiative, agent_models, agent_online, agent_placement,
-                            agent_peer_work, org_arrivals)
+                            agent_peer_work, agent_worker, org_arrivals)
         from studio.agent import Agent
         from tests.test_agent_arrival import PROFILE
         from tests.test_peer_exact_branch import ExactBranch
@@ -1521,8 +1521,10 @@ class PausedContactUpdates(TestCase):
             # invalidation admits only the normal signed mail/replay lane,
             # never the work/host/renderer or model path.
             p.sent.clear()
-            args=SimpleNamespace(mail=True,mail_tools=True,resources="",participate=1,
-                                 allow_paid_participation=True,oversee_participation=True)
+            args, _, _, _ = agent_worker.configuration([
+                "listener", "--mail", "--mail-tools", "--participate", "1",
+                "--allow-paid-participation", "--oversee-participation",
+            ])
             with ExitStack() as checks:
                 checks.enter_context(patch.object(agent_arrival,"https",return_value=send))
                 for module,method in ((agent_host,"serve"),(agent_anam_provision,"coordinator"),

@@ -69074,3 +69074,28 @@ test("Knowledge · focused result stays in place through "+(retry?"retry":"appen
  assert.deepEqual(pages,[{op:"knowledge"},...Array(retry?2:1).fill({op:"knowledge",before:cursor})]);
  assert.equal(await p.inputValue("#draft"),"Keep my place.");assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Work passive visible activity count distinguishes reported and observed members "+width,async t=>{
+ const {p,ready,members,reads,posts}=await boardDesk(t,width),lead=members.find(m=>m.id==="eng");
+ for(const m of members)if(m.activity_status){m.activity_status.at=now;if(m.activity_status.state==="working")m.activity_status.expires=now+9;}
+ await pauseBeforeOpen(p,30);await ready();await p.setViewportSize({width,height:640});await p.locator("#workspace-work").press("Enter");await p.waitForSelector("#work-back:focus");
+ const count=p.locator("#working"),label=p.locator("#working-label"),focus=p.locator("#work-back");
+ const original=await focus.elementHandle(),samples=[];
+ async function capture(phase){
+  const state=await p.evaluate(()=>{
+   const label=document.getElementById("working-label"),count=document.getElementById("working"),back=document.getElementById("work-back"),n=label.firstChild,r=new Range(),glyph=[];
+   for(const m of n.data.matchAll(/\S/gu)){r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);const q=r.getBoundingClientRect();glyph.push(q.width>0&&q.height>0&&label.contains(document.elementFromPoint(q.x+q.width/2,q.y+q.height/2)));}
+   const rect=count.getBoundingClientRect(),backRect=back.getBoundingClientRect();
+   return {label:label.innerText,count:count.textContent,tooltip:count.title,ax:count.ariaLabel,glyphs:glyph.every(Boolean),glyphCount:glyph.length,countHit:count.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)),focus:back===document.activeElement,backRect:[backRect.x,backRect.y,backRect.width,backRect.height],overflow:document.documentElement.scrollWidth-innerWidth};
+  });samples.push({phase,...state});return state;
+ }
+ await label.scrollIntoViewIfNeeded();const report=await capture("reported");
+ lead.working=true;lead.live=[{label:"In Meet"}];const stamp=await p.textContent("#sync");await p.clock.fastForward(5200);await p.waitForFunction(old=>document.getElementById("sync").textContent!==old,stamp);const mixed=await capture("mixed");
+ const before=reads.length;await p.clock.runFor(3800);await p.waitForFunction(()=>document.getElementById("working").textContent==="1");const observed=await capture("expired");
+ console.log("WORK_VISIBLE_ACTIVITY_ORIGIN",JSON.stringify({width,samples}));
+ assert.deepEqual(samples.map(x=>x.count),["3","3","1"]);assert.ok(samples.every(x=>x.tooltip===x.ax&&x.glyphs&&x.glyphCount>0&&x.countHit&&x.focus&&x.overflow===0),JSON.stringify(samples));
+ assert.match(report.tooltip,/0 observed · 3 reported working/);assert.match(mixed.tooltip,/1 observed · 2 reported working/);assert.match(observed.tooltip,/1 observed · 0 reported working/);
+ assert.ok(await original.evaluate(e=>e===document.activeElement&&e.isConnected));assert.deepEqual(samples.map(x=>x.backRect),[report.backRect,report.backRect,report.backRect]);
+ assert.equal(reads.slice(before).filter(op=>op==="snapshot").length,0);assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+ assert.deepEqual(samples.map(x=>x.label),["Reported working","Active or reported working","Working now"]);
+});

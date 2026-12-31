@@ -202,8 +202,8 @@ def _historical_work_record(db,key,expected):
         WHERE g.id=? AND g.state='completed' AND g.phase='done' AND g.context='private'
         AND g.memories='[]' AND c.phase IN ('iterate','answer','decision','summarize')""",(key,)).fetchone()
     if row:
-        parts=(row["objective"],"" if row["brief"]==row["result"] else row["brief"],row["result"])
-        record=agent_recall._record(key,"work",row["recorded"],parts,{"assignment":True} if row["assigned"] else {})
+        parts,meta=agent_recall._completed_work(row["objective"],row["brief"],row["result"],row["assigned"])
+        record=agent_recall._record(key,"work",row["recorded"],parts,meta)
         if agent_recall._record_stamp(record)==expected:
             return row
 

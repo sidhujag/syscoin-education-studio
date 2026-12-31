@@ -858,8 +858,15 @@ def _sources(db, agent=None, *, terms=(), include_observations=True, include_ref
             continue
         if not _safe(key, question, brief, result) or not set(json.loads(inputs)) <= notes:
             continue
-        yield key, "work", at, order, (question, "" if brief == result else brief, result), dict(
-            audience="agent_private", **({"assignment":True} if assigned else {}))
+        yield key, "work", at, order, *_completed_work(question, brief, result, assigned)
+
+
+def _completed_work(objective, brief, result, assigned):
+    """Use the same completed result for current recall and historical withdrawal."""
+    meta = dict(audience="agent_private")
+    if assigned:
+        meta["assignment"] = True
+    return (objective, "" if brief == result else brief, result), meta
 
 
 def _terms(text):

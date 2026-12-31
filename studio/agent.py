@@ -73,10 +73,6 @@ class Agent:
             if not db.execute("SELECT 1 FROM person WHERE identity=? AND actor=?",
                               (self.identity, self.actor)).fetchone():
                 raise ValueError("The file belongs to a different agent.")
-            if write:
-                from . import agent_activity
-                agent_store.install_queue(db)
-                agent_activity.install(db)
             yield db
 
     async def screen_request(self):
@@ -108,16 +104,10 @@ class Agent:
     def _pause(self, paused, *, recover=False):
         with self.store(write=True) as db:
             if db.execute("UPDATE person SET paused=?,epoch=epoch+1 WHERE paused!=?", (paused, paused)).rowcount or recover:
-                if db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_initiative'").fetchone():
-                    from . import agent_assignment
-                    # This explicit recovery already fences every lease. Preserve
-                    # retired assignments before removing their recovery key.
-                    agent_assignment.recover_retired(db,self,agent_local.now(),release_all=True)
-                    released=db.execute("""UPDATE goals SET lease='',deadline=0
-                        WHERE lease!='' OR deadline!=0 RETURNING id,state""")
-                    agent_assignment.recover_released(db,self,[row[0] for row in released if row[1]=="unknown"])
-                else:
-                    db.execute("UPDATE goals SET lease='',deadline=0")
+                from . import agent_assignment
+                released=db.execute("""UPDATE goals SET lease='',deadline=0
+                    WHERE lease!='' OR deadline!=0 RETURNING id,state""")
+                agent_assignment.recover_released(db,self.actor,released)
         return {"paused": paused}
 
     def pause(self):

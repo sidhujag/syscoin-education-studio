@@ -231,7 +231,7 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,exc
         # The recent mixed-status and unprocessed chronological indices
         # can seek the exact source expression. Keep the original plan for
         # retained-only reads, even when many other rows are pending.
-        indexed = recent is not None and pending is None and exact is None and "arrival_observations_recent" in schema
+        indexed = recent is not None and pending is None and exact is None
         if source!=_STUDIO_PENDING:
             where+=" AND "+_shared_source(source,indexed=bool(indexed or pending is True))
         where=" FROM arrival_observations o WHERE workspace=? AND reference=? AND member=?"+where
@@ -1024,12 +1024,13 @@ def wake_block(db,agent,goal,config,page):
     return "pending" if pending else "muted"
 
 
-def wake(agent):
+def wake(agent, *, advance=False, steps=None):
     """Schedule one local consideration, not an inference or Studio action.
 
     Only an explicitly approved standing event wake can allocate this goal.
     Exact source/page deduplication survives a worker restart. No board need
-    change; a busy worker keeps its existing work before an idle allocation.
+    change. A scheduler with an available worker lane may advance the exact
+    allocated consideration after the transaction, never another goal.
     """
     from . import agent_iterative as loop, agent_inference as ai, agent_local
     with agent.store(write=True) as db:
@@ -1052,7 +1053,9 @@ def wake(agent):
             return "idle"
         key="event-wake:"+agent_store.digest([agent.identity,pending["generation"],pending["scope"],pending["page"]])
         goal=queue(db,agent,dict(attention=pending,route=route,effort=base["effort"],generation=generation),key,automatic=True)
-        return "ready" if goal else "idle"
+    if not goal:
+        return "idle"
+    return agent.run(goal=goal,steps=steps).get("state","idle") if advance else "ready"
 
 
 def reflection_pin(db,goal,prompt):

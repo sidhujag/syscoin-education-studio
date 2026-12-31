@@ -90,29 +90,25 @@ class Activity(TestCase):
         self.assertEqual(row["output_tokens"], 1025*(high-2))
         self.assertEqual(row["known_micros"], 1025*(high-3))
 
-    def test_seeks_only_recent_ranges_on_new_and_pre_account_images(self):
+    def test_feedback_is_read_only_and_usage_seeks_only_recent_ranges(self):
         self.db.executemany("""INSERT INTO agent_model_runs(actor,payer,request_id,started,state,cost)
                             VALUES('self',?,?,1,'completed',1)""",
                             ((str(i % 3), str(i)) for i in range(12000)))
         self.record("a", payer="second")
         self.record("b", payer="first")
-        for old in (False, True):
-            if old:
-                self.db.execute("DROP INDEX agent_model_usage")
-                self.db.execute("ALTER TABLE agent_model_runs DROP COLUMN dispatches")
-                prior = self.db.serialize()
-                self.assertEqual(self.read()["day"]["known_micros"], 2040000)
-                self.assertEqual(self.db.serialize(), prior)
-                self.assertIn("$2.04", self.prompt())
-                self.assertIn("agent_model_usage", {r[1] for r in self.db.execute("PRAGMA index_list(agent_model_runs)")})
-            self.db.execute("PRAGMA query_only=ON")
-            self.db.set_progress_handler(lambda: 1, 5000)
-            try:
-                day = self.read()["day"]
-                self.assertEqual((day["dispatches"], day["known_micros"]), (2, 2040000))
-            finally:
-                self.db.set_progress_handler(None, 0)
-                self.db.execute("PRAGMA query_only=OFF")
+        prior = self.db.serialize()
+        self.assertEqual(self.read()["day"]["known_micros"], 2040000)
+        self.assertIn("$2.04", self.prompt())
+        self.assertEqual(self.db.serialize(), prior)
+        self.assertIn("agent_model_usage", {r[1] for r in self.db.execute("PRAGMA index_list(agent_model_runs)")})
+        self.db.execute("PRAGMA query_only=ON")
+        self.db.set_progress_handler(lambda: 1, 5000)
+        try:
+            day = self.read()["day"]
+            self.assertEqual((day["dispatches"], day["known_micros"]), (2, 2040000))
+        finally:
+            self.db.set_progress_handler(None, 0)
+            self.db.execute("PRAGMA query_only=OFF")
 
     def test_confirmed_retry_replay_and_held_request(self):
         f = accounts.Accounts()

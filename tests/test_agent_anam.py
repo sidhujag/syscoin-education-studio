@@ -115,7 +115,8 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.live.config["input"]=[dict(role="developer",content="Session guide. "*50)]
         question="Please read the notes. "*26+"Wait for my decision. "+"Check the date. "*26
         result="Summary of the work. "*320
-        def context(query,keys):
+        def context(query,keys,*,outputs=None):
+            self.assertEqual(set(outputs or {}),set(keys))
             self.assertIn(query,(question,"Start a different task."))
             return "",set(keys),lambda:("",set(keys))
         self.live.private_input_context=context
@@ -906,7 +907,8 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         def sources(ids):
             checked.append(set(ids))
             return set(ids) if current else set()
-        def context(_query,ids):
+        def context(_query,ids,*,outputs=None):
+            self.assertEqual(outputs,{"t0":"Current private native result 42"})
             allowed=sources(ids)
             return "",allowed,lambda:("",allowed if current else set())
         self.live.private_input_context=context

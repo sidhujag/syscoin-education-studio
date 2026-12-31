@@ -6,7 +6,8 @@ const portal=path.resolve(__dirname,"../portal"),read=name=>fs.readFileSync(path
 const css=read("style.css"),source=read("inbox.js"),ui=read("ui.js");
 const helpers=source.slice(source.indexOf("  function scrollBounds("),source.indexOf("  function updateCounts("));
 const status=source.slice(source.indexOf("  let noticeRead="),source.indexOf("  function update(inbox)"));
-const tracker=ui.slice(ui.indexOf("export function watchReaderScroll"),ui.indexOf("// A surviving focused")).replace("export function","function");
+const tracker=ui.match(/^export function watchReaderScroll\([\s\S]*?\n\}/m)[0].replace("export function","function");
+assert.ok(tracker.startsWith("function watchReaderScroll(")&&!tracker.includes("\nexport "));
 const code=helpers+status+";return {stale,readingClip};";
 const markup=read("index.html").match(/<dialog id="chat-inbox"[\s\S]*?<\/dialog>/)[0];
 let browser;

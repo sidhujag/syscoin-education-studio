@@ -49,7 +49,7 @@ def _offer(client, cfg, *, check_idle=False):
     stamp = digest([client.workspace, client.reference, offer])
     with client.agent.store() as db:
         prior = None
-        if db.execute("PRAGMA table_info(operator_host)").fetchone():
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='operator_host'").fetchone():
             prior = db.execute("SELECT host FROM operator_host WHERE stamp=?", (stamp,)).fetchone()
     if check_idle and prior:
         try:
@@ -129,8 +129,6 @@ class _Job:
             db.execute("""CREATE TABLE IF NOT EXISTS operator_jobs(
                 key TEXT PRIMARY KEY, request TEXT, lease TEXT, deadline INTEGER,
                 progress TEXT DEFAULT '[]', result TEXT DEFAULT '', target TEXT)""")
-            if "target" not in (r[1] for r in db.execute("PRAGMA table_info(operator_jobs)")):
-                db.execute("ALTER TABLE operator_jobs ADD COLUMN target TEXT")
             request = digest(self.job)
             db.execute("INSERT OR IGNORE INTO operator_jobs(key,request,deadline) VALUES(?,?,0)",
                        (self.key, request))
@@ -339,7 +337,7 @@ class _Job:
 
 
 def _pending(db, reference):
-    if "target" not in (r[1] for r in db.execute("PRAGMA table_info(operator_jobs)")):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='operator_jobs'").fetchone():
         return []
     return db.execute("""SELECT key,target,result FROM operator_jobs
         WHERE target IS NOT NULL AND result!='' AND deadline<=? AND json_extract(target,'$[0]')=?""",

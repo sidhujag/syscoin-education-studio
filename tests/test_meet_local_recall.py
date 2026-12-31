@@ -9,7 +9,7 @@ from types import SimpleNamespace as NS
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_arrival, agent_call_memory, agent_inference, agent_live, agent_live_sdk, agent_model_pool, client_live
+from studio import agent_arrival, agent_call_memory, agent_context, agent_inference, agent_live, agent_live_sdk, agent_model_pool, client_live
 from studio.agent import Agent
 
 
@@ -75,11 +75,18 @@ class Recall(TestCase):
         self.enterContext(patch.object(agent_live.Grant,"begin_observer"))
         self.enterContext(patch.object(agent_live.Grant,"end_observer"))
 
+    def own_private_activity(self):
+        return agent_context.activity_change(self.grant.self_status())
+
     def test_meet_offer_uses_existing_private_grant_but_opening_stays_empty(self):
-        from studio import agent_recall
+        from studio import agent_notepad,agent_recall
         config,names=agent_live_sdk._profile(self.grant,packet(),True)
-        self.assertEqual(set(names),{"search_studio","local_recall"})
+        self.assertEqual(set(names),{"search_studio","local_recall","write_notepad"})
         tools=config["delegation"]["responses"]["tools"]
+        note=next(t for t in tools if t["name"]=="write_notepad")
+        with self.agent.store() as db:
+            expected,=agent_notepad.contract(db,self.agent.actor)
+        self.assertEqual(note,expected)
         recall=next(t for t in tools if t["name"]=="local_recall")
         self.assertEqual(recall["parameters"],agent_recall.SELECTION_SCHEMA)
         self.assertIn(agent_recall.LOOKUP_GUIDE,recall["description"])
@@ -226,8 +233,8 @@ class Recall(TestCase):
                     # renderer uses before it calls Responses. The result
                     # body remains in its private history, not in relay pins.
                     self_check=await asyncio.to_thread(check_context,"",self.private_tools)
-                    self_outer.assertEqual(self_check[:2],("",{"private-note"}))
-                    self_outer.assertEqual(self_check[2](),("",{"private-note"}))
+                    self_outer.assertEqual(self_check[:2],(self_outer.own_private_activity(),{"private-note"}))
+                    self_outer.assertEqual(self_check[2](),(self_outer.own_private_activity(),{"private-note"}))
                     self_outer.assertEqual(self.private_tools,{"private-note"})
                     self_outer.assertIn(NOTE,str(self.history))
                     self_outer.assertNotIn(NOTE,str(relay.recall_results))
@@ -237,12 +244,12 @@ class Recall(TestCase):
                     with self_outer.agent.store(write=True) as db:
                         db.execute("UPDATE memories SET text=? WHERE id=?",
                                    ("Changed Cedar record.",self_outer.key))
-                    self_outer.assertEqual((await asyncio.to_thread(check_context,"",self.private_tools))[2](),("",set()))
+                    self_outer.assertEqual((await asyncio.to_thread(check_context,"",self.private_tools))[2](),(self_outer.own_private_activity(),set()))
                     self_outer.assertEqual(proofs,[expected]*3)
                     with self_outer.agent.store(write=True) as db:
                         db.execute("UPDATE memories SET text=? WHERE id=?",(NOTE,self_outer.key))
                     self_outer.assertEqual((await asyncio.to_thread(check_context,"",self.private_tools))[2](),
-                                           ("",{"private-note"}))
+                                           (self_outer.own_private_activity(),{"private-note"}))
                     # Even an unchanged personal note cannot be reused after
                     # the meeting's signed visit is withdrawn.
                     self_outer.cut=True
@@ -360,7 +367,7 @@ class Recall(TestCase):
                     async def held(fn,*args,**kwargs):
                         result=await original(fn,*args,**kwargs)
                         if fn==relay.current_renderer_context:
-                            self.assertEqual(result[:2],("",{"private-note"}))
+                            self.assertEqual(result[:2],(self.own_private_activity(),{"private-note"}))
                             completed.append(result)
                             self.change_after_read(mode)
                         return result
@@ -458,7 +465,7 @@ class Recall(TestCase):
                 nonlocal final
                 result=await original_thread(fn,*args,**kwargs)
                 if fn==relay.current_renderer_context and mode=="switch":
-                    self.assertEqual(result[:2],("",{"a-first","b-second"}))
+                    self.assertEqual(result[:2],(self.own_private_activity(),{"a-first","b-second"}))
                     # First final check must see A-current/B-replaced.
                     replace_notes(NOTE,"Changed Indigo note.")
                     final=True

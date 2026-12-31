@@ -27079,8 +27079,10 @@ test("Slow operations · closing peer work retires its indicator and result",asy
   assert.deepEqual(posts,[]);
 });
 
-async function heldRead(p,target){
+async function heldRead(p,target,statusParent=null){
   await p.waitForSelector(target+":has-text('…')");
+  const parent=statusParent?await p.locator(statusParent).filter({hasText:"…"}).elementHandle():null;
+  if(parent)assert.equal(await parent.getAttribute("role"),"status");
   await p.clock.fastForward(1999);
   assert.equal(await p.locator(target+" .still-loading").count(),0);
   await p.clock.fastForward(1);
@@ -27089,14 +27091,11 @@ async function heldRead(p,target){
     const {x,y,width,height}=el.getBoundingClientRect();
     return el.contains(document.elementFromPoint(x+width/2,y+height/2));
   }),target);
-  // Existing scoped parents and a standalone progress span both own the
-  // same single status. The visible slow text must never be nested twice.
-  assert.ok(await hint.evaluate((el,target)=>{
-    const owner=el.closest(target),root=el.closest('[role="status"]');
-    if(!owner||!root||!owner.contains(root))return false;
-    const outer=root.parentElement?.closest('[role="status"]');
-    return !outer||!owner.contains(outer);
-  },target),target+" must have one scoped live status");
+  if(parent){
+    assert.equal(await hint.getAttribute("role"),null);
+    assert.ok(await hint.evaluate((el,root)=>root.isConnected&&root.getAttribute("role")==="status"&&
+      el.closest('[role="status"]')===root&&!root.querySelector('[role="status"]'),parent),target+" retains its exact single parent status");
+  }else assert.equal(await hint.getAttribute("role"),"status");
 }
 
 test("Slow reads · Knowledge detail, inline evidence and a cancelled source keep the draft",async t=>{
@@ -27107,11 +27106,11 @@ test("Slow reads · Knowledge detail, inline evidence and a cancelled source kee
   const evidence=Promise.withResolvers(),source=Promise.withResolvers(),record=Promise.withResolvers();
   handlers.knowledge=()=>evidence.promise;
   await row.getByRole("button",{name:"Evidence",exact:true}).click();
-  await heldRead(p,".kb-inline");
+  await heldRead(p,".kb-inline",".kb-inline[role=status]");
   evidence.resolve({item});await row.getByText("Restored the original balance.").waitFor();
   handlers.knowledge=()=>source.promise;
   await row.getByRole("button",{name:"Source",exact:true}).click();
-  await heldRead(p,".kb-inline");
+  await heldRead(p,".kb-inline",".kb-inline[role=status]");
   handlers.knowledge=()=>record.promise;
   await row.locator(".kb-card").click();source.resolve({item});
   await heldRead(p,"#knowledge-detail");
@@ -27132,9 +27131,9 @@ test("Slow reads · switching away from a held file does not disturb the links t
     return page;
   };
   handlers.briefing=()=>work.promise;
-  await p.click("#open-shared");await heldRead(p,".shelf-status");
+  await p.click("#open-shared");await heldRead(p,".shelf-status",".shelf-status[role=status]");
   await p.click(".shelf-tab[data-category=files]");await p.waitForSelector(".shelf-work summary");
-  first.resolve();await p.click(".shelf-work summary");await heldRead(p,".shelf-work");
+  first.resolve();await p.click(".shelf-work summary");await heldRead(p,".shelf-work",".shelf-work small[role=status]");
   await p.click(".shelf-tab[data-category=links]");await p.waitForSelector(".shelf-link");
   work.resolve({status:409,error:"Unavailable."});await p.clock.fastForward(2200);
   assert.equal(await p.locator("#side-shared .still-loading,#side-shared .shelf-work").count(),0);
@@ -27161,7 +27160,7 @@ test("Slow reads · an inline file opens immediately after a dismissed request",
   await pauseBeforeOpen(p,3);
   await open();await p.click("#branches button");
   const toggle=p.locator("#messages summary");
-  await toggle.click();await heldRead(p,"#messages .trace");
+  await toggle.click();await heldRead(p,"#messages .trace","#messages .trace small[role=status]");
   await toggle.click();await p.waitForSelector("#messages .trace .still-loading",{state:"detached"});
   handlers.briefing=()=>({message_id:8,work:{...work,body:"Both passed."}});
   await toggle.click();await p.waitForSelector("#messages .trace .answer");

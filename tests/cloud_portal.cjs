@@ -16540,6 +16540,46 @@ for(const width of [320,1180])test("Shared resources · owner pages through publ
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const blocked of [false,true])
+test("Shared resource identity · duplicate names "+(blocked?"restore":"restrict")+" at "+width,async t=>{
+  const f=await sharedUsePage(t,{width}),{p,cards,first,tool,posts,queries}=f;
+  await p.setViewportSize({width,height:340});
+  for(const r of [first,tool])Object.assign(r,{resource:"knowledge",name:"Ren",allowed:!blocked,blocked,reason:blocked?"Synthetic review":""});
+  tool.actor="other-peer";
+  await p.click("#uses-refresh");
+  await p.waitForFunction(()=>document.querySelectorAll("#uses-records details").length===2&&
+    [...document.querySelectorAll("#uses-records details summary strong")].every(e=>e.textContent==="Ren · Shared knowledge")&&!document.getElementById("uses-refresh").disabled);
+  const prompts=[],identities=[],observed=[],caption=blocked?"Restore":"Restrict";
+  for(const [i,row] of [first,tool].entries()){
+    const entry=cards.locator("details").nth(i),summary=entry.locator("summary"),action=entry.locator("button");
+    await summary.scrollIntoViewIfNeeded();await summary.focus();await p.keyboard.press("Enter");
+    assert.ok(await entry.evaluate(e=>e.open));await p.keyboard.press("Tab");
+    const before=await receiptFocus(action);
+    assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+    assert.equal(await action.innerText(),caption);assert.ok(await action.isEnabled());
+    const label=caption+" · Shared knowledge · Ren · Receipt #"+row.id;
+    identities.push({name:await entry.getByRole("button",{name:label,exact:true}).count(),description:await action.getAttribute("aria-description")});
+    const dialog=Promise.withResolvers();
+    p.once("dialog",async d=>{const message=d.message();await d.dismiss();dialog.resolve({type:d.type(),message});});
+    await p.keyboard.press("Enter");const native=await dialog.promise;
+    assert.equal(native.type,"prompt");prompts.push(native.message);
+    observed.push({id:row.id,actor:row.actor});
+    assert.ok(await action.evaluate(e=>e===document.activeElement));
+    assert.deepEqual(posts,[]);
+    await summary.focus();await p.keyboard.press("Enter");assert.ok(!await entry.evaluate(e=>e.open));
+  }
+  console.log("SHARED_RECEIPT_IDENTITY",JSON.stringify({width,blocked,observed,identities,prompts}));
+  assert.deepEqual(queries,[null,null]);assert.deepEqual(posts,[]);
+  assert.equal(new Set(prompts).size,2,"distinct exact native targets have indistinguishable confirmation prompts");
+  for(const [i,row] of [first,tool].entries()){
+    assert.ok(prompts[i].includes(caption+" access to shared knowledge for Ren?"));
+    assert.ok(prompts[i].includes("Receipt #"+row.id+"\nMember ID: "+row.actor+"\n"));
+    assert.match(prompts[i],blocked?/new request is required.*no permission.*no work.*does not reauthorize/:/blocks future use of this resource by this agent/);
+    assert.match(prompts[i],/Enter a reason to confirm \(1–240 characters\)/);
+    assert.deepEqual(identities[i],{name:1,description:"Member ID: "+row.actor});
+  }
+});
+
 test("Shared resources · restrict and restore a service with a reason, never dispatch it",async t=>{
   const f=await sharedUsePage(t),{p,cards,queries,posts,last,page}=f;
   f.decide=body=>{
@@ -16548,7 +16588,7 @@ test("Shared resources · restrict and restore a service with a reason, never di
     return {batch:page.batch,state:"active",inspection:{program:"hidden team response"}};
   };
   await p.click("#uses-older");await cards.getByText(/Shared services/).click();
-  const restrict=cards.getByRole("button",{name:"Restrict"});
+  const restrict=cards.getByRole("button",{name:"Restrict · Shared services · Ren · Receipt #11",exact:true});
   p.once("dialog",d=>d.dismiss());await restrict.click();
   for(const reason of ["  ","x".repeat(241)]){
     p.once("dialog",d=>d.accept(reason));await restrict.click();
@@ -16556,7 +16596,7 @@ test("Shared resources · restrict and restore a service with a reason, never di
   }
   assert.deepEqual(posts,[]);
   p.once("dialog",d=>d.accept("Review the request."));await restrict.click();
-  const restore=cards.getByRole("button",{name:"Restore"});
+  const restore=cards.getByRole("button",{name:"Restore · Shared services · Ren · Receipt #11",exact:true});
   await restore.waitFor();assert.match(await cards.innerText(),/Review the request/);
   let prompt="";
   p.once("dialog",d=>{prompt=d.message();return d.accept("Reviewed scope.");});
@@ -16576,18 +16616,18 @@ test("Shared resources · lost response requires a manual read with no second mu
   f.decide=body=>{Object.assign(first,{allowed:false,blocked:true,reason:body.reason});return "drop";};
   await cards.locator("summary").first().click();
   p.once("dialog",d=>d.accept("Check scope."));
-  await cards.getByRole("button",{name:"Restrict"}).click();
+  await cards.getByRole("button",{name:"Restrict · Shared knowledge · Ren · Receipt #14",exact:true}).click();
   await p.locator("#uses-status").filter({hasText:/check the decision/}).waitFor();
   await p.clock.fastForward(16000);assert.deepEqual(queries,[null]);
   await p.click("#uses-refresh");await cards.getByText(/Ren · Shared knowledge/).click();
-  await cards.getByRole("button",{name:"Restore"}).waitFor();
+  await cards.getByRole("button",{name:"Restore · Shared knowledge · Ren · Receipt #14",exact:true}).waitFor();
   assert.deepEqual(queries,[null,null]);assert.equal(posts.length,1);
 });
 
 test("Shared resources · old owner or expired approval cannot change access",async t=>{
   const {p,cards,user,handlers,posts}=await sharedUsePage(t,{fresh:14});
   await cards.locator("summary").first().click();
-  const action=cards.getByRole("button",{name:"Restrict"});
+  const action=cards.getByRole("button",{name:"Restrict · Shared knowledge · Ren · Receipt #14",exact:true});
   assert.ok(await action.isEnabled());
   await p.clock.fastForward(15000);assert.ok(await action.isDisabled());
   assert.ok(await p.isVisible("#uses-confirm"));
@@ -31081,7 +31121,7 @@ for(const width of [320,1180])for(const mode of ["refresh","failure","empty","ol
 
 for(const width of [320,1180])for(const mode of ["confirmed","uncertain"])test("Shared resource keyboard · decision "+mode+" at "+width,async t=>{
  const f=await sharedUsePage(t,{width}),{p,cards,posts,page,first,queries}=f;await p.setViewportSize({width,height:340});
- await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict",exact:true}),status=p.locator("#uses-status");
+ await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict · Shared knowledge · Ren · Receipt #14",exact:true}),status=p.locator("#uses-status");
  await focusReceipt(action);const before=await receiptFocus(action);assert.ok(before.focus&&before.full&&before.hit&&(width!==320||before.height>=44),JSON.stringify(before));
  const ready=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve({status:503,error:"Synthetic decision receipt unavailable"}));f.decide=body=>{ready.resolve(body);return held.promise;};
  p.once("dialog",d=>d.accept("Review exact receipt."));await p.keyboard.press("Enter");const request=await ready.promise,pending=await receiptFocus(status);
@@ -31095,13 +31135,13 @@ for(const width of [320,1180])for(const mode of ["confirmed","uncertain"])test("
  assert.ok(after.focus&&!after.disabled&&after.full&&after.hit&&(width!==320||after.height>=44),JSON.stringify(after));
  await p.keyboard.press("Enter");
  if(mode==="confirmed")assert.ok(!await cards.locator("details").first().evaluate(el=>el.open));
- else{await cards.getByText(/Ren · Shared knowledge/).waitFor();await cards.locator("summary").first().click();await cards.getByRole("button",{name:"Restore",exact:true}).waitFor();}
+ else{await cards.getByText(/Ren · Shared knowledge/).waitFor();await cards.locator("summary").first().click();await cards.getByRole("button",{name:"Restore · Shared knowledge · Ren · Receipt #14",exact:true}).waitFor();}
  assert.equal(posts.length,1);assert.deepEqual(queries,[null,null]);
 });
 
 for(const width of [320,1180])test("Shared resource keyboard · approval expiry retains safe focus at "+width,async t=>{
  const {p,cards,posts,queries}=await sharedUsePage(t,{width,fresh:14});await p.setViewportSize({width,height:340});
- await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict",exact:true}),confirm=p.locator("#uses-confirm a");
+ await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict · Shared knowledge · Ren · Receipt #14",exact:true}),confirm=p.locator("#uses-confirm a");
  await cards.locator("summary").first().focus();await p.keyboard.press("Tab");await focusReceipt(action);const before=await receiptFocus(action);assert.ok(before.focus&&before.full&&before.hit&&(width!==320||before.height>=44),JSON.stringify(before));
  await p.clock.fastForward(15000);await confirm.waitFor();assert.ok(await action.isDisabled());
  const after=await receiptFocus(confirm);
@@ -31170,7 +31210,7 @@ for(const height of [240,340])for(const mode of ["stationary","wheel return"])te
 
 for(const width of [320,1180])test("Shared resource keyboard · expired authorization before decision at "+width,async t=>{
  const f=await sharedUsePage(t,{width}),{p,cards,user,handlers,posts,queries}=f;await p.setViewportSize({width,height:340});
- await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict",exact:true}),confirm=p.locator("#uses-confirm a");
+ await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict · Shared knowledge · Ren · Receipt #14",exact:true}),confirm=p.locator("#uses-confirm a");
  await focusReceipt(action);const before=await receiptFocus(action);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
  handlers.session=()=>({...user,fresh_until:now-1});
  p.once("dialog",d=>d.accept("Fixture reason."));await p.keyboard.press("Enter");
@@ -31181,7 +31221,7 @@ for(const width of [320,1180])test("Shared resource keyboard · expired authoriz
 
 for(const width of [320,1180])for(const newer of ["wheel","focus"])test("Shared resource keyboard guard · pending decision respects newer "+newer+" at "+width,async t=>{
  const f=await sharedUsePage(t,{width}),{p,cards,posts,first,page,queries}=f;await p.setViewportSize({width,height:340});
- await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict",exact:true}),status=p.locator("#uses-status"),outside=p.locator("#work-back");
+ await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict · Shared knowledge · Ren · Receipt #14",exact:true}),status=p.locator("#uses-status"),outside=p.locator("#work-back");
  await focusReceipt(action);const before=await receiptFocus(action);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
  const ready=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve({status:503,error:"Synthetic"}));f.decide=body=>{ready.resolve(body);return held.promise;};
  p.once("dialog",d=>d.accept("Fixture review."));await p.keyboard.press("Enter");const request=await ready.promise,pending=await receiptFocus(status);
@@ -31202,7 +31242,7 @@ for(const width of [320,1180])for(const newer of ["wheel","focus"])test("Shared 
 
 for(const width of [320,1180])for(const newer of ["wheel","focus"])test("Shared resource keyboard guard · expiry respects newer "+newer+" at "+width,async t=>{
  const {p,cards,posts,queries}=await sharedUsePage(t,{width,fresh:14,wheel:newer==="wheel"});await p.setViewportSize({width,height:340});
- await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict",exact:true}),confirm=p.locator("#uses-confirm a"),outside=p.locator("#work-back");
+ await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict · Shared knowledge · Ren · Receipt #14",exact:true}),confirm=p.locator("#uses-confirm a"),outside=p.locator("#work-back");
  await cards.locator("summary").first().focus();await p.keyboard.press("Tab");await focusReceipt(action);
  const before=await receiptFocus(action);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
  if(newer==="wheel"){

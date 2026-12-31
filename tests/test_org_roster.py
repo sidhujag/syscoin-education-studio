@@ -16,18 +16,18 @@ class RosterTests(TestCase):
         from studio import org_discussions, org_store
         with pg_pool(shared=True) as pool:
             with seeded_roster.workspace("demo",now=100):
-                with patch.object(org_discussions,"upgrade",side_effect=RuntimeError("interrupted")):
+                with patch.object(org_discussions,"install",side_effect=RuntimeError("interrupted")):
                     with self.assertRaisesRegex(RuntimeError,"interrupted"):
                         pg_workspace.Workspace(pool)
                 with pool.connection() as pg:
                     self.assertIsNone(pg.execute("SELECT to_regclass('org_members')").fetchone()[0])
-                install=org_discussions.upgrade
+                install=org_discussions.install
                 def fresh(db):
                     self.assertEqual(db.execute("SELECT count(*) FROM org_events").fetchone()[0],0)
                     self.assertEqual(db.execute("SELECT count(*) FROM org_chat_log").fetchone()[0],0)
                     self.assertFalse(db.table_exists("org_chat_origin"))
                     return install(db)
-                with patch.object(org_discussions,"upgrade",side_effect=fresh) as startup:
+                with patch.object(org_discussions,"install",side_effect=fresh) as startup:
                     w=pg_workspace.Workspace(pool)
                     cold=pg_workspace.Workspace(pool)
                 startup.assert_called_once()

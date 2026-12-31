@@ -58,7 +58,7 @@ def _visible(db, now, ids, rooms, names, *, committed=False):
 
 def _heads(db, now, rooms, names):
     """Verify standalone latest posts together. Replies still need their whole ancestry."""
-    if len(rooms)<2 or not db.table_exists("org_discussion_rooms"):
+    if len(rooms)<2:
         return {}
     heads, check = {}, {}
     # One dirty room does not invalidate the clean heads of other stays.

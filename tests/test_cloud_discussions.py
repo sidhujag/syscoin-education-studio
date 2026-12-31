@@ -16,7 +16,7 @@ from studio import org_groups, org_store as store
 from studio.org_discussions import Discussions
 from tests.neutral_portal_fixture import Projection
 from tests.borrowed_fixture import setup_fixture
-from tests.native_signed_checks import drop_discussion_triggers, measured, assert_read_only, schema, stored_text
+from tests.native_signed_checks import measured, assert_read_only, schema, stored_text
 
 ORIGIN = "https://studio.example.invalid"
 TOKEN = "b"*43
@@ -438,7 +438,7 @@ class Discussion(TestCase):
                 with self.assertRaises(store.Conflict):
                     view.page(key,None,40)
 
-    def test_read_only_legacy_and_ordered_backfill_have_identical_outputs(self):
+    def test_current_and_invalidated_room_history_match_across_rollback_and_reopen(self):
         root=self.post("owner","Compare release artifacts.")
         first=self.post("protocol","First check.",root,stamp=self.now+4)
         third=self.post("community","Second check.",first,stamp=self.now+1)
@@ -449,35 +449,28 @@ class Discussion(TestCase):
         with store.database(self.path,write=True) as db:
             expected=snapshot(db)
             self.assertEqual(expected[0]["created_at"],self.now+4)
-            drop_discussion_triggers(db)
-            db.execute("DROP TABLE org_discussion_posts")
-            db.execute("DROP TABLE org_discussion_rooms")
-        with store.database(self.path) as db:
-            self.assertFalse(org_discussions.indexed(db))
-            sql=[]
-            with measured(db,sql=sql):
-                self.assertEqual(snapshot(db),expected)
-            assert_read_only(sql)
-        with store.database(self.path,write=True) as db:
-            db.execute("SAVEPOINT interrupted")
-            org_discussions.upgrade(db)
-            self.assertTrue(org_discussions.indexed(db))
+            self.assertTrue(org_discussions.indexed(db,self.thread))
+            db.execute("SAVEPOINT correction")
+            db.execute("UPDATE org_events SET created_at=created_at+1 WHERE id=%s",(first,))
+            self.assertFalse(org_discussions.indexed(db,self.thread))
+            self.assertEqual(snapshot(db)[0]["created_at"],self.now+5)
+            db.execute("ROLLBACK TO correction")
+            db.execute("RELEASE correction")
+            self.assertTrue(org_discussions.indexed(db,self.thread))
             self.assertEqual(snapshot(db),expected)
-            db.execute("ROLLBACK TO interrupted")
-            self.assertFalse(org_discussions.indexed(db))
-            db.execute("RELEASE interrupted")
-            org_discussions.upgrade(db)
-            db.execute("SET CONSTRAINTS ALL IMMEDIATE")
-            rebuilt=schema(db),stored_text(db)
-            # Explicit native installation may issue idempotent DDL; no
-            # derived schema or data may change once rebuilt.
-            org_discussions.upgrade(db)
-            self.assertEqual((schema(db),stored_text(db)),rebuilt)
-        with store.database(self.path) as db:
+            # Invalidate the projection with an ordinary correction that
+            # leaves the visible timestamps unchanged.
+            db.execute("UPDATE org_events SET created_at=created_at WHERE id=%s",(first,))
+        from tests.native_pg_fixture import reopen_workspace
+        current=reopen_workspace(self,self.path)
+        with store.database(current) as db:
+            self.assertFalse(org_discussions.indexed(db,self.thread))
+            before=schema(db),stored_text(db)
             sql=[]
             with measured(db,sql=sql):
                 self.assertEqual(snapshot(db),expected)
             assert_read_only(sql)
+            self.assertEqual((schema(db),stored_text(db)),before)
         self.post("owner","Thanks.",third)
         self.assertEqual(self.read(root=root)["root"]["discussion"]["count"],4)
 
@@ -490,7 +483,6 @@ class Discussion(TestCase):
             self.assertFalse(org_discussions.indexed(db,self.thread))
             self.assertFalse(Discussions(db,self.thread).visible([root,reply]))
             db.execute("SET CONSTRAINTS ALL IMMEDIATE")
-            org_discussions.upgrade(db)
             self.assertFalse(Discussions(db,self.thread).visible([root,reply]))
         self.read(409,root=root)
         with store.database(self.path,write=True) as db:
@@ -498,7 +490,6 @@ class Discussion(TestCase):
             self.assertFalse(org_discussions.indexed(db,self.thread))
             self.assertEqual(Discussions(db,self.thread).visible([root,reply]),{root,reply})
             db.execute("SET CONSTRAINTS ALL IMMEDIATE")
-            org_discussions.upgrade(db)
             newer=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(self.room,)).fetchone()[0]
             db.execute("SAVEPOINT discarded")
             org_chat.post(db,self.now,dict(group_id=self.room,revision=newer,body="Extra.",reply_to=reply))

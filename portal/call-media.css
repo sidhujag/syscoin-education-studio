@@ -9,6 +9,7 @@
 }
 #detail #call-bar.live>:not(#call-media){flex:none}
 #detail #call-bar.live #call-status{flex:none;font-size:13px;text-align:center}
+#detail #call-status:focus-visible{outline-offset:-2px}
 #detail #call-bar.live #screen-status{color:#ffda9c;text-align:center;font-size:12px;overflow-wrap:anywhere}
 #detail #call-tools button{
   width:46px;height:46px;min-width:44px;min-height:44px;padding:0;border:0;border-radius:50%;
@@ -51,7 +52,7 @@
 /* A definite height lets the Fit view contain the entire picture even
    when the call bar is shorter than the source aspect ratio. */
 #call-presentation:has(.stage-viewport){height:100%}
-#detail .call-feedback{display:flex;align-items:center;justify-content:center;gap:8px;color:#ffda9c;font-size:13px}
+#detail .call-feedback{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px;color:#ffda9c;font-size:13px}
 #detail .call-feedback button{font-size:13px;min-height:44px;flex:none}
 @container chat (max-width:540px){
   #detail #call-bar.live{padding:7px 8px;gap:6px}

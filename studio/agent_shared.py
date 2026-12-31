@@ -176,8 +176,6 @@ def _pin(agent, transport, entry, purpose, arguments, operation, current):
         db.execute("""CREATE TABLE IF NOT EXISTS agent_shared_calls(
            operation TEXT PRIMARY KEY, workspace TEXT, reference TEXT, checksum TEXT,
            binding TEXT, job INTEGER, misses INTEGER NOT NULL DEFAULT 0)""")
-        if "misses" not in (r[1] for r in db.execute("PRAGMA table_info(agent_shared_calls)")):
-            db.execute("ALTER TABLE agent_shared_calls ADD COLUMN misses INTEGER NOT NULL DEFAULT 0")
         row = prior(db)
     if row:
         return row

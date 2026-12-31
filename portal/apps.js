@@ -351,7 +351,7 @@ function resultBody(result,choose,restoreDetails=false){
         table.ariaLabel=groupLabel??(group?label(group):"Data table");
         const columnNames=fieldNames(columns,String);
         for(const title of columns){
-          const cell=node("th","",columnNames.get(title).name);cell.scope="col";headers.append(cell);
+          const cell=node("th");cell.append(node("span","ap-label-text",columnNames.get(title).name));cell.scope="col";headers.append(cell);
         }
         head.append(headers);
         for(const row of rows){
@@ -396,7 +396,13 @@ function resultBody(result,choose,restoreDetails=false){
         if(articles&&Object.keys(item).length<=remaining)
           reading(row,item,depth+1,steps,titles.get(titleKey(item))>1?i+1:0);
         else row.append(render(item,depth+1,true,null,steps));
-        addChoices(row,steps);list.append(row);
+        addChoices(row,steps);
+        // Keep the list marker in the inherited reading direction while
+        // resolving the authored scalar text independently.
+        if(!ordered&&!records&&row.childNodes.length===1&&row.firstChild.nodeType===Node.TEXT_NODE){
+          const text=node("span","ap-item-text");text.append(row.firstChild);row.append(text);
+        }
+        list.append(row);
       }
       return ordered?series(value,list):list;
     }
@@ -616,6 +622,21 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
     if(entry.exactChoice)wrap.append(entry.exactChoice);
     if(s.description)wrap.append(node("small","ap-detail",s.description));
     form.append(wrap);if(picker)form.append(picker.selected,picker.list);controls.push([key,entry]);
+  }
+  // Signed responses have distinct, non-sensitive field keys. Retain
+  // the authored title unless its visible identity collides with another
+  // rendered input; the exact key then distinguishes both the label and AX.
+  if(interaction){
+    const fields=controls.map(([id,{input}])=>({id,input,title:input.ariaLabel}));
+    const marks=identitySuffixes(fields,field=>field.title,field=>field.id);
+    for(const {id,input,title} of fields){
+      const mark=marks.get(id);
+      if(!mark)continue;
+      const name=authoredDisplayName(title),marker=node("bdi","",mark);
+      marker.dir="ltr";
+      input.closest("label").firstChild.replaceWith(...(name?[node("bdi","",name)," · "]:[]),marker);
+      input.ariaLabel=line(name,mark);
+    }
   }
   // A named-field editor cannot supply a required minimum number of keys
   // beyond its actual controls and the exact already selected arguments.
@@ -963,7 +984,9 @@ export function createApps(host){
   }
   let session=0,serial=0,pinRead=0,accessRead=0,origin,expanded=false,timer,pruning=false;
   let discovery=false,reloadSearch,settingsChange=0,checking,providerView,matchFocus;
-  const installs=new Map();
+  const installs=new Map(),preferenceGrants=new Map();
+  let preferenceOrder=0;
+  const preferenceKey=app=>JSON.stringify([app.id,app.revision]);
   const current=()=>stack.at(-1);
   const currentSource=o=>!host.current||host.current(o);
   const valid=o=>!document.hidden&&currentSource(o);
@@ -1019,7 +1042,7 @@ export function createApps(host){
   }
   function clear(){
     session++;pinRead++;discovery=false;close();
-    releaseReceiptReader();installs.clear();
+    releaseReceiptReader();installs.clear();preferenceGrants.clear();
     for(const map of [drafts,calls,sends,votes])map.clear();
     for(const slot of cards.keys())slot.replaceChildren();
     cards.clear();questions.clear();
@@ -1662,9 +1685,16 @@ export function createApps(host){
     });
   }
   async function catalog(params={}){
-    const seq=++pinRead;
+    const seq=++pinRead,preferenceAt=preferenceOrder;
     const page=await host.api({action:"catalog",...params});
     if(seq===pinRead){
+      // An Enable can commit before its acknowledgment arrives. Only a
+      // current catalog dispatched after that explicit input retirement
+      // may observe the new enabled lifetime, never an earlier read.
+      for(const item of page.items||[]){
+        const grant=preferenceGrants.get(preferenceKey(item));
+        if(grant&&grant.order<=preferenceAt&&item.enabled===true)grant.accepted=true;
+      }
       if(!params.query||"discover" in page)discovery=page.discover===true;
       host.pins?.(page.pins||[]);
       manageControl(page.manage===true);
@@ -2387,13 +2417,14 @@ export function createApps(host){
     }
   }
 
-  function forget(app){
-    for(const [key,value] of drafts)if(value.app===app.id)drafts.delete(key);
-    for(const job of calls.values())if(job.again?.body.app===app.id)delete job.again;
+  function forget(app,exactRevision=false){
+    const matches=(id,revision)=>id===app.id&&(!exactRevision||revision===app.revision);
+    for(const [key,value] of drafts)if(matches(value.app,value.revision))drafts.delete(key);
+    for(const job of calls.values())if(job.again&&matches(job.again.body.app,job.again.body.revision))delete job.again;
     // A selection and its confirmation belong to the grant that supplied
     // them. Back may reopen a receipt, never either form under a new grant.
     for(const view of stack){
-      if(view.app?.id!==app.id)continue;
+      if(!matches(view.app?.id,view.app?.revision))continue;
       if(view.kind==="result"){
         delete view.result;delete view.checked;delete view.viewStamp;delete view.applied;
       }
@@ -2407,6 +2438,16 @@ export function createApps(host){
     const token=serial,entry=session;
     if(!live(token)||control.disabled)return;
     const view=current(),{observed,fromCard}=view;
+    const grant=preferenceKey(app);
+    // An explicit Enable from a current Off view begins a new local input
+    // lifetime. Neither the old draft nor an older Disable receipt owns it.
+    // This is only local retirement; the normal server checks still decide
+    // whether an enabled view or a retry is available.
+    if(values.enabled===true&&!app.enabled){
+      forget(app);
+      preferenceGrants.set(grant,{order:++preferenceOrder,accepted:false});
+    }
+    const inputLifetime=preferenceGrants.get(grant);
     main.querySelector(".ap-preference-refusal")?.remove();
     const matches=()=>Object.keys(values).every(key=>app[key]===values[key]);
     const info=status(),saving="Saving…",slow="Still saving. Please wait…";
@@ -2443,12 +2484,17 @@ export function createApps(host){
       const preference=app.preference_stamp?{preference_stamp:app.preference_stamp}:{};
       const {item}=await host.api({action:"preferences",...identity(app),...values,...guard,...preference});
       if(entry!==session)return;
+      if(values.enabled===true&&item.id===app.id&&item.revision===app.revision&&item.enabled===true&&
+         inputLifetime&&preferenceGrants.get(grant)===inputLifetime)inputLifetime.accepted=true;
       settingsChange++;
       if("enabled" in values)host.changed?.(null);
       const reconcile=!live(token)||observed!==current().observed;
       if(reconcile&&current()?.app?.id===app.id)await currentAccess(token,true);
       else{
-        if(!item.enabled)forget(app);
+        const newer=preferenceGrants.get(grant);
+        // An obsolete acknowledgment cannot retire an input for a
+        // different installation revision of the same app ID.
+        if(!item.enabled&&!(newer!==inputLifetime&&newer?.accepted))forget(app,!live(token));
         catalog().catch(()=>{});
       }
       if(!live(token))return;
@@ -2704,7 +2750,7 @@ export function createApps(host){
   function draftFor(app,key,choice,invite){
     const name=invite?JSON.stringify([key,invite.event,invite.stamp]):
       choice?JSON.stringify([key,choice.target,choice.arguments]):key;
-    if(!drafts.has(name))drafts.set(name,{app:app.id,fields:new Map(),id:Symbol()});
+    if(!drafts.has(name))drafts.set(name,{app:app.id,revision:app.revision,fields:new Map(),id:Symbol()});
     return drafts.get(name);
   }
   function draftForm(app,tool,draft,submit,choice){
@@ -3100,7 +3146,8 @@ export function createApps(host){
     ++serial;
     view.opened=false;
     stopProvider();
-    replaceContent(status(text));
+    const warning=status(text);warning.classList.add("ap-provider-recovery");
+    replaceContent(warning);
     const exit=button("Back to Studio",back);
     bar.replaceChildren(exit);
     if(retry)bar.append(button("Open again",()=>paint()));
@@ -3123,6 +3170,7 @@ export function createApps(host){
     },"ap-primary");
     open.dataset.providerReceipt="";
     const note=status("Check the receipt to see whether this request finished. This won’t run it again.");
+    note.classList.add("ap-provider-recovery");
     replaceContent(div("identity",logo(v.provider.name),div("copy",node("strong","",appSource(v.provider)),
       hint(v.tool.title||label(v.tool.name)))),heading("Private request"),note);
     bar.replaceChildren(button("Back to Studio",back),open);

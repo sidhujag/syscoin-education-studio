@@ -44,7 +44,7 @@ def verifier(slot,value):
 
 def label(value):
     if not isinstance(value,str) or not re.fullmatch(r"[\w][\w +·()/-]{0,46}",value.strip()):
-        raise ValueError("Use a short server label like Testnet RPC or General.")
+        raise ValueError("Use 1–47 characters starting with a letter, number or underscore. Use letters, numbers, underscores, spaces or + · ( ) / -. Example: Shared build server.")
     return value.strip()
 
 

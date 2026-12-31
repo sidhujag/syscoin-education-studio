@@ -148,12 +148,14 @@ def standing_settings(db, actor, spec=None):
                             USING(actor,usage_ref) WHERE r.state='unknown') AND id IN (
                             SELECT goal FROM agent_goal_loops WHERE json_extract(config,'$.standing')=?)""",
                                (prior["generation"],))
-                db.execute("""UPDATE goals SET lease='',deadline=0,
+                from . import agent_assignment
+                released=db.execute("""UPDATE goals SET lease='',deadline=0,
                     state=CASE WHEN state='unknown' THEN state ELSE 'held' END,
                     reason=CASE WHEN state='unknown' THEN reason ELSE 'The standing continuation approval changed.' END
                     WHERE phase IN (?,?) AND state NOT IN ('completed','help','failed') AND id IN (
-                        SELECT goal FROM agent_goal_loops WHERE json_extract(config,'$.standing')=?)""",
-                           (*PHASES,prior["generation"]))
+                        SELECT goal FROM agent_goal_loops WHERE json_extract(config,'$.standing')=?)
+                    RETURNING id,state""",(*PHASES,prior["generation"]))
+                agent_assignment.recover_released(db,actor,released)
     saved = _standing(db)
     if not saved or saved["config"]=="null":
         return {"enabled":False}

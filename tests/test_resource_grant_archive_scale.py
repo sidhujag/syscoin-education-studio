@@ -7,7 +7,7 @@ from studio import org_grants, org_store as store
 from studio.pg_org import Database
 from tests.borrowed_fixture import setup_fixture
 from tests.native_pg_metrics import advance_fixture_identity, index_exists, plan_blocks, trace_statements
-from tests.native_pg_fixture import reopen_workspace
+from tests.native_pg_fixture import reopen_workspace, without_index
 from tests import test_peer_services as fixture
 
 INDEX="org_grant_current_target"
@@ -95,17 +95,15 @@ class ResourceGrantArchiveScale(TestCase):
             db.execute("ANALYZE org_grants,org_grant_members")
         indexed,blocks=inspect("large_fresh",bounded=True)
         self.assertEqual(indexed,expected)
-        with f.w.db(write=True) as db:
-            db.execute(f"DROP INDEX {INDEX}")
-        old,old_blocks=inspect("large_without_index")
-        self.assertEqual(old,expected)
-        for index in blocks:
-            self.assertGreater(old_blocks[index],4*blocks[index],(index,blocks,old_blocks))
-        with f.w.db() as db:
-            self.assertFalse(index_exists(db,INDEX))
+        with without_index(f.w.workspace, INDEX):
+            old,old_blocks=inspect("large_without_index")
+            self.assertEqual(old,expected)
+            for index in blocks:
+                self.assertGreater(old_blocks[index],4*blocks[index],(index,blocks,old_blocks))
+            with f.w.db() as db:
+                self.assertFalse(index_exists(db,INDEX))
 
-        # A cold current-format native workspace restores only the missing
-        # index. The actual signed receiver uses the reopened database pool.
+        # The signed receiver uses the reopened database pool.
         def reopen():
             prior=f.w.workspace
             revision=prior.revision()
@@ -120,7 +118,7 @@ class ResourceGrantArchiveScale(TestCase):
         with f.w.db() as db:
             self.assertTrue(index_exists(db,INDEX))
             oid=db.execute("SELECT to_regclass(%s)::oid",(INDEX,)).fetchone()[0]
-        self.assertEqual(inspect("cold_repaired",bounded=True)[0],expected)
+        self.assertEqual(inspect("cold_indexed",bounded=True)[0],expected)
         with trace_statements() as statements:
             reopen()
         self.assertFalse(any("CREATE INDEX" in q and INDEX in q for q in statements))

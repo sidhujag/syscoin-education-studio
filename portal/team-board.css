@@ -195,7 +195,9 @@ html:has(#team-board:focus-within){overflow-anchor:none}
 }
 .decision-who{grid-area:1/2;display:flex;align-items:baseline;gap:4px 8px;flex-wrap:wrap;color:var(--muted);font-size:13px}
 .decision-who b{color:#ffcb7e;font-weight:600;max-width:100%}
-.decision-name{display:inline-block;vertical-align:bottom;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.decision-who>span{min-width:0;max-width:100%}
+.decision-place{overflow-wrap:anywhere;white-space:normal}
+.decision-name,.decision-place:has(>.sr){display:inline-block;vertical-align:bottom;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .decision-prompt{grid-area:2/2;font-size:15px;letter-spacing:-.01em;line-height:1.3;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
 .decision-review{grid-area:1/3/3;padding:8px 14px;border-radius:9px;font-size:13px;font-weight:600;color:var(--bg);background:var(--mint)}
 .decision-review svg{display:none}
@@ -233,7 +235,7 @@ html:has(#team-board:focus-within){overflow-anchor:none}
 .team-reported{display:block;margin-top:4px}
 .team-objective{font-size:15px;letter-spacing:-.018em;line-height:1.4;font-weight:600}
 .team-progress{display:block;color:#c1d1ca;font-size:13px;line-height:1.4}
-.team-objective,.team-progress,.team-place,.team-owner bdi{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow-wrap:anywhere}
+.team-objective,.team-progress,.team-place:has(>.sr),.team-owner bdi{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow-wrap:anywhere}
 .team-owner,.team-faces{display:flex;align-items:center;flex-wrap:nowrap}
 .team-owner{gap:6px;align-self:end;font-size:13px}
 .team-owner b{min-width:0;font-weight:550}
@@ -251,14 +253,17 @@ html:has(#team-board:focus-within){overflow-anchor:none}
 #team-board [data-lane=attention] .team-owner .team-faces{max-width:max(min(100%,2.5em),calc(100% - min(4em,45%) - 6px))}
 /* Give ordinary initials room for ink overhang without widening the
    avatar. Bound oversized marks here and their scroll area at the card. */
-.team-face-mark{display:block;min-width:0;max-width:100%;clip-path:inset(-.15em)}
+.team-face-mark{display:block;min-width:0;max-width:100%;clip-path:inset(-.5em -.15em)}
 .team-faces .avatar,.team-faces>svg{height:24px;width:24px;border:1px solid var(--surface);font-size:10px}
 .tool-author .avatar,.team-owner .avatar{width:max-content;min-width:max(24px,1.5em);height:auto;aspect-ratio:1;white-space:nowrap;line-height:1.4}
 .team-faces :is(.avatar,svg)+.avatar{margin-inline-start:-7px}
 .team-faces:has(.avatar:not([data-portrait])) .avatar+.avatar{margin-inline-start:2px}
 #team-board .team-faces>svg{width:24px;height:24px;padding:3px;border-radius:50%;border:1px dashed var(--muted);color:var(--muted)}
 #team-board time,.team-place{font-size:13px;color:var(--muted);font-weight:400;line-height:1.4}
-.team-place{-webkit-line-clamp:2}
+/* Printable department names can differ in their last word. Only the
+   escaped code for a label without visible ink needs a compact preview. */
+.team-place{min-width:0;overflow-wrap:anywhere;white-space:normal}
+.team-place:has(>.sr){-webkit-line-clamp:2}
 #team-board time{justify-self:end;font-variant-numeric:tabular-nums}
 .empty-lane{font-size:13px;padding:8px 2px;color:var(--muted)}
 .lane-range{margin-top:4px;padding:8px 2px 0;border-block-start:1px solid var(--hair);color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}

@@ -39450,6 +39450,82 @@ test("Team Work · a short touch tablet keeps the blocked owner visible",async t
   assert.ok(posts.every(post=>post.op==="apps"));
 });
 
+for(const scale of [1,2])for(const side of ["East","West"])
+test("Team Work · distinguish printable task and decision departments at 320 "+scale+"x "+side,async t=>{
+  const {p,board,members,cards,ready,posts,reads}=await boardDesk(t,320);
+  const key="Community education and technical release outreach team "+side;
+  assert.equal(key.length,60);
+  for(const m of members)if(m.sector==="community")m.sector=key;
+  await p.setViewportSize({width:320,height:640});
+  await pauseBeforeOpen(p,2);await ready();
+  const card=board.locator('[data-task-key="peer:33"]'),decision=board.locator('[data-decision-id="13"]');
+  await board.evaluate((root,scale)=>{
+    const nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+    nodes.forEach((n,i)=>n.style.fontSize=sizes[i]*scale+"px");
+  },scale);
+  const suffix=async (button,selector)=>{
+    const label=button.locator(selector);
+    assert.equal(await label.textContent(),key);
+    assert.equal(await label.getAttribute("title"),key);
+    await button.focus();
+    const result=await label.evaluate((el,side)=>{
+      const text=el.lastChild,r=new Range();
+      r.setStart(text,text.length-side.length);r.setEnd(text,text.length);
+      const owner=el.closest("button"),b=r.getBoundingClientRect();
+      window.scrollBy({top:b.top+b.height/2-innerHeight/2,behavior:"instant"});
+      const glyphs=[];
+      for(let i=text.length-side.length;i<text.length;i++){
+        r.setStart(text,i);r.setEnd(text,i+1);
+        const g=r.getBoundingClientRect(),x=g.x+g.width/2,y=g.y+g.height/2;
+        glyphs.push({x,y,hit:g.width>0&&g.height>0&&el.contains(document.elementFromPoint(x,y))});
+      }
+      return {glyphs,focused:document.activeElement===owner,
+        spill:Math.max(document.documentElement.scrollWidth-innerWidth,owner.scrollWidth-owner.clientWidth)};
+    },side);
+    assert.ok(result.focused&&result.spill<=1&&result.glyphs.every(g=>g.hit),JSON.stringify(result));
+    return result.glyphs[0];
+  };
+  await suffix(card,".team-place");
+  await card.press("Enter");await p.waitForSelector("#team-task .task-title:focus");
+  assert.equal(await p.innerText("#team-task .task-title"),cards[2].title);
+  await p.keyboard.press("Escape");await p.waitForSelector('[data-task-key="peer:33"]:focus');
+  const point=await suffix(decision,".decision-place");
+  await p.touchscreen.tap(point.x,point.y);
+  const dialog=p.getByRole("dialog",{name:"Owner decision"});
+  await dialog.getByRole("button",{name:"Later"}).click();
+  assert.ok(await decision.evaluate(el=>el===document.activeElement));
+  assert.ok(!reads.some(op=>["messages","conversation"].includes(op)));
+  assert.ok(posts.every(post=>post.op==="apps"));
+});
+
+for(const width of [320,820,1180])
+test("Team Work · task and decision keep the same readable department through refresh at "+width,async t=>{
+  const {p,board,members,ready,posts,reads}=await boardDesk(t,width);
+  const group=members.filter(m=>m.sector==="community");
+  await pauseBeforeOpen(p,2);await ready();
+  const card=board.locator('[data-task-key="peer:33"]'),location=card.locator(".team-place");
+  const detail=board.locator('[data-decision-id="13"] .decision-who > span');
+  await card.focus();
+  const fill="\u115f",mark=key=>'Department · <"'+key.replace(/./gu,c=>"\\u{"+c.codePointAt(0).toString(16)+"}")+'">';
+  for(const [key,text,title=text] of [
+    [fill,mark(fill)],["\u1160",mark("\u1160")],[fill.repeat(60),mark(fill.repeat(60))],
+    ...["R","T"].map(letter=>["\u2800".repeat(59)+letter,letter,"\u2800".repeat(59)+letter]),
+    [fill.repeat(59)+"Z","Z",fill.repeat(59)+"Z"],
+    ["A\ufe0f","A","A\ufe0f"],["Weather ☀️","Weather ☀️"],["الأخبار","الأخبار"],["community","community"]
+  ]){
+    for(const person of group)person.sector=key;
+    const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="team-board");
+    await p.clock.fastForward(5200);await response;await p.waitForSelector("#team-board:not([aria-busy])");
+    assert.equal(await location.textContent(),text);
+    assert.equal(await location.getAttribute("title"),title);
+    assert.ok((await detail.textContent()).startsWith(text+" · "));
+    assert.equal(await detail.locator(".decision-place").getAttribute("title"),title);
+    assert.ok(await detail.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&document.documentElement.scrollWidth<=innerWidth+1));
+    assert.ok(await card.evaluate(el=>document.activeElement===el));
+  }
+  assert.ok(!reads.includes("messages")&&posts.every(post=>post.op==="apps"));
+});
+
 for(const [width,height] of [[320,640],[390,844],[568,300],[860,760],[1024,768],[1180,800],[1440,900]])
 test("Team Work · decision, blocker, ownership and task in the first view at "+width,async t=>{
   const {p,board,ready,posts,reads,cards,question}=await boardDesk(t,width);
@@ -46797,7 +46873,7 @@ test("Team Work · enlarge a decision without resizing at "+width+" forced="+for
     return [1,2,3,2,1].map(scale=>{
       all.forEach((x,i)=>x.style.fontSize=scale*sizes[i]+"px");
       const r=el.getBoundingClientRect(),next=document.querySelector(".team-card").getBoundingClientRect();
-      return {scale,lines:[...wordLines(who),...wordLines(meta)],
+      return {scale,lines:[...wordLines(who),...wordLines(meta.querySelector(".decision-place")),...wordLines(meta)],
         clipped:el.scrollWidth>el.clientWidth+1||document.documentElement.scrollWidth>innerWidth,
         collision:r.left<next.right&&r.right>next.left&&r.top<next.bottom&&r.bottom>next.top};
     });
@@ -54887,7 +54963,11 @@ for(const width of [320,1180])test("Team expanded questions · exact decision re
    assert.match(ax[i],new RegExp(mark));
    await meta.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
    const visible=await meta.evaluate((e,mark)=>{
-     const n=e.firstChild,start=n.length-mark.length,card=e.closest("button"),r=card.getBoundingClientRect(),b=e.getBoundingClientRect(),glyphs=[];
+     // The department is isolated at the start. Measure the actual
+     // reference at the end, including every non-space glyph.
+     const n=e.lastChild;
+     if(n?.nodeType!==Node.TEXT_NODE||!n.data.endsWith(mark))return false;
+     const start=n.length-mark.length,card=e.closest("button"),r=card.getBoundingClientRect(),b=e.getBoundingClientRect(),glyphs=[];
      for(let i=start;i<n.length;i++){if(/\s/u.test(n.data[i]))continue;const q=new Range();q.setStart(n,i);q.setEnd(n,i+1);const g=q.getBoundingClientRect();
        glyphs.push(g.width>0&&g.height>0&&g.left>=Math.max(0,b.left,r.left)-.5&&g.right<=Math.min(innerWidth,b.right,r.right)+.5&&g.top>=Math.max(0,r.top)-.5&&g.bottom<=Math.min(innerHeight,r.bottom)+.5&&card.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)));}
      return glyphs.length===mark.replace(/\s/g,"").length&&glyphs.every(Boolean);

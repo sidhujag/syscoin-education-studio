@@ -1181,7 +1181,13 @@ export function createApps(host){
         if(!relevant())return;
         if(cardUnavailable(e))updateInline(previous,null,read);
         const owned=ownsQuestionFocus();
-        serial++;dropResponse(v);delete v.projection;bar.replaceChildren();
+        serial++;
+        // An unavailable read hides the whole editor. Keep only unsent
+        // local inputs through a temporary failure; a current exact
+        // projection must authorize their return. A definite refusal
+        // or a submitted response still retires the old editor.
+        if(definite(e)||!responseDirty(v.responseDraft)){dropResponse(v);delete v.projection;}
+        bar.replaceChildren();
         replaceContent(hint(message(e)),button("Try again",()=>refresh(),"ap-retry"));
         if(owned)recoverFocus(top.querySelector(".ap-heading"));
       }

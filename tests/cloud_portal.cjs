@@ -25385,7 +25385,7 @@ for(const width of [320,390,860,1320]){
 
   test("Owner return · restore the exact refreshed Team entry after a direct open at "+width,async t=>{
     const {p,open,posts,handlers}=await chatDesk(t,width);
-    const updating=handlers.snapshot().members.find(m=>m.id==="dev-1");
+    const members=handlers.snapshot().members;
     async function unchanged(source){
       const first=await source.elementHandle(),stamp=await p.textContent("#sync");
       await p.clock.fastForward(5200);
@@ -25398,12 +25398,22 @@ for(const width of [320,390,860,1320]){
       await p.click(selector.startsWith("#people")?"#team-people":"#team-hierarchy");
       const source=p.locator(selector);
       await source.scrollIntoViewIfNeeded();await source.focus();
+      const id=await source.evaluate(el=>el.dataset.member||el.previousElementSibling.dataset.member);
+      const updating=members.find(m=>m.id===id),name=updating.name;
+      if(selector.startsWith("#people")){
+        // Another person's status can change without replacing this entry.
+        const peer=members.find(m=>m.id==="dev-1");
+        assert.notEqual(peer.id,id);
+        peer.working=!peer.working;
+        await unchanged(source);
+      }
       const top=(await source.boundingBox()).y,old=await source.elementHandle();
       await p.keyboard.press("Enter");
       const task=selector.endsWith(".task-jump");
       await p.waitForSelector(task?"#team-task .task-title":"#messages article");
-      // A visible change still rebuilds the Team while the task or chat is open.
-      updating.working=!updating.working;
+      // Change this row while the task or chat is open so return must
+      // find its replacement by identity, even when its label has changed.
+      updating.name=name.toUpperCase();
       await p.clock.fastForward(5200);
       await p.waitForFunction(el=>!el.isConnected,old);
       assert.ok(!await old.evaluate(el=>el.isConnected));
@@ -25411,7 +25421,7 @@ for(const width of [320,390,860,1320]){
       await unchanged(source);
       assert.ok(Math.abs((await source.boundingBox()).y-top)<2);
       const first=await source.elementHandle();
-      updating.working=!updating.working;
+      updating.name=name;
       await p.clock.fastForward(5200);
       await p.waitForFunction(el=>!el.isConnected,first);
       assert.ok(await p.evaluate(s=>document.activeElement.matches(s),selector),selector);

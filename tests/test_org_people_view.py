@@ -70,6 +70,50 @@ class Channel(TestCase):
             self.assertEqual(page["items"][-1]["reply"]["id"],child)
             self.assertNotIn("earlier",str(page))
 
+    def test_exact_participant_page_and_reply_do_not_transfer_unrelated_roster(self):
+        from unittest.mock import patch
+        from studio import org_roster
+        from studio.client_roster import _name_key
+        with store.database(self.path,write=True) as db:
+            root=post(db,self.g,"Current authored source.",author="engineering")
+            child=post(db,self.g,"Current reply.",parent=root)
+            org_chat.change(db,NOW,dict(action="remove_group",group_id=self.g,revision=version(db,self.g),
+                                        members=["engineering"]))
+            db.execute("UPDATE org_members SET name='Renamed author' WHERE id='engineering'")
+        original=view._members
+        def snapshot():
+            rows=[]
+            def observed(db,*args,**kwargs):
+                result=original(db,*args,**kwargs)
+                rows.append(len(result))
+                return result
+            with store.database(self.path) as db, patch.object(view,"_members",side_effect=observed):
+                page=view.conversation(db,NOW,self.sam,self.g)
+                reply=view.verify_reply(db,NOW,self.sam,self.g,child)
+                self.assertEqual(reply,child)
+                self.assertEqual([item["id"] for item in page["items"]],[root,child])
+                self.assertEqual(page["names"],{"engineering":"Renamed author","owner":"Owner"})
+                self.assertEqual(page["group"]["members"],["coordinator"])
+            return (page,reply),sum(rows)
+        expected,small=snapshot()
+        with store.database(self.path,write=True) as db:
+            names=[f"Local fixture person {i}" for i in range(256)]
+            db.executemany(org_roster._INSERT,(
+                (f"fixture-{i}","engineering","engineering","staff",name,"Synthetic specialist",
+                 "Global","Synthetic personality","Synthetic interests",NOW) for i,name in enumerate(names)))
+            db.executemany(org_roster._RESERVE,((_name_key(name),None) for name in names))
+        actual,large=snapshot()
+        self.assertEqual(actual,expected)
+        print("PARTICIPANT_ROSTER_PROJECTED_ROWS",small,large,flush=True)
+        with self.subTest(projection="unrelated active roster"):
+            self.assertEqual(large,small)
+            self.assertLessEqual(large,4)
+        with store.database(self.path,write=True) as db:
+            self.assertIn("fixture-255",{m["id"] for m in view.overview(db,NOW,self.sam)["members"]})
+            db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id='engineering'",(NOW,))
+            self.assertEqual(view.conversation(db,NOW,self.sam,self.g)["items"],[])
+            self.assertRaises(store.Conflict,view.verify_reply,db,NOW,self.sam,self.g,child)
+
     def test_read_only_participant_view_without_optional_active_index(self):
         with store.database(self.path,write=True) as db:
             post(db,self.g,"Visible note.",author="engineering")

@@ -2519,55 +2519,108 @@ for(const dir of ["ltr","rtl"])for(const mode of ["same","changed","newer","newe
  assert.deepEqual(await calls(p,"call"),[]);assert.deepEqual(await calls(p,"share"),[]);
 });
 
-for(const dir of ["ltr","rtl"])for(const mode of ["same","changed","newer"])test("Pass79 deliberate outer preview parking "+dir+" "+mode,async t=>{
+// Choose an actual reachable reader line using the current engine's layout.
+// A fixed outer/body offset can bisect every enlarged glyph in a short
+// aperture. Every setup scroll below must be a completed native wheel.
+async function parkPreviewHeader(p,control,heading=false){
+ const panel=p.locator(".ap-panel"),body=p.locator(".ap-scroll");
+ if(!heading){await control.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");}
+ assert.ok(await control.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const owner=heading?"ap-heading":"Close Apps";
+ const sample=()=>p.evaluate(async()=>{
+   const frame=document.querySelector(".ap-panel"),pane=document.querySelector(".ap-scroll"),active=document.activeElement,{elementPlacement}=await import("/ui.js"),g=elementPlacement(active),markers=[],potential=[];
+   const clip=e=>{const r=e.getBoundingClientRect();return {top:r.top+e.clientTop,bottom:r.top+e.clientTop+e.clientHeight,left:r.left+e.clientLeft,right:r.left+e.clientLeft+e.clientWidth};};
+   const pr=clip(pane),fr=clip(frame),c={top:Math.max(0,pr.top,fr.top),bottom:Math.min(innerHeight,pr.bottom,fr.bottom),left:Math.max(0,pr.left,fr.left),right:Math.min(innerWidth,pr.right,fr.right)};
+   const walker=document.createTreeWalker(pane,NodeFilter.SHOW_TEXT);let n;
+   while(n=walker.nextNode()){
+     const parent=n.parentElement;if(!parent||!parent.getClientRects().length)continue;
+     for(const m of n.data.matchAll(/\S/gu)){
+       const q=new Range();q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);
+       const r=q.getBoundingClientRect();if(!(r.width>0&&r.height>0))continue;
+       const marker={text:n.data,id:m.index,top:r.top};
+       if(r.height<=c.bottom-c.top&&r.left>=c.left&&r.right<=c.right){
+         potential.push({...marker,center:r.top+r.height/2,height:r.height});
+         if(r.top>=c.top&&r.bottom<=c.bottom&&parent.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))markers.push(marker);
+       }
+     }
+   }
+   return {outer:frame.scrollTop,outerMax:frame.scrollHeight-frame.clientHeight,body:pane.scrollTop,bodyMax:pane.scrollHeight-pane.clientHeight,focus:active.getAttribute("aria-label")||active.className,full:g?.full,clip:c,bodyTop:pr.top,frameTop:Math.max(0,fr.top),markers,potential};
+ });
+ const wheel=async(port,surface,delta)=>{
+   const point=await surface.evaluate(e=>{
+     const r=e.getBoundingClientRect(),l=Math.max(0,r.left),rr=Math.min(innerWidth,r.right),t=Math.max(0,r.top),b=Math.min(innerHeight,r.bottom);
+     for(const dy of [.5,.25,.75])for(const dx of [.5,.25,.75]){
+       const x=l+(rr-l)*dx,y=t+(b-t)*dy;
+       if(rr>l&&b>t&&e.contains(document.elementFromPoint(x,y)))return {x,y};
+     }
+     return null;
+   });
+   assert.ok(point,"Wheel must hit the actual exposed header or body");
+   const token=await port.evaluate(e=>{
+     const state={start:e.scrollTop,wheels:[],scrolls:[],ends:[]},sample=ev=>({trusted:ev.isTrusted,y:e.scrollTop,wheels:state.wheels.length,stamp:ev.timeStamp});
+     const onWheel=ev=>{if(ev.isTrusted)state.wheels.push({...sample(ev),delta:ev.deltaY});};
+     const onScroll=ev=>{if(ev.target===e)state.scrolls.push(sample(ev));};
+     const onEnd=ev=>{if(ev.target===e)state.ends.push(sample(ev));};
+     e.addEventListener("wheel",onWheel,{passive:true});e.addEventListener("scroll",onScroll,{passive:true});e.addEventListener("scrollend",onEnd,{passive:true});
+     window.previewParkWheel={state,e,clear:()=>{e.removeEventListener("wheel",onWheel);e.removeEventListener("scroll",onScroll);e.removeEventListener("scrollend",onEnd);}};
+     return state.start;
+   });
+   try{
+     await p.mouse.move(point.x,point.y);await p.mouse.wheel(0,delta);
+     await p.waitForFunction(({start,delta})=>{
+       const {state:s,e}=window.previewParkWheel,end=s.ends.at(-1),scroll=s.scrolls.at(-1);
+       return s.wheels.length===1&&s.wheels[0].delta===delta&&end?.trusted&&end.wheels===1&&end.y===e.scrollTop&&end.y!==start&&scroll?.trusted&&scroll.y===end.y&&scroll.stamp<=end.stamp;
+     },{start:token,delta},{timeout:4000});
+   }finally{await port.evaluate(()=>window.previewParkWheel.clear());}
+ };
+ const initial=await sample();
+ assert.equal(initial.focus,owner);assert.ok(initial.full);
+ // Bring the actual reader top into the outer frame; keep the native
+ // header focus unchanged. Do not infer a fixed row height or scroll offset.
+ const outerDelta=Math.max(1,Math.min(initial.outerMax-initial.outer,Math.ceil(initial.bodyTop-initial.frameTop)));
+ await wheel(panel,control,outerDelta);
+ let parked=await sample();
+ assert.ok(parked.outer>initial.outer&&parked.focus===owner&&!parked.full&&parked.clip.bottom>parked.clip.top,JSON.stringify(parked));
+ // Select a legal positive native body movement aiming at the center of
+ // an actual glyph. Try at most a few different lines if the engine's
+ // wheel rounding means the first one lands near an aperture boundary.
+ for(let attempt=0;attempt<5&&(parked.body===initial.body||!parked.markers.length);attempt++){
+   const center=(parked.clip.top+parked.clip.bottom)/2;
+   const candidates=parked.potential.map(g=>({g,delta:Math.round(g.center-center)}))
+     .filter(({delta})=>Math.abs(delta)>1&&parked.body+delta>0&&parked.body+delta<parked.bodyMax-1)
+     .sort((a,b)=>Math.abs(a.delta-120)-Math.abs(b.delta-120));
+   assert.ok(candidates.length,JSON.stringify(parked));
+   await wheel(body,body,candidates[0].delta);parked=await sample();
+ }
+ assert.ok(parked.outer>0&&parked.body>initial.body&&parked.focus===owner&&!parked.full&&parked.markers.length,JSON.stringify(parked));
+ // Keep the sampled exact geometry in the existing assertions, without
+ // carrying setup-only potential glyphs or unrelated dimensions into them.
+ const current=async()=>{const {outer,body,focus,full,markers}=await sample();return {outer,body,focus,full,markers};};
+ return {sample:current,before:await current()};
+}
+for(const dir of ["ltr","rtl"])for(const mode of ["same","changed","newer"])for(const heading of [false,true])test("Pass79 deliberate outer preview parking "+dir+" "+mode+(heading?" initial heading":""),async t=>{
  const p=await mount(t,320,640),summary="Fictional saved review",audience="Fictional monthly coordination channel · Thread #93 · 6 members";
  await p.evaluate(({summary,audience})=>{fx.records.set("fixture-review",{app:fx.app.id,revision:fx.app.revision,tool:fx.tool.name,version:fx.tool.version,request_id:"fixture-review",state:"succeeded",summary,updated:1800000000,present:true,data:{marker:"Last marker omega"}});fx.hook=d=>d.action==="preview"?{audience,stamp:"same",choices:[],title:summary}:null;fx.open();},{summary,audience});
  await click(p,"My results");await p.locator(".ap-row").filter({hasText:summary}).press("Enter");await byName(p,"Share…").press("Enter");await byName(p,"Share snapshot").waitFor();
  await p.addStyleTag({content:".ap-panel{font-size:45px!important}.ap-top h2{font-size:51px!important}.ap-panel .ap-btn{font-size:42px!important}.ap-destination{font-size:39px!important}.ap-result .ap-answer{font-size:51px!important}.ap-values{font-size:42px!important}.ap-title{font-size:48px!important}.ap-hint{font-size:39px!important}"});
  await p.evaluate(dir=>document.documentElement.dir=dir,dir);await p.setViewportSize({width:320,height:118});
- const close=byName(p,"Close Apps"),panel=p.locator(".ap-panel"),body=p.locator(".ap-scroll");
- await close.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");assert.ok(await close.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
- const wheel=async(port,delta)=>{const x=await port.evaluate(e=>{const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2,scroll:e.scrollTop};});
-   await port.evaluate(e=>{window.passParkWheel=false;window.passParkEnd=false;e.addEventListener("wheel",e=>{if(e.isTrusted)window.passParkWheel=true},{once:true,passive:true});e.addEventListener("scrollend",e=>{if(window.passParkWheel&&e.target===e.currentTarget)window.passParkEnd=true},{once:true});});
-   await p.mouse.move(x.x,x.y);await p.mouse.wheel(0,delta);await p.waitForFunction(()=>window.passParkWheel&&window.passParkEnd);return x;
- };
- // Wheel on the header, not the nested body, to park the exact Close focus.
- const head=await close.boundingBox();await panel.evaluate(e=>{window.passParkWheel=false;window.passParkEnd=false;e.addEventListener("wheel",e=>{if(e.isTrusted)window.passParkWheel=true},{once:true,passive:true});e.addEventListener("scrollend",()=>{if(window.passParkWheel)window.passParkEnd=true},{once:true});});
- await p.mouse.move(head.x+head.width/2,head.y+head.height/2);await p.mouse.wheel(0,71);await p.waitForFunction(()=>window.passParkWheel&&window.passParkEnd);
- await wheel(body,240);
- const sample=()=>p.evaluate(async()=>{const frame=document.querySelector(".ap-panel"),pane=document.querySelector(".ap-scroll"),active=document.activeElement,pr=pane.getBoundingClientRect(),{elementPlacement}=await import("/ui.js"),g=elementPlacement(active),markers=[];
-   const walker=document.createTreeWalker(pane,NodeFilter.SHOW_TEXT);let n;while(n=walker.nextNode()){const parent=n.parentElement;if(!parent||!parent.getClientRects().length)continue;for(const m of n.data.matchAll(/\S/gu)){const q=new Range();q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const r=q.getBoundingClientRect();if(r.width>0&&r.height>0&&r.top>=Math.max(0,pr.top)&&r.bottom<=Math.min(innerHeight,pr.bottom)&&parent.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))){markers.push({text:n.data,id:m.index,top:r.top});break;}}}
-   return {outer:frame.scrollTop,body:pane.scrollTop,focus:active.getAttribute("aria-label"),full:g?.full,markers};});
- const before=await sample();assert.ok(before.outer>50&&before.focus==="Close Apps"&&!before.full&&before.markers.length,JSON.stringify(before));
+ const owner=heading?"ap-heading":"Close Apps",control=heading?p.locator(".ap-heading"):byName(p,"Close Apps"),{sample,before}=await parkPreviewHeader(p,control,heading);
  await p.evaluate(({summary,audience,mode})=>{const result={audience:mode==="changed"?audience+" (revised)":audience,stamp:mode==="changed"?"changed":"same",choices:[],title:summary};fx.hook=d=>d.action==="preview"?(mode==="newer"?new Promise(resolve=>fx.finishPreview=()=>resolve(result)):result):null;if(mode==="newer"){fx.panel.refresh("fresh-workspace-revision");return;}return fx.panel.refresh("fresh-workspace-revision");},{summary,audience,mode});
  if(mode==="newer"){await p.waitForFunction(()=>typeof fx.finishPreview==="function");await byName(p,"Back").focus();assert.ok(await byName(p,"Back").evaluate(e=>e===document.activeElement));await p.evaluate(()=>fx.finishPreview());}
  await p.getByRole("region",{name:"Reviewed destination"}).waitFor();await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
  const after=await sample(),marker=before.markers[0],matched=after.markers.find(m=>m.id===marker.id&&m.text===marker.text);
  console.log("PARKED_HEADER_PREVIEW",JSON.stringify({dir,mode,before,after,marker,matched}));
- if(mode==="same")assert.ok(after.focus==="Close Apps"&&matched&&Math.abs(matched.top-marker.top)<=1&&after.outer===before.outer&&after.body===before.body,JSON.stringify({before,after,marker,matched}));
- else assert.ok(after.focus===(mode==="newer"?"Back":"Close Apps")&&after.full&&after.outer===0,JSON.stringify({before,after}));
+ if(mode==="same")assert.ok(after.focus===owner&&matched&&Math.abs(matched.top-marker.top)<=1&&after.outer===before.outer&&after.body===before.body,JSON.stringify({before,after,marker,matched}));
+ else assert.ok(after.focus===(mode==="newer"?"Back":owner)&&after.full&&after.outer===0,JSON.stringify({before,after}));
  assert.deepEqual(await calls(p,"call"),[]);assert.deepEqual(await calls(p,"share"),[]);
 });
-for(const dir of ["ltr","rtl"])for(const mode of ["same","changed","newer"])test("Pass81 overlapping preview parked header "+dir+" "+mode,async t=>{
+for(const dir of ["ltr","rtl"])for(const mode of ["same","changed","newer"])for(const heading of [false,true])test("Pass81 overlapping preview parked header "+dir+" "+mode+(heading?" initial heading":""),async t=>{
  const p=await mount(t,320,640),summary="Fictional saved review",audience="Fictional monthly coordination channel · Thread #93 · 6 members";
  await p.evaluate(({summary,audience})=>{fx.records.set("fixture-review",{app:fx.app.id,revision:fx.app.revision,tool:fx.tool.name,version:fx.tool.version,request_id:"fixture-review",state:"succeeded",summary,updated:1800000000,present:true,data:{marker:"Last marker omega"}});fx.hook=d=>d.action==="preview"?{audience,stamp:"same",choices:[],title:summary}:null;fx.open();},{summary,audience});
  await click(p,"My results");await p.locator(".ap-row").filter({hasText:summary}).press("Enter");await byName(p,"Share…").press("Enter");await byName(p,"Share snapshot").waitFor();
  await p.addStyleTag({content:".ap-panel{font-size:45px!important}.ap-top h2{font-size:51px!important}.ap-panel .ap-btn{font-size:42px!important}.ap-destination{font-size:39px!important}.ap-result .ap-answer{font-size:51px!important}.ap-values{font-size:42px!important}.ap-title{font-size:48px!important}.ap-hint{font-size:39px!important}"});
  await p.evaluate(dir=>document.documentElement.dir=dir,dir);await p.setViewportSize({width:320,height:118});
- const close=byName(p,"Close Apps"),panel=p.locator(".ap-panel"),body=p.locator(".ap-scroll");
- await close.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");assert.ok(await close.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
- const wheel=async(port,delta)=>{const x=await port.evaluate(e=>{const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2,scroll:e.scrollTop};});
-   await port.evaluate(e=>{window.passParkWheel=false;window.passParkEnd=false;e.addEventListener("wheel",e=>{if(e.isTrusted)window.passParkWheel=true},{once:true,passive:true});e.addEventListener("scrollend",e=>{if(window.passParkWheel&&e.target===e.currentTarget)window.passParkEnd=true},{once:true});});
-   await p.mouse.move(x.x,x.y);await p.mouse.wheel(0,delta);await p.waitForFunction(()=>window.passParkWheel&&window.passParkEnd);return x;
- };
- // Wheel on the header, not the nested body, to park the exact Close focus.
- const head=await close.boundingBox();await panel.evaluate(e=>{window.passParkWheel=false;window.passParkEnd=false;e.addEventListener("wheel",e=>{if(e.isTrusted)window.passParkWheel=true},{once:true,passive:true});e.addEventListener("scrollend",()=>{if(window.passParkWheel)window.passParkEnd=true},{once:true});});
- await p.mouse.move(head.x+head.width/2,head.y+head.height/2);await p.mouse.wheel(0,71);await p.waitForFunction(()=>window.passParkWheel&&window.passParkEnd);
- await wheel(body,240);
- const sample=()=>p.evaluate(async()=>{const frame=document.querySelector(".ap-panel"),pane=document.querySelector(".ap-scroll"),active=document.activeElement,pr=pane.getBoundingClientRect(),{elementPlacement}=await import("/ui.js"),g=elementPlacement(active),markers=[];
-   const walker=document.createTreeWalker(pane,NodeFilter.SHOW_TEXT);let n;while(n=walker.nextNode()){const parent=n.parentElement;if(!parent||!parent.getClientRects().length)continue;for(const m of n.data.matchAll(/\S/gu)){const q=new Range();q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const r=q.getBoundingClientRect();if(r.width>0&&r.height>0&&r.top>=Math.max(0,pr.top)&&r.bottom<=Math.min(innerHeight,pr.bottom)&&parent.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))){markers.push({text:n.data,id:m.index,top:r.top});break;}}}
-   return {outer:frame.scrollTop,body:pane.scrollTop,focus:active.getAttribute("aria-label"),full:g?.full,markers};});
- const before=await sample();assert.ok(before.outer>50&&before.focus==="Close Apps"&&!before.full&&before.markers.length,JSON.stringify(before));
+ const owner=heading?"ap-heading":"Close Apps",control=heading?p.locator(".ap-heading"):byName(p,"Close Apps"),{sample,before}=await parkPreviewHeader(p,control,heading);
  await p.evaluate(({summary,audience,mode})=>{
    fx.pendingPreviews=[];fx.hook=d=>d.action==="preview"?new Promise(resolve=>fx.pendingPreviews.push(resolve)):null;
    fx.overlapResult={audience,stamp:"same",choices:[],title:summary};
@@ -2587,8 +2640,8 @@ for(const dir of ["ltr","rtl"])for(const mode of ["same","changed","newer"])test
  console.log("OVERLAP_PARKED_HEADER_PREVIEW",JSON.stringify({dir,mode,before,after,marker,matched,settled,currentAudience}));
  assert.deepEqual(settled,after,"late obsolete read cannot move current geometry");
  assert.equal(await dst.textContent(),currentAudience);
- if(mode==="same")assert.ok(after.focus==="Close Apps"&&matched&&Math.abs(matched.top-marker.top)<=1&&after.outer===before.outer&&after.body===before.body,JSON.stringify({before,after,marker,matched}));
- else assert.ok(after.focus===(mode==="newer"?"Back":"Close Apps")&&after.full&&after.outer===0,JSON.stringify({before,after}));
+ if(mode==="same")assert.ok(after.focus===owner&&matched&&Math.abs(matched.top-marker.top)<=1&&after.outer===before.outer&&after.body===before.body,JSON.stringify({before,after,marker,matched}));
+ else assert.ok(after.focus===(mode==="newer"?"Back":owner)&&after.full&&after.outer===0,JSON.stringify({before,after}));
  if(mode==="changed")assert.ok(currentAudience.endsWith("(revised)"));
  assert.equal((await calls(p,"preview")).length,3);
  assert.deepEqual(await calls(p,"call"),[]);assert.deepEqual(await calls(p,"share"),[]);

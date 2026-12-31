@@ -55,7 +55,12 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
   const library=knowledge({api,allowed,thread,addCitation,contact,
     dock:done=>current()&&!!thread()&&!phone.matches&&tools.dockKnowledge(done),
     dismiss:()=>tools.closeKnowledge(),
-    task:(key,back)=>tools.openTask(key,back),showChat
+    task:(key,back)=>{
+      const opened=tools.openTask(key,back);
+      // Knowledge can open the Tasks board without a rail redraw.
+      if(opened&&visible())highlight();
+      return opened;
+    },showChat
   });
   function visible(){
     return current()&&!rail.hidden;

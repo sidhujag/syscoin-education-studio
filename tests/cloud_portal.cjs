@@ -61412,3 +61412,95 @@ test("Work passive · storyboard format chooser "+width+" "+mode,async t=>{
  if(mode==="sibling"||mode==="quiet"){assert.ok(exact.focus&&sameCard);}
  else assert.equal(exact.focus,false);
 });
+
+// Synthetic same-rail paging, no conversation opened and no writes.
+// The current DMs and their layout are identical before/after one channel page.
+for(const width of [320,1180])for(const mode of ["unchanged pager","newer focus","parked newer focus"])
+test("Rail late-page exact reader "+width+" "+mode,async t=>{
+ const {p,start,handlers,queries,posts,reads}=await chatDesk(t,width,{wheel:true});
+ const roster=handlers.snapshot().members;
+ for(let i=0;i<25;i++)roster.push({id:"fixture-rail-"+i,name:"Fictional reviewer "+String(i).padStart(2,"0"),role:"Reviewer",sector:"engineering",manager_id:"eng"});
+ const original=handlers.conversations,entered=Promise.withResolvers(),release=Promise.withResolvers(),cursor="c".repeat(34);
+ t.after(()=>release.resolve());
+ let held=0;
+ handlers.conversations=async(...args)=>{
+   const page=original(...args);
+   if(args[1]===cursor){held++;entered.resolve();await release.promise;}
+   return page;
+ };
+ await p.setViewportSize({width,height:380});await start();
+ const scroller=p.locator("#rail-scroll"),pager=p.locator("#rail-more"),row=p.locator('#rail-dms [data-thread="dm:fixture-rail-12"]');
+ const room=p.locator("#rail-channels [data-thread='group:25']");
+ const sample=()=>p.evaluate(async()=>{
+   const pane=document.querySelector("#rail-scroll"),active=document.activeElement,{elementPlacement}=await import("/ui.js");
+   const marker=[...pane.querySelectorAll("#rail-dms [data-thread]")].find(e=>elementPlacement(e)?.full);
+   const rect=active.getBoundingClientRect();
+   return {scroll:pane.scrollTop,active:active.dataset.thread||active.id||active.tagName,focusVisible:active.matches(":focus-visible"),full:elementPlacement(active)?.full,
+     top:rect.top,bottom:rect.bottom,mark:marker?.dataset.thread,markTop:marker?.getBoundingClientRect().top};
+ });
+ await pager.focus();await p.keyboard.press("Enter");await entered.promise;
+ assert.equal(held,1);assert.ok(await pager.evaluate(e=>e===document.activeElement));
+ const originalRow=await row.elementHandle();
+ let wheelTrace;
+ if(mode!=="unchanged pager"){
+   await row.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+   await row.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+   const focused=await sample();assert.equal(focused.active,"dm:fixture-rail-12");assert.ok(focused.focusVisible&&focused.full&&focused.scroll>100,JSON.stringify(focused));
+   if(mode==="parked newer focus"){
+     const geometry=await scroller.evaluate(e=>{const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2,start:e.scrollTop,end:e.scrollHeight-e.clientHeight};});
+     const target=Math.min(geometry.start+240,geometry.end);assert.ok(target>geometry.start+100);
+     await scroller.evaluate(e=>{
+       window.railWheelTrace=[];window.railWheelEnds=[];
+       e.addEventListener("wheel",event=>railWheelTrace.push([event.isTrusted,event.deltaY]),{capture:true,passive:true});
+       e.addEventListener("scrollend",event=>{if(event.target===e)railWheelEnds.push([event.isTrusted,e.scrollTop]);});
+     });
+     await p.mouse.move(geometry.x,geometry.y);await p.mouse.wheel(0,240);
+     await p.waitForFunction(y=>railWheelTrace.some(([trusted,d])=>trusted&&d===240)&&railWheelEnds.some(([trusted,top])=>trusted&&Math.abs(top-y)<=1),target,{polling:20});
+     wheelTrace=await p.evaluate(()=>({wheel:railWheelTrace,ends:railWheelEnds}));
+   }
+ }
+ const before=await sample();
+ if(mode!=="unchanged pager"){
+   assert.equal(before.active,"dm:fixture-rail-12");assert.ok(before.scroll>100&&before.mark,JSON.stringify(before));
+   if(mode==="parked newer focus")assert.ok(!before.full,JSON.stringify(before));
+ }
+ release.resolve();await room.waitFor();await p.waitForFunction(()=>!document.getElementById("rail-channels").hasAttribute("aria-busy"));
+ const after=await sample(),same=await originalRow.evaluate(el=>el.isConnected);
+ console.log("RAIL_LATE_PAGE_READER",JSON.stringify({width,mode,before,after,same,wheelTrace,queries,posts:posts.length}));
+ assert.ok(same);assert.equal(held,1);assert.deepEqual(queries.at(-1),{before:cursor,search:""});
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+ if(mode==="unchanged pager")assert.notEqual(after.active,"BODY");
+ else{
+   assert.equal(after.active,before.active);
+   assert.equal(after.focusVisible,before.focusVisible);
+   assert.ok(Math.abs(after.scroll-before.scroll)<=1&&after.mark===before.mark&&Math.abs(after.markTop-before.markTop)<=1,JSON.stringify({before,after}));
+   assert.equal(after.full,before.full);
+ }
+});
+
+// Ordinary untouched paging still returns the reader to the top, even if
+// the current Older control was reached at a genuinely scrolled offset.
+for(const width of [320,1180])test("Rail late-page exact reader "+width+" unchanged scrolled pager",async t=>{
+ const {p,start,handlers,queries,posts,reads}=await chatDesk(t,width,{wheel:true});
+ const original=handlers.conversations,cursor="c".repeat(34),entered=Promise.withResolvers(),release=Promise.withResolvers();
+ t.after(()=>release.resolve());
+ handlers.conversations=async(...args)=>{
+   const page=original(...args);
+   page.channels=Array.from({length:12},(_,i)=>({id:(args[1]===cursor?25:7)+i,title:"Fictional room "+String(i).padStart(2,"0"),updated_at:now-i}));
+   if(args[1]===cursor){entered.resolve();await release.promise;}
+   return page;
+ };
+ await p.setViewportSize({width,height:380});await start();
+ await p.locator("#rail-expand").press("Enter");
+ const pager=p.locator("#rail-more"),pane=p.locator("#rail-scroll");
+ await pager.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ assert.ok(await pager.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const before=await pane.evaluate(e=>e.scrollTop);assert.ok(before>100,before);
+ await pager.press("Enter");await entered.promise;release.resolve();
+ await p.locator("#rail-channels [data-thread='group:25']").waitFor();
+ await p.waitForFunction(()=>!document.getElementById("rail-channels").hasAttribute("aria-busy"));
+ const after=await pane.evaluate(e=>({y:e.scrollTop,focus:document.activeElement.getAttribute("aria-controls"),keyboard:document.activeElement.matches(":focus-visible")}));
+ console.log("RAIL_UNTOUCHED_SCROLLED_PAGER",JSON.stringify({width,before,after,queries,posts:posts.length}));
+ assert.deepEqual(after,{y:0,focus:"rail-room-list",keyboard:true});assert.deepEqual(queries.at(-1),{before:cursor,search:""});
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});

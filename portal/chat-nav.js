@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, channelLabel, showProgress, memberRole, channelDisambiguators, authoredDisplayName, memberDisplayName, setMemberName, memberMatcher, avatarInitials, avatarHue, rememberPosition, pathIcon, elementPlacement, searchResultFocus, trimUnicodeWhitespace } from "./ui.js";
+import { $, node, text, channelLabel, showProgress, memberRole, channelDisambiguators, authoredDisplayName, memberDisplayName, setMemberName, memberMatcher, avatarInitials, avatarHue, rememberPosition, pathIcon, elementPlacement, searchResultFocus, trimUnicodeWhitespace, watchFocusedReader } from "./ui.js";
 import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
@@ -441,6 +441,8 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     // Keep an explicit failed destination through ordinary refreshes of
     // the last good page. A different paging action supersedes that intent.
     if(moving&&failed&&failed!==next){failed=null;draw();}
+    const reader=moving&&document.activeElement?watchFocusedReader(document.activeElement,{
+      port:scroller,current:()=>current()&&request===op}):null;
     const params=new URLSearchParams();
     if(term)params.set("search",term);
     if(next.length)params.set("before",next.at(-1));
@@ -449,7 +451,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     try{
       const result=await api("conversations",null,params.size?"&"+params:"",false,op.signal);
       if(!current()||op!==request)return;
-      if(moving){scroller.scrollTop=0;expanded=true;}
+      if(moving){if(!reader||reader.reveal())scroller.scrollTop=0;expanded=true;}
       if(moving||failed===next)failed=null;
       stack=next;page=result;loaded=Date.now();draw();
       if(visible())resultFocus.loaded(op);
@@ -458,6 +460,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
       if(moving||!failed)failed=next;
       draw();
     }finally{
+      reader?.close();
       if(request===op){
         request=null;resultFocus.cancel();
         $("rail-channels").removeAttribute("aria-busy");

@@ -3,7 +3,6 @@ import json
 from unittest import TestCase
 
 from tests import historical_brain_fixture as org_brain
-from studio.org_brain import _object, _choice
 from studio import org_chat, org_chat_cleanup, org_groups, org_replies, org_store as store
 from studio import model, organization
 from tests import historical_workspace_fixture as scripted
@@ -41,7 +40,7 @@ class Groups(TestCase):
             context=dict(you=dict(id=actor),contacts=[],messages=[],team_check=who["rank"]!="staff")
             org_chat.prepare(db,who,context,now=self.f.now)
             spec=org_brain.schema(who["rank"]!="staff",{})
-            org_groups.guidance(context,spec,_object,_choice)
+            org_brain.group_choices(context,spec)
             return context,spec
 
     def decide(self,g,actor,action="conclude_group",packet=None,**more):

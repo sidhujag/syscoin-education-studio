@@ -1,4 +1,4 @@
-"""Persistent chat, using the same local SQLite and scripted worker as the runtime tests."""
+"""Persistent chat on the seeded Studio workspace."""
 import json
 from unittest import TestCase
 
@@ -38,19 +38,20 @@ class Chats(TestCase):
         with org_store.database(self.f.path) as db:
             return org_brain.prepare(db,org_store.member(db,actor),[],self.f.now)[0]
 
-    def test_manager_can_reply_to_an_active_sender_beyond_their_direct_reports(self):
+    def test_incoming_handoff_keeps_sender_separate_from_standing_contacts(self):
         f=self.f
-        self.assertNotIn("protocol",{c["id"] for c in self.context("marketing")["contacts"]})
+        before=self.context("marketing")["contacts"]
+        self.assertNotIn("protocol",{c["id"] for c in before})
         with org_store.database(f.path,write=True) as db:
             event=org_store.event(db,f.now,"protocol","handoff","Review","Please review.",peer="marketing",notify=True)
-        roles={c["id"]:c["relation"] for c in self.context("marketing")["contacts"]}
-        self.assertEqual(roles["protocol"],"reply only")
+        packet=self.context("marketing")
+        self.assertEqual(packet["contacts"],before)
+        self.assertIn((event,"protocol","Please review."),
+                      [(m["id"],m["sender"],m["body"]) for m in packet["messages"]])
         f.update("UPDATE org_events SET unread=0 WHERE id=%s",event)
-        self.assertNotIn("protocol",{c["id"] for c in self.context("marketing")["contacts"]})
-
-
-
-
+        after=self.context("marketing")
+        self.assertNotIn(event,{m["id"] for m in after["messages"]})
+        self.assertEqual(after["contacts"],before)
 
     def test_membership_markers_follow_messages_in_order_and_are_never_worker_posts(self):
         key=self.send("create_group",title="Releases",members=["engineering","marketing"])["group_id"]

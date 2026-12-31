@@ -1,4 +1,4 @@
-import { $, node, waitTime, showProgress, button, facts, elementPlacement, restoreRetiredLauncher, memberLookup, watchReaderScroll, watchFocusedReader, localTimestamp as date, trimUnicodeWhitespace, identitySuffixes } from "./ui.js";
+import { $, node, waitTime, showProgress, button, facts, elementPlacement, followFocus, restoreRetiredLauncher, memberLookup, watchReaderScroll, watchFocusedReader, localTimestamp as date, trimUnicodeWhitespace, identitySuffixes } from "./ui.js";
 
 export const operations={
   draft_pr:"Open a draft pull request",social_read:"Read social activity",publish:"Publish a post",
@@ -897,7 +897,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
   toolbar.append(asOf,refresh);box.append(toolbar,auth,body,pages,message,actions);
   let serial=0,loading=false,saving=false,pending=null,stale=false,dirty=false,blocked=false,keyboardRead=null;
   let team="",timer,offset=0,board,refreshOnReturn=false,sharing=false,draftReader,studyPage="",olderStudies="";
-  let grantDeadlines=new Map();
+  let grantDeadlines=new Map(),lockedEditor;
   const studyRead=before=>api("learning",null,before?"&study_before="+encodeURIComponent(before):"");
   const now=()=>Math.floor((Date.now()+offset)/1000);
   const here=()=>owner()&&!box.hidden&&box.open&&!document.hidden;
@@ -1083,8 +1083,17 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     pages.hidden=access||!studyPage&&!olderStudies;
     latest.hidden=!studyPage;older.hidden=!olderStudies;
     latest.disabled=older.disabled=loading||saving||!!pending;
+    // A temporary workspace lock disables the fieldset. Some browsers
+    // blur its editor. Only the same untouched field can resume editing.
+    if(blocked&&remaining>0&&!lockedEditor&&draftControl(active)&&active.matches("input,textarea,select"))
+      lockedEditor={field:active,stayed:followFocus(active,true)};
     for(const item of body.querySelectorAll("form>fieldset,.learn-change"))item.disabled=!available()||!!pending;
     if(access)sharingControls();
+    if(lockedEditor&&(!blocked||remaining<=0)){
+      const {field,stayed}=lockedEditor;lockedEditor=null;
+      if(stayed()&&document.activeElement===document.body&&draftControl(field)&&field.getClientRects().length)
+        field.focus({preventScroll:true});
+    }
     if(expiredFocus?.matches(":disabled")&&[expiredFocus,document.body].includes(document.activeElement)){
       signIn.focus({preventScroll:true});
       if(document.activeElement===signIn)revealControl(signIn);
@@ -1682,6 +1691,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
   }
   function reset(){
     serial++;clearTimeout(timer);draftReader?.close();draftReader=null;
+    lockedEditor?.stayed();lockedEditor=null;
     loading=stale=dirty=refreshOnReturn=false;team=studyPage=olderStudies="";board=null;grantDeadlines.clear();asOf.textContent=message.textContent="";
     pages.hidden=true;body.replaceChildren();refresh.removeAttribute("aria-describedby");
   }

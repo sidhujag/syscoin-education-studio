@@ -10430,6 +10430,32 @@ test("Standing permission · known expiry through "+(hidden?"hidden return":"que
  assert.equal(await actions.count(),0);assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const move of [false,true])
+test("Standing permission · interrupted draft through visibility recheck at "+width+" move="+move,async t=>{
+ const {p,handlers,posts}=await learningPage(t,width,"settings");
+ const editor=p.locator("#service-permission input[name=evidence]"),summary=p.locator("#service-permission > summary");
+ await summary.press("Enter");await editor.fill("Keep this newer draft");
+ await editor.evaluate(input=>input.setSelectionRange(2,12,"backward"));
+ const held=Promise.withResolvers(),started=Promise.withResolvers(),snapshot=handlers.snapshot;
+ t.after(()=>held.resolve());
+ handlers.snapshot=async(...args)=>{started.resolve();await held.promise;return snapshot(...args);};
+ await p.evaluate(()=>{
+  for(const value of [true,false]){
+   Object.defineProperty(document,"hidden",{value,configurable:true});
+   document.dispatchEvent(new Event("visibilitychange"));
+  }
+ });
+ await started.promise;
+ assert.ok(await editor.isDisabled());
+ if(move)await summary.focus();
+ held.resolve();
+ await p.waitForFunction(()=>document.querySelector("#service-permission input[name=evidence]")?.matches(":enabled"));
+ assert.deepEqual(await editor.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]),
+  ["Keep this newer draft",2,12,"backward"]);
+ assert.ok(await (move?summary:editor).evaluate(el=>el===document.activeElement));
+ assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Standing permission · expired original mutation keeps exact receipt retry at "+width,async t=>{
  const {p,data,handlers,posts}=await learningPage(t,width,"settings",board=>{
   board.grants=[{id:3,action:"service_read",actor:"eng",team:false,members:["eng"],target:board.targets[0].target,

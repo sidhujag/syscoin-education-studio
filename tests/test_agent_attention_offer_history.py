@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from studio import agent_arrival as wire, agent_inference as ai, agent_iterative as loop
-from studio import agent_messages, agent_models, agent_observation_turn as attention, model
+from studio import agent_store, agent_messages, agent_models, agent_observation_turn as attention, model
 from studio.agent import Agent
 from tests.native_work_fixture import NativeMemoryFixture
 
@@ -121,20 +121,131 @@ class AttentionOfferHistory(TestCase):
             saved=tuple(loop._standing(db))
             offer=tuple(db.execute("SELECT * FROM agent_goal_loops").fetchone())
             db.execute("DROP INDEX agent_attention_offer")
-        index="SELECT rootpage FROM sqlite_master WHERE name='agent_attention_offer'"
+            db.execute("DROP INDEX agent_attention_page")
+        index="SELECT name FROM sqlite_master WHERE name IN ('agent_attention_offer','agent_attention_page')"
         with Agent(a.path).store() as db:
-            self.assertIsNone(db.execute(index).fetchone())
+            self.assertEqual(db.execute(index).fetchall(),[])
         with patch.object(agent_models,"complete",side_effect=AssertionError("Unexpected retry")):
             for _ in range(3):
                 reopened=Agent(a.path)
                 self.assertEqual(attention.wake(reopened),"idle")
                 with reopened.store() as db:
-                    self.assertIsNotNone(db.execute(index).fetchone())
+                    self.assertEqual({r[0] for r in db.execute(index)},{"agent_attention_offer","agent_attention_page"})
                     self.assertEqual(tuple(loop._standing(db)),saved)
                     self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM agent_goal_loops")],[offer])
                 self.assertEqual(self.ids(self.measure(reopened)[0]),[])
         self.add(a,[3])
         self.assertEqual(self.ids(self.measure(a)[0]),[[3]])
+
+
+    def signed_add(self,a,signer,ids,*,quiet=False):
+        with a.store() as db:
+            scope=agent_messages._scope(db)
+            device=wire.seed(db)
+        items=[dict(id=i,kind="message",thread="pair:other:worker",sender="other",name="Other",
+                    title="Synthetic",text=f"Observation {i}: Short.",at=123+i) for i in ids]
+        if quiet:
+            for item in items:
+                item.update(kind="handoff",quiet=True)
+        def transport(request):
+            wire._verify(device,b"request",request)
+            self.assertEqual((request["workspace"],request["reference"]),scope[:2])
+            self.assertEqual(request["action"],"events")
+            after=request["data"]["after"]
+            selected=[item for item in items if item["id"]>after]
+            through=selected[-1]["id"] if selected else after
+            cursor=agent_messages.issue_event_cursor(signer,scope[1],scope[2],after,through,selected)
+            return wire._signed(signer,b"reply",dict(request=agent_store.digest(request),id=1,
+                state="placed",member=scope[2],result=dict(events=selected,cursor=cursor,more=False)))
+        self.assertEqual(agent_messages.catch_up(a,transport),"caught_up")
+
+    def measure_plan(self,a):
+        with a.store() as db:
+            saved=loop._standing(db)
+            config=json.loads(saved["config"])
+            before=db.total_changes
+            ticks=[]
+            db.execute("PRAGMA query_only=ON")
+            db.set_progress_handler(lambda:ticks.append(1) or 0,100)
+            try:
+                allocation=attention._plan(db,a,config["route"],config["routes"][config["route"]],automatic=True)
+            finally:
+                db.set_progress_handler(None,0)
+            self.assertEqual(db.total_changes,before)
+            return allocation,len(ticks)
+
+    def test_signed_pending_page_planning_skips_settled_loop_history(self):
+        for dense in (False,True):
+            with self.subTest(dense=dense):
+                a=self.worker()
+                signer=Ed25519PrivateKey.generate()
+                with a.store(write=True) as db:
+                    db.execute("UPDATE arrival_link SET workspace=?",(wire._public(signer),))
+                goal=a.goal("Ordinary completed check.")
+                self.complete(a,goal=goal)
+                if dense:
+                    self.signed_add(a,signer,[1])
+                    self.assertEqual(attention.wake(a),"ready")
+                    self.complete(a)
+                    with a.store() as db:
+                        goal,=db.execute("""SELECT goal FROM agent_goal_loops
+                            WHERE json_extract(config,'$.local_attention')=1""").fetchone()
+                self.signed_add(a,signer,[2])
+                small,limit=self.measure_plan(a)
+                self.assertEqual(small[0]["count"],1)
+                self.assertEqual([item["source_id"] for item in small[1]["items"]],[2])
+                with a.store(write=True) as db:
+                    self.assertEqual(db.execute("SELECT state FROM goals WHERE id=?",(goal,)).fetchone()[0],"completed")
+                    self.assertEqual(db.execute("SELECT offer FROM agent_goal_loops WHERE goal=?",(goal,)).fetchone()[0],"")
+                    # Retain the actual settled loop shape; exact dense duplicates
+                    # deliberately exercise highly skewed ANALYZE statistics.
+                    columns=[row[1] for row in db.execute("PRAGMA table_info(goals)")]
+                    values=["'archive-'||n" if c=="id" else "g."+c for c in columns]
+                    db.execute("""WITH RECURSIVE h(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM h WHERE n<10000)
+                        INSERT INTO goals("""+",".join(columns)+") SELECT "+",".join(values)+
+                        " FROM h CROSS JOIN goals g WHERE g.id=?",(goal,))
+                    db.execute("""INSERT INTO agent_goal_loops(goal,config,route,effort,offer)
+                        SELECT g.id,l.config,l.route,l.effort,l.offer FROM goals g
+                        CROSS JOIN agent_goal_loops l WHERE g.id GLOB 'archive-*' AND l.goal=?""",(goal,))
+                for analyzed in (False,True):
+                    with self.subTest(dense=dense,analyzed=analyzed):
+                        if analyzed:
+                            with a.store(write=True) as db:
+                                db.execute("ANALYZE")
+                        actual,blocks=self.measure_plan(Agent(a.path))
+                        self.assertEqual(actual,small)
+                        self.assertLessEqual(blocks,limit+50)
+                        print("signed attention plan native VM blocks",dense,analyzed,limit,blocks)
+                with patch.object(agent_models,"complete",side_effect=AssertionError("No model dispatch")) as complete:
+                    self.assertEqual(attention.wake(a),"ready")
+                    self.assertEqual(attention.wake(a),"idle")
+                    self.assertIsNone(self.measure_plan(a)[0])
+                    complete.assert_not_called()
+                with a.store() as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM agent_goal_loops WHERE goal GLOB 'archive-*'").fetchone()[0],10000)
+
+
+    def test_signed_quiet_and_unknown_still_fence_automatic_allocation(self):
+        a=self.worker(paid=True,budget=100000)
+        signer=Ed25519PrivateKey.generate()
+        with a.store(write=True) as db:
+            db.execute("UPDATE arrival_link SET workspace=?",(wire._public(signer),))
+        self.signed_add(a,signer,[1],quiet=True)
+        self.assertIsNone(self.measure_plan(a)[0])
+        self.assertEqual(attention.wake(a),"idle")
+        self.signed_add(a,signer,[2])
+        self.assertEqual(attention.wake(a),"ready")
+        with patch.object(agent_models,"complete",side_effect=model.StepError("Uncertain",uncertain=True)) as complete:
+            self.assertEqual(a.run()["state"],"unknown")
+        complete.assert_called_once()
+        self.signed_add(a,signer,[3])
+        self.assertEqual(self.ids(self.measure(a)[0]),[[3]])
+        with patch.object(agent_models,"complete",side_effect=AssertionError("No retry")) as complete:
+            self.assertIsNone(self.measure_plan(a)[0])
+            self.assertEqual(attention.wake(a),"idle")
+        complete.assert_not_called()
+        with a.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs WHERE state='unknown'").fetchone()[0],1)
 
     def test_current_exposure_and_unspent_split_retain_exact_behavior(self):
         for mode in ("oversized","unknown","paid-failed","unspent"):

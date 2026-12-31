@@ -7011,3 +7011,76 @@ test("Apps chooser raw validation before normalization "+width+" "+mode,async t=
  await rows.first().waitFor();assert.deepEqual(requests.slice(n).map(d=>[d.action,d.query]),[["catalog","release"]]);
  assert.equal(await draft.inputValue(),"Keep this draft.");assert.deepEqual(writes,[]);
 });
+
+for(const width of [320,1180])test("Apps picker native IME does not query a paused composition "+width,async t=>{
+  if(browser.browserType().name()!=="chromium"){t.skip("Chromium CDP native IME required");return;}
+  const {p,dm,writes,requests,app,state}=await mount(t,{width,height:640});await dm();
+  const draft=p.locator("#draft"),menu=p.locator(".apps-chooser");
+  await draft.fill("Keep this draft.");await p.locator("#send .apps-add").click();
+  const rows=menu.locator(".apps-result"),search=menu.getByRole("searchbox");
+  await rows.first().waitFor();await search.focus();
+  await search.evaluate(e=>{window.imeTrace=[];for(const type of ["compositionstart","compositionend","input","keydown"])
+    e.addEventListener(type,event=>imeTrace.push({type,event:event.key||event.data||"",value:e.value,trusted:event.isTrusted,composing:event.isComposing,keyCode:event.keyCode}));});
+  const held=Promise.withResolvers(),entered=Promise.withResolvers();
+  state.hook=d=>{
+    if(d.action!=="catalog")return null;
+    if(width===1180&&d.query==="stale"){entered.resolve();return held.promise;}
+    return {items:[{...app,name:d.query||app.name}],pins:[],next:null};
+  };
+  if(width===1180){
+    // An already in-flight result must not reappear during the composition.
+    await search.fill("stale");await p.clock.fastForward(160);await entered.promise;await search.selectText();
+    t.after(()=>held.resolve({items:[{...app,name:"Older result"}],pins:[],next:null}));
+  }
+  const cdp=await p.context().newCDPSession(p);t.after(()=>cdp.detach().catch(()=>{}));
+  const before=requests.length,partial="にほ",final="日本";
+  await cdp.send("Input.imeSetComposition",{text:partial,selectionStart:partial.length,selectionEnd:partial.length});
+  assert.equal(await search.inputValue(),partial);
+  if(width===1180)held.resolve({items:[{...app,name:"Older result"}],pins:[],next:null});
+  await p.clock.fastForward(160);await p.waitForTimeout(100);
+  const paused=requests.slice(before),trace=await p.evaluate(()=>imeTrace);
+  console.log("APPS_PICKER_REAL_IME",JSON.stringify({width,partial,paused,trace,rows:await rows.count()}));
+  assert.ok(trace.some(e=>e.type==="input"&&e.trusted&&e.composing),JSON.stringify(trace));
+  assert.deepEqual(paused,[]);assert.equal(await rows.count(),0);
+  await p.keyboard.press("ArrowDown");assert.ok(await search.evaluate(e=>e===document.activeElement));
+  await cdp.send("Input.insertText",{text:final});assert.equal(await search.inputValue(),final);
+  await p.clock.fastForward(160);await rows.first().waitFor();
+  assert.deepEqual(requests.slice(before).map(d=>[d.action,d.query]),[["catalog",final]]);
+  assert.equal(await rows.first().locator("strong").textContent(),final);assert.ok(await search.evaluate(e=>e===document.activeElement));
+  assert.deepEqual(await search.evaluate(e=>[e.selectionStart,e.selectionEnd]),[final.length,final.length]);
+  await p.clock.fastForward(160);assert.equal(requests.length,before+1);
+  await search.press("ArrowDown");assert.ok(await rows.first().evaluate(e=>e===document.activeElement));
+  assert.equal(await draft.inputValue(),"Keep this draft.");assert.deepEqual(writes,[]);
+});
+
+for(const width of [320,1180])for(const order of ["end first","input first"])
+test("Apps picker mounted composition event ordering "+width+" "+order,async t=>{
+  const {p,dm,writes,requests,app,state}=await mount(t,{width,height:640});await dm();
+  const draft=p.locator("#draft"),menu=p.locator(".apps-chooser");await draft.fill("Keep this draft.");
+  await p.locator("#send .apps-add").click();const rows=menu.locator(".apps-result"),search=menu.getByRole("searchbox");
+  await rows.first().waitFor();await search.focus();
+  state.hook=d=>d.action==="catalog"?{items:[{...app,name:d.query||app.name}],pins:[],next:null}:null;
+  const before=requests.length;
+  // WebKit does not expose a native IME automation protocol. This separate
+  // mounted event-order control exercises actual portal listeners, not native IME.
+  await search.evaluate(e=>{
+    e.dispatchEvent(new CompositionEvent("compositionstart",{bubbles:true,data:""}));
+    e.value="にほ";e.dispatchEvent(new InputEvent("input",{bubbles:true,isComposing:true,inputType:"insertCompositionText",data:"にほ"}));
+  });
+  await p.clock.fastForward(160);await p.waitForTimeout(100);
+  console.log("APPS_PICKER_COMPOSITION_EVENTS",JSON.stringify({width,order,paused:requests.slice(before),rows:await rows.count()}));
+  assert.deepEqual(requests.slice(before),[]);assert.equal(await rows.count(),0);
+  await search.evaluate((e,order)=>{
+    e.value="日本";e.setSelectionRange(2,2);
+    const end=()=>e.dispatchEvent(new CompositionEvent("compositionend",{bubbles:true,data:"日本"}));
+    const input=()=>e.dispatchEvent(new InputEvent("input",{bubbles:true,isComposing:false,inputType:"insertText",data:"日本"}));
+    if(order==="end first"){end();input();}else{input();end();}
+  },order);
+  await p.clock.fastForward(160);await rows.first().waitFor();
+  assert.deepEqual(requests.slice(before).map(d=>[d.action,d.query]),[["catalog","日本"]]);
+  assert.equal(await rows.first().locator("strong").textContent(),"日本");
+  assert.ok(await search.evaluate(e=>e===document.activeElement));assert.deepEqual(await search.evaluate(e=>[e.selectionStart,e.selectionEnd]),[2,2]);
+  await p.clock.fastForward(160);assert.equal(requests.length,before+1);
+  await search.press("ArrowDown");assert.ok(await rows.first().evaluate(e=>e===document.activeElement));
+  assert.equal(await draft.inputValue(),"Keep this draft.");assert.deepEqual(writes,[]);
+});

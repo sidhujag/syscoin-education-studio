@@ -25,6 +25,8 @@ const heading=text=>node("h3","ap-title",text);
 // Names and providers need not be unique. Keep the installation visible
 // from selection through review, even when it is the sole search hit.
 export const appSource=a=>line(a.provider,!a.native&&(a.app||a.id));
+// Keep the exact current shared-message identity in both list and reader.
+const sharedEventReference=c=>Number.isSafeInteger(c.event)&&c.event>0?"Message #"+c.event:"";
 // The search API counts Unicode code points. Native maxlength clips UTF-16
 // units and can silently send a different query. Local filters send nothing.
 export function appQueryError(query){
@@ -1065,6 +1067,16 @@ export function createApps(host){
     const focus=document.activeElement;
     v.focus=frame.contains(focus)?focus.dataset.returnKey:null;
     v.destinationScroll=v.focus&&v.kind==="preview"&&focus.matches(".ap-destination")?focus.scrollTop:null;
+    // A short sharing review has an outer viewport as well as its local
+    // destination reader. Save it only for that exact reviewed control.
+    v.previewFrameScroll=v.destinationScroll!=null?frame.scrollTop:null;
+    const reviewed=v.kind==="preview"&&bar.querySelector(".ap-destination")?.dataset.returnKey;
+    // The initial heading or a header command can remain focused while
+    // the user wheels into the preview. Do not confuse that parked focus
+    // with a new header visit.
+    const headerControl=reviewed&&(focus===top.querySelector(".ap-heading")?"heading":focus.dataset.panelControl);
+    v.previewHeaderReader=reviewed&&top.contains(focus)&&headerControl&&frame.scrollTop>0&&!elementPlacement(focus)?.full?
+      {control:headerControl,reviewed,scroll:frame.scrollTop}:null;
     v.detailsOpen=!!v.focus&&focus.matches(".ap-info > summary")&&focus.parentElement.open;
     v.focusVisible=!!v.focus&&!!elementPlacement(focus)?.full;
     v.caret=v.focus&&focus.selectionStart!=null?[focus.selectionStart,focus.selectionEnd,focus.selectionDirection]:null;
@@ -1586,7 +1598,11 @@ export function createApps(host){
     // or a real scroll (even back to the top) supersedes the saved view.
     const returnReader=returning&&document.activeElement?
       watchFocusedReader(document.activeElement,{port:body,current:()=>live(token),relocating:el=>el===movingFocus}):null;
-    if(returnReader&&document.activeElement===title)waitingReaders.set(loading,returnReader);
+    // An overlapping read must not replace the exact parked preview reader
+    // with the temporary loading view while that header still owns it.
+    const savedHeader=v.kind==="preview"&&v.previewHeaderReader,active=document.activeElement;
+    if(returnReader&&(active===title||savedHeader&&top.contains(active)&&active.dataset.panelControl===savedHeader.control))
+      waitingReaders.set(loading,returnReader);
     const render={directory:directory,shared:directory,updates:directory,match:matchPage,app:()=>appPage(v,token,refusal,loading),
       tool:()=>toolPage(v,token,inlineArgs,loading),
       results:history,result:receipt,preview:preview,card:detail,provider:providerPage,managed,install};
@@ -1618,6 +1634,9 @@ export function createApps(host){
         if(section)section.open=true;
         if(v.detailsOpen&&control?.matches(".ap-info > summary"))control.parentElement.open=true;
         const navigation=directoryView(v)?tabs.querySelector(".ap-segments"):null;
+        const parkedHeader=v.previewHeaderReader,active=document.activeElement;
+        if(parkedHeader&&top.contains(active)&&(parkedHeader.control==="heading"?active===title:active.dataset.panelControl===parkedHeader.control)&&
+           bar.querySelector(".ap-destination")?.dataset.returnKey===parkedHeader.reviewed)frame.scrollTop=parkedHeader.scroll;
         // A saved top position includes the tabs, even if they changed parent.
         body.scrollTop=Math.max(0,(v.scroll||0)+(navigation&&v.scroll>0?directoryTabHeight()-(v.directoryTabHeight||0):0));
         if(followRefusal&&!elementPlacement(refusal)?.full)
@@ -1625,6 +1644,7 @@ export function createApps(host){
         if(control&&document.activeElement===title){
           // Focus starts a new reader. Restore its own pane first, and
           // never carry a pinned offset into an inline form action.
+          if(v.previewFrameScroll!=null&&control.matches(".ap-destination"))frame.scrollTop=v.previewFrameScroll;
           if(v.footerScroll!=null&&bar.parentElement===frame&&bar.contains(control))bar.scrollTop=v.footerScroll;
           // A resized pane or reordered results can move a visible control
           // past its old offset. Keep a deliberately offscreen focus parked.
@@ -2029,7 +2049,7 @@ export function createApps(host){
       item:c=>{
         const kind=c.mode==="interactive"?"Interactive":c.mode==="form"?"Form":c.mode==="live"?"Live":"Snapshot";
         const entry=row(c.summary||c.name,line(c.name,kind,c.author,c.audience),()=>openCard(c),c.name);
-        const source=appSource(c),reference=Number.isSafeInteger(c.event)&&c.event>0?"Message #"+c.event:"";
+        const source=appSource(c),reference=sharedEventReference(c);
         if(source||reference){
           const meta=node("span",source?"ap-kind":"ap-hint",source);
           if(reference){
@@ -2287,12 +2307,23 @@ export function createApps(host){
     if(hit.description&&(kind!=="operation"||hit.description!==hit.name))
       main.append(node("p","ap-reading",hit.description));
     if(kind==="person"&&host.owner&&host.openPerson){
-      if(Array.isArray(hit.evidence)&&hit.evidence.length)main.append(heading("Verified shared work"),...hit.evidence.map(item=>{
-        const entry=row(item.title,line(evidenceLabels[item.status],operatorGroupEvidence(item.checks,item.uses)),
-          ()=>push({kind:"match",title:"Evidence",ref:{kind:item.reference.split(":")[0],id:item.reference,version:item.version}}));
-        entry.dataset.returnKey=JSON.stringify(["evidence",item.reference,item.version]);
-        return entry;
-      }));
+      if(Array.isArray(hit.evidence)&&hit.evidence.length){
+        const rows=hit.evidence.map(item=>({...item,id:item.reference,
+          note:line(evidenceLabels[item.status],operatorGroupEvidence(item.checks,item.uses))}));
+        const marks=identitySuffixes(rows,item=>item.title,item=>"Reference "+item.reference,{
+          labels:(item,mark)=>[[mark,item.title].filter(Boolean).join(" "),[mark,item.title,item.note].filter(Boolean).join(" ")]
+        });
+        main.append(heading("Verified shared work"),...rows.map(item=>{
+          const entry=row(item.title,item.note,
+            ()=>push({kind:"match",title:"Evidence",ref:{kind:item.reference.split(":")[0],id:item.reference,version:item.version}}));
+          entry.dataset.returnKey=JSON.stringify(["evidence",item.reference,item.version]);
+          if(marks.has(item.id)){
+            const marker=node("bdi","ap-kind",marks.get(item.id));marker.dir="ltr";
+            entry.querySelector(".ap-copy").prepend(marker);
+          }
+          return entry;
+        }));
+      }
       const references=button("Published references",()=>push(findView(id)),"ap-link");
       references.dataset.returnKey="published-references";
       main.append(references);
@@ -3175,7 +3206,7 @@ export function createApps(host){
     if(v.blank?view.form!==true:item.state!=="succeeded"||!item.present||item.summary!==view.title||lostDigits(item)){
       main.append(hint("This result is no longer available to share."));return;
     }
-    main.append(div("audience",hint("Share as yourself with"),heading(view.audience)),hint(line(app.name,appSource(app))));
+    main.append(div("audience ap-review-audience",hint("Share as yourself with"),heading(view.audience)),hint(line(app.name,appSource(app))));
     const key=JSON.stringify([app.id,app.revision,source,destination.thread,destination.root]);
     const saved=sends.get(key);
     const previous=!saved&&view.post_id!==v.separate&&view.previous;
@@ -3212,6 +3243,10 @@ export function createApps(host){
     if(v.blank)main.append(heading(view.title),help);
     else main.append(help,resultBody(item));
     bar.append(confirmation,notice);
+    // The pending view had no outer preview scrollport. A current header
+    // control must remain in view when that scrollport becomes available.
+    // The exact matching reviewed destination restores its own offset later.
+    if(top.contains(document.activeElement))frame.scrollTop=0;
     function separate(){
       return button("Review a separate post",()=>{
         if(!live(token))return;
@@ -3431,7 +3466,12 @@ export function createApps(host){
       v.card=c;v.projection=projection;
     }
     if(v.justShared)main.append(div("private",icon("ok"),"Shared in chat"));
-    main.append(hint(line("Shared by "+c.author,c.audience)));
+    const provenance=hint(line("Shared by "+c.author,c.audience)),reference=sharedEventReference(c);
+    if(reference){
+      const marker=node("bdi","",reference);marker.dir="ltr";
+      provenance.append(" · ",marker);
+    }
+    main.append(provenance);
     const slot=div("slot");main.append(slot);
     card(slot,c,true,v);
   }

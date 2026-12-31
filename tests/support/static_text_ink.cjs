@@ -1,6 +1,25 @@
-// Detached ink witness for a wrapped authored suffix on its own line(s).
+// Detached text-only ink witnesses for exact authored glyph regions.
 const assert=require("node:assert/strict");
 const {rasterChange,restoredRaster}=require("./static_raster.cjs");
+async function assertTextInkRegions(page,label,{geometry,original,shot,regions,labelText,positive="Each authored word fragment must paint",negative="A transparent word fragment must not pass the ink witness"}){
+  const suppress=()=>label.evaluate(e=>{const prior=e.style.cssText;e.style.setProperty("-webkit-text-fill-color","transparent","important");return prior;});
+  const restore=prior=>label.evaluate((e,prior)=>e.style.cssText=prior,prior);
+  const ink=async()=>{
+    const before=await shot(),prior=await suppress();
+    try{
+      assert.deepEqual(await geometry(),original);
+      const blank=await shot(),changes=[];
+      for(const region of regions)changes.push(await rasterChange(page,before,blank,region));
+      return changes;
+    }finally{await restore(prior);restoredRaster(await rasterChange(page,before,await shot()));}
+  };
+  const visible=await ink();
+  assert.ok(visible.every(c=>c.sameSize&&!c.alphaChanged&&c.insideChanged>20&&c.insideMaxRGB>32),positive+": "+JSON.stringify({labelText,visible}));
+  // A transparent name retains its native ranges and hit geometry but no glyph ink.
+  const before=await shot(),prior=await suppress();
+  try{const absent=await ink();assert.ok(absent.every(c=>c.sameSize&&!c.alphaChanged&&c.changed===0&&c.maxRGB===0),negative+": "+JSON.stringify(absent));}
+  finally{await restore(prior);restoredRaster(await rasterChange(page,before,await shot()));}
+}
 async function assertWrappedSuffixInk(page,label,suffix){
   const geometry=()=>label.evaluate((e,suffix)=>{
     const n=e.firstChild,start=n.length-suffix.length;
@@ -16,22 +35,7 @@ async function assertWrappedSuffixInk(page,label,suffix){
   const regions=glyphs.map(r=>({left:Math.ceil(r.left)-x,right:Math.floor(r.right)-x,top:Math.ceil(r.top)-y,bottom:Math.floor(r.bottom)-y}));
   assert.ok(regions.every(r=>r.right>r.left&&r.bottom>r.top),JSON.stringify(regions));
   const shot=()=>page.screenshot({clip,scale:"css",animations:"disabled"});
-  const suppress=()=>label.evaluate(e=>{const prior=e.style.cssText;e.style.setProperty("-webkit-text-fill-color","transparent","important");return prior;});
-  const restore=prior=>label.evaluate((e,prior)=>e.style.cssText=prior,prior);
-  const ink=async()=>{
-    const before=await shot(),prior=await suppress();
-    try{
-      assert.deepEqual(await geometry(),original);
-      const blank=await shot(),changes=[];
-      for(const region of regions)changes.push(await rasterChange(page,before,blank,region));
-      return changes;
-    }finally{await restore(prior);restoredRaster(await rasterChange(page,before,await shot()));}
-  };
-  const visible=await ink();
-  assert.ok(visible.every(c=>c.sameSize&&!c.alphaChanged&&c.insideChanged>20&&c.insideMaxRGB>32),"Each authored suffix glyph must paint: "+JSON.stringify({suffix,visible}));
-  // A transparent name retains its native ranges and hit geometry but no glyph ink.
-  const before=await shot(),prior=await suppress();
-  try{const absent=await ink();assert.ok(absent.every(c=>c.sameSize&&!c.alphaChanged&&c.changed===0&&c.maxRGB===0),"A transparent suffix must not pass the ink witness: "+JSON.stringify(absent));}
-  finally{await restore(prior);restoredRaster(await rasterChange(page,before,await shot()));}
+  await assertTextInkRegions(page,label,{geometry,original,shot,regions,labelText:suffix,
+    positive:"Each authored suffix glyph must paint",negative:"A transparent suffix must not pass the ink witness"});
 }
-module.exports={assertWrappedSuffixInk};
+module.exports={assertTextInkRegions,assertWrappedSuffixInk};

@@ -2,6 +2,7 @@
 // filter, read, activation or application runtime is mounted.
 const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict");
 const {before,after,test}=require("node:test"),{chromium}=require("playwright-core");
+const {assertTextInkRegions}=require("./support/static_text_ink.cjs");
 const portal=path.resolve(__dirname,"../portal"),css=fs.readFileSync(path.join(portal,"style.css"),"utf8");
 const source=fs.readFileSync(path.join(portal,"worklog.js"),"utf8"),markup=fs.readFileSync(path.join(portal,"index.html"),"utf8");
 assert.match(source,/const row=node\("div","task-nav"\);\s*if\(page.parent[\s\S]*?if\(caption\)row.append\(node\("strong","",caption\)\);\s*row.append\(action\("Refresh"/);
@@ -10,6 +11,29 @@ assert.match(markup,/<details class="learn learn-item" id="task-directory" data-
 const cases=[];
 for(const [width,height,scale,coarse] of [[320,340,1,true],[320,340,2,true],[320,340,3,true],[390,340,2,true],[390,340,3,true],[568,300,1,true],[568,300,3,true],[1180,760,1,false]])for(const caption of ["All tasks","Tasks with Alexandra"])cases.push({width,height,scale,coarse,caption});
 cases.push({width:320,height:340,scale:3,coarse:true,caption:"Tasks with Alexandriamariaveronicasalvador",long:true});
+// A long heading can exceed the reader aperture. Measure each real wrapped
+// word fragment in the viewport, not an offscreen whole-element screenshot.
+async function assertWordInk(p,label){
+ const fragments=await label.evaluate(e=>{
+  const n=e.firstChild,q=new Range();
+  return [...n.data.matchAll(/\S+/gu)].flatMap(m=>{q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);return [...q.getClientRects()].filter(r=>r.width&&r.height).map((_,part)=>({start:m.index,end:m.index+m[0].length,part}));});
+ });
+ assert.ok(fragments.length>0);
+ for(const fragment of fragments){
+  await label.evaluate((e,f)=>{const n=e.firstChild,q=new Range();q.setStart(n,f.start);q.setEnd(n,f.end);const r=[...q.getClientRects()].filter(r=>r.width&&r.height)[f.part];scrollBy({top:r.top+r.height/2-innerHeight/2,behavior:"instant"});},fragment);
+  const geometry=()=>label.evaluate((e,f)=>{
+   const n=e.firstChild,q=new Range();q.setStart(n,f.start);q.setEnd(n,f.end);const r=[...q.getClientRects()].filter(r=>r.width&&r.height)[f.part],b=e.getBoundingClientRect();
+   return {text:n.data,word:n.data.slice(f.start,f.end),box:b.toJSON(),fragment:r.toJSON(),scroll:[scrollX,scrollY],viewport:[innerWidth,innerHeight],
+    full:r.left>=Math.max(0,b.left)-.6&&r.right<=Math.min(innerWidth,b.right)+.6&&r.top>=-.6&&r.bottom<=innerHeight+.6,
+    hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};
+  },fragment);
+  const original=await geometry(),r=original.fragment;assert.ok(original.full&&original.hit,JSON.stringify(original));
+  const x=Math.ceil(r.left),y=Math.ceil(r.top),right=Math.floor(r.right),bottom=Math.floor(r.bottom),clip={x,y,width:right-x,height:bottom-y};
+  assert.ok(clip.width>0&&clip.height>0&&x>=0&&y>=0&&right<=original.viewport[0]&&bottom<=original.viewport[1],JSON.stringify(original));
+  const shot=()=>p.screenshot({clip,scale:"css",animations:"disabled"});
+  await assertTextInkRegions(p,label,{geometry,original,shot,regions:[{left:0,top:0,right:clip.width,bottom:clip.height}],labelText:original.word});
+ }
+}
 let browser;before(async()=>browser=await chromium.launch({executablePath:process.env.CHROME_PATH}));after(()=>browser?.close());
 for(const scenario of cases)for(const dir of ["ltr","rtl"])test("Tasks list heading · "+[scenario.width,scenario.scale,scenario.caption,dir].join(" "),async t=>{
  const {width,height,scale,coarse,caption,long}=scenario;
@@ -46,6 +70,15 @@ for(const scenario of cases)for(const dir of ["ltr","rtl"])test("Tasks list head
  if(!long&&!broken(result.previous).length)assert.deepEqual(result.current.geometry,result.previous.geometry);
  if(long)assert.ok(result.current.words.some(w=>w.natural>result.current.geometry.row[2]&&w.lines>1));
  assert.equal(await p.locator(".task-nav>strong").textContent(),caption);
+ // Focal enlarged ordinary, landscape and overlong cases. Neither heading
+ // geometry nor the Refresh target proves the other label's actual glyph ink.
+ if(width===320&&scale===3&&(caption==="All tasks"||long)||width===568&&scale===3&&caption==="Tasks with Alexandra"){
+  const reader=await p.evaluate(()=>[scrollX,scrollY]);
+  try{await assertWordInk(p,p.locator(".task-nav>strong"));await assertWordInk(p,p.locator(".task-nav>button"));}
+  finally{await p.evaluate(([x,y])=>scrollTo({left:x,top:y,behavior:"instant"}),reader);}
+  assert.deepEqual(await p.evaluate(()=>[scrollX,scrollY]),reader);
+ }
+
  const refresh=p.getByRole("button",{name:"Refresh",exact:true});assert.equal(await refresh.count(),1);
  await p.keyboard.press("Tab");assert.ok(await p.locator("#task-directory>summary").evaluate(e=>e===document.activeElement));await p.keyboard.press("Tab");
  assert.ok(await refresh.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));

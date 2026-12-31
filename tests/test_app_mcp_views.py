@@ -21,6 +21,13 @@ PIN = dict(uri=URI, sha256=hashlib.sha256(HTML.encode()).hexdigest())
 
 
 class Config(unittest.TestCase):
+    def test_parcel_planner_example_pins_its_exact_view(self):
+        sample = Path(__file__).resolve().parents[1] / "ops/apps/parcel-planner"
+        example = (sample / "README.md").read_text(encoding="utf-8").split("```json", 1)[1].split("```", 1)[0]
+        views = app_mcp.view_map(json.loads(example)["server"])
+        self.assertEqual(views["compare_parcels"], dict(uri="ui://parcel-planner/compare",
+            sha256=hashlib.sha256((sample / "view.html").read_bytes()).hexdigest()))
+
     def test_opt_in_is_static_and_preflight_has_no_side_effects(self):
         server = dict(command=["HIDDEN"])
         self.assertEqual(app_mcp.view_map(server), {})

@@ -533,7 +533,7 @@ class Agent:
             if decision:
                 history["decision"] = dict(route=decision["route"], effort=decision["effort"])
             db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)", (goal, row["step"], "failed",
-                       encode(row["reason"]), encode(history), agent_local.now()))
+                       encode(receipt["reason"]), encode(history), agent_local.now()))
             db.execute("UPDATE goals SET step=step+1,state=?,reason='' WHERE id=?",
                        ("decision_retry" if decision else "ready", goal))
             return dict(goal=goal, state="ready", **agent_local.route_notice(db, self.actor, goal))

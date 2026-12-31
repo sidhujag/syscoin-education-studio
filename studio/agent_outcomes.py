@@ -263,9 +263,13 @@ def _failed(db, actor, goal, root, state):
         return True
     if state not in ("failed", "help"):
         return False
-    latest = db.execute("""SELECT root FROM agent_model_steps WHERE actor=? AND goal=?
-        AND task!='tool' ORDER BY rowid DESC LIMIT 1""", (actor, goal)).fetchone()
-    return bool(latest and latest[0] == root)
+    # A new call can share a step with a failed decision. Require its own
+    # failure (including a tool or summary), or completed work needing help.
+    latest = db.execute("""SELECT s.root,u.state FROM agent_model_steps s
+        JOIN org_cost_usage u USING(actor,usage_ref)
+        WHERE s.actor=? AND s.goal=? ORDER BY s.rowid DESC LIMIT 1""", (actor, goal)).fetchone()
+    return bool(latest and latest[0] == root and
+                (latest[1] == "failed" or state == "help" and latest[1] == "completed"))
 
 
 def _worker(db, actor, row, now):

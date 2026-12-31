@@ -8,7 +8,7 @@ from studio.pg_org import Database
 from tests import test_peer_exact_branch as exact, test_peer_records as records
 from tests.test_agent_peer_tools import echo
 from tests.native_pg_metrics import advance_fixture_identity, index_exists, plan_blocks, trace_statements
-from tests.native_pg_fixture import reopen_workspace
+from tests.native_pg_fixture import reopen_workspace, without_index
 
 INDEX = "org_peer_pending_review_roots"
 
@@ -95,16 +95,13 @@ class ReviewRootsArchiveScale(TestCase):
             db.execute("ANALYZE org_peer_entries")
         indexed,blocks=inspect("large_fresh",bounded=True)
         self.assertEqual(indexed,expected)
-        with p.db() as db:
-            db.execute(f"DROP INDEX {INDEX}")
-        old,old_blocks=inspect("large_without_index")
-        self.assertEqual(old,expected)
-        for who in blocks:
-            self.assertGreater(old_blocks[who],4*blocks[who],(who,blocks,old_blocks))
-        with store.database(p.path) as db:
-            self.assertFalse(index_exists(db,INDEX))
-        # A cold worker of the current native format repairs only its missing
-        # read index; no logical coordination records or revision change.
+        with without_index(p.path, INDEX):
+            old,old_blocks=inspect("large_without_index")
+            self.assertEqual(old,expected)
+            for who in blocks:
+                self.assertGreater(old_blocks[who],4*blocks[who],(who,blocks,old_blocks))
+            with store.database(p.path) as db:
+                self.assertFalse(index_exists(db,INDEX))
         revision=p.path.revision()
         reopened=reopen_workspace(self,p.path)
         self.assertEqual(reopened.revision(),revision)
@@ -112,7 +109,7 @@ class ReviewRootsArchiveScale(TestCase):
         with store.database(reopened) as db:
             self.assertTrue(index_exists(db,INDEX))
             oid=db.execute("SELECT to_regclass(%s)::oid",(INDEX,)).fetchone()[0]
-        self.assertEqual(inspect("cold_repaired",reopened,bounded=True)[0],expected)
+        self.assertEqual(inspect("cold_indexed",reopened,bounded=True)[0],expected)
         with trace_statements() as trace:
             again=reopen_workspace(self,reopened)
         self.assertFalse(any("CREATE INDEX" in q and INDEX in q for q in trace))

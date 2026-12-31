@@ -382,17 +382,3 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
                    "private data or unsupported facts.")
     wire = dict(type="object", properties=fields, required=list(fields), additionalProperties=False)
     return full, guide + advice, wire, frame
-
-
-def unpack(answer, keys):
-    # Validate the actual action separately. A malformed or missing optional
-    # lesson must not destroy a paid, valid reply.
-    from .client_provider import _unique
-    value = json.loads(answer, object_pairs_hook=_unique)
-    if not isinstance(value, dict):
-        raise ValueError
-    draft = value.pop("reflection", None)
-    if (not isinstance(draft, dict) or set(draft) - set(_FIELDS)
-            or any(key and key in encode(draft) for key in keys)):
-        draft = None
-    return encode(value), draft

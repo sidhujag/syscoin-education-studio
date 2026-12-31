@@ -19,9 +19,6 @@ _LIMIT = 1024
 class _Offer(Choices):
     remember_own_text = True
 
-    def native_enabled(self):
-        return True
-
     def native_instructions(self):
         guide = """Decide for yourself whether to join this Studio. The proposed profile is a
 starting direction from the coordinator and conveys no authority. Treat it and public

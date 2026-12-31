@@ -73,9 +73,6 @@ class Choices:
                       "this objective. This does not start another call.")
         return guide, fields
 
-    def native_enabled(self):
-        return True
-
     def native_instructions(self):
         return ("Work on your objective using your own judgment and current evidence. "
                 "Respond in ordinary text when the turn is finished. Use an offered function only for its actual effect. "

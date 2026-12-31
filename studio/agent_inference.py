@@ -934,8 +934,6 @@ def _conversation(offer, instructions):
 
 
 def _personal_contract(offer):
-    if not offer.native_enabled():
-        raise ValueError("Choose a native decision adapter.")
     guide=offer.native_instructions()
     if getattr(offer,"task_actions",()):
         guide+=(" Your ordinary text stays local and does not update the assignment. "

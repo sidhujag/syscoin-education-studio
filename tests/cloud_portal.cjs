@@ -36422,11 +36422,50 @@ for(const width of [320,1180])for(const mode of ["direct","channel","changed cha
   assert.deepEqual(posts,[]);
 });
 
+// A page correction during a wheel gesture can discard the remaining travel.
+// Resolve on real motion and check the same visible target after scrollend.
+for(const [width,height] of [[390,286],[1180,340]])for(const delta of [-90,90])for(const failed of [false,true])
+test("Independent CPU · moving reader "+[width,delta,failed?"failure":"success"].join(" "),async t=>{
+  const f=await independentCPU(t,{width,existing:true,wheel:true}),{p,box,team,inspection,posts}=f;
+  await p.setViewportSize({width,height});
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>pending.resolve({...team,inspection}));
+  f.submit=()=>{started.resolve();return pending.promise;};
+  await box.getByText("Inspect #41",{exact:true}).focus();
+  await p.keyboard.press("Enter");await started.promise;
+  const next=p.locator("#meet-toggle");
+  await next.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+  await p.mouse.move(8,Math.floor(height/2));
+  await p.exposeFunction("deliverInspection",()=>{pending.resolve(failed?{status:503,error:"Unavailable"}:{...team,inspection});});
+  const start=await next.evaluate((el,delta)=>{
+    const rect=el.getBoundingClientRect(),initial=scrollY;
+    const observed=window.inspectionGesture={};
+    window.addEventListener("wheel",e=>{if(e.isTrusted)observed.wheel=e.deltaY;},{passive:true});
+    document.addEventListener("scroll",e=>{
+      if(e.isTrusted&&observed.wheel===delta&&!observed.travel&&Math.sign(scrollY-initial)===Math.sign(delta)){
+        observed.travel=scrollY-initial;
+        observed.edge=document.getElementById("assembly").getBoundingClientRect().bottom;
+        window.deliverInspection();
+      }
+    },{passive:true});
+    document.addEventListener("scrollend",e=>{if(e.isTrusted&&observed.travel)observed.ended=true;});
+    return {top:rect.top,x:rect.left+rect.width/2,y:rect.top+rect.height/2};
+  },delta);
+  await p.mouse.wheel(0,delta);
+  if(failed)await p.locator("#assembly-message:has-text('No confirmation')").waitFor();
+  else await p.locator("#peer-inspection").getByText("Signed request").waitFor();
+  await p.waitForFunction(()=>inspectionGesture.ended);
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const end=await next.evaluate((el,{x,y})=>({top:el.getBoundingClientRect().top,
+    hit:el.contains(document.elementFromPoint(x,y)),...inspectionGesture}),{x:start.x,y:start.y-delta});
+  assert.ok(end.edge<=0&&end.hit&&Math.abs(end.top-start.top+delta)<1,JSON.stringify({start,end}));
+  assert.deepEqual(posts,[{op:"assembly",body:{action:"compute_inspect",id:41,batch:team.batch}}]);
+});
+
 // The explicitly opened signed CPU receipt may take time. A real reader
 // excursion still owns the viewport after returning to its parked offset.
 for(const width of [320,1180])for(const mode of [
   "stationary","wheel return","raw return","wheel away","wheel small return","stationary rotate","wheel return rotate","raw return rotate",
-  "newer focus","key away","touch away","failure stationary","failure wheel return","failure raw return","changed wheel return"
+  "read below","failure below","changed below","newer focus","key away","touch away","failure stationary","failure wheel return","failure raw return","changed wheel return"
 ])test("Independent CPU · held inspection reader context "+width+" "+mode,async t=>{
   const f=await independentCPU(t,{width,existing:true,wheel:mode.includes("wheel")}),{p,box,team,inspection,server,posts,reads}=f;
   await p.setViewportSize({width,height:340});
@@ -36443,7 +36482,11 @@ for(const width of [320,1180])for(const mode of [
   });
   const before=await geo();assert.ok(before.focus==="inspect"&&before.inspect.full);
   await p.keyboard.press("Enter");await started.promise;const parked=await geo();
-  if(mode.includes("wheel")){
+  const next=p.locator("#meet-toggle");
+  if(mode.endsWith(" below")){
+    await next.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+    await p.waitForFunction(()=>document.getElementById("peer-compute").getBoundingClientRect().bottom<=0);
+  }else if(mode.includes("wheel")){
     const distance=mode.includes("small")?12:140;
     await p.mouse.move(10,170);
     await p.evaluate(()=>{
@@ -36502,6 +36545,14 @@ for(const width of [320,1180])for(const mode of [
     await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   }
   const rotated=await geo(),count=reads.filter(r=>r==="assembly").length;
+  // After reflow, the old Inspect control can be entirely above the screen.
+  // Measure what is actually visible below the panel, including the hit point.
+  const below=mode.endsWith(" below")||mode.includes("return rotate")&&rotated.inspect.bottom<=0;
+  const reading=below&&await next.evaluate(el=>{
+    const r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+    return {top:r.top,x,y,hit:el.contains(document.elementFromPoint(x,y))};
+  });
+  if(below)assert.ok(reading.hit,JSON.stringify({reading,rotated}));
   const failed=mode.startsWith("failure"),changed=mode.startsWith("changed");
   if(changed)server.revision++;
   pending.resolve(failed?{status:503,error:"Unavailable"}:{...team,inspection});
@@ -36532,8 +36583,24 @@ for(const width of [320,1180])for(const mode of [
     assert.equal(after.inspect,null);assert.equal(after.detail,null);
     assert.equal(await inspect.count(),0);assert.equal(await detail.count(),0);
     assert.doesNotMatch(await p.locator("#assembly").textContent(),/worker-signature|print\(42\)/);
-  }else if(mode==="stationary"||mode==="stationary rotate"&&width===1180)assert.ok(reveals.includes("peer-inspection"));
-  else{
+  }else if(mode==="stationary"||mode==="stationary rotate"&&!rotated.inspect.full){
+    assert.deepEqual(reveals,["peer-inspection"]);
+    assert.ok(await detail.locator("h3").evaluate(el=>{
+      const r=el.getBoundingClientRect();
+      return r.height>0&&r.top>=0&&r.bottom<=innerHeight;
+    }),JSON.stringify(after));
+  }else if(below){
+    assert.deepEqual(reveals,[]);
+    const verify=async()=>{
+      const current=await next.evaluate((el,{x,y})=>({
+        top:el.getBoundingClientRect().top,hit:el.contains(document.elementFromPoint(x,y))
+      }),reading);
+      assert.ok(current.hit&&Math.abs(current.top-reading.top)<1,JSON.stringify({reading,current}));
+    };
+    await verify();
+    await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    await verify();
+  }else{
     assert.deepEqual(reveals,[]);
     // Returning feedback removes its busy line above the selected job.
     // The stable retained Inspect marker, not raw scrollY, proves the

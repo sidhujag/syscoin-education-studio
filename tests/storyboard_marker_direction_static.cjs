@@ -19,11 +19,12 @@ for(const width of [320,1180])for(const scale of [1,2])for(const dir of ["ltr","
     const r=list.getBoundingClientRect(),l=row.getBoundingClientRect(),rtl=dir==="rtl";
     const start=rtl?r.right-l.right:l.left-r.left,end=rtl?l.left-r.left:r.right-l.right;
     const left=Math.ceil(rtl?l.right:r.left),right=Math.floor(rtl?r.right:l.left);
-    return {start,end,expected:1.4*parseFloat(getComputedStyle(root).fontSize),
+    return {markerType:getComputedStyle(row).listStyleType,markerContent:getComputedStyle(row,"::marker").content,start,end,expected:1.4*parseFloat(getComputedStyle(root).fontSize),
       full:r.left>=0&&r.right<=innerWidth&&document.documentElement.scrollWidth<=innerWidth+1,
       text:row.querySelector("p").textContent,clip:{x:left,y:Math.floor(l.top),width:right-left,height:Math.ceil(l.bottom)-Math.floor(l.top)}};
   },{scale,dir});
   assert.ok(geometry.full&&Math.abs(geometry.start-geometry.expected)<=1&&Math.abs(geometry.end)<=1,JSON.stringify(geometry));
+  assert.equal(geometry.markerType,"decimal");assert.equal(geometry.markerContent,"normal");
   assert.equal(geometry.text,"Fictional caption for a local example.");
   const shot=()=>p.screenshot({clip:geometry.clip,scale:"css",animations:"disabled"});
   const painted=await shot();

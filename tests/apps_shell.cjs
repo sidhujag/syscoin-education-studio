@@ -5637,6 +5637,53 @@ test("App settings · pending access update preserves reading position · "+mode
   assert.ok(!requests.some(b=>["call","share","vote","respond","preferences"].includes(b.action)));
 });
 
+for(const pinned of [false,true])for(const reply of ["confirmed","lost","refused"])
+test("Shared snapshot · overlapping "+(pinned?"Unpin":"Pin")+" · "+reply,async t=>{
+  const {p,app,card,history,state,dm,writes}=await mount(t,{width:320,height:740});
+  Object.assign(app,{pinned,preference_stamp:"reviewed"});
+  for(const key of ["choice","choices","counts"])delete card[key];
+  Object.assign(card,{mode:"snapshot",summary:"Build passed.",data:{checks:24}});
+  const earlier=history.at(-3);
+  Object.assign(earlier,{body:history.at(-1).body,app_card:{...card,event:earlier.id,stamp:"earlier"}});
+  const saves=[],save=Promise.withResolvers(),old=Promise.withResolvers();
+  t.after(()=>{save.resolve();old.resolve();});
+  await dm();await p.locator("#send .apps-add").press("Enter");
+  await p.locator(".apps-chooser .apps-result").first().waitFor();
+  await p.locator(".apps-chooser .apps-shared").press("Enter");
+  const panel=p.locator(".apps-host"),row=id=>panel.locator('.ap-row[data-return-key="'+id+'"]');
+  const command=on=>on?"Unpin app":"Pin app";
+  await row(card.event).press("Enter");
+  await p.route("**/api/studio?op=apps",async route=>{
+    const d=route.request().postDataJSON();
+    if(d.action!=="preferences")return route.fallback();
+    saves.push(d);await save.promise;
+    if(reply!=="refused")app.pinned=d.pinned;
+    return route.fulfill(reply==="confirmed"?{json:{item:app}}:{status:503,json:{error:"Reply unavailable."}});
+  });
+  await button(panel,command(pinned)).press("Enter");
+  await panel.locator(".ap-top .ap-setting-status").filter({hasText:/Saving/}).waitFor();
+  await button(panel,"Back").click();await row(earlier.id).waitFor();
+
+  // Capture the next post's first catalog before the save. Return it last.
+  const page=structuredClone({items:[app],pins:pinned?[app]:[],next:null});
+  state.hook=async d=>{
+    if(d.action!=="catalog"||d.query!==app.id)return;
+    state.hook=null;await old.promise;return page;
+  };
+  const catalog=r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action==="catalog";
+  const start=p.waitForRequest(r=>catalog(r)&&r.postDataJSON().query===app.id);
+  await row(earlier.id).press("Enter");await start;
+  const expected=reply==="refused"?pinned:!pinned;
+  const fresh=p.waitForResponse(r=>catalog(r.request()));save.resolve();
+  assert.deepEqual((await (await fresh).json()).pins.map(item=>item.id),expected?[app.id]:[]);
+  old.resolve();
+  const pin=panel.locator(".ap-top .ap-pin:enabled");await pin.waitFor();
+  assert.equal(await pin.getAttribute("aria-label"),command(expected));
+  assert.equal(await panel.locator('[data-app-full="true"][data-app-event="'+earlier.id+'"]').count(),1);
+  assert.deepEqual(saves,[{action:"preferences",app:app.id,revision:app.revision,preference_stamp:app.preference_stamp,pinned:!pinned}]);
+  assert.deepEqual(writes,[]);
+});
+
 for(const [width,pinned] of [[320,false],[1180,true]])for(const saved of [true,false])
 test("Shared snapshot · lost "+(pinned?"Unpin":"Pin")+" reply · "+(saved?"saved":"retry")+" · "+width,async t=>{
   const {p,app,card,dm,requests,writes}=await mount(t,{width,height:740});

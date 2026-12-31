@@ -2488,6 +2488,10 @@ export function createApps(host){
     const token=serial,entry=session;
     if(!live(token)||control.disabled)return;
     const view=current(),{observed,fromCard}=view;
+    // An opening shared post names its app before it has a Pin control.
+    const invalidateLookup=()=>{
+      if(currentApp()?.id===app.id||current()?.card?.app===app.id)settingsChange++;
+    };
     const grant=preferenceKey(app);
     // An explicit Enable from a current Off view begins a new local input
     // lifetime. Neither the old draft nor an older Disable receipt owns it.
@@ -2536,7 +2540,7 @@ export function createApps(host){
       if(entry!==session)return;
       if(values.enabled===true&&item.id===app.id&&item.revision===app.revision&&item.enabled===true&&
          inputLifetime&&preferenceGrants.get(grant)===inputLifetime)inputLifetime.accepted=true;
-      settingsChange++;
+      invalidateLookup();
       if("enabled" in values)host.changed?.(null);
       const reconcile=!live(token)||observed!==current().observed;
       if(reconcile&&currentApp()?.id===app.id)await currentAccess(token,true);
@@ -2563,6 +2567,7 @@ export function createApps(host){
       }
     }catch(e){
       if(entry!==session)return;
+      if(!definite(e)||e?.status===409)invalidateLookup();
       // Another session may already have enabled this app, or this post
       // may have lost its grant. Read both again without repeating the save.
       if(fromCard&&values.enabled&&e?.status===409&&live(token)){
@@ -3665,10 +3670,17 @@ export function createApps(host){
     if(c.mode==="form"?!c.can_fill:c.data==null&&!c.choices)return;
     // A focused result can be pinned directly. Read permitted catalog
     // metadata only here. Rendering the timeline never visits an app.
-    let app;
-    try{app=await lookup(c.app);}
-    catch(e){if(live(token))main.append(hint(message(e)));return;}
-    if(!live(token)||app.revision!==c.revision||!app.enabled||!app.permissions.invoke)return;
+    let app,before;
+    try{
+      // Back can open another post while a preference is saving. As in
+      // checkAccess, settle from a current read before exposing the action.
+      do{
+        before=settingsChange;
+        app=await lookup(c.app);
+        if(!relevant())return;
+      }while(before!==settingsChange);
+    }catch(e){if(live(token))main.append(hint(message(e)));return;}
+    if(app.revision!==c.revision||!app.enabled||!app.permissions.invoke)return;
     v.pinApp=app;
     pinControl(app);
     if(c.mode==="form"){

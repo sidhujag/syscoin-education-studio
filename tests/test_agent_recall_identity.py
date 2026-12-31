@@ -743,6 +743,32 @@ class ConversationIdentity(TestCase):
                  next(row["id"] for row in self.exact.values() if row["id"].startswith(f"studio_chat:{original['id']}:")),
                  original["thread"],text) for event,original,text in cases]
 
+    def test_sparse_progress_lookup_checks_the_matching_receipt(self):
+        a=self.agent
+        a.memory(enabled=True)
+        a.consume_observations(list(self.exact),retain=False)
+        with a.store(write=True) as db:
+            agent_inference.grant(db,a.actor,route=practice.ROUTE,payer="own",calls=8,private=True)
+        a.continuation(dict(route=practice.ROUTE,effort="low",steps=2,budget_micros=0))
+        keys=[]
+        for i in range(8):
+            goal=a.goal("Check Málaga." if i==0 else f"Review delivery {i}.")
+            turn=agent_models.NativeTurn("Checked café/42." if i==0 else "Pending.",dict(id="wait",
+                name="work_tool",arguments=dict(choice="pause",text="Resume later.",next="keep")))
+            with patch.object(agent_models,"complete",return_value=(turn,(30,8))):
+                self.assertEqual(a.run(goal=goal)["state"],"ready")
+            keys.append(recall.work_observation_id(goal,0))
+        with a.store() as db:
+            for query in ("malaga","cafe/42"):
+                with patch.object(recall,"_work_response",wraps=recall._work_response) as check:
+                    page=recall.model_page(db,a,dict(query=query,cursor="",open=[]))
+                self.assertEqual([row["id"] for row in page["items"]],keys[:1])
+                self.assertEqual(check.call_count,1)
+            first=recall.model_page(db,a,dict(query="Review",cursor="",open=[]))
+            last=recall.model_page(db,a,dict(query="Review",cursor=first["cursor"],open=[]))
+            self.assertEqual([row["id"] for row in first["items"]+last["items"]],keys[:0:-1])
+        self.assertEqual([row["id"] for row in Agent(a.path).history("Café/42")["personal"]["items"]],keys[:1])
+
     def test_model_history_validates_only_competitive_decisions(self):
         a=self.agent
         a.memory(enabled=True)

@@ -584,7 +584,7 @@ function requiredInputs(schema){
 }
 function operationForm(app,tool,draft,submit,choice,interaction,members){
   const schema=tool.inputSchema||{},keys=requiredInputs(schema),required=new Set(keys||[]);
-  const form=node("form","ap-form"),controls=[];
+  const form=node("form","ap-form"),controls=[],captions=[];
   form.autocomplete="off";form.onsubmit=e=>e.preventDefault();
   form.append(heading(tool.title||label(tool.name)));
   if(choice)form.append(selectedTarget(choice));
@@ -600,7 +600,11 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
     const title=s?.title||label(key);
     if(!entry){
       if(needed)supported=false;
-      else form.append(hint(title+" is optional and will be omitted."));
+      else{
+        const notice=hint(""),caption=document.createTextNode(title);
+        notice.append(caption," is optional and will be omitted.");
+        form.append(notice);captions.push({id:key,caption,title:caption.data});
+      }
       continue;
     }
     // Even an empty title owns a text node. Replacing it must never remove
@@ -632,21 +636,25 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
     wrap.append(input);
     if(entry.exactChoice)wrap.append(entry.exactChoice);
     if(s.description)wrap.append(node("small","ap-detail",s.description));
-    form.append(wrap);if(picker)form.append(picker.selected,picker.list);controls.push({id:key,entry,caption,title:input.ariaLabel});
+    form.append(wrap);if(picker)form.append(picker.selected,picker.list);
+    const control={id:key,entry,caption,title:input.ariaLabel};
+    controls.push(control);captions.push(control);
   }
   // Provider and signed-response field titles are not argument keys.
   // Retain the authored title unless a visible collision requires the
-  // exact schema key in both the rendered label and AX name.
+  // exact schema key in both the rendered label and AX name. Omitted
+  // optional fields are also shown, so distinguish their captions from
+  // editable fields without adding them to the actual control list.
   {
-    const keys=exactKeyLabels(controls.map(field=>field.id));
-    const marks=identitySuffixes(controls,field=>field.title,field=>keys.get(field.id));
-    for(const {id,entry,caption,title} of controls){
+    const keys=exactKeyLabels(captions.map(field=>field.id));
+    const marks=identitySuffixes(captions,field=>field.title,field=>keys.get(field.id));
+    for(const {id,entry,caption,title} of captions){
       const mark=marks.get(id);
       if(!mark)continue;
       const name=authoredDisplayName(title),marker=node("bdi","",mark);
       marker.dir="ltr";
       caption.replaceWith(...(name?[node("bdi","",name)," · "]:[]),marker);
-      entry.input.ariaLabel=line(name,mark);
+      if(entry)entry.input.ariaLabel=line(name,mark);
     }
   }
   // A named-field editor cannot supply a required minimum number of keys

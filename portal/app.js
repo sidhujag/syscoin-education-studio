@@ -3853,6 +3853,7 @@ function drawMeet(meet,stale=false){
 function stoppedReceipt(ids){
   workReceipt(workKind(ids));
 }
+const recentReportKeys=new WeakMap();
 function drawMessages(list,auth=session){
   if((thread?list.thread:list.member)!==selected)return;
   // A new audience review can shrink the log before chat.draw replaces
@@ -3908,10 +3909,22 @@ function drawMessages(list,auth=session){
       previous.id?{thread:conversation(),...previous}:null);
   };
   $("latest").onclick=e=>openPage(null,[],$("latest"),e.detail===0);
-  const last=list.reports?.[0];
-  $("recent").replaceChildren();
-  if(!thread&&list.email)$("recent").append(node("p","member-email",list.email));
-  if(last)$("recent").append(node("h3","","Latest report · "+elapsed(last.created_at)),node("p","",last.title));
+  const last=list.reports?.[0],recent=$("recent"),title=recent.lastElementChild;
+  // The latest report is independent of the current message page. Keep its
+  // exact current title attached while unrelated reads update the history.
+  const reportKey=owner()&&!thread&&last?.id!=null?
+    JSON.stringify([session.email,selected,last.id,last.title,last.kind,last.created_at,list.email||""]):null;
+  if(reportKey&&recentReportKeys.get(title)===reportKey)
+    statusText(title.previousElementSibling,"Latest report · "+elapsed(last.created_at));
+  else{
+    recent.replaceChildren();
+    if(!thread&&list.email)recent.append(node("p","member-email",list.email));
+    if(last){
+      const heading=node("h3","","Latest report · "+elapsed(last.created_at)),body=node("p","",last.title);
+      if(reportKey)recentReportKeys.set(body,reportKey);
+      recent.append(heading,body);
+    }
+  }
   if(inboxTarget?.thread===conversation()&&!waitingRoster){
     const id=inboxTarget.id;
     // A busy chat can push even the row above the reply off the latest

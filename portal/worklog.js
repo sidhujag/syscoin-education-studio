@@ -1788,7 +1788,7 @@ function standingReport(data,name,openTask){
       review.dataset.key=key;
       // The assignment can change before the next review read settles.
       // Keep the exact reviewed title with its outcome, not the live assignment.
-      review.append(title,node("br"));
+      review.append(node("bdi","",title),node("br"),node("bdi","",key)," · ");
       review.title="Open task · "+title;
       review.append(label(outcome)+" by "+memberDisplayName(name(reviewer))+" · ",time(at,data.as_of));
       box.append(review);

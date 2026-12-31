@@ -14497,7 +14497,10 @@ for(const width of [320,1180])test("Member standing · independent review opens 
   const reviewed=panel.getByRole("button",{name:/Approved by Aster · 4m ago/});
   await reviewed.waitFor();
   assert.equal(await reviewed.getAttribute("title"),"Open task · "+title);
-  assert.equal((await p.innerText("#person-more")).split(title).length,2);
+  // The current assignment and the review each name their own destination.
+  for(const item of [p.locator("#profile-assignment"),reviewed])
+    assert.equal((await item.innerText()).split(title).length,2);
+  assert.equal((await p.innerText("#person-more")).split(title).length,3);
   assert.match(await panel.innerText(),/1 approved · 1 awaiting review/);
   assert.match(await panel.innerText(),/2 contributions · 2 checked and 1 used by other operators/);
   assert.match(await panel.innerText(),/Joined · 3d ago/);
@@ -69358,12 +69361,13 @@ test("Knowledge · system colors keep the current command clear of its content "
 });
 // A retained reviewed-task receipt must remain attributable while the live
 // assignment changes ahead of a delayed standing observation.
-for(const width of [320,1180])test("Profile standing retained exact reviewed title during assignment change at "+width,async t=>{
+for(const width of [320,1180])for(const sameTitle of [false,true])
+test("Profile standing retained exact reviewed title during assignment change at "+width+(sameTitle?" matching names":""),async t=>{
  const {p,user,handlers,start,reads,posts}=await chatDesk(t,width);
  user.standing=true;
  const member=handlers.snapshot().members.find(m=>m.id==="eng");
  const original={key:"peer:31",title:"Fictional earlier review",at:now-120,active:true};
- const successor={key:"peer:32",title:"Fictional newer assignment",at:now,active:true};
+ const successor={key:"peer:32",title:sameTitle?original.title:"Fictional newer assignment",at:now,active:true};
  member.assignment=original;
  const latest={key:original.key,title:original.title,outcome:"approved",at:now-80,reviewer:"coordinator"};
  const prior={work:{approved:1,latest},reputation:1};
@@ -69384,7 +69388,9 @@ for(const width of [320,1180])test("Profile standing retained exact reviewed tit
  await review.focus();
  member.assignment=successor;
  const tick=p.clock.fastForward(13000);assert.equal(await entered.promise,"eng");
- await p.waitForFunction(title=>document.querySelector("#profile-assignment").innerText.includes(title),successor.title);
+ await p.waitForFunction(key=>document.querySelector("#profile-assignment").innerText.includes(key),successor.key);
+ assert.ok((await assignment.innerText()).includes(successor.title));
+ assert.ok((await review.innerText()).includes(original.key));
  await review.scrollIntoViewIfNeeded();
  const during=await review.evaluate(e=>{
    const r=e.getBoundingClientRect(),walker=document.createTreeWalker(e,NodeFilter.SHOW_TEXT),glyphs=[];
@@ -69403,7 +69409,7 @@ for(const width of [320,1180])test("Profile standing retained exact reviewed tit
  await panel.getByText(original.title,{exact:false}).waitFor();
  assert.equal(during.key,original.key);assert.match(during.title,/Fictional earlier review/);
  assert.match(during.text,/Fictional earlier review/,"Retained approval must identify the earlier reviewed task, not the current assignment");
- assert.match(ax,/Fictional earlier review/);assert.ok(during.focused&&during.visible&&during.glyphs===during.total,JSON.stringify(during));
+ assert.match(ax,/peer:31/);assert.match(ax,/Fictional earlier review/);assert.ok(during.focused&&during.visible&&during.glyphs===during.total,JSON.stringify(during));
  assert.match(await review.innerText(),/Fictional earlier review/);assert.equal(await review.getAttribute("data-key"),original.key);
  assert.ok(!reads.includes("worklog"));assert.deepEqual(posts,[]);
 });

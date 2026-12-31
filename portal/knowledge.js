@@ -169,9 +169,11 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   window.addEventListener("resize",()=>{
     retireHiddenResult(document.activeElement);
     const previous=sourceFocus,current=sourcePosition();
-    // Native Tab can scroll the link after focusin and deliver the scroll
-    // event after resize. Include that movement in the old viewport check.
-    const shift=previous&&current?current.offset-previous.offset:0;
+    // Tab can scroll after focusin, before the scroll event arrives. Count
+    // that motion only if the old offset still fits. When the pane grows,
+    // the browser can clamp its offset before delivering resize.
+    const shift=previous&&current&&previous.offset<=detail.scrollHeight-detail.clientHeight
+      ?current.offset-previous.offset:0;
     if(previous&&current&&previous.link===current.link&&
        (previous.width!==current.width||previous.height!==current.height)&&
        previous.start-shift>=previous.top&&previous.end-shift<=previous.bottom){

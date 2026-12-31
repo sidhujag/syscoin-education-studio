@@ -1609,7 +1609,7 @@ function render(scrollFocus=null,updatedAt=""){
   const enabled=!!operatingRoster();
   teamLayout(enabled);
   const savedGoal=owner()&&!onboarding&&(outside||enabled)&&(view==="team"||compact)&&typeof state.shared_work?.goal==="string"
-    ?state.shared_work.goal.trim():"";
+    ?state.shared_work.goal:"";
   $("workspace-goal").hidden=!savedGoal;
   $("workspace-goal-link").hidden=sharedPaused();
   if(enabled)text("workspace-goal-link",view==="team"?"Shared goal":"View goal");

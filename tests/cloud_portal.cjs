@@ -58930,3 +58930,40 @@ for(const width of [320,1180])for(const role of ["owner","viewer"])test("Communi
  }else{assert.equal(await rows.getByRole("button",{name:/Share reply/}).count(),0);}
  assert.equal(reads.filter(x=>x==="community").length,before+1);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Workspace goal · exact stored Unicode direction in Team and Work at "+width,async t=>{
+ const {p,ready,shared_work,posts,reads}=await boardDesk(t,width);
+ const marker="\ufeff",first=marker+"Review the educational references."+marker,next=marker+"Check the revised lesson."+marker,ordinary="Review the final lesson.";
+ shared_work.goal=first;
+ await ready();
+ const summary=p.locator("#workspace-goal"),link=p.locator("#workspace-goal-link"),text=p.locator("#workspace-goal-text");
+ const evidence=[];
+ async function sample(where,goal,enabled,team,expectedVisible=true){
+  evidence.push({where,actual:{goal:await text.textContent(),visible:await summary.isVisible(),linkVisible:await link.isVisible(),title:await link.getAttribute("title")},
+   expected:{goal,visible:expectedVisible,linkVisible:expectedVisible&&enabled,title:team&&expectedVisible?goal:null}});
+ }
+ async function update(goal,enabled){
+  Object.assign(shared_work,{goal,enabled,revision:shared_work.revision+1});
+  const refresh=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+  await p.clock.fastForward(5300);await (await refresh).finished();await p.clock.runFor(120);
+ }
+ await sample("Team saved markers",first,true,true);
+ await p.locator("#workspace-work").press("Enter");await p.waitForSelector("#activity:visible");
+ await sample("Work saved markers",first,true,false);
+ await update(marker,true);
+ await sample("Work nonempty marker",marker,true,false);
+ await p.locator("#work-back").press("Enter");await p.waitForSelector("#team:visible");await p.locator("#team-board .team-card").first().waitFor();
+ await sample("Team nonempty marker",marker,true,true);
+ await update(next,false);
+ await p.waitForSelector("#work-paused:visible");
+ await sample("Team paused exact direction",next,false,true);
+ await update(ordinary,true);
+ await p.waitForSelector("#work-paused",{state:"hidden"});
+ await sample("Team ordinary direction",ordinary,true,true);
+ await update("",true);
+ await sample("No projected goal","",true,true,false);
+ console.log("WORKSPACE_GOAL_EXACT",JSON.stringify({width,evidence,reads:[...new Set(reads)]}));
+ assert.deepEqual(evidence.map(x=>x.actual),evidence.map(x=>x.expected));
+ assert.ok(!reads.includes("settings")&&!reads.includes("assembly"));
+ assert.deepEqual(posts.filter(c=>!(c.op==="apps"&&c.body?.action==="catalog")),[]);
+});

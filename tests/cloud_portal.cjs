@@ -59364,3 +59364,80 @@ for(const [width,height,scale] of [[320,340,2],[1180,340,2],[1180,240,3]])for(co
  if(["wheel","wheel return"].includes(mode))assert.equal(after.y,chosen.y,JSON.stringify({chosen,after}));else if(mode!=="newer")assert.ok(after.full&&after.hit,JSON.stringify(after));
  assert.equal(await report.inputValue(),"study-A");assert.equal(reads.filter(x=>x==="learning").length,count);assert.deepEqual(posts,[]);
 });
+
+for(const [width,scale,dir] of [[320,2,"ltr"],[320,2,"rtl"],[1180,1,"ltr"],[1180,1,"rtl"]])test("Work initiative · authored title and brief punctuation "+[width,scale,dir].join(" "),async t=>{
+ const {p,user,open,handlers,posts}=await portal(t,{width});user.briefing=true;user.community=true;
+ const hebrew="שלום 1!",english="Hello 2?",title=dir==="ltr"?hebrew:english,body=[hebrew,english,"שלום 3!"].join("\n");
+ const project={id:7,category:"Project",lead_id:"eng",title,status:"active",revision:3,updated_at:now};
+ const item={...project,category:"Case",id:8,title:dir==="ltr"?english:hebrew,status:"unanswered"};
+ const contribution={id:9,revision:3,state:"active",credit:"שלום 7",first_action:now-120,returned:0,posts:[{id:100,ticket:51,kind:"question",state:"pending",body:"Fictional separate question",reply:"",source:"",created:now-40}]};
+ handlers.community=()=>({owner:true,can_invite:false,now,projects:[{id:"scope-cohort",label:"Fictional project",kind:"general",brief:"Fictional notes",start:now-200,initial_end:now+604600,end:now+1209400,members:[contribution],evidence:[]}]});
+ const reads=[];
+ handlers.briefing=(_a,_b,_c,q)=>{
+  const ref=q.get("item");if(!ref)return {items:[project,item],threads:[],retired:[]};
+  reads.push(ref);return ref==="project:7"?{...project,manager_id:"eng",body}:{...item,criteria:body};
+ };
+ await p.setViewportSize({width,height:540});await open("/#activity");await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ const cards=p.locator("#initiatives>.initiative");
+ const measure=async(locator,expected)=>{
+  await locator.waitFor({state:"visible"});
+  if(scale===2)await locator.evaluate(el=>el.style.setProperty("font-size",2*parseFloat(getComputedStyle(el).fontSize)+"px","important"));
+  await locator.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+  return locator.evaluate((el,expected)=>{
+   const n=el.firstChild,r=document.createRange(),box=el.getBoundingClientRect(),parts=expected.split("\n");
+   const measure=()=>{
+    let at=0;return parts.map(part=>{
+     const glyphs=[];let valid=true;
+     for(let i=0;i<part.length;i++)if(/\S/.test(part[i])){
+      r.setStart(n,at+i);r.setEnd(n,at+i+1);
+      const rs=[...r.getClientRects()].filter(x=>x.width>0&&x.height>0);if(rs.length!==1){valid=false;continue;}
+      glyphs.push(rs[0]);
+     }
+     at+=part.length+1;
+     const last=glyphs.at(-1),same=(a,b)=>Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>.5*Math.min(a.height,b.height);
+     const peers=glyphs.slice(0,-1).filter(g=>last&&same(g,last)),onLine=!!last&&peers.length>0&&same(glyphs.at(-2),last);
+     return {positive:valid&&glyphs.length>=2,contained:glyphs.every(g=>g.left>=box.left-.5&&g.right<=box.right+.5),
+      singleLine:!!last&&glyphs.every(g=>same(g,last)),left:onLine&&last.right<=Math.min(...peers.map(g=>g.left))+1,
+      right:onLine&&last.left>=Math.max(...peers.map(g=>g.right))-1};
+    });
+   };
+   const selection=getSelection();selection.setBaseAndExtent(n,n.length,n,0);
+   const copied=selection.toString(),backwards=selection.anchorNode===n&&selection.anchorOffset===n.length&&selection.focusNode===n&&selection.focusOffset===0;selection.removeAllRanges();
+   const actual=measure(),prior=el.style.getPropertyValue("unicode-bidi"),priority=el.style.getPropertyPriority("unicode-bidi");
+   el.style.setProperty("unicode-bidi","normal","important");const wrong=measure();
+   if(prior)el.style.setProperty("unicode-bidi",prior,priority);else el.style.removeProperty("unicode-bidi");
+   return {text:n.data,copied,backwards,actual,wrong,restored:measure()};
+  },expected);
+ };
+ const results=[];
+ for(let i=0;i<2;i++){
+  const card=cards.nth(i);
+  const expected=i===0?project.title:item.title;
+  results.push({expected,...await measure(card.locator(":scope>strong"),expected)});
+  await card.locator("summary").press("Enter");
+  results.push({expected:body,...await measure(card.locator(".trace p"),body)});
+ }
+ // Work status/byline and separate Community contributor/question metadata
+ // are not authored initiative text. Reject any rule that bleeds into them.
+ const metadata=locator=>p.locator(locator).evaluateAll(es=>es.map(e=>({text:e.textContent,bidi:getComputedStyle(e).unicodeBidi})));
+ const workLabels=await metadata("#initiatives>.initiative>small,#initiatives>.initiative>.trace>summary,#initiatives>.initiative>.trace>div>small");
+ await p.locator("#community>summary").press("Enter");
+ const cohort=p.locator('#community-panel [data-project="scope-cohort"]');await cohort.locator(":scope>summary").press("Enter");
+ await cohort.getByText(/Contributor #9/).waitFor();
+ const communityLabels=await metadata('#community-panel [data-project="scope-cohort"] article.initiative>strong,#community-panel [data-project="scope-cohort"] article.initiative>.initiative>strong');
+ console.log("WORK_INITIATIVE_BIDI",JSON.stringify({width,scale,dir,results,reads,workLabels,communityLabels}));
+ assert.equal(workLabels.length,8);assert.equal(communityLabels.length,2);
+ assert.match(communityLabels[0].text,/שלום 7 · Contributor #9/);assert.equal(communityLabels[1].text,"Question · #51");
+ assert.ok([...workLabels,...communityLabels].every(row=>row.bidi!=="plaintext"),JSON.stringify({workLabels,communityLabels}));
+ assert.deepEqual(reads,["project:7","case:8"]);assert.deepEqual(posts,[]);
+ for(const result of results){
+  assert.equal(result.text,result.expected);assert.equal(result.copied,result.expected);assert.ok(result.backwards);assert.deepEqual(result.restored,result.actual);
+  for(const [i,part] of result.expected.split("\n").entries()){
+   const rtl=part.startsWith("שלום"),actual=result.actual[i],wrong=result.wrong[i],side=rtl?"left":"right";
+   assert.ok(actual.positive&&actual.contained&&actual.singleLine&&wrong.positive&&wrong.singleLine,JSON.stringify({width,dir,part,actual,wrong}));
+   assert.equal(actual[side],true,JSON.stringify({width,dir,part,actual,wrong}));
+   assert.equal(wrong[side],(dir==="rtl")===rtl,JSON.stringify({width,dir,part,actual,wrong}));
+  }
+ }
+ assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+});

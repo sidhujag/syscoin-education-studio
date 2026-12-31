@@ -178,6 +178,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 @media(any-pointer:coarse){
  .trace>summary{min-height:24px}
  #initiatives>.initiative>details.trace>summary{min-height:44px;align-content:center}
+ #community-panel>details.trace[data-key="new"]>summary,#community-panel>[data-project]>details.trace[data-key]>summary{min-height:44px;align-content:center}
 }
 .trace .answer{white-space:pre-wrap;unicode-bidi:plaintext}
 .trace small,.trace code{display:block;margin-top:10px}
@@ -480,6 +481,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #quiet-list{max-height:35dvh;overflow:auto;margin-bottom:10px}
 #quiet-list small{display:block}
 .initiative .trace p{margin:4px 0 10px;white-space:pre-wrap}
+#initiatives>.initiative>strong,#initiatives>.initiative>.trace>div>p{unicode-bidi:plaintext}
 .count{padding:2px 6px;border-radius:1rem;background:var(--mint);color:#10251c;margin-left:5px;font-size:12px;font-weight:700}
 #chat-inbox{width:min(470px,95vw);max-width:calc(100vw - 24px);max-height:85dvh;overflow:auto;overflow-wrap:anywhere;padding:22px}
 #chat-inbox .row{justify-content:space-between}

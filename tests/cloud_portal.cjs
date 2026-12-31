@@ -60394,6 +60394,176 @@ for(const width of [320,1180])for(const mode of ["root","excerpt"])test("Owner C
  assert.ok(observations.every(rows=>rows.every(x=>x.name.includes(x.caption[1]+" "+x.caption[2]+" · Message #"+x.root))&&rows[0].name!==rows[1].name),JSON.stringify(observations));
 });
 
+for(const width of [320,1180])for(const mode of ["failure","newer draft","success"])
+test("Profile review read explicit keyboard retry · "+width+" "+mode,async t=>{
+ const {p,user,handlers,start,reads,posts}=await chatDesk(t,width,{wheel:true});user.standing=true;
+ const rejected={status:503,error:"Fictional unavailable reviews"},held=Promise.withResolvers(),entered=Promise.withResolvers();
+ t.after(()=>held.resolve(rejected));
+ let count=0;
+ handlers["member-standing"]=member=>{if(++count===1)return rejected;entered.resolve(member);return held.promise;};
+ await start();await p.click("#rail-dms [data-thread='dm:eng']");
+ const draft=p.locator("#draft");await draft.fill("Keep this fictional draft");
+ await p.locator("#profile-toggle").press("Enter");
+ const panel=p.locator("#profile-standing"),retry=panel.getByRole("button",{name:"Retry reviews"}),heading=panel.locator("h3");
+ const focus=target=>target.evaluate(async e=>{const g=(await import("/ui.js")).elementPlacement(e),r=e.getBoundingClientRect();return {active:document.activeElement?.id||document.activeElement?.textContent,focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:g?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ await retry.waitFor();await retry.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ const before=await focus(retry);assert.ok(before.focus&&before.keyboard&&before.full&&before.hit,JSON.stringify(before));
+ await p.keyboard.press("Enter");assert.equal(await entered.promise,"eng");
+ await panel.getByText("Checking…",{exact:true}).waitFor();
+ const pending=await focus(heading);assert.ok(pending.focus,JSON.stringify(pending));
+ if(mode==="newer draft"){await draft.focus();await draft.evaluate(e=>e.setSelectionRange(2,6));}
+ held.resolve(mode==="success"?{member:"eng",as_of:now,work:{awaiting:1}}:rejected);
+ const target=mode==="success"?heading:mode==="newer draft"?draft:retry;
+ if(mode==="success")await panel.getByText("1 awaiting review",{exact:true}).waitFor();else await retry.waitFor();
+ const after=await focus(target);console.log("PROFILE_RETRY_FOCUS",JSON.stringify({width,mode,before,pending,after}));
+ assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));
+ assert.equal(await draft.inputValue(),"Keep this fictional draft");
+ if(mode==="newer draft")assert.deepEqual(await draft.evaluate(e=>[e.selectionStart,e.selectionEnd]),[2,6]);
+ assert.equal(reads.filter(op=>op==="member-standing").length,2);assert.deepEqual(posts,[]);
+});
+
+// Native cross-row passive Profile reading must survive only the exact
+// contiguous current passage, not stale or newly intervening evidence.
+for(const width of [320,1180])for(const mode of ["sibling forward","sibling backward","prepend","changed","removed","intervening"])
+test("Profile standing · native consecutive passive selection "+width+" "+mode,async t=>{
+ const {p,user,handlers,start,reads,posts}=await chatDesk(t,width,{wheel:true});
+ user.standing=true;
+ let summary={work:{approved:1,contributions:2,checked:1,used:1,adopters:1},reputation:4};
+ handlers["member-standing"]=member=>({member,as_of:now,...summary});
+ await start();await p.click("#rail-dms [data-thread='dm:eng']");
+ await p.fill("#draft","Keep this fictional draft");
+ await p.locator("#profile-toggle").press("Enter");
+ const panel=p.locator("#profile-standing"),reader=p.locator("#person-more");
+ const first=panel.getByText("1 approved",{exact:true}),middle=panel.getByText("2 contributions · 1 checked and 1 used by other operators",{exact:true}),
+   last=panel.getByText("1 independent operator group adopted checked work",{exact:true});
+ await first.waitFor();await last.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ // Select real visible native text across two/three rows, with ordered
+ // Range endpoints and original direction, not a synthetic Range selection.
+ const endpoints=await first.evaluate((el,backward)=>{
+   const rows=[...el.closest("#profile-standing").querySelectorAll(":scope > div > small")].slice(0,3);
+   window.standingCrossRows=rows.map(row=>row.parentElement);
+   const nodes=window.standingCrossNodes=rows.map(row=>row.firstChild);
+   const point=(n,i)=>{const q=new Range();q.setStart(n,i);q.setEnd(n,i+1);const r=q.getBoundingClientRect();
+     const x=r.left+.25,y=r.top+r.height/2;
+     return {x,y,hit:n.parentElement.contains(document.elementFromPoint(x,y))};};
+   const a=point(nodes[0],2),b=point(nodes[backward?2:1],10);
+   return backward?[b,a]:[a,b];
+ },mode==="sibling backward"||mode==="removed");
+ assert.ok(endpoints.every(point=>point.hit),JSON.stringify(endpoints));
+ await p.mouse.click(endpoints[0].x,endpoints[0].y);
+ await p.keyboard.down("Shift");await p.mouse.click(endpoints[1].x,endpoints[1].y);await p.keyboard.up("Shift");
+ const state=()=>p.evaluate(()=>{
+   const s=getSelection(),nodes=window.standingCrossNodes,range=s.rangeCount?s.getRangeAt(0):null;
+   return {text:s.toString(),anchor:nodes.indexOf(s.anchorNode),focus:nodes.indexOf(s.focusNode),
+     anchorOffset:s.anchorOffset,focusOffset:s.focusOffset,collapsed:s.isCollapsed,
+     active:document.activeElement.id||document.activeElement.tagName,attached:window.standingCrossRows.map(row=>row.isConnected),
+     start:nodes.indexOf(range?.startContainer),end:nodes.indexOf(range?.endContainer),
+     currentEndpoints:[s.anchorNode,s.focusNode].map(n=>({connected:!!n?.isConnected,inReport:!!n&&document.querySelector("#profile-standing").contains(n)})),
+     rangeRects:range?[...range.getClientRects()].filter(r=>r.width>0&&r.height>0).length:0};
+ });
+ const before=await state(),backward=mode==="sibling backward"||mode==="removed";
+ assert.ok(!before.collapsed&&before.start===0&&before.end===(backward?2:1)&&
+   before.anchor===(backward?2:0)&&before.focus===(backward?0:1)&&before.text.includes("approved")&&before.text.includes("contrib"),JSON.stringify(before));
+ const held=Promise.withResolvers(),entered=Promise.withResolvers(),original=handlers["member-standing"];t.after(()=>held.resolve(original("eng")));
+ handlers["member-standing"]=member=>{entered.resolve(member);return held.promise;};
+ const n=reads.filter(op=>op==="member-standing").length,tick=p.clock.fastForward(13000);assert.equal(await entered.promise,"eng");
+ summary={work:{...summary.work},reputation:5};
+ if(mode==="prepend")summary.joined_at=now-86400;
+ if(mode==="changed")summary.work.approved=2;
+ if(mode==="removed")delete summary.work.contributions;
+ if(mode==="intervening")summary.work.latest={key:"project:fixture-neutral",title:"New fictional review",outcome:"approved",reviewer:"eng",at:now-30};
+ handlers["member-standing"]=original;held.resolve(original("eng"));await tick;
+ await panel.getByText("5 guide adopters",{exact:true}).waitFor();
+ const after=await state();
+ console.log("PROFILE_STANDING_CROSS_SELECTION",JSON.stringify({width,mode,before,after}));
+ if(["sibling forward","sibling backward","prepend"].includes(mode)){
+   assert.deepEqual([after.text,after.anchor,after.focus,after.anchorOffset,after.focusOffset,after.start,after.end,after.collapsed],
+     [before.text,before.anchor,before.focus,before.anchorOffset,before.focusOffset,before.start,before.end,false]);
+   assert.ok(after.attached.slice(0,before.end+1).every(Boolean),JSON.stringify(after));
+ }else{
+   assert.ok(after.attached.every(attached=>!attached)&&after.collapsed&&after.text==="",JSON.stringify(after));
+ }
+ assert.ok(await reader.isVisible());assert.equal(await p.locator("#draft").inputValue(),"Keep this fictional draft");
+ assert.equal(reads.filter(op=>op==="member-standing").length,n+1);assert.deepEqual(posts,[]);
+});
+
+for(const [width,scale,dir] of [[320,2,"ltr"],[320,2,"rtl"],[1180,1,"ltr"],[1180,1,"rtl"]])test("Work initiative · authored title and brief punctuation "+[width,scale,dir].join(" "),async t=>{
+ const {p,user,open,handlers,posts}=await portal(t,{width});user.briefing=true;user.community=true;
+ const hebrew="שלום 1!",english="Hello 2?",title=dir==="ltr"?hebrew:english,body=[hebrew,english,"שלום 3!"].join("\n");
+ const project={id:7,category:"Project",lead_id:"eng",title,status:"active",revision:3,updated_at:now};
+ const item={...project,category:"Case",id:8,title:dir==="ltr"?english:hebrew,status:"unanswered"};
+ const contribution={id:9,revision:3,state:"active",credit:"שלום 7",first_action:now-120,returned:0,posts:[{id:100,ticket:51,kind:"question",state:"pending",body:"Fictional separate question",reply:"",source:"",created:now-40}]};
+ handlers.community=()=>({owner:true,can_invite:false,now,projects:[{id:"scope-cohort",label:"Fictional project",kind:"general",brief:"Fictional notes",start:now-200,initial_end:now+604600,end:now+1209400,members:[contribution],evidence:[]}]});
+ const reads=[];
+ handlers.briefing=(_a,_b,_c,q)=>{
+  const ref=q.get("item");if(!ref)return {items:[project,item],threads:[],retired:[]};
+  reads.push(ref);return ref==="project:7"?{...project,manager_id:"eng",body}:{...item,criteria:body};
+ };
+ await p.setViewportSize({width,height:540});await open("/#activity");await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ const cards=p.locator("#initiatives>.initiative");
+ const measure=async(locator,expected)=>{
+  await locator.waitFor({state:"visible"});
+  if(scale===2)await locator.evaluate(el=>el.style.setProperty("font-size",2*parseFloat(getComputedStyle(el).fontSize)+"px","important"));
+  await locator.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+  return locator.evaluate((el,expected)=>{
+   const n=el.firstChild,r=document.createRange(),box=el.getBoundingClientRect(),parts=expected.split("\n");
+   const measure=()=>{
+    let at=0;return parts.map(part=>{
+     const glyphs=[];let valid=true;
+     for(let i=0;i<part.length;i++)if(/\S/.test(part[i])){
+      r.setStart(n,at+i);r.setEnd(n,at+i+1);
+      const rs=[...r.getClientRects()].filter(x=>x.width>0&&x.height>0);if(rs.length!==1){valid=false;continue;}
+      glyphs.push(rs[0]);
+     }
+     at+=part.length+1;
+     const last=glyphs.at(-1),same=(a,b)=>Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>.5*Math.min(a.height,b.height);
+     const peers=glyphs.slice(0,-1).filter(g=>last&&same(g,last)),onLine=!!last&&peers.length>0&&same(glyphs.at(-2),last);
+     return {positive:valid&&glyphs.length>=2,contained:glyphs.every(g=>g.left>=box.left-.5&&g.right<=box.right+.5),
+      singleLine:!!last&&glyphs.every(g=>same(g,last)),left:onLine&&last.right<=Math.min(...peers.map(g=>g.left))+1,
+      right:onLine&&last.left>=Math.max(...peers.map(g=>g.right))-1};
+    });
+   };
+   const selection=getSelection();selection.setBaseAndExtent(n,n.length,n,0);
+   const copied=selection.toString(),backwards=selection.anchorNode===n&&selection.anchorOffset===n.length&&selection.focusNode===n&&selection.focusOffset===0;selection.removeAllRanges();
+   const actual=measure(),prior=el.style.getPropertyValue("unicode-bidi"),priority=el.style.getPropertyPriority("unicode-bidi");
+   el.style.setProperty("unicode-bidi","normal","important");const wrong=measure();
+   if(prior)el.style.setProperty("unicode-bidi",prior,priority);else el.style.removeProperty("unicode-bidi");
+   return {text:n.data,copied,backwards,actual,wrong,restored:measure()};
+  },expected);
+ };
+ const results=[];
+ for(let i=0;i<2;i++){
+  const card=cards.nth(i);
+  const expected=i===0?project.title:item.title;
+  results.push({expected,...await measure(card.locator(":scope>strong"),expected)});
+  await card.locator("summary").press("Enter");
+  results.push({expected:body,...await measure(card.locator(".trace p"),body)});
+ }
+ // Work status/byline and separate Community contributor/question metadata
+ // are not authored initiative text. Reject any rule that bleeds into them.
+ const metadata=locator=>p.locator(locator).evaluateAll(es=>es.map(e=>({text:e.textContent,bidi:getComputedStyle(e).unicodeBidi})));
+ const workLabels=await metadata("#initiatives>.initiative>small,#initiatives>.initiative>.trace>summary,#initiatives>.initiative>.trace>div>small");
+ await p.locator("#community>summary").press("Enter");
+ const cohort=p.locator('#community-panel [data-project="scope-cohort"]');await cohort.locator(":scope>summary").press("Enter");
+ await cohort.getByText(/Contributor #9/).waitFor();
+ const communityLabels=await metadata('#community-panel [data-project="scope-cohort"] article.initiative>strong,#community-panel [data-project="scope-cohort"] article.initiative>.initiative>strong');
+ console.log("WORK_INITIATIVE_BIDI",JSON.stringify({width,scale,dir,results,reads,workLabels,communityLabels}));
+ assert.equal(workLabels.length,8);assert.equal(communityLabels.length,2);
+ assert.match(communityLabels[0].text,/שלום 7 · Contributor #9/);assert.equal(communityLabels[1].text,"Question · #51");
+ assert.ok([...workLabels,...communityLabels].every(row=>row.bidi!=="plaintext"),JSON.stringify({workLabels,communityLabels}));
+ assert.deepEqual(reads,["project:7","case:8"]);assert.deepEqual(posts,[]);
+ for(const result of results){
+  assert.equal(result.text,result.expected);assert.equal(result.copied,result.expected);assert.ok(result.backwards);assert.deepEqual(result.restored,result.actual);
+  for(const [i,part] of result.expected.split("\n").entries()){
+   const rtl=part.startsWith("שלום"),actual=result.actual[i],wrong=result.wrong[i],side=rtl?"left":"right";
+   assert.ok(actual.positive&&actual.contained&&actual.singleLine&&wrong.positive&&wrong.singleLine,JSON.stringify({width,dir,part,actual,wrong}));
+   assert.equal(actual[side],true,JSON.stringify({width,dir,part,actual,wrong}));
+   assert.equal(wrong[side],(dir==="rtl")===rtl,JSON.stringify({width,dir,part,actual,wrong}));
+  }
+ }
+ assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+});
+
 for(const width of [320,1180])for(const mode of ["success","failure","removed"])
 test("Member inspection · fresh read retains current expanded sections "+width+" "+mode,async t=>{
  const {p,handlers,reads,posts}=await inspectionChat(t,width);

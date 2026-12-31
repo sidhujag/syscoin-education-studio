@@ -1729,7 +1729,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     if(prior&&[prior,document.body,modal].includes(document.activeElement))
       targets.profile.focus({preventScroll:true});
   }
-  function showStanding(report){
+  function showStanding(report,retryAnchor=null){
     const title=node("h3","","Reviews and credit");
     title.tabIndex=-1;
     const next=document.createDocumentFragment();
@@ -1739,38 +1739,54 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
         [...next.children].every((el,i)=>el.isEqualNode(standing.children[i])))return;
     const focus=standing.contains(document.activeElement)?document.activeElement:null;
     const reveal=focus&&elementPlacement(focus)?.full,top=targets.profile.scrollTop;
-    // A current passive text row may still be selected when a neighboring
-    // receipt changes. Retain only an exact unique row, never an old action
-    // or a changed passage. Keep the actual native selection attached.
+    // A native selection can span consecutive passive report rows. Keep
+    // only the exact unique current passage attached, never old actions or
+    // changed, reordered or newly intervening text.
     const selection=document.getSelection(),range=document.hasFocus()&&selection?.rangeCount===1&&!selection.isCollapsed&&
       [targets.profile,document.body,modal].includes(document.activeElement)?selection.getRangeAt(0):null;
     const previous=[...standing.children],fresh=[...next.children];
-    const selected=range&&previous.find(row=>row.matches("div")&&row.children.length===1&&
-      row.firstElementChild.matches("small")&&row.contains(range.startContainer)&&row.contains(range.endContainer));
-    const same=selected&&fresh.filter(row=>row.isEqualNode(selected));
-    if(same?.length===1&&previous.filter(row=>row.isEqualNode(selected)).length===1){
-      const index=fresh.indexOf(same[0]);
-      for(const row of previous)if(row!==selected)row.remove();
-      for(const [i,row] of fresh.entries())if(i!==index)standing.insertBefore(row,i<index?selected:null);
-    }else standing.replaceChildren(next);
+    const start=range?previous.findIndex(row=>row.contains(range.startContainer)):-1;
+    const end=range?previous.findIndex(row=>row.contains(range.endContainer)):-1;
+    const selected=start>=0&&end>=start?previous.slice(start,end+1):[];
+    const passive=row=>row.matches("div")&&row.children.length===1&&row.firstElementChild.matches("small");
+    const matches=selected.map(row=>{
+      if(!passive(row)||previous.filter(other=>other.isEqualNode(row)).length!==1)return -1;
+      const same=fresh.filter(other=>other.isEqualNode(row));
+      return same.length===1?fresh.indexOf(same[0]):-1;
+    });
+    if(matches.length&&matches[0]>=0&&matches.every((at,i)=>at===matches[0]+i)){
+      const index=matches[0],keep=new Set(selected);
+      for(const row of previous)if(!keep.has(row))row.remove();
+      for(const [i,row] of fresh.entries())
+        if(i<index||i>=index+selected.length)standing.insertBefore(row,i<index?selected[0]:null);
+    }else{
+      // A native Range can otherwise migrate onto different replacement
+      // facts. Retire only the invalid passage wholly owned by this report.
+      if(start>=0&&end>=start)selection.removeAllRanges();
+      standing.replaceChildren(next);
+    }
     let restored;
     if(focus){
       const same=focus.tagName==="BUTTON"&&Array.from(standing.querySelectorAll("button"))
         .find(action=>action.dataset.key===focus.dataset.key);
-      restored=same||title;restored.focus({preventScroll:true});
+      restored=focus===retryAnchor?report:same||title;restored.focus({preventScroll:true});
     }
     targets.profile.scrollTop=top;
     if(reveal&&restored===document.activeElement&&!elementPlacement(restored)?.full)
       restored.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
   }
-  async function loadStanding(actor,background=false){
+  async function loadStanding(actor,background=false,retrySource=null){
     const active=()=>actor&&inside()&&session().standing===true&&panel==="profile"&&person===actor;
     if(!active())return clearStanding();
     pendingReview?.abort();
     const cycle=pendingReview=new AbortController();
     const valid=()=>pendingReview===cycle&&active();
+    const owned=retrySource&&document.activeElement===retrySource;
     if(!background||standing.hidden)showStanding(showProgress(node("small"),"Checking…","Still checking…"));
     standing.hidden=false;
+    // The explicit retry owns its temporary heading only until focus leaves.
+    let retryAnchor=owned&&document.activeElement===standing.firstElementChild?standing.firstElementChild:null;
+    retryAnchor?.addEventListener("blur",()=>{retryAnchor=null;},{once:true,signal:cycle.signal});
     try{
       const data=await api("member-standing",null,query({member:actor}),false,cycle.signal);
       if(!valid())return;
@@ -1778,7 +1794,10 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       showStanding(standingReport(data,name,assignment?.(actor)?.key,
         key=>{if(active())setPanel("work",key);}));
     }catch(error){
-      if(valid())showStanding(button("Retry reviews",()=>loadStanding(actor)));
+      if(valid()){
+        const retry=button("Retry reviews",()=>loadStanding(actor,false,retry));
+        showStanding(retry,retryAnchor);
+      }
     }finally{
       if(pendingReview===cycle){pendingReview=null;nextReview=Date.now()+12000;}
     }

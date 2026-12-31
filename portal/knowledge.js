@@ -178,10 +178,11 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     issues.replaceChildren(icon("question"),command);
   }
   const cardLabels=new WeakMap();
+  const articleLabel=(card,parts,mark)=>line(parts[1],...Array.from(card.firstElementChild.children,tag=>tag.textContent),parts.at(-1),mark);
   function distinguishCards(){
     const cards=[...list.querySelectorAll(".kb-card[data-item]")].map(card=>({id:card.dataset.item,card,parts:cardLabels.get(card)}));
     const marks=identitySuffixes(cards,row=>row.parts.join(" "),row=>row.id,{
-      labels:(row,mark)=>[[...row.parts.slice(0,-1),line(row.parts.at(-1),mark)].join(" ")]
+      labels:(row,mark)=>[[...row.parts.slice(0,-1),line(row.parts.at(-1),mark)].join(" "),articleLabel(row.card,row.parts,mark)]
     });
     for(const {id,card,parts} of cards){
       const mark=marks.get(id),meta=card.querySelector(":scope > .kb-meta"),old=meta.querySelector(":scope > .kb-identity");
@@ -190,7 +191,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         if(old){if(old.textContent!==label)old.textContent=label;}
         else meta.append(node("bdi","kb-identity",label));
       }else old?.remove();
-      for(const action of card.parentElement.querySelectorAll(":scope > .kb-row button")){
+      const entry=card.parentElement,groupLabel=articleLabel(card,parts,mark);
+      if(entry.ariaLabel!==groupLabel)entry.ariaLabel=groupLabel;
+      for(const action of entry.querySelectorAll(":scope > .kb-row button")){
         const label=mark?line(action.textContent,mark):null;
         if(action.getAttribute("aria-label")!==label){
           if(label)action.setAttribute("aria-label",label);else action.removeAttribute("aria-label");

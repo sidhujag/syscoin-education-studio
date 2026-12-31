@@ -1005,22 +1005,21 @@ def _context_menu(db,actor,now,options,*,context,personal=None,goal="",check_id=
                   delegate=False,plan_digest=None,kind="ordinary",task="answer",allow_external=True,
                   release=False,payer_windows=None):
     """The actual optional private context and local native operations for a new turn."""
-    memory_route=""
-    if (context == "private" and (personal is not None or goal)
-            and not (check_id or tools or delegate or plan_digest) and kind == "ordinary"
-            and task not in ("summarize", "plan") and allow_external and not release):
-        # Extractive routes retain the exact original source boundary.
-        preview=choose(db,actor,**options,now=now,task=task,_payer_windows=payer_windows)
-        if preview["available"] and preview["structured"]:
-            memory_route=preview["route"]
+    if (context!="private" or kind!="ordinary" or task in ("summarize","plan")
+            or personal is None and not goal or check_id or plan_digest or release or not allow_external):
+        return "",None,()
+    # Only a structured model can use optional native actions. Keep both
+    # pricing and dispatch on the original inputs for extractive routes.
+    preview=choose(db,actor,**options,now=now,task=task,_payer_windows=payer_windows)
+    if not preview["available"] or not preview["structured"]:
+        return "",None,()
+    memory_route="" if tools or delegate else preview["route"]
     from . import agent_reminders,agent_notepad
     reminder_generation=None
     reminder_tools=()
-    if (context=="private" and kind=="ordinary" and task not in ("summarize","plan")
-            and (personal is not None or goal) and not (check_id or plan_digest or release)):
-        if approved:=agent_reminders.approval(db,actor):
-            reminder_generation=approved[0]
-            reminder_tools=agent_reminders.contract(db,actor,now,approved=approved)
+    if approved:=agent_reminders.approval(db,actor):
+        reminder_generation=approved[0]
+        reminder_tools=agent_reminders.contract(db,actor,now,approved=approved)
     note_tools=agent_notepad.contract(db,actor) if memory_route else ()
     return memory_route,reminder_generation,(*reminder_tools,*note_tools)
 

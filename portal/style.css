@@ -1406,8 +1406,11 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .shelf-list .preview:not(.photo-preview,.audio-file):has(>.media-retry,>small>[role=status])>img{grid-area:1/1;height:auto}
 .shelf-list .preview:not(.photo-preview)>:is(.media-retry,small:has(>[role=status])){grid-area:1/1;min-width:0;max-width:100%}
 .shelf-list .preview:not(.photo-preview) span:is(.media-retry,[role=status]){position:static;display:block;line-height:normal;max-width:100%;overflow-wrap:anywhere}
-.shelf-list .audio-file:has(>.media-retry,>small>[role=status]){aspect-ratio:auto;grid-template-columns:minmax(0,1fr)}
-.shelf-list .audio-file:has(>.media-retry,>small>[role=status])::before{content:"";grid-area:1/1;width:100%;aspect-ratio:1;pointer-events:none}
+/* Audio has no image to supply a square minimum. Keep that minimum
+   while letting the normal Play label or recovery text grow naturally. */
+.shelf-list .audio-file{aspect-ratio:auto;grid-template-columns:minmax(0,1fr)}
+.shelf-list .audio-file::before{content:"";grid-area:1/1;width:100%;aspect-ratio:1;pointer-events:none}
+.shelf-list .audio-file>span{grid-area:1/1;min-width:0;max-width:100%;overflow-wrap:anywhere}
 .shelf-list .audio-file{padding:4px}
 .shelf-list .audio-file span{font-size:13px;color:var(--mint);background:none;padding:2px}
 .shelf-entry:has(video,audio){grid-column:1/-1}

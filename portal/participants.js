@@ -540,6 +540,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       };
       toggle.setAttribute("aria-label",label);toggle.setAttribute("aria-expanded","false");strip.append(toggle);
     });
+    // A pending read or Retry can temporarily change what the controls say.
+    box.dataset.previewCaption=strip.textContent;
     box.append(strip,frame,note);return box;
   }
   async function verifyPreview(view){
@@ -1491,6 +1493,29 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       for(const {row,author} of drawn.values())
         if(author)paintPortrait(row.firstChild,portrait(author,entry.room));
     }
+    function distinguishPreviewPosts(rows){
+      const groups=new Map();
+      for(const row of rows){
+        if(!row.matches("article[data-message]:not(.ph-original)")||!row.querySelector(".ph-preview"))continue;
+        const message=row.querySelector(":scope > .ph-message"),meta=message.querySelector(":scope > .ph-meta");
+        if(!meta)continue;
+        // Compare the whole rendered context, not just the image button.
+        // The marker itself is not part of the authored projection.
+        const caption=JSON.stringify([...message.children].map(child=>child===meta?
+          [...meta.children].filter(el=>!el.classList.contains("ph-preview-source")).map(el=>el.textContent):child.dataset.previewCaption??child.textContent));
+        let group=groups.get(caption);if(!group)groups.set(caption,group=[]);
+        group.push({id:row.dataset.message,meta});
+      }
+      for(const group of groups.values()){
+        const duplicate=new Set(group.map(row=>row.id)).size>1;
+        for(const {id,meta} of group){
+          const prior=meta.querySelector(":scope > .ph-preview-source");
+          if(!duplicate){prior?.remove();continue;}
+          if(prior)continue;
+          const marker=node("small","ph-kind ph-preview-source","Message #"+id);marker.dir="ltr";meta.append(marker);
+        }
+      }
+    }
     function drawRows(shortTime,page){
       const rows=thread||items.length?[write.skip]:[],next=new Map();
       // Format each successful draw in the current local timezone. Keep
@@ -1566,6 +1591,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }
       if(!items.length&&!thread)rows.push(node("p","ph-empty",entry.room.members.some(member)?
         "No messages yet. Type @ to ask an agent for a reply.":"No messages yet. Start the conversation."));
+      distinguishPreviewPosts(rows);
       updateRows(feed,rows);drawn=next;
       if(page)displayPortraits=portraitProjection();
     }

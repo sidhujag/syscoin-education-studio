@@ -55,7 +55,7 @@ async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=tr
     history[7].body="Shared an app result.";
     history[7].app_card={...card,event:8,summary:"Earlier vote"};
   }
-  const receipts=new Map(),state={};
+  const receipts=new Map(),state={people:[human]};
   async function application(body){
     requests.push(body);
     if(state.hook){const result=await state.hook(body);if(result)return result;}
@@ -107,7 +107,7 @@ async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=tr
       case "messages":json={member,items:history,media_previews:previews};break;
       case "channel-list":json={...human,channels,members,tasks:[]};break;
       case "channel-read":case "conversation":
-        json={thread:"group:8",group:{...channel,members:["eng"],people:[human]},names:{[human.id]:human.name},
+        json={thread:"group:8",group:{...channel,members:["eng"],people:state.people},names:{[human.id]:human.name},
           ...(root?{root:history.find(m=>m.id===root),items:[]}:!paged?{items:history}:
             u.searchParams.has("before")?{items:history.slice(0,15)}:{items:history.slice(15),before:16})};
         break;
@@ -2793,6 +2793,31 @@ test("A current, archived and threaded room all count the owner and keep meaning
   assert.equal(await root.locator(".message-head small:not(.discussion-identity)").innerText(),"Human");
   assert.equal(await root.locator(".message-head .discussion-identity").innerText(),"Message #39");
   assert.doesNotMatch(await root.innerText(),/Human participant:/);
+  assert.deepEqual(writes,[]);
+});
+
+test("Archived discussion preserves a former participant's name, time and exact root",async t=>{
+  const {p,dm,history,channel,human,state,writes}=await mount(t);
+  await dm();
+  // Archive retires the invitation and projected app card. Owner history still resolves the author.
+  delete state.people;
+  channel.status={archived:true,restore_required:true,checkpoint:"shown"};
+  const post=history.at(-1);
+  delete post.app_card;
+  Object.assign(post,{kind:"group",member_id:human.id,subject:"Human participant: "+human.name});
+  await p.locator('#chat-rail [data-thread="group:8"]').click();
+  const row=p.locator('#messages [data-message="39"]');
+  await row.locator(".message-more").waitFor();
+  assert.equal(await p.innerText("#sector"),"2 members · Archived");
+  await chooseMessageAction(row,"Reply in thread");
+  const root=p.locator('.discussion-list .discussion-root[data-message="39"]');
+  const byline=root.locator(".message-byline");
+  assert.equal(await byline.locator("strong").innerText(),human.name);
+  assert.equal(await byline.locator("time").getAttribute("datetime"),new Date(post.created_at*1000).toISOString());
+  assert.equal(await byline.locator("small:not(.discussion-identity)").innerText(),"Human");
+  assert.equal(await byline.locator(".discussion-identity").innerText(),"Message #39");
+  assert.equal(await root.locator(".ap-card").count(),0);
+  assert.equal(await root.locator(".bubble").innerText(),post.body);
   assert.deepEqual(writes,[]);
 });
 

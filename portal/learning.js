@@ -1,4 +1,4 @@
-import { $, node, waitTime, showProgress, button, facts, elementPlacement, memberLookup, watchReaderScroll, watchFocusedReader, localTimestamp as date, trimUnicodeWhitespace } from "./ui.js";
+import { $, node, waitTime, showProgress, button, facts, elementPlacement, restoreRetiredLauncher, memberLookup, watchReaderScroll, watchFocusedReader, localTimestamp as date, trimUnicodeWhitespace, identitySuffixes } from "./ui.js";
 
 export const operations={
   draft_pr:"Open a draft pull request",social_read:"Read social activity",publish:"Publish a post",
@@ -209,15 +209,25 @@ function observe(item,commit,now){
   return editor("Add observation","Record observation",commit,(area,submit)=>{
     area.append(note("One aggregate report for "+item.subject+". Use a unique reference. Leave out names, links and raw records."));
     const pair=node("div","learn-fields");area.append(pair);
-    const n=field(pair,"numerator","Matching outcomes","number"),d=field(pair,"denominator","Total observed","number");
-    d.min="1";n.max=d.max=String(1e9-item.observed.denominator-item.observed.missing);
+    const n=field(pair,"numerator","Matching outcomes","number"),d=field(pair,"denominator","Total observed","number"),
+      missing=field(pair,"missing","Missing outcomes (optional)","number");
+    const remaining=1e9-item.observed.denominator-item.observed.missing;
+    missing.required=false;n.max=d.max=missing.max=String(remaining);
+    area.append(note("Count unavailable outcomes separately, not as unsuccessful outcomes."));
+    const countWarning=note("");countWarning.setAttribute("role","status");countWarning.hidden=true;area.append(countWarning);
     const reference=referenceField(area);
     const cost=field(area,"cost","Cost in USD (optional)","usd");cost.required=false;cost.placeholder="Unknown";
     const invoice=expenseFields(area);
     const warning=note("");warning.setAttribute("role","status");warning.tabIndex=-1;area.append(warning);
     return parked=>{
-      const numerator=n.valueAsNumber,denominator=d.valueAsNumber,source_ref=reference(),cost_micros=micros(cost);
+      const numerator=n.valueAsNumber,denominator=d.valueAsNumber,missingCount=missing.value===""?0:missing.valueAsNumber,
+        source_ref=reference(),cost_micros=micros(cost);
       n.setCustomValidity(numerator>denominator?"Outcomes cannot exceed the total.":"");
+      const countProblem=remaining<=0?"The experiment has reached its maximum sample size.":
+        denominator+missingCount>remaining?"Observed and missing outcomes exceed the remaining sample size.":
+        denominator===0&&missingCount===0?"Record a known denominator or a missing outcome.":"";
+      missing.setCustomValidity(countProblem);
+      if(countWarning.textContent!==countProblem){countWarning.textContent=countProblem;countWarning.hidden=!countProblem;}
       const fields=invoice(cost_micros),time=now();
       if(time<item.start||time>=item.end){
         if(!warning.textContent){
@@ -228,10 +238,12 @@ function observe(item,commit,now){
         return;
       }
       if(warning.textContent)warning.textContent="";
-      if(!source_ref||!n.validity.valid||!d.validity.valid||Number.isNaN(cost_micros)||!fields)return;
-      return [{action:"observe",id:item.id,revision:item.revision,numerator,denominator,source_ref,cost_micros,...fields},
-        "Record "+numerator+" of "+denominator+" for #"+item.id+" · "+item.title+"?\n"+
-        item.subject+" · "+item.metric+"\nReport "+source_ref+" · Cost "+dollars(cost_micros)+allocationText(fields)];
+      if(!source_ref||!n.validity.valid||!d.validity.valid||!missing.validity.valid||Number.isNaN(cost_micros)||!fields)return;
+      const absent=missingCount+" missing outcome"+(missingCount===1?"":"s"),observed=numerator+" of "+denominator;
+      return [{action:"observe",id:item.id,revision:item.revision,numerator,denominator,...(missingCount?{missing:missingCount}:{}),source_ref,cost_micros,...fields},
+        "Record "+(denominator?observed:absent+" (no observed outcomes)")+" for #"+item.id+" · "+item.title+"?\n"+
+        item.subject+" · "+item.metric+"\n"+(denominator&&missingCount?absent+"\n":"")+
+        "Report "+source_ref+" · Cost "+dollars(cost_micros)+allocationText(fields)];
     };
   },item);
 }
@@ -341,10 +353,13 @@ function objectiveView(data,people,commit){
   const box=detail("Cost by objective","USD · Includes failed attempts and retries");
   box.append(note("The average uses independently verified results. A pending attempt or missing price keeps it unknown. "+
     "Each receipt counts once. Use separate invoice references only for additional expenses."));
-  for(const row of data.objectives){
-    const title=row.current?"Current objective":row.objective==="unattributed"?"Unattributed":"Prior or connected objective";
+  const labels=data.objectives.map(row=>({id:row.objective,title:row.current?"Current objective":
+    row.objective==="unattributed"?"Unattributed":"Prior or connected objective"}));
+  const markers=identitySuffixes(labels,row=>row.title,row=>row.id);
+  for(const [index,row] of data.objectives.entries()){
+    const {title,id}=labels[index],marker=markers.get(id);
     const result=row.outcomes?unitCost(row.per_outcome_micros,row.reported_micros):null;
-    const item=detail(title,result?result+" per verified result":"No verified results");
+    const item=detail(marker?title+" · "+marker:title,result?result+" per verified result":"No verified results");
     item.append(facts([
       ["ID",row.objective],["Attempts",row.attempts],["Failed or interrupted",row.failed||null],
       ["Pending",row.pending||null],["Charges",row.charges],["Known costs",dollars(row.reported_micros)],
@@ -459,37 +474,42 @@ function renderedReport(row,kind){
   reportKeys.set(row,kind+":"+row.outerHTML);
   return row;
 }
-// Cost reports contain only deterministic text from the current authorized
-// response and roster names; keep a conservative exact input key on the
-// rendered report, not on a reusable row identity or across sessions.
-const costInputs=new WeakMap();
-const costInputKey=(data,people)=>JSON.stringify([data.scope,data.costs,
+// Read-only reports have deterministic text from the current projection.
+// Include exact inputs and formatted local receipt dates; never cache
+// interactive editors or carry input keys across sessions.
+const reportInputs=new WeakMap();
+const costInputKey=(data,people)=>"cost:"+JSON.stringify([data.scope,data.costs,
   [...people].map(([id,person])=>[id,person.name])]);
+const objectiveInputKey=(data,people)=>data.objectives?.length&&!data.unpriced_studies?.length&&!data.unpriced?.length?
+  "objective:"+JSON.stringify([data.scope,data.objectives,(data.confirmed_usage??[]).map(row=>
+    [row,receiptMember(people,row),date(row.started)])]):null;
+function inputReport(row,kind,input){
+  reportInputs.set(row,input);
+  return renderedReport(row,kind);
+}
 function costReport(data,people,input){
   if(!data.costs||!Object.keys(data.costs).length)return null;
-  const row=renderedReport(costView(data.costs,people),"cost");
-  costInputs.set(row,input??costInputKey(data,people));
-  return row;
+  return inputReport(costView(data.costs,people),"cost",input??costInputKey(data,people));
 }
-function objectiveReport(data,people){
-  return data.objectives?.length&&!data.unpriced_studies?.length&&!data.unpriced?.length?
-    renderedReport(objectiveView(data,people),"objective"):null;
+function objectiveReport(data,people,input=objectiveInputKey(data,people)){
+  return input?inputReport(objectiveView(data,people),"objective",input):null;
 }
 function reportPlan(body,data,people){
   const prior=[...body.children].filter(row=>reportKeys.has(row));
   // Singleton reports are separate from the Outcome list identity.
   // Their updates must not make unchanged duplicate Outcomes ambiguous.
   const input=data.costs&&Object.keys(data.costs).length?costInputKey(data,people):null;
-  const cached=input&&prior.find(row=>costInputs.get(row)===input);
-  const cost=cached||costReport(data,people,input),objective=objectiveReport(data,people),first=[];
+  const objectiveInput=objectiveInputKey(data,people);
+  const reuse=(key,build)=>key&&prior.find(row=>reportInputs.get(row)===key)||build(data,people,key);
+  const cost=reuse(input,costReport),objective=reuse(objectiveInput,objectiveReport),first=[];
   const plan=(same,rows)=>({same,objective,cost,rows});
   let sameReports=true;
-  for(const [prefix,key] of [["progress:",progressKey(progressProjection(data))],
-      ["objective:",objective&&reportKeys.get(objective)],["cost:",cost&&reportKeys.get(cost)]]){
+  for(const [prefix,key,inputKey] of [["progress:",progressKey(progressProjection(data))],
+      ["objective:",objective&&reportKeys.get(objective),objectiveInput],["cost:",cost&&reportKeys.get(cost),input]]){
     const previous=prior[0]&&reportKeys.get(prior[0]).startsWith(prefix)?prior.shift():null;
     const kept=previous&&reportKeys.get(previous)===key?previous:null;
     if(key)first.push(kept);
-    if(prefix==="cost:"&&kept)costInputs.set(kept,input);
+    if(inputKey&&kept)reportInputs.set(kept,inputKey);
     sameReports&&=key?!!kept:!previous;
   }
   const keys=(Array.isArray(data.outcomes)?data.outcomes:[]).map(outcomeKey);
@@ -641,12 +661,13 @@ function grantTargets(data,people){
 
 function serviceReviews(body,rows,people,commit){
   if(!rows?.length)return;
-  const box=detail("Unconfirmed service requests");
+  const box=detail("Unconfirmed service requests");box.dataset.serviceRequests="";
   box.append(note("Only record a unique match. A local observation cannot confirm delivery, release a hold or send another request."));
   for(const row of rows){
     const title="Request #"+row.id+" · "+row.connection+" · "+row.operation;
     const who=identity(people,row.actor)+" · Permission #"+row.grant_id;
     const card=detail(title,who+" · "+(row.state==="unknown"?"unconfirmed":label(row.state)));
+    card.dataset.serviceRequestId=String(row.id);
     card.append(facts([["Action",operations[row.action]],["Requested",date(row.created)],
       ["Last update",date(row.updated)],["Maximum",dollars(row.max_micros)],
       ["Reported cost",dollars(row.spent_micros)],["Owner observation",row.observation],
@@ -693,10 +714,38 @@ function serviceReviews(body,rows,people,commit){
   body.append(box);
 }
 
-function permissions(body,data,people,commit,now){
-  body.replaceChildren();
+// Retain a native selection only in a reviewed receipt with no editor or
+// operation. Every other child is freshly rendered, including all actions.
+function retainServiceReceipt(body,next){
+  const selection=document.getSelection();
+  if(!document.hasFocus()||selection?.rangeCount!==1||selection.isCollapsed||
+     document.activeElement!==document.body)return false;
+  const range=selection.getRangeAt(0),oldList=body.querySelector(":scope > details[data-service-requests]"),
+    newList=[...next.children].find(row=>row.matches("details[data-service-requests]"));
+  if(!oldList?.open||!newList)return false;
+  const receipts=list=>[...list.children].filter(row=>row.hasAttribute("data-service-request-id"));
+  const rows=receipts(oldList),selected=rows.find(row=>row.contains(range.startContainer)&&row.contains(range.endContainer));
+  if(!selected?.open||selected.querySelector("form,button,input,select,textarea,a,details"))return false;
+  const id=selected.dataset.serviceRequestId,unique=rows.filter(row=>row.dataset.serviceRequestId===id),
+    current=receipts(newList).filter(row=>row.dataset.serviceRequestId===id);
+  if(unique.length!==1||current.length!==1)return false;
+  const replacement=current[0];replacement.open=true;
+  if(!selected.isEqualNode(replacement)){replacement.open=false;return false;}
+  // Keep the exact selected receipt and its containing disclosure mounted.
+  // Rebuild around it; never restore selection from old offset/text.
+  const freshRows=[...newList.children],index=freshRows.indexOf(replacement);
+  for(const row of [...oldList.children])if(row!==selected)row.remove();
+  for(const [i,row] of freshRows.entries())if(i!==index)oldList.insertBefore(row,i<index?selected:null);
+  const fresh=[...next.children],at=fresh.indexOf(newList);
+  for(const row of [...body.children])if(row!==oldList)row.remove();
+  for(const [i,row] of fresh.entries())if(i!==at)body.insertBefore(row,i<at?oldList:null);
+  return true;
+}
+
+function permissions(body,data,people,commit,now,_ask,_plan,retainReceipt=false){
+  const next=document.createDocumentFragment();
   const targets=grantTargets(data,people,now());
-  body.append(node("p","",(data.grants.length?"":"No standing permissions. ")+
+  next.append(node("p","",(data.grants.length?"":"No standing permissions. ")+
     "Let one agent read from a shared service or run a computation without asking each time."));
   for(const g of data.grants){
     const op=permissionName(g),actor=identity(people,g.actor),spec=g.initiative;
@@ -722,17 +771,18 @@ function permissions(body,data,people,commit,now){
         title+" permission #"+g.id+"?\n"+actor+"\n"+saved+"\n"+op+" · "+address),"learn-change"));
     }
     if(buttons.childElementCount)box.append(buttons);
-    body.append(box);
+    next.append(box);
   }
   const offered=targets.filter(t=>managedService(t.action)&&!Object.hasOwn(t,"operator"));
   const eligible=new Set(Array.isArray(data.service_members)?data.service_members:[]);
   const recipients=new Map([...people].filter(([id])=>eligible.has(id)));
   if(offered.length&&[...recipients.values()].some(p=>!p.simulated)){
     const form=grantForm(offered,recipients,commit,now,data.scope);
-    form.id="service-permission";body.append(form);
-  }else if(!offered.length)body.append(node("p","","No shared services are available."));
-  if(offered.length)body.append(node("p","sharing-needed"));
-  serviceReviews(body,data.service_reviews,people,commit);
+    form.id="service-permission";next.append(form);
+  }else if(!offered.length)next.append(node("p","","No shared services are available."));
+  if(offered.length)next.append(node("p","sharing-needed"));
+  serviceReviews(next,data.service_reviews,people,commit);
+  if(!retainReceipt||!retainServiceReceipt(body,next))body.replaceChildren(next);
 }
 
 function matchesGrant(grant,intent){
@@ -928,6 +978,8 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       }
     }
     if(Number.isFinite(next))timer=setTimeout(controls,Math.min(next+1,2147483647));
+    const renewedFocus=remaining>0&&!auth.hidden&&active===signIn;
+    const renewalReveal=renewedFocus&&elementPlacement(signIn)?.full;
     auth.hidden=remaining>0;
     let retiring;
     if(team&&team!==signature(members())&&!loading&&!stale){
@@ -958,6 +1010,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       signIn.focus({preventScroll:true});
       if(document.activeElement===signIn)revealControl(signIn);
     }
+    if(renewedFocus)restoreRetiredLauncher(signIn,box.querySelector(":scope>summary"),renewalReveal);
     // A visible field just lost its authority. Keep the existing recovery
     // action and the actual reason together; never refresh or retarget a draft.
     if(retiring&&!refresh.disabled&&[retiring,document.body].includes(document.activeElement)){
@@ -991,6 +1044,31 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     if(retiring&&[retiring,document.body].includes(document.activeElement)){
       const target=form&&(fieldRetires||sharing)?body.querySelector("#service-permission > summary"):box.querySelector(":scope > summary");
       target.focus({preventScroll:true});if(reveal&&document.activeElement===target)revealControl(target);
+    }
+  }
+  function serviceDisclosure(control){
+    const list=body.querySelector(":scope > details[data-service-requests]");
+    const row=control?.tagName==="SUMMARY"?control.parentElement:null;
+    if(!list||!row||control!==row.querySelector(":scope > summary"))return null;
+    return row===list||row.parentElement===list&&row.hasAttribute("data-service-request-id")?row:null;
+  }
+  function restoreServiceReader(visit){
+    if(!visit||document.activeElement!==document.body)return;
+    const list=body.querySelector(":scope > details[data-service-requests]");
+    let row=list;
+    if(list){
+      if(visit.id===undefined)list.open=visit.open;
+      else{
+        list.open=true;
+        const matches=[...list.children].filter(el=>el.dataset.serviceRequestId===visit.id);
+        if(matches.length===1){row=matches[0];row.open=visit.open;}
+      }
+    }
+    const target=row?.querySelector(":scope > summary")||box.querySelector(":scope > summary");
+    target.focus({preventScroll:true});
+    if(document.activeElement===target){
+      if(visit.reveal)revealControl(target);
+      else if(scrollY!==visit.y)scrollTo({top:visit.y,behavior:"instant"});
     }
   }
   function studyDisclosure(control){
@@ -1084,7 +1162,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       reportRect.bottom<=innerHeight&&reportRect.left>=0&&reportRect.right<=innerWidth;
     const report=reading?reportPlan(body,data,people):null;
     stale=false;dirty=false;
-    const retained=!staticReport(body,data,report)&&draw(body,data,people,commit,now,ask,report);
+    const retained=!staticReport(body,data,report)&&draw(body,data,people,commit,now,ask,report,!saved);
     function restoreStudyViewport(){
       // Keeping an unrelated report row attached can change the browser's
       // scroll anchor when the surrounding Study rows are replaced.
@@ -1189,10 +1267,13 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     if(manual&&dirty&&!pending&&!confirm(page===null?"Discard unsaved changes and refresh?":"Discard unsaved changes and change experiment page?"))return;
     const seq=++serial,before=access?"":page??studyPage;
     const movingPage=page!==null&&document.activeElement===action;
-    const studyReader=box.id==="experiments"?watchReaderScroll({events:document,scrollEvents:window,focused:()=>{
-      const active=document.activeElement,row=studyDisclosure(active);
-      return here()&&seq===serial&&(active===box.querySelector(":scope > summary")||row&&active.parentElement===row)?active:null;
-    },position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)}):null;
+    const disclosureReader=watchReaderScroll({events:document,scrollEvents:window,focused:()=>{
+      if(!here()||seq!==serial)return null;
+      const active=document.activeElement;
+      if(access)return serviceDisclosure(active)?active:null;
+      const row=studyDisclosure(active);
+      return active===box.querySelector(":scope > summary")||row&&active.parentElement===row?active:null;
+    },position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
     let scrollOwner=null,readerMotion=null,touchStart=null,nestedReader=null,studyTab=null,partialStudy=null;
     const clearPartialStudy=()=>{partialStudy?.reader.close();partialStudy=null;};
     const scrollGuard=new AbortController(),options={capture:true,passive:true,signal:scrollGuard.signal};
@@ -1217,7 +1298,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
         // delivers its default scroll. Complete that keyboard placement
         // now, before taking the reader's scroll baseline. Subsequent
         // reader or raw motion must still relinquish this visit.
-        if(place&&!place.full&&scrollY===start.y&&studyReader?.focused()!==active){
+        if(place&&!place.full&&scrollY===start.y&&disclosureReader.focused()!==active){
           active.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
           place=elementPlacement(active);
         }
@@ -1303,7 +1384,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     loading=true;
     const progress=action&&(access||movingPage)?actionProgress(action,access,"Loading…",access?"Still loading access…":"Still loading experiments…",movingPage):null;
     controls();if(!progress)showProgress(message,"Loading…","Still loading experiments…");
-    let clearMessage=false,readingY;const readingAnchors=[];
+    let clearMessage=false,readingY,serviceVisit;const readingAnchors=[];
     try{
       const data=await studyRead(before);
       if(seq!==serial)return;
@@ -1328,7 +1409,11 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       revealReader=readerVisible&&keyboardRead===reader&&document.activeElement===refresh&&
         !readerScroll?.focused()&&scrollX===readerX&&scrollY===readerY&&readerFullyVisible();
       const partial=partialStudy?.reader.reveal()&&elementPlacement(partialStudy.control)?.visible?partialStudy.control:null;
-      show(data,null,studyReader?.snapshot()||scrollOwner,nestedReader?.reveal(),partial);
+      const motion=disclosureReader.snapshot(),active=document.activeElement,row=access&&serviceDisclosure(active);
+      const visit=row?{id:row.dataset.serviceRequestId,open:row.open,y:scrollY,
+        reveal:motion!==active&&elementPlacement(active)?.full}:null;
+      show(data,null,motion||scrollOwner,nestedReader?.reveal(),partial);
+      serviceVisit=visit;
       // A successful read hides the empty status. Hand focus back before
       // hiding it so a disabled Refresh never loses the keyboard to BODY.
       clearMessage=!!progress&&!pending;
@@ -1341,7 +1426,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       progress?.beforeApply();stale=true;
       message.textContent="Could not refresh. Check your connection and try again.";
     }finally{
-      scrollGuard.abort();readerScroll?.close();nestedReader?.close();studyReader?.close();clearPartialStudy();
+      scrollGuard.abort();readerScroll?.close();nestedReader?.close();disclosureReader.close();clearPartialStudy();
       if(seq===serial){
         const reveal=!!revealReader&&keyboardRead===reader&&document.activeElement===refresh;
         loading=false;leaveReader();controls();
@@ -1364,6 +1449,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
           if(document.activeElement===message)refresh.focus({preventScroll:true});
           message.textContent="";
         }
+        restoreServiceReader(serviceVisit);
         if(readingY!==undefined){
           // A stable visible section or exact report can move above/below a
           // different page of studies. Keep its position, not the old pixels.

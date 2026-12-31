@@ -1,6 +1,19 @@
 """Shared JSON value checks for Studio and independent clients."""
 from decimal import Decimal, InvalidOperation
+import json
 import math
+
+
+def contains_key(value,keys):
+    """Check known credentials in actual decoded JSON and literal JSON escapes."""
+    if isinstance(value,str):
+        return any(key and any(form in value for form in (key,
+            json.dumps(key,ensure_ascii=False)[1:-1],json.dumps(key,ensure_ascii=True)[1:-1])) for key in keys)
+    if isinstance(value,dict):
+        return any(contains_key(k,keys) or contains_key(v,keys) for k,v in value.items())
+    if isinstance(value,(list,tuple)):
+        return any(contains_key(v,keys) for v in value)
+    return False
 
 
 def unique(pairs):

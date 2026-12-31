@@ -5,7 +5,7 @@ const {before,after,test}=require("node:test"),{chromium,webkit}=require("playwr
 const root=path.resolve(__dirname,"../portal"),r=n=>fs.readFileSync(path.join(root,n),"utf8"),css=r("participants.css");
 for(const literal of ['showProgress(frame,"Loading preview…","Still loading preview…")','frame=node("div","ph-frame")','frame.setAttribute("aria-live","polite")','box.append(strip,frame,note)'])a.ok(r("participants.js").includes(literal),literal);
 a.ok(r("ui.js").includes('status.className="still-loading";status.textContent=slow'));
-const original=css.replace("/* Loading text can grow beyond the image ratio without becoming a scroll container. */\n#participant-home .ph-frame:has(>[role=status]){overflow:clip}\n","");
+const original=css.replace("/* While loading, the preview ratio reserves space and the text can add height. */\n#participant-home .ph-visuals:has(>.ph-frame>[role=status]){container-type:inline-size}\n#participant-home .ph-frame:has(>[role=status]){overflow:visible;aspect-ratio:auto;min-height:calc(min(100cqi,300px) / 1.5)}\n","");
 const W=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;
 before(async()=>browser=await(W?webkit:chromium).launch(W?{}:{executablePath:process.env.CHROME_PATH}));after(()=>browser?.close());
 function dom(dir,side,text,slow){

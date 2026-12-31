@@ -234,13 +234,17 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(kind!=="contested"||item.status==="contested")return false;
     // The result and its details may disappear, but an intentional move to
     // a surviving control (such as Close) must still belong to the reader.
-    const focused=document.activeElement;
+    const focused=document.activeElement,selected=key===item.key;
     const losesFocus=b?.closest(".kb-entry")?.contains(focused)||
-      activeRow?.inline.contains(focused)||(key&&(focused===back||detail.contains(focused)))||
+      activeRow?.inline.contains(focused)||(selected&&(focused===back||detail.contains(focused)))||
       (!b&&(list.contains(focused)||[first,more,issues].includes(focused)));
     resetInline();
-    if(key)resetDetail();
-    present(b,null);target=null;
+    // An alternate result can be reviewed beside an existing selected
+    // reference. Its resolution retires only that exact reader, not the
+    // different selection (which may still be opening).
+    if(selected)resetDetail();
+    present(b,null);
+    if(!key||selected)target=null;
     status.textContent=total?"This entry is no longer disputed.":"No disputed entries.";
     if(!b){
       // Returning from a task may re-read the reference after it has left
@@ -892,6 +896,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(!filterFocus||current?.layout===filterFocus.layout)filterFocus=current;
   },{passive:true});
   function editSearch(event){
+    // A resize can clip an already focused field. Follow an actual edit,
+    // leaving a parked reader alone during resize or a delayed response.
+    if(event?.isTrusted)revealSearch();
     reset();
     if(composing||event?.isComposing)return;
     const problem=searchProblem();
@@ -931,7 +938,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   },{capture:true,passive:true});
   search.onkeydown=e=>{
     if(e.defaultPrevented||composing||e.isComposing||e.keyCode===229)return;
-    if(e.key==="Enter"){e.preventDefault();const b=firstResult();if(b)b.click();else load();}
+    if(e.key==="Enter"){e.preventDefault();const b=firstResult();if(b)b.click();else if(!read)load();}
   };
   more.onclick=()=>load(true);
   $("knowledge-refresh").onclick=()=>load(false,key?{...position(),refresh:true}:null);

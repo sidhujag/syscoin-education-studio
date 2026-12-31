@@ -314,16 +314,55 @@ class Recruitment(TestCase):
         self.assertEqual(self.take().note, "é"*240)
 
     def test_revoked_queued_email_does_not_starve_owner_delivery_or_revive_on_reopen(self):
-        self.recruit(self.mail)
-        with self.t.db() as db:
-            email.invite(db, self.t.now, "owner@example.invalid", batch=self.t.batch, key=KEY)
-        self.t.share(False)
-        self.assertEqual(self.take().address, "owner@example.invalid")
-        self.t.share(True)
-        with self.t.db() as db:
-            self.assertFalse(email.due(db, self.t.now, batch=self.t.batch))
-        self.recruit(dict(self.mail, operation="renew", grant=self.t.preview()["grant"]))
-        self.assertEqual(self.take().address, ADDRESS)
+        from studio import org_recruitment, org_store
+        from tests.native_pg_metrics import trace_statements
+        t = self.t
+        refs = [self.recruit(self.mail)["ref"]]
+        # These are actual signed delegated enrollments with fictional
+        # destinations, below the existing daily invitation limit.
+        for i in range(59):
+            refs.append(self.recruit(dict(self.mail, operation=f"queued-{i}",
+                email=f"queued-{i}@example.invalid"))["ref"])
+        self.assertEqual(len(set(refs)),60)
+        with t.db() as db:
+            owner=email.invite(db,t.now,"owner@example.invalid",batch=t.batch,key=KEY)["ref"]
+            references=dict(db.execute("SELECT ref,reference FROM org_email_invites"))
+            self.assertEqual(email._next(db,t.now,t.batch)["ref"],refs[0])
+        t.share(False)
+
+        def due(expected):
+            with org_store.database(t.path) as db:
+                self.assertTrue(db.repeatable_snapshot)
+                with measure_reads() as work:
+                    self.assertEqual(email.due(db,t.now,batch=t.batch),expected)
+                self.assertEqual(sum(q.startswith("SELECT * FROM org_arrivals WHERE id=")
+                                     for q in work.statements),1)
+                self.assertLessEqual(len(work.statements),90)
+        due(True)
+        with org_store.database(t.path,write=True,scoped=True) as db:
+            # Nonexclusive writers retain the original per-candidate check.
+            self.assertTrue(db.scoped)
+            with trace_statements() as queries:
+                self.assertTrue(email.due(db,t.now,batch=t.batch))
+            self.assertEqual(sum(q.startswith("SELECT * FROM org_arrivals WHERE id=")
+                                 for q in queries),len(refs))
+        self.assertEqual(self.take().address,"owner@example.invalid")
+        t.share(True)
+        due(False)
+
+        renewed=self.recruit(dict(self.mail,operation="renew",grant=t.preview()["grant"]))["ref"]
+        with org_store.database(t.path) as db:
+            reference=db.execute("SELECT reference FROM org_email_invites WHERE ref=%s",(renewed,)).fetchone()[0]
+            # The same issuer's revoked and fresh grant must never share a
+            # verdict; owner invitations have no delegated binding at all.
+            for order in ((references[refs[0]],reference,references[owner]),
+                          (reference,references[refs[0]],references[owner])):
+                read=org_recruitment.queue_reader(db,t.now)
+                expected=[r!=references[refs[0]] for r in order]
+                self.assertEqual([org_recruitment.current(db,t.now,r) for r in order],expected)
+                for _ in range(2):
+                    self.assertEqual([read(r) for r in order],expected)
+        self.assertEqual(self.take().address,ADDRESS)
 
     def test_revocation_after_reservation_stops_send_and_challenge(self):
         self.recruit(self.mail)

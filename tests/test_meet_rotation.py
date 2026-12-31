@@ -96,6 +96,8 @@ class Rotation(IsolatedAsyncioTestCase):
         invite=cloud_calendar.Invitation(actor,"elsewhere","https://meet.google.com/xyz-efgh-hij",
                                          self.now-10,self.now+120,email)
         opening=invite.ticket
+        from tests.meet_fixtures import choose_join
+        choose_join(self.service, invite)
         voice.reserve(self.service,actor,opening,room=invite.room,invitation=invite)
         self.revision+=1
         # Browser presence conveys no provider usage or actions, regardless

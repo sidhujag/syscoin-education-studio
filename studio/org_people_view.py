@@ -203,6 +203,15 @@ def _tasks(db, now, rooms, members, before):
                     {seek.format("k.value")} ORDER BY event DESC LIMIT 3) l
                 ORDER BY k.value,l.event DESC""", (store.compact(list(initial)),floor,allowed)):
             initial[key].append((thread,event))
+        def visible_links(candidates):
+            groups={}
+            for thread,event in candidates:
+                if event>rooms[thread].after:
+                    groups.setdefault(thread,[]).append(event)
+            return {thread:rooms[thread].discussion.visible(events) for thread,events in groups.items()}
+        # The first selected links share each exact room stay and read snapshot.
+        first_visible=(visible_links(pair for candidates in initial.values() for pair in candidates)
+                       if db.repeatable_snapshot else None)
         for task in tasks:
             # Check a bounded page of candidate IDs together, not every
             # ancestor of every link in its own database round trip.
@@ -215,11 +224,8 @@ def _tasks(db, now, rooms, members, before):
                         (task["key"],floor,allowed,before_event,size)))
                 if not candidates:
                     break
-                groups={}
-                for thread,event in candidates:
-                    if event>rooms[thread].after:
-                        groups.setdefault(thread,[]).append(event)
-                visible={thread:rooms[thread].discussion.visible(events) for thread,events in groups.items()}
+                visible=(first_visible if before_event is None and first_visible is not None
+                         else visible_links(candidates))
                 for thread,event in candidates:
                     if event in visible.get(thread,()):
                         task["links"].append(dict(thread=thread,id=event))

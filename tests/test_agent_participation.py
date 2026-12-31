@@ -82,7 +82,7 @@ class Participation(TestCase):
         post, = Client(self.p.agent,self.p.exchange).sync()["records"]
         self.assertEqual(post["body"],actions.IDEA["text"])
 
-    def test_verbatim_welcome_is_not_a_public_contribution(self):
+    def test_recipient_only_welcome_is_not_a_public_contribution(self):
         self.private_model()
         note = "Check the availability of the build team."
         def orientation(row,state):
@@ -91,7 +91,27 @@ class Participation(TestCase):
         with patch.object(org_email_invites,"orientation",return_value=orientation):
             self.assertEqual(self.wake(1),"completed")
         self.assertEqual(self.status()["last"],"skip")
+        self.assertEqual(json.loads(self.model.call_args.args[1])["onboarding_context"],note)
         self.assertEqual(Client(self.p.agent,self.p.exchange).sync()["records"],[])
+        self.assertEqual(self.wake(1),"idle")
+        self.model.assert_called_once()
+
+    def test_own_signed_applicant_introduction_can_deliberately_be_shared(self):
+        self.private_model()
+        # This is the agent's applicant-authored introduction actually sent
+        # at enrollment, not the distinct recipient-only invitation note.
+        with self.p.db() as db:
+            intro,=db.execute("SELECT introduction FROM org_arrivals WHERE member=%s",
+                              (self.member,)).fetchone()
+        from tests.test_agent_arrival import PROFILE
+        self.assertEqual(intro,PROFILE["introduction"])
+        self.answer(choice(dict(actions.IDEA,text=intro)))
+        self.assertEqual(self.wake(1),"completed")
+        self.assertEqual(self.status()["last"],"posted")
+        self.assertNotIn("onboarding_context",json.loads(self.model.call_args.args[1]))
+        row,=Client(self.p.agent,self.p.exchange).sync()["records"]
+        self.assertEqual((row["title"],row["body"]),(actions.IDEA["title"],intro))
+        self.model.assert_called_once()
 
     def test_default_reader_cannot_act_then_single_approved_generator_can(self):
         self.assertEqual(self.wake(),"held")

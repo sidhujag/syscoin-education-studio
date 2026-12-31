@@ -52,21 +52,25 @@ class NativeWorkspace(TestCase):
         from studio import cloud, cloud_identity, cloud_media, cloud_vault
         from tests.native_signed_checks import schema
         # Reproduce the preceding incompatible native schema, not a migration.
-        with patch.object(pg_workspace,"FORMAT",5):
+        with patch.object(pg_workspace,"FORMAT",6):
             prior=self.workspace()
         with prior.org_database(write=True) as db:
             db.execute("UPDATE org_control SET goal='Preserve preceding work'")
-            db.execute("ALTER TABLE org_service_requests ADD COLUMN epoch BIGINT NOT NULL")
-            db.execute("ALTER TABLE org_service_requests ADD COLUMN question BIGINT REFERENCES org_events(id)")
-            db.execute("ALTER TABLE org_service_requests ADD COLUMN report BIGINT REFERENCES org_events(id)")
+            db.execute("ALTER TABLE org_attendance DROP COLUMN start_event")
+            db.execute("ALTER TABLE org_attendance ADD COLUMN after_event BIGINT NOT NULL")
+            db.execute("ALTER TABLE org_attendance ADD COLUMN leave_after BIGINT NOT NULL DEFAULT 0")
+            db.execute("""INSERT INTO org_attendance(actor,room,binding,expires,cleanup_until,checked,
+                state,after_event,ticket) VALUES('coordinator','old-room','old-binding',1800000900,
+                1800000960,1800000000,'ready',0,'old-ticket')""")
             db.execute("DROP TABLE studio_calendar_check")  # any startup repair would be observable
         def snapshot(pg):
             return (schema(pg),
                     pg.execute("SELECT * FROM studio_workspace").fetchall(),
                     pg.execute("SELECT goal FROM org_control").fetchall(),
                     pg.execute("""SELECT column_name,is_nullable FROM information_schema.columns
-                        WHERE table_schema=current_schema() AND table_name='org_service_requests'
-                        ORDER BY ordinal_position""").fetchall())
+                        WHERE table_schema=current_schema() AND table_name='org_attendance'
+                        ORDER BY ordinal_position""").fetchall(),
+                    pg.execute("SELECT * FROM org_attendance").fetchall())
         cfg=self.service_config()
         with (patch.object(cloud_media,"install",wraps=cloud_media.install) as media,
               patch.object(cloud_identity,"Identity",wraps=cloud_identity.Identity) as identity,
@@ -75,8 +79,10 @@ class NativeWorkspace(TestCase):
             # transaction must both leave the prior format and data untouched.
             with self.pool.connection() as pg:
                 before=snapshot(pg)
-            self.assertEqual(before[1][0][1],5)
-            self.assertIn(("epoch","NO"),before[3])
+            self.assertEqual(before[1][0][1],6)
+            self.assertIn(("after_event","NO"),before[3])
+            self.assertNotIn(("start_event","YES"),before[3])
+            self.assertEqual(len(before[4]),1)
             with self.assertRaisesRegex(RuntimeError,"fresh native PostgreSQL workspace"):
                 self.workspace()
             with self.assertRaisesRegex(RuntimeError,"fresh native PostgreSQL workspace"):
@@ -92,19 +98,23 @@ class NativeWorkspace(TestCase):
         with self.pool.connection() as pg:
             self.assertEqual(snapshot(pg),before)
 
-    def test_fresh_format_six_and_current_service_restart_preserve_namespace(self):
+    def test_fresh_format_seven_and_current_service_restart_preserve_namespace(self):
         from studio import cloud
         from tests.native_signed_checks import schema
-        self.assertEqual(pg_workspace.FORMAT,6)
+        self.assertEqual(pg_workspace.FORMAT,7)
         cfg=self.service_config()
         service=cloud.Service(cfg,self.pool)
         w=service.swarm.db_path
         with self.pool.connection() as pg:
             marker=pg.execute("SELECT format,revision FROM studio_workspace").fetchone()
-            self.assertEqual(marker,(6,1))
+            self.assertEqual(marker,(7,1))
             fields={row[0] for row in pg.execute("""SELECT column_name FROM information_schema.columns
                 WHERE table_schema=current_schema() AND table_name='org_service_requests'""")}
             self.assertFalse(fields & {"epoch","question","report"})
+            attendance={row[0] for row in pg.execute("""SELECT column_name FROM information_schema.columns
+                WHERE table_schema=current_schema() AND table_name='org_attendance'""")}
+            self.assertIn("start_event",attendance)
+            self.assertFalse(attendance & {"after_event","leave_after"})
             before=schema(pg)
         current=cloud.Service(cfg,self.pool)
         self.assertEqual(current.swarm.db_path.record_namespace,w.record_namespace)

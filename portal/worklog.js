@@ -1,4 +1,4 @@
-import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, readerBounds, fullyInReader, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line, trimUnicodeWhitespace } from "./ui.js";
+import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, readerBounds, fullyInReader, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line, trimUnicodeWhitespace, selectedChildRange } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton, refreshPostTime } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
@@ -205,7 +205,24 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
   }
   // A visual reading position can differ from keyboard focus. Keep an exact
   // current article, not a raw scroll offset, when offscreen detail focus survives.
-  function outputAnchor(){
+  let outputRemainder;
+  const outputAperture=()=>{
+    const b=readingBounds();
+    return [innerWidth,innerHeight,scroller.clientWidth,scroller.clientHeight,b.top,b.bottom,b.left,b.right].join("/");
+  };
+  // A genuine departure, even one followed by a return to the same offset,
+  // starts a new read. A queued scroll from our own restoration sees its
+  // already-recorded actual position and leaves the remainder intact.
+  (embedded?document:root).addEventListener("scroll",()=>{
+    if(outputRemainder&&scroller.scrollTop!==outputRemainder.scroll)outputRemainder=null;
+  },{passive:true});
+  root.addEventListener("focusout",e=>{
+    if(outputRemainder?.active===e.target)outputRemainder=null;
+  });
+  function outputAnchor(active,carry){
+    const old=outputRemainder;outputRemainder=null;
+    const aperture=outputAperture(),prior=carry&&old?.active===active&&old.page===page&&old.scroll===scroller.scrollTop&&
+      old.aperture===aperture?old:null;
     const rows=[...root.querySelectorAll(".task-update")].filter(row=>outputKeys.has(row));
     const b=readingBounds(),anchors=[];
     for(const row of rows){
@@ -215,40 +232,48 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       const key=outputKeys.get(row);
       if(rows.filter(el=>outputKeys.get(el)===key).length===1)anchors.push({key,y:offset(row)});
     }
-    return anchors.length?anchors:undefined;
+    return anchors.length?{anchors,prior,aperture,page,carry}:undefined;
   }
-  function restoreOutputAnchor(box,anchors){
-    if(!anchors)return false;
-    const rows=[...box.querySelectorAll(".task-update")];
-    for(const at of anchors){
+  function restoreOutputAnchor(box,captured,active){
+    if(!captured)return false;
+    const rows=[...box.querySelectorAll(".task-update")],aperture=outputAperture();
+    for(const at of captured.anchors){
       const same=rows.filter(row=>outputKeys.get(row)===at.key);
       if(same.length!==1)continue;
       const delta=offset(same[0])-at.y;
-      if(Math.abs(delta)>1)scroller.scrollTop+=delta;
+      const carry=captured.carry&&captured.page===page&&captured.aperture===aperture&&captured.prior?.key===at.key?
+        captured.prior.residual:0;
+      const ideal=scroller.scrollTop+delta+carry,max=Math.max(0,scroller.scrollHeight-scroller.clientHeight);
+      const bounded=Math.max(0,Math.min(max,ideal));
+      scroller.scrollTop=bounded;
+      const actual=scroller.scrollTop,residual=ideal-actual;
+      if(captured.carry&&captured.page===page&&document.activeElement===active&&ideal===bounded&&actual>0&&actual<max&&Math.abs(residual)<=1)
+        outputRemainder={active,page,key:at.key,scroll:actual,aperture,residual};
       return true;
     }
     return false;
   }
-  // Retain the current native selection only on a uniquely identified,
-  // completely unchanged output. Rebuild the rest from the fresh page.
+  // Retain a native selection only across consecutive, uniquely identified,
+  // completely unchanged outputs in the same order. Leave all of its
+  // original nodes attached, rebuilding only the rest of the fresh page.
   function selectedOutputPage(box){
     const old=root.childNodes.length===1&&root.firstElementChild;
-    const selection=document.getSelection();
-    if(!old||!old.matches(".task-page")||selection?.rangeCount!==1||selection.isCollapsed)return box;
-    const rows=[...old.children].filter(row=>outputKeys.has(row));
-    const prior=rows.find(row=>row.contains(selection.anchorNode)&&row.contains(selection.focusNode));
-    if(!prior)return box;
-    const key=outputKeys.get(prior);
-    const same=row=>outputKeys.get(row)===key;
-    const fresh=[...box.children].filter(same);
-    if(rows.filter(same).length!==1||fresh.length!==1||!prior.isEqualNode(fresh[0]))return box;
-    const children=[...box.children],at=children.indexOf(fresh[0]);
-    for(const row of [...old.children])if(row!==prior)row.remove();
-    prior.before(...children.slice(0,at));
-    prior.after(...children.slice(at+1));
+    if(!old||!old.matches(".task-page"))return box;
+    const selected=selectedChildRange(old,row=>outputKeys.has(row));
+    if(!selected.length)return box;
+    const prior=[...old.children],children=[...box.children];
+    const at=children.findIndex(row=>outputKeys.get(row)===outputKeys.get(selected[0]));
+    if(at<0||!selected.every((row,i)=>{
+      const key=outputKeys.get(row),same=el=>outputKeys.get(el)===key,fresh=children[at+i];
+      return prior.filter(same).length===1&&children.filter(same).length===1&&
+        fresh&&same(fresh)&&row.isEqualNode(fresh);
+    }))return box;
+    for(const row of prior)if(!selected.includes(row))row.remove();
+    selected[0].before(...children.slice(0,at));
+    selected.at(-1).after(...children.slice(at+selected.length));
     return old;
   }
-  function anchor(el){
+  function anchor(el,carryOutput=false){
     // A focused Retry still belongs to the requested page of this stream.
     if(el.dataset.workControl==="retry"&&page.landing)return page.landing;
     const action=el.dataset.workControl,at={key:el.dataset.key,source:el.dataset.source,action,y:offset(el)};
@@ -259,7 +284,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     else if(action?.startsWith("detail:")||at.source||action==="refresh"||
       (page?.item&&!signature.startsWith("error:")&&(action==="back"||/^(links|outputs|events):(older|newer):/.test(action||""))))
       at.reading=readingFocus(el);
-    if(at.reading?.offscreen)at.article=outputAnchor();
+    if(at.reading?.offscreen)at.article=outputAnchor(el,carryOutput);
+    else outputRemainder=null;
     return at;
   }
   function action(caption,run,key,cls){
@@ -316,7 +342,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
         if(at.reading.fullyVisible)scroller.scrollTop+=offset(row)-at.y;
         const keepAnchor=at.reading.offscreen&&!!at.article;
         focusReading(row,at.reading,keepAnchor);
-        if(keepAnchor&&document.activeElement===row&&!restoreOutputAnchor(box,at.article))
+        if(keepAnchor&&document.activeElement===row&&!restoreOutputAnchor(box,at.article,row))
           scroller.scrollTop=at.reading.scroll;
         return;
       }
@@ -347,7 +373,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
         if(target.tagName!=="BUTTON")target.tabIndex=-1;
         // An explicit new task or Retry can focus a title below the compact
         // toolbar. Reveal that owned title, not a previous reading anchor.
-        if((team||root.id==="side-work")&&!at&&focusPage&&reveal&&target.matches(".task-title"))
+        if((team||embedded||root.id==="side-work")&&!at&&focusPage&&reveal&&target.matches(".task-title"))
           focusControl(target,true);
         else target.focus({preventScroll:true});
         if(page.search&&target.matches(".task-card:focus-visible"))followTask(target);
@@ -358,7 +384,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     if(team&&page?.message)text("team-task-close",backLabel());
     if(team)showTaskList(false);
     request?.abort();suspended=request=page=pendingReturn=parkedStatus=null;
-    signature="";busy=linking=false;lastRead=0;selection=null;member="";
+    signature="";busy=linking=false;lastRead=0;selection=null;member="";outputRemainder=null;
     setSearch("");clearSearchStatus();root.replaceChildren();root.removeAttribute("aria-busy");
   }
   // A chat or hidden tab can outlive both the assignment and permissions.
@@ -987,7 +1013,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       else if(page.item)detail(box,data,contacts);
       else grid=list(box,data);
       const top=root.scrollTop,focus=document.activeElement;
-      const active=quiet&&root.contains(focus)&&focus.matches(".task-card,.task-conversation,[data-work-control]")?anchor(focus):null;
+      const active=quiet&&root.contains(focus)&&focus.matches(".task-card,.task-conversation,[data-work-control]")?anchor(focus,true):null;
       if(active?.key&&page.search){
         if(readingIds.get(focus)?.())active.followId=true;
         else active.reading={fullyVisible:false,scroll:scroller.scrollTop};
@@ -1728,7 +1754,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     if(prior&&[prior,document.body,modal].includes(document.activeElement))
       targets.profile.focus({preventScroll:true});
   }
-  function showStanding(report){
+  function showStanding(report,retryAnchor=null){
     const title=node("h3","","Reviews and credit");
     title.tabIndex=-1;
     const next=document.createDocumentFragment();
@@ -1738,38 +1764,54 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
         [...next.children].every((el,i)=>el.isEqualNode(standing.children[i])))return;
     const focus=standing.contains(document.activeElement)?document.activeElement:null;
     const reveal=focus&&elementPlacement(focus)?.full,top=targets.profile.scrollTop;
-    // A current passive text row may still be selected when a neighboring
-    // receipt changes. Retain only an exact unique row, never an old action
-    // or a changed passage. Keep the actual native selection attached.
+    // A native selection can span consecutive passive report rows. Keep
+    // only the exact unique current passage attached, never old actions or
+    // changed, reordered or newly intervening text.
     const selection=document.getSelection(),range=document.hasFocus()&&selection?.rangeCount===1&&!selection.isCollapsed&&
       [targets.profile,document.body,modal].includes(document.activeElement)?selection.getRangeAt(0):null;
     const previous=[...standing.children],fresh=[...next.children];
-    const selected=range&&previous.find(row=>row.matches("div")&&row.children.length===1&&
-      row.firstElementChild.matches("small")&&row.contains(range.startContainer)&&row.contains(range.endContainer));
-    const same=selected&&fresh.filter(row=>row.isEqualNode(selected));
-    if(same?.length===1&&previous.filter(row=>row.isEqualNode(selected)).length===1){
-      const index=fresh.indexOf(same[0]);
-      for(const row of previous)if(row!==selected)row.remove();
-      for(const [i,row] of fresh.entries())if(i!==index)standing.insertBefore(row,i<index?selected:null);
-    }else standing.replaceChildren(next);
+    const start=range?previous.findIndex(row=>row.contains(range.startContainer)):-1;
+    const end=range?previous.findIndex(row=>row.contains(range.endContainer)):-1;
+    const selected=start>=0&&end>=start?previous.slice(start,end+1):[];
+    const passive=row=>row.matches("div")&&row.children.length===1&&row.firstElementChild.matches("small");
+    const matches=selected.map(row=>{
+      if(!passive(row)||previous.filter(other=>other.isEqualNode(row)).length!==1)return -1;
+      const same=fresh.filter(other=>other.isEqualNode(row));
+      return same.length===1?fresh.indexOf(same[0]):-1;
+    });
+    if(matches.length&&matches[0]>=0&&matches.every((at,i)=>at===matches[0]+i)){
+      const index=matches[0],keep=new Set(selected);
+      for(const row of previous)if(!keep.has(row))row.remove();
+      for(const [i,row] of fresh.entries())
+        if(i<index||i>=index+selected.length)standing.insertBefore(row,i<index?selected[0]:null);
+    }else{
+      // A native Range can otherwise migrate onto different replacement
+      // facts. Retire only the invalid passage wholly owned by this report.
+      if(start>=0&&end>=start)selection.removeAllRanges();
+      standing.replaceChildren(next);
+    }
     let restored;
     if(focus){
       const same=focus.tagName==="BUTTON"&&Array.from(standing.querySelectorAll("button"))
         .find(action=>action.dataset.key===focus.dataset.key);
-      restored=same||title;restored.focus({preventScroll:true});
+      restored=focus===retryAnchor?report:same||title;restored.focus({preventScroll:true});
     }
     targets.profile.scrollTop=top;
     if(reveal&&restored===document.activeElement&&!elementPlacement(restored)?.full)
       restored.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
   }
-  async function loadStanding(actor,background=false){
+  async function loadStanding(actor,background=false,retrySource=null){
     const active=()=>actor&&inside()&&session().standing===true&&panel==="profile"&&person===actor;
     if(!active())return clearStanding();
     pendingReview?.abort();
     const cycle=pendingReview=new AbortController();
     const valid=()=>pendingReview===cycle&&active();
+    const owned=retrySource&&document.activeElement===retrySource;
     if(!background||standing.hidden)showStanding(showProgress(node("small"),"Checking…","Still checking…"));
     standing.hidden=false;
+    // The explicit retry owns its temporary heading only until focus leaves.
+    let retryAnchor=owned&&document.activeElement===standing.firstElementChild?standing.firstElementChild:null;
+    retryAnchor?.addEventListener("blur",()=>{retryAnchor=null;},{once:true,signal:cycle.signal});
     try{
       const data=await api("member-standing",null,query({member:actor}),false,cycle.signal);
       if(!valid())return;
@@ -1777,7 +1819,10 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       showStanding(standingReport(data,name,assignment?.(actor)?.key,
         key=>{if(active())setPanel("work",key);}));
     }catch(error){
-      if(valid())showStanding(button("Retry reviews",()=>loadStanding(actor)));
+      if(valid()){
+        const retry=button("Retry reviews",()=>loadStanding(actor,false,retry));
+        showStanding(retry,retryAnchor);
+      }
     }finally{
       if(pendingReview===cycle){pendingReview=null;nextReview=Date.now()+12000;}
     }
@@ -1789,7 +1834,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
   const gallery=threadFiles({root:targets.shared,api,name,jump:id=>openChat({id,thread:identity})});
   const discussion=discussionPanel({pane:targets.discussion,api,name,recipientLabels,rememberAudience,thread,ready,busy,version,changed,posted,settled,renderPost,edits,focusMessage,apps,
     seen,validate,decorate:decoratePosts,removed:gallery.removed,current:()=>inside()&&panel==="discussion",show:()=>setPanel("discussion"),channelActionState,channelRestricted,acceptThreadStatus});
-  const {syncSize,restoreDock,readerMotion,parkReaderFocus}=sizeChat({resize});
+  const {syncSize,restoreDock}=sizeChat({resize});
   // WebKit can focus the dialog between a press and its click. Start each
   // profile at the active pane and only switch when a pane takes focus.
   const body=$("chat-body"),main=$("chat-main");
@@ -2024,7 +2069,6 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       return true;
     },
     closeKnowledge(){if(panel==="knowledge")setPanel("");},
-    readerMotion,parkReaderFocus,
     workContactFocus:all.contactFocus,restoreWorkContact:all.restoreContact,watchWorkContacts:all.watchContacts,
     reset,begin,decoratePosts,updateSide,hide,openTask,hasDraft:discussion.hasDraft,busy:discussion.busy,uncertain:discussion.uncertain,
     tasks(item=""){setPanel("work",item,null,item?person:"");},

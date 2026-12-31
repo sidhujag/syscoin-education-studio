@@ -2433,3 +2433,55 @@ for(const width of [320,1180])test("App pin has an unambiguous dynamic action na
  assert.deepEqual((await calls(p,"preferences")).map(r=>r.pinned),[true,false]);
  assert.deepEqual(await calls(p,"call"),[]);
 });
+
+for(const width of [320,1180])for(const mode of ["collision","ordinary"])
+test("Native operation review again retains selected exact identity · "+width+" "+mode,async t=>{
+  const p=await mount(t,width,760);
+  await p.evaluate(mode=>{
+    const first={...fx.change,name:"reserve_a"},second={...fx.change,name:"reserve_b"};
+    fx.tools=mode==="collision"?[first,second,fx.read]:[second,fx.read];
+    fx.hook=d=>{
+      // Drop the original request at the local fixture boundary. Never
+      // dispatch to a handler, retain a receipt, or accept a replay.
+      if(d.action==="call"){
+        if(fx.original)throw Error("Unexpected second request");
+        fx.original=structuredClone(d);
+        throw Error("Connection lost");
+      }
+      if(d.action==="receipt")return {item:{app:d.app,revision:d.revision,request_id:d.request_id,
+        state:"not_recorded",native:true,present:false}};
+    };
+    fx.open();
+  },mode);
+  const panel=p.locator(".apps-host"),mark=panel.locator("form .ap-operation-key");
+  const target=panel.getByRole("button",{name:"Change · Recent sign-in Reserve equipment Request a booking that your team can see."+(mode==="collision"?" reserve_b":""),exact:true});
+  await target.press("Enter");
+  await p.getByLabel("Item",{exact:true}).fill("Fictional item");
+  const identity=async()=>({mark:await mark.count()?await mark.textContent():null,visible:await mark.count()?await mark.isVisible():false,
+    ax:await panel.locator("form").ariaSnapshot()});
+  const opened=await identity();
+  await click(p,"Review change");await button(p,"Confirm change").waitFor();
+  const review=await identity();
+  const args=await p.locator(".ap-review dd").allTextContents();
+  await click(p,"Confirm change");
+  await text(p,"Unconfirmed").waitFor();await click(p,"Check receipt");
+  await button(p,"Review again").press("Enter");await button(p,"Confirm change").waitFor();
+  const recovery=await identity();
+  console.log("REVIEW_OPERATION_IDENTITY",JSON.stringify({width,mode,opened,review,recovery,args}));
+  const expected=mode==="collision"?"reserve_b":null;
+  assert.deepEqual([opened.mark,review.mark,recovery.mark],[expected,expected,expected]);
+  for(const r of [opened,review,recovery]){
+    assert.equal(r.visible,Boolean(expected));
+    if(expected)assert.ok(r.ax.includes(expected));
+    else assert.ok(!r.ax.includes("reserve_b"));
+  }
+  assert.deepEqual(await p.locator(".ap-review dd").allTextContents(),args);
+  const requests=await calls(p,"call");assert.equal(requests.length,1);
+  assert.equal(requests[0].tool,"reserve_b");assert.equal(requests[0].version,"2");
+  assert.deepEqual(requests[0].arguments,{item:"Fictional item",extra:0,priority:false});
+  assert.deepEqual((await calls(p,"receipt")).map(r=>r.request_id),[requests[0].request_id]);
+  assert.deepEqual((await calls(p,"describe")).map(r=>r.tool),Array(3).fill("reserve_b"));
+  assert.equal(await p.evaluate(()=>fx.receipts.size),0);
+  assert.equal((await calls(p,"preferences")).length,0);
+  assert.equal((await calls(p,"cancel_pending")).length,0);
+});

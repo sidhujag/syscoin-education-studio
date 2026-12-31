@@ -120,6 +120,16 @@ export function communityPanel(api){
     const matches=boxes.filter(box=>box.dataset.project===id);
     return id&&matches.length===1?matches[0]:null;
   }
+  // A duplicate exact identity cannot be selected as a unique row.
+  function uniqueIndex(items,key){
+    const index=new Map();
+    for(const item of items){
+      const id=key(item);
+      if(id)index.set(id,index.has(id)?null:item);
+    }
+    return index;
+  }
+  const indexedProjects=boxes=>uniqueIndex(boxes,box=>box.dataset.project);
   const draftField=field=>field?.matches("input,select,textarea")&&panel.contains(field)&&field.closest("[data-key]");
   const projectMotion=watchReaderScroll({events:document,scrollEvents:window,focused:()=>{
     if(!account||root.hidden||!root.open||panel.inert)return null;
@@ -141,16 +151,17 @@ export function communityPanel(api){
       projectMotion.reset();carriedMotion.delete(event.target);fieldAnchors.delete(event.target);
     }
   });
-  function visibleProjectMarker(boxes,candidate,exclude){
-    if(!candidate||candidate===exclude||uniqueProject(boxes,candidate.dataset.project)!==candidate)return null;
+  function visibleProjectMarker(index,candidate,exclude){
+    const id=candidate?.dataset.project;
+    if(!candidate||candidate===exclude||index.get(id)!==candidate)return null;
     const summary=projectSummary(candidate),bounds=summary.getBoundingClientRect();
     if(bounds.top<0||bounds.bottom>innerHeight||bounds.width<=0||bounds.height<=0)return null;
     if(!summary.contains(document.elementFromPoint(bounds.left+bounds.width/2,bounds.top+bounds.height/2)))return null;
-    return {id:candidate.dataset.project,text:summary.textContent,top:bounds.top};
+    return {id,text:summary.textContent,top:bounds.top};
   }
-  function projectMarker(boxes,exclude){
+  function projectMarker(boxes,exclude,index){
     for(const candidate of boxes){
-      const marker=visibleProjectMarker(boxes,candidate,exclude);
+      const marker=visibleProjectMarker(index,candidate,exclude);
       if(marker)return marker;
     }
   }
@@ -167,12 +178,12 @@ export function communityPanel(api){
     const field=document.activeElement;
     if(!document.hasFocus()||!draftField(field)||
        motionOwner!==field&&!carriedMotion.has(field))return null;
-    const boxes=projectBoxes(),exclude=field.closest("[data-project]"),aperture=fieldAperture(),prior=fieldAnchors.get(field);
+    const boxes=projectBoxes(),index=indexedProjects(boxes),exclude=field.closest("[data-project]"),aperture=fieldAperture(),prior=fieldAnchors.get(field);
     const retained=prior&&prior.scroll===scrollY&&prior.aperture===aperture&&
-      visibleProjectMarker(boxes,uniqueProject(boxes,prior.marker.id),exclude);
+      visibleProjectMarker(index,index.get(prior.marker.id),exclude);
     // Keep the original desired coordinate across integral native scroll
     // rounding; sampling each slightly shifted top would accumulate drift.
-    const marker=retained&&retained.text===prior.marker.text?prior.marker:projectMarker(boxes,exclude);
+    const marker=retained&&retained.text===prior.marker.text?prior.marker:projectMarker(boxes,exclude,index);
     return {field,marker,scroll:scrollY,aperture};
   }
   function restoreParkedField(reading,target){
@@ -191,13 +202,14 @@ export function communityPanel(api){
        Math.abs(summary.getBoundingClientRect().top-marker.top)<=1)
       fieldAnchors.set(target,{marker,scroll:scrollY,aperture:reading.aperture});
   }
-  function projectReading(boxes,focused,motionOwner){
+  function projectReading(boxes,focused,motionOwner,index){
     const box=boxes.find(box=>projectSummary(box)===focused);
     if(!box)return null;
     const r=focused.getBoundingClientRect(),moved=motionOwner===focused||carriedMotion.has(focused);
     const reveal=!moved&&r.top>=0&&r.bottom<=innerHeight;
-    const marker=moved||r.bottom<=0||r.top>=innerHeight?projectMarker(boxes,box):null;
-    return {id:box.dataset.project,unique:uniqueProject(boxes,box.dataset.project)===box,moved,reveal,scroll:scrollY,marker};
+    const marker=moved||r.bottom<=0||r.top>=innerHeight?projectMarker(boxes,box,index):null;
+    const id=box.dataset.project;
+    return {id,unique:index.get(id)===box,moved,reveal,scroll:scrollY,marker};
   }
   function restoreProjectReading(reading){
     if(!reading||root.hidden||!root.open)return;
@@ -221,13 +233,14 @@ export function communityPanel(api){
       scrollTo({top:reading.scroll,behavior:"instant"});
   }
   function updateReaderRows(children){
-    // A current selection belongs to its actual retained DOM, not to saved
-    // text or offsets. Move surrounding rows rather than detaching that row.
+    // A current selection belongs to its actual retained DOM, not saved text.
+    // Move surrounding rows rather than detaching that row.
     const selection=window.getSelection(),active=document.activeElement;
     const retained=children.filter(row=>row.parentElement===panel&&readerRows.has(row));
-    const pinned=retained.find(row=>selection&&!selection.isCollapsed&&
-      row.contains(selection.anchorNode)&&row.contains(selection.focusNode))||
-      retained.find(row=>row.contains(active));
+    const selected=retained.find(row=>selection&&!selection.isCollapsed&&
+      row.contains(selection.anchorNode)&&row.contains(selection.focusNode));
+    const pinned=selected||retained.find(row=>row.contains(active));
+    const endpoints=selected&&[selection.anchorNode,selection.anchorOffset,selection.focusNode,selection.focusOffset];
     const wanted=new Set(children);
     for(const row of [...panel.children])if(!wanted.has(row))row.remove();
     if(pinned){
@@ -244,7 +257,13 @@ export function communityPanel(api){
         if(previous.nextElementSibling!==row)panel.insertBefore(row,previous.nextElementSibling);
         previous=row;
       }
-      return;
+      // Keep the exact live range through this synchronous redraw. Restore
+      // after the existing focus handoff, which can clear it in WebKit.
+      return endpoints&&(()=>{
+        if(selection.isCollapsed&&selected.isConnected&&
+           selected.contains(endpoints[0])&&selected.contains(endpoints[2]))
+          selection.setBaseAndExtent(...endpoints);
+      });
     }
     for(let i=0;i<children.length;i++)
       if(panel.children[i]!==children[i])panel.insertBefore(children[i],panel.children[i]||null);
@@ -318,10 +337,16 @@ export function communityPanel(api){
       if(e.status===428){
         const login=node("a","","Confirm with Google");
         login.href="/signin.html?confirm=1#activity";
-        feedback.replaceChildren(payload?"Confirm before sharing. ":"Confirm to refresh projects. ",login);
+        const prefix=payload?"Confirm before sharing. ":"Confirm to refresh projects. ";
+        // A repeated passive refusal is the same reader, not a new notice.
+        if(payload||!passive||feedback.childNodes.length!==2||
+           feedback.firstChild.nodeType!==Node.TEXT_NODE||feedback.firstChild.data!==prefix||
+           !feedback.lastChild.isEqualNode(login))feedback.replaceChildren(prefix,login);
       }else if(!payload){
-        feedback.textContent=e.status===403?"Check your invitation and the exact viewer address.":
+        const copy=e.status===403?"Check your invitation and the exact viewer address.":
           "Could not refresh projects. Try again.";
+        if(!passive||feedback.childNodes.length!==1||feedback.firstChild.nodeType!==Node.TEXT_NODE||
+           feedback.firstChild.data!==copy)feedback.textContent=copy;
       }else{
         info.textContent=e.status===409?"This project changed. Refresh before continuing.":
           e.status===403?"Check your invitation and the exact viewer address.":
@@ -372,7 +397,9 @@ export function communityPanel(api){
     projectActions.set(control,{project:String(p.id),key:JSON.stringify([p.id,m.id,m.revision,action,post?.id])});
     return control;
   }
-  function participation(box,p,m,send,now){
+  const draftFields=box=>[...box.querySelectorAll("input,textarea,select")].some(field=>
+    field.localName==="select"?field.selectedIndex>0:!!field.value);
+  function participation(box,p,m,send,now,draft){
     if(m.state==="invited"){
       if(now<p.initial_end){
         const [f,go]=form("Join voluntarily",body=>send("join",{...body,consent:true}));
@@ -384,25 +411,39 @@ export function communityPanel(api){
       box.append(memberAction(button("Decline",()=>send("decline")),p,m,"decline"));
       return;
     }
-    if(now<p.initial_end){
-      const [f,go]=form("Share with the owner",({action,...body})=>send(action,body));
+    const initial=now<p.initial_end;
+    if(initial||draft){
+      // The complete member post list includes both questions and proposals.
+      // A closed invitation can keep an existing unsent draft, but cannot submit.
+      const full=m.posts.length>=20,blocked=!initial||full;
+      const [f,go]=form("Share with the owner",({action,...body})=>{if(!blocked)send(action,body);});
       f.dataset.key="post-"+m.id;
+      if(blocked){
+        go.disabled=true;
+        f.append(node("small","",initial?"This invitation has reached its 20-contribution limit. You can still review replies or withdraw.":
+          "The initial contribution period has ended. You can still copy your unsent draft."));
+      }
       field(f,"Your contribution","action",0,{question:"Question",proposal:"Proposal"});
       field(f,"Leave out personal details and account data.","body",800);
       field(f,"Public GitHub issue or pull request, X post or canonical Reddit comment link (optional)","source",500,null,false);
-      f.append(memberAction(go,p,m,"contribute"));box.append(f);
-    }else if(m.first_action&&now<p.end&&!m.returned){
+      f.append(blocked?go:memberAction(go,p,m,"contribute"));box.append(f);
+    }
+    if(!initial&&m.first_action&&now<p.end&&!m.returned){
       const from=Math.max(p.initial_end,m.first_action+86400);
       if(now>=from)box.append(memberAction(button("I returned to this project",()=>send("return",{confirmed:true})),p,m,"return"));
       else box.append(node("small","","Return from "+date(from)));
     }
     if(m.returned)box.append(node("small","needed","Return recorded"));
   }
-  function member(p,m,owner,now){
+  function member(p,m,owner,now,forms){
     const box=node("article","initiative");
     const send=(action,values={})=>update({...values,action,member:m.id,revision:m.revision});
     box.append(node("strong","",(m.credit?m.credit+" · ":"")+"Contributor #"+m.id+" · "+labels[m.state]));
-    if(!owner)participation(box,p,m,send,now);
+    if(!owner){
+      const old=forms.get("post-"+m.id);
+      const draft=m.state==="active"&&old?.closest("[data-project]")?.dataset.project===String(p.id)&&draftFields(old);
+      participation(box,p,m,send,now,draft);
+    }
     const distinguishProposals=m.posts.filter(post=>post.kind==="proposal").length>1;
     for(const post of m.posts){
       const part=node("div","initiative");
@@ -448,8 +489,8 @@ export function communityPanel(api){
     // Every visible top-level project can own its disclosure focus. Only
     // read-only viewer rows are reused as reading DOM below; active forms
     // still redraw from their current authorized projection.
-    const previous=projectBoxes();
-    const reading=passive&&!root.hidden?projectReading(previous,document.activeElement,motionOwner):null;
+    const previous=projectBoxes(),priorProjects=indexedProjects(previous),currentProjects=uniqueIndex(projects,p=>String(p.id));
+    const reading=passive&&!root.hidden?projectReading(previous,document.activeElement,motionOwner,priorProjects):null;
     // Carry a draft only to the same form, topic and audience. The account's
     // whole panel is cleared when the user or permission changes.
     const forms=new Map(),focused=document.activeElement;
@@ -483,8 +524,7 @@ export function communityPanel(api){
       box.dataset.project=p.id;
       const readOnly=!owner&&!can_invite&&!p.members.length;
       if(readOnly)readingProjects.add(box);
-      const same=!sent&&projects.filter(item=>String(item.id)===box.dataset.project).length===1&&
-        uniqueProject(previous,box.dataset.project);
+      const id=box.dataset.project,same=!sent&&currentProjects.get(id)===p&&priorProjects.get(id);
       const known=readOnly&&same&&readingProjects.has(same)?same:null;
       const prior=passiveReader&&known;
       // A sole new project opens initially. Preserve a surviving unique
@@ -508,7 +548,7 @@ export function communityPanel(api){
             withUnit(r.withdrawn,["participant withdrawn","participants withdrawn"]),status].filter(Boolean).join(" · ")));
         }
       }
-      for(const m of p.members)box.append(member(p,m,owner,now));
+      for(const m of p.members)box.append(member(p,m,owner,now,forms));
       if(readOnly&&account?.role==="viewer"){
         const projection=JSON.stringify(p);
         readerRows.set(box,projection);
@@ -524,7 +564,8 @@ export function communityPanel(api){
       }
       children.push(box);
     }
-    if(passiveReader&&children.some(row=>row.parentElement===panel&&readerRows.has(row)))updateReaderRows(children);
+    let restoreSelection;
+    if(passiveReader&&children.some(row=>row.parentElement===panel&&readerRows.has(row)))restoreSelection=updateReaderRows(children);
     else panel.replaceChildren(...children);
     const retainedReadingProject=reading?.unique&&uniqueProject(projectBoxes(),reading.id);
     for(const box of panel.querySelectorAll("[data-key]")){
@@ -586,6 +627,7 @@ export function communityPanel(api){
         target.addEventListener("blur",()=>carriedMotion.delete(target),{once:true});
       }
     }
+    restoreSelection?.();
   }
   function sync(user){
     if(!user){if(account)clear();return;}
@@ -597,8 +639,7 @@ export function communityPanel(api){
     panel.inert=false;update();
   }
   function hasDraft(){
-    return !!retry||[...panel.querySelectorAll("input,textarea,select")].some(field=>
-      field.localName==="select"?field.selectedIndex>0:!!field.value);
+    return !!retry||draftFields(panel);
   }
   return {sync,clear,hasDraft};
 }

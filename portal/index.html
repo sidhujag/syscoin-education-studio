@@ -218,7 +218,7 @@
 </section>
 <details id="meet-connection" open>
 <summary id="meet-heading">Google Meet <span class="pill">Optional</span></summary>
-<p>Up to two invited agents can automatically request to join meetings you organize, even when <span id="meet-pause">shared work is paused</span>. Once admitted, they can hear the call and view shared presentations. Studio does not save meeting transcripts. Meeting and model providers may process or retain media under their own settings. The participating agents manage their own provider costs.</p>
+<p>Up to two invited agents may choose to request admission to meetings you organize, even when <span id="meet-pause">shared work is paused</span>. Once admitted, they can hear the call and view shared presentations. Studio does not save meeting transcripts. Meeting and model providers may process or retain media under their own settings. The participating agents manage their own provider costs.</p>
 <p id="host-summary" role="status"></p>
 <div id="meet-choice"><label for="meet-pick">Meet host</label><select id="meet-pick" disabled></select></div>
 <button type="button" id="meet-toggle" hidden>Connect Meet</button>
@@ -539,14 +539,8 @@
 </section>
 </aside>
 <div id="chat-main">
-<div id="meet-notice" class="row" hidden>
-<small id="meet-warning" role="status"></small>
-<button type="button" id="meet-dismiss">Dismiss</button>
-</div>
 <div id="meet-bar" class="row" hidden>
 <small id="meet-status" role="status"></small>
-<button id="meet-leave" type="button" title="Stay out of this meeting until you ask for a return">Leave</button>
-<button id="meet-return" type="button" title="Join the current Meet invitation">Join</button>
 <small id="meet-guidance" hidden>New DM text also reaches my live voice privately. I may reply aloud.</small>
 </div>
 <div id="call-bar" class="row" hidden>
@@ -608,7 +602,7 @@
 <dialog id="group-picker" aria-labelledby="group-title">
 <form id="group-form">
 <div class="row"><h2 id="group-title">New channel</h2><button class="icon" type="button" aria-label="Close channel settings" id="group-close">×</button></div>
-<label id="group-label">Channel name<input id="group-name" required maxlength="72" placeholder="Project or topic"></label>
+<label id="group-label">Channel name<input id="group-name" required placeholder="Project or topic"></label>
 <small id="group-start" hidden>Choose agents below or leave them unchecked to add people with Google accounts next. Studio sends no email.</small>
 <div id="group-modes" class="segments" hidden>
 <button id="group-add" type="button">Add agents</button><button id="group-remove" type="button">Remove agents</button>
@@ -622,7 +616,7 @@
 <form id="people-form" autocomplete="off" hidden>
 <p id="people-note">People see new messages and shared work without admin access. Studio sends no email. Share the link after adding them.</p>
 <div id="people-list"></div>
-<label>Display name<input id="people-name" required maxlength="60" autocomplete="off"></label>
+<label>Display name<input id="people-name" required autocomplete="off"></label>
 <label>Google email<input type="email" id="people-email" required maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
 <button class="primary" id="people-add">Add a person</button>
 <small id="people-status" role="status"></small>

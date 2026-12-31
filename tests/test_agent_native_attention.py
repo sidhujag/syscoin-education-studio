@@ -7,6 +7,43 @@ from studio.agent import Agent
 from tests import test_agent_native_conversation as native
 ROUTE=native.ROUTE
 
+class CompactObservationContract(TestCase):
+    def test_all_native_providers_accept_only_current_exact_local_dispositions(self):
+        import json
+        from studio import agent_iterative, agent_models
+        scope=("workspace","reference","actor")
+        good=attention.qualify("studio_chat",1,scope,{})
+        foreign=attention.qualify("studio_chat",1,("workspace","reference","different-actor"),{})
+        self.assertNotEqual(good,foreign)
+        choice=agent_iterative.Choice({}, {}, {},0,0,"fixture",local_ids=(good,))
+        tools=choice.native_contract()
+        self.assertEqual(tools[0]["parameters"]["properties"]["discard"]["items"],{"type":"string"})
+        cases=(({"discard":[good],"defer":[]},{"discard":[good]}),
+               ({"discard":[],"defer":[good]},{"defer":[good]}),
+               ({"discard":[foreign],"defer":[]},{"management_held":True}),
+               ({"discard":["unoffered"],"defer":[]},{"management_held":True}),
+               ({"discard":[good,good],"defer":[]},{"management_held":True}),
+               ({"discard":[good],"defer":[good]},{"management_held":True}),
+               ({"discard":[42],"defer":[]},{}))
+        message="Independent private consideration."
+        for args,expected in cases:
+            openai=[dict(type="message",role="assistant",content=[dict(type="output_text",text=message)]),
+                     dict(type="function_call",call_id="native-id",name="manage_observations",arguments=json.dumps(args))]
+            anthropic=dict(type="message",role="assistant",stop_reason="tool_use",
+                content=[dict(type="text",text=message),dict(type="tool_use",id="native-id",
+                    name="manage_observations",input=args)])
+            llama=dict(choices=[dict(finish_reason="tool_calls",message=dict(role="assistant",content=message,
+                tool_calls=[dict(type="function",id="native-id",function=dict(name="manage_observations",
+                    arguments=json.dumps(args)))]))])
+            for turn in (agent_models._openai_native(openai,tools),
+                         agent_models._generated_native(anthropic,"anthropic",tools),
+                         agent_models._generated_native(llama,"llama",tools)):
+                with self.subTest(args=args,turn=turn):
+                    words,selection,_=choice.native_unpack(turn)
+                    self.assertEqual(words,message)
+                    self.assertEqual(selection,dict(action="answer",next="keep",**expected))
+
+
 class NativeAttention(TestCase):
     setUp=native.Conversations.setUp
     fresh=native.Conversations.fresh
@@ -69,8 +106,11 @@ class NativeAttention(TestCase):
         packet,functions=prompts[-1]
         page={row['id'] for row in packet['local_observations']}
         self.assertEqual({row['source'] for row in packet['local_observations']},{'studio_chat'})
-        offer=functions['manage_observations']['properties']['discard']['items']['enum']
-        self.assertEqual(set(offer),page)  # Context does not authorize another disposition.
+        self.assertEqual(functions['manage_observations']['properties']['discard']['items'],{'type':'string'})
+        # Exact current source IDs are in the packet, not repeated in a schema.
+        self.assertEqual(set(attention.managed_ids(page,list(page),[])[0]),page)
+        with self.assertRaises(ValueError):
+            attention.managed_ids(page,[call],[])
         recent=packet['your_memory']['recent_observations']
         self.assertTrue(page.isdisjoint(row['id'] for row in recent))
         selected=[row for row in recent if row['id']==call]
@@ -137,7 +177,7 @@ class NativeAttention(TestCase):
             self.assertIn(words[i-1],rows[0]['text'])
             self.assertEqual(str(body).count(words[i-1]),1)
             self.assertIn(note,str(body))
-            self.assertEqual(set(functions),{'remember_reflection',('review_appearance','study_operation','use_resource')[i-1]})
+            self.assertEqual(set(functions),{'remember_reflection','write_notepad',('review_appearance','study_operation','use_resource')[i-1]})
         self.assertEqual(replies[1]['proposal'],dict(action='defer',text=''))
         self.assertEqual(replies[2]['proposal'],dict(action='wait'))
         # Same private cognition does not add any field to the actual operation.

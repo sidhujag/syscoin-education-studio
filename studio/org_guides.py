@@ -88,10 +88,14 @@ def _source(db,note,url):
         AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL""",(note,url)).fetchone()
 
 
-def _bases(db,key=None):
+def _bases(db,key=None,*,public=False):
     if _installed(db,"org_guide_bases"):
         sql="SELECT guide,card FROM org_guide_bases"
-        rows=db.execute(sql) if key is None else db.execute(sql+" WHERE guide=%s",(key,))
+        if public:
+            sql += " WHERE guide IN (SELECT id FROM org_guides WHERE withdrawn=0 AND sector='*')"
+        if key is not None:
+            sql += (" AND " if public else " WHERE ")+"guide=%s"
+        rows=db.execute(sql,() if key is None else (key,))
         return {k:json.loads(card) for k,card in rows}
     return {}
 
@@ -124,7 +128,7 @@ def trial_pin(db,now,actor,artifact,*,new=False):
     return _pin(dict(row)),row["author"]
 
 
-def _methods(db,now,*,adopters=False,key=None,author=None):
+def _methods(db,now,*,adopters=False,key=None,author=None,public=False):
     """Project current verdicts, newest first. No study, vote or preference is created on read."""
     from . import org_learning as studies
     results={}
@@ -138,6 +142,9 @@ def _methods(db,now,*,adopters=False,key=None,author=None):
     heads = "SELECT 'guide:'||id||'/v:'||revision FROM org_guides WHERE withdrawn=0"
     bases = """SELECT 'guide:'||(b.card::jsonb->>'id')||'/v:'||(b.card::jsonb->>'revision')
         FROM org_guide_bases b JOIN org_guides g ON g.id=b.guide WHERE g.withdrawn=0"""
+    if public:
+        heads += " AND sector='*'"
+        bases += " AND g.sector='*'"
     has_bases = _installed(db,"org_guide_bases")
     where = "(design::jsonb->>'guide_author') IS NOT NULL"
     args, guide_args = (), ()
@@ -291,8 +298,9 @@ def _visible(db,who,now,*,explicit=False,catalog=None,key=None):
         yield item
     if not _installed(db,"org_guides"):
         return
-    methods,bases=_methods(db,now,key=key),_bases(db,key)
-    query = "SELECT * FROM org_guides WHERE withdrawn=0"
+    public=who is None
+    methods,bases=_methods(db,now,key=key,public=public),_bases(db,key,public=public)
+    query = "SELECT * FROM org_guides WHERE withdrawn=0"+(" AND sector='*'" if public else "")
     if key is not None:
         query += " AND id=%s"
     for head in db.execute(query+" ORDER BY updated DESC,id DESC", () if key is None else (key,)):

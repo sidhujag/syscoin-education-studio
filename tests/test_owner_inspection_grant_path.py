@@ -87,6 +87,23 @@ class CurrentPermissions(TestCase):
                             and p["calls_left"]==3 and p["managed"] and not p["team"]
                             for p in profile["permissions"]))
 
+        def exact_permissions(expected, *, write=False, scalar=0):
+            from tests.native_signed_checks import assert_read_only
+            with w.db(write=write) as db:
+                self.assertEqual(db.repeatable_snapshot,not write)
+                with trace_statements() as statements:
+                    self.assertEqual(cloud_inspection._permissions(db,s.actor,w.now,
+                        deployment=s.deployment),expected)
+                assert_read_only(statements)
+            direct=sum("SELECT g.* FROM org_grant_members m JOIN org_grants g" in q for q in statements)
+            batch=sum("FROM unnest" in q and "g.action=p.action AND g.target=p.target" in q for q in statements)
+            usage=sum("FROM org_grant_claims WHERE grant_id=%s" in q for q in statements)
+            amounts=sum("FROM org_grant_claims WHERE grant_id=g.id" in q for q in statements)
+            self.assertEqual((direct,batch,usage,amounts),(16,0,16,0) if write else (scalar,1,0,1))
+
+        exact_permissions(profile["permissions"])
+        exact_permissions(profile["permissions"],write=True)
+
         menu = s.menu()
         service = menu["services"][0]
         args = dict(action="preview", grant=menu["grant"], grant_id=service["grant_id"],
@@ -101,6 +118,7 @@ class CurrentPermissions(TestCase):
         self.assertEqual(probes,1)
         p = next(p for p in pending["permissions"] if p["id"]==service["grant_id"])
         self.assertEqual((p["status"],p["remaining_micros"],p["calls_left"]),("budget_limit",40,2))
+        exact_permissions(pending["permissions"])
         self.assertTrue(s.tick())
         self.assertFalse(s.tick())
         done = s.call(dict(action="result",operation="inspection-proof",grant=menu["grant"]))
@@ -112,11 +130,55 @@ class CurrentPermissions(TestCase):
         self.assertEqual((p["status"],p["remaining_micros"],p["calls_left"]),("active",95,2))
         self.assertNotIn("worker-only",str(profile))
         self.assertNotIn("synthetic-input",str(profile))
+        exact_permissions(profile["permissions"])
+        # Private prices remain exact for unknown partial spend, missing
+        # failed cost, explicit zero and a known billed failure.
+        chosen=[(g,t) for g,t in zip(approvals,self.targets) if g["id"]!=service["grant_id"]][:4]
+        with w.db(write=True) as db:
+            for i,((grant,target),(state,price)) in enumerate(zip(chosen,
+                    (("unknown",25),("failed",None),("succeeded",0),("failed",40)))):
+                claim=org_grants.claim(db,w.now,s.actor,target["action"],target["target"],f"inspection-amount-{i}",
+                    max_micros=80,evidence=f"Recorded amount {i}",grant_id=grant["id"])
+                self.assertIsNotNone(claim)
+                self.assertTrue(org_grants.finish(db,w.now,claim,state,spent_micros=price,receipt="Exact fixture receipt"))
+        profile,probes=self.read()
+        self.assertEqual(probes,1)
+        values={p["id"]:(p["remaining_micros"],p["calls_left"]) for p in profile["permissions"]}
+        self.assertEqual([values[g["id"]] for g,_ in chosen],[(40,2),(40,2),(120,2),(80,2)])
+        exact_permissions(profile["permissions"])
+
+        # A malformed historical duplicate at the very same current path
+        # must keep the original scalar grant selector, never stack budgets.
+        key,target=chosen[0][0]["id"],chosen[0][1]
+        with w.db(write=True) as db:
+            duplicate=db.execute("""INSERT INTO org_grants(actor,team,action,target,created_at,expires_at,day_limit,
+                limit_micros,max_micros,evidence,remedy,status)
+                SELECT actor,team,action,target,created_at,expires_at,day_limit,91,max_micros,evidence,remedy,status
+                FROM org_grants WHERE id=%s RETURNING id""",(key,)).fetchone()[0]
+            db.execute("INSERT INTO org_grant_members SELECT %s,member,path FROM org_grant_members WHERE grant_id=%s",(duplicate,key))
+        conflicting,probes=self.read()
+        self.assertEqual(probes,1)
+        with w.db() as db:
+            grant=org_grants.find(db,w.now,s.actor,target["action"],target["target"])
+            self.assertIsNotNone(grant)
+            row,=[p for p in conflicting["permissions"] if p["id"] in (key,duplicate)]
+            spent,held,used=org_grants._usage(db,w.now,grant["id"])
+            self.assertEqual(row["id"],grant["id"])
+            self.assertEqual((row["remaining_micros"],row["calls_left"]),
+                (max(0,grant["limit_micros"]-spent-held),max(0,grant["day_limit"]-used)))
+        exact_permissions(conflicting["permissions"],scalar=2)
+        with w.db(write=True) as db:
+            db.execute("UPDATE org_grants SET status='revoked' WHERE id=%s",(duplicate,))
+        restored,probes=self.read()
+        self.assertEqual(probes,1)
+        self.assertEqual(restored["permissions"],profile["permissions"])
+        self.assertEqual(s.transport.call_count,1)
 
         w.share(False)
         paused,probes = self.read()
         self.assertEqual(probes,1)
         self.assertTrue(all(p["status"]=="paused" for p in paused["permissions"]))
+        exact_permissions(paused["permissions"])
         w.share(True)
         reopened,probes = self.read()
         self.assertEqual(probes,1)
@@ -164,6 +226,9 @@ class CurrentPermissions(TestCase):
         self.assertEqual(probes,1)
         self.assertEqual(moved["permissions"],[])
         self.assertEqual(s.menu()["services"],[])
+        with w.db() as db, trace_statements() as statements:
+            self.assertEqual(cloud_inspection._permissions(db,s.actor,w.now,deployment=s.deployment),[])
+        self.assertFalse(any("FROM org_grant_claims WHERE grant_id" in q for q in statements))
         # Exact path failure must deny the whole set, not use an older path.
         with w.db() as db:
             with patch.object(org_grants,"_path",side_effect=ValueError("Invalid current path")) as path:

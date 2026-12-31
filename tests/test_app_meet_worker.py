@@ -19,6 +19,8 @@ def connect(team, send, agent=None):
 
 
 def admit(service, i):
+    from tests.meet_fixtures import choose_join
+    choose_join(service, i)
     cloud_voice.reserve(service, i.actor, i.ticket, room=i.room, expiry=i.end, invitation=i)
     cloud_meet._name(service, i)
     cloud_meet._bot(service, i.ticket, "bot_synthetic")
@@ -127,7 +129,7 @@ class Invitations(Workspace):
         for private in (self.tag, event["hangoutLink"], event["summary"], event["id"]):
             self.assertNotIn(private, str(reply))
         f.reader.session.get.assert_not_called()
-        self.assertEqual(set(self.listed()), {"voice_status", "my_invitations"})
+        self.assertEqual(set(self.listed()), {"voice_status", "my_invitations", "my_visit", "attend"})
         t.now += 21
         f.publish([dict(event, status="cancelled")], first)
         update, = self.client.changes()
@@ -246,7 +248,7 @@ class Invitations(Workspace):
     def test_cancelled_occurrence_and_revoked_grant(self):
         event = tags.event(self.tag)
         self.f.publish([event])
-        i = self.f.watch(event)[tags.ACTOR]
+        i = self.f.accept_watch(event)[tags.ACTOR]
         admit(self.t.service, i)
         self.assertEqual(self.call("my_visit")["meet"]["state"], "connected")
         before = self.listed()
@@ -258,7 +260,7 @@ class Invitations(Workspace):
         self.f.consent(True)
         with self.assertRaises(ValueError):
             self.client.call(self.app, before["my_invitations"], {}, request_id=uuid4().hex)
-        self.assertNotIn("my_visit", self.listed())
+        self.assertIsNone(self.call("my_visit")["meet"])
 
     def test_moved_series_occurrence_has_no_grant_to_enter(self):
         f, t = self.f, self.t
@@ -267,7 +269,7 @@ class Invitations(Workspace):
                                 recurringEventId="12abcde", iCalUID="12abcde@google.com",
                                 originalStartTime={"dateTime": when.isoformat()})
         snapshot = f.publish([occurrence])
-        visit = f.watch(occurrence)[tags.ACTOR]
+        visit = f.accept_watch(occurrence)[tags.ACTOR]
         admit(t.service, visit)
         previous = self.call("my_visit")["meet"]
         original = self.call("my_invitations")["calendar"]["invitations"]
@@ -281,8 +283,8 @@ class Invitations(Workspace):
         self.assertNotEqual(original[0]["start"], current[0]["start"])
         self.assertIsNone(self.call("my_visit")["meet"])
         with self.assertRaises(ValueError):
-            self.call("leave", reference=previous["reference"])
-        self.assertEqual(set(self.listed()), {"voice_status", "my_invitations", "my_visit", "leave"})
+            self.call("attend",reference=previous["reference"],intent="leave")
+        self.assertEqual(set(self.listed()), {"voice_status", "my_invitations", "my_visit", "attend"})
         f.api.assert_not_called()
 
 
@@ -317,14 +319,14 @@ class Visits(Workspace):
         self.assertNotIn(text,str(history))
         view=self.call("my_visit")["meet"]
         self.assertEqual(view["speech"],[])
-        self.assertEqual(view["actions"], ["leave"])
+        self.assertEqual(set(view["actions"]),{"leave","rejoin"})
         for private in (text, self.invite.ticket, self.invite.address, "bot_synthetic", "synthetic_live"):
             self.assertNotIn(private, str([view, self.client.results(self.app)]))
         self.assertEqual(self.client.changes(), [])
         t.share(False)
         self.assertEqual(self.call("my_visit")["meet"]["speech"], [])
-        self.assertTrue(self.call("leave", reference=view["reference"])["accepted"])
-        self.assertIsNone(self.call("my_visit")["meet"])
+        self.assertTrue(self.call("attend",reference=view["reference"],intent="leave")["accepted"])
+        self.assertEqual(self.call("my_visit")["meet"]["state"],"leaving")
 
     def test_grant_is_required_for_each_read_and_write(self):
         t = self.t
@@ -335,11 +337,11 @@ class Visits(Workspace):
         with self.assertRaises(ValueError):
             self.call("my_visit", member="another")
         with self.assertRaises(ValueError):
-            self.call("leave", reference=ref, intent="rejoin")
+            self.call("attend",reference=ref,intent="invalid")
         self.f.fixture.consent(False)
         self.f.fixture.consent(True, worker=True, meet=True)
-        self.assertEqual(set(self.listed()), {"voice_status"})
-        for name, args in (("my_visit", {}), ("leave", dict(reference=ref))):
+        self.assertEqual(set(self.listed()),{"voice_status","my_visit","attend"})
+        for name,args in (("my_visit",{}),("attend",dict(reference=ref,intent="leave"))):
             with self.assertRaises(ValueError):
                 self.client.call(self.app, tools[name], args, request_id=uuid4().hex)
         self.assertEqual(self.held()["state"], "leaving")
@@ -348,32 +350,34 @@ class Visits(Workspace):
         ref = self.live()
         with self.t.db() as db:
             db.execute("DROP TABLE org_meet_contacts")
-        self.assertIsNone(self.call("my_visit")["meet"])
+        self.assertEqual(self.call("my_visit")["meet"]["state"],"connection unconfirmed")
+        self.assertEqual(self.call("my_visit")["meet"]["actions"],["leave"])
         self.assertEqual(self.held()["reference"], ref)
-        self.assertTrue(self.call("leave", reference=ref)["accepted"])
+        self.assertTrue(self.call("attend",reference=ref,intent="leave")["accepted"])
 
     def test_rebound_contact_before_next_poll(self):
         ref = self.live()
         with self.t.db() as db:
             db.execute("UPDATE org_accounts SET handle='new@example.invalid' WHERE member_id=%s", (voice.ACTOR,))
         self.assertEqual(self.held()["reference"], ref)
-        self.assertIsNone(self.call("my_visit")["meet"])
-        self.assertTrue(self.call("leave", reference=ref)["accepted"])
+        self.assertEqual(self.call("my_visit")["meet"]["state"],"connection unconfirmed")
+        self.assertEqual(self.call("my_visit")["meet"]["actions"],["leave"])
+        self.assertTrue(self.call("attend",reference=ref,intent="leave")["accepted"])
 
     def test_stale_poll_confirms_no_visit_but_allows_precise_departure(self):
         ref = self.live()
         self.t.now += org_attendance.FRESH
         self.assertIsNone(self.call("my_visit")["meet"])
-        self.assertTrue(self.call("leave", reference=ref)["accepted"])
+        self.assertTrue(self.call("attend",reference=ref,intent="leave")["accepted"])
 
-    def test_rollback_lost_reply_and_later_owner_return(self):
+    def test_rollback_lost_reply_and_later_actor_return(self):
         t = self.t
         ref = self.live()
         t.now += 2
         receipt=cloud_voice.process(t.service,self.invite.ticket,dict(lines=[voice.line("Earlier visit.")]),meeting=True)
         self.assertEqual(receipt["saved"],0)
         self.assertEqual(self.call("my_visit")["meet"]["speech"],[])
-        key, tool, args = uuid4().hex, self.listed()["leave"], dict(reference=ref)
+        key, tool, args = uuid4().hex, self.listed()["attend"], dict(reference=ref,intent="leave")
         with patch.object(org_app_results, "_receipt", side_effect=RuntimeError("rollback")):
             with self.assertRaisesRegex(RuntimeError, "rollback"):
                 self.client.call(self.app, tool, args, request_id=key)
@@ -397,7 +401,7 @@ class Visits(Workspace):
         t.now += 5
         with t.db() as db:
             prior = org_attendance.view(db, voice.ACTOR, t.now)
-            app_meet.owner_change(db, t.now, t.service.config.deployment, voice.ACTOR, prior["reference"], "join")
+            self.assertTrue(org_attendance.request(db,voice.ACTOR,t.now,prior["reference"],"join")["accepted"])
             later = org_attendance.sync(db, {voice.ACTOR: self.invite}, t.now)[voice.ACTOR]
         admit(t.service, later)
         fresh = self.call("my_visit")["meet"]
@@ -405,9 +409,9 @@ class Visits(Workspace):
         self.assertEqual(fresh["speech"], [])
         self.assertEqual(self.client.call(self.app, tool, args, request_id=key), receipt)
         with self.assertRaises(store.Conflict):
-            self.call("leave", reference=ref)
+            self.call("attend",reference=ref,intent="leave")
         self.assertEqual(self.held()["reference"], fresh["reference"])
-        self.assertTrue(self.call("leave", reference=fresh["reference"])["accepted"])
+        self.assertTrue(self.call("attend",reference=fresh["reference"],intent="leave")["accepted"])
 
     def test_other_approved_seat_has_no_access_to_this_call(self):
         t = self.t
@@ -418,8 +422,10 @@ class Visits(Workspace):
         ref = self.live()
         peer = connect(t, t.exchange, other)
         app, = peer.catalog()["items"]
-        self.assertEqual([tool["name"] for tool in peer.tools(app)["items"]], ["voice_status"])
-        for key, args in (("my_visit", {}), ("leave", dict(reference=ref))):
+        peer_tools={tool["name"]:tool for tool in peer.tools(app)["items"]}
+        self.assertEqual(set(peer_tools),{"voice_status","my_visit","attend"})
+        self.assertIsNone(peer.call(app,peer_tools["my_visit"],{},request_id=uuid4().hex)["data"]["meet"])
+        for key,args in (("my_visit",{}),("attend",dict(reference=ref,intent="leave"))):
             with self.assertRaises(ValueError):
                 peer.call(app, self.listed()[key], args, request_id=uuid4().hex)
         self.assertEqual(self.held()["reference"], ref)
@@ -441,7 +447,7 @@ class Visits(Workspace):
 
                     async def __aiter__(inner):
                         current = await asyncio.to_thread(self.call, "my_visit")
-                        result = await asyncio.to_thread(self.call, "leave", reference=current["meet"]["reference"])
+                        result = await asyncio.to_thread(self.call, "attend", reference=current["meet"]["reference"], intent="leave")
                         self.assertTrue(result["accepted"])
                         # No remote hangup until Studio sends its close frame.
                         await closed.wait()

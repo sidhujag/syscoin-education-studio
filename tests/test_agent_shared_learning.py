@@ -82,7 +82,7 @@ class SharedLearning(TestCase):
         self.assertEqual(self.run_mail(), "completed")
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(len(self.offers), 1)
-        self.assertCountEqual(self.offers[0], ["local_recall", "remember_reflection"])
+        self.assertCountEqual(self.offers[0], ["local_recall", "remember_reflection", "write_notepad"])
         self.lesson()
         self.w.agent.consume_observations([self.source], retain=False)
         self.assertEqual(self.w.agent.reflections("Marigold"), [])
@@ -92,7 +92,7 @@ class SharedLearning(TestCase):
         self.action = "read"
         self.assertEqual(self.run_mail(), "completed")
         self.assertEqual(len(self.offers), 1)
-        self.assertCountEqual(self.offers[0], ["local_recall", "remember_reflection", "listen"])
+        self.assertCountEqual(self.offers[0], ["local_recall", "remember_reflection", "listen", "write_notepad"])
         self.lesson()
 
     def test_conversation_only_keeps_the_speakers_own_message_without_authorizing_lookups(self):
@@ -101,7 +101,7 @@ class SharedLearning(TestCase):
         self.source = attention.qualify("studio_chat", w.msg["id"], w.scope, {})
         self.assertEqual(self.run_mail(), "completed")
         self.assertEqual(len(self.offers), 1)
-        self.assertCountEqual(self.offers[0], ["local_recall", "remember_reflection"])
+        self.assertCountEqual(self.offers[0], ["local_recall", "remember_reflection", "write_notepad"])
         self.lesson()
 
     def test_optional_quote_is_context_and_removing_it_preserves_the_current_source(self):
@@ -174,7 +174,7 @@ class SharedLearning(TestCase):
         # Even when the simulated model proposes a reflection, a fresh poll
         # of the same explicitly discarded event cannot restore its lesson.
         self.assertEqual(len(self.offers), 1)
-        self.assertCountEqual(self.offers[0], ["local_recall", "remember_reflection"])
+        self.assertCountEqual(self.offers[0], ["local_recall", "remember_reflection", "write_notepad"])
         self.assertEqual(self.w.model.call_count, 1)
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(self.w.agent.open_observations([self.source]), {"items": []})

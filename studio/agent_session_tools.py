@@ -48,7 +48,9 @@ def _reserve(db, request, calls, stamp):
         request TEXT,call_id TEXT,stamp TEXT,kind TEXT,output TEXT,accepted INTEGER DEFAULT 0,
         PRIMARY KEY(request,call_id)) WITHOUT ROWID""")
     old = {row["call_id"]:row for row in db.execute(
-        "SELECT * FROM agent_session_callbacks WHERE request=?", (request,))}
+        """SELECT call_id,stamp,kind,CASE WHEN call_id IN (SELECT value FROM json_each(?))
+            THEN output END AS output,accepted FROM agent_session_callbacks WHERE request=?""",
+        (encode([call for _,call,_ in calls]),request))}
     used = [old[call] for _,call,_ in calls if call in old]
     if used:
         if (len(used)!=len(calls) or any(r["stamp"]!=stamp or r["output"] is None for r in used)

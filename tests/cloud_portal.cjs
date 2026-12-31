@@ -59699,3 +59699,65 @@ test("Knowledge disputes · alternate exact reader "+width+" "+mode,async t=>{
  }
  assert.deepEqual(calls,["list","contested",first.key,second.key]);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["continuous","rebound"])test("Work parked evidence reader successive passive prepends · "+width+" "+mode,async t=>{
+ const {p,open,handlers,posts,reads}=await chatDesk(t,width,{wheel:true}),base=handlers.worklog;
+ // Production org_worklog._detail reverses the ordered contributions and
+ // projects the newest eight. Start with five active contributions and add
+ // three new increasing IDs, never exceeding that exact page.
+ const initialOutput={id:61,actor:"eng",name:"Sam",created:now-61,title:"Checked Android output",version:2,body:"Observed result",
+   source:"https://example.invalid/evidence",checks:2,uses:1,contested:false,recommended:true};
+ const outputs=[initialOutput,...Array.from({length:4},(_,i)=>({...initialOutput,id:60-i,created:now-62-i,title:"Extra evidence "+i,
+   version:1,body:"Extra evidence summary ".repeat(8),source:"",checks:0,uses:0,recommended:false}))];
+ handlers.worklog=(...args)=>{const page=base(...args);return page.card?{...page,outputs:outputs.slice(0,8),outputs_before:outputs.length>8?outputs[7].id:0}:page;};
+ await p.setViewportSize({width,height:480});await open();await p.click("#workspace-work");
+ const root=p.locator("#directory-work"),card=root.locator(".task-card"),link=root.locator('a.citation[href="https://example.invalid/evidence"]');
+ await card.waitFor();await card.focus();await p.keyboard.press("Enter");await link.waitFor();await pauseAfterSetup(p);
+ await link.focus();await link.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ const sample=()=>root.evaluate(e=>{
+  const a=document.activeElement,b=a.getBoundingClientRect();
+  const rows=[...e.querySelectorAll("article.task-update")].filter(row=>row.querySelector("strong")).map(row=>{
+    const r=row.getBoundingClientRect(),top=Math.max(0,r.top),bottom=Math.min(innerHeight,r.bottom),left=Math.max(0,r.left),right=Math.min(innerWidth,r.right);
+    return {title:row.querySelector("strong").textContent,y:r.top,visible:top<bottom&&left<right&&row.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2))};
+  });
+  return {focus:a.dataset.workControl,activeBottom:b.bottom,scroll:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,rows};
+ });
+ const initial=await sample();assert.ok(initial.focus?.startsWith("detail:source:"));
+ await p.evaluate(()=>{window.workEvidenceWheel=false;window.workEvidenceEnd=false;window.addEventListener("wheel",e=>{if(e.isTrusted)window.workEvidenceWheel=true;},{once:true,capture:true,passive:true});document.addEventListener("scrollend",()=>{if(workEvidenceWheel)workEvidenceEnd=true;},{once:true});});
+ await p.mouse.move(width/2,300);await p.mouse.wheel(0,350);
+ await p.waitForFunction(()=>window.workEvidenceEnd&&window.workEvidenceWheel);const parked=await sample();
+ assert.ok(parked.scroll>initial.scroll&&parked.activeBottom<0&&parked.focus===initial.focus,JSON.stringify({initial,parked}));
+ const marker=parked.rows.find(row=>row.visible&&row.title.startsWith("Extra evidence"));assert.ok(marker,JSON.stringify(parked));
+ const start=reads.filter(op=>op==="worklog").length,steps=[];
+ let desired=marker.y;
+ async function wheel(delta){
+   const old=await sample();
+   await p.evaluate(()=>{window.workEvidenceWheel=false;window.workEvidenceEnd=false;window.addEventListener("wheel",e=>{if(e.isTrusted)window.workEvidenceWheel=true;},{once:true,capture:true,passive:true});document.addEventListener("scrollend",()=>{if(workEvidenceWheel)workEvidenceEnd=true;},{once:true});});
+   await p.mouse.wheel(0,delta);await p.waitForFunction(()=>window.workEvidenceEnd&&window.workEvidenceWheel);
+   const moved=await sample();assert.equal(moved.scroll,old.scroll+delta);assert.equal(moved.focus,initial.focus);return moved;
+ }
+ for(let cycle=0;cycle<3;cycle++){
+  const newer={...initialOutput,id:62+cycle,created:now-60+cycle,version:1,title:"Independent new output "+cycle,body:"Fictional newly available result.",source:"",checks:0,uses:0,recommended:false};
+  outputs.unshift(newer);assert.ok(outputs.length<=8&&outputs.every((out,i)=>i===0||out.id<outputs[i-1].id));await currentWorklogTick(p);await root.getByText(newer.title,{exact:true}).waitFor();
+  const added=await sample(),at=added.rows.find(r=>r.title===marker.title);assert.ok(at&&at.visible&&added.focus===initial.focus,JSON.stringify(added));
+  steps.push({phase:"prepend",cycle,y:at.y,delta:at.y-desired,scroll:added.scroll});
+  if(mode==="rebound"&&cycle===0){
+    await wheel(12);const returned=await wheel(-12),current=returned.rows.find(r=>r.title===marker.title);
+    assert.equal(returned.scroll,added.scroll);assert.equal(current.y,at.y);assert.ok(current.visible);
+    desired=current.y;
+  }
+  if(mode==="rebound"&&cycle===1){
+    const ideal=added.scroll+at.y-desired;
+    const expected=await p.evaluate(ideal=>{
+      const probe=document.createElement("div"),child=document.createElement("div");
+      Object.assign(probe.style,{position:"fixed",left:"-100px",top:"0",width:"50px",height:"50px",overflow:"auto",visibility:"hidden"});
+      child.style.height=Math.ceil(ideal+100)+"px";probe.append(child);document.body.append(probe);probe.scrollTop=ideal;
+      const actual=probe.scrollTop;probe.remove();return actual;
+    },ideal);
+    assert.equal(added.scroll,expected,"A genuine away/back wheel starts a fresh fractional anchor");
+  }
+ }
+ console.log("WORK_EVIDENCE_ANCHOR",JSON.stringify({width,mode,marker,parked,steps}));
+ assert.ok(steps.every(s=>Math.abs(s.delta)<=1),JSON.stringify(steps));
+ assert.equal(reads.filter(op=>op==="worklog").length,start+3);assert.deepEqual(posts,[]);
+});

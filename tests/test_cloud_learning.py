@@ -265,7 +265,8 @@ class Studies(Fixture):
 
     def test_only_distinct_owner_aggregate_reports_are_recorded(self):
         request=self.study()
-        for invalid in (dict(numerator=11),dict(denominator=0),dict(cost_micros=-1),dict(missing=1),
+        for invalid in (dict(numerator=11),dict(denominator=0),dict(cost_micros=-1),dict(missing=-1),
+                        dict(missing=1.5),dict(missing=10**9),dict(numerator=0,denominator=0,missing=0),
                         dict(actor="rpc"),dict(raw="private message"),dict(source_ref="https://example.invalid"),
                         dict(source_ref="name@example.invalid"),dict(action="decide")):
             with self.subTest(invalid=invalid),self.assertRaises(ValueError):
@@ -343,6 +344,9 @@ class Studies(Fixture):
         with self.assertRaises(PermissionError):
             self.post(dict(action="observe",request_id="manual",id=study["id"],
                            revision=study["revision"],**SAMPLE))
+        with self.assertRaises(PermissionError):
+            self.post(dict(action="observe",request_id="manual-missing",id=study["id"],
+                           revision=study["revision"],missing=1,source_ref="Unavailable outcomes"))
         trial.period(treatment,project,resolved=5,returns=4)
         self.now=f.now+7*store.DAY
         before=self.read()
@@ -372,7 +376,8 @@ class OwnerRoute(Fixture):
         self.service=service=cloud.Service.__new__(cloud.Service)
         service.config=SimpleNamespace(origin="https://studio.example.invalid",alias="")
         service.swarm=self.swarm
-        service.identity=SimpleNamespace(validate=self.validate)
+        service.pool=self.path.pool
+        service.identity=SimpleNamespace(validate=self.validate,confirm_owner_commit=self.confirm_owner_commit)
         self.client=self.enterContext(TestClient(cloud.routes(service),base_url=service.config.origin,
             headers={"x-studio-request":"1","origin":service.config.origin}))
 
@@ -380,6 +385,12 @@ class OwnerRoute(Fixture):
         actor=self.people.get(session)
         if actor and self.now<(actor.fresh_until if fresh else actor.expires_at):
             return actor
+
+    def confirm_owner_commit(self,session,user,pg):
+        from psycopg.pq import TransactionStatus
+        self.assertIs(getattr(self.path.pool.local,"connection",None),pg)
+        self.assertEqual(pg.info.transaction_status,TransactionStatus.INTRANS)
+        return self.validate(session,fresh=True)==user
 
     def http(self,body=None,*,session="owner",op=None,status=200,**extra):
         from studio import cloud
@@ -473,6 +484,76 @@ class OwnerRoute(Fixture):
         self.assertFalse(self.read()["grants"])
         with store.database(self.path) as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_receipts").fetchone())
+
+    def test_native_owner_observations_include_missing(self):
+        request=self.study()
+        for invalid in (dict(missing=-1),dict(missing=1.5),dict(missing=10**9),
+                        dict(numerator=0,denominator=0,missing=0),dict(numerator=1,denominator=0,missing=1)):
+            self.http(dict(request,**invalid),status=400)
+        self.http(dict(action="stop_study",id=request["id"],revision=request["revision"],
+                       request_id="invalid-stop",reason="Pause",missing=1),status=400)
+        first=self.http(dict(request,missing=1))
+        self.assertEqual(first["studies"][0]["observed"],dict(numerator=6,denominator=10,missing=1))
+        second=dict(request,**first["result"],request_id="missing-only",
+                    numerator=0,denominator=0,missing=2,source_ref="Unavailable comparison")
+        result=self.http(second)
+        self.assertEqual(result["studies"][0]["observed"],dict(numerator=6,denominator=10,missing=3))
+        self.assertEqual(self.http(second),result)
+        with store.database(self.path) as db:
+            samples=list(db.execute("SELECT numerator,denominator,missing FROM org_study_samples WHERE study=%s ORDER BY observed,ref",(request["id"],)))
+            self.assertCountEqual([tuple(r) for r in samples],[(6,10,1),(0,0,2)])
+            self.assertEqual(db.execute("SELECT count(*) FROM org_receipts WHERE request_id IN (%s,%s)",
+                (request["request_id"],second["request_id"])).fetchone()[0],2)
+
+    def test_native_learning_write_rolls_back_if_owner_retires_after_decide(self):
+        from studio import cloud_identity
+        from studio.pg_store import Pool
+        from tests.test_cloud_identity import CLIENT, OWNER, CREDENTIAL, claims
+        with self.path.pool.connection() as pg:
+            schema,=pg.execute("SELECT current_schema()").fetchone()
+        other_pool=Pool(self.path.pool.fixture_dsn,schema=schema,shared=True)
+        self.addCleanup(other_pool.close)
+        identity=cloud_identity.Identity(CLIENT,OWNER,[],pool=self.path.pool,clock=lambda:self.now)
+        other=cloud_identity.Identity(CLIENT,OWNER,[],pool=other_pool,clock=lambda:self.now)
+        self.service.identity=identity
+        def login():
+            nonce=identity.nonce()
+            with patch.object(cloud_identity,"_verify",return_value=claims(self.now,nonce)):
+                return identity.login(CREDENTIAL,nonce)
+        request=self.study()
+        real=desk.decide
+        for mode in ("logout","freshness"):
+            with self.subTest(mode=mode):
+                token,principal=login()
+                revision=self.path.revision()
+                def decide(db,*args,**kwargs):
+                    receipt=real(db,*args,**kwargs)
+                    self.assertTrue(db.execute("SELECT 1 FROM org_receipts WHERE request_id=%s",
+                                              (request["request_id"],)).fetchone())
+                    self.assertTrue(db.execute("SELECT 1 FROM org_study_samples WHERE study=%s",
+                                              (request["id"],)).fetchone())
+                    if mode=="logout":
+                        other.logout(token)
+                        self.assertIsNone(other.validate(token))
+                    else:
+                        self.now=principal.fresh_until
+                        self.assertIsNone(other.validate(token,fresh=True))
+                    return receipt
+                with patch.object(desk,"decide",side_effect=decide) as dispatched:
+                    self.http(request,session=token,status=428)
+                    dispatched.assert_called_once()
+                self.assertEqual(self.path.revision(),revision)
+                with store.database(self.path) as db:
+                    self.assertFalse(db.execute("SELECT 1 FROM org_receipts WHERE request_id=%s",
+                                               (request["request_id"],)).fetchone())
+                    self.assertFalse(db.execute("SELECT 1 FROM org_study_samples WHERE study=%s",
+                                               (request["id"],)).fetchone())
+                    self.assertEqual(db.execute("SELECT revision FROM org_studies WHERE id=%s",
+                                                (request["id"],)).fetchone()[0],request["revision"])
+        token,_=login()
+        saved=self.http(request,session=token)
+        self.assertEqual(saved["result"]["revision"],request["revision"]+1)
+        self.assertEqual(self.http(request,session=token),saved)
 
     def test_cold_receipt_replay_needs_fresh_auth_and_returns_current_board(self):
         decision=self.registered()

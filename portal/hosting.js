@@ -1,4 +1,4 @@
-import { $, node, text, ownedReader, elementPlacement, watchReaderScroll, followFocus, identitySuffixes, authoredDisplayName, line } from "./ui.js";
+import { $, node, text, ownedReader, elementPlacement, restoreRetiredLauncher, watchReaderScroll, followFocus, identitySuffixes, authoredDisplayName, line } from "./ui.js";
 import { peerCompute } from "./peer-compute.js";
 
 const states={
@@ -590,7 +590,11 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     toggle.disabled=inFlight||!host||(!assigned&&(!fresh()||!host.reader||!selected()?.proof));
     refresh.disabled=inFlight;
     $("jump-goal").disabled=$("jump-invite").disabled=inFlight;
-    $("hosting-confirm").hidden=fresh();
+    const auth=$("hosting-confirm"),confirmation=auth.querySelector("a"),renewed=fresh();
+    const retiring=renewed&&!auth.hidden&&document.activeElement===confirmation;
+    const reveal=retiring&&elementPlacement(confirmation)?.full;
+    auth.hidden=renewed;
+    if(retiring)restoreRetiredLauncher(confirmation,$("sharing-title"),reveal);
     goalChanged(goalState());
   };
   function reset(){

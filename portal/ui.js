@@ -271,6 +271,17 @@ export function elementPlacement(target){
     full:left<=rect.left+.5&&right>=rect.right-.5&&top<=rect.top+.5&&bottom>=rect.bottom-.5};
 }
 
+// Retire only the exact focused launcher that is now hidden. A deliberately
+// parked reader keeps its viewport; a later focus choice owns the page.
+export function restoreRetiredLauncher(previous,next,reveal){
+  if(previous&&!previous.getClientRects().length&&
+     [previous,document.body].includes(document.activeElement)&&next.getClientRects().length){
+    next.focus({preventScroll:true});
+    if(reveal&&document.activeElement===next&&!elementPlacement(next)?.full)
+      next.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  }
+}
+
 // Unrounded distance from a known sole flow child's rendered end to the
 // pane's padding edge. Other rendered children or horizontal overflow make
 // that extent ambiguous; never probe by changing the reader's scroll.

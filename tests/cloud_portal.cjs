@@ -59699,3 +59699,103 @@ test("Knowledge disputes · alternate exact reader "+width+" "+mode,async t=>{
  }
  assert.deepEqual(calls,["list","contested",first.key,second.key]);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["owned","newer","parked"])
+test("Settings passive confirmation retirement focus "+width+" "+mode,async t=>{
+  const {p,open,user,handlers,config,posts}=await portal(t,{width,wheel:true});
+  hostingFixture(handlers);user.fresh_until=now-1;
+  await open("/#settings");await p.setViewportSize({width,height:340});
+  const link=p.locator("#reauth a"),heading=p.locator("#collaboration h2"),next=p.locator("#resources>summary");
+  await link.waitFor();await link.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));await link.focus();
+  const placed=locator=>locator.evaluate(async e=>{
+    const r=e.getBoundingClientRect();
+    return {focus:document.activeElement===e,full:(await import("/ui.js")).elementPlacement(e)?.full,y:scrollY,
+      hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+  });
+  assert.ok((await placed(link)).focus&&(await placed(link)).full);
+  if(mode==="newer"){await next.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));await next.focus();}
+  if(mode==="parked"){
+    await p.mouse.move(width/2,300);
+    await p.evaluate(()=>{
+      window.parkWheel=[];const start=scrollY;
+      let wheel=false;
+      window.addEventListener("wheel",event=>{if(event.isTrusted&&event.deltaY>0)wheel=true;},{capture:true,passive:true});
+      document.addEventListener("scrollend",event=>{if(event.isTrusted&&wheel&&scrollY>start+100)parkWheel.push(scrollY);});
+    });
+    await p.mouse.wheel(0,650);
+    await p.waitForFunction(()=>window.parkWheel.at(-1)===scrollY&&scrollY>100);
+    assert.ok((await placed(link)).focus&&!(await placed(link)).full);
+  }
+  const beforeRenew=await p.evaluate(()=>scrollY);
+  await p.evaluate(()=>{
+    window.renewReveals=[];
+    const original=Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView=function(...args){renewReveals.push(this.id||this.tagName);return original.apply(this,args);};
+  });
+  user.fresh_until=now+300;config.worker_online=false;
+  const session=p.waitForResponse(async response=>new URL(response.url()).searchParams.get("op")==="session"&&
+    (await response.json()).fresh_until===user.fresh_until);
+  await p.clock.fastForward(11000);await session;
+  await link.waitFor({state:"hidden"});
+  await p.locator("#heartbeat").filter({hasText:"Studio service offline"}).waitFor();
+  const after=await placed(mode==="newer"?next:heading),reveals=await p.evaluate(()=>renewReveals);
+  if(mode==="parked")console.log("renewal parked",JSON.stringify({surface:"settings",width,before:beforeRenew,after:after.y,reveals}));
+  assert.ok(after.focus,JSON.stringify({mode,after,reveals,active:await p.evaluate(()=>document.activeElement.tagName+"#"+document.activeElement.id)}));
+  if(mode==="owned")assert.ok(after.full&&after.hit,JSON.stringify(after));
+  if(mode==="parked")assert.ok(after.y>25&&!after.full&&!reveals.includes("H2"),JSON.stringify({after,reveals}));
+  assert.deepEqual(posts,[]);assert.equal(p.url(),origin+"/#settings");
+});
+
+for(const surface of ["hosting","permissions","learning"])
+for(const [width,mode] of [[320,"owned"],[1180,"owned"],[320,"newer"],[1180,"parked"]])
+test("Settings passive confirmation local "+surface+" "+width+" "+mode,async t=>{
+  let f;
+  const hosting=surface==="hosting",activity=surface==="learning";
+  if(hosting){
+    f=await portal(t,{width,wheel:true});hostingFixture(f.handlers);f.user.fresh_until=now-1;
+    await f.open("/#settings");await f.p.locator("#hosting>summary").click();
+  }else{
+    f=await learningPage(t,width,activity?"activity":"settings",()=>{},{wheel:true});
+    f.user.fresh_until=now-1;await f.p.clock.fastForward(11000);
+  }
+  const {p,user,config,posts}=f;
+  await p.setViewportSize({width,height:340});
+  const box=hosting?"hosting":activity?"experiments":"permissions";
+  const link=hosting?p.locator("#hosting-confirm a"):p.locator("#"+box+' a[href*="confirm=1"]');
+  const heading=p.locator("#"+box+">summary");
+  const next=hosting?p.locator("#resources>summary"):p.locator("#"+box).getByRole("button",{name:"Refresh",exact:true}).first();
+  await link.waitFor();await link.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));await link.focus();
+  const placed=locator=>locator.evaluate(async e=>{
+    const r=e.getBoundingClientRect();
+    return {focus:document.activeElement===e,full:(await import("/ui.js")).elementPlacement(e)?.full,y:scrollY,
+      hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+  });
+  assert.ok((await placed(link)).focus&&(await placed(link)).full);
+  if(mode==="newer"){await next.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));await next.focus();assert.ok((await placed(next)).focus);}
+  if(mode==="parked"){
+    await p.mouse.move(width/2,300);
+    await p.evaluate(()=>{
+      window.parkWheel=[];const start=scrollY;let wheel=false;
+      window.addEventListener("wheel",event=>{if(event.isTrusted&&event.deltaY>0)wheel=true;},{capture:true,passive:true});
+      document.addEventListener("scrollend",event=>{if(event.isTrusted&&wheel&&scrollY>start+100)parkWheel.push(scrollY);});
+    });
+    await p.mouse.wheel(0,650);await p.waitForFunction(()=>window.parkWheel.at(-1)===scrollY&&scrollY>100);
+    assert.ok((await placed(link)).focus&&!(await placed(link)).full);
+  }
+  const beforeRenew=await p.evaluate(()=>scrollY);
+  await p.evaluate(()=>{
+    window.renewReveals=[];const original=Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView=function(...args){renewReveals.push(this.id||this.tagName);return original.apply(this,args);};
+  });
+  user.fresh_until=now+300;config.worker_online=false;
+  const session=p.waitForResponse(async response=>new URL(response.url()).searchParams.get("op")==="session"&&
+    (await response.json()).fresh_until===user.fresh_until);
+  await p.clock.fastForward(11000);await session;await link.waitFor({state:"hidden"});
+  if(!activity)await p.locator("#heartbeat").filter({hasText:"Studio service offline"}).waitFor();
+  const after=await placed(mode==="newer"?next:heading),reveals=await p.evaluate(()=>renewReveals);
+  if(mode==="parked")console.log("renewal parked",JSON.stringify({surface:surface,width,before:beforeRenew,after:after.y,reveals}));
+  assert.ok(after.focus,JSON.stringify({surface,mode,after,reveals,active:await p.evaluate(()=>document.activeElement.tagName+"#"+document.activeElement.id)}));
+  if(mode==="owned")assert.ok(after.full&&after.hit,JSON.stringify(after));
+  if(mode==="parked")assert.ok(after.y>25&&!after.full&&!reveals.some(s=>["SUMMARY","sharing-title"].includes(s)),JSON.stringify({after,reveals}));
+  assert.deepEqual(posts,[]);assert.equal(p.url(),origin+"/#"+(activity?"activity":"settings"));
+});

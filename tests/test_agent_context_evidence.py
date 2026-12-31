@@ -108,16 +108,14 @@ class ContextEvidence(TestCase):
             other = SimpleNamespace(identity=self.agent.identity, actor="other")
             self.assertEqual(agent_recall.context_evidence(db, note, other), (None, ()))
             self.assertEqual(agent_recall.context_evidence(db, note, self.agent, authored=True), (None, ()))
-            # New lessons must belong to the actor. Reopen an existing
-            # owner-scoped row as it could have been stored before that rule.
+            source=dict(local_records={note:agent_recall.record_pin(db,note)})
             with self.assertRaisesRegex(ValueError, "belongs to the local actor"):
-                self.save(db, "owner", dict(events={"10":"event"}), agent_memory.owner(db))
-            owner = self.save(db, "owner", dict(events={"10":"event"}))
-            db.execute("UPDATE agent_insights SET scope=? WHERE id='owner'", (agent_memory.owner(db),))
+                self.save(db, "owner", source, agent_memory.owner(db))
+            self.assertIsNone(agent_recall.record_pin(db, "reflection:owner"))
             app = self.save(db, "app", dict(apps={"workshop":"receipt"}))
             indirect = self.save(db, "indirect", dict(local_records={app:agent_recall.record_pin(db, app)}))
             self.assertTrue(agent_recall.record_pin(db, indirect))
-            for ident in (owner, app, indirect):
+            for ident in (app, indirect):
                 self.assertEqual(agent_recall.context_evidence(db, ident, self.agent), (None, ()))
 
     def answer(self, *, decide=False):
@@ -410,7 +408,7 @@ class ContextEvidence(TestCase):
         from studio import agent_context
         reminders = [dict(key="first", origins=dict(apps={"4":"app"})),
                      dict(key="same", origins=dict(apps={"4":"app"})),
-                     dict(key="other", origins=dict(events={"4":"event"}))]
+                     dict(key="other", origins=dict(resources={"4":"resource"}))]
         with self.agent.store() as db, patch.object(agent_history, "MAX_REFERENCES", 2):
             kept, used = agent_context._fit_reminders(db, reminders, {self.received})
             self.assertEqual(kept, reminders[:2])

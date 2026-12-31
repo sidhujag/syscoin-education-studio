@@ -93,7 +93,7 @@ class Workspace:
             else:
                 # Publish references and add missing read indexes once under
                 # the workspace lock. Both preserve the native storage format.
-                from . import org_cases, org_grants, org_groups, org_guide_catalog, org_peer_compute, org_peers, org_service_receipts
+                from . import org_arrivals, org_cases, org_grants, org_groups, org_guide_catalog, org_peer_compute, org_peers, org_service_receipts
                 db = pg_org.Database(pg, write=True)
                 try:
                     org_guide_catalog.upgrade(db)
@@ -103,6 +103,7 @@ class Workspace:
                     org_peer_compute.install_report_index(db)
                     org_grants.install_current_index(db)
                     org_service_receipts.install_recent_index(db)
+                    org_arrivals.install_status_index(db)
                 finally:
                     db.close()
 

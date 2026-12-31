@@ -10,7 +10,7 @@ import json
 from uuid import uuid4
 
 from . import agent_authoring, agent_decisions, agent_discovery, agent_inference as ai, agent_local, agent_observation_turn as attention, agent_owned_actions, agent_public_scope, agent_studio_turn as studio_turn, agent_tools, agent_wasm, client_expenses, peer_participation as tasks, source_ref
-from .agent_store import database, digest, encode, text
+from .agent_store import database, digest, encode, install_offer_index, text
 from .agent_core import Finished
 
 PHASES = ("iterate", "iterate_tool")
@@ -51,6 +51,7 @@ def install(db):
         goal TEXT PRIMARY KEY REFERENCES goals(id), config TEXT NOT NULL,
         route TEXT NOT NULL, effort TEXT NOT NULL, offer TEXT NOT NULL DEFAULT '',
         claim TEXT NOT NULL DEFAULT '')""")
+    install_offer_index(db)
     db.execute("""CREATE TABLE IF NOT EXISTS agent_continuation(
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation TEXT NOT NULL,
         config TEXT NOT NULL)""")

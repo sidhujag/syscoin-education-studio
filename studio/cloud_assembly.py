@@ -60,9 +60,10 @@ def _status(service,db,now):
     if not row or row["state"]!="active":
         raise store.Conflict("This Studio requires its signed independent founder.")
     batch=row["batch"]
-    counts=db.execute("""SELECT count(*) FILTER(WHERE submitted>0),
+    counts=db.execute(f"""SELECT count(*) FILTER(WHERE submitted>0),
         count(*) FILTER(WHERE state='declined'),
-        count(*) FILTER(WHERE state='submitted') FROM org_arrivals WHERE batch=%s""",(batch,)).fetchone()
+        count(*) FILTER(WHERE state='submitted') FROM org_arrivals
+        WHERE batch=%s AND {org_arrivals.STATUS_COUNTED}""",(batch,)).fetchone()
     placed=db.execute(f"""SELECT count(*) FROM {org_roster.active_source(db,"m")} WHERE m.active=1
         AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)""").fetchone()[0]
     result=dict(state="active",batch=batch,independent=True,placed=placed,

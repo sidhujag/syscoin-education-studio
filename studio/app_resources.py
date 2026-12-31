@@ -278,7 +278,7 @@ def _host_result(ctx, key):
 def _host_page(ctx, first):
     if not (seat := org_peer_hosts._binding(ctx.db, ctx.shared)):
         raise store.Conflict("Check the current host permission.")
-    entries=list(org_peer_hosts.offers(ctx.shared,ctx.row,seat))
+    entries=list(org_peer_hosts.offers(ctx.shared,ctx.row,seat,complete=True))
     start=0 if not first else next((i for i,h in enumerate(entries) if h["host"]==first),None)
     if start is None:
         raise store.Conflict("Check the current host inventory.")

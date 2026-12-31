@@ -53,7 +53,7 @@ const label=text=>String(text).replaceAll("_"," ").replace(/^\w/,s=>s.toUpperCas
 // Keep readable field and column labels without turning two different
 // saved names into the same visible name (or an empty-looking label).
 function fieldNames(keys,format=label){
-  const names=keys.map(key=>[key,format(key)]);
+  const names=keys.map(key=>{const name=format(key);return [key,name,visibleName(name)];});
   // Keep raw keys in the data and use visible JSON escapes only when
   // an exact quoted label is needed.
   // Space is escaped in exact labels too: accessible names collapse
@@ -61,11 +61,8 @@ function fieldNames(keys,format=label){
   const exactName=key=>JSON.stringify(key).replace(/[^\x21-\x7e]/g,ch=>
     "\\u"+ch.charCodeAt(0).toString(16).padStart(4,"0"));
   const counts=new Map(),quoted=new Set(),used=new Set();
-  for(const [,name] of names){
-    const text=visibleName(name);counts.set(text,(counts.get(text)||0)+1);
-  }
-  for(const [key,name] of names){
-    const text=visibleName(name);
+  for(const [,,text] of names)counts.set(text,(counts.get(text)||0)+1);
+  for(const [key,,text] of names){
     if(!text||counts.get(text)>1){quoted.add(key);used.add(visibleName(exactName(key)));}
   }
   // Literal quotation marks can themselves appear in a key. Don't let a
@@ -73,7 +70,7 @@ function fieldNames(keys,format=label){
   let changed;
   do{
     changed=false;
-    for(const [key,name] of names)if(!quoted.has(key)&&used.has(visibleName(name))){
+    for(const [key,,text] of names)if(!quoted.has(key)&&used.has(text)){
       quoted.add(key);used.add(visibleName(exactName(key)));changed=true;
     }
   }while(changed);
@@ -2759,6 +2756,7 @@ export function createApps(host){
       item:tool=>{
         const entry=row(tool.title||label(tool.name),tool.description,()=>push({kind:"tool",title:a.name,app:a,tool,
           operationIdentity:entry.querySelector(".ap-operation-key")?.textContent||""}));
+        entry.classList.add("ap-operation-row");
         if(a.native)entry.querySelector(".ap-copy").prepend(node("span","ap-effect",line(
           tool.effect==="change"?"Change":tool.effect==="read"?"Private view":"Check access",
           tool.fresh?"Recent sign-in":"")));

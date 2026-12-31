@@ -14055,17 +14055,22 @@ async function inspectionChat(t,width=390,wheel=false){
   await p.click("#profile-toggle");await p.waitForSelector("#member-inspection");
   return f;
 }
-function inspectionReceipt(member,route="lab:local-one"){
+// The checked tool version identifies each response in the refresh and
+// late-response cases, including members with no pending review.
+async function assertInspectionDecisions(report,expected){
+  // Each heading is followed by a date, so concatenated report text cannot
+  // distinguish a version from the date's leading digits.
+  const headings=report.locator('[data-inspection-section="Recorded decisions"] strong');
+  assert.deepEqual(await headings.allTextContents(),expected);
+}
+
+function inspectionReceipt(member,version=2){
   const review={scope:"review",awaiting:member,reviewer_name:({coordinator:"Aster",eng:"Sam"})[member],
     reviews_left:member==="coordinator"?1:2};
   return {member,as_of:now,mode:"independent",settings:{voice:"ash",recall:3},
-    model:{source:"agent",route:"Agent-managed",reason:"Model selection and credentials stay on the worker.",
-      tools:[],choices:[],checks:[],
-      recent:[{turn:8,route:"openai:previous",status:"completed",effort:"medium",input_tokens:23,
-        output_tokens:8,cost_micros:null,elapsed_ms:900,at:now-1},
-        {turn:7,route,status:"completed",effort:"low",input_tokens:10,output_tokens:2,cost_micros:0,at:now-2}]},
-    attention:["Turn #6 is unconfirmed. Check the original provider receipt before repeating."],
-    decisions:[{kind:"tool",tool:"peer-1234500",version:2,action:"checked",at:now-4}],
+    model:{source:"agent",route:"Agent-managed",reason:"Model selection and credentials stay on the worker."},
+    attention:["Unconfirmed operations · 1. Check provider records before retrying."],
+    decisions:[{kind:"tool",tool:"peer-"+(1234600+version),version,action:"checked",at:now-4}],
     tools:review.reviewer_name?[{...review,id:"peer-1234501",name:"Parser",version:2,state:"pending"},
       {...review,id:"peer-1234502",name:"Handoff",version:2,state:"checked",skill:true},
       {...review,id:"peer-1234503",name:"Clip",version:3,state:"checked",skill:true,independent:{tested:2,passed:2,assessment:"examples"}},
@@ -14073,8 +14078,8 @@ function inspectionReceipt(member,route="lab:local-one"){
     permissions:[{id:4,action:"service_read",team:true,status:"active",calls_left:2,
       max_micros:1,remaining_micros:5,expires_at:now+86400}],
     usage:[{kind:"studies",attempts:2,unknown:0,outcomes:1,negative:1,reported_micros:1250000,per_outcome_micros:1250000},
-      {kind:"helper",attempts:1,unknown:1,outcomes:0,reported_micros:null},
-      {kind:"publication",attempts:2,unknown:1,unallocated_attempts:1,outcomes:0,reported_micros:50000}]};
+      {kind:"helper",attempts:1,unknown:0,outcomes:0,inputs:23,outputs:8,reported_micros:0},
+      {kind:"publication",attempts:2,unknown:2,unallocated_attempts:1,outcomes:0,reported_micros:50000}]};
 }
 
 
@@ -14105,8 +14110,8 @@ for(const key of ["Enter","Space"])test("Member inspection · "+key+" reveals a 
   const reader=p.locator("#person-more"),summary="#member-inspection > summary",report=p.locator("#inspection-report");
   await p.fill("#draft","Keep this draft");await taskSearchLayout(reader);
   let visits=0;
-  handlers["member-inspection"]=member=>inspectionReceipt(member,"lab:visit-"+(++visits));
-  await p.tap(summary);await report.getByText(/#7 · lab:visit-1/).waitFor({state:"attached"});
+  handlers["member-inspection"]=member=>inspectionReceipt(member,++visits);
+  await p.tap(summary);await report.getByText("Checked · peer:1234601:1",{exact:true}).waitFor({state:"attached"});
   await p.tap(summary);await p.waitForSelector("#member-inspection:not([open])");await taskSearchLayout(reader);
   await composerTarget(p,summary+":focus");
   const calendar={state:"checked",invitations:[calendarItem("Review the upcoming release with design and engineering",600)]};
@@ -14114,7 +14119,7 @@ for(const key of ["Enter","Space"])test("Member inspection · "+key+" reveals a 
   await p.clock.fastForward(16000);await p.locator("#messages").getByText("New invitation").waitFor();
   await taskSearchLayout(reader);assert.equal(visits,1);
   await p.keyboard.press(key);
-  await report.getByText(/#7 · lab:visit-2/).waitFor({state:"attached"});
+  await report.getByText("Checked · peer:1234602:2",{exact:true}).waitFor({state:"attached"});
   await taskSearchLayout(reader);await composerTarget(p,summary+":focus-visible");
   assert.equal(reads.filter(op=>op==="member-inspection").length,2);
   assert.equal(await p.inputValue("#draft"),"Keep this draft");assert.deepEqual(posts,[]);
@@ -14133,8 +14138,8 @@ for(const width of [320,1180])test("Member inspection · keyboard refresh recove
   pending.resolve({status:503,error:"Unavailable"});
   await status.getByText(/Refresh to retry/).waitFor();
   assert.ok(await retry.evaluate(el=>document.activeElement===el),await p.evaluate(()=>document.activeElement.tagName));
-  handlers["member-inspection"]=member=>inspectionReceipt(member,"lab:recovered");
-  await p.keyboard.press("Enter");await report.getByText(/#7 · lab:recovered/).waitFor({state:"attached"});
+  handlers["member-inspection"]=member=>inspectionReceipt(member,4);
+  await p.keyboard.press("Enter");await report.getByText("Checked · peer:1234604:4",{exact:true}).waitFor({state:"attached"});
   assert.ok(await retry.evaluate(el=>document.activeElement===el));
   assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
 });
@@ -14146,13 +14151,13 @@ test("Member inspection · a quick close and reopen retires the pending report",
   t.after(()=>pending.resolve({status:503,error:"Unavailable"}));
   handlers["member-inspection"]=member=>{started.resolve(member);return pending.promise;};
   await summary.press("Enter");const member=await started.promise;
-  handlers["member-inspection"]=actor=>inspectionReceipt(actor,"lab:fresh");
+  handlers["member-inspection"]=actor=>inspectionReceipt(actor,3);
   await p.keyboard.press("Enter");await p.keyboard.press("Enter");
-  await report.getByText(/#7 · lab:fresh/).waitFor({state:"attached"});
+  await report.getByText("Checked · peer:1234603:3",{exact:true}).waitFor({state:"attached"});
   const response=p.waitForResponse(r=>r.url().includes("op=member-inspection"));
-  pending.resolve(inspectionReceipt(member,"lab:late"));await (await response).finished();
+  pending.resolve(inspectionReceipt(member,2));await (await response).finished();
   await taskSearchLayout(p.locator("#person-more"));
-  assert.match(await report.textContent(),/lab:fresh/);assert.doesNotMatch(await report.textContent(),/lab:late/);
+  await assertInspectionDecisions(report,["Checked · peer:1234603:3"]);
   assert.equal(reads.filter(op=>op==="member-inspection").length,2);assert.deepEqual(posts,[]);
 });
 
@@ -14170,7 +14175,7 @@ for(const width of [320,1180])test("Member inspection · delayed refresh does no
     handlers["member-inspection"]=member=>{person=member;started.resolve();return pending.promise;};
     await refresh.focus();await p.keyboard.press("Enter");await started.promise;
     await summary.focus();assert.ok(await summary.evaluate(el=>el===document.activeElement));
-    pending.resolve(failure?{status:503,error:"Unavailable"}:inspectionReceipt(person,"lab:recovered"));
+    pending.resolve(failure?{status:503,error:"Unavailable"}:inspectionReceipt(person,4));
     await p.waitForSelector("#inspection-refresh:enabled");
     assert.ok(await summary.evaluate(el=>el===document.activeElement));
   }
@@ -14185,18 +14190,18 @@ for(const width of [320,1180])test("Member inspection · short viewport rejects 
  await report.getByText("Agent-managed model",{exact:true}).waitFor();
  await refresh.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
  const before=await refresh.boundingBox();assert.ok(before.y>=0&&before.y+before.height<=340,JSON.stringify(before));
- handlers["member-inspection"]=()=>inspectionReceipt("dev-1","lab:wrong benign receipt");
+ handlers["member-inspection"]=()=>inspectionReceipt("dev-1",1);
  await p.keyboard.press("Enter");await status.getByText(/Refresh to retry/).waitFor();
  assert.equal(await report.textContent(),"");assert.ok(await refresh.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));
- handlers["member-inspection"]=member=>inspectionReceipt(member,"lab:recovered");await p.keyboard.press("Enter");await report.getByText(/#7 · lab:recovered/).waitFor({state:"attached"});
+ handlers["member-inspection"]=member=>inspectionReceipt(member,4);await p.keyboard.press("Enter");await report.getByText("Checked · peer:1234604:4",{exact:true}).waitFor({state:"attached"});
  assert.ok(await refresh.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));assert.deepEqual(posts,[]);
 });
 
 async function inspectionScrollFixture(t,width,height,wheel=false){
  const page=await inspectionChat(t,width,wheel),{p,handlers}=page;await p.setViewportSize({width,height});
- handlers["member-inspection"]=member=>inspectionReceipt(member,"lab:initial");await p.click("#member-inspection > summary");
+ handlers["member-inspection"]=member=>inspectionReceipt(member,2);await p.click("#member-inspection > summary");
  const pane=p.locator("#person-more"),refresh=p.locator("#inspection-refresh"),status=p.locator("#inspection-status"),report=p.locator("#inspection-report");
- await report.getByText(/#7 · lab:initial/).waitFor({state:"attached"});
+ await report.getByText("Checked · peer:1234602:2",{exact:true}).waitFor({state:"attached"});
  await refresh.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
  const position=()=>refresh.evaluate(el=>{const pane=document.querySelector("#person-more"),r=el.getBoundingClientRect(),p=pane.getBoundingClientRect();return {scroll:pane.scrollTop,top:r.top,bottom:r.bottom,clipTop:p.top+pane.clientTop,clipBottom:p.top+pane.clientTop+pane.clientHeight,focus:document.activeElement===el};});
  const before=await position();assert.ok(before.focus&&before.top>=before.clipTop-1&&before.bottom<=before.clipBottom+1,JSON.stringify(before));
@@ -14253,8 +14258,8 @@ for(const [width,height,scale,modes] of [
  if(mode==="newer"||mode==="refocus"){newer=p.locator("#member-inspection > summary");await newer.focus();assert.ok(await newer.evaluate(el=>el===document.activeElement));if(mode==="refocus"){await status.focus();assert.ok(await status.evaluate(el=>el===document.activeElement));}}
  const chosen=await geo();if(mode.endsWith("edge"))assert.ok(chosen.refresh.full&&chosen.status.full,JSON.stringify(chosen));
  await p.evaluate(()=>inspectionReveals.length=0);
- pending.resolve(mode==="success"?inspectionReceipt(actor,"lab:updated"):{status:503,error:"Synthetic unavailable"});
- if(mode==="success")await report.getByText(/#7 · lab:updated/).waitFor({state:"attached"});else await status.getByText(/Refresh to retry/).waitFor();
+ pending.resolve(mode==="success"?inspectionReceipt(actor,3):{status:503,error:"Synthetic unavailable"});
+ if(mode==="success")await report.getByText("Checked · peer:1234603:3",{exact:true}).waitFor({state:"attached"});else await status.getByText(/Refresh to retry/).waitFor();
  await p.waitForSelector("#inspection-refresh:enabled",{state:"attached"});const after=await geo(),reveals=await p.evaluate(()=>inspectionReveals);
  console.log("INSPECTION_READER_CONTEXT",JSON.stringify({width,height,scale,mode,before,parked,resized,chosen,after,reveals,actor}));
  if(mode==="newer")assert.ok(await newer.evaluate(el=>el===document.activeElement));
@@ -14281,7 +14286,7 @@ for(const [width,height,mode] of [[320,340,"out of view"],[320,340,"partly clipp
  }
  const before=await position();if(mode==="out of view")assert.ok(before.scroll===0&&before.top>=before.clipBottom,JSON.stringify(before));
  else assert.ok(before.top<before.clipBottom&&before.bottom>before.clipBottom,JSON.stringify(before));
- assert.ok(await status.evaluate(el=>el===document.activeElement));pending.resolve(inspectionReceipt(actor,"lab:updated benign receipt"));await report.getByText(/#7 · lab:updated benign receipt/).waitFor({state:"attached"});
+ assert.ok(await status.evaluate(el=>el===document.activeElement));pending.resolve(inspectionReceipt(actor,3));await report.getByText("Checked · peer:1234603:3",{exact:true}).waitFor({state:"attached"});
  const after=await position();assert.ok(after.focus&&Math.abs(after.scroll-before.scroll)<2,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
 });
 for(const [width,height] of [[320,340],[1180,280]])test("Member inspection · ordinary visible keyboard recovery retains visible refresh at "+width+"x"+height,async t=>{
@@ -14289,8 +14294,8 @@ for(const [width,height] of [[320,340],[1180,280]])test("Member inspection · or
  for(const failure of [true,false]){
    const pending=Promise.withResolvers(),started=Promise.withResolvers();let actor;handlers["member-inspection"]=member=>{actor=member;started.resolve();return pending.promise;};
    await p.keyboard.press("Enter");await started.promise;assert.ok(await status.evaluate(el=>el===document.activeElement));
-   pending.resolve(failure?{status:503,error:"Unavailable"}:inspectionReceipt(actor,"lab:recovered benign receipt"));
-   if(failure)await status.getByText(/Refresh to retry/).waitFor();else await report.getByText(/#7 · lab:recovered benign receipt/).waitFor({state:"attached"});
+   pending.resolve(failure?{status:503,error:"Unavailable"}:inspectionReceipt(actor,4));
+   if(failure)await status.getByText(/Refresh to retry/).waitFor();else await report.getByText("Checked · peer:1234604:4",{exact:true}).waitFor({state:"attached"});
    const after=await position();assert.ok(after.focus&&after.top>=after.clipTop-1&&after.bottom<=after.clipBottom+1,JSON.stringify(after));
  }
  assert.deepEqual(posts,[]);
@@ -14307,8 +14312,8 @@ for(const [width,height] of [[320,340],[1180,280]])for(const mode of ["initially
  if(mode==="pending failure"){
    const b=await pane.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-3000);await p.waitForFunction(()=>document.querySelector("#person-more").scrollTop===0);
  }
- const before=await position();pending.resolve(mode==="pending failure"?{status:503,error:"Unavailable"}:inspectionReceipt(actor,"lab:updated benign receipt"));
- if(mode==="pending failure")await status.getByText(/Refresh to retry/).waitFor();else await report.getByText(/#7 · lab:updated benign receipt/).waitFor({state:"attached"});
+ const before=await position();pending.resolve(mode==="pending failure"?{status:503,error:"Unavailable"}:inspectionReceipt(actor,3));
+ if(mode==="pending failure")await status.getByText(/Refresh to retry/).waitFor();else await report.getByText("Checked · peer:1234603:3",{exact:true}).waitFor({state:"attached"});
  const after=await position();assert.ok(after.focus&&Math.abs(after.scroll-before.scroll)<2,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
 });
 
@@ -14324,11 +14329,11 @@ for(const width of [320,1180])for(const failed of [false,true])test("Member insp
  assert.ok(await status.evaluate(el=>el===document.activeElement));
  await summary.focus();assert.ok(await summary.evaluate(el=>el===document.activeElement));
  await status.focus();assert.ok(await status.evaluate(el=>el===document.activeElement));
- pending.resolve(failed?{status:503,error:"Unavailable"}:inspectionReceipt(member,"lab:recovered"));
+ pending.resolve(failed?{status:503,error:"Unavailable"}:inspectionReceipt(member,4));
  await refresh.waitFor({state:"visible"});await p.waitForSelector("#inspection-refresh:enabled");
  assert.ok(await status.evaluate(el=>el===document.activeElement));assert.equal(reads.filter(op=>op==="member-inspection").length,before+1);
- handlers["member-inspection"]=actor=>inspectionReceipt(actor,"lab:again");
- await refresh.focus();await refresh.press("Enter");await report.getByText(/#7 · lab:again/).waitFor({state:"attached"});
+ handlers["member-inspection"]=actor=>inspectionReceipt(actor,5);
+ await refresh.focus();await refresh.press("Enter");await report.getByText("Checked · peer:1234605:5",{exact:true}).waitFor({state:"attached"});
  assert.ok(await refresh.evaluate(el=>el===document.activeElement&&!el.disabled));
  assert.deepEqual(posts,[]);
 });
@@ -14343,29 +14348,30 @@ for(const width of [320,1180])test("Member inspection · owner only, explicit re
   const report=p.locator("#inspection-report");
   await report.getByText("Agent-managed model",{exact:true}).waitFor();
   assert.equal(await p.textContent("#member-inspection > summary"),"Shared activity & access");
-  assert.match(await report.innerText(),/Check the original provider receipt/);
-  for(const label of ["Historical hosted model receipts · 2","Recorded decisions · 1","Assigned tool and skill reviews · 4",
+  assert.match(await report.innerText(),/Check provider records before retrying/);
+  for(const label of ["Recorded decisions · 1","Assigned tool and skill reviews · 4",
     "Studio operation grants · 1","Recorded usage and outcomes · 3"])
     assert.equal(await report.locator("summary").filter({hasText:label}).count(),1,label);
   for(const summary of await report.locator("summary").all())await summary.click();
   const shown=await report.innerText();
-  for(const value of ["Model selection and credentials stay on the worker.","lab:local-one","23 in / 8 out",
-    "Price unknown","$0.00","Next review by Sam","2 approvals left","Awaiting independent check","Awaiting approval",
-    "Checked · peer:1234500:2","peer:1234501:2","Examples checked 2/2","Worker tests 3/3","Read from a service","Publications","Experiments",
+  for(const value of ["Model selection and credentials stay on the worker.","23 in / 8 out",
+    "$0.00","Next review by Sam","2 approvals left","Awaiting independent check","Awaiting approval",
+    "Checked · peer:1234602:2","peer:1234501:2","Examples checked 2/2","Worker tests 3/3","Read from a service","Publications","Experiments",
     "$0.000001 per call","$1.25 per outcome","1 negative","1 unpriced",
     "Shared cost split unknown · $0.05 reported"])assert.ok(shown.includes(value),value);
   const handoff=await report.locator("p").filter({hasText:"Handoff · v2"}).innerText();
   assert.match(handoff,/Skill · peer:1234502:2 · Awaiting approval · Independent check passed/);
   assert.doesNotMatch(handoff,/\d+\/\d+|Worker tests|Examples checked/);
-  assert.doesNotMatch(shown,/Saved voice ash|Next turn override|Independent checks|3 of 8|Restored v|Author tests|Shared now|Previous cases/);
+  assert.doesNotMatch(shown,/Historical hosted model receipts|Saved voice ash|Next turn override|Independent checks|3 of 8|Restored v|Author tests|Shared now|Previous cases/);
   assert.ok(await p.locator("#person-more").evaluate(e=>e.scrollWidth<=e.clientWidth));
   assert.ok(await p.locator("#detail").evaluate(e=>e.scrollWidth<=e.clientWidth));
   await p.clock.fastForward(8000);
   assert.equal(count(),1);
-  handlers["member-inspection"]=member=>({...inspectionReceipt(member,"openai:changed"),permissions:[],attention:[],tools:[]});
+  handlers["member-inspection"]=member=>({...inspectionReceipt(member,3),permissions:[],attention:[],tools:[]});
   await p.click("#inspection-refresh");
-  await report.getByText(/#7 · openai:changed/).waitFor({state:"attached"});
-  assert.doesNotMatch(await report.textContent(),/provider receipt|Read from a service|Assigned tool|Handoff/);
+  await report.getByText("Checked · peer:1234603:3",{exact:true}).waitFor({state:"attached"});
+  assert.doesNotMatch(await report.textContent(),/provider records|Read from a service|Assigned tool|Handoff/);
+  await assertInspectionDecisions(report,["Checked · peer:1234603:3"]);
   assert.equal(count(),2);
   assert.equal(await p.inputValue("#draft"),"Check this first");
   assert.ok(await p.isVisible("#quote"));
@@ -14397,7 +14403,7 @@ for(const width of [320,1180])test("Member inspection · stale direct service ap
 for(const width of [320,1180])test("Member inspection · empty independent profile describes local privacy and only Studio access at "+width,async t=>{
   const {p,handlers,reads,posts}=await inspectionChat(t,width);
   const empty=member=>{const data=inspectionReceipt(member);return {...data,
-    model:{...data.model,recent:[]},attention:[],decisions:[],tools:[],permissions:[],usage:[]};};
+    attention:[],decisions:[],tools:[],permissions:[],usage:[]};};
   handlers["member-inspection"]=empty;
   assert.equal(reads.filter(op=>op==="member-inspection").length,0);
   await p.fill("#draft","Keep this private draft");
@@ -14408,7 +14414,7 @@ for(const width of [320,1180])test("Member inspection · empty independent profi
   assert.equal(await report.locator("summary").count(),0);
   assert.doesNotMatch(await report.textContent(),/Recent calls|No model receipts|No executable tools|lab:local-one|Saved voice ash/);
   handlers["member-inspection"]=member=>{const data=inspectionReceipt(member);return {...data,
-    model:{...data.model,recent:[]},attention:[]};};
+    attention:[]};};
   await p.click("#inspection-refresh");
   await report.locator("summary").filter({hasText:"Studio operation grants · 1"}).waitFor();
   assert.equal(await report.locator("summary").count(),4);
@@ -14425,9 +14431,9 @@ for(const width of [320,1180])test("Member inspection · switch, late result and
   handlers["member-inspection"]=member=>{
     ids.push(member);
     if(ids.length===1){started.resolve();return pending.promise;}
-    if(ids.length===2)return inspectionReceipt("eng","lab:wrong-person");
+    if(ids.length===2)return inspectionReceipt("eng",1);
     if(ids.length===3)return {error:"Private response withheld",status:503};
-    return inspectionReceipt(member,"lab:developer");
+    return inspectionReceipt(member,3);
   };
   await p.click("#member-inspection > summary");await started.promise;
   assert.ok(await p.isDisabled("#inspection-refresh"));
@@ -14439,12 +14445,11 @@ for(const width of [320,1180])test("Member inspection · switch, late result and
   await p.click("#inspection-refresh");
   await status.getByText(/Refresh to retry/).waitFor();
   assert.doesNotMatch(await status.textContent(),/Private response/);
-  await p.click("#inspection-refresh");await report.getByText(/#7 · lab:developer/).waitFor({state:"attached"});
+  await p.click("#inspection-refresh");await report.getByText("Checked · peer:1234603:3",{exact:true}).waitFor({state:"attached"});
   const reply=p.waitForResponse(r=>r.url().endsWith("member-inspection&member=eng"));
-  pending.resolve(inspectionReceipt("eng","lab:stale"));await reply;
+  pending.resolve(inspectionReceipt("eng",2));await reply;
   await p.clock.fastForward(3800);
-  assert.doesNotMatch(await report.textContent(),/wrong-person|stale/);
-  assert.match(await report.textContent(),/lab:developer/);
+  await assertInspectionDecisions(report,["Checked · peer:1234603:3"]);
   assert.doesNotMatch(await report.textContent(),/Assigned tool|Handoff|Next review by Sam/);
   assert.deepEqual(ids,["eng","dev-1","dev-1","dev-1"]);
   assert.deepEqual(posts,[]);
@@ -14628,18 +14633,17 @@ test("Member inspection · reopening the same profile invalidates a previous rea
   let count=0;
   handlers["member-inspection"]=member=>{
     if(++count===1){started.resolve();return pending.promise;}
-    return inspectionReceipt(member,"lab:current");
+    return inspectionReceipt(member,2);
   };
   await p.click("#member-inspection > summary");await started.promise;
   await p.click("#profile-toggle");await p.click("#profile-toggle");
   await p.click("#member-inspection > summary");
   const report=p.locator("#inspection-report");
-  await report.getByText(/#7 · lab:current/).waitFor({state:"attached"});
+  await report.getByText("Checked · peer:1234602:2",{exact:true}).waitFor({state:"attached"});
   const response=p.waitForResponse(r=>r.url().endsWith("member-inspection&member=eng"));
-  pending.resolve(inspectionReceipt("eng","lab:earlier"));await response;
+  pending.resolve(inspectionReceipt("eng",1));await response;
   await p.clock.fastForward(3800);
-  assert.match(await report.textContent(),/lab:current/);
-  assert.doesNotMatch(await report.textContent(),/lab:earlier/);
+  await assertInspectionDecisions(report,["Checked · peer:1234602:2"]);
   assert.equal(count,2);assert.deepEqual(posts,[]);
 });
 
@@ -60303,12 +60307,12 @@ for(const width of [320,1180])for(const mode of ["success","failure","removed"])
 test("Member inspection · fresh read retains current expanded sections "+width+" "+mode,async t=>{
  const {p,handlers,reads,posts}=await inspectionChat(t,width);
  const record=(member,next=false)=>{
-  const result=inspectionReceipt(member,"fictional:read-only");
-  result.permissions=[];result.tools=[];result.attention=[];
+  const result=inspectionReceipt(member);
+  result.tools=[];result.attention=[];
   if(next){
-   result.model.recent.unshift({...result.model.recent[0],turn:9,route:"fictional:latest"});
+   result.permissions.unshift({...result.permissions[0],id:9});
    result.usage=[...result.usage,{kind:"ordinary",attempts:1,unknown:0,outcomes:1,reported_micros:0}];
-   if(mode==="removed"){result.model.recent=[];result.tools=[{id:"peer-1234506",name:"Fictional read-only review",version:1,skill:true,state:"pending",awaiting:member,reviews_left:1}];}
+   if(mode==="removed"){result.permissions=[];result.tools=[{id:"peer-1234506",name:"Fictional read-only review",version:1,skill:true,state:"pending",awaiting:member,reviews_left:1}];}
   }
   return result;
  };
@@ -60318,8 +60322,8 @@ test("Member inspection · fresh read retains current expanded sections "+width+
  await p.fill("#draft","Keep this fictional private draft");
  await outer.press("Enter");await report.getByText("Agent-managed model",{exact:true}).waitFor();
  const section=label=>report.locator(":scope > details").filter({has:p.locator("summary").filter({hasText:label})});
- const historical=section("Historical hosted model receipts"),usage=section("Recorded usage and outcomes"),decisions=section("Recorded decisions");
- for(const group of [historical,usage]){await group.locator("summary").press("Enter");assert.ok(await group.evaluate(e=>e.open));}
+ const grants=section("Studio operation grants"),usage=section("Recorded usage and outcomes"),decisions=section("Recorded decisions");
+ for(const group of [grants,usage]){await group.locator("summary").press("Enter");assert.ok(await group.evaluate(e=>e.open));}
  assert.ok(!await decisions.evaluate(e=>e.open));
  const previous=await report.locator(":scope > details").evaluateAll(es=>es.map(e=>({title:e.querySelector("summary").textContent,open:e.open})));
  const old=await usage.elementHandle();
@@ -60338,9 +60342,9 @@ test("Member inspection · fresh read retains current expanded sections "+width+
  assert.ok(await usage.evaluate(e=>e.open)&&await usage.getByText("Ordinary model calls",{exact:true}).isVisible());
  assert.ok(!await decisions.evaluate(e=>e.open));
  if(mode==="removed"){
-   assert.equal(await historical.count(),0);assert.ok(!await section("Assigned tool and skill reviews").evaluate(e=>e.open));
+   assert.equal(await grants.count(),0);assert.ok(!await section("Assigned tool and skill reviews").evaluate(e=>e.open));
  }else{
-   assert.ok(await historical.evaluate(e=>e.open));assert.ok(await historical.getByText("#9 · fictional:latest",{exact:true}).isVisible());
+   assert.ok(await grants.evaluate(e=>e.open));assert.ok(await grants.getByText("#9 · Read from a service",{exact:true}).isVisible());
  }
  await outer.press("Enter");await report.locator(":scope > details").first().waitFor({state:"detached"});
  await outer.press("Enter");await usage.locator("summary").waitFor();assert.ok(!await usage.evaluate(e=>e.open));

@@ -3443,3 +3443,76 @@ test("Private history append · retire current access refusal, retain transient 
   assert.deepEqual((await calls(p,"results")).map(d=>d.cursor),[0,21,retired?0:21]);
   for(const action of ["receipt","call","share","vote","preferences"])assert.deepEqual(await calls(p,action),[]);
 });
+
+for(const [width,scale] of [[320,1],[320,2],[1180,2]])for(const dir of ["ltr","rtl"])
+test("Installed App exact operation title tail "+width+" "+scale+"x "+dir,async t=>{
+ const p=await mount(t,width,760);p.setDefaultTimeout(12000);
+ const prefix="Release verification and repeatable inventory comparison for the regional engineering team ".repeat(2);
+ const keys=["status_north","status_south","ordinary"],titles=[prefix+"A",prefix+"B","Short operation"],description="Read an exact regional result.";
+ assert.ok(titles.every(s=>[...s].length<=200));
+ await p.evaluate(({keys,titles,description,dir})=>{
+   document.documentElement.dir=dir;
+   const tools=keys.map((name,i)=>({name,title:titles[i],description,version:String(i+1).repeat(64),
+     inputSchema:{type:"object",properties:{scope:{type:"string",title:"Scope"}}}}));
+   fx.hook=data=>{
+      if(data.action==="tools")return {items:tools,next:null};
+      if(data.action==="describe")return {item:tools.find(tool=>tool.name===data.tool&&tool.version===data.version)};
+   };
+   fx.open();
+ },{keys,titles,description,dir});
+ const panel=p.locator(".apps-host"),list=panel.locator(".ap-list"),rows=list.locator(".ap-row");
+ await list.locator('[data-return-key="ordinary"]').waitFor();
+ assert.deepEqual(await rows.evaluateAll(els=>els.map(e=>e.dataset.returnKey)),keys);
+ assert.equal(await rows.locator(".ap-operation-key").count(),0);
+ const enlarge=()=>list.evaluate((el,scale)=>{
+   const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+   nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },scale);
+ const observed=[];
+ for(let i=0;i<keys.length;i++){
+   await enlarge();
+   const row=list.locator('[data-return-key="'+keys[i]+'"]'),strong=row.locator(".ap-copy strong");
+   const target=await strong.evaluate(async el=>{
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    const port=el.closest(".ap-scroll"),r=new Range(),last=el.lastChild;
+    r.setStart(last,last.length-1);r.setEnd(last,last.length);
+    const b=r.getBoundingClientRect(),pr=port.getBoundingClientRect();
+    const from=port.scrollTop,to=Math.max(0,Math.min(port.scrollHeight-port.clientHeight,from+b.top+b.height/2-(pr.top+pr.bottom)/2));
+    return {from,to,x:(pr.left+pr.right)/2,y:(pr.top+pr.bottom)/2};
+   });
+   // Back restores the exact previously focused row. A genuine reader wheel
+   // gesture releases its owned reading position; a direct scrollTop write
+   // is not a new reader gesture. Keep the same glyph and hit-test oracle.
+   if(Math.abs(target.to-target.from)>1){
+    await p.mouse.move(target.x,target.y);
+    await p.mouse.wheel(0,Math.round(target.to-target.from));
+    await p.waitForFunction(({key,to})=>{
+      const row=Array.from(document.querySelectorAll(".ap-list .ap-row")).find(el=>el.dataset.returnKey===key);
+      return row&&Math.abs(row.closest(".ap-scroll").scrollTop-to)<=2;
+    },{key:keys[i],to:target.to});
+   }
+   if(i)assert.ok(await list.locator('[data-return-key="'+keys[i-1]+'"]').evaluate(e=>document.activeElement===e));
+   const g=await strong.evaluate(async el=>{
+    const port=el.closest(".ap-scroll"),r=new Range(),last=el.lastChild;
+    r.setStart(last,last.length-1);r.setEnd(last,last.length);
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    const q=r.getBoundingClientRect(),s=el.getBoundingClientRect(),c=port.getBoundingClientRect(),hit=document.elementFromPoint(q.x+q.width/2,q.y+q.height/2);
+    return {title:el.textContent,tail:last.textContent.slice(-1),glyph:[q.x,q.y,q.width,q.height],clip:[s.left,s.top,s.right,s.bottom],
+     port:[c.left,c.top,c.right,c.bottom],clamp:getComputedStyle(el).webkitLineClamp,dir:getComputedStyle(el.closest("button")).direction,
+     positive:q.width>0&&q.height>0&&q.left>=Math.max(s.left,c.left)-1&&q.right<=Math.min(s.right,c.right)+1&&q.top+q.height/2>=Math.max(s.top,c.top)&&q.top+q.height/2<=Math.min(s.bottom,c.bottom),
+     hit:el.contains(hit),spill:Math.max(0,port.scrollWidth-port.clientWidth)};
+   });
+   observed.push({...g,ax:await row.ariaSnapshot()});
+   await row.focus();await p.keyboard.press("Enter");await panel.getByLabel("Scope",{exact:true}).waitFor();
+   await byName(p,"Back").press("Enter");await row.waitFor();
+   assert.ok(await row.evaluate(e=>document.activeElement===e));
+ }
+ const described=(await calls(p,"describe")).map(d=>[d.tool,d.version]);
+ console.log("INSTALLED_OPERATION_TAIL",JSON.stringify({width,scale,dir,observed,described}));
+ assert.deepEqual(described,keys.map((key,i)=>[key,String(i+1).repeat(64)]));
+ for(const op of ["call","preferences","share","vote","acknowledge"])assert.deepEqual(await calls(p,op),[]);
+ assert.deepEqual(observed.map(x=>x.title),titles);
+ assert.ok(observed.every((x,i)=>x.ax.includes(titles[i])&&x.dir===dir&&x.spill<=1));
+ assert.ok(observed[2].positive&&observed[2].hit,"short title readable");
+ assert.ok(observed.every(x=>x.positive&&x.hit),"every operation's exact title tail remains readable in the existing scroller");
+});

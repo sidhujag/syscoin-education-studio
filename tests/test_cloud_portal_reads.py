@@ -153,12 +153,21 @@ class PortalReads(TestCase):
                 self.fail("Unexpected mutation")
         self.assertFalse(vars(self.pool.local))
         self.assertEqual(self.snapshot(),0)
+        self.assertFalse(vars(self.pool.local))
         def check(*args):
-            self.assertFalse(vars(self.pool.local))
+            # The read scope has ended. A message has its own transaction
+            # through the final owner check, including nested store calls.
+            self.assertNotIn("portal_read", vars(self.pool.local))
+            outer = self.pool.local.connection
+            with self.pool.connection() as pg:
+                self.assertIs(pg, outer)
+                self.assertEqual(pg.execute("SHOW transaction_read_only").fetchone()[0], "off")
             return cloud.response({})
         with patch.object(self.service,"owner_action",side_effect=check) as invoke:
-            self.service.handle("message",{},portal.TOKEN,None,"")
+            result = self.service.handle("message",{},portal.TOKEN,None,"")
+            self.assertEqual(result.status_code, 200)
             invoke.assert_called_once()
+        self.assertFalse(vars(self.pool.local))
 
     def test_workspace_releases_before_optional_actor_voice_check(self):
         for unavailable in (None,False,True):

@@ -4929,7 +4929,12 @@ test("An enabled app conflict retains only the current newer control · "+role+"
     follow=button(p,"Follow updates"),refusal="App access changed. Refresh Apps before changing this setting.";
   await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
   await panel.locator(".ap-settings summary").press("Enter");await follow.waitFor();
-  await pin.waitFor();assert.equal(await pin.getAttribute("aria-pressed"),"false");
+  await pin.waitFor();
+  assert.ok(!app.pinned);
+  assert.equal(await pin.getAttribute("data-panel-control"),"pin");
+  assert.equal(await pin.getAttribute("title"),"Pin app");
+  assert.equal(await pin.getAttribute("aria-pressed"),null);
+  assert.equal(await button(p,"Unpin app").count(),0);
   const saves=[],held=Promise.withResolvers(),checking=Promise.withResolvers();
   t.after(()=>held.resolve());
   await p.route("**/api/studio?op=apps",async route=>{

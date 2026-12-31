@@ -64,7 +64,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   const newEmail=()=>maySend()&&!emailPending();
   const mayManual=()=>mayInvite()&&!emailPending();
   const watching=()=>team?.succession_pending||manualPending()||emailPending()||mail()?.invites.some(i=>i.state==="pending"&&["queued","sending"].includes(i.delivery));
-  const ready=()=>!inFlight&&validScope()&&mail()&&recent()&&settings();
+  const ready=()=>!inFlight&&!waitingDraft&&validScope()&&mail()&&recent()&&settings();
   const date=stamp=>Number.isSafeInteger(stamp)&&stamp>0?new Date(stamp*1000).toLocaleString():"";
   function sendMail(action,fields){
     if(!ready()||(!maySend()&&action!=="email_revoke"))return;
@@ -101,12 +101,12 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   });
   // Only the invitation target survives a failed read in JS. The unsent
   // address and note stay in their original, disabled controls.
-  let pendingDraftTarget;
+  let waitingDraft;
   function draftTarget(source){
     return JSON.stringify([source?.batch,source?.founder_pending,source?.founder_revision]);
   }
   function clearDraft(){
-    pendingDraftTarget=null;
+    waitingDraft=null;
     address.value=message.value="";
     validateEmailLength(address);
     checkNote();
@@ -212,7 +212,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     invitations.replaceChildren(...rows);
   }
   function drawMail(previous,unavailable){
-    const current=mail(),target=pendingDraftTarget??draftTarget(previous);
+    const current=mail(),target=waitingDraft?.target??draftTarget(previous);
     $("email-joining").hidden=!current;
     $("email-invite").hidden=!newEmail();
     invite.classList.toggle("primary",founder()&&!newEmail()&&!manualPending());
@@ -225,18 +225,23 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
         "Email is unavailable. Give the agent’s operator a private code instead."):maySend()?
       "The agent verifies its inbox and identity. Applying grants no spending or server access.":
       mayInvite()?"Email delivery is unavailable. You can still send a manual invitation.":"Invitations are paused.");
-    if(unavailable&&canView()&&(address.value||message.value)){
-      pendingDraftTarget=target;
+    if(unavailable&&recent()&&(address.value||message.value)){
+      waitingDraft={target};
     }else{
-      pendingDraftTarget=null;
+      waitingDraft=null;
       if(!newEmail()||target!==draftTarget(team))clearDraft();
     }
     drawInvitations(current,previous);
     invitations.hidden=!invitations.childElementCount;
   }
   function lockMail(){
-    if(!canView())clearDraft();
-    message.disabled=address.disabled=!newEmail()||!recent()||!settings();
+    if(!recent())clearDraft();
+    else if(!settings()&&team&&(address.value||message.value)){
+      // Keep only a reference to the reviewed target until it can be
+      // checked again. The unsent values stay in the disabled form.
+      waitingDraft={target:draftTarget(team)};
+    }
+    message.disabled=address.disabled=!!waitingDraft||!newEmail()||!canView();
     send.disabled=address.disabled||inFlight;
     const locked=!ready();
     for(const b of invitations.querySelectorAll("button"))b.disabled=locked;
@@ -432,7 +437,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     useSaved.hidden=!changed;
     useSaved.disabled=inFlight;
     text("shared-hint","Invited agents receive the shared goal when placed. "+
-      (unavailableAt!==null?"Changes are currently unavailable.":
+      (!settings()||unavailableAt!==null?"Changes are currently unavailable.":
        stale?"Shared work changed. Refresh to review it.":
        conflict?"Your draft is here. Check the saved goal above before editing again.":
        !a.can_change?"Changes are currently unavailable.":
@@ -564,6 +569,9 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     request("assembly",{action:"founder_revoke",batch:team.batch,...founderFields()});
   };
   const lock=(changingGoal=false)=>{
+    const prior=document.activeElement;
+    const retireInvite=!inFlight&&active()&&$("team-invitations").contains(prior)&&prior.matches(":enabled");
+    const show=retireInvite&&elementPlacement(prior)?.full&&goalReader.snapshot()!==prior;
     if(secret)validSecret();
     lockMail();
     lockShared(changingGoal);
@@ -582,6 +590,10 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     const reveal=retiring&&elementPlacement(confirmation)?.full;
     auth.hidden=renewed;
     if(retiring)restoreRetiredLauncher(confirmation,$("sharing-title"),reveal);
+    if(retireInvite&&prior.matches(":disabled")&&[prior,document.body].includes(document.activeElement)&&heading.getClientRects().length){
+      if(show&&!elementPlacement(heading)?.full)focusOn(heading);
+      else heading.focus({preventScroll:true});
+    }
     goalChanged(goalState());
   };
   function reset(){
@@ -724,9 +736,13 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       });
     }
   }
+  function reviewDraft(){
+    if(waitingDraft&&team&&canView()&&!inFlight)request("pulse");
+  }
   async function request(kind="read",body=null,beforeInspect){
     if(!active()||inFlight)return;
     const call=++generation, last=selected(), full=kind==="read";
+    const reviewed=canView()?waitingDraft:null;
     const restore=capturePanelFocus(kind,body);
     const cpuAction=kind==="assembly"&&body.action.startsWith("compute_");
     // Inspect owns its result. Grant and Revoke use the same focus handoff
@@ -766,7 +782,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     }else begin();
     try{
       if(full||kind==="pulse"){
-        const checkHost=full||host?.slot, checkTeam=full||watching();
+        const checkHost=full||host?.slot, checkTeam=full||watching()||!!waitingDraft;
         const [h,a]=await Promise.allSettled([
           checkHost&&api("meet-host"),checkTeam&&api("assembly")
         ]);
@@ -777,7 +793,9 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
           host=hostView(h.value);
           if(!host){toggle.hidden=true;pick.replaceChildren();text("host-summary","Refresh to check the Meet host.");}
         }
-        if(checkTeam){
+        // A result can be parked behind the host read through an outage.
+        // Only a read begun for this draft can release its pending review.
+        if(checkTeam&&(!waitingDraft||reviewed===waitingDraft||a.status==="rejected")){
           // Sample the actual reader before applying this pulse, including a
           // newer focus on the region after the request began.
           const focused=kind==="pulse"&&document.hasFocus()&&document.activeElement===invitations;
@@ -857,6 +875,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
         focusOn(!refresh.disabled&&refresh.getClientRects().length?refresh:panel.querySelector(":scope > summary"));
       }
       if(reader){parking.removeEventListener("click",reader.close);reader.handoff(refresh);reader.close();}
+      if(current&&waitingDraft!==reviewed)reviewDraft();
     }
   }
   toggle.onclick=()=>{
@@ -876,7 +895,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   refresh.onclick=()=>request();
   return {
     hasDraft,goalState,reviewGoal,
-    hideInvitation(){hideInvitation();clearDraft();cpu.clear();},
+    hideInvitation(){hideInvitation();if(!recent())clearDraft();cpu.clear();},
     suspend(destination){
       const prior=document.activeElement;
       const handoff=destination&&active()&&(inside(prior)||
@@ -892,7 +911,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       const data=settings()?.shared_work;
       if(data&&data!==settingsAccess){settingsAccess=data;overview(data);}
       else overview(null,false);
-      if(panel.open)lock();
+      if(panel.open){lock();reviewDraft();}
     }
   };
 }

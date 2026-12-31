@@ -5,6 +5,7 @@ choose which observations to retain/discard. An ordinary board decision sees
 only the availability/count and can request a wholly separate private goal.
 The event receipts, not generated text, authorize local dispositions.
 """
+from importlib.util import find_spec
 import json
 
 from . import agent_store, client_expenses
@@ -99,6 +100,9 @@ def stale(body):
 
 
 def scope(db):
+    # The standalone base worker has no signed external observation authority.
+    if find_spec("cryptography") is None:
+        return None
     from . import agent_messages, agent_mailbox
     if placement:=agent_messages._scope(db):
         return placement
@@ -111,6 +115,8 @@ def scope(db):
 
 
 def _source_scope(db,agent,source):
+    if find_spec("cryptography") is None:
+        return None
     from . import agent_messages, agent_mailbox
     if source=="personal_mail":
         try:

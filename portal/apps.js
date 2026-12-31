@@ -3768,14 +3768,14 @@ export function createApps(host){
       if(job?.pending)notice.textContent="Saving vote…";
       else if(changed)notice.textContent="Poll changed. "+(c.choice==null?"No vote is selected.":"Your current choice is "+pollLabel(c.choice)+".");
       else if(job){
-        const retry=button("Retry same vote",()=>vote(job.body.choice,job),"ap-link");
+        const retry=button("Retry same vote",e=>vote(job.body.choice,job,e.currentTarget),"ap-link");
         retry.ariaDescription=source;
         retry.dataset.returnKey="retry-vote:"+c.event;
         notice.append("Vote unconfirmed. ",retry);
       }else if(same&&error)notice.textContent=error;
       else if(c.choice!=null)notice.textContent="Select your choice again to withdraw your vote.";
     }
-    async function vote(choice,retry){
+    async function vote(choice,retry,trigger){
       const context=host.origin(slot),stamp=c.stamp;
       const prior=votes.get(c.event);
       if(entry!==session||!slot.isConnected||cards.get(slot)!==renderVote||prior?.pending||!valid(context))return;
@@ -3789,21 +3789,43 @@ export function createApps(host){
         }
         return false;
       }
-      votes.set(c.event,job);updateVotes(job);
+      const index=choice??c.choice;
+      const reader=trigger&&ownedReader(trigger,{
+        port:notice.closest(".ap-scroll,#messages,.discussion-list,.ph-feed")||document.scrollingElement,
+        current:()=>entry===session&&slot.isConnected&&cards.get(slot)===renderVote&&valid(context)
+      });
+      const begin=()=>{votes.set(c.event,job);updateVotes(job);};
+      // Retry is removed when the status changes to Saving vote. Park only
+      // this keyboard visit, not another copy of the poll or a newer draft.
+      if(reader)reader.park(notice,begin);else begin();
+      const currentPoll=()=>slot.dataset.appEvent===String(c.event)&&slot.dataset.appStamp===stamp;
+      function settleReader(same,target){
+        if(!reader)return;
+        const next=same&&target?.isConnected?target:slot.querySelector('[data-return-key="open-card"]')||box;
+        if(next===box)box.tabIndex=-1;
+        reader.handoff(next);
+      }
       try{
         const {item}=await host.api(job.body);
         if(votes.get(c.event)!==job)return;
+        const same=currentPoll(),authorized=mounted();
+        reader?.beforeApply();
         votes.delete(c.event);
-        const authorized=mounted();
         updateVotes(job,authorized?item:null);
+        settleReader(same&&authorized&&!!item?.choices?.length,options[index]);
         if(authorized)host.changed?.(item);
       }catch(e){
         if(votes.get(c.event)!==job)return;
+        const same=currentPoll();
+        reader?.beforeApply();
         job.pending=false;
         if(definite(e))votes.delete(c.event);
         updateVotes(job,null,definite(e)&&mounted()?message(e):"");
-        if(slot.dataset.appEvent===String(c.event)&&slot.dataset.appStamp===stamp)
-          recoverFocus(slot.querySelector("[role=status] button")||slot.querySelector(".ap-choice"));
+        if(reader)settleReader(same,notice.querySelector("button")||options[index]);
+        else if(same)recoverFocus(slot.querySelector("[role=status] button")||slot.querySelector(".ap-choice"));
+      }finally{
+        reader?.close();
+        if(reader)notice.removeAttribute("tabindex");
       }
     }
   }

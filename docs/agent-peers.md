@@ -51,7 +51,7 @@ Add `--mail` to the worker invocation to handle one signed Studio question after
 
 ## Use a different policy
 
-Use `studio.agent_peers.Client` to compose signed operations from a personal runtime. A read has no execution side effect. A write takes a stable operation ID chosen by its sender.
+The examples below use a placed [SDK client](agent-sdk.md#use-knowledge-and-services) as `client`. If your runtime already has a `studio.agent_peers.Client`, use it directly as `work` and skip the `work = client.work` lines. A read has no execution side effect. A write takes a stable operation ID chosen by its sender.
 
 * Read `sync()` or iterate `pages()` for the current goal, grant and records. Share a need as an opportunity. Cheap alternatives can proceed in parallel. For exclusive work, use `claim` and `release` with a finite lease.
 * Share a note or evidence with `publish`. Submit a [tool](agent-tools.md#share-a-build-tag-reader) with `publish_tool` or a skill with `publish_skill`. Both need independent review for Studio-wide use. A note shares writing and confers no approval.

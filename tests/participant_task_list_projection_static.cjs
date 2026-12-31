@@ -1,0 +1,74 @@
+const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict"),{test}=require("node:test");
+const root=path.join(__dirname,"../portal"),source=fs.readFileSync(path.join(root,process.env.STUDIO_PARTICIPANT_SOURCE||"participants.js"),"utf8");
+const ui=import("data:text/javascript;base64,"+Buffer.from(fs.readFileSync(path.join(root,"ui.js"),"utf8")).toString("base64"));
+function extract(name){const a=source.indexOf("  function "+name+"("),b=source.indexOf("\n  }",a);assert.ok(a>=0&&b>a,name);return source.slice(a,b+4);}
+async function fixture(){
+ const {memberDisplayName,authoredDisplayName,taskLabel,countLabel}=await ui;
+ let made=0;const visits=[];
+ class El{
+   constructor(tag,cls="",value=""){this.tagName=tag;this.className=cls;this.own=String(value??"");this.children=[];this.dataset={};this.parent=null;this.scrollTop=0;this.clientHeight=500;this.clientTop=0;this.classList={add:n=>this.className+=" "+n};}
+   append(...nodes){for(let n of nodes){if(typeof n==="string")n=new El("#text","",n);if(n.parent)n.remove();n.parent=this;this.children.push(n);}}
+   remove(){if(this.parent){this.parent.children.splice(this.parent.children.indexOf(this),1);this.parent=null;}}
+   replaceWith(n){const p=this.parent,i=p.children.indexOf(this);p.children[i]=n;n.parent=p;this.parent=null;}
+   replaceChildren(...nodes){for(const n of [...this.children])n.remove();this.own="";this.append(...nodes);}
+   get parentElement(){return this.parent;}get firstElementChild(){return this.children[0];}get lastElementChild(){return this.children.at(-1);}get firstChild(){return this.children[0];}get nextSibling(){return this.parent?.children[this.parent.children.indexOf(this)+1]||null;}
+   get textContent(){return this.own+this.children.map(n=>n.textContent).join("");}set textContent(v){this.replaceChildren();this.own=String(v);}
+   get isConnected(){return this===panel||!!this.parent&&this.parent.isConnected;}
+   contains(n){return n===this||!!n?.parent&&this.contains(n.parent);}
+   matches(s){return s.split(".").filter(Boolean).every(k=>k===this.tagName||this.className.split(" ").includes(k.split("[")[0]));}
+   querySelector(selector){
+     const scope=selector.startsWith(":scope > "),s=scope?selector.slice(9):selector;const parts=s.split(/ > | /),match=(el,part)=>part.startsWith(".")?el.className.split(" ").includes(part.slice(1)):part.startsWith("#")?el.id===part.slice(1):el.tagName===part;
+     const walk=(el,i,direct)=>{for(const child of el.children){if(match(child,parts[i])){if(i===parts.length-1)return child;const nested=walk(child,i+1,false);if(nested)return nested;}if(!direct){const nested=walk(child,i,false);if(nested)return nested;}}return null;};
+     return walk(this,0,scope);
+   }
+   insertBefore(item,next){if(item.parent)item.remove();const i=next?this.children.indexOf(next):this.children.length;item.parent=this;this.children.splice(i,0,item);}
+   getBoundingClientRect(){return {top:0,bottom:40,height:40,width:500};}
+   shape(){return [this.tagName,this.className,this.own,this.id,this.dataset,this.dir,this.children.map(n=>n.shape())];}
+   isEqualNode(other){return !!other&&JSON.stringify(this.shape())===JSON.stringify(other.shape());}
+   focus(){document.activeElement=this;}
+ }
+ const panel=new El("section"),body=new El("body"),document={body,activeElement:body};
+ const node=(tag,cls,value)=>{made++;return new El(tag,cls,value);};
+ const button=(cls,label,click)=>{const b=node("button",cls,label);b.onclick=click;return b;};
+ const control=(label,click)=>button("ph-control",label,click);
+ const make=Function("document","node","button","control","memberDisplayName","authoredDisplayName","taskState","count","visit",`
+ let overview={members:[],tasks:[]},pages=[],wanted=[],main={},directoryNames=new Map(),taskMarks=new Map();
+ const noListedMembers="No listed members",member=id=>overview.members.find(m=>m.id===id),task=key=>overview.tasks.find(t=>t.key===key),
+   workerNames=t=>t.workers.map(id=>directoryNames.get(id)?.label),info=type=>({type}),inspect=entry=>visit(entry),
+   showMenu=()=>{},back=()=>{},refresh=()=>{},watchInfoReaders=()=>{},captureTaskAnchor=()=>null,restoreTaskAnchor=()=>{},
+   fullyVisible=()=>false,elementPlacement=()=>null,innerHeight=500,restoreRowFocus=el=>el.focus();
+ ${["heading","taskTitle","taskRow","taskButton","taskPager","renderInfo"].map(extract).join("\n")}
+ const updateRows=${source.match(/^function updateRows\(feed,rows\)\{[\s\S]*?^\}/m)[0]};
+ const retainPager=${source.match(/^function retainPager\(pager,next\)\{[\s\S]*?^\}/m)[0]};
+ const uniqueAnchors=${source.match(/^function uniqueAnchors\(rows\)\{[\s\S]*?^\}/m)[0]};
+ const retainActions=${source.match(/^function retainActions\(container,rows\)\{[\s\S]*?^\}/m)[0]};
+ return (el)=>{
+   const state={el,type:"tasks"};
+   return (value,names,marks,path=[])=>{overview=value;directoryNames=names;taskMarks=marks;pages=path;renderInfo.call(state);};
+ }; `);
+ const draw=make(document,node,button,control,memberDisplayName,authoredDisplayName,taskLabel,countLabel,entry=>visits.push(entry))(panel);
+ return {draw,panel,document,visits,count:()=>made};
+}
+const tasks=()=>Array.from({length:64},(_,i)=>({key:"task:"+i,title:"Fictional task "+i,state:"assigned",workers:["a"],updated_at:1,links:[]}));
+const names=()=>new Map([["a",{label:"Fictional member A"}],["b",{label:"Fictional member B"}]]);
+test("Public Tasks skips detached nodes on unrelated member and non-rendered task activity",async()=>{
+ const f=await fixture(),value={tasks:tasks(),members:[{id:"a",name:"A"},{id:"b",name:"B",role:"Observer"}]},labels=names(),marks=new Map();
+ f.draw(value,labels,marks);const pane=f.panel.children[1],old=[...pane.children],count=f.count();old[30].focus();
+ value.members[1]={...value.members[1],role:"Updated observer"};
+ value.tasks[7]={...value.tasks[7],updated_at:2,links:[{id:1,thread:"group:1"}]};
+ f.draw(value,labels,marks);const extra=f.count()-count;console.log("PUBLIC_TASK_REDRAW_NODES",extra);
+ assert.equal(extra,0);assert.equal(f.panel.children[1],pane);assert.equal(f.document.activeElement,old[30]);
+ assert.deepEqual(pane.children,old);old[30].onclick({detail:0});assert.equal(f.visits[0].key,"task:30");
+});
+test("Current task display names, exact marker, status, order and page still update",async()=>{
+ const f=await fixture(),value={tasks:tasks().slice(0,3),members:[{id:"a"},{id:"b"}]},labels=names(),marks=new Map();
+ f.draw(value,labels,marks);let pane=f.panel.children[1];const before=[...pane.children];
+ value.members[0]={...value.members[0],name:"Renamed member"};labels.set("a",{label:"Renamed member"});
+ value.tasks[1]={...value.tasks[1],title:value.tasks[0].title};marks.set("task:0","Task #0");marks.set("task:1","Task #1");f.draw(value,labels,marks);
+ assert.match(pane.children[1].textContent,/Renamed member/);assert.match(pane.children[1].textContent,/Task #1/);
+ assert.notEqual(pane.children[1],before[1]);
+ value.tasks[1]={...value.tasks[1],state:"completed"};f.draw(value,labels,marks);
+ assert.match(pane.children[1].textContent,/Completed/i);
+ value.tasks=[value.tasks[1],value.tasks[0],value.tasks[2]];f.draw(value,labels,marks);assert.equal(pane.children[0].dataset.anchor,"task:task:1");
+ value.before=100;f.draw(value,labels,marks);assert.match(f.panel.textContent,/Public tasks · Page 1/);assert.match(f.panel.textContent,/Older tasks/);
+});

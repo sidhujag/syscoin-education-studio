@@ -8613,3 +8613,59 @@ test("Public task inner discussion held exact action · "+[width,driver,mode].jo
  assert.equal(await p.evaluate(()=>fixture.calls.filter(r=>r.op==="channel-list").length),1);
  await noParticipantWrites(p);
 });
+
+// A current passive directory recovery must not advertise an active retry
+// or an old failure while the exact requested page is already being read.
+for(const width of [320,1180])for(const mode of ["success","refusal","newer"])
+test("Participant workspace · held automatic directory recovery "+width+" "+mode,async t=>{
+ const p=await mount(t,width,"UTC",{height:620,passiveDirectory:true});
+ await p.clock.install();await menu(p,width);
+ const search=p.getByRole("searchbox"),notice=p.locator("#participant-home > .ph-notice"),retry=button(p,"Try again");
+ await search.focus();
+ await p.evaluate(async()=>{fixture.calls.length=0;fixture.directoryError=503;await home.refresh();});
+ await retry.waitFor();await retry.focus();
+ const original=await retry.elementHandle();
+ assert.ok(await original.evaluate(e=>e===document.activeElement));
+ await p.evaluate(mode=>{
+   if(mode==="refusal")fixture.directoryError=503;else delete fixture.directoryError;
+   fixture.holdDirectory=true;delete fixture.releaseDirectory;fixture.pending=home.refresh();
+ },mode);
+ await p.waitForFunction(()=>typeof fixture.releaseDirectory==="function");
+ try{
+   const pending={text:await notice.innerText(),disabled:await retry.getAttribute("aria-disabled"),
+     focused:await original.evaluate(e=>e===document.activeElement),count:await p.evaluate(()=>fixture.calls.length)};
+   // Activate the still-focused control by native keyboard even in the
+   // baseline, where it can dispatch an unnecessary second read.
+   await p.keyboard.press("Enter");await p.waitForTimeout(40);
+   const after=await p.evaluate(()=>fixture.calls.length);
+   console.log("PARTICIPANT_DIRECTORY_PENDING",JSON.stringify({width,mode,pending,after}));
+   assert.match(pending.text,/Checking your workspace…/);assert.equal(pending.disabled,"true");
+   assert.ok(pending.focused);assert.equal(pending.count,2);assert.equal(after,2);
+   await p.clock.fastForward(2100);await notice.getByText("Still checking your workspace…",{exact:true}).waitFor();
+   if(mode==="newer"){await search.focus();await search.fill("Ana");}
+ }finally{
+   await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pending;});
+ }
+ if(mode==="refusal"){
+   assert.ok(await original.evaluate(e=>e.isConnected&&e===document.activeElement));
+   assert.equal(await retry.getAttribute("aria-disabled"),null);
+   assert.match(await notice.innerText(),/Couldn’t update your workspace/);
+   await p.evaluate(()=>{delete fixture.directoryError;});await p.keyboard.press("Enter");
+   await retry.waitFor({state:"detached"});
+   assert.ok(await search.evaluate(e=>e===document.activeElement));
+   assert.equal(await p.evaluate(()=>fixture.calls.length),3);
+ }else{
+   await retry.waitFor({state:"detached"});
+   assert.ok(await search.evaluate(e=>e===document.activeElement));
+   if(mode==="newer")assert.equal(await search.inputValue(),"Ana");
+   else{
+     await p.evaluate(()=>{fixture.holdDirectory=true;delete fixture.releaseDirectory;fixture.pending=home.refresh();});
+     await p.waitForFunction(()=>typeof fixture.releaseDirectory==="function");
+     assert.equal(await notice.textContent(),"");
+     await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pending;});
+     assert.equal(await notice.textContent(),"");
+     assert.equal(await p.evaluate(()=>fixture.calls.length),3);
+   }
+ }
+ assert.ok(await p.evaluate(()=>fixture.calls.every(c=>c.op==="channel-list"&&c.body==null)));
+});

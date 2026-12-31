@@ -1176,7 +1176,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         const n=item.discussion?.count||0;
         const caption=target!==item.id?"View thread":n?(n===1?"1 reply":n+" replies"):"";
         const action=postButton("ph-reply",caption,open,target,"reply");
-        action.title=n?"View thread · "+caption:"Reply to "+label;
+        // The exact thread root distinguishes otherwise identical
+        // controls, without exposing additional message content.
+        action.title=(n?target===item.id?"View thread · "+caption:"View thread":"Reply to "+label)+" · Message #"+target;
         action.setAttribute("aria-label",action.title);
         (caption?text:meta).append(action);
       }

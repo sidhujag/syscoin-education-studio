@@ -150,6 +150,7 @@ class IndependentVoice(TestCase):
             answer=voice.start(self.service,data,**auth)
         self.assertEqual(answer["voice_transport"],"worker_relay")
         self.private_ref=answer["call_ref"]
+        self.private_expiry=answer["expires"]
         self.assertRegex(self.private_ref,r"^display:[0-9a-f]{32}$")
         self.assertNotIn(ticket,json.dumps(answer))
         self.assertNotIn("live_private",json.dumps(answer))
@@ -200,6 +201,7 @@ class IndependentVoice(TestCase):
         def snapshot(owner):
             return cloud_view.snapshot(self.service.swarm,self.team.now,owner=owner)["members"][0]
 
+        viewer=SimpleNamespace(identity=SimpleNamespace(validate=lambda _:SimpleNamespace(role="viewer")))
         refs=[]
         for ticket in (PRIVATE,PRIVATE+"_next"):
             self.private(ticket)
@@ -209,7 +211,13 @@ class IndependentVoice(TestCase):
             self.assertEqual(snapshot(True)["live"],[{"label":"Speaking","call_ref":self.private_ref}])
             self.assertNotIn("live",snapshot(False))
             self.assertNotIn(self.private_ref,json.dumps(self.messages()))
-            voice.end(self.service,ticket)
+            # When the admission reply is lost, only the owner can recover
+            # its display reference from the finalization of that same call.
+            end=dict(action="end",ticket=ticket,confirmed=False)
+            self.assertEqual(cloud.Service._authorized(viewer,"voice",end,"viewer","").status_code,403)
+            reply=cloud.Service.owner_action(self.service,"voice",end,"")
+            self.assertEqual(json.loads(reply.body),dict(ended=True,call_ref=self.private_ref,expires=self.private_expiry))
+            self.assertEqual(voice.route(self.service,end),dict(ended=True))
             self.assertNotIn("live",snapshot(True))
         self.assertNotEqual(*refs)
 

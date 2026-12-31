@@ -7634,6 +7634,44 @@ test("Private call activity · a cancelled start retires only its late admission
   assert.deepEqual(posts.filter(r=>r.op==="voice").map(r=>r.body.action),["prepare","start","end"]);
 });
 
+test("Private call activity · a lost start reply clears on receipt and permits a fresh call",async t=>{
+  const fixture=await portal(t,{width:390}),{p,handlers,posts}=fixture;
+  await pauseBeforeOpen(p,30);await liveCall(t,390,true,true,{},fixture);
+  const voice=handlers.voice,admitted=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  handlers.voice=async body=>{
+    const reply=await voice(body);
+    if(body.action==="start"){admitted.resolve(reply);await release.promise;return "drop";}
+    if(body.action==="end"){
+      const {call_ref,expires}=await admitted.promise;
+      handlers.voice=voice;
+      return {...reply,call_ref,expires};
+    }
+    return reply;
+  };
+  await p.waitForFunction(()=>!!window.allowMic);await p.evaluate(()=>allowMic());
+  const [member,peer]=handlers.snapshot().members,row=p.locator("#root .time");
+  Object.assign(member,{working:true,live:[{label:"On a call",call_ref:(await admitted.promise).call_ref}]});
+  Object.assign(peer,{working:true,live:[{label:"In Meet"}]});
+  await p.clock.fastForward(5200);await row.filter({hasText:"On a call"}).waitFor({state:"attached"});
+  release.resolve();await p.waitForSelector("#call:enabled",{state:"attached"});
+  assert.equal(await row.textContent(),"Activity unknown");
+  assert.equal(await p.textContent("#working"),"1");
+  await p.locator("#call").press("Enter");await p.waitForFunction(()=>audioTrace.requests===2);
+  await p.evaluate(()=>allowMic());await p.waitForSelector("#mute");
+  member.live=[{label:"On a call",call_ref:mockCallRef(2)}];
+  await p.clock.fastForward(5200);await row.filter({hasText:"On a call"}).waitFor({state:"attached"});
+  assert.equal(await p.textContent("#working"),"2");
+  await p.evaluate(()=>emitLive({type:"session.closed",reason:"remote_hangup",usage:{seconds:7}}));
+  await p.waitForSelector("#call:enabled",{state:"attached"});
+  assert.equal(await p.textContent("#working"),"1");
+  const calls=posts.filter(r=>r.op==="voice").map(r=>r.body);
+  assert.deepEqual(calls.map(c=>c.action),["prepare","start","end","prepare","start","end"]);
+  assert.deepEqual(calls[2],{action:"end",ticket:calls[1].ticket,confirmed:false});
+  assert.deepEqual(calls[5],{action:"end",ticket:calls[4].ticket,confirmed:true});
+  assert.notEqual(calls[1].ticket,calls[4].ticket);
+});
+
 test("Private call interruption · late receipt stays with the original chat",async t=>{
   const {p,posts}=await liveCall(t);
   await p.waitForSelector("#mute");

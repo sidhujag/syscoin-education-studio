@@ -365,7 +365,7 @@ def end(service,ticket,*,failed=False,disrupted=False,departed=False):
     with store.database(service.swarm.db_path,write=True) as db:
         if org_spoken.installed(db):
             now=int(time.time())
-            before=db.execute("SELECT status,room FROM org_calls WHERE ticket=%s",(ticket,)).fetchone()
+            before=db.execute("SELECT status,room,id,expires,channel FROM org_calls WHERE ticket=%s",(ticket,)).fetchone()
             if before and before["room"]:
                 org_attendance.finished(db,ticket,now,disrupted=disrupted,departed=departed)
             if db.execute("""UPDATE org_calls SET status=%s,finished=%s WHERE ticket=%s
@@ -374,6 +374,10 @@ def end(service,ticket,*,failed=False,disrupted=False,departed=False):
                 from . import org_improve
                 outcome=("delivery_failed" if before[0]=="live" else "unavailable") if failed else "listening"
                 org_improve.voice_outcome(db,now,outcome)
+                if before["channel"]=="Studio call":
+                    from . import cloud_presence
+                    return dict(ended=True,expires=before["expires"],call_ref=cloud_presence.call_ref(
+                        service.swarm.db_path.record_namespace,before["id"]))
     return {"ended":True}
 
 

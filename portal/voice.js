@@ -169,7 +169,9 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
     finish(c,confirmed);
   }
   async function end(c,confirmed=false){
-    await api("voice",{action:"end",ticket:c.ticket,confirmed});
+    const receipt=await api("voice",{action:"end",ticket:c.ticket,confirmed});
+    // The start answer can be lost even after admission.
+    if(!c.callRef&&receipt?.call_ref)closed(c.member.id,receipt.call_ref,receipt.expires);
   }
   // The actor runs the conversation, tools and final usage settlement. The
   // browser renews only its current call's presence; no private context or
@@ -409,11 +411,11 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
       c.queue=opening.then(()=>{},()=>{});
       const res=await opening;
       // A cancelled opening can still be admitted while its answer is in flight.
+      c.callRef=res.call_ref;c.expires=res.expires;
       if(c!==active){
-        if(res.call_ref)closed(c.member.id,res.call_ref,res.expires);
+        if(c.callRef)closed(c.member.id,c.callRef,c.expires);
         return;
       }
-      c.callRef=res.call_ref;c.expires=res.expires;
       // Default to private even with a missing/older server field.
       if(res.voice_transport!=="worker_relay")throw new Error();
       turn.sanitize(res.sdp,c.transport.relay,false,!!display||c.avatar);

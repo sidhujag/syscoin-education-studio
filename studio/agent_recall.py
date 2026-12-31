@@ -695,7 +695,8 @@ def _local_effect_observations(db,agent=None,*,only=None,recent=None,memo=None):
         if not _safe(row["request_id"],item["name"],result) or not agent_memory._valid(db,origins,memo):
             continue
         yield ident,"work",item["at"],row["rowid"],(item["source"],item["name"],result),dict(
-            audience="agent_private",source_kind="tool_result",tool=item["name"],who=item["name"],origin="internal",ok=True)
+            audience="agent_private",source_kind="tool_result",tool=item["name"],who=item["name"],origin="internal",
+            ok=True,source_context=item["source"])
         count+=1
         if recent is not None and count>=recent:
             return

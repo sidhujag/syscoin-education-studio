@@ -196,7 +196,7 @@ for(const [width,dir,choices,labels] of [
   },{choices,dir});
   const chat=p.locator("#chat"),detail=p.locator(".apps-host"),source="Workshop · build";
   const control=(surface,label,n=0,selected=false)=>
-    surface.getByRole("button",{name:label+" · "+n+" votes · "+(selected?"Withdraw vote":"Vote")+" · "+source,exact:true});
+    surface.getByRole("button",{name:label+" · "+n+" votes · "+(selected?"Withdraw vote":"Vote")+" · "+source+" · Message #89",exact:true});
   const assertLabels=async(surface,selected=null)=>{
     assert.deepEqual(await surface.locator(".ap-choice > span").allTextContents(),labels);
     for(const [i,label] of labels.entries())
@@ -3059,6 +3059,179 @@ test("Poll exact Retry keyboard reader · "+width+" "+view+" "+mode,async t=>{
  const attempts=await calls(p,"vote");assert.equal(attempts.length,2);assert.deepEqual(attempts[0],attempts[1]);assert.equal(attempts[0].choice,mode==="withdraw"?null:1);
 });
 
+for(const width of [320,1180])for(const required of [true,false])
+test("Provider operation form · untitled empty key "+(required?"required ":"optional ")+width,async t=>{
+ const p=await mount(t,width,640);
+ await p.evaluate(required=>{
+   fx.tool.inputSchema={type:"object",properties:{"":{type:"string"}},required:required?[""]:[]};
+   fx.open();
+ },required);
+ await byName(p,"Run privately").waitFor();
+ const row=p.locator(".ap-form .ap-field"),field=row.getByRole("textbox",{name:'""',exact:true});
+ assert.equal(await field.count(),1);
+ assert.equal(await row.locator("bdi").textContent(),'""');
+ if(!required)assert.ok(await row.getByText("Optional",{exact:true}).isVisible());
+ await field.fill("Fictional value");
+ await byName(p,"Run privately").press("Enter");
+ await p.getByText("Only you in Studio").waitFor();
+ assert.deepEqual((await calls(p,"call")).map(d=>d.arguments),[{"":"Fictional value"}]);
+ assert.deepEqual(await calls(p,"share"),[]);
+});
+
+// Provider schema titles are presentation, not their distinct argument keys.
+for(const width of [320,1180])test("Provider operation form · exact duplicate field identity "+width,async t=>{
+  const p=await mount(t,width,640);
+  await p.evaluate(()=>{
+    const properties={source_location:{type:"string",title:"Location"},destination_location:{type:"string",title:"Location"},
+      fallback_location:{type:"string",title:"Location · source_location"},ordinary:{type:"string",title:"Ordinary"},
+      blank:{type:"string",title:"\u2800"},"":{type:"string",title:"Blank key"},
+      "\u2800":{type:"string",title:"Blank key"}};
+    fx.tool.inputSchema={type:"object",properties,required:Object.keys(properties)};
+    fx.open();
+  });
+  const fields=p.locator(".ap-form .ap-field");await fields.nth(6).waitFor();
+  const actual=await fields.evaluateAll(rows=>rows.map(row=>{const input=row.querySelector("input");return {title:row.firstChild.textContent,whole:row.textContent,name:input.ariaLabel,key:input.dataset.returnKey};}));
+  console.log("PROVIDER_OPERATION_FIELD_NAMES",JSON.stringify({width,actual}));
+  const expected=["Location · source_location","Location · destination_location","Location · source_location · fallback_location","Ordinary","blank",'Blank key · ""','Blank key · "\\u{2800}"'];
+  assert.deepEqual(actual.map(x=>x.name),expected);
+  for(const [i,title] of expected.entries()){
+    const field=p.getByRole("textbox",{name:title,exact:true});assert.equal(await field.count(),1);
+    await field.focus();assert.ok(await field.evaluate(e=>e===document.activeElement));await field.fill("Fictional input "+i);
+    if(i<expected.length-1){await p.keyboard.press("Tab");assert.ok(await p.getByRole("textbox",{name:expected[i+1],exact:true}).evaluate(e=>e===document.activeElement));}
+    const marker=fields.nth(i).locator("bdi").last();
+    if(i!==3){assert.ok(await marker.isVisible());assert.equal(await marker.getAttribute("dir"),"ltr");}
+    else assert.equal(await marker.count(),0);
+  }
+  assert.deepEqual(await fields.evaluateAll(rows=>rows.map(row=>row.querySelector("input").value)),expected.map((_,i)=>"Fictional input "+i));
+  assert.deepEqual(await calls(p,"call"),[]);
+});
+
+// Final blank-form review preserves the exact key that distinguished the
+// selected operation. The two server-authorized titles may be identical.
+for(const width of [320,1180])for(const similar of [false,true])
+test("Share blank form · exact selected operation identity "+width+(similar?" similar keys":""),async t=>{
+ const p=await mount(t,width,680);
+ const keys=similar?["same","same\u2800","ordinary"]:["status_a","status_b","ordinary"];
+ const marks=keys.map((key,i)=>i===2?null:similar?key+" · Option "+(i+1):key);
+ await p.evaluate(keys=>{
+   const make=(name,title,token)=>{
+     const version=token.repeat(64);
+     return {...fx.tool,name,title,version,description:"Fictional review",inputSchema:{type:"object",properties:{scope:{type:"string",title:"Scope"}}},
+       form_source:"form:label:"+token.repeat(64)+":"+JSON.stringify([version,name,title])};
+   };
+   const tools=[make(keys[0],"Check current status","a"),make(keys[1],"Check current status","b"),make("ordinary","Ordinary view","c")];
+   fx.hook=d=>{
+     if(d.action==="tools")return {items:tools,next:null};
+     if(d.action==="describe")return {item:tools.find(x=>x.name===d.tool&&x.version===d.version)};
+     if(d.action==="preview"){
+       const item=tools.find(x=>x.form_source===d.source);
+       if(!item)throw Error("Wrong fictional source");
+       return {form:true,title:item.title,audience:"Fictional release · Thread #93",stamp:"stamp-"+item.name,choices:[]};
+     }
+   };
+   fx.open();
+ },keys);
+ const pane=p.locator(".ap-scroll"),form=p.locator(".ap-form"),records=[];
+ for(const [i,key] of keys.entries()){
+   const title=key==="ordinary"?"Ordinary view":"Check current status";
+   const name=title+" Fictional review"+(marks[i]?" "+marks[i]:"");
+   const row=p.getByRole("button",{name,exact:true});await row.waitFor();await row.focus();await p.keyboard.press("Enter");
+   await p.getByLabel("Scope",{exact:true}).waitFor();
+   assert.equal(await form.locator(".ap-operation-key").count(),key==="ordinary"?0:1);
+   if(marks[i])assert.equal(await form.locator(".ap-operation-key").textContent(),marks[i]);
+   await p.getByLabel("Scope",{exact:true}).fill("Fictional draft "+key);
+   await byName(p,"Share blank form…").press("Enter");await byName(p,"Share form").waitFor();
+   const marker=pane.locator(".ap-operation-key");
+   const actual=await marker.count()?await marker.textContent():null;
+   records.push({key,title:await pane.getByText(title,{exact:true}).textContent(),marker:actual,ax:await pane.ariaSnapshot()});
+   await byName(p,"Back").press("Enter");await p.getByLabel("Scope",{exact:true}).waitFor();
+   assert.equal(await p.getByLabel("Scope",{exact:true}).inputValue(),"Fictional draft "+key);
+   await byName(p,"Back").press("Enter");await row.waitFor();assert.ok(await row.evaluate(e=>e===document.activeElement));
+ }
+ console.log("BLANK_FORM_EXACT_SELECTION",JSON.stringify({width,records}));
+ assert.deepEqual(records.map(x=>x.marker),marks);
+ assert.ok(records.slice(0,2).every(x=>x.ax.includes(x.marker)));
+ const previews=await calls(p,"preview");
+ assert.deepEqual(previews.map(d=>JSON.parse(d.source.slice(d.source.indexOf(":[")+1))[1]),keys);
+ assert.ok(previews.every(d=>d.destination.thread==="group:12"&&d.destination.root===93));
+ assert.deepEqual(await calls(p,"share"),[]);assert.deepEqual(await calls(p,"call"),[]);
+});
+
+// The displayed field identity can be a literal key or an escaped collision
+// marker. The submitted property keys must always remain the exact raw keys.
+for(const width of [320,1180])test("Provider operation form · readable exact key collisions "+width,async t=>{
+ const p=await mount(t,width,640);
+ const literal='"\\u{2800}"',keys=["欄位.值","normal.path","two words","two  words","\u2800",literal];
+ const names=["欄位.值","normal.path",'"two\\u{20}words"','"two\\u{20}\\u{20}words"','"\\u{2800}"',JSON.stringify(literal)];
+ await p.evaluate(keys=>{
+   const properties=Object.fromEntries(keys.map(key=>[key,{type:"string",title:"Value"}]));
+   fx.tool.inputSchema={type:"object",properties,required:keys};fx.open();
+ },keys);
+ const fields=p.locator(".ap-form .ap-field");await fields.nth(keys.length-1).waitFor();
+ for(const [i,key] of keys.entries()){
+   const field=p.getByRole("textbox",{name:"Value · "+names[i],exact:true});
+   assert.equal(await field.count(),1);
+   assert.equal(await fields.nth(i).locator("bdi").last().textContent(),names[i]);
+   assert.equal(await field.getAttribute("data-return-key"),"field:"+key);
+   await field.focus();assert.ok(await field.evaluate(e=>e===document.activeElement));
+   await field.fill("Fictional input "+i);
+ }
+ await byName(p,"Run privately").press("Enter");
+ await p.getByText("Only you in Studio").waitFor();
+ assert.deepEqual((await calls(p,"call")).map(d=>d.arguments),
+   [Object.fromEntries(keys.map((key,i)=>[key,"Fictional input "+i]))]);
+ assert.deepEqual(await calls(p,"share"),[]);
+});
+
+// Two separately confirmed, otherwise identical polls remain independently
+// identifiable in the inline reader, including their actionable vote names.
+for(const [width,dir] of [[320,"rtl"],[1180,"ltr"]])test("Inline live polls preserve exact message identity "+width+" "+dir,async t=>{
+ const p=await mount(t,width,844,{guest:dir==="rtl"});
+ await p.evaluate(dir=>{
+   document.documentElement.dir=dir;
+   const cards=[89,90].map(event=>({event,app:"build",revision:"r1",name:"Updates",
+     provider:"Workshop",author:"Ari",mode:"live",summary:"Pick one",destination:fx.ctx.destination,
+     audience:"Release · 6 members",stamp:"s"+event,updated:1800000000,choices:["Approve","Wait"],counts:[0,0],choice:null}));
+   fx.shared=cards;
+   const slots=cards.map(card=>{const slot=document.createElement("div");document.querySelector("#chat").append(slot);
+     fx.panel.card(slot,structuredClone(card));return slot;});
+   fx.pollNodes=slots.map(slot=>slot.querySelector(".ap-choice"));
+   fx.hook=d=>d.action==="vote"?new Promise(done=>{
+     fx.finish=()=>{
+       const item={...fx.shared.find(c=>c.event===d.event),choice:d.choice,stamp:d.stamp+"1",counts:[1,0]};
+       fx.shared=fx.shared.map(c=>c.event===item.event?item:c);done({item});
+     };
+   }):undefined;
+ },dir);
+ const chat=p.locator("#chat"),source="Workshop · build";
+ const group=event=>chat.getByRole("group",{name:"Updates · "+source+" · Shared by Ari · Release · 6 members · Message #"+event,exact:true});
+ const vote=(event,n=0,selected=false)=>group(event).getByRole("button",{name:"Approve · "+n+" votes · "+(selected?"Withdraw vote":"Vote")+" · "+source+" · Message #"+event,exact:true});
+ for(const event of [89,90]){
+   assert.equal(await group(event).count(),1);
+   const marker=group(event).getByText("Message #"+event,{exact:true});
+   assert.ok(await marker.isVisible());assert.equal(await marker.getAttribute("dir"),"ltr");
+   assert.equal(await vote(event).count(),1);
+   const open=group(event).getByRole("button",{name:"Open",exact:true});
+   assert.equal(await open.getAttribute("aria-description"),source+" · Message #"+event);
+ }
+ await vote(90).focus();await p.keyboard.press("Enter");
+ await group(90).getByText("Saving vote…").waitFor();
+ assert.deepEqual((await calls(p,"vote")).map(({event,stamp,choice})=>({event,stamp,choice})),
+   [{event:90,stamp:"s90",choice:0}]);
+ assert.equal(await vote(89).getAttribute("aria-disabled"),"false");
+ assert.equal(await vote(89).getAttribute("aria-pressed"),"false");
+ assert.equal(await group(89).getByText("Saving vote…").count(),0);
+ await p.evaluate(()=>fx.finish());await vote(90,1,true).waitFor();
+ assert.equal(await vote(89).count(),1);
+ assert.equal(await vote(89).getAttribute("aria-pressed"),"false");
+ assert.ok(await vote(90,1,true).evaluate(el=>el===document.activeElement));
+ assert.deepEqual(await p.evaluate(()=>fx.shared.map(c=>[c.event,c.stamp,c.choice,c.counts])),[[89,"s89",null,[0,0]],[90,"s901",0,[1,0]]]);
+ assert.deepEqual(await p.evaluate(()=>fx.pollNodes.map((el,i)=>el===document.querySelectorAll("#chat .ap-card")[i].querySelector(".ap-choice"))),[true,true]);
+ assert.equal((await calls(p,"vote")).length,1);
+ assert.deepEqual(await calls(p,"call"),[]);assert.deepEqual(await calls(p,"share"),[]);
+});
+
+
 // Independent private runs may finish with the same tool, summary and minute.
 // Retain the exact chosen receipt while using compact unique references.
 for(const width of [320,1180])test("Private results · exact matching receipt identities "+width,async t=>{
@@ -3093,4 +3266,44 @@ for(const width of [320,1180])test("Private results · exact matching receipt id
    await byName(p,"Back").press("Enter");await row.waitFor();assert.ok(await row.evaluate(e=>e===document.activeElement));
  }
  assert.deepEqual((await calls(p,"receipt")).map(r=>r.request_id),order);assert.deepEqual(await calls(p,"call"),[]);
+});
+
+// A later page may add a collision around the row the reader has already
+// focused. Do not replace that row; Back resolves its exact current key.
+for(const width of [320,1180])test("Private results · late matching sibling preserves exact reader "+width,async t=>{
+ const p=await mount(t,width,680),ids=["11111111-1111-4111-8111-111111111111","22222222-2222-4222-8222-222211111111","33333333-3333-4333-8333-333333333333"];
+ await p.evaluate(ids=>{
+   for(const [i,key] of ids.entries())fx.records.set(key,{app:fx.app.id,revision:fx.app.revision,tool:fx.tool.name,version:fx.tool.version,
+     request_id:key,state:"succeeded",summary:i===2?"Fictional other result":"Fictional same result",updated:1800000000,present:true,data:{observation:"Fictional result "+i}});
+   fx.retireSibling=false;
+   fx.hook=d=>{
+     if(d.action!=="results")return null;
+     if(fx.retireSibling)return {items:[fx.records.get(ids[2]),fx.records.get(ids[0])],next:null};
+     if(!d.cursor)return {items:[fx.records.get(ids[0]),fx.records.get(ids[2])],next:1};
+     return new Promise(done=>{fx.releaseSibling=()=>done({items:[fx.records.get(ids[1])],next:null});});
+   };
+   fx.open();
+ },ids);
+ await click(p,"My results");
+ const selected=p.locator('.ap-row[data-return-key="'+ids[0]+'"]'),marker=selected.locator(".ap-receipt-key");
+ await selected.waitFor();assert.equal(await marker.count(),0);
+ const original=await selected.elementHandle();
+ await byName(p,"Show more").press("Enter");await p.waitForFunction(()=>typeof fx.releaseSibling==="function");
+ await selected.focus();assert.ok(await original.evaluate(el=>el===document.activeElement));
+ await p.evaluate(()=>fx.releaseSibling());await marker.waitFor();
+ assert.equal(await marker.textContent(),"Receipt #"+ids[0]);
+ assert.deepEqual(await original.evaluate(el=>[el.isConnected,el===document.activeElement]),[true,true]);
+ assert.ok(await selected.evaluate(el=>{
+   const r=el.getBoundingClientRect();return r.width>0&&r.height>0&&el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2));
+ }));
+ assert.deepEqual(await calls(p,"receipt"),[]);
+ await selected.press("Enter");const detail=p.locator(".ap-scroll");
+ await detail.getByText("Fictional result 0",{exact:true}).waitFor();
+ assert.equal(await detail.locator(".ap-receipt-key").textContent(),"Receipt #"+ids[0]);
+ await p.evaluate(()=>fx.retireSibling=true);
+ await byName(p,"Back").press("Enter");await selected.waitFor();
+ await p.waitForFunction(key=>document.activeElement?.dataset.returnKey===key,ids[0]);
+ assert.equal(await marker.count(),0);assert.equal(await p.locator('.ap-row[data-return-key="'+ids[1]+'"]').count(),0);
+ assert.deepEqual((await calls(p,"receipt")).map(r=>r.request_id),[ids[0]]);
+ assert.deepEqual(await calls(p,"call"),[]);assert.deepEqual(await calls(p,"share"),[]);
 });

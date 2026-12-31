@@ -703,9 +703,10 @@ class Agent:
         if only is not None:
             identifier(only)
         with self.store() as db:
+            named = " AND operation=?" if only is not None else ""
             pending = list(db.execute("""SELECT * FROM selected
-                WHERE state IN ('queued','held','unknown','withdrawing')
-                AND (? IS NULL OR operation=?) ORDER BY rowid""", (only, only)))
+                WHERE state IN ('queued','held','unknown','withdrawing')"""+named+" ORDER BY rowid",
+                (only,) if only is not None else ()))
             paused = db.execute("SELECT paused FROM person").fetchone()[0]
         results = []
         for item in pending:

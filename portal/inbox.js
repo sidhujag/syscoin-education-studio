@@ -295,17 +295,23 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const decisionMarks=identitySuffixes(decisionRows,row=>decisionLabel(row.title),row=>"Decision #"+row.thread.slice(9),{
       labels:(row,mark)=>[memberDisplayName(name(row.sender))+" "+line(decisionLabel(row.title),mark)]
     });
-    const rows=[...decisions,...current.filter(row=>row.kind!=="decision")].map(row=>{
+    const rows=[...decisions,...current.filter(row=>row.kind!=="decision")].map((row,i)=>{
+      const group=row.thread.startsWith("group:")?channelTitle(row.title,row.thread.slice(6),"",groups.get(row.thread.slice(6))):
+        row.title||"channel #"+row.thread.slice(6);
+      const decision=row.kind==="decision"?line(decisionLabel(row.title),decisionMarks.get(row.thread)):null;
+      const sender=name(row.sender),mark=JSON.stringify([row.thread,row.id,row.sender,sender,row.kind,row.title,decision||group,row.count]);
+      // The same current head and complete display projection at this
+      // position retain their native action. Do not build a detached copy
+      // merely to compare it with the row already attached to the Inbox.
+      const previous=list.children[i];
+      if(previous&&readingMarks.get(previous)===mark)return previous;
       const button=node("button","lineitem"),copy=node("span","copy");
       button.dataset.thread=row.thread;
       // A conversation can keep its focus through a new head. A decision
       // may continue a keyboard visit only for the same exact question.
       if(row.kind==="decision")button.dataset.decisionIdentity=JSON.stringify([row.id,row.sender]);
-      const group=row.thread.startsWith("group:")?channelTitle(row.title,row.thread.slice(6),"",groups.get(row.thread.slice(6))):
-        row.title||"channel #"+row.thread.slice(6);
-      const decision=row.kind==="decision"?line(decisionLabel(row.title),decisionMarks.get(row.thread)):null;
-      readingMarks.set(button,JSON.stringify([row.thread,row.id,row.sender,name(row.sender),row.kind,row.title,decision||group,row.count]));
-      copy.append(setMemberName(node("strong"),name(row.sender)),node("small","",
+      readingMarks.set(button,mark);
+      copy.append(setMemberName(node("strong"),sender),node("small","",
         row.kind==="decision"?decision:
           row.kind==="dm"?"Direct message":(row.kind==="mention"?"Mentioned you in ":"Replied in ")+group));
       button.append(copy);

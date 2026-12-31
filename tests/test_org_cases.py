@@ -4,7 +4,7 @@ import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import org_cases as cases, org_store as store
+from studio import cloud_view, org_cases as cases, org_store as store
 from tests import historical_workspace_fixture as turns
 
 
@@ -43,16 +43,6 @@ class DailyQueue(TestCase):
     def card(self):
         card, = self.queue()["cases"]
         return card
-
-    def context(self, who="developers"):
-        data = {}
-        with store.database(self.r.path) as db:
-            cases.attach(db,store.member(db,who),self.r.now,data)
-        return data
-
-    def current(self, context):
-        with store.database(self.r.path) as db:
-            return cases.current(db,context)
 
     def test_same_issue_and_comment_merge_once_in_parallel_and_keep_the_first_plan(self):
         with ThreadPoolExecutor(max_workers=4) as workers:
@@ -136,9 +126,9 @@ class DailyQueue(TestCase):
         self.create()
         self.change("evidence",note="Reproduced on a clean checkout.",evidence=EVIDENCE)
         self.change("decision",note="Publish a temporary workaround?")
-        old = self.context()
+        old = self.card()
         self.change("plan",lead_id="engineering",remaining_calls=2,request_id="receipt-1")
-        self.assertFalse(self.current(old))
+        self.assertEqual(self.card()["revision"],old["revision"]+1)
         self.r.now += 120
         self.r.restart()
         self.assertEqual(self.queue()["counts"],dict(open=1,decisions=1,overdue=1))
@@ -150,11 +140,11 @@ class DailyQueue(TestCase):
         self.assertEqual(card["evidence"],EVIDENCE)
         self.assertTrue(card["decision"])
         with self.assertRaises(store.Conflict):
-            self.change("resolve",revision=3,note="Stale.")
+            self.change("resolve",revision=old["revision"],note="Stale.")
         self.change("resolve",note="Save the workaround for review.")
         self.assertFalse(self.card()["decision"])
-        self.assertEqual(self.context(),{})
-        self.assertEqual(self.context("engineering")["daily_cases"][0]["pending_decision"],0)
+        self.assertEqual(self.queue()["counts"]["decisions"],0)
+        self.assertEqual(self.card()["lead_id"],"engineering")
         self.assertEqual(self.card()["call_budget"],BRIEF["call_budget"])
         self.assertEqual(self.card()["remaining_calls"],2)
         self.assertFalse(self.r.rows("SELECT 1 FROM org_shared_work WHERE enabled=1"))
@@ -186,7 +176,7 @@ class DailyQueue(TestCase):
         self.change("verify",**x)
         self.assertEqual(self.card()["answered_at"],self.r.now)
         self.assertEqual(self.queue()["counts"]["open"],0)
-        self.assertEqual(self.context(),{})
+        self.assertEqual(self.card()["status"],"answered")
         self.create(ISSUE)
         self.create(reply["reply_url"])
         self.create(x["reply_url"])
@@ -205,38 +195,33 @@ class DailyQueue(TestCase):
         self.assertEqual(len(self.card()["history"]),10)
         self.assertEqual(self.r.one("SELECT count(*) FROM org_case_history")[0],self.card()["revision"])
 
-    def test_only_approved_brief_and_structural_facts_in_next_turn(self):
+    def test_private_brief_and_decision_stay_off_the_public_board(self):
         self.create()
         self.change("decision",note="sensitive-decision")
         self.change("evidence",note="sensitive-comment",evidence=EVIDENCE)
         self.change("draft",draft="sensitive-draft",evidence=EVIDENCE)
-        for who in ("developers","coordinator"):
-            data = self.context(who)
-            self.assertTrue(self.current(data))
-            case, = data["daily_cases"]
-            for field in ("title","criteria","next_action"):
-                self.assertEqual(case[field],BRIEF[field])
-            self.assertNotIn("sensitive",json.dumps(data))
-            self.assertNotIn(EVIDENCE,json.dumps(data))
-            altered = dict(data, daily_cases=[dict(case, revision=case["revision"] + 1)])
-            self.assertFalse(self.current(altered))
-        self.assertEqual(self.context("marketing"),{})
+        card=self.card()
+        for field in ("title","criteria","next_action"):
+            self.assertEqual(card[field],BRIEF[field])
+        self.assertEqual(card["draft"],"sensitive-draft")
+        self.assertEqual(card["decision"],"sensitive-decision")
+        public=cloud_view.snapshot(self.r.swarm,now=self.r.now)
+        projected,=public["cases"]
+        self.assertEqual(projected["id"],card["id"])
+        for private in ("sensitive",EVIDENCE,BRIEF["title"],BRIEF["criteria"],BRIEF["next_action"]):
+            self.assertNotIn(private,json.dumps(public))
         self.r.update("UPDATE org_members SET active=0,retired_at=%s WHERE id='developers'",self.r.now)
-        self.assertFalse(self.current(data))
         self.assertTrue(self.card()["needs_assignment"])
 
-    def test_unanswered_cases_rotate_behind_urgent_decisions(self):
+    def test_owner_queue_keeps_every_unanswered_case_through_restart(self):
         for suffix in range(13):
             self.create(ISSUE+str(suffix))
         self.send(action="case_update",case_id=13,revision=1,operation="decision",note="Ready to proceed?")
-        seen = set()
-        for count in range(5):
-            self.r.update("UPDATE org_minds SET turns=%s WHERE id='developers'",count)
-            assigned = self.context()["daily_cases"]
-            self.assertEqual(assigned[0]["id"],13)
-            self.assertLessEqual(len(assigned),6)
-            seen.update(item["id"] for item in assigned)
-        self.assertEqual(seen,set(range(1,14)))
+        before=self.queue()
+        self.assertEqual(before["counts"]["open"],13)
+        self.assertEqual([c["id"] for c in before["cases"]],[13,*range(1,13)])
+        self.r.restart()
+        self.assertEqual(self.queue(),before)
 
     def test_private_inputs_invalid_plans_and_simulated_leads_do_not_create_cases(self):
         from tests.test_org_readers import start_panel

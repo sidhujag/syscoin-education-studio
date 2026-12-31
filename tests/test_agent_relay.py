@@ -476,17 +476,10 @@ class ContactProjectionScale(TestCase):
 
     def test_current_relay_contact_projection_scale(self):
         import json,os
-        from studio import org_brain,org_agent_relay
+        from studio import org_agent_relay
 
-        # Compare all role/member relations before measuring the real reads.
-        # The old optional activity projection must not determine inclusion.
-        with org_store.database(self.path) as db:
-            for actor in ("coordinator","engineering","auxpow"):
-                who=org_store.member(db,actor)
-                full=org_brain._contacts(db,who)
-                light=org_brain._contacts(db,who,activity=False)
-                self.assertEqual({k:v["relation"] for k,v in full.items()},
-                                 {k:v["relation"] for k,v in light.items()})
+        # Only reciprocal peer grants authorize relay. Signed orientation
+        # separately checks reporting relationships against the active roster.
         expected_manager={}
         for peer,(studio,agent) in self.peer_studios.items():
             binding=studio.session(agent.identity)

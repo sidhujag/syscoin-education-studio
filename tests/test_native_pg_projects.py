@@ -16,7 +16,6 @@ class ProjectSpine(TestCase):
 
     def member(self,db,name,rank="staff",parent="coordinator"):
         key=org_roster.add(db,parent,rank,name,"Scientist","Global",101)
-        db.execute("INSERT INTO org_minds(id) VALUES(%s)",(key,))
         return org_store.member(db,key)
 
     def test_retired_education_work_kind_is_not_authorable(self):

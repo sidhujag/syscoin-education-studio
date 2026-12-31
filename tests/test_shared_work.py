@@ -124,13 +124,13 @@ class SharedWork(TestCase):
         event=self.owner_message("Retain the original caption.")
         with self.db(True) as db:
             self.assertFalse(db.table_exists("org_compute_policy"))
+            self.assertFalse(db.table_exists("org_minds"))
             # Explicit historical result, not a new hosted turn.
             historic=org_work.prepare(dict(kind="brief",title="Earlier display",body="Prior work",code="private draft",fixture="",revision_of=0),None)
             org_work.save(db,self.team.now,store.member(db,self.member),historic,[])
         def retained():
             with self.db() as db:
                 statements=("SELECT * FROM org_members ORDER BY ordinal",
-                            "SELECT id,focus,outlook,review_at,last_at,turns,last_change,tool FROM org_minds ORDER BY id",
                             "SELECT * FROM org_work ORDER BY id")
                 return [list(map(tuple,db.execute(sql))) for sql in statements]
         before=retained()

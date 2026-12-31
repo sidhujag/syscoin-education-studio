@@ -37,7 +37,7 @@ class InboxNoise(TestCase):
             self.assertFalse(db.table_exists("org_agenda"))
             before=[list(map(tuple,db.execute(sql))) for sql in (
                 "SELECT * FROM org_chat_log",
-                "SELECT * FROM org_minds","SELECT * FROM org_events",
+                "SELECT * FROM org_members","SELECT * FROM org_events",
                 "SELECT * FROM org_notes")]
             p=cleanup.preview(db,f.now+3)
             self.assertFalse({"items","reminders","digest"} & p.keys())
@@ -46,7 +46,7 @@ class InboxNoise(TestCase):
                 cleanup.move(db,f.now+4,dict(digest="reviewed",selected=["message:"+str(parent)]))
             after=[list(map(tuple,db.execute(sql))) for sql in (
                 "SELECT * FROM org_chat_log",
-                "SELECT * FROM org_minds","SELECT * FROM org_events",
+                "SELECT * FROM org_members","SELECT * FROM org_events",
                 "SELECT * FROM org_notes")]
             self.assertEqual(before,after)
             self.assertEqual(len(org_chat.history(db,f.now+5,"group:"+str(group))["items"]),1)

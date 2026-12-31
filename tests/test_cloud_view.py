@@ -110,7 +110,8 @@ class CloudView(TestCase):
             reply = org_store.event(db,NOW,"engineering","progress",PRIVATE,PRIVATE,work_id=work)
             db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,'dm:engineering')",(reply,))
             org_store.event(db,NOW,"engineering","work",PRIVATE,PRIVATE,peer="marketing")
-            db.execute("UPDATE org_minds SET last_at=%s,focus=%s,outlook=%s", (NOW,PRIVATE,PRIVATE))
+            org_store.remember(db,NOW,"owner","personal",org_store.member(db,"engineering"),
+                               "note","Separate note",PRIVATE,"Owner")
             db.execute("UPDATE org_members SET active=0,retired_at=%s,name=%s WHERE id='auxpow'",(NOW,PRIVATE))
         data = self.read()
         self.assertEqual(data["activity"], [

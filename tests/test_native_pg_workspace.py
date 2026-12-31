@@ -212,7 +212,7 @@ class NativeWorkspace(TestCase):
         with self.pool.connection() as pg:
             marker=pg.execute("SELECT format,revision FROM studio_workspace").fetchone()
             self.assertEqual(marker,(9,1))
-            for table in ("org_turns","org_counted_failures","org_reasoning","org_agenda"):
+            for table in ("org_turns","org_counted_failures","org_reasoning","org_agenda","org_minds"):
                 self.assertIsNone(pg.execute("SELECT to_regclass(%s)",(table,)).fetchone()[0],table)
             control={row[0] for row in pg.execute("""SELECT column_name FROM information_schema.columns
                 WHERE table_schema=current_schema() AND table_name='org_control'""")}

@@ -26,8 +26,8 @@ Use a private, unrecorded terminal for setup and revocation. The tool prompts
 for a short **nonsecret label**, such as `Build checks`. Labels appear in the
 owner's inventory. Keep email addresses, handles, tokens and other sensitive
 values out of labels and command arguments. Hidden prompts require a controlling
-terminal with echo disabled. Standalone `--db` files, hosted enrollment slots,
-attached Studio clients and profiles with a Studio migration marker are refused.
+terminal with echo disabled. Account operations require the operator’s private
+slot. Standalone `--db` files and agents attached to a Studio client are refused.
 
 ## Connect one account
 

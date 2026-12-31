@@ -99,6 +99,7 @@ for(const [width,height,scale,cam] of [[320,118,3,false],[320,180,3,false],[568,
  console.log('STAGE_FAILURE_READER',JSON.stringify({width,height,scale,cam,dir,initial,tail:current,counts,focus,draft,wheels:logs.wheels}));
  assert.deepEqual(logs.reads,['/clips/fictional-missing.webm']);assert.deepEqual(requests,[]);assert.deepEqual(errors,[]);
  assert.ok(logs.wheels.every(([trusted])=>trusted));
+ assert.deepEqual(counts.map(x=>x.label),["Fictional peer’s screen is unavailable.","Retry screen"]);
  assert.ok(counts.every(x=>x.total>0&&x.seen===x.total),JSON.stringify(counts));
  assert.ok(focus.focus&&focus.keyboard&&focus.hit,JSON.stringify(focus));
  if(draft)assert.ok(draft.focus&&draft.hit&&draft.value==='Fictional unsent draft',JSON.stringify(draft));

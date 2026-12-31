@@ -28,9 +28,10 @@ for(const width of [320,1180])for(const [mode,returned,expected] of cases)test("
   const requests=[];await page.route("**/*",r=>{requests.push(r.request().url());return r.abort()});t.after(async()=>{await page.close();assert.deepEqual(requests,[])});
   await page.setContent('<style>#detail{width:94%;max-width:none;margin:0 auto;padding:4px}#person-more{max-height:360px;overflow:auto}#meet-camera,#meet-present{width:22px;height:22px}button{padding:6px}</style><dialog id="detail" open><div id="person-more">'+markup+'</div></dialog>');
   await page.evaluate(async({renderer,ui,mode,initial,returned})=>{
-    // Import the actual helper implementations from in-memory source.
-    const url=URL.createObjectURL(new Blob([ui],{type:"text/javascript"}));
-    const {$,elementPlacement,ownedReader}=await import(url);URL.revokeObjectURL(url);
+    // Evaluate the exact actual helper module in this detached page. WebKit
+    // cannot import a blob module from its opaque about:blank origin.
+    // Strip only the export declarations; keep every helper and strict mode.
+    const {$,elementPlacement,ownedReader}=new Function('"use strict";\n'+ui.replace(/^export /gm,"")+'\nreturn {$,elementPlacement,ownedReader};')();
     const create=new Function("$","elementPlacement","ownedReader","api","member",renderer+";return meetVideoSettings(api,member)");
     window.calls=[];window.readCount=0;window.fixtureMember="fixture-agent";
     const api=async(op,body)=>{

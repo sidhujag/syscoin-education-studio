@@ -1460,14 +1460,15 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     function readError(unavailable,...content){
       const interrupted=position,reveal=followPendingFeed(feed);
       const active=document.activeElement;
-      const owned=unavailable&&active!==feed&&feed.contains(active)&&el.getClientRects().length;
+      const owned=unavailable&&active!==feed&&(feed.contains(active)||write.el.contains(active))&&el.getClientRects().length;
       if(unavailable)reset();
       note.replaceChildren(...content);
       interrupted?.reveal(note);
-      // A terminal read retires the current message actions, including
-      // the Earlier pager. Keep that exact keyboard stop in the empty
-      // named reader, without taking focus from a later workspace choice.
-      if(owned&&!active.isConnected&&[active,document.body].includes(document.activeElement))
+      // A terminal read retires current message actions and the composer.
+      // A hidden editor can remain connected. Keep only that exact retired
+      // keyboard stop in the empty named reader, never a later focus.
+      const retired=owned&&(!active.isConnected||write.el.hidden&&write.el.contains(active)&&!active.getClientRects().length);
+      if(owned&&retired&&[active,document.body].includes(document.activeElement))
         focusNavigation(feed,false);
       if(reveal&&document.activeElement===feed)fitPendingFeed();
     }

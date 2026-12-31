@@ -118,7 +118,11 @@ def portable(db):
 
 
 def _portable_owners(db, add=None):
-    return client_expenses._fold_portable(portable(db), add)
+    if add is not None:
+        return client_expenses._fold_portable(portable(db), add)
+    return {charge: actor for charge, actor in db.execute("""
+        SELECT charge_ref,CASE WHEN min(actor)=max(actor) THEN min(actor) END
+        FROM org_cost_usage WHERE state!='native' GROUP BY charge_ref""")}
 
 
 class Ledger(client_expenses.Ledger):

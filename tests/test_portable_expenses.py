@@ -1,6 +1,9 @@
 """A shared portable receipt settles one objective without assigning arbitrary shares."""
 from unittest.mock import patch
 
+from studio import client_expenses
+from tests.native_pg_metrics import measure_reads
+
 from studio import cloud_inspection, org_expenses as expenses, org_grants, org_outcome_costs
 from studio import org_store as store
 from tests import test_cloud_learning as desk, test_org_grants as permissions
@@ -9,6 +12,39 @@ from tests.native_pg_fixture import reopen_workspace
 
 
 class PortableExpenses(desk.Fixture):
+    def test_owner_only_aggregate_matches_full_fold_and_preserves_callback(self):
+        with self.write() as db:
+            for charge, actors in (("sole", ("Rpc", "Rpc")), ("case", ("Rpc", "rpc")),
+                                   ("empty", ("", "")), ("mixed", ("", "rpc")),
+                                   ("multi", ("rpc", "operations", "rpc"))):
+                for i, actor in enumerate(actors):
+                    expenses.record(db, self.now, objective=expenses.current(db),
+                                    actor=actor, usage_ref=f"owner:{charge}:{i}", charge_ref=charge,
+                                    kind=("ordinary" if i % 2 else "helper"),
+                                    state=("pending" if i == 0 else "failed"),
+                                    cost_micros=(0 if charge == "empty" else None))
+            expenses.bind(db, self.now, "operation:999", "helper", "rpc")
+            expenses.settle(db, self.now, "sole", 123)
+        with store.database(self.path) as db:
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0], "on")
+            expected = client_expenses._fold_portable(expenses.portable(db))
+            self.assertEqual(expected, {"sole": "Rpc", "case": None, "empty": "",
+                                        "mixed": None, "multi": None})
+            with measure_reads() as work:
+                self.assertEqual(expenses._portable_owners(db), expected)
+            actual_calls, expected_calls = [], []
+            def callback(calls):
+                return lambda *args, **kwargs: calls.append((args, kwargs))
+            self.assertEqual(expenses._portable_owners(db, callback(actual_calls)), expected)
+            self.assertEqual(client_expenses._fold_portable(
+                expenses.portable(db), callback(expected_calls)), expected)
+            self.assertCountEqual(actual_calls, expected_calls)
+            expected_snapshot = org_outcome_costs.snapshot(db, self.now, members=True, objectives=[])
+            self.assertEqual(org_outcome_costs.snapshot(db, self.now, members=True), expected_snapshot)
+            self.assertEqual(len(work.plans), 1)
+            self.assertNotIn("org_cost_receipts", work.statements[0],
+                             "Owner-only fold read the full portable receipt rows")
+
     def record(self, db, actor, usage, *, charge="batch", kind="ordinary", price=None, state="completed"):
         expenses.record(db, self.now, objective=expenses.current(db), actor=actor, kind=kind,
                         usage_ref=usage, charge_ref=charge, cost_micros=price, state=state, inputs=10, outputs=3)

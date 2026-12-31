@@ -420,13 +420,28 @@ class Service:
             actor = "owner" if user.role == "owner" else cloud_people.actor(user, self)
             if not actor:
                 return error(403, "Choose a portrait for your own profile.")
-            with org_store.database(self.swarm.db_path, write=True) as db:
-                if auth.validate(session) != user or int(time.time()) >= user.expires_at:
-                    return error(401, "Sign in to Studio.")
-                try:
-                    return response(org_portraits.portal(db, actor, data))
-                except PermissionError:
-                    return error(403, "Check your current profile or team.")
+            try:
+                # Keep this ordinary session's workspace edit open until its
+                # exact auth row is fenced by the same committing transaction.
+                owner=user.role=="owner"
+                with ((controls(self.pool) if owner else self.pool.connection())
+                      if isinstance(self.swarm.db_path,Workspace) else nullcontext()) as pg:
+                    with org_store.database(self.swarm.db_path,write=True) as db:
+                        if auth.validate(session)!=user or int(time.time())>=user.expires_at:
+                            raise cloud_identity.Denied()
+                        result=org_portraits.portal(db,actor,data)
+                        if auth.validate(session)!=user or int(time.time())>=user.expires_at:
+                            raise cloud_identity.Denied()
+                    if pg is not None:
+                        confirmed=(auth.confirm_owner_commit(session,user,pg,fresh=False) if owner
+                                   else auth.confirm_current_commit(session,user,pg))
+                        if not confirmed:
+                            raise cloud_identity.Denied()
+                return response(result)
+            except cloud_identity.Denied:
+                return error(401, "Sign in to Studio.")
+            except PermissionError:
+                return error(403, "Check your current profile or team.")
         if op == "channel-people":
             if user.role != "owner":
                 return error(403, "Only the owner can manage channel access.")

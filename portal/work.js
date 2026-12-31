@@ -212,9 +212,13 @@ function focusedWorkPager(){
   const active=document.activeElement;
   return active===$("project-back")||active===$("show-more")?active:null;
 }
+function focusedWorkAttention(){
+  const active=document.activeElement;
+  return active===$("work-attention-open")&&!$("work-attention").hidden?active:null;
+}
 function watchWorkReader(){
   return initiativeReader??=watchReaderScroll({events:document,scrollEvents:window,
-    focused:()=>focusedInitiativeAction()||focusedInitiativeTitle()||focusedInitiativeSummary()||focusedDecisionSummary()||focusedWorkPager(),
+    focused:()=>focusedInitiativeAction()||focusedInitiativeTitle()||focusedInitiativeSummary()||focusedDecisionSummary()||focusedWorkPager()||focusedWorkAttention(),
     position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
 }
 // A passive read can retire either page control. Capture its ownership
@@ -227,6 +231,22 @@ export function captureWorkPager(){
     if(!pager.hidden||![pager,document.body].includes(document.activeElement))return;
     const title=$("initiatives-title");title.tabIndex=-1;
     focusWorkRead(title,reveal);
+  };
+}
+
+// The direct question launcher retires when the accepted count reaches
+// zero. This is independent of an Inbox dialog's own return visit.
+export function captureWorkAttention(){
+  const control=focusedWorkAttention();
+  if(!control)return;
+  const reveal=visibleWorkRead(control)&&watchWorkReader().snapshot()!==control;
+  return ()=>{
+    if(!$("work-attention").hidden||![control,document.body].includes(document.activeElement))return;
+    const inbox=$("open-inbox"),heading=$("work-tools-heading");
+    const target=!inbox.hidden&&!inbox.disabled&&inbox.getClientRects().length?inbox:heading;
+    if(!target.getClientRects().length)return;
+    if(target===heading)heading.tabIndex=-1;
+    focusWorkRead(target,reveal);
   };
 }
 

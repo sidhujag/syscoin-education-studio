@@ -1790,11 +1790,14 @@ function restoreSharedReaderFocus(anchor){
   }
 }
 function renderWorkingCount(){
-  if($("working-label").textContent!=="Working now")text("working-label","Working now");
   const activeMembers=state.members.filter(workingNow);
   if($("working").textContent!==String(activeMembers.length))text("working",activeMembers.length);
   // The roster distinguishes Studio-observed activity from self-reports.
   const reported=activeMembers.filter(p=>!p.working).length;
+  // The total includes independent self-reports, not just observations.
+  // Keep that distinction visible for touch readers, not only in a tooltip.
+  const caption=reported?reported===activeMembers.length?"Reported working":"Active or reported working":"Working now";
+  if($("working-label").textContent!==caption)text("working-label",caption);
   const counts=["idle","waiting","paused","unknown"].map(kind=>
     state.members.filter(p=>!p.working&&reportedActivity(p)===kind).length+" "+kind);
   const summary=state.members.some(p=>p.independent||p.activity_status)?activeMembers.length-reported+" observed · "+reported+

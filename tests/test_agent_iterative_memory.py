@@ -576,6 +576,7 @@ class IterativeMemory(TestCase):
                 self.assertEqual(Agent(self.f.path).run(goal=later)["text"],"Derived answer.")
 
     def test_mixed_learning_and_responses_keep_direct_provenance_bounded(self):
+        from studio import agent_context
         self.f.grant(loops.A,calls=200)
         lost,counts=[],[]
         for i in range(1,145):
@@ -600,7 +601,11 @@ class IterativeMemory(TestCase):
                     raw=db.execute("SELECT sources FROM agent_iteration_context WHERE goal=? AND step=0",(goal,)).fetchone()
                     source=json.loads(raw[0])
                     self.assertEqual(len(source["parents"]),7)
-                    self.assertEqual(len(source["recent"]),4)
+                    # Recent work and reflections have independent bounds.
+                    # Explicitly selected parents do not occupy recent slots.
+                    recent=source["recent"]
+                    self.assertCountEqual(map(agent_context.source,recent),["work"]*4+["reflection"]*2)
+                    self.assertTrue(set(recent).isdisjoint("reflection:"+key for key in source["parents"]))
                     self.assertFalse(source.get("local_records"))
                     self.assertTrue(all(len(json.loads(r[0]).get("work",()))==1 for r in db.execute("SELECT origins FROM agent_insights")))
                     ticks=[];db.set_trace_callback(ticks.append)

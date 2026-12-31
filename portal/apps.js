@@ -623,12 +623,16 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
     if(s.description)wrap.append(node("small","ap-detail",s.description));
     form.append(wrap);if(picker)form.append(picker.selected,picker.list);controls.push([key,entry]);
   }
-  // Signed responses have distinct, non-sensitive field keys. Retain
-  // the authored title unless its visible identity collides with another
-  // rendered input; the exact key then distinguishes both the label and AX.
-  if(interaction){
+  // Provider and signed-response field titles are not argument keys.
+  // Retain the authored title unless a visible collision requires the
+  // exact schema key in both the rendered label and AX name.
+  {
     const fields=controls.map(([id,{input}])=>({id,input,title:input.ariaLabel}));
-    const marks=identitySuffixes(fields,field=>field.title,field=>field.id);
+    // External JSON schemas can use empty or nonprintable property names.
+    // A literal ASCII escape keeps even those distinct keys readable.
+    const fieldKey=({id})=>/^[A-Za-z0-9_-]+$/.test(id)?id:
+      JSON.stringify(id).replace(/[^\x20-\x7e]/gu,c=>"\\u{"+c.codePointAt(0).toString(16)+"}");
+    const marks=identitySuffixes(fields,field=>field.title,fieldKey);
     for(const {id,input,title} of fields){
       const mark=marks.get(id);
       if(!mark)continue;
@@ -2951,7 +2955,8 @@ export function createApps(host){
     if(!app.native&&app.enabled&&app.permissions.invoke&&app.permissions.present&&item.present&&
        origin.destination&&!origin.readOnly){
       main.append(button("Share blank form…",()=>push({kind:"preview",title:"Share blank form",app,
-        source:item.form_source||"form:"+item.version+":"+item.name,blank:true}),"ap-link ap-blank"));
+        source:item.form_source||"form:"+item.version+":"+item.name,blank:true,
+        operationIdentity:view.operationIdentity?item.name:""}),"ap-link ap-blank"));
     }
     if(!run)return;
     bar.append(actions,note);
@@ -3309,8 +3314,16 @@ export function createApps(host){
     // never a changed audience, result or confirmation stamp.
     recipient.dataset.returnKey=JSON.stringify(["reviewed-destination",key,view.stamp,view.audience]);
     const confirmation=div("confirmation",recipient,send);
-    if(v.blank)main.append(heading(view.title),help);
-    else main.append(help,resultBody(item));
+    if(v.blank){
+      main.append(heading(view.title));
+      // The authorized caption can be identical for two forms. Preserve
+      // the exact operation key that distinguished this reviewed selection.
+      if(v.operationIdentity){
+        const mark=node("bdi","ap-kind ap-operation-key",v.operationIdentity);
+        mark.dir="ltr";main.append(mark);
+      }
+      main.append(help);
+    }else main.append(help,resultBody(item));
     bar.append(confirmation,notice);
     // The pending view had no outer preview scrollport. A current header
     // control must remain in view when that scrollport becomes available.

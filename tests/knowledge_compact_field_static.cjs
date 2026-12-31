@@ -10,7 +10,7 @@ const extract=(source,start,end,optional=false)=>{const a=source.indexOf(start),
 const opening=extract(knowledge,"  function show({kind:","  for(const [value,label] of kinds)"),
   helper=extract(knowledge,"  function revealSearch()","  function toResults(",true),
   tab=extract(knowledge,"  // A fresh native Tab","  // A newer reader gesture",true),
-  gestures=extract(knowledge,'  for(const type of ["wheel","touchstart","pointerdown"])','  search.onkeydown='),
+  gestures=extract(knowledge,'  for(const type of ["wheel","touchstart","pointerdown"])box.addEventListener','  search.onkeydown='),
   placement=withReaderClientLeft(ui,(extract(ui,"export function elementPlacement(target){","\n}\n")+"\n}").replace("export ",""));
 assert.ok(placement.startsWith("function elementPlacement(target){")&&!placement.includes("\nexport "));
 const W=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;

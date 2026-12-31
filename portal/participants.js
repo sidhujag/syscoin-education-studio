@@ -770,7 +770,17 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // The drawer's Back button survives changes to the displayed profile.
     let mine=face(overview.name,overview.id,overview.portrait);
     if(editable){
-      const edit=button("portrait-self","",()=>portraits.open(overview.id));
+      const edit=button("portrait-self","",()=>{
+        const id=overview.id,visit=epoch,fromMain=main,fromDetail=detail;
+        portraits.open(id,{opener:edit,restore(){
+          // A modal owns focus outside the sidebar when rotation hides it.
+          // Only the same current editable directory visit may reopen it.
+          if(!isCurrent(visit)||overview?.id!==id||main!==fromMain||detail!==fromDetail||
+             !edit.isConnected||typeof overview.portrait!=="string")return;
+          if(compact.matches&&sidebar.hidden){menu=true;layout();}
+          focusNavigation(edit);
+        }});
+      });
       edit.title=edit.ariaLabel="Change your portrait";
       edit.append(mine);
       mine=edit;

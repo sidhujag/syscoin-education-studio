@@ -7757,3 +7757,56 @@ for(const width of [320,1180])test("Participant open audience review rebuilds cu
  await button(main,"Confirm recipients").press("Enter");assert.equal(await draft.inputValue(),text);
  assert.ok(await main.getByRole("button",{name:"Send message",exact:true}).isEnabled());await noParticipantWrites(p);
 });
+
+// A participant portrait picker is part of the current directory visit.
+// Native modal focus is outside the sidebar when the compact breakpoint
+// changes; explicit dismissal must return to a reachable keyboard control.
+for(const [width,height,method] of [[320,180,"Escape"],[568,340,"Cancel"],[1180,760,"Escape"]])
+test("Participant portrait explicit dismiss across compact resize "+width+" "+method,async t=>{
+ const p=await mount(t,1180,"UTC",{height:760});
+ await p.evaluate(async()=>{fixture.info.portrait="";await home.refresh();});
+ const opener=await button(p,"Change your portrait").elementHandle(),search=p.locator(".ph-search input");
+ await search.fill("Fictional reader filter");
+ await opener.focus();
+ await checkNavigationFocus(opener);
+ const before=await opener.evaluate(e=>({rect:e.getBoundingClientRect().toJSON(),scroll:scrollY,side:e.closest(".ph-sidebar").scrollTop}));
+ await p.keyboard.press("Enter");const dialog=p.locator(".portrait-picker[open]");await dialog.waitFor();
+ const selected=await dialog.locator("input:checked").getAttribute("value");
+ await dialog.locator('input[value="p01"]').press("Space");assert.notEqual(await dialog.locator("input:checked").getAttribute("value"),selected);
+ await p.setViewportSize({width,height});await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ const underlying=await opener.evaluate(e=>({hidden:e.closest(".ph-sidebar").hidden,rect:e.getBoundingClientRect().toJSON(),active:document.activeElement.tagName}));
+ if(method==="Escape")await p.keyboard.press("Escape");else await dialog.getByRole("button",{name:"Cancel",exact:true}).press("Enter");
+ await dialog.waitFor({state:"detached"});
+ const sample=()=>opener.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=g?.rect;return {active:e===document.activeElement,full:!!g?.full,hit:!!r&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r?.toJSON(),scroll:scrollY,side:e.closest(".ph-sidebar").scrollTop,hidden:e.closest(".ph-sidebar").hidden,focusTag:document.activeElement.tagName,focusText:document.activeElement.getAttribute("aria-label")};});
+ const immediate=await sample();await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));const settled=await sample();
+ console.log("PARTICIPANT_PORTRAIT_RESIZE_RETURN",JSON.stringify({width,height,method,before,underlying,immediate,settled}));
+ assert.ok(immediate.active&&immediate.full&&immediate.hit&&settled.active&&settled.full&&settled.hit,JSON.stringify({immediate,settled}));
+ assert.ok(!settled.hidden);assert.equal(await search.inputValue(),"Fictional reader filter");
+ if(width===1180){assert.deepEqual(immediate.rect,before.rect);assert.equal(immediate.scroll,before.scroll);assert.equal(immediate.side,before.side);}
+ await noParticipantWrites(p);
+});
+
+for(const mode of ["retired editor","newer pane"])
+test("Participant portrait explicit dismiss across compact resize "+mode,async t=>{
+ const p=await mount(t,1180,"UTC",{height:760});
+ await p.evaluate(async()=>{fixture.info.portrait="";await home.refresh();});
+ const opener=await button(p,"Change your portrait").elementHandle();
+ const drawer=p.locator(".ph-sidebar");
+ await opener.focus();await checkNavigationFocus(opener);
+ await p.keyboard.press("Enter");const dialog=p.locator(".portrait-picker[open]");await dialog.waitFor();
+ await p.setViewportSize({width:320,height:180});await p.waitForFunction(()=>document.querySelector(".ph-sidebar").hidden);
+ await p.evaluate(async mode=>{
+   if(mode==="retired editor")delete fixture.info.portrait;
+   else fixture.info.channels.splice(0,1);
+   await home.refresh();
+ },mode);
+ assert.ok(await drawer.evaluate(el=>el.hidden));
+ if(mode==="retired editor")assert.ok(await opener.evaluate(e=>!e.isConnected));
+ else assert.equal(await p.locator(".ph-main .ph-heading h2").textContent(),"# Design");
+ await p.keyboard.press("Escape");await dialog.waitFor({state:"detached"});
+ await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ assert.ok(await drawer.evaluate(el=>el.hidden));
+ assert.ok(await opener.evaluate(e=>e!==document.activeElement));
+ if(mode==="newer pane")assert.equal(await p.locator(".ph-main .ph-heading h2").textContent(),"# Design");
+ await noParticipantWrites(p);
+});

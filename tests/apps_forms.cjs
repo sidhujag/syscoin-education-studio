@@ -1467,3 +1467,25 @@ for(const role of ["owner","participant"])for(const width of [320,1180])test("Na
  assert.deepEqual(await form.locator("input").evaluateAll(els=>els.map(e=>[e.dataset.returnKey,e.value])),Object.keys(properties).map((key,i)=>["field:"+key,"fictional input "+i]));
  assert.deepEqual(log("respond"),[]);assert.deepEqual(log("call"),[]);assert.deepEqual(log("describe"),[]);
 });
+
+// Actual iframe handshake; the host reviews but never dispatches the mock
+// operation. Distinct valid schema keys can render as the same caption.
+for(const [role,width] of [["owner",1180],["participant",320]])test("Provider view review · exact visible argument keys "+role+" "+width,async t=>{
+ const self=await mount(t,role,width,"on",false),{p,tool,state,log}=self;
+ const args={"":"First fictional value","\u2800":"Second fictional value",ordinary:"Ordinary fictional value"};
+ tool.inputSchema={type:"object",properties:{"":{type:"string",title:"Location"},"\u2800":{type:"string",title:"Location"},ordinary:{type:"string"}},required:Object.keys(args)};
+ Object.assign(tool,{provider_view:true,provider_stamp:"b".repeat(32)});
+ state.html=viewFixture.replace('arguments:{build:document.querySelector("#build").value,stage:"Test"}','arguments:'+JSON.stringify(args));
+ await pick(p,role==="owner");
+ const open=button(p,"Open interactive view"),frame=p.frameLocator(".ap-view-frame").frameLocator("iframe");
+ await open.click();await frame.locator("#ask:enabled").waitFor();await frame.locator("#ask").click();
+ const review=p.locator(".ap-view-review"),fields=review.locator(".ap-view-fields");
+ await fields.waitFor();const actual=await fields.evaluate(async el=>{
+   const {visibleName}=await import("/ui.js");
+   return [...el.querySelectorAll("dt")].map(term=>({label:visibleName(term.textContent),key:term.querySelector("code")?.textContent??null,value:term.nextElementSibling.textContent}));
+ });
+ console.log("PROVIDER_REVIEW_EXACT_KEYS",JSON.stringify({role,width,actual,ax:await fields.ariaSnapshot()}));
+ assert.deepEqual(actual,[{label:'Location""',key:'""',value:'"First fictional value"'},{label:'Location"\\u{2800}"',key:'"\\u{2800}"',value:'"Second fictional value"'},{label:"ordinary",key:null,value:'"Ordinary fictional value"'}]);
+ assert.deepEqual(log("call"),[]);await button(p,"Go back").click();await frame.getByText("Cancelled").waitFor();
+ assert.deepEqual(log("call"),[]);assert.deepEqual(log("share"),[]);
+});

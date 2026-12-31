@@ -24,8 +24,7 @@ def _cursor_snapshot(db):
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_poll'").fetchone():
         row = db.execute("SELECT * FROM agent_poll").fetchone()
         if row:
-            return (row["replies"], row["first"], row["peer_due"],
-                    row["generation"] if "generation" in row.keys() else 0)
+            return row["replies"], row["first"], row["peer_due"], row["generation"]
     return 0, 0, False, 0
 
 
@@ -37,8 +36,6 @@ def _install_cursor(db):
     db.execute("""CREATE TABLE IF NOT EXISTS agent_poll(
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), replies INTEGER, first INTEGER,
         peer_due INTEGER NOT NULL CHECK(peer_due IN (0,1)), generation INTEGER NOT NULL DEFAULT 0)""")
-    if not any(row[1] == "generation" for row in db.execute("PRAGMA table_info(agent_poll)")):
-        db.execute("ALTER TABLE agent_poll ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
 
 
 def _count_mail(db):

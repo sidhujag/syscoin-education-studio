@@ -692,14 +692,16 @@ class Decisions(TestCase):
         old,archive=read()
         self.assertEqual(old,original)
         self.assertGreater(archive,1000)
-        self.assertFalse(installed()) # Legacy reads do not create schema.
+        self.assertFalse(installed())
+        with self.a.store(write=True) as db:
+            db.execute(ai._PREFERENCE_INDEX)
         with self.assertRaisesRegex(RuntimeError,"rollback"):
             with self.a.store(write=True) as db:
-                ai.prefer(db,self.a.actor,route="local:extractive",objective="goal:migrate",now=1)
+                ai.prefer(db,self.a.actor,route="local:extractive",objective="goal:rolled-back",now=1)
                 raise RuntimeError("rollback")
-        self.assertFalse(installed())
+        self.assertTrue(installed())
         with self.a.store() as db:
-            self.assertIsNone(db.execute("SELECT 1 FROM agent_model_preferences WHERE objective='goal:migrate'").fetchone())
+            self.assertIsNone(db.execute("SELECT 1 FROM agent_model_preferences WHERE objective='goal:rolled-back'").fetchone())
         self.a.prefer("local:extractive",objective="New preference")
         self.assertTrue(installed())
         current,work=read()
@@ -714,13 +716,11 @@ class Decisions(TestCase):
         self.assertEqual(latest[0],original[0])
         self.assertGreater(latest[1],original[1])
         self.assertLess(dense,small+20)
-        with self.a.store(write=True) as db:
-            db.execute("DROP INDEX agent_model_preference_current")
         with self.assertRaisesRegex(RuntimeError,"rollback"):
             with self.a.store(write=True) as db:
                 self.assertTrue(ai.undo(db,self.a.actor,objective=target,now=1))
                 raise RuntimeError("rollback")
-        self.assertFalse(installed())
+        self.assertTrue(installed())
         self.assertEqual(read()[0],latest)
         self.assertTrue(self.a.undo_preference(objective=OBJECTIVE))
         self.assertTrue(installed())

@@ -231,7 +231,7 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,exc
         # The recent mixed-status and unprocessed chronological indices
         # can seek the exact source expression. Keep the original plan for
         # retained-only reads, even when many other rows are pending.
-        indexed = recent is not None and pending is None and exact is None and "arrival_observations_recent" in schema
+        indexed = recent is not None and pending is None and exact is None
         if source!=_STUDIO_PENDING:
             where+=" AND "+_shared_source(source,indexed=bool(indexed or pending is True))
         where=" FROM arrival_observations o WHERE workspace=? AND reference=? AND member=?"+where

@@ -59,9 +59,20 @@ export function setButtonDestination(button,key){
 }
 export const buttonAction=button=>destinations.get(button)??button?.textContent;
 function cancelSpace(){heldSpace.delete(this);}
+// Selectable text can live in a focusable ARIA button. Give it the same
+// press ownership as a native button, which already handles activation.
+function needsButtonKeys(button){
+  return button.tagName!=="BUTTON"&&button.getAttribute?.("role")==="button";
+}
 function releaseSpace(e){
   if(e.key!==" "||e.isComposing||e.keyCode===229)return;
   const button=e.target;
+  if(needsButtonKeys(button)){
+    if(heldSpace.delete(button)&&!e.defaultPrevented&&button.ariaDisabled!=="true"){
+      e.preventDefault();button.click();
+    }
+    return;
+  }
   if((button.tagName==="BUTTON"||button.tagName==="SUMMARY")&&!heldSpace.delete(button))e.preventDefault();
 }
 // An unavailable action can keep focus while another request is checked.
@@ -75,14 +86,16 @@ function preventRepeatedActivation(e){
   // A choice can hand focus to a single-line field. A repeat there
   // must not implicitly submit the form. Leave text editing alone.
   if(button.tagName==="INPUT"&&e.key==="Enter"&&e.repeat)e.preventDefault();
-  if(button.tagName!=="BUTTON"&&button.tagName!=="SUMMARY")return;
+  const manual=needsButtonKeys(button);
+  if(button.tagName!=="BUTTON"&&button.tagName!=="SUMMARY"&&!manual)return;
   if(e.key!=="Enter"&&e.key!==" ")return;
-  if(e.repeat||button.disabled||button.ariaDisabled==="true")e.preventDefault();
-  else if(e.key===" "){
+  if(e.defaultPrevented||e.repeat||button.disabled||button.ariaDisabled==="true"){e.preventDefault();return;}
+  if(manual)e.preventDefault();
+  if(e.key===" "){
     heldSpace.add(button);
     button.addEventListener("blur",cancelSpace);
     button.addEventListener("click",cancelSpace);
-  }
+  }else if(manual)button.click();
 }
 
 // A single key press can move focus between panels, dialogs and forms.
@@ -226,15 +239,16 @@ export function rememberPosition(box,{requireAnchor=false}={}){
   const active=!requireAnchor&&focusedPostControl(box);
   const focus=active&&elementPlacement(active);
   if(end&&!focus?.full)return ()=>{box.scrollTop=box.scrollHeight;};
-  const bounds=box.getBoundingClientRect(),scroll=box.scrollTop,anchors=new Map();
+  const bounds=box.getBoundingClientRect(),scroll=box.scrollTop,anchors=new Map(),clip=elementPlacement(box)?.clip;
+  const visibleTop=Math.max(bounds.top,clip?.top??bounds.top),visibleBottom=Math.min(bounds.bottom,clip?.bottom??bounds.bottom);
   // Membership markers have no message ID. Use the first readable post
   // still on the page after a poll, even if earlier rows rolled off.
   for(const row of box.children){
     const id=row.dataset.message||row.dataset.threadRoot;
     if(!id)continue;
     const rect=row.getBoundingClientRect();
-    if(rect.bottom<=bounds.top)continue;
-    if(rect.top>=bounds.bottom)break;
+    if(rect.bottom<=visibleTop)continue;
+    if(visibleBottom<=visibleTop||rect.top>=visibleBottom)break;
     anchors.set(id,rect.top-bounds.top);
   }
   return ()=>{

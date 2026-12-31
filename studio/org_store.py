@@ -123,7 +123,7 @@ def install(db, now=None):
     """Fresh native schema. Each module owns its DDL and FK dependencies."""
     now = int(time.time() if now is None else now)
     from . import org_app_forms, org_apps, org_app_chat, org_app_results, app_native, app_directory
-    from . import org_chat, org_decisions, org_guide_catalog, org_signoffs
+    from . import org_chat, org_decisions, org_discussions, org_guide_catalog, org_signoffs
     from . import org_readers, org_projects, org_growth, org_semantic, org_agenda, org_inboxes
     from . import org_cases, org_improve
     from . import org_arrivals, org_peer_access, org_peers, org_shared_work, org_storyboard
@@ -204,7 +204,7 @@ def install(db, now=None):
     org_replies.install(db)
     org_appearance.install(db)
     org_appearance_render.install(db)
-    org_chat.upgrade(db)
+    org_discussions.install(db)
     org_task_threads.install(db)
     org_field_reports.install(db)
     org_app_forms.install(db)

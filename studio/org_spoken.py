@@ -39,15 +39,6 @@ def installed(db):
     return db.table_exists("org_calls")
 
 
-_PRESENCE_INDEX = """CREATE INDEX IF NOT EXISTS org_calls_presence
-    ON org_calls(expires) WHERE status IN ('opening','live')"""
-
-
-def index_presence(db):
-    if installed(db):
-        db.execute(_PRESENCE_INDEX)
-
-
 def install(db):
     if installed(db):
         return
@@ -60,7 +51,8 @@ def install(db):
            dm_cursor BIGINT NOT NULL DEFAULT 0, last_ping BIGINT, live_seconds BIGINT,
            usage_final BIGINT)""",
         "CREATE INDEX org_calls_active ON org_calls(actor,expires)",
-        _PRESENCE_INDEX,
+        """CREATE INDEX org_calls_presence
+            ON org_calls(expires) WHERE status IN ('opening','live')""",
         """CREATE TABLE org_voice_usage(
            call BIGINT NOT NULL REFERENCES org_calls(id), response TEXT NOT NULL,
            inputs BIGINT, outputs BIGINT, cached BIGINT, PRIMARY KEY(call,response))""",

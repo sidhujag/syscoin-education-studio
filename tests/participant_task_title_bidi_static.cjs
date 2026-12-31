@@ -17,6 +17,7 @@ for(const [width,scale] of [[320,2],[1180,1]])for(const [dir,rtl,language,titles
 test(`Participant public task title · ${language} ${width}px ${scale}x`,async t=>{
   const p=await browser.newPage({viewport:{width,height:540},offline:true,serviceWorkers:"block"});t.after(()=>p.close());
   const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});
+  let contrasted=0;
   for(const shape of ["card","detail"]){
     // Match the two presentation surfaces, including the compact single
     // pane and the wide task detail's narrower sidebar.
@@ -50,7 +51,7 @@ test(`Participant public task title · ${language} ${width}px ${scale}x`,async t
             edge:same.length>0&&(rtl?end.right<=Math.min(...same.map(g=>g.left))+1:end.left>=Math.max(...same.map(g=>g.right))-1),
             box:[box.width,box.height],gaps:bands.map(b=>({left:b.left-box.left,right:box.right-b.right}))};
         }
-        const actual=geometry(),physical=shape==="card"||document.documentElement.dir==="ltr"?"left":"right";
+        const actual=geometry(),physical=rtl?"right":"left";
         el.dir=rtl?"rtl":"ltr";el.style.unicodeBidi="normal";el.style.textAlign=physical;const reference=geometry();
         el.removeAttribute("dir");el.style.removeProperty("unicode-bidi");el.style.removeProperty("text-align");
         // The old shell-aligned rendering is a separate reference from
@@ -69,15 +70,21 @@ test(`Participant public task title · ${language} ${width}px ${scale}x`,async t
       assert.equal(measured.actual.lines,measured.reference.lines);
       if(shape==="card"){assert.equal(measured.label,"In review");assert.notEqual(measured.labelBidi,"plaintext");}
       console.log("PARTICIPANT_TASK_TITLE",JSON.stringify({width,language,shape,authored,measured}));
-      const anchor=shape==="card"||dir==="ltr"?"left":"right",baseline=measured.shell.gaps[0][anchor];
+      const anchor=rtl?"right":"left",shellAnchor=shape==="card"||dir==="ltr"?"left":"right",baseline=measured.shell.gaps[0][shellAnchor];
       assert.ok(measured.shell.positive&&measured.shell.contained&&measured.shell.count===measured.actual.count);
       // Intrinsic glyph runs can round their CSSOM width by 1/64px.
       // That is not a shift of the physical line anchor.
       assert.ok(measured.actual.box.every((size,i)=>Math.abs(size-measured.shell.box[i])<=.5),JSON.stringify({actual:measured.actual.box,shell:measured.shell.box}));
-      assert.ok(Math.abs(baseline)<=1&&measured.shell.gaps.every(g=>Math.abs(g[anchor]-baseline)<=1)&&
-        [measured.actual,measured.reference].every(item=>item.gaps.every(g=>Math.abs(g[anchor]-baseline)<=1)),
-        JSON.stringify({width,language,dir,shape,authored,anchor,actual:measured.actual.gaps,reference:measured.reference.gaps,shell:measured.shell.gaps}));
+      assert.ok(Math.abs(baseline)<=1&&measured.shell.gaps.every(g=>Math.abs(g[shellAnchor]-baseline)<=1)&&
+        [measured.actual,measured.reference].every(item=>item.gaps.every(g=>Math.abs(g[anchor])<=1)),
+        JSON.stringify({width,language,dir,shape,authored,anchor,shellAnchor,actual:measured.actual.gaps,reference:measured.reference.gaps,shell:measured.shell.gaps}));
+      // The opposite-shell control must really distinguish both anchors,
+      // rather than passing because the title filled its entire line.
+      if(shellAnchor!==anchor&&measured.shell.gaps.some(g=>g[anchor]>10)){
+        assert.ok(measured.actual.gaps.some(g=>g[shellAnchor]>10));contrasted++;
+      }
     }
   }
+  assert.ok(contrasted>0,"At least one title must distinguish authored from shell alignment");
   assert.deepEqual(requests,[]);
 });

@@ -14497,7 +14497,13 @@ for(const width of [320,1180])test("Member standing · independent review opens 
   const reviewed=panel.getByRole("button",{name:/Approved by Aster · 4m ago/});
   await reviewed.waitFor();
   assert.equal(await reviewed.getAttribute("title"),"Open task · "+title);
-  assert.equal((await p.innerText("#person-more")).split(title).length,2);
+  // The current assignment and the review each name their own destination.
+  for(const item of [p.locator("#profile-assignment"),reviewed]){
+    assert.equal((await item.innerText()).split(title).length,2);
+    assert.equal((await item.innerText()).split("peer:31").length,2);
+  }
+  assert.equal(await reviewed.getAttribute("data-key"),"peer:31");
+  assert.equal((await p.innerText("#person-more")).split(title).length,3);
   assert.match(await panel.innerText(),/1 approved · 1 awaiting review/);
   assert.match(await panel.innerText(),/2 contributions · 2 checked and 1 used by other operators/);
   assert.match(await panel.innerText(),/Joined · 3d ago/);
@@ -66839,6 +66845,38 @@ for(const width of [320,1180])test("Work submissions · stable selection and foc
 
 // The linked list distinguishes equal captions by exact message ID.
 // The ordinary Work detail must retain that chosen identity too.
+for(const team of [false,true])test("Linked discussion keeps prior amendments separate from the current target in "+(team?"Team":"Work"),async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,320),conversation=handlers.conversation;
+ const edit={original:42,current:43,body:"Revised estimate",previous:42,created_at:now-60};
+ handlers.conversation=(...args)=>{
+   const page=conversation(...args);
+   const earlier={member_id:"owner",kind:"group",created_at:now-90};
+   return {...page,items:[
+     {...earlier,id:41,body:"Retained note",superseded:true},
+     {...earlier,id:42,body:"Initial estimate",superseded_by:43,edit},
+     {...earlier,id:43,body:edit.body,supersedes:42,edit},
+     ...page.items
+   ]};
+ };
+ await open();
+ const root=p.locator(team?"#team-task-work":"#directory-work");
+ if(team){
+   await p.click("#team-people");await p.fill("#find","Sam");await p.click('#filters [data-group="engineering"]');
+   await p.locator("#people .task-jump").press("Enter");
+ }else{
+   await p.click("#workspace-work");await root.locator(".task-card").press("Enter");
+ }
+ await root.locator('.task-conversation[data-source="group:7:44"]').press("Enter");
+ await root.locator(".task-target").waitFor();
+ if(team)await root.locator("summary").filter({hasText:"Earlier messages"}).click();
+ const rows=root.locator(".task-context .task-update:not(.task-target)");
+ assert.deepEqual(await rows.locator(".task-copy").allTextContents(),["Retained note","Initial estimate","Revised estimate"]);
+ assert.deepEqual((await rows.allInnerTexts()).map(s=>s.includes("Amended · historical discussion")),[true,true,false]);
+ assert.equal(await root.locator(".task-target .task-copy").textContent(),"Test on Android");
+ assert.doesNotMatch(await root.locator(".task-target").innerText(),/Amended/);
+ assert.equal(await root.locator(".task-open").getAttribute("data-work-control"),"open:group:7:44");
+ assert.deepEqual(posts,[]);
+});
 for(const width of [320,1180])test("Work linked discussion detail · exact selected message "+width,async t=>{
  const {p,open,handlers,posts}=await chatDesk(t,width),base=handlers.worklog,conversation=handlers.conversation;
  const room=conversation("group:7").group;
@@ -69669,4 +69707,211 @@ for(const width of [320,1180])for(const dir of ["ltr","rtl"])test("Work submissi
  console.log("WORK_ARTIFACT_TITLE_DIRECTION",JSON.stringify({width,dir,authored,observed}));
  assert.equal(reads.length,before);assert.deepEqual(posts,[]);
  assert.ok(observed.every(r=>artifactTitleCorrect(r.glyphs,authored)),JSON.stringify(observed));
+});
+// A repeated server message does not imply the same visibility. Refresh
+// the selected destination without showing old task text across a tab hide.
+for(const width of [320,1180])for(const hidden of [false,true])
+test("Team task · retire pending identity on access recheck "+width+" hidden="+hidden,async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,width);
+ const read=handlers.worklog,first=read(null,null,null,new URLSearchParams("item=peer:31")).card;
+ const second={...first,key:"peer:32"},requested=[],entered=Promise.withResolvers(),result=Promise.withResolvers();
+ const refusal={status:409,error:"Task unavailable."};
+ t.after(()=>result.resolve(refusal));
+ handlers.worklog=(...args)=>{
+   const data=read(...args),key=args[3].get("item");
+   if(!key)return {...data,items:[first,second]};
+   if(key!==second.key)return data;
+   requested.push(key);
+   if(requested.length===1)return {...refusal,status:503};
+   entered.resolve();return result.promise;
+ };
+ await pauseBeforeOpen(p,1);await open();await p.locator("#branches .task-jump").press("Enter");
+ const root=p.locator("#team-task-work"),status=root.locator("p.task-caption");
+ await root.locator(".task-title").waitFor();await p.locator("#team-task-list").press("Enter");
+ await root.locator('.task-card[data-key="peer:32"]').press("Enter");
+ const retry=root.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();
+ assert.ok((await status.innerText()).includes(second.title));assert.match(await status.innerText(),/peer:32/);
+ if(hidden){
+   await hideEditTab(p,true);assert.equal(await root.textContent(),"");await hideEditTab(p,false);
+ }else await p.clock.fastForward(5200);
+ await entered.promise;
+ if(hidden){
+   assert.match(await status.innerText(),/Loading/);
+   assert.ok(!(await status.innerText()).includes(second.title));
+   assert.doesNotMatch(await status.innerText(),/peer:32/);
+ }
+ result.resolve(refusal);await p.waitForSelector("#team-task-work:not([aria-busy])");await retry.waitFor();
+ assert.equal(await status.innerText(),refusal.error);
+ assert.equal(await retry.getAttribute("aria-describedby"),"team-task-work-read-error");
+ assert.deepEqual(requested,[second.key,second.key]);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Work pending marked task exact selected identity and temporary refusal at "+width,async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,width);
+ const base=handlers.worklog,existing=base(null,null,null,new URLSearchParams("item=peer:31")).card;
+ const A={...existing,key:"peer:101",title:"Fictional parallel review"},
+   B={...existing,key:"peer:102",title:A.title},items=[A,B];
+ const enteredA=Promise.withResolvers(),heldA=Promise.withResolvers(),enteredB=Promise.withResolvers(),heldB=Promise.withResolvers();
+ const requests=[];let mode="held";
+ handlers.worklog=async(...args)=>{
+   const data=base(...args),key=args[3].get("item");
+   if(!key)return {...data,items};
+   requests.push(key);
+   if(mode==="held"&&key===A.key){enteredA.resolve();return heldA.promise;}
+   if(mode==="held"&&key===B.key){enteredB.resolve();return heldB.promise;}
+   if(mode==="terminal")return {status:404,error:"Task unavailable."};
+   return {...data,card:items.find(c=>c.key===key),summary:"Exact selected detail "+key};
+ };
+ t.after(()=>{heldA.resolve({status:503,error:"Earlier refusal"});heldB.resolve({status:503,error:"Current temporary refusal"});});
+ await open();await p.click("#workspace-work");
+ const root=p.locator("#directory-work"),cards=root.locator(".task-card"),status=root.locator("p.task-caption");
+ await cards.nth(1).waitFor();
+ const keys=await cards.evaluateAll(els=>els.map(e=>e.querySelector(".task-byline > span").innerText));
+ assert.deepEqual(keys,["Shared task · peer:101","Shared task · peer:102"]);
+ await cards.first().press("Enter");await enteredA.promise;
+ const first=await status.innerText();
+ // The explicit departure must retire A, including its late refusal.
+ await p.click("#work-back");await p.click("#workspace-work");await cards.nth(1).waitFor();
+ await cards.nth(1).press("Enter");await enteredB.promise;
+ heldA.resolve({status:503,error:"Earlier refusal"});
+ const pending=await status.innerText();
+ heldB.resolve({status:503,error:"Current temporary refusal"});
+ const retry=root.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();
+ await status.scrollIntoViewIfNeeded();
+ const error=await status.evaluate(e=>{
+   const walker=document.createTreeWalker(e,NodeFilter.SHOW_TEXT),glyphs=[];
+   for(let n;n=walker.nextNode();)for(let i=0;i<n.length;i++){
+     if(/\s/.test(n.data[i]))continue;const q=document.createRange();q.setStart(n,i);q.setEnd(n,i+1);
+     const r=q.getBoundingClientRect();glyphs.push(r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+   }
+   return {text:e.innerText,glyphs:glyphs.filter(Boolean).length,total:glyphs.length};
+ });
+ let ax=await retry.evaluate(e=>document.getElementById(e.getAttribute("aria-describedby"))?.innerText);
+ if(p.context().browser().browserType().name()==="chromium"){
+   const cdp=await p.context().newCDPSession(p),{root:doc}=await cdp.send("DOM.getDocument");
+   const {nodeId}=await cdp.send("DOM.querySelector",{nodeId:doc.nodeId,selector:'#directory-work [data-work-control="retry"]'});
+   const {nodes}=await cdp.send("Accessibility.getPartialAXTree",{nodeId,fetchRelatives:false});
+   ax=nodes[0].description?.value||"";await cdp.detach();
+ }
+ const focused=await retry.evaluate(e=>e===document.activeElement);
+ mode="success";await retry.press("Enter");await root.locator(".task-title").waitFor();
+ assert.match(await root.innerText(),/Exact selected detail peer:102/);
+ await root.locator(".task-back").press("Enter");await cards.nth(1).waitFor();
+ mode="terminal";await cards.first().press("Enter");await retry.waitFor();
+ const terminal=await status.innerText();
+ console.log("WORK_PENDING_IDENTITY",JSON.stringify({width,first,pending,error,ax,focused,terminal,requests}));
+ assert.match(first,/Fictional parallel review.*peer:101/s);
+ assert.match(pending,/Fictional parallel review.*peer:102/s);assert.doesNotMatch(pending,/peer:101|Earlier refusal/);
+ assert.match(error.text,/Fictional parallel review.*peer:102/s);assert.doesNotMatch(error.text,/peer:101|Earlier refusal/);
+ assert.equal(error.glyphs,error.total);assert.ok(focused);assert.match(ax,/peer:102/);
+ assert.equal(terminal,"Task unavailable.");assert.deepEqual(requests,[A.key,B.key,B.key,A.key]);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Work linked historical discussion exact detail provenance at "+width,async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,width),base=handlers.worklog,conversation=handlers.conversation;
+ const room=conversation("group:7").group,original=conversation("group:7").items[0];
+ const old={...original,id:44,thread:"group:7",member_id:"owner",body:"Fictional earlier statement",title:"Fictional record",superseded:true};
+ const current={...original,id:45,thread:"group:8",member_id:"owner",body:"Fictional current statement",title:"Fictional record"};
+ const links=[old,current],requests=[];
+ handlers.worklog=(...args)=>{const page=base(...args);return page.card?{...page,links:{items:links}}:page;};
+ handlers.conversation=(thread,...args)=>{
+   const source=links.find(x=>x.thread===thread);
+   if(!source)return conversation(thread,...args);
+   requests.push(thread);return {thread,group:{...room,id:Number(thread.split(":")[1]),title:source.title},items:[source]};
+ };
+ await open();await p.click("#workspace-work");const root=p.locator("#directory-work"),card=root.locator(".task-card");
+ await card.waitFor();await card.press("Enter");
+ const controls=source=>root.locator('.task-conversation[data-source="'+source.thread+':'+source.id+'"]');
+ const cue="Amended · historical discussion",oldRow=controls(old),newRow=controls(current);
+ await oldRow.waitFor();assert.match(await oldRow.innerText(),/Amended · historical discussion/);
+ assert.doesNotMatch(await newRow.innerText(),/Amended/);
+ const observed=[];
+ const action=root.locator(".task-open"),target=root.locator(".task-target");
+ async function sample(source,stage){
+   await target.scrollIntoViewIfNeeded();
+   const state=await target.evaluate((e,body)=>{
+     const marker=[...e.querySelectorAll("small")].find(n=>n.innerText==="Amended · historical discussion"),glyphs=[];
+     if(marker){
+       const n=marker.firstChild;
+       for(let i=0;i<n.length;i++){
+         if(/\s/.test(n.data[i]))continue;const q=document.createRange();q.setStart(n,i);q.setEnd(n,i+1);
+         const r=q.getBoundingClientRect();glyphs.push(r.width>0&&r.height>0&&marker.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+       }
+     }
+     return {text:e.innerText,body:e.querySelector(".task-copy").innerText,marked:!!marker,glyphs:glyphs.filter(Boolean).length,total:glyphs.length};
+   },source.body);
+   observed.push({stage,...state,key:await action.getAttribute("data-work-control"),marker:await root.locator(".task-kicker").textContent(),
+     focus:await action.evaluate(e=>e===document.activeElement)});
+ }
+ await oldRow.press("Enter");await target.waitFor();await action.focus();await sample(old,"historical");
+ await root.locator(".task-back").press("Enter");await oldRow.waitFor();assert.ok(await oldRow.evaluate(e=>e===document.activeElement));
+ await newRow.press("Enter");await target.waitFor();await action.focus();await sample(current,"current");
+ // A subsequent passive read sees the exact same source become historical;
+ // the authored body and exact message ID are unchanged.
+ current.superseded_by=46;
+ const fresh=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="conversation");
+ await p.clock.fastForward(17000);await (await fresh).finished();
+ await p.waitForSelector("#directory-work:not([aria-busy])");
+ await sample(current,"newly historical");
+ await root.locator(".task-back").press("Enter");await newRow.waitFor();assert.ok(await newRow.evaluate(e=>e===document.activeElement));
+ assert.match(await newRow.innerText(),/Amended · historical discussion/);
+ console.log("WORK_LINKED_HISTORICAL",JSON.stringify({width,observed,requests}));
+ assert.deepEqual(observed.map(x=>x.marked),[true,false,true]);
+ assert.deepEqual(observed.map(x=>x.body),[old.body,current.body,current.body]);
+ assert.deepEqual(observed.map(x=>x.marker),["Linked message #44","Linked message #45","Linked message #45"]);
+ assert.ok(observed.every(x=>x.focus&&x.key.endsWith(":"+x.marker.split("#")[1])&&x.glyphs===x.total));
+ assert.deepEqual(requests,[old.thread,current.thread,current.thread]);assert.deepEqual(posts,[]);
+});
+// A retained reviewed-task receipt must remain attributable while the live
+// assignment changes ahead of a delayed standing observation.
+for(const width of [320,1180])for(const sameTitle of [false,true])
+test("Profile standing retained exact reviewed title during assignment change at "+width+(sameTitle?" matching names":""),async t=>{
+ const {p,user,handlers,start,reads,posts}=await chatDesk(t,width);
+ user.standing=true;
+ const member=handlers.snapshot().members.find(m=>m.id==="eng");
+ const original={key:"peer:31",title:"Fictional earlier review",at:now-120,active:true};
+ const successor={key:"peer:32",title:sameTitle?original.title:"Fictional newer assignment",at:now,active:true};
+ member.assignment=original;
+ const latest={key:original.key,title:original.title,outcome:"approved",at:now-80,reviewer:"coordinator"};
+ const prior={work:{approved:1,latest},reputation:1};
+ const held=Promise.withResolvers(),entered=Promise.withResolvers();
+ let count=0;
+ handlers["member-standing"]=actor=>{
+   const response={member:actor,as_of:now,...prior};
+   if(++count===1)return response;
+   entered.resolve(actor);return held.promise;
+ };
+ t.after(()=>held.resolve({member:"eng",as_of:now,...prior}));
+ await start();await p.click("#rail-dms [data-thread='dm:eng']");
+ await p.locator("#profile-toggle").press("Enter");
+ const panel=p.locator("#profile-standing"),review=panel.locator("button[data-key]"),
+   assignment=p.locator("#profile-assignment");
+ await review.waitFor();assert.match(await assignment.innerText(),/Fictional earlier review/);
+ const initial=await review.evaluate(e=>({key:e.dataset.key,text:e.innerText,title:e.title}));
+ await review.focus();
+ member.assignment=successor;
+ const tick=p.clock.fastForward(13000);assert.equal(await entered.promise,"eng");
+ await p.waitForFunction(key=>document.querySelector("#profile-assignment").innerText.includes(key),successor.key);
+ assert.ok((await assignment.innerText()).includes(successor.title));
+ assert.ok((await review.innerText()).includes(original.key));
+ await review.scrollIntoViewIfNeeded();
+ const during=await review.evaluate(e=>{
+   const r=e.getBoundingClientRect(),walker=document.createTreeWalker(e,NodeFilter.SHOW_TEXT),glyphs=[];
+   for(let n;n=walker.nextNode();)for(let i=0;i<n.length;i++){
+     if(/\s/.test(n.data[i]))continue;
+     const q=document.createRange();q.setStart(n,i);q.setEnd(n,i+1);const b=q.getBoundingClientRect();
+     glyphs.push(b.width>0&&b.height>0&&e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)));
+   }
+   return {key:e.dataset.key,text:e.innerText,title:e.title,focused:e===document.activeElement,
+     visible:r.width>0&&r.height>0,glyphs:glyphs.filter(Boolean).length,total:glyphs.length};
+ });
+ const ax=await review.ariaSnapshot();
+ const observed={width,initial,during,assignment:await assignment.innerText(),ax};
+ console.log("PROFILE_REVIEW_ATTRIBUTION",JSON.stringify(observed));
+ held.resolve({member:"eng",as_of:now,...prior});await tick;
+ await panel.getByText(original.title,{exact:false}).waitFor();
+ assert.equal(during.key,original.key);assert.match(during.title,/Fictional earlier review/);
+ assert.match(during.text,/Fictional earlier review/,"Retained approval must identify the earlier reviewed task, not the current assignment");
+ assert.match(ax,/peer:31/);assert.match(ax,/Fictional earlier review/);assert.ok(during.focused&&during.visible&&during.glyphs===during.total,JSON.stringify(during));
+ assert.match(await review.innerText(),/Fictional earlier review/);assert.equal(await review.getAttribute("data-key"),original.key);
+ assert.ok(!reads.includes("worklog"));assert.deepEqual(posts,[]);
 });

@@ -3480,7 +3480,7 @@ function fitProfileWork(){
   followChannelAction();
 }
 function profileAssignment(task){
-  const summary=task?(task.active?"Assigned":"Last task")+" · "+elapsed(task.at)+"\n"+task.title:"";
+  const summary=task?line(task.active?"Assigned":"Last task",elapsed(task.at),task.key)+"\n"+task.title:"";
   profileLabels=!task?["View tasks","Tasks"]:task.active?
     ["View assigned task","Assigned task","Task"]:["View last task","Last task","Task"];
   const [label]=profileLabels;

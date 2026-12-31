@@ -66,7 +66,13 @@ test("Native reader scrollbar contrast "+[width,dir,forced].join(" "),async t=>{
   },{ready:[...ready],afterScroll:[...afterScroll],color:before.color});
   if(forced==="active"){
     assert.equal(before.forced,true);assert.equal(before.color,"auto");
-  }else assert.equal(before.forced,false);
+  }else{
+    assert.equal(before.forced,false);
+    // A hidden overlay does not prove paint, but still must select the
+    // intended authored thumb color rather than the old low-contrast ink.
+    const thumb=(before.color.match(/rgba?\(([^)]*)\)/)||[])[1]?.split(/[ ,/]+/).slice(0,3).join(",");
+    assert.equal(thumb,"102,132,120");
+  }
   if(W&&!paint&&before.offsetWidth===before.clientWidth){
     t.diagnostic("Native overlay did not paint a qualified thumb in this WebKit run");
     return;

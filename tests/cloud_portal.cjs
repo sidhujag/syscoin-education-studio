@@ -32840,6 +32840,35 @@ for(const width of [320,1180])test("Team activity · distinguish observed calls 
  assert.ok(posts.every(post=>post.op==="apps"));
 });
 
+for(const width of [320,1180])test("Team activity · open Profile follows report expiry and recovery at "+width,async t=>{
+ const {p,ready,members,handlers,reads,posts}=await boardDesk(t,width);
+ const lead=members.find(m=>m.id==="eng"),snapshot=handlers.snapshot;
+ for(const m of members)if(m.activity_status)m.activity_status.at=now;
+ lead.activity_status={source:"reported",state:"working",at:now-118,expires:now+2};
+ await pauseBeforeOpen(p,30);await ready();
+ await p.locator("#team-people").press("Enter");await p.locator("#people [data-member=eng]").press("Enter");
+ await p.waitForSelector("#messages article");
+ const caption=p.locator("#description .profile-activity");
+ if(!await caption.isVisible())await p.locator("#profile-toggle").press("Enter");
+ await caption.waitFor();
+ const before=reads.length,original=await caption.elementHandle();
+ const visible=()=>p.evaluate(()=>[document.querySelector("#description .profile-activity").textContent.split(" · ").at(-1),
+   document.querySelector("#people [data-member=eng] .time").textContent,document.getElementById("working").textContent]);
+ await p.clock.runFor(1999);
+ assert.deepEqual(await visible(),["Working (reported)","Working (reported)","3"]);
+ const focused=await p.evaluateHandle(()=>document.activeElement);
+ await p.clock.runFor(1);
+ assert.deepEqual(await visible(),["Activity unknown","Activity unknown","2"]);
+ assert.ok(await original.evaluate(el=>el===document.querySelector("#description .profile-activity")));
+ assert.ok(await focused.evaluate(el=>el===document.activeElement));
+ assert.equal(reads.slice(before).filter(op=>op==="snapshot").length,0);
+ lead.activity_status={source:"reported",state:"idle",at:now+4,expires:now+124};
+ handlers.snapshot=()=>({...snapshot(),now:now+7});await p.clock.fastForward(5200);
+ await caption.filter({hasText:"Idle (reported)"}).waitFor();
+ assert.deepEqual((await visible()).slice(0,2),["Idle (reported)","Idle (reported)"]);
+ assert.ok(posts.every(x=>x.op==="apps"&&x.body.action==="catalog"));
+});
+
 for(const width of [320,1180])for(const mode of ["all members","working only"])
 test("Team activity · known report expiry during delayed read "+mode+" at "+width,async t=>{
  const {p,ready,members,handlers,reads,posts}=await boardDesk(t,width);

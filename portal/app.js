@@ -999,8 +999,10 @@ function expireReportedActivity(repaint=true){
   for(const p of state.members){
     const deadline=reportDeadlines.get(p.id)?.end;
     if(p.activity_status?.source!=="reported"||!Number.isFinite(deadline))continue;
-    if(deadline<=now){p.activity_status={state:"unknown"};changed=true;}
-    else next=Math.min(next,deadline);
+    if(deadline<=now){
+      p.activity_status={state:"unknown"};changed=true;
+      if(repaint&&view==="team"&&!thread&&p.id===selected)drawMemberDescription(p);
+    }else next=Math.min(next,deadline);
   }
   if(changed&&repaint&&view==="team")render();
   if(Number.isFinite(next))activityTimer=setTimeout(expireReportedActivity,Math.min(2147483647,Math.ceil(next-now)));

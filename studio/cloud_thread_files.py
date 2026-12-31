@@ -4,10 +4,9 @@ import re
 import unicodedata
 from urllib.parse import urlsplit
 
-from . import cloud_briefing, cloud_media, org_chat, org_store as store
+from . import cloud_media, org_chat, org_store as store
 
 
-_FIELDS = {"media": "media", "files": "work", "links": "links"}
 _SCAN = 160
 _PAGE = 16
 # Match the portal's ASCII scheme-prefix boundary, not Unicode word
@@ -84,10 +83,9 @@ def _check_thread(db, thread):
 
 def read(swarm, now, thread, category, before=0):
     """Scan a bounded window of saved events. Return only current attachments."""
-    if not isinstance(category, str) or category not in _FIELDS:
-        raise ValueError("Choose media, files or links.")
+    if category not in ("media", "links"):
+        raise ValueError("Choose media or links.")
     store.integer(before, 0, 2**63-1, "message cursor")
-    field = _FIELDS[category]
     with store.database(swarm.db_path) as db:
         _check_thread(db, thread)
         # Limit before filtering. Empty pages may still have an older cursor.
@@ -102,20 +100,18 @@ def read(swarm, now, thread, category, before=0):
         eligible = []
         for row in rows:
             item = {key: row[key] for key in ("id", "member_id", "created_at")}
-            if field == "links":
+            if category == "links":
                 item["body"] = row["body"]
             eligible.append(item)
-        if field == "work":
-            cloud_briefing.update_attachments(db, now, eligible, limit=_PAGE+1)
-        elif field == "media" and (pool := getattr(swarm.db_path, "pool", None)):
+        if category == "media" and (pool := getattr(swarm.db_path, "pool", None)):
             cloud_media.describe(pool, eligible)
 
     items = []
     for item in eligible:
-        if field == "links":
+        if category == "links":
             # Parse only through the first attachment beyond this page.
             item["links"] = _links(item.pop("body") or "")
-        if item.get(field):
+        if item.get(category):
             if len(items) == _PAGE:
                 cursor = items[-1]["id"]
                 break

@@ -1,7 +1,7 @@
-import {node,citation,citationURL,showProgress,watchReaderScroll,watchFocusedReader,renderedEndGap,elementPlacement,fullyInReader,visibleName,identitySuffixes} from "./ui.js";
+import {node,citation,citationURL,showProgress,watchReaderScroll,renderedEndGap,elementPlacement,fullyInReader,visibleName,identitySuffixes} from "./ui.js";
 import {mediaViewer,validMedia} from "./media.js";
 
-const categories={media:"Media",files:"Files",links:"Links"};
+const categories={media:"Media",links:"Links"};
 const positive=value=>Number.isSafeInteger(value)&&value>0;
 const endings={"image/jpeg":"jpg","audio/mpeg":"mp3","audio/mp4":"m4a","video/quicktime":"mov"};
 
@@ -32,8 +32,8 @@ function button(cls,text){
   return b;
 }
 
-function save(title,filename,source,label="↓"){
-  const b=button("shelf-save",label);
+function save(title,filename,source){
+  const b=button("shelf-save","↓");
   b.title=b.ariaLabel="Download "+title;
   let loading=false;
   b.onclick=async()=>{
@@ -48,7 +48,7 @@ function save(title,filename,source,label="↓"){
       const a=node("a");
       a.href=url;a.download=filename;
       a.click();
-      b.textContent=label;b.title=b.ariaLabel="Download "+title;
+      b.textContent="↓";b.title=b.ariaLabel="Download "+title;
     }catch{
       if(b.isConnected){b.textContent="↻";b.title=b.ariaLabel="Retry download "+title;}
     }finally{
@@ -57,72 +57,6 @@ function save(title,filename,source,label="↓"){
     }
   };
   return b;
-}
-
-function workFile(row,item,request){
-  const work=item.work,details=node("details","shelf-work"),body=node("div");
-  const top=node("summary"),revision="Work #"+work.id+" · Revision "+work.version;
-  const label=work.title+" · "+revision;
-  top.append(node("strong","",work.title),node("small","",revision));
-  details.append(top,body);row.append(details);
-  let serial=0,url,readerSize;
-  function release(){
-    readerSize?.disconnect();readerSize=null;
-    serial++;
-    if(url)URL.revokeObjectURL(url);
-    url=null;body.replaceChildren();
-  }
-  row.release=release;
-  details.ontoggle=async()=>{
-    release();
-    if(!details.open||!row.isConnected)return;
-    const key=serial;
-    const current=()=>key===serial&&details.open&&row.isConnected;
-    // Keep one live region through a refused read so the recovery text
-    // is announced without moving focus from the disclosure.
-    const feedback=node("small");feedback.setAttribute("role","status");
-    body.append(showProgress(feedback,"Loading file…","Still loading file…",{announce:false}));
-    try{
-      const data=await request("briefing",null,"&item=update:"+item.id);
-      if(!current())return;
-      if(data.message_id!==item.id||data.work?.id!==work.id||data.work.version!==work.version||
-         data.work.title!==work.title||typeof data.work.body!=="string")throw Error();
-      const text=data.work.body;
-      const download=save("text file · "+label,"work-"+work.id+"-v"+work.version+".txt",()=>
-        url??=URL.createObjectURL(new Blob([text],{type:"text/plain;charset=utf-8"})),"Download text");
-      const reader=node("div","shelf-document"),reading=node("span","",text);
-      reader.append(reading);
-      // At either edge native Home/End can scroll the surrounding list
-      // instead. Keep both keys in the text, including after a resize.
-      reader.onkeydown=e=>{
-        if(e.defaultPrevented||e.isComposing||e.keyCode===229||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
-        if(e.key!=="Home"&&e.key!=="End")return;
-        e.preventDefault();
-        reader.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
-        reader.scrollTop=e.key==="Home"?0:reader.scrollHeight;
-      };
-      body.replaceChildren(reader,download);
-      // A short document remains an ordinary paragraph. WebKit does not
-      // implicitly tab to a scrolling view; give only overflowing text a
-      // named local reader. Keep its focus through shrink until blur.
-      function fitReader(){
-        if(!current()||!reader.isConnected)return;
-        const overflow=reader.clientHeight&&reader.scrollHeight>reader.clientHeight;
-        if(overflow||document.activeElement===reader){
-          reader.setAttribute("role","region");reader.ariaLabel="Text for "+label;
-          reader.tabIndex=overflow?0:-1;
-        }else{
-          reader.setAttribute("role","paragraph");reader.removeAttribute("aria-label");reader.removeAttribute("tabindex");
-        }
-      }
-      readerSize=new ResizeObserver(fitReader);
-      readerSize.observe(reader);readerSize.observe(reading);
-      reader.addEventListener("blur",()=>queueMicrotask(fitReader));
-      fitReader();
-    }catch{
-      if(current())feedback.textContent="File unavailable. Reopen to try again.";
-    }
-  };
 }
 
 function validate(data,thread,category,before){
@@ -172,7 +106,6 @@ export function threadFiles({root,api,name,jump}){
   }
   nav.append(newer,retry,older);
   panel.append(list,status,nav);shell.append(tabs,panel);
-  // Preserve metadata paging in every category, Links and exact text Files.
   // Park only before a focused eligible control disappears or is disabled,
   // and never restore it after the reader moves elsewhere.
   function fullyVisible(el){return fullyInReader(el,root);}
@@ -188,40 +121,62 @@ export function threadFiles({root,api,name,jump}){
   const entryControl=control=>list.contains(control)&&(
     control.matches(".shelf-jump")||
     category==="links"&&control.matches(".shelf-link")||
-    category==="media"&&control.matches(".preview,.shelf-save,audio,video")||
-    category==="files"&&control.matches(".shelf-work > summary,.shelf-work[open] :is(.shelf-save,.shelf-document)"));
+    category==="media"&&control.matches(".preview,.shelf-save,audio,video"));
   const pagerControl=control=>[older,newer,retry].includes(control);
   const paneLimit=()=>Math.max(0,root.scrollHeight-root.clientHeight);
   const panePosition=()=>({scroll:root.scrollTop,limit:paneLimit(),viewport:[innerWidth,innerHeight,root.clientWidth,root.clientHeight].join(":")});
-  // A newly tabbed oversized entry can be readable without fitting in the
-  // pane. Preserve that genuine keyboard visit, not a clipped reader who
-  // subsequently chose a different scroll position.
+  // An oversized entry may already be readable while Tab is held. Track
+  // actual reader gestures from focus arrival, before keyup fixes the
+  // final position of the browser's own focus scroll.
   let entryVisit,entryTab;
+  const entryMotion=watchReaderScroll({events:root,position:()=>root.scrollTop,limit:paneLimit,
+    focused:()=>entryControl(document.activeElement)?document.activeElement:null,
+    accepts:(event,_control,dir,from,sample)=>{
+      // The compositor can deliver the scroll sample before the wheel.
+      if(entryTab&&sampledWheel(event,from,sample)&&Math.sign(sample.to-sample.from)===dir)entryTab.wheel=event;
+      return true;
+    }});
   document.addEventListener("keydown",event=>{
     entryTab=shell.isConnected&&event.isTrusted&&event.key==="Tab"&&!event.altKey&&!event.ctrlKey&&!event.metaKey?
       {event,scroll:root.scrollTop,moved:false}:null;
   },true);
-  function clearEntryVisit(){entryVisit?.reader.close();entryVisit=null;}
+  root.addEventListener("focusin",event=>{
+    // A later focus change during the same keypress ends the visit.
+    if(entryTab)entryTab.control=entryTab.control===undefined?event.target:null;
+  });
+  const tabbedEntry=(start,control)=>start&&start.control===control&&start.event.target!==control&&
+    !start.event.defaultPrevented&&entryControl(control)&&control.matches(":focus-visible")&&
+    !entryMotion.snapshot()&&(!start.wheel||start.wheel.defaultPrevented);
+  function clearEntryVisit(){entryVisit=null;}
   root.addEventListener("focusout",clearEntryVisit);
   root.addEventListener("scroll",()=>{
     if(entryTab&&root.scrollTop!==entryTab.scroll)entryTab.moved=true;
-    if(entryVisit&&!entryVisit.reader.reveal())clearEntryVisit();
+    if(entryVisit&&root.scrollTop!==entryVisit.scroll)clearEntryVisit();
   },{passive:true});
   root.addEventListener("keyup",event=>{
     const control=document.activeElement,start=entryTab;entryTab=null;
-    if(!event.isTrusted||event.key!=="Tab"||!start||start.event.defaultPrevented||start.event.target===control||
-       !entryControl(control)||!control.matches(":focus-visible"))return;
-    clearEntryVisit();
-    if(fullyVisible(control)||!elementPlacement(control)?.visible)return;
-    // Native Tab can focus a partial entry before its default scroll.
-    // Finish only that unchanged keyboard placement before watching it.
-    if(!start.moved&&root.scrollTop===start.scroll){
-      control.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
-      if(fullyVisible(control)||!elementPlacement(control)?.visible)return;
+    if(!event.isTrusted||event.key!=="Tab"||!start)return;
+    // A poll can retire a partially visible result while Tab is down.
+    // Only its unchanged, still-focused replacement owns the release.
+    if(readerFocus?.release===start&&control===panel){readerFocus.reveal=true;return;}
+    if(entryVisit?.release===start){
+      const visit=entryVisit;clearEntryVisit();
+      if(visit.control===control&&visit.scroll===root.scrollTop&&control.matches(":focus-visible"))
+        revealReaderControl(control);
+      return;
     }
-    entryVisit={control,reader:watchFocusedReader(control,{port:root,current:()=>entryVisit?.control===control})};
+    if(!tabbedEntry(start,control))return;
+    clearEntryVisit();
+    if(fullyVisible(control))return;
+    // Native Tab can focus an entry before its default scroll. Finish only
+    // that unchanged keyboard placement, even before it enters the pane.
+    if(!start.moved&&root.scrollTop===start.scroll)
+      control.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+    if(fullyVisible(control)||!elementPlacement(control)?.visible)return;
+    entryVisit={control,scroll:root.scrollTop};
   });
-  const currentEntryVisit=control=>entryVisit?.control===control&&entryVisit.reader.reveal()&&elementPlacement(control)?.visible;
+  const currentEntryVisit=control=>entryVisit?.control===control&&!entryVisit.release&&entryVisit.scroll===root.scrollTop&&
+    !entryMotion.focused()&&elementPlacement(control)?.visible;
   // A resize can hide a focused page button without the reader moving.
   // Follow it only for this focus lifetime, using the same scroll and
   // resize-clamp rules as the pending read.
@@ -259,6 +214,7 @@ export function threadFiles({root,api,name,jump}){
         const next=panePosition();
         if(next.viewport!==parked.viewport)rememberPanePosition(parked,next);
       }};
+    if(!parked.reveal&&tabbedEntry(entryTab,control)&&elementPlacement(control)?.visible)parked.release=entryTab;
     panel.tabIndex=-1;panel.focus({preventScroll:true});
     if(document.activeElement!==panel){clearReaderFocus();return;}
     readerFocus=parked;panel.addEventListener("blur",parked.moved);
@@ -299,6 +255,10 @@ export function threadFiles({root,api,name,jump}){
     else if(Math.abs(gap)>Math.abs(gap-step))parked.reveal=parked.followPager=false;
   }
   const boundaryWheelWindow=500; // Same bounded wheel-motion window as watchReaderScroll.
+  function sampledWheel(event,from,sample){
+    return event.type==="wheel"&&sample?.to===from&&from===root.scrollTop&&
+      event.timeStamp<sample.stamp&&sample.stamp-event.timeStamp<=boundaryWheelWindow;
+  }
   function acceptReaderGesture(parked,event,dir,from,sample){
     // A trusted outward wheel at a resize clamp can round backwards one
     // CSS pixel. The compositor may move before or after wheel delivery.
@@ -309,9 +269,7 @@ export function threadFiles({root,api,name,jump}){
     const next=panePosition();
     if(!atClampedEnd(parked,next))return true;
     const origin=from===parked.scroll;
-    const delayedWheel=event.type==="wheel"&&sample?.from===parked.scroll&&
-      sample.to===from&&from===next.scroll&&event.timeStamp<sample.stamp&&
-      sample.stamp-event.timeStamp<=boundaryWheelWindow;
+    const delayedWheel=sample?.from===parked.scroll&&sampledWheel(event,from,sample);
     if(origin&&next.scroll===parked.scroll&&event.type==="wheel")parked.outward=event;
     else if(origin||delayedWheel)adoptBoundaryRounding(parked,next);
     return true;
@@ -335,6 +293,21 @@ export function threadFiles({root,api,name,jump}){
     if(readerFocus.reader.snapshot())readerFocus.readerMoved=true;
     rememberPanePosition(readerFocus);
   }
+  function revealReaderControl(target){
+    // Both immediate restoration and a held Tab release own this scroll.
+    if(fullyVisible(target)&&(!pagerControl(target)||elementPlacement(target)?.full))return;
+    target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    if(!pagerControl(target)||document.activeElement!==target)return;
+    // Nearest can round a fitting button past the pane or a clipping ancestor.
+    const placement=elementPlacement(target);
+    if(!placement)return;
+    const {rect:r,clip:{top,bottom}}=placement;
+    const delta=r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
+    if(r.height<=bottom-top&&delta&&Math.abs(delta)<=1)root.scrollTop+=delta;
+    // Keep our own landing as the origin for an oversized Retry.
+    // Only a subsequent reader move should abandon the next reveal.
+    if(placement.visible)pagerView=pagerPosition(target);
+  }
   function restoreReaderFocus(){
     const parked=readerFocus,owned=parked&&category===parked.category&&document.activeElement===panel&&panel.isConnected;
     clearReaderFocus();if(!owned)return;
@@ -349,19 +322,10 @@ export function threadFiles({root,api,name,jump}){
     // only the same pager's intent when the reader left it out of view.
     if(pagerView&&!parked.reveal&&!fullyVisible(target))
       pagerView.reveal=target===control&&parked.followPager;
-    // The shelf records reader movement. The landing button must also
-    // fit the visible viewport and any ancestors that clip the shelf.
-    if(parked.reveal&&(!fullyVisible(target)||pagerControl(target)&&!elementPlacement(target)?.full)){
-      target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
-      if(!pagerControl(control)||!pagerControl(target)||document.activeElement!==target)return;
-      // Nearest can round a fitting button past the pane or a clipping ancestor.
-      const placement=elementPlacement(target);
-      if(!placement)return;
-      const {rect:r,clip:{top,bottom}}=placement;
-      const delta=r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
-      if(r.height<=bottom-top&&delta&&Math.abs(delta)<=1)root.scrollTop+=delta;
-      samplePager();
-    }else if(!parked.reveal&&!parked.readerMoved&&!parked.anchored&&root.scrollTop!==parked.scroll)root.scrollTop=parked.scroll;
+    if(parked.reveal)revealReaderControl(target);
+    else if(!parked.readerMoved&&!parked.anchored&&root.scrollTop!==parked.scroll)root.scrollTop=parked.scroll;
+    if(parked.release&&parked.release===entryTab&&!parked.readerMoved&&document.activeElement===target)
+      entryVisit={control:target,scroll:root.scrollTop,release:entryTab};
   }
   function dispose(){
     scope?.abort();scope=null;busy=again=false;
@@ -444,10 +408,6 @@ export function threadFiles({root,api,name,jump}){
             row.append(frame);row.release=frame.release;row.fileId=file.id;
           });
         }
-      }else if(category==="files"){
-        const w=item.work;
-        if(positive(w?.id)&&positive(w.version)&&typeof w.title==="string")
-          card([w.id,w.version,w.title],row=>workFile(row,item,request));
       }else{
         for(const raw of item.links){
           const url=citationURL(raw);
@@ -601,6 +561,19 @@ export function threadFiles({root,api,name,jump}){
   retry.onclick=event=>turnPage(event,pages);
   return {
     reset,
+    rememberReader(){
+      if(!scope||!root.clientHeight||root.scrollTop<=0)return;
+      const saved=scope,row=[...entries.values()].find(row=>elementPlacement(row)?.visible);
+      if(!row)return;
+      const offset=row.getBoundingClientRect().top-root.getBoundingClientRect().top;
+      // Chats hides this scrollport, so a passive list update cannot
+      // anchor it. Resume only the same connected row in the same visit.
+      return ()=>{
+        if(scope!==saved||!root.clientHeight||!list.contains(row))return;
+        const delta=row.getBoundingClientRect().top-root.getBoundingClientRect().top-offset;
+        if(Math.abs(delta)>1)root.scrollBy({top:Math.round(delta),behavior:"instant"});
+      };
+    },
     removed(event,id){
       if(category!=="media")return;
       for(const [key,row] of entries){

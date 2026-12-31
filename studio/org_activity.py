@@ -28,10 +28,6 @@ def _member(db, key):
 member = _member
 
 
-def _installed(db, name):
-    return db.table_exists(name)
-
-
 def _event(key, actor, at, kind, body):
     return dict(id=key, actor=actor or "studio", at=at, kind=kind, body=body)
 
@@ -89,12 +85,6 @@ def _work(db, now, key, before):
     # Saving to the author's gallery by itself isn't a submission.
     submitted = any(org_projects.confirmed(db, p[0], key) and _project(db, now, p[0], None)
                     for p in db.execute("SELECT id FROM org_projects WHERE work_id=%s", (key,)))
-    if not submitted and _installed(db, "org_chat_update_work"):
-        events = db.execute("""SELECT e.id FROM org_chat_update_work u
-            JOIN org_events e ON e.id=u.message JOIN org_chat_log l ON l.event_id=e.id
-            WHERE u.work_id=%s AND e.member_id=%s AND l.thread='dm:'||e.member_id
-            AND e.id NOT IN (SELECT id FROM org_simulated_events)""", (key, row["member_id"]))
-        submitted = events.fetchone() is not None
     if submitted:
         actor = row["member_id"]
         state = "failed" if row["ok"] == 0 else "submitted"
@@ -180,13 +170,11 @@ def _sources(db, *, titles=False):
         WHERE (%(who)s='' OR %(who)s IN (manager_id,lead_id,proposer_id))"""
     yield f"""SELECT 'case:'||id,updated_at{title('c.title')} FROM org_cases c
         WHERE (%(who)s='' OR lead_id=%(who)s)"""
-    attachments = "SELECT work_id FROM org_projects WHERE work_id IS NOT NULL"
-    if _installed(db, "org_chat_update_work"):
-        attachments += " UNION SELECT work_id FROM org_chat_update_work"
     # Retired attached revisions cannot produce a current Work card. Filter
     # their metadata before opening cards, which still recheck every source.
     yield f"""SELECT 'work:'||w.id,w.created_at{title('w.title')} FROM org_work w
-        WHERE w.id IN ({attachments}) AND (%(who)s='' OR w.member_id=%(who)s)
+        WHERE w.id IN (SELECT work_id FROM org_projects WHERE work_id IS NOT NULL)
+        AND (%(who)s='' OR w.member_id=%(who)s)
         AND NOT EXISTS (SELECT 1 FROM org_work n WHERE n.root=w.root AND n.version>w.version)"""
 
 def cards(db, now, member="", *, before=None, limit=20, search=""):

@@ -308,8 +308,6 @@ def _anchors(db, tables, key, ids):
         JOIN org_events q ON q.id=d.reply_to AND q.work_id=d.work_id AND q.member_id=d.peer_id
         JOIN org_work w ON w.id=d.work_id
         WHERE d.member_id='owner' AND d.kind='decision' AND q.kind IN ('owner','delegate')"""]
-    if "org_chat_update_work" in tables:
-        attachments.append("SELECT message event,work_id work FROM org_chat_update_work")
     if "org_attachment_pins" in tables:
         attachments.append("""SELECT a.ref event,a.work_id work FROM org_attachment_pins a
             JOIN org_work w ON w.id=a.work_id AND w.version=a.version
@@ -364,7 +362,7 @@ def _adjacent(db, tables, ids, *, page=False):
 
 
 def _records(db, now, actor, *, key=None, ids=None):
-    tables = _tables(db,{"org_task_threads","org_projects","org_chat_update_work","org_attachment_pins",
+    tables = _tables(db,{"org_task_threads","org_projects","org_attachment_pins",
         "org_project_updates","org_events","org_chat_answers","org_chat_routes","org_decision_queue"})
     result = defaultdict(dict)
     if "org_task_threads" in tables:

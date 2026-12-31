@@ -64861,3 +64861,75 @@ test("Work pager after a second History read · "+width+" "+route+" "+(failed?"r
  assert.equal(expanded,1,JSON.stringify({width,route,failed,requests}));
  assert.equal(await extra.count(),1);
 });
+
+
+for(const width of [320,1180])for(const remote of [false,true])for(const later of [false,true])
+test("Work pager after cancelling History New channel · "+width+" "+(remote?"older projects":"local expansion")+" "+(later?"later History":"initial History"),async t=>{
+ const {p,items,data,handlers,posts,reads}=await passiveCurrentBriefing(t,width);
+ await p.setViewportSize({width,height:480});
+ const page=base=>({...data,more_threads:true,items:Array.from({length:remote?6:8},(_,i)=>({
+  ...items[0],id:base+i,title:"Fictional current educational project "+(base+i),updated_at:now-i})),more_projects:remote});
+ const first=page(100),latest=page(200),older={...data,items:[{...items[0],id:999,title:"Fictional earlier project"}],more_projects:false};
+ const obsolete=later===remote?{...page(700),threads:[{thread:"dm:eng",preview:"Obsolete History"}]}:
+  {status:503,error:"Obsolete History failure"};
+ const gate=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>gate.resolve(obsolete));
+ let accepted=first,hold=false,reject=later&&!remote,released=false;
+ const requests=[];
+ handlers.briefing=(_,before,job,q)=>{
+  const project=Number(q.get("project_page")||1),history=q.get("kind")||q.get("page")||"first";
+  requests.push(project+":"+history);
+  if(hold&&project===1){
+   if(reject){reject=false;return {status:503,error:"History unavailable"};}
+   hold=false;started.resolve();return gate.promise;
+  }
+  return project===2?older:accepted;
+ };
+ await passiveBriefingTick(p);requests.length=0;
+ const dialog=p.locator("#chat-history"),picker=p.locator("#group-picker"),more=p.locator("#show-more");
+ const base=later?200:100,extra=p.locator('#initiatives [data-key="Project-'+(remote?999:base+6)+'"]');
+ await more.getByText(remote?"More projects":"Show more",{exact:true}).waitFor();
+ if(later)accepted=latest;else hold=true;
+ await p.locator("#work-history").click();await dialog.waitFor();
+ const expected=["1:first"];
+ if(later){
+  await p.locator("#conversations button").first().waitFor();
+  await p.locator('#initiatives [data-key="Project-200"]').waitFor({state:"attached"});
+  hold=true;const destination=remote?"dm":"2";
+  await p.locator(remote?'#chat-filter [data-kind="dm"]':"#chat-more").click();
+  expected.push("1:"+destination);
+  if(!remote){await p.locator("#history-retry").click();expected.push("1:"+destination);}
+ }
+ await started.promise;
+ assert.deepEqual(requests,expected);
+ assert.equal(await extra.count(),0);assert.equal(await p.locator("#initiatives article").count(),6);
+ await p.evaluate(()=>{window.workHistoryPickerClicks=[];document.addEventListener("click",e=>{
+  const control=e.target.closest("#new-group,#group-close,#show-more");
+  if(control)workHistoryPickerClicks.push({trusted:e.isTrusted,id:control.id});
+ },true);});
+ const launch=p.locator("#new-group");assert.ok(await launch.isVisible()&&await launch.isEnabled());
+ await launch.click();await picker.waitFor();await dialog.waitFor({state:"hidden"});
+ assert.equal(await p.locator("#group-name").inputValue(),"");assert.ok(await p.locator("#group-save").isDisabled());
+ await p.locator("#group-close").click();await picker.waitFor({state:"hidden"});
+ assert.equal(new URL(p.url()).hash,"#activity");assert.ok(await dialog.isHidden());
+ assert.ok(await more.isVisible()&&await more.isEnabled());assert.equal(await p.locator("#initiatives article").count(),6);
+ assert.deepEqual(requests,expected);
+ await more.click();await p.clock.runFor(120);await p.waitForTimeout(150);
+ if(remote&&requests.includes("2:first"))await extra.waitFor();
+ const before={held:!released,requests:[...requests],clicks:await p.evaluate(()=>workHistoryPickerClicks.slice()),
+  extra:await extra.count(),title:await p.locator("#initiatives-title").textContent(),count:await p.locator("#initiatives article").count()};
+ const stale=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="briefing");
+ released=true;gate.resolve(obsolete);await (await stale).finished();await p.clock.runFor(150);await p.waitForTimeout(100);
+ const after={requests:[...requests],extra:await extra.count(),title:await p.locator("#initiatives-title").textContent()};
+ console.log("WORK_HISTORY_PICKER_RETURN",JSON.stringify({width,remote,later,engine:p.context().browser().browserType().name(),before,after}));
+ assert.ok(before.held);
+ assert.deepEqual(before.clicks,[{trusted:true,id:"new-group"},{trusted:true,id:"group-close"},{trusted:true,id:"show-more"}]);
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+ assert.equal(await p.locator('#initiatives [data-key="Project-700"]').count(),0);
+ assert.ok(await p.locator("#history-stale").isHidden());
+ assert.equal(before.extra,1,JSON.stringify({before,after}));assert.equal(after.extra,1);
+ assert.deepEqual(before.requests,remote?[...expected,"2:first"]:expected);
+ assert.deepEqual(after.requests,before.requests);
+ assert.equal(before.title,remote?"Work updates · page 2":"Work updates");
+ assert.equal(after.title,before.title);
+ assert.equal(before.count,remote?1:8);
+});

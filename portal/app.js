@@ -2728,12 +2728,12 @@ let workReturning=false,workOrigin="team",returnHistory=null,focusHistory=null,h
 const workDocument=crypto.randomUUID();
 const historyAllowed=()=>owner()&&!retired&&session?.briefing===true&&state&&!state.founder_pending&&Date.now()<session.expires_at*1000;
 function historyOpen(){return $("chat-history").open&&historyAllowed();}
-function closeHistory(refocus=true){
+function closeHistory(refocus=true,{preserveWork=refocus}={}){
   const dialog=$("chat-history");
   if(!dialog.open)return;
   dialog.close();$("history-stale").hidden=true;$("conversations").replaceChildren();focusHistory=null;
   // A pending History read does not retire the accepted Work page.
-  if(refocus&&historyAllowed()&&view==="activity"&&!briefing&&historyWork?.page===projectPage&&
+  if(preserveWork&&historyAllowed()&&view==="activity"&&!briefing&&historyWork?.page===projectPage&&
      !$("briefing").hidden&&!$("briefing").inert)briefing=historyWork.briefing;
   historyWork=null;
   if(briefing)briefing={...briefing,threads:[]};
@@ -4206,7 +4206,8 @@ $("workspace-work").onclick=openWorkspaceWork;
 $("new-group").onclick=()=>{
   if(!historyOpen())return;
   const reason=createReason();if(reason){historyNotice(reason);return;}
-  closeHistory(false);picker.open(null);
+  // The picker remains in this workspace; preserve Work without refocusing History.
+  closeHistory(false,{preserveWork:true});picker.open(null);
 };
 $("work-attention-open").onclick=()=>{if(owner()&&!retired&&view==="activity"&&!$("work-attention").hidden)$("open-inbox").click();};
 $("profile-methods").onclick=()=>{

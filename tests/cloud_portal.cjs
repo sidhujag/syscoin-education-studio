@@ -10352,6 +10352,35 @@ async function learningPage(t,width,view,configure=()=>{},options={}){
   return {...page,item,data,click,inspect,response};
 }
 
+for(const width of [320,1180])for(const settle of ["before release","after release","no refresh"])
+test("Learning · a held Space cannot toggle a newly focused summary "+width+" "+settle,async t=>{
+  const {p,data,handlers,reads,posts}=await learningPage(t,width,"activity",board=>{board.studies[1].decision="inconclusive";});
+  await p.setViewportSize({width,height:600});
+  const section=p.locator("#experiments"),outer=section.locator(":scope > summary");
+  const inner=section.locator('[data-study-id="8"] > summary'),count=reads.filter(op=>op==="learning").length;
+  const pending=settle!=="no refresh",started=Promise.withResolvers(),late=Promise.withResolvers();
+  if(pending){
+    t.after(()=>late.resolve(data));
+    handlers.learning=()=>{started.resolve();return late.promise;};
+    await section.getByRole("button",{name:"Refresh",exact:true}).press("Enter");await started.promise;
+  }
+  const finish=async()=>{late.resolve(data);await waitOutcomeRefresh(p);};
+  await inner.focus();await nextAction(p,true);await nextAction(p);
+  await inner.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+  assert.ok(await inner.evaluate(e=>e===document.activeElement&&!e.parentElement.open));
+  await p.keyboard.down("Space");await outer.focus();
+  if(settle==="before release")await finish();
+  assert.ok(await outer.evaluate(e=>e===document.activeElement&&e.parentElement.open));
+  await p.keyboard.up("Space");
+  if(settle==="after release")await finish();
+  assert.ok(await outer.evaluate(e=>e===document.activeElement&&e.parentElement.open));
+  assert.ok(await inner.evaluate(e=>!e.parentElement.open));
+  assert.equal(reads.filter(op=>op==="learning").length,count+Number(pending));
+  await p.keyboard.press("Space");
+  assert.ok(await outer.evaluate(e=>e===document.activeElement&&!e.parentElement.open));
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180]){
   test("Learning · version and measured comparison remain distinct "+width,async t=>{
     const {p,inspect,posts}=await learningPage(t,width,"activity",board=>{
@@ -62948,8 +62977,8 @@ test("Learning Study summary held native Space through current refresh · "+widt
  const opens=["stationary","other observation"].includes(mode);
  assert.equal(await study.evaluate(e=>e.open),false);
  if(mode==="newer focus"){
-   // A real Space release can natively activate the newly focused summary.
-   // The accepted refresh must not do so or reclaim the retired Study.
+   // A release without a matching press must not activate a newer control.
+   // Keep the native event trace and exact current reader ownership.
    const newer=await outer.evaluate(e=>{
      const trace={clicks:0,toggles:0,control:e};window.newerStudyRelease=trace;
      e.addEventListener("click",event=>{if(event.isTrusted&&e.contains(event.target))trace.clicks++;});
@@ -62964,21 +62993,86 @@ test("Learning Study summary held native Space through current refresh · "+widt
  }else await p.keyboard.up("Space");
  if(mode==="newer focus"){
    const activation=await outer.evaluate(e=>({clicks:newerStudyRelease.clicks,focus:e===document.activeElement,open:e.parentElement.open}));
-   assert.ok(activation.focus&&[0,1].includes(activation.clicks),JSON.stringify(activation));
-   if(activation.clicks)await p.waitForFunction(()=>newerStudyRelease.toggles===1);
+   assert.deepEqual(activation,{clicks:0,focus:true,open:true});
    const current=await outer.evaluate(e=>{
      const study=e.parentElement.querySelector('[data-study-id="8"]');
      return {focus:e===document.activeElement,open:e.parentElement.open,study:study?study.open:null,
        clicks:newerStudyRelease.clicks,toggles:newerStudyRelease.toggles,same:newerStudyRelease.control===e};
    });
    console.log("LEARNING_NEWER_NATIVE_RELEASE",JSON.stringify({width,press,activation,current}));
-   assert.ok(current.focus&&current.same&&current.clicks===activation.clicks);
-   assert.equal(current.open,activation.clicks===0);assert.equal(current.toggles,activation.clicks);
-   assert.ok(current.study===false||!current.open&&current.study===null,JSON.stringify(current));
+   assert.deepEqual(current,{focus:true,open:true,study:false,clicks:0,toggles:0,same:true});
  }else{
    assert.equal(await study.evaluate(e=>e.open),opens);
    if(opens){assert.ok(after.connected&&after.focus);assert.match(await study.innerText(),/Too few attempts/);}
    if(mode==="current withdrawn")assert.ok(!after.connected);
  }
  assert.equal(reads.filter(op=>op==="learning").length,count+(late?1:0));assert.deepEqual(posts,[]);
+});
+
+// Supplemental actual keyboard navigation: the new target is obtained by
+// trusted reverse Tab while the original physical Space press is still held.
+for(const width of [320,1180])test("Learning · real Tab transfer of held Space requires fresh activation "+width,async t=>{
+ const {p,reads,posts}=await learningPage(t,width,"activity",board=>{board.studies[1].decision="inconclusive";});
+ await p.setViewportSize({width,height:600});
+ const section=p.locator("#experiments"),outer=section.locator(":scope > summary"),inner=section.locator('[data-study-id="8"] > summary');
+ await inner.focus();await inner.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ assert.ok(await inner.evaluate(e=>e===document.activeElement&&!e.parentElement.open));
+ await p.evaluate(()=>{
+   const outer=document.querySelector("#experiments > summary"),inner=document.querySelector('#experiments [data-study-id="8"] > summary');
+   window.spaceTransferTrace=[];
+   for(const type of ["keydown","keyup","focusin","click"]){document.addEventListener(type,e=>{
+     if(e.isTrusted&&(type==="focusin"||type==="click"||[" ","Tab"].includes(e.key)))spaceTransferTrace.push({type,key:e.key??null,target:e.target===outer?"outer":e.target===inner?"inner":e.target?.tagName??"",trusted:e.isTrusted,outerOpen:outer.parentElement.open,innerOpen:inner.parentElement.open});
+   },true);}
+ });
+ const count=reads.filter(op=>op==="learning").length;
+ await p.keyboard.down("Space");
+ let tabs=0;for(;tabs<40&&!(await outer.evaluate(e=>e===document.activeElement));tabs++)await p.keyboard.press("Shift+Tab");
+ assert.ok(tabs>0&&await outer.evaluate(e=>e===document.activeElement&&e.parentElement.open&&e.matches(":focus-visible")));
+ assert.ok(await inner.evaluate(e=>!e.parentElement.open));
+ await p.keyboard.up("Space");
+ const trace=await p.evaluate(()=>spaceTransferTrace);console.log("LEARNING_NATIVE_TAB_SPACE_TRANSFER",JSON.stringify({width,tabs,trace}));
+ assert.equal(trace.filter(e=>e.type==="keydown"&&e.key==="Tab").length,tabs);
+ assert.ok(trace.some(e=>e.type==="keyup"&&e.key===" "&&e.target==="outer"));
+ assert.ok(trace.every(e=>e.type!=="click"));
+ assert.ok(await outer.evaluate(e=>e===document.activeElement&&e.parentElement.open));
+ assert.ok(await inner.evaluate(e=>!e.parentElement.open));
+ await p.keyboard.press("Space");const fresh=await p.evaluate(()=>spaceTransferTrace);
+ assert.equal(fresh.filter(e=>e.type==="click"&&e.target==="outer").length,1);
+ assert.ok(await outer.evaluate(e=>e===document.activeElement&&!e.parentElement.open));
+ assert.equal(reads.filter(op=>op==="learning").length,count);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["exact","invalid"])test("Learning USD draft keeps the full pasted amount "+width+" "+mode,async t=>{
+ const {p,handlers,posts,inspect}=await learningPage(t,width,"activity",board=>{
+  Object.assign(board.studies[0],{status:"review",source:"community",end:now-1,budget_micros:1230000});
+ });
+ handlers.learning_action=()=>{throw Error("Currency draft fixture must never record a cost");};
+ await inspect("Faster first transfer");await inspect("Record final cost");
+ const form=p.locator("#experiments form").filter({has:p.locator("[name=cost]")}),field=form.locator("[name=cost]"),
+  submit=form.getByRole("button",{name:"Confirm cost",exact:true});
+ await form.locator("[name=source_ref]").fill("fictional-cost-07");
+ await field.evaluate(el=>{window.currencyInputs=[];el.addEventListener("input",event=>currencyInputs.push(event.isTrusted));});
+ const raw="0".repeat(240)+(mode==="exact"?"1":"x"),prompts=[];
+ p.on("dialog",async dialog=>{prompts.push(dialog.message());await dialog.dismiss();});
+ await field.focus();await p.keyboard.insertText(raw);
+ const actual=await field.inputValue(),enabled=await submit.isEnabled();
+ if(enabled)await submit.click();
+ assert.ok(await p.evaluate(()=>currencyInputs.length>0&&currencyInputs.every(Boolean)));
+ console.log("LEARNING_USD_DRAFT",JSON.stringify({width,mode,expectedLength:raw.length,actualLength:actual.length,enabled,prompts}));
+ assert.equal(actual,raw,"The trusted paste must not become a different amount");
+ assert.deepEqual(posts,[]);
+ if(mode==="exact"){assert.ok(enabled);assert.equal(prompts.length,1);assert.match(prompts[0],/Record a final cost of \$1\.00 for/);}
+ else{assert.ok(!enabled);assert.deepEqual(prompts,[]);}
+ await field.fill("0");assert.ok(await submit.isEnabled());await submit.click();
+ assert.match(prompts.at(-1),/Record a final cost of \$0\.00 for/);
+ await field.fill("1.230001");assert.ok(await submit.isEnabled());await submit.click();
+ assert.match(prompts.at(-1),/Record a final cost of \$1\.230001 for/);
+ await field.fill("9007199254.740991");assert.ok(await submit.isEnabled());await submit.click();
+ assert.match(prompts.at(-1),/Record a final cost of \$9,007,199,254\.740991 for/);
+ for(const invalid of ["9007199254.740992","1.0000001","0"+".".repeat(50000)]){
+  const count=prompts.length;await field.fill(invalid);assert.equal(await field.inputValue(),invalid);assert.ok(await submit.isDisabled());
+  await field.evaluate(el=>el.form.dispatchEvent(new SubmitEvent("submit",{bubbles:true,cancelable:true,submitter:el.form.querySelector("button")})));
+  assert.equal(prompts.length,count);assert.deepEqual(posts,[]);
+ }
+ assert.deepEqual(posts,[]);
 });

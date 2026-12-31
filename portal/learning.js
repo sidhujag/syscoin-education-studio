@@ -59,9 +59,14 @@ function quantityFormatter(){
 function micros(field){
   const raw=field.value.trim();
   if(!raw&&!field.required)return null;
-  const [whole,part=""]=raw.split(".");
+  const match=/^(\d+)(?:\.(\d{1,6}))?$/.exec(raw);
+  if(!match)return NaN;
+  // Leading zeroes do not change the amount. Bound the significant dollars
+  // before converting to the exact, safe integer number of micro-units.
+  const whole=match[1].replace(/^0+/,""),part=match[2]||"";
+  if(whole.length>10)return NaN;
   const value=Number(whole+part.padEnd(6,"0"));
-  return /^\d+(\.\d{1,6})?$/.test(raw)&&Number.isSafeInteger(value)?value:NaN;
+  return Number.isSafeInteger(value)?value:NaN;
 }
 function field(parent,name,title,kind="text",initial=""){
   const wrap=node("label","",title),el=node(kind==="select"?"select":"input");
@@ -69,7 +74,7 @@ function field(parent,name,title,kind="text",initial=""){
   if(kind==="select")el.add(new Option("Choose…",""));
   else{
     el.type=kind==="number"?"number":"text";
-    el.value=initial;el.maxLength=240;
+    el.value=initial;if(kind!=="usd")el.maxLength=240;
     if(kind==="number"){el.min="0";el.max="9007199254740991";el.inputMode="numeric";}
     if(kind==="usd"){el.inputMode="decimal";el.pattern="[0-9]+([.][0-9]{1,6})?";}
   }

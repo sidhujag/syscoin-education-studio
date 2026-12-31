@@ -537,12 +537,23 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   async function inspect(id,from,top,loaded){
     if(!valid())return;
     anchor=top??offsetOf(from);
+    const entering=!box.classList.contains("kb-selected");
     resetDetail();key=id;target=from;back.hidden=false;
     const request=pick=new AbortController(),sourceVersion=loaded?loaded.sourceVersion:contact?.version();
     target?.setAttribute("aria-current","true");
     box.classList.add("kb-selected");
     detail.replaceChildren(showProgress(node("p","kb-info"),"Opening…","Still opening this record…"));
     detail.focus({preventScroll:true});
+    // A fresh selection can enlarge the short dock's header. Reveal its
+    // reader within that dock only, leaving an existing Retry position and
+    // a standalone modal unchanged.
+    if(entering&&isDocked()&&document.activeElement===detail&&box.scrollHeight>box.clientHeight){
+      const p=elementPlacement(detail);
+      if(p&&!p.full){
+        const {rect,clip}=p,delta=rect.top<clip.top?Math.floor(rect.top-clip.top):Math.ceil(rect.bottom-clip.bottom);
+        if(delta)box.scrollBy({top:delta,behavior:"instant"});
+      }
+    }
     try{
       const {item}=loaded||await get({item:id},request);
       if(!valid()||request!==pick||request.signal.aborted)return;

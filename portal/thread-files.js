@@ -539,11 +539,11 @@ export function threadFiles({root,api,name,jump}){
     if(!keep){
       dispose();scope=new AbortController();
       pages=path;next=0;older.hidden=newer.hidden=true;
-      showProgress(status,"Loading…","Still loading "+category+"…");
+      showProgress(status,"Loading…","Still loading "+category+"…",{announce:false});
     }else if(recovering){
       // A passive recovery owns this previously failed read. Do not leave
       // the old refusal displayed beside a temporarily hidden Retry.
-      showProgress(status,"Checking "+category+"…","Still checking "+category+"…");
+      showProgress(status,"Checking "+category+"…","Still checking "+category+"…",{announce:false});
     }
     const current=scope,before=path.at(-1)||0;
     busy=true;retry.hidden=true;older.disabled=newer.disabled=true;

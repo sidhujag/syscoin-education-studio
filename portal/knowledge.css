@@ -157,7 +157,9 @@
 #knowledge .kb-inline h4{font-size:14px}
 #knowledge .kb-inline .kb-source{margin-top:6px}
 #knowledge .kb-inline .kb-tally{font-size:13px}
+#knowledge .kb-pending-context{display:none}
 @container library (width < 741px){
+  #knowledge .kb-pending-context{display:block;margin-bottom:8px}
   #knowledge.kb-selected .kb-browser{display:none}
   #knowledge-list{grid-template-columns:1fr}
   #knowledge-detail{padding:18px}

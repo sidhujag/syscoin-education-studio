@@ -349,7 +349,15 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     top.setAttribute("aria-expanded","false");
     launch.classList.remove("current");
     if(focus&&returnFocus?.isConnected&&returnFocus.getClientRects().length)returnFocus.focus({preventScroll:true});
-    else if(focus)restoreFocus?.();
+    else if(focus){
+      // Rotation can retire either the inline action or its compact launcher.
+      // The chat list can also collapse while Knowledge owns focus.
+      const tools=$("chat-tools");
+      const next=returnFocus===top?tools:returnFocus===tools?top:
+        returnFocus===launch?$("rail-toggle"):null;
+      if(next&&modal.open&&session===thread()&&next.getClientRects().length)next.focus({preventScroll:true});
+      else restoreFocus?.();
+    }
     session=returnFocus=restoreFocus=null;
   }
   function undock(){
@@ -410,7 +418,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const saved={...position(from),key:item.key},opener=returnFocus,restore=restoreFocus;
     if(task(item.task_key,returnToOrigin=>{
       show(saved);
-      if(returnToOrigin&&box.open){returnFocus=opener;restoreFocus=restore;}
+      // Docking can remove the task Back button before the reader opens.
+      if(box.open&&(returnToOrigin||!returnFocus?.isConnected)){returnFocus=opener;restoreFocus=restore;}
     })){
       close(false);showChat();
     }else feedback.textContent="Finish the current action or save your thread draft to open this task.";
@@ -592,6 +601,16 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     detail.append(...parts.slice(start+rows.length));
   }
   const get=(params,controller)=>api("knowledge",null,"&"+new URLSearchParams(params),false,controller.signal);
+  function identifyPending(){
+    if(!key||!target||displayed||detail.querySelector(".kb-pending-context"))return;
+    // A narrow detail hides its originating card. Keep an already-visible
+    // collision marker with that exact pending or temporarily refused read.
+    const title=target.querySelector(":scope > strong")?.textContent,
+      mark=target.querySelector(":scope > .kb-meta > .kb-identity")?.textContent.replace(/^ · /,"");
+    if(!title||!mark)return;
+    const context=node("p","kb-meta kb-pending-context"),exact=node("bdi","",mark);
+    exact.dir="ltr";context.append(node("bdi","",title)," · ",exact);detail.prepend(context);
+  }
   async function inspect(id,from,top,loaded){
     if(!valid())return;
     anchor=top??offsetOf(from);
@@ -600,7 +619,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const request=pick=new AbortController(),sourceVersion=loaded?loaded.sourceVersion:contact?.version();
     target?.setAttribute("aria-current","true");
     box.classList.add("kb-selected");
-    detail.replaceChildren(showProgress(node("p","kb-info"),"Opening…","Still opening this record…"));
+    const progress=showProgress(node("p","kb-info"),"Opening…","Still opening this record…");
+    detail.replaceChildren(progress);
+    identifyPending();
     detail.focus({preventScroll:true});
     // A fresh selection can enlarge the short dock's header. Reveal its
     // reader within that dock only, leaving an existing Retry position and
@@ -631,7 +652,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         if(target===from)returnVisible=reveal;
         return opening;
       });
-      detail.replaceChildren(node("p","kb-info",lost?"This reference is no longer available.":"Couldn’t open this reference."),retry);
+      const info=node("p","kb-info",lost?"This reference is no longer available.":"Couldn’t open this reference.");
+      if(lost)detail.replaceChildren(info,retry);
+      else progress.replaceWith(info,retry);
     }
   }
   function card(item,page){
@@ -667,7 +690,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         if(mode==="source")openingFocus?.addEventListener("blur",abandon,{once:true,signal:request.signal});
         activeRow={control,inline,mode};
         if(mode==="evidence"||mode==="source")control.setAttribute("aria-expanded","true");
-        showProgress(inline,"Opening…","Still opening…");
+        showProgress(inline,"Opening…","Still opening…",{announce:false});
         inline.scrollIntoView({block:"nearest"});
         try{
           const {item:current}=await get({item:item.key},request);
@@ -753,7 +776,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const initial=append?before:saved?.path?.[0];
     if(initial)params.before=initial;
     const oldKey=key;
-    more.hidden=true;showProgress(status,"Searching…","Still searching…",{updateSlow:update=>{
+    more.hidden=true;showProgress(status,"Searching…","Still searching…",{announce:false,updateSlow:update=>{
       // Record pending reader motion before the delayed label changes.
       // WebKit may synchronously move its anchor when the label reflows.
       observe();update();
@@ -901,6 +924,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         elementPlacement(status)?.full&&!retained;
       first.hidden=!cursors[0];
       list.append(...rows);distinguishCards();
+      // A page requested before opening a result can reveal a new duplicate.
+      if(append)identifyPending();
       const cards=rows.map(row=>row.querySelector("[data-item]"));
       more.hidden=!before;
       summary(data.total??list.childElementCount,data.disputed??list.querySelectorAll(".contested").length);

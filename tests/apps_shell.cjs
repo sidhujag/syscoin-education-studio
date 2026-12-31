@@ -55,7 +55,7 @@ async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=tr
     history[7].body="Shared an app result.";
     history[7].app_card={...card,event:8,summary:"Earlier vote"};
   }
-  const receipts=new Map(),state={};
+  const receipts=new Map(),state={people:[human]};
   async function application(body){
     requests.push(body);
     if(state.hook){const result=await state.hook(body);if(result)return result;}
@@ -107,7 +107,7 @@ async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=tr
       case "messages":json={member,items:history,media_previews:previews};break;
       case "channel-list":json={...human,channels,members,tasks:[]};break;
       case "channel-read":case "conversation":
-        json={thread:"group:8",group:{...channel,members:["eng"],people:[human]},names:{[human.id]:human.name},
+        json={thread:"group:8",group:{...channel,members:["eng"],people:state.people},names:{[human.id]:human.name},
           ...(root?{root:history.find(m=>m.id===root),items:[]}:!paged?{items:history}:
             u.searchParams.has("before")?{items:history.slice(0,15)}:{items:history.slice(15),before:16})};
         break;
@@ -1534,6 +1534,54 @@ test("Apps inputs · definite refusal with an optional preset "+(clear?"cleared"
   assert.deepEqual(sent,[clear?{}:{build:"Monday"}]);
 });
 
+for(const [status,pending] of [[403,false],[503,false],["withheld",false],[503,true]])
+test("Saved receipt · late Unpin respects "+status+(pending?" during Retry":" before Retry"),async t=>{
+  const {p,app,tool,card,state,writes,dm}=await mount(t);
+  app.pinned=true;
+  for(const key of ["choice","choices","counts"])delete card[key];
+  Object.assign(card,{mode:"snapshot",summary:"Posted checks",data:{checks:24}});
+  const id="11111111-1111-4111-8111-111111111111";
+  const item={app:app.id,revision:app.revision,tool:tool.name,version:tool.version,request_id:id,
+    state:"succeeded",summary:"Build checked",updated:1800000000,present:true,data:{observation:"Build 1"}};
+  const save=Promise.withResolvers(),answer=Promise.withResolvers(),reads=[],saves=[];
+  t.after(()=>{save.resolve();answer.resolve();});
+  state.hook=d=>d.action==="results"?{items:[item],next:null}:null;
+  await p.route("**/api/studio?op=apps",async route=>{
+    const d=route.request().postDataJSON();
+    if(d.action==="preferences"){
+      saves.push(d);await save.promise;app.pinned=d.pinned;
+      return route.fulfill({json:{item:app}});
+    }
+    if(d.action!=="receipt")return route.fallback();
+    if(reads.push(d.request_id)===1)return route.fulfill(status==="withheld"?
+      {json:{item:{...item,state:"withheld",present:false,data:null}}}:{status,json:{error:"Unavailable"}});
+    await answer.promise;return route.fulfill({json:{item}});
+  });
+  const panel=p.locator(".apps-host[open]"),retry=button(panel,status==="withheld"?"Check receipt":"Try again");
+  await dm();await p.locator("#send .apps-add").press("Enter");
+  await p.locator(".apps-chooser .apps-result").first().waitFor();
+  await p.locator(".apps-chooser .apps-shared").press("Enter");
+  await panel.locator('.ap-row[data-return-key="'+card.event+'"]').press("Enter");
+  await button(panel,"Open app privately").press("Enter");
+  await button(panel,"Unpin app").press("Enter");
+  await panel.locator(".ap-top .ap-setting-status").filter({hasText:/Saving/}).waitFor();
+  await button(panel,"My results").press("Enter");
+  await panel.locator('.ap-row[data-return-key="'+id+'"]').press("Enter");
+  await retry.waitFor();assert.deepEqual(reads,[id]);
+  if(pending){
+    const next=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action==="receipt");
+    await retry.press("Enter");await next;
+  }
+  const reader=pending?button(panel,"Back"):retry;
+  await reader.focus();const original=await reader.elementHandle();
+  save.resolve();await button(panel,"Pin app").waitFor();
+  assert.ok(await original.evaluate(e=>e.isConnected&&e===document.activeElement));
+  assert.deepEqual(reads,pending?[id,id]:[id]);
+  if(!pending)await p.keyboard.press("Enter");
+  answer.resolve();await panel.getByText("Build 1",{exact:true}).waitFor();
+  assert.deepEqual(reads,[id,id]);assert.equal(saves.length,1);assert.deepEqual(writes,[]);
+});
+
 test("Apps inputs · a recovered receipt releases only its own exit warning",async t=>{
   const {p,state,requests,writes}=await mount(t),warnings=[];
   const open=async()=>{
@@ -2790,8 +2838,34 @@ test("A current, archived and threaded room all count the owner and keep meaning
   await shot(p,"owner-room");
   await chooseMessageAction(row,"Reply in thread");
   const root=p.locator(".discussion-list .discussion-root");
-  assert.equal(await root.locator(".message-head small").innerText(),"Human");
+  assert.equal(await root.locator(".message-head small:not(.discussion-identity)").innerText(),"Human");
+  assert.equal(await root.locator(".message-head .discussion-identity").innerText(),"Message #39");
   assert.doesNotMatch(await root.innerText(),/Human participant:/);
+  assert.deepEqual(writes,[]);
+});
+
+test("Archived discussion preserves a former participant's name, time and exact root",async t=>{
+  const {p,dm,history,channel,human,state,writes}=await mount(t);
+  await dm();
+  // Archive retires the invitation and projected app card. Owner history still resolves the author.
+  delete state.people;
+  channel.status={archived:true,restore_required:true,checkpoint:"shown"};
+  const post=history.at(-1);
+  delete post.app_card;
+  Object.assign(post,{kind:"group",member_id:human.id,subject:"Human participant: "+human.name});
+  await p.locator('#chat-rail [data-thread="group:8"]').click();
+  const row=p.locator('#messages [data-message="39"]');
+  await row.locator(".message-more").waitFor();
+  assert.equal(await p.innerText("#sector"),"2 members · Archived");
+  await chooseMessageAction(row,"Reply in thread");
+  const root=p.locator('.discussion-list .discussion-root[data-message="39"]');
+  const byline=root.locator(".message-byline");
+  assert.equal(await byline.locator("strong").innerText(),human.name);
+  assert.equal(await byline.locator("time").getAttribute("datetime"),new Date(post.created_at*1000).toISOString());
+  assert.equal(await byline.locator("small:not(.discussion-identity)").innerText(),"Human");
+  assert.equal(await byline.locator(".discussion-identity").innerText(),"Message #39");
+  assert.equal(await root.locator(".ap-card").count(),0);
+  assert.equal(await root.locator(".bubble").innerText(),post.body);
   assert.deepEqual(writes,[]);
 });
 
@@ -5637,6 +5711,94 @@ test("App settings · pending access update preserves reading position · "+mode
   assert.ok(!requests.some(b=>["call","share","vote","respond","preferences"].includes(b.action)));
 });
 
+for(const pinned of [false,true])for(const reply of ["confirmed","lost","refused"])
+test("Shared snapshot · overlapping "+(pinned?"Unpin":"Pin")+" · "+reply,async t=>{
+  const {p,app,card,history,state,dm,writes}=await mount(t,{width:320,height:740});
+  Object.assign(app,{pinned,preference_stamp:"reviewed"});
+  for(const key of ["choice","choices","counts"])delete card[key];
+  Object.assign(card,{mode:"snapshot",summary:"Build passed.",data:{checks:24}});
+  const earlier=history.at(-3);
+  Object.assign(earlier,{body:history.at(-1).body,app_card:{...card,event:earlier.id,stamp:"earlier"}});
+  const saves=[],save=Promise.withResolvers(),old=Promise.withResolvers();
+  t.after(()=>{save.resolve();old.resolve();});
+  await dm();await p.locator("#send .apps-add").press("Enter");
+  await p.locator(".apps-chooser .apps-result").first().waitFor();
+  await p.locator(".apps-chooser .apps-shared").press("Enter");
+  const panel=p.locator(".apps-host"),row=id=>panel.locator('.ap-row[data-return-key="'+id+'"]');
+  const command=on=>on?"Unpin app":"Pin app";
+  await row(card.event).press("Enter");
+  await p.route("**/api/studio?op=apps",async route=>{
+    const d=route.request().postDataJSON();
+    if(d.action!=="preferences")return route.fallback();
+    saves.push(d);await save.promise;
+    if(reply!=="refused")app.pinned=d.pinned;
+    return route.fulfill(reply==="confirmed"?{json:{item:app}}:{status:503,json:{error:"Reply unavailable."}});
+  });
+  await button(panel,command(pinned)).press("Enter");
+  await panel.locator(".ap-top .ap-setting-status").filter({hasText:/Saving/}).waitFor();
+  await button(panel,"Back").click();await row(earlier.id).waitFor();
+
+  // Capture the next post's first catalog before the save. Return it last.
+  const page=structuredClone({items:[app],pins:pinned?[app]:[],next:null});
+  state.hook=async d=>{
+    if(d.action!=="catalog"||d.query!==app.id)return;
+    state.hook=null;await old.promise;return page;
+  };
+  const catalog=r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action==="catalog";
+  const start=p.waitForRequest(r=>catalog(r)&&r.postDataJSON().query===app.id);
+  await row(earlier.id).press("Enter");await start;
+  const expected=reply==="refused"?pinned:!pinned;
+  const fresh=p.waitForResponse(r=>catalog(r.request()));save.resolve();
+  assert.deepEqual((await (await fresh).json()).pins.map(item=>item.id),expected?[app.id]:[]);
+  old.resolve();
+  const pin=panel.locator(".ap-top .ap-pin:enabled");await pin.waitFor();
+  assert.equal(await pin.getAttribute("aria-label"),command(expected));
+  assert.equal(await panel.locator('[data-app-full="true"][data-app-event="'+earlier.id+'"]').count(),1);
+  assert.deepEqual(saves,[{action:"preferences",app:app.id,revision:app.revision,preference_stamp:app.preference_stamp,pinned:!pinned}]);
+  assert.deepEqual(writes,[]);
+});
+
+for(const [width,pinned] of [[320,false],[1180,true]])for(const saved of [true,false])
+test("Shared snapshot · lost "+(pinned?"Unpin":"Pin")+" reply · "+(saved?"saved":"retry")+" · "+width,async t=>{
+  const {p,app,card,dm,requests,writes}=await mount(t,{width,height:740});
+  Object.assign(app,{pinned,preference_stamp:"reviewed"});
+  for(const key of ["choice","choices","counts"])delete card[key];
+  Object.assign(card,{mode:"snapshot",summary:"Build passed.",data:{checks:24}});
+  await dm();await p.locator("#send .apps-add").press("Enter");
+  await p.locator(".apps-chooser .apps-result").first().waitFor();
+  await p.locator(".apps-chooser .apps-shared").press("Enter");
+  const panel=p.locator(".apps-host"),note=panel.locator(".ap-top .ap-setting-status");
+  await panel.locator('.ap-row[data-return-key="'+card.event+'"]').press("Enter");
+  const saves=[],release=Promise.withResolvers();t.after(()=>release.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="preferences")return route.fallback();
+    if(saves.push(body)===1){
+      await release.promise;
+      if(saved)app.pinned=body.pinned;
+      return route.fulfill({status:503,json:{error:"Reply unavailable."}});
+    }
+    app.pinned=body.pinned;
+    return route.fulfill({json:{item:app}});
+  });
+  const command=on=>on?"Unpin app":"Pin app";
+  await button(panel,command(pinned)).press("Enter");await note.filter({hasText:/Saving/}).waitFor();
+  const read=p.waitForResponse(r=>r.url().endsWith("?op=apps")&&r.request().postDataJSON().action==="catalog");
+  release.resolve();await (await read).finished();
+  // Check before a workspace revision can reopen the detail or move focus.
+  const ready=panel.locator(".ap-top .ap-pin:enabled:focus");
+  await ready.waitFor();assert.equal(saves.length,1);
+  assert.equal(await ready.getAttribute("aria-label"),command(saved?!pinned:pinned));
+  if(saved)assert.equal(await note.count(),0);
+  else assert.match(await note.textContent(),/Couldn’t load/);
+  await p.keyboard.press("Space");
+  await button(panel,command(saved?pinned:!pinned)).and(ready).waitFor();
+  assert.deepEqual(saves,[!pinned,saved?pinned:!pinned].map(value=>({
+    action:"preferences",app:app.id,revision:app.revision,preference_stamp:app.preference_stamp,pinned:value
+  })));
+  assert.ok(requests.every(d=>d.action==="shared"||d.action==="catalog"));assert.deepEqual(writes,[]);
+});
+
 for(const [role,width] of [["owner",320],["participant",1180]])
 for(const [field,action,after,result,key="Enter"] of [
   ["pinned","Pin app","Unpin app","saved"],
@@ -7537,4 +7699,88 @@ test("Apps dock · native logical chat seam and roundtrip "+role+" "+dir,async t
   assert.ok(await exact.evaluate(el=>el.isConnected));await check();
   assert.equal(await draft.inputValue(),"Keep this exact draft");assert.deepEqual(await draft.evaluate(e=>[e.selectionStart,e.selectionEnd]),[2,8]);
   assert.equal(requests.length,beforeRequests);assert.deepEqual(writes,[]);
+});
+
+// A trusted keyboard press in progress belongs to an unchanged pinned
+// shortcut even when its sibling's catalog ordering changes. Intercept
+// only the final click locally; no App/provider action is requested.
+for(const width of [320,1180])for(const mode of ["reorder","stationary"])
+test("Pinned Apps · exact held shortcut through sibling catalog redraw "+width+" "+mode,async t=>{
+ const {p,app,channel,state,requests,writes}=await mount(t,{width,height:640});
+ app.pinned=true;const second={...app,id:"second",name:"Another app"};let items=[second,app];
+ state.hook=d=>d.action==="catalog"?{items,pins:items,next:null}:null;
+ await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+ const nav=p.locator("#nav .apps-nav"),pin=nav.locator('.apps-pin[data-app="lab"]');await button(p,"Find & apps").focus();await nextAction(p);await nextAction(p);
+ assert.ok(await pin.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const handle=await pin.elementHandle();
+ await p.evaluate(()=>{window.heldShortcutClicks=[];document.addEventListener("click",e=>{const pin=e.target.closest("#nav .apps-pin");if(pin&&e.isTrusted){heldShortcutClicks.push(pin.dataset.app);e.preventDefault();e.stopImmediatePropagation();}},true);});
+ await p.keyboard.down("Space");
+ const held=await pin.evaluate(e=>({active:e.matches(":active"),focus:e===document.activeElement}));
+ assert.ok(held.active&&held.focus,JSON.stringify(held));
+ items=mode==="reorder"?[app,{...second,name:"Another revised app"}]:[{...second,name:"Another revised app"},app];
+ const response=p.waitForResponse(r=>r.url().includes("op=snapshot"));channel.app_revision++;
+ await p.clock.fastForward(6500);await response;
+ await p.waitForFunction(([first,second])=>{const rows=document.querySelectorAll("#nav .apps-pin");return rows[0]?.dataset.app===first&&rows[1]?.dataset.app===second&&[...rows].some(r=>r.textContent==="Another revised app");},items.map(x=>x.id));
+ const after=await pin.evaluate((e,old)=>({same:e===old,connected:old.isConnected,active:e.matches(":active"),focus:e===document.activeElement}),handle);
+ await p.keyboard.up("Space");await p.clock.runFor(34);
+ const clicks=await p.evaluate(()=>heldShortcutClicks);
+ console.log("PASS154_PIN_HELD",JSON.stringify({width,mode,held,after,clicks}));
+ assert.ok(after.same&&after.connected&&after.focus,JSON.stringify(after));
+ assert.deepEqual(clicks,["lab"]);
+ assert.ok(!requests.some(r=>["call","share","vote","respond"].includes(r.action)));assert.deepEqual(writes,[]);
+});
+
+// The same exact current native shortcut owns the press. The local
+// capture observer runs after the target's normal destination guard and
+// before the App onclick; no actual App or provider action is invoked.
+for(const width of [320,1180])for(const driver of ["Space","pointer"])for(const mode of ["unchanged","renamed","provider changed","changed then returned","removed"])
+test("Pinned Apps · own destination native press "+[width,driver,mode].join(" "),async t=>{
+ const {p,app,channel,state,requests,writes}=await mount(t,{width,height:640});
+ app.pinned=true;const second={...app,id:"second",name:"Another app"};let items=[second,app];
+ state.hook=d=>d.action==="catalog"?{items,pins:items,next:null}:null;
+ await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+ const nav=p.locator("#nav .apps-nav"),pin=nav.locator('.apps-pin[data-app="lab"]');
+ await button(p,"Find & apps").focus();await nextAction(p);await nextAction(p);
+ assert.ok(await pin.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const handle=await pin.elementHandle();
+ await pin.evaluate(el=>{
+   window.ownPinTrace={clicks:[],downs:[],others:[]};
+   document.addEventListener("click",e=>{const other=e.target.closest("#nav .apps-pin");if(e.isTrusted&&other&&other!==el){ownPinTrace.others.push(other.dataset.app);e.preventDefault();e.stopImmediatePropagation();}},true);
+   el.addEventListener("pointerdown",e=>{if(e.isTrusted)ownPinTrace.downs.push({primary:e.isPrimary,button:e.button});},true);
+   el.addEventListener("click",e=>{if(e.isTrusted){ownPinTrace.clicks.push({id:el.dataset.app,name:el.textContent,title:el.title,detail:e.detail});e.preventDefault();e.stopImmediatePropagation();}},true);
+ });
+ const box=await pin.boundingBox(),point={x:box.x+box.width/2,y:box.y+box.height/2};
+ assert.ok(await pin.evaluate((e,p)=>e.contains(document.elementFromPoint(p.x,p.y)),point));
+ if(driver==="Space")await p.keyboard.down("Space");else{await p.mouse.move(point.x,point.y);await p.mouse.down();}
+ const before=await pin.evaluate(e=>({active:e.matches(":active"),focus:e===document.activeElement,name:e.textContent,title:e.title}));
+ assert.ok(before.active&&(driver==="pointer"||before.focus),JSON.stringify(before));
+ if(driver==="pointer")assert.deepEqual(await p.evaluate(()=>ownPinTrace.downs),[{primary:true,button:0}]);
+ async function update(next,step){
+   // Change the sibling catalog metadata without changing its visible width.
+   // The same physical pointer must continue to hit the exact current pin.
+   const sibling={...second,provider:"Sibling service "+step,revision:"s"+step};
+   items=next?[sibling,next]:[sibling];
+   const response=p.waitForResponse(r=>r.url().includes("op=snapshot"));channel.app_revision++;
+   await p.clock.fastForward(6500);await (await response).finished();
+   await p.waitForFunction(names=>{const rows=document.querySelectorAll("#nav .apps-pin");return rows.length===names.length&&[...rows].every((r,i)=>r.dataset.app===names[i].id&&r.textContent===names[i].name&&r.title.includes(names[i].provider));},items.map(({id,name,provider})=>({id,name,provider})));
+ }
+ const changed={...app,name:"Build review",revision:"r2"};
+ await update(mode==="removed"?null:mode==="provider changed"?{...app,provider:"Other Lab",revision:"r2"}:mode==="renamed"||mode==="changed then returned"?changed:app,1);
+ if(mode==="changed then returned")await update(app,2);
+ const observed=await handle.evaluate((e,point)=>({connected:e.isConnected,active:e.matches(":active"),focus:e===document.activeElement,
+   name:e.textContent,title:e.title,rect:e.getBoundingClientRect().toJSON(),hit:e.contains(document.elementFromPoint(point.x,point.y)),hitId:document.elementFromPoint(point.x,point.y)?.closest(".apps-pin")?.dataset.app||null}),point);
+ if(driver==="pointer"&&mode!=="removed")assert.ok(observed.connected&&observed.hit,JSON.stringify({width,driver,mode,point,observed}));
+ if(driver==="Space")await p.keyboard.up("Space");else await p.mouse.up();
+ await p.clock.runFor(34);
+ const trace=await p.evaluate(()=>ownPinTrace),clicks=trace.clicks;
+ assert.deepEqual(trace.others,[]);
+ console.log("PIN_NATIVE_OWN_DESTINATION",JSON.stringify({width,driver,mode,before,observed,clicks}));
+ if(mode==="unchanged"){
+   assert.ok(observed.connected&&observed.active&&(driver==="pointer"?observed.hit:observed.focus),JSON.stringify(observed));
+   assert.equal(clicks.length,1);assert.equal(clicks[0].id,"lab");assert.equal(clicks[0].name,before.name);assert.equal(clicks[0].title,before.title);assert.equal(clicks[0].detail===0,driver==="Space");
+ }else{
+   if(mode==="removed")assert.equal(observed.connected,false);
+   assert.deepEqual(clicks,[],"A changed/removed current destination cannot consume an old press, even if it returns");
+ }
+ assert.ok(!requests.some(r=>["call","share","vote","respond"].includes(r.action)));assert.deepEqual(writes,[]);
 });

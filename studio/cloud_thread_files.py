@@ -14,7 +14,8 @@ _PAGE = 16
 # boundaries: East Asian prose may place a URL directly after a word.
 # Include the BOM (FEFF), which the portal treats as whitespace.
 _URL = re.compile(r'(?<![A-Za-z0-9_+.-])(?ai:https?)://[^\s\ufeff<>"\x60]+')
-_OPEN = {")": "(", "]": "[", "}": "{"}
+_OPEN = {")": "(", "]": "[", "}": "{",
+         "）": "（", "］": "［", "｝": "｛", "】": "【", "」": "「", "』": "『", "》": "《", "〉": "〈"}
 
 
 def _links(body):

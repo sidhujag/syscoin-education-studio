@@ -2584,7 +2584,8 @@ export function createApps(host){
         return host.api({action:"tools",...identity(a),query:v.query||"",cursor});
       },
       item:tool=>{
-        const entry=row(tool.title||label(tool.name),tool.description,()=>push({kind:"tool",title:a.name,app:a,tool}));
+        const entry=row(tool.title||label(tool.name),tool.description,()=>push({kind:"tool",title:a.name,app:a,tool,
+          operationIdentity:!!entry.querySelector(".ap-operation-key")}));
         if(a.native)entry.querySelector(".ap-copy").prepend(node("span","ap-effect",line(
           tool.effect==="change"?"Change":tool.effect==="read"?"Private view":"Check access",
           tool.fresh?"Recent sign-in":"")));
@@ -2718,6 +2719,12 @@ export function createApps(host){
     const draft=draftFor(app,key,choice,invite),formId=draft.id;
     const note=status(),{form,run,actions}=review?changeReview(app,item,review,submit,back,retry,choice):
       draftForm(app,item,draft,submit,choice);
+    // Preserve the exact operation key that distinguished this chooser row
+    // in the current form or its review, using the validated description.
+    if(view.operationIdentity){
+      const mark=node("bdi","ap-kind ap-operation-key",item.name);
+      mark.dir="ltr";form.querySelector(".ap-title")?.after(mark);
+    }
     const action=run?.textContent;
     if(!review)current().hasInputs=!!form.querySelector("input,select,textarea");
     async function submit(args,run){
@@ -2735,7 +2742,7 @@ export function createApps(host){
         if(!live(token)||calls.has(key))return;
       }
       if(change&&!review){
-        push({kind:"tool",title:"Review change",app,tool,review:args,choice});return;
+        push({kind:"tool",title:"Review change",app,tool,review:args,choice,operationIdentity:view.operationIdentity});return;
       }
       const body=retry?.again.body||{action:"call",...identity(app),tool:item.name,version:item.version,
         ...formRef(invite),arguments:args,request_id:id()};

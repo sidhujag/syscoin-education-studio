@@ -878,6 +878,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     }
     if(data.outputs?.length||page.outputs?.length){
       sectionHeading(box,"outputs","Submissions");
+      const sourceRows=[];
       for(const out of data.outputs){
         const post=node("article","task-update");
         if(Number.isSafeInteger(out.id)&&Number.isSafeInteger(out.version))outputKeys.set(post,JSON.stringify([out.id,out.version]));
@@ -889,11 +890,24 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
           // Same text or URL on a different output isn't the same source.
           if(sourceLink){
             sourceLink.dataset.workControl="detail:source:"+JSON.stringify([out.id,out.version,out.source]);
-            if(outputKeys.has(post)&&out.id>0&&out.version>0)sourceLink.ariaLabel="Submission #"+out.id+" · v"+out.version+" · "+sourceLink.textContent;
+            if(outputKeys.has(post)&&out.id>0&&out.version>0){
+              const exact="Submission #"+out.id+" · v"+out.version;
+              sourceLink.ariaLabel=exact+" · "+sourceLink.textContent;
+              sourceRows.push({id:outputKeys.get(post),exact,sourceLink,
+                parts:[out.title,out.name,"v"+out.version,out.body,assessment,operatorGroupEvidence(out.checks,out.uses),sourceLink.textContent]});
+            }
           }
           post.append(sourceLink||node("small","","Source · "+out.source));
         }
         box.append(post);
+      }
+      // The displayed source host and submission caption can match while
+      // the exact links belong to different artifacts. Keep only those
+      // otherwise indistinguishable links visibly identified.
+      const marks=identitySuffixes(sourceRows,row=>row.parts.join(" "),row=>row.exact);
+      for(const row of sourceRows)if(marks.has(row.id)){
+        const marker=node("bdi","",marks.get(row.id));marker.dir="ltr";
+        row.sourceLink.append(" · ",marker);
       }
       paginator(box,"outputs",data.outputs_before);
     }
@@ -931,7 +945,9 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       warning.textContent=message||"";
       warning.hidden=!message;
     },"open:"+m.thread+":"+m.id,"task-open");
-    if(team)row.append(node("strong","task-kicker","Linked message #"+m.id));
+    const linked="Linked message #"+m.id;
+    row.append(node("strong","task-kicker",linked));
+    if(!team)open.ariaDescription=linked;
     row.append(open);
     box.append(row);
     box.append(warning);

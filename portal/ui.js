@@ -857,6 +857,8 @@ export function identitySuffixes(items,nameOf,identityOf,{initial=new Map(),rese
 // and decomposed script text can be meaningful. Omit only a wholly blank
 // visual name when an exact identity is available beside it.
 export const authoredDisplayName=text=>visibleName(text)?text:"";
+// Reserved angle brackets make an exact authored department key readable.
+export const departmentKeyMark=key=>"<"+JSON.stringify(key).replace(/[^\x20-\x7e]/gu,c=>"\\u{"+c.codePointAt(0).toString(16)+"}")+">";
 // A selector after a non-emoji base can hide its letter in WebKit.
 // Keep the shaping run intact and ignore only unsupported VS16 here.
 // Never apply this projection to a draft, mention binding or lookup.

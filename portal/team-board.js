@@ -1,6 +1,6 @@
 // One current projection. The owner task reader and decision prompt retain
 // authority over exact evidence, conversations and any subsequent action.
-import {$,button,countLabel,departmentName,evidenceLabels,operatorGroupEvidence,elementPlacement,identitySuffixes,line,localTimestamp,memberDisplayName,node,pathIcon,showProgress,taskLabel,visibleName,watchReaderScroll} from "./ui.js";
+import {$,button,countLabel,departmentName,departmentKeyMark,evidenceLabels,operatorGroupEvidence,elementPlacement,identitySuffixes,line,localTimestamp,memberDisplayName,node,pathIcon,showProgress,taskLabel,visibleName,watchReaderScroll} from "./ui.js";
 
 const lanes={
   ready:["Ready","M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z"],
@@ -36,7 +36,7 @@ function departmentTitles(sectors){
   const root=departmentName("studio")+" <studio>";
   const authored=sectors.filter(id=>id!=="studio").sort().map(id=>({id}));
   const label=(item,mark)=>mark?item.id+" "+mark:item.id;
-  const exact=item=>"<"+JSON.stringify(item.id).replace(/[^\x20-\x7e]/gu,c=>"\\u{"+c.codePointAt(0).toString(16)+"}")+">";
+  const exact=item=>departmentKeyMark(item.id);
   const initial=new Map(authored.filter(item=>visibleName(item.id)!==item.id).map(item=>[item.id,exact(item)]));
   const marks=identitySuffixes(authored,item=>item.id,exact,{
     initial,reserved:sectors.includes("studio")?[["studio",root]]:[],

@@ -1,7 +1,9 @@
-import { $, node, text, memberDisplayName, citation, showProgress, evidenceLabel, releaseUsage, inReview, reviewProgress, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog, identitySuffixes, trimUnicodeWhitespace, selectedChildRange } from "./ui.js";
+import { $, node, text, memberDisplayName, authoredDisplayName, citation, showProgress, evidenceLabel, releaseUsage, inReview, reviewProgress, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog, identitySuffixes, trimUnicodeWhitespace, selectedChildRange } from "./ui.js";
 
 const kinds=[["","All"],["tool","Tools & skills"],["writing","Notes"],["guide","Guides"]];
 const kindName={method:"Note",tool:"Tool",note:"Note",guide:"Guide"};
+// Only the rendered title changes; the guide key and authored title remain exact.
+const visibleGuideTitle=item=>item.kind==="guide"?authoredDisplayName(item.title)||kindName.guide:item.title;
 const results={pass:"Check passed",fail:"Check failed",used:"Reused",stopped:"Stopped using",rejected:"Rejected"};
 const canCite=item=>!inReview(item)&&item.citation!=="";
 
@@ -226,7 +228,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     }
     if(!item){b.closest(".kb-entry")?.remove();distinguishCards();return;}
     b.dataset.status=item.status;
-    const content=[badge(item),node("strong","",item.title),node("span","kb-summary",item.summary),facts(item,item.release&&line(revision(item),releaseUsage(item)))];
+    const content=[badge(item),node("strong","",visibleGuideTitle(item)),node("span","kb-summary",item.summary),facts(item,item.release&&line(revision(item),releaseUsage(item)))];
     // A summary is clamped to three lines, so hidden authored tails
     // cannot reliably distinguish otherwise matching reference labels.
     const parts=content.filter(el=>!el.classList.contains("kb-summary")).map(el=>el.textContent),prior=cardLabels.get(b);
@@ -330,14 +332,15 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(document.activeElement===search&&!elementPlacement(search)?.full)
       search.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
   }
+  function focusSearch(){
+    search.focus({preventScroll:true});
+    revealSearch();
+  }
   function toResults(keyboard=false){
     const reveal=keyboard&&returnVisible&&innerWidth>=860;
     resetDetail();
     const y=offsetOf(target);
-    if(y===undefined){
-      search.focus({preventScroll:true});revealSearch();
-      return;
-    }
+    if(y===undefined)return focusSearch();
     target.focus({preventScroll:true});
     const anchored=Number.isFinite(anchor)&&anchor<scroll.clientHeight&&anchor+target.offsetHeight>0;
     if(anchored)scroll.scrollTop+=y-anchor;
@@ -422,7 +425,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   function draw(item,sourceVersion){
     const previous=displayed;
     displayed=item;
-    const title=node("h3","",item.title),intro=node("div","kb-intro");
+    const title=node("h3","",visibleGuideTitle(item)),intro=node("div","kb-intro");
     const version=item.scope==="Public guide"?"Version "+(item.version||"unknown"):revision(item);
     intro.append(badge(item),title,facts(item),node("small","kb-meta",line(item.scope,version,item.release||item.key)));
     const actions=node("div","kb-actions"),feedback=node("small","kb-feedback");
@@ -844,7 +847,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
           // WebKit lays out the new rows. Keep the reader's chosen offsets.
           next.focus({preventScroll:true});
           restore(retained);
-        }else resultFocus.focus(next);
+        }else if(next===search)focusSearch();
+        else resultFocus.focus(next);
       }else if(revealStatus&&readingStatus&&!elementPlacement(status)?.full)
         status.scrollIntoView({block:"nearest",behavior:"instant"});
       resultFocus.loaded(request);

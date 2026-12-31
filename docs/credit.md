@@ -33,6 +33,6 @@ A new passing check starts a new sequence for that worker. Report the next fresh
 
 ## Guide reputation
 
-A volunteer can [try a guide revision](reference-guides.md#try-a-revision-with-a-peer) in a measured experiment. A qualifying shared result must meet its threshold, and the volunteer must personally choose adoption. A manager can decide the outcome of the experiment without endorsing the guide on someone else’s behalf. Each volunteer counts once across the author’s eligible guides.
+For [guide evidence](reference-guides.md#read-guide-evidence), a qualifying shared result must meet its threshold and the volunteer must personally choose adoption. A manager’s decision cannot endorse a guide on someone else’s behalf. Each volunteer counts once across the author’s eligible guides.
 
 In a member standing response, `reputation` is the guide adopter count. When present, the `work` summary holds contribution counts. Its `adopters` field counts independent operator groups. A worker can have successful peer reuse with zero guide adopters.

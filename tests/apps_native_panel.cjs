@@ -2515,17 +2515,24 @@ for(const width of [320,1180])test("Native member references · selected duplica
      const r=e.getBoundingClientRect(),text=e.firstChild,range=document.createRange();range.selectNodeContents(text);
      return {all:[...range.getClientRects()].every(x=>x.left>=r.left-1&&x.right<=r.right+1),width:e.clientWidth,scroll:e.scrollWidth};
    });
+   const relation=await input.evaluate(el=>document.getElementById(el.getAttribute("aria-describedby"))?.textContent);
+   const statusSnapshot=await status.ariaSnapshot(),engine=p.context().browser().browserType().name();
    let native;
-   const cdp=await p.context().newCDPSession(p);const {root}=await cdp.send("DOM.getDocument");
-   const {nodeId}=await cdp.send("DOM.querySelector",{nodeId:root.nodeId,selector:'input[role="combobox"]'});
-   const {nodes}=await cdp.send("Accessibility.getPartialAXTree",{nodeId,fetchRelatives:false});
-   native=nodes[0].description?.value;await cdp.detach();
-   observed.push({id,summary,geometry,wrap,native});
+   // Chromium can inspect the computed native accessible description via
+   // CDP; WebKit exposes the actual visible status and its exact relation.
+   if(engine==="chromium"){
+     const cdp=await p.context().newCDPSession(p);const {root}=await cdp.send("DOM.getDocument");
+     const {nodeId}=await cdp.send("DOM.querySelector",{nodeId:root.nodeId,selector:'input[role="combobox"]'});
+     const {nodes}=await cdp.send("Accessibility.getPartialAXTree",{nodeId,fetchRelatives:false});
+     native=nodes[0].description?.value;await cdp.detach();
+   }else assert.equal(engine,"webkit");
+   observed.push({id,summary,geometry,wrap,native,relation,statusSnapshot,engine});
  }
  console.log("SELECTED_MEMBER_DESTINATION",JSON.stringify({width,observed}));
  assert.deepEqual(await calls(p,"call"),[]);
  for(const row of observed){
-   assert.ok(row.summary.includes(row.id)&&row.native?.includes(row.id));
+   assert.ok(row.summary.includes(row.id)&&row.relation===row.summary&&row.statusSnapshot.includes(row.id));
+   if(row.engine==="chromium")assert.ok(row.native?.includes(row.id));
    assert.ok(row.wrap.all&&row.wrap.scroll<=row.wrap.width+1);
    if(width===320)assert.ok(row.geometry.text>row.geometry.field);
  }

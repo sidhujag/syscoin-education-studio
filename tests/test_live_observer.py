@@ -97,6 +97,181 @@ class EndedObserver(IsolatedAsyncioTestCase):
             rows=db.execute("SELECT role,body FROM agent_private_captions ORDER BY rowid")
             self.assertEqual(list(map(tuple,rows)),[("user","Question"),("draft","Answer")])
 
+    async def test_own_activity_distinguishes_current_open_receipt_from_work_and_settlement(self):
+        from studio import agent_context,agent_local,agent_models,agent_notepad,agent_recall
+        for method in ("socket.socket.connect","socket.getaddrinfo"):
+            self.enterContext(patch(method,side_effect=AssertionError("Offline only.")))
+        route="llama:synthetic-ordinary"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=5,payer="ordinary")
+            agent_notepad.write(db,self.agent.actor,dict(text="Healthy separate working note."),now=agent_local.now())
+        self.agent.prefer(route)
+        def current(now=None):
+            with self.agent.store() as db:
+                return agent_context.self_status(db,self.agent.actor,now if now is not None else agent_local.now())
+        def receipt(channel): return dict(channel=channel,state="open")
+        self.assertTrue(self.grant.current())
+        self.assertEqual(current(),dict(source="actor_local_activity",status="idle",
+                                        local_live_session=receipt("Studio call")))
+        self.assertNotIn("local_live_session",current(self.grant._record["expires"]))
+        with self.agent.store() as db:
+            self.assertIsNone(agent_context.self_status(db,"another-actor",agent_local.now()))
+        relay=agent_live_sdk._Relay(self.grant,None,None,set(),"s1")
+        def status(instructions):
+            return json.JSONDecoder().raw_decode(instructions.split("Current own local activity: ",1)[1])[0]
+        _,_,admit=relay._renderer_context("",set())
+        rendered,_=admit()
+        self.assertEqual(status(rendered)["local_live_session"],receipt("Studio call"))
+        seen=[]
+        def fake(model,prompt,**kwargs):
+            view=status(kwargs["instructions"])
+            self.assertEqual(view["status"],"working")
+            self.assertNotIn(self.grant.ticket,kwargs["instructions"])
+            self.assertNotIn(self.grant.api_key,kwargs["instructions"])
+            seen.append(view.get("local_live_session"))
+            return agent_models.NativeTurn("I considered the separate work."),(30,8)
+        with patch.object(agent_models,"complete",side_effect=fake) as model:
+            for i in range(2):
+                goal=self.agent.goal("Consider a separate local task.")
+                self.assertEqual(self.agent.run(goal=goal,route=route)["state"],"completed")
+                if not i:
+                    self.assertTrue(self.grant.current())
+                    self.grant.settle({"seconds":1},final=True)
+                    self.grant.end_observer("s1",closed=True)
+                    self.assertNotIn("local_live_session",current())
+            self.assertEqual(model.call_count,2)
+        self.assertEqual(seen,[receipt("Studio call"),None])
+        cfg=self.grant._cfg
+        record=dict(self.grant._record,channel="Meet",ticket="n"*32,nonce="b"*64,
+                    expires=agent_local.now()+300)
+        with patch.object(agent_hiring,"_parent"):
+            second=agent_live.reserve(SimpleNamespace(slot=lambda name:self.agent.path),cfg,record)
+        self.assertNotIn("local_live_session",current())  # ready, not a session
+        second.dispatch()
+        self.assertNotIn("local_live_session",current())  # unknown, not a receipt
+        second.settle({"session_id":"s2"},final=False)
+        self.assertTrue(second.current())
+        self.assertEqual(current()["local_live_session"],receipt("Meet"))
+        sibling=self.agent.goal("Healthy independent active objective.")
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE goals SET lease=?,deadline=? WHERE id=?",
+                ("synthetic-sibling-lease",agent_local.now()+300,sibling))
+        view=current()
+        self.assertEqual(view["status"],"working")
+        self.assertEqual(view["active_objectives"],[dict(text="Healthy independent active objective.")])
+        self.assertEqual(view["local_live_session"],receipt("Meet"))
+        wire.voice(self.agent,self.send,enabled=False)
+        self.assertFalse(second.current())
+        self.assertNotIn("local_live_session",current())
+        self.assertEqual(current()["active_objectives"],view["active_objectives"])
+        with self.agent.store() as db:
+            row,=agent_recall.model_page(db,self.agent,dict(query="",cursor="",open=[agent_notepad.ID]))["items"]
+            self.assertEqual(row["text"],"Healthy separate working note.")
+
+    async def test_own_open_session_cannot_survive_changed_local_model_grant(self):
+        from studio import agent_context,agent_local
+        route=self.grant._cfg.live_route
+        def current():
+            with self.agent.store() as db:
+                return agent_context.self_status(db,self.agent.actor,agent_local.now())
+        self.assertTrue(self.grant.current())
+        self.assertEqual(current()["local_live_session"],dict(channel="Studio call",state="open"))
+        with self.agent.store(write=True) as db:
+            row=db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=?",(self.agent.actor,route)).fetchone()
+            agent_inference.revoke(db,self.agent.actor,route)
+        self.assertFalse(self.grant.current())
+        self.assertNotIn("local_live_session",current())
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,key_env=row["key_env"],private=True,
+                input_rate=2,output_rate=4,provider_managed=True,efforts=["low"])
+        self.assertFalse(self.grant.current())
+        self.assertNotIn("local_live_session",current())
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT state FROM agent_live_calls").fetchone()[0],"open")
+
+    async def test_known_open_session_lookup_stays_bounded_by_current_receipts(self):
+        from studio import agent_local
+        now=agent_local.now()
+        expires=self.grant._record["expires"]
+        with self.agent.store(write=True) as db:
+            call=dict(db.execute("SELECT * FROM agent_live_calls").fetchone())
+            run=dict(db.execute("SELECT * FROM agent_model_runs").fetchone())
+            results={}
+            def measured(at):
+                count=0
+                def step():
+                    nonlocal count
+                    count+=1
+                    return 0
+                db.set_progress_handler(step,1)
+                try:
+                    value=agent_live.known_open_session(db,self.agent.actor,at)
+                finally:
+                    db.set_progress_handler(None,0)
+                return value,count
+            for analyzed in (False,True):
+                rows=[]
+                previous=0
+                for density in (10,100,1000):
+                    writes=0
+                    def write_step():
+                        nonlocal writes
+                        writes+=1
+                        return 0
+                    db.set_progress_handler(write_step,1)
+                    try:
+                        for i in range(previous,density):
+                            ident=f"settled-fixture-{i}"
+                            closed=dict(call,ticket=ident,request=ident,session=ident,
+                                        state="ended",seconds=1,final=1,ended=now)
+                            recorded=dict(run,request_id=ident,usage_ref=ident,state="completed",ended=now)
+                            db.execute(f"INSERT INTO agent_live_calls({','.join(closed)}) VALUES({','.join('?' for _ in closed)})",tuple(closed.values()))
+                            db.execute(f"INSERT INTO agent_model_runs({','.join(recorded)}) VALUES({','.join('?' for _ in recorded)})",tuple(recorded.values()))
+                    finally:
+                        db.set_progress_handler(None,0)
+                    if analyzed:
+                        db.execute("ANALYZE")
+                    current,current_ops=measured(now)
+                    expired,expired_ops=measured(expires)
+                    self.assertEqual(current,dict(channel="Studio call",state="open"))
+                    self.assertIsNone(expired)
+                    rows.append((density,current_ops,expired_ops,writes//(density-previous)))
+                    previous=density
+                results["analyzed" if analyzed else "fresh"]=rows
+                db.execute("DELETE FROM agent_live_calls WHERE ticket LIKE 'settled-fixture-%'")
+                db.execute("DELETE FROM agent_model_runs WHERE request_id LIKE 'settled-fixture-%'")
+            print("LOCAL_OPEN_RECEIPT_VM",json.dumps(results),flush=True)
+            for rows in results.values():
+                for _,current_ops,expired_ops,_ in rows[1:]:
+                    self.assertLessEqual(current_ops,rows[0][1]+500)
+                    self.assertLessEqual(expired_ops,rows[0][2]+500)
+
+    async def test_base_package_can_reopen_store_with_open_and_settled_live_receipts(self):
+        from tests.test_agent_base_context import base_actor_run
+        # A previous SDK-enabled actor can keep the local receipt while its
+        # ordinary base package is opened without the optional signing SDK.
+        self.grant.settle({"seconds":1},final=True)
+        self.grant.end_observer("s1",closed=True)
+        self.agent.memory(enabled=False)
+        cfg=self.grant._cfg
+        record=dict(self.grant._record,ticket="n"*32,nonce="b"*64,
+                    expires=int(time.time())+300)
+        with patch.object(agent_hiring,"_parent"):
+            call=agent_live.reserve(SimpleNamespace(slot=lambda name:self.agent.path),cfg,record,
+                                    binding=(cfg.parent,client_stream.snapshot(self.agent)))
+        call.dispatch()
+        call.settle({"session_id":"s2"},final=False)
+        self.assertTrue(call.current())
+        for state in ("open","ended"):
+            with self.agent.store() as db:
+                self.assertEqual(db.execute("SELECT state FROM agent_live_calls WHERE ticket=?",(call.ticket,)).fetchone()[0],state)
+            result=base_actor_run(self.agent.path)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertIn("BASE_ONLY_STATUS",result.stdout)
+            if state=="open":
+                self.assertTrue(call.current())
+                call.settle({"seconds":1},final=True)
+
     async def test_ordinary(self):
         await self.finish(lambda reply:None,[10],closed=True)
 

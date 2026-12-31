@@ -22909,6 +22909,50 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["repeat fa
  assert.deepEqual(queries.map(q=>[q.search||"",q.kind||"",q.before||"",q.item||""]),[["","","",""],["","writing","",""],["release","writing","",""],["release","writing","",""],...(mode==="repeat failure then success"?[["release","writing","",""]]:[])]);
  assert.deepEqual(posts,[]);
 });
+for(const [width,dir] of [[980,"ltr"],[1180,"rtl"]])
+test("Knowledge dock returns the full search field after an empty Retry "+dir,async t=>{
+  const {p,item,handlers,posts}=await libraryDesk(t,width,false,{nativeClock:true}),queries=[];
+  handlers.knowledge=(_a,_b,_c,q)=>{
+    const term=q.get("search")||"";
+    queries.push(term);
+    if(term&&queries.length===2)return {status:503,error:"Temporary failure"};
+    const items=term?[]:[item];
+    return {items,total:items.length,before:"",disputed:0};
+  };
+  await p.fill("#draft","Keep this draft.");
+  await p.click("#top-knowledge");
+  const box=p.locator("#side-knowledge #knowledge[open]"),field=box.locator("#knowledge-search");
+  await box.locator("[data-item]").first().waitFor();
+  await p.setViewportSize({width,height:250});
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  await p.locator("#detail .chat-size").press("ArrowUp");
+  await p.keyboard.press("ArrowUp");
+  await p.locator("#detail.sized #side-knowledge > #knowledge[open]").waitFor();
+  // The dock scrolls both its header and its nested reader with large type.
+  const enlarge=el=>el.evaluate(root=>{
+    const nodes=[root,...root.querySelectorAll("*")].filter(e=>e instanceof HTMLElement);
+    const sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+    nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));
+  });
+  await enlarge(box);
+  await box.locator("#knowledge-close").focus();await p.keyboard.press("Tab");
+  await p.keyboard.type("x");
+  const retry=box.getByRole("button",{name:"Try again",exact:true});
+  await retry.waitFor();await enlarge(retry);
+  for(let i=0;i<12&&!await retry.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+  assert.ok(await retry.evaluate(e=>e===document.activeElement));
+  await p.keyboard.press("Enter");
+  await box.getByText("No matches. Try a shorter search.",{exact:true}).waitFor();
+  const visible=await field.evaluate(async e=>{
+    await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done())));
+    const r=e.getBoundingClientRect(),b=e.closest(".kb-browser").getBoundingClientRect(),d=e.closest("#knowledge").getBoundingClientRect();
+    return e===document.activeElement&&r.top>=Math.max(b.top,d.top,0)-.5&&r.bottom<=Math.min(b.bottom,d.bottom,innerHeight)+.5&&
+      e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  });
+  assert.ok(visible);assert.deepEqual(queries,["","x","x"]);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
+});
+
 for(const [width,height,mode] of [[320,220,"result"],[568,220,"result"],[320,220,"failure"],[568,220,"failure"],[568,247,"boundary"],[568,231,"small motion"],[568,220,"compact motion"]])test("Pass26 Knowledge first-page Retry keyboard reader wheel "+mode+" at "+width,async t=>{
  const {p,open,handlers,user,posts}=await portal(t,{width:width===568?390:width,wheel:true});await p.setViewportSize({width,height});
  Object.assign(user,{conversations:true,briefing:true});handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
@@ -64592,4 +64636,49 @@ for(const width of [320,1180])for(const surface of ["chat task","Work task","Tea
    }
  }
  assert.deepEqual((await read()).map(x=>[x.visible,x.name]),Object.values(names).map(name=>["Older","Older "+name]));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Edit history actions · exact native chain names at "+width,async t=>{
+ const {p,items,link,requests,posts}=await editDesk(t,width);
+ items.unshift({id:8,member_id:"owner",body:"Fictional previous location A.",created_at:now-1});
+ items.find(x=>x.id===9).body="Fictional previous location B.";
+ amendOwnerPost(items,11,{reply_to:8,supersedes:8,body:"Identical current location."});
+ amendOwnerPost(items,12,{reply_to:9,supersedes:9,body:"Identical current location."});
+ link.changed();const history=p.locator("#messages .edit-history");await history.nth(1).waitFor();
+ const actual=await history.evaluateAll(es=>es.map(e=>({visible:e.textContent,name:e.ariaLabel,original:e.closest("article").dataset.original})));
+ console.log("EDIT_HISTORY_ACTION_NAMES",JSON.stringify({width,actual}));
+ assert.deepEqual(actual,[8,9].map(original=>({visible:"Edited",name:"Edited · View edit history · Message #"+original,original:String(original)})));
+ await p.fill("#draft","Keep this fictional draft.");
+ for(const [original,text] of [[8,"Fictional previous location A."],[9,"Fictional previous location B."]]){
+   const exact=p.getByRole("button",{name:"Edited · View edit history · Message #"+original,exact:true});
+   assert.equal(await exact.count(),1);assert.match(await exact.ariaSnapshot(),new RegExp("Message #"+original));
+   await exact.focus();const count=requests("messages").length;await p.keyboard.press("Enter");
+   await p.waitForSelector("#edit-versions article:nth-child(2)");
+   assert.deepEqual(await p.locator("#edit-versions p").allInnerTexts(),["Identical current location.",text]);
+   assert.ok(requests("messages").slice(count).some(r=>Number(r.before)===original+1&&r.member==="eng"));
+   await p.keyboard.press("Escape");assert.ok(await exact.evaluate(e=>e===document.activeElement));
+ }
+ assert.equal(await p.inputValue("#draft"),"Keep this fictional draft.");
+ assert.deepEqual(requests("message"),[]);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Correction actions · visible phrase and exact native target names at "+width,async t=>{
+ const {p,start,aster,handlers,posts}=await chatDesk(t,width);
+ const rows=[{id:20,member_id:"coordinator",body:"Fictional prior A",created_at:now-4,superseded_by:22},
+   {id:21,member_id:"coordinator",body:"Fictional prior B",created_at:now-3,superseded_by:23},
+   {id:22,member_id:"coordinator",body:"Same corrected text",created_at:now-2,supersedes:20},
+   {id:23,member_id:"coordinator",body:"Same corrected text",created_at:now-1,supersedes:21}];
+ handlers.messages=member=>({member,items:rows});await start();await p.click(aster);
+ const actions=p.locator("#messages .correction-reference");await actions.nth(3).waitFor();
+ const actual=await actions.evaluateAll(es=>es.map(e=>[e.textContent,e.ariaLabel,e.closest("article").dataset.message]));
+ console.log("CORRECTION_ACTION_NAMES",JSON.stringify({width,actual}));
+ const expected=[["Amended","Amended · Open correction · Message #22","20"],["Amended","Amended · Open correction · Message #23","21"],
+   ["Correction","Correction · Open original message · Message #20","22"],["Correction","Correction · Open original message · Message #21","23"]];
+ assert.deepEqual(actual,expected);await p.fill("#draft","Keep this fictional draft.");
+ for(const [,name,source] of expected){
+   const exact=p.getByRole("button",{name,exact:true}),target=name.match(/#(\d+)$/)[1];assert.equal(await exact.count(),1);
+   assert.equal(await exact.locator("xpath=ancestor::article").getAttribute("data-message"),source);
+   await exact.focus();await p.keyboard.press("Enter");await p.waitForSelector('#messages [data-message="'+target+'"].target-message:focus');
+ }
+ assert.equal(await p.inputValue("#draft"),"Keep this fictional draft.");assert.deepEqual(posts,[]);
 });

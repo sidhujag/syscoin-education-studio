@@ -465,6 +465,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     $("cleanup-results").replaceChildren();cleanupSeq++;
   };
   function groupChecks(rows,list,count,disabled=false){
+    list.classList.add("cleanup-channels");
     return rows.map(row=>{
       const entry=node("label","trash-row"),copy=node("span"),box=node("input");
       box.type="checkbox";box.value=row.key;box.onchange=count;box.disabled=disabled;
@@ -515,7 +516,6 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       }
     }
     if(locked)panel.append(node("small","","Stop the team and wait for active work to finish before deleting."));
-    list.style.maxHeight="35dvh";list.style.overflow="auto";
     const checks=groupChecks(rows,list,count,locked);
     const selected=()=>checks.filter(c=>c.checked).map(c=>c.value);
     function count(){

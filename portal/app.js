@@ -975,18 +975,16 @@ function expireRosterActivity(){
     p.activity_status={state:"unknown"};
   }
 }
-// The server supplies the expiry of each accepted independent report. A
-// slow snapshot must not extend that known deadline or keep counting it as
-// current work. Use the dispatch clock conservatively; another copy of
-// the same report may shorten the deadline but cannot restart its lifetime.
+// A repeated report keeps its original deadline. Its remaining lifetime
+// can reflect a later server sample than the dispatch of a queued read.
 function recordReportDeadlines(readAt){
   const next=new Map(),now=state.now*1000;
   for(const p of state.members){
     const report=p.activity_status;
     if(report?.source!=="reported"||!Number.isFinite(report.expires))continue;
     const key=JSON.stringify([report.at,report.expires,report.state]),old=reportDeadlines.get(p.id);
-    const end=readAt+Math.max(0,report.expires*1000-now);
-    next.set(p.id,{key,end:old?.key===key?Math.min(end,old.end):end});
+    const remaining=report.expires*1000-now;
+    next.set(p.id,old?.key===key&&remaining>0?old:{key,end:readAt+Math.max(0,remaining)});
   }
   reportDeadlines=next;
   expireReportedActivity(false);

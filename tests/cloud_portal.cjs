@@ -32840,6 +32840,26 @@ for(const width of [320,1180])test("Team activity · distinguish observed calls 
  assert.ok(posts.every(post=>post.op==="apps"));
 });
 
+for(const width of [320,1180])test("Team activity · a queued refresh cannot shorten the same live report at "+width,async t=>{
+ const {p,ready,members,handlers,posts}=await boardDesk(t,width);
+ const lead=members.find(m=>m.id==="eng"),snapshot=handlers.snapshot;
+ lead.activity_status={source:"reported",state:"working",at:now,expires:now+12};
+ await pauseBeforeOpen(p,30);await ready();
+ await p.locator("#team-people").press("Enter");
+ const row=p.locator("#people [data-member=eng] .time"),count=p.locator("#working");
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve());
+ handlers.snapshot=async()=>{started.resolve();await held.promise;return {...snapshot(),now:now+9};};
+ const stamp=await p.textContent("#sync");
+ await p.clock.fastForward(5200);await started.promise;
+ await p.clock.runFor(3800);held.resolve();
+ await p.waitForFunction(old=>document.getElementById("sync").textContent!==old,stamp);
+ assert.equal(await row.innerText(),"Working (reported)");
+ await p.clock.runFor(2999);assert.equal(await count.textContent(),"3");
+ await p.clock.runFor(1);assert.equal(await count.textContent(),"2");
+ assert.equal(await row.innerText(),"Activity unknown");
+ assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+});
+
 for(const width of [320,1180])test("Team activity · Work count follows report expiry at "+width,async t=>{
  const {p,ready,members,reads}=await boardDesk(t,width);
  for(const m of members)if(m.activity_status)m.activity_status.at=now;

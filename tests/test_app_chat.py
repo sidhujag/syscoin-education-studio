@@ -156,13 +156,16 @@ class AppChat(TestCase):
     def test_signed_chat_stream_keeps_later_human_traffic_after_app_shares(self):
         for n in range(7):
             self.post("owner", self.dm, request=f"voice_share_000{n}")
-        with self.p.db() as db:
-            key = store.event(db, self.p.now, "owner", "message", "Question", chat._BODY, peer=self.agent)
+        # Admit the worker through its normal signed poll. Sharing a card
+        # creates no pending human request even when the caption matches.
+        self.assertEqual(self.room.poll(),[])
+        key=self.room.t.owner(body=chat._BODY)["event_id"]
         from studio import agent_messages
-        events=agent_messages.events(self.room.t.a,self.p.exchange,after=0)["events"]
-        item,=[row for row in events if row["id"]==key]
-        self.assertIn(chat._BODY,str(item))
-        self.assertNotIn(_SUMMARY,str(item))
+        page=agent_messages.events(self.room.t.a,self.p.exchange,after=0)
+        item,=[row for row in page["events"] if row["id"]==key]
+        self.assertEqual(item["text"],chat._BODY)
+        self.assertNotIn(_SUMMARY,str(page))
+        self.assertEqual([m["id"] for m in self.room.poll()],[key])
 
     def test_unrelated_app_card_never_consumes_signed_owner_message(self):
         # An independent recipient sees only the owner's explicit DM, even

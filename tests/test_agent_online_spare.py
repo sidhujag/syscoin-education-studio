@@ -20,6 +20,66 @@ OBJECTIVE="Finish the independent release measurement"
 MESSAGE="The coordinator has a new question on the separate discussion."
 
 
+class QueueTake(TestCase):
+    def test_bounded_take_preserves_fifo_replay_and_lock_without_tail_walk(self):
+        inbox=agent_online.Inbox()
+
+        class Counted(dict):
+            visits=0
+            def __iter__(self):
+                for key in super().__iter__():
+                    self.visits+=1
+                    self_test.assertTrue(inbox.lock.locked())
+                    yield key
+            def items(self):
+                for item in super().items():
+                    self.visits+=1
+                    self_test.assertTrue(inbox.lock.locked())
+                    yield item
+            def __delitem__(self,key):
+                self_test.assertTrue(inbox.lock.locked())
+                return super().__delitem__(key)
+            def pop(self,key):
+                self_test.assertTrue(inbox.lock.locked())
+                return super().pop(key)
+
+        self_test=self
+        for i in range(1000):
+            inbox.wake(str(i),"chat")
+            inbox.continue_replay("replay-"+str(i),str(i),"more")
+        inbox.pending=Counted(inbox.pending)
+        inbox.replay=Counted(inbox.replay)
+        self.assertEqual(inbox.take(1,{"0"}),{"1":"chat"})
+        self.assertTrue(inbox.event.is_set())
+        self.assertEqual((len(inbox.pending),len(inbox.replay)),(999,1000))
+        self.assertLess(inbox.pending.visits+inbox.replay.visits,10,
+                        "Bounded take traversed unrelated backlog")
+
+        inbox=agent_online.Inbox()
+        for key,area in (("a","chat"),("b","work"),("c","personal-mail"),("d","chat")):
+            inbox.wake(key,area)
+        inbox.wake("a","work")
+        for key in ("a","x","b","y"):
+            inbox.continue_replay(key,key+"-stamp","more")
+        for limit in (0,-1,float("nan")):
+            self.assertEqual(inbox.take(limit),{})
+            self.assertTrue(inbox.event.is_set())
+        for limit in ("wrong",[],complex(1,0)):
+            self.assertEqual(inbox.take(limit,{"a","b","c","d","x","y"}),{})
+            with self.assertRaises(TypeError):
+                inbox.take(limit)
+            self.assertEqual((tuple(inbox.pending),tuple(inbox.replay)),(("a","b","c","d"),("a","x","b","y")))
+            self.assertTrue(inbox.event.is_set())
+        self.assertEqual(list(inbox.take(True,{"a"}).items()),[("b","work")])
+        self.assertEqual(list(inbox.take(2,{"a","c"}).items()),[("d","chat"),("x",("replay","x-stamp"))])
+        self.assertEqual(list(inbox.take().items()),[("a","all"),("c","personal-mail"),
+                         ("b",("replay","b-stamp")),("y",("replay","y-stamp"))])
+        self.assertTrue(inbox.event.is_set())
+        self.assertEqual(inbox.take(),{"a":("replay","a-stamp")})
+        self.assertFalse(inbox.event.is_set())
+        self.assertEqual(inbox.take("wrong"),{})
+
+
 class SpareWake(TestCase):
     def run_capacity(self, parallel, count, *, events=1, steps=None):
         home=Path(self.enterContext(TemporaryDirectory()))

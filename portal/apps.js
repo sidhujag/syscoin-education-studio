@@ -753,7 +753,7 @@ export function createApps(host){
   // A fixed footer must leave room for the whole focused control, including
   // a wrapped disclosure. Measure from the panel so moving the actions into
   // the form cannot itself create enough apparent room to pin them again.
-  let footerFrame,footerFocus;
+  let footerFrame,footerFocus,fitReferences;
   const footerMotion=watchReaderScroll({events:body,focused:()=>bar.parentElement===frame&&
     bar.contains(document.activeElement)?document.activeElement:null,position:()=>body.scrollTop,
     limit:()=>Math.max(0,body.scrollHeight-body.clientHeight)});
@@ -825,7 +825,7 @@ export function createApps(host){
     if(footerFrame!==undefined||!main.querySelector(".ap-settings,:scope>.ap-reading"))return;
     footerFrame=requestAnimationFrame(()=>{footerFrame=undefined;placeFormActions();});
   }
-  const formSizes=new ResizeObserver(()=>{scheduleFormLayout();followDirectoryReader();});
+  const formSizes=new ResizeObserver(entries=>{scheduleFormLayout();followDirectoryReader();fitReferences?.(entries);});
   let directoryLayout,directoryReader,directorySearchReader,directoryPendingReader;
   const directoryView=v=>v&&!v.author&&["directory","shared","updates"].includes(v.kind);
   const directorySearch=()=>main.querySelector(".ap-search input");
@@ -978,7 +978,7 @@ export function createApps(host){
     stopControlReader();
     referenceSize.disconnect();
     body.removeAttribute("tabindex");body.removeAttribute("role");body.removeAttribute("aria-label");
-    formSizes.disconnect();
+    formSizes.disconnect();fitReferences=null;
     formOpen.disconnect();
     if(footerFrame!==undefined)cancelAnimationFrame(footerFrame);
     footerFrame=undefined;
@@ -1774,6 +1774,10 @@ export function createApps(host){
     more.hidden=true;main.append(search,out,notice,more);
     let seq=0,next,loaded=0,composing=false,pendingSubmit=null;
     const submitKey=()=>JSON.stringify([v.kind,v.author||"",trimUnicodeWhitespace(v.query||""),v.filter||"all",v.pages||1]);
+    function clearRows(){
+      if(fitReferences)for(const row of out.children)formSizes.unobserve(row);
+      out.replaceChildren();
+    }
     const reset=()=>{v.pages=1;load();};
     input.oninput=e=>{
       clearTimeout(timer);v.query=input.value;composing=e.isComposing;
@@ -1781,7 +1785,7 @@ export function createApps(host){
       // page or Show more response, then apply the latest filter to it.
       if(local){filterRows();return;}
       seq++;
-      out.replaceChildren();more.hidden=true;notice.replaceChildren();
+      clearRows();more.hidden=true;notice.replaceChildren();
       v.pages=1;
       // The result reset can temporarily take away the scroll range needed
       // to expose the editing field. Keep this actual edit's reader until
@@ -1865,7 +1869,7 @@ export function createApps(host){
             revealInPane(input,body);
         };
       };
-      if(!append){out.replaceChildren();next=0;loaded=0;more.hidden=true;}
+      if(!append){clearRows();next=0;loaded=0;more.hidden=true;}
       const error=!local&&appQueryError(v.query);
       if(error){
         notice.textContent=error;releasePark(park);
@@ -1928,7 +1932,7 @@ export function createApps(host){
             if(filter)filters(filter,input);
             if(page.restart){
               const active=out.contains(document.activeElement)?document.activeElement:null;
-              out.replaceChildren();more.hidden=true;
+              clearRows();more.hidden=true;
               notice.replaceChildren("Search order changed. ",button("Start from the first page",event=>{v.pages=1;retryRead(false,event);},"ap-link"));
               retireResultFocus(active,notice.querySelector("button"));
               return;
@@ -1976,7 +1980,7 @@ export function createApps(host){
         const retire=filter&&definite(e)||v.kind==="shared"&&[401,403].includes(e?.status)||
           v.kind==="results"&&[401,403,409].includes(e?.status);
         const active=retire&&out.contains(document.activeElement)?document.activeElement:null;
-        if(retire){out.replaceChildren();more.hidden=true;v.pages=1;append=false;}
+        if(retire){clearRows();more.hidden=true;v.pages=1;append=false;}
         notice.replaceChildren(message(e)+" ",button("Try again",event=>retryRead(append,event),"ap-link"));
         retireResultFocus(active,notice.querySelector("button"));
         restore();
@@ -2014,10 +2018,46 @@ export function createApps(host){
   // Followed, enabled and pinned remain personal filters on apps alone.
   function browse(v,token){
     const referenceLabels=new WeakMap();
+    function readablePart(field){
+      const text=field.textContent;
+      if(!text||field.scrollHeight<=field.clientHeight+1)return text;
+      // The ellipsis can hide part of the last line. Compare complete
+      // lines above it, locating their end in this plain text by bisection.
+      const bottom=field.getBoundingClientRect().bottom-parseFloat(getComputedStyle(field).lineHeight)/2;
+      const range=document.createRange();
+      range.setStart(field.firstChild,0);
+      let start=0,end=text.length;
+      while(start<end){
+        const mid=Math.ceil((start+end)/2);
+        range.setEnd(field.firstChild,mid);
+        if(range.getBoundingClientRect().bottom<bottom)start=mid;
+        else end=mid-1;
+      }
+      return text.slice(0,start);
+    }
+    // A later page can change an earlier marker. Measure only new rows
+    // and rows whose own layout changed, then resolve the whole list.
+    fitReferences=entries=>{
+      if(!live(token))return;
+      let out;
+      for(const {target} of entries){
+        const row=referenceLabels.get(target);
+        if(!row?.shown||!target.isConnected)continue;
+        const shown=row.fields.map(readablePart);
+        if(shown.some((part,i)=>part!==row.shown[i])){
+          row.shown=shown;out=target.parentElement;
+        }
+      }
+      if(out&&footerFrame===undefined)footerFrame=requestAnimationFrame(()=>{
+        footerFrame=undefined;
+        if(live(token))distinguishReferences(out);
+      });
+    };
     function distinguishReferences(out){
-      const rows=[...out.children].filter(el=>referenceLabels.has(el)).map(el=>({el,...referenceLabels.get(el)}));
+      const rows=[...out.children].map(el=>referenceLabels.get(el)).filter(Boolean);
+      for(const row of rows)row.shown??=row.fields.map(readablePart);
       const marks=identitySuffixes(rows,row=>row.parts.join(" "),row=>"Reference "+row.id,{
-        labels:(row,mark)=>[[...row.parts,mark].filter(Boolean).join(" ")]
+        labels:(row,mark)=>[row.parts,row.shown].map(parts=>[...parts,mark].filter(Boolean).join(" "))
       });
       for(const {el,id} of rows){
         const copy=el.querySelector(".ap-copy"),old=copy.querySelector(".ap-find-reference"),mark=marks.get(id);
@@ -2095,8 +2135,11 @@ export function createApps(host){
       if(counts)result.querySelector(".ap-copy").append(node("small","",counts));
       // Published Knowledge references already have readable exact keys.
       // Distinguish matching list captions without exposing opaque IDs.
-      if(["method","solution","note","guide","tool"].includes(kind)&&hit.reference===id)
-        referenceLabels.set(result,{id,parts:[...result.querySelector(".ap-copy").children].map(el=>el.textContent)});
+      if(["method","solution","note","guide","tool"].includes(kind)&&hit.reference===id){
+        const fields=[...result.querySelector(".ap-copy").children];
+        referenceLabels.set(result,{el:result,id,fields,parts:fields.map(f=>f.textContent)});
+        formSizes.observe(result);
+      }
       if(kind!=="person")return result;
       const contact=contactAction(id,token,{ref,labelNode:result.querySelector("strong")});
       return contact.length?div("person-result",result,...contact):result;

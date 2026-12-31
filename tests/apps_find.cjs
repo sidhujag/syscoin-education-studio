@@ -3098,3 +3098,28 @@ for(const width of [320,1180])test("Find public reference exact collision-only l
  assert.notEqual(a.ax,b.ax);assert.equal(c.marker,null);
  assert.ok(calls.every(c=>["catalog","discover"].includes(c.action)));
 });
+
+for(const field of ["title","description"])test("Find · distinguish clipped "+field+" across pages and text sizes",async t=>{
+  const {p,panel,directory,find,state,button,calls}=await mount(t,320,760);
+  const sample=state.rows.find(r=>r.kind==="method"),tail="W".repeat(field==="title"?76:160);
+  const refs=[71,72,73].map(id=>({...sample,id:"method:"+id,reference:"method:"+id,
+    title:"Release",description:"Short summary",[field]:(id===73?"Other release ":"Release ")+tail+id}));
+  const hold=Promise.withResolvers();
+  state.hook=d=>d.action==="discover"?(d.cursor?hold.promise:{items:[refs[0]],next:1}):null;
+  await directory();await find("release");await button("Show more").click();
+  const markers=panel.locator(".ap-find-reference");
+  assert.equal(await markers.count(),0);
+  hold.resolve({items:refs.slice(1),next:null});
+  await panel.locator(".ap-row").nth(2).waitFor();
+  const fields=panel.locator(".ap-row .ap-copy "+(field==="title"?"strong":"small:first-of-type"));
+  for(const size of ["","3px",""]){
+    await fields.evaluateAll((nodes,size)=>{for(const n of nodes)n.style.fontSize=size;},size);
+    await p.waitForFunction(n=>document.querySelectorAll(".ap-find-reference").length===n,size?0:2);
+    assert.deepEqual(await fields.evaluateAll(nodes=>nodes.map(n=>n.scrollHeight>n.clientHeight+1)),refs.map(()=>!size));
+    assert.deepEqual(await markers.allTextContents(),size?[]:["Reference method:71","Reference method:72"]);
+  }
+  state.hook=d=>d.action==="discover"?{items:[{...refs[1],[field]:"Updated release"},refs[0]],next:null}:null;
+  await find("updated release");await panel.getByText("Updated release",{exact:true}).waitFor();
+  assert.equal(await markers.count(),0);
+  assert.ok(calls.every(c=>["catalog","discover"].includes(c.action)));
+});

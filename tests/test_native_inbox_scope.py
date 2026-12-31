@@ -110,7 +110,7 @@ class InboxScope(TestCase):
             finally:release.set()
             self.assertGreater(pending.result(timeout=10),prior)
 
-    def test_missing_receipt_index_keeps_broad_repair_for_disjoint_acks(self):
+    def test_disjoint_acks_overlap_without_rebuilding_receipt_index(self):
         a,b,c,d=self.fleet.actors
         one=self.offered(b,self.send(a,b,"First independent receipt."))
         two=self.offered(d,self.send(c,d,"Second independent receipt."))
@@ -128,14 +128,12 @@ class InboxScope(TestCase):
             try:
                 self.assertTrue(entered.wait(5))
                 other=workers.submit(self.acknowledge,d,two)
-                from concurrent.futures import TimeoutError
-                with self.assertRaises(TimeoutError):
-                    other.result(timeout=.5)
+                self.assertEqual(other.result(timeout=5),dict(state="read",event=two["id"]))
+                self.assertFalse(pending.done())
             finally:release.set()
             self.assertEqual(pending.result(timeout=10),dict(state="read",event=one["id"]))
-            self.assertEqual(other.result(timeout=10),dict(state="read",event=two["id"]))
         with self.workspace.org_database() as db:
-            self.assertTrue(db.execute("SELECT to_regclass('org_arrival_mail_event')").fetchone()[0])
+            self.assertIsNone(db.execute("SELECT to_regclass('org_arrival_mail_event')").fetchone()[0])
         self.assertEqual(self.unread(a,b),[])
         self.assertEqual(self.unread(c,d),[])
 

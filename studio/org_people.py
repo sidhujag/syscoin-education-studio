@@ -95,7 +95,6 @@ def _add(db, group, data, owner):
             or re.sub(r"[ .'-]", "", key) in ("owner", "studio", "you", "coordinator")
             or key == owner.partition("@")[0]):
         raise ValueError("Choose a distinct participant name.")
-    _install(db)
     actor = identity(db, address)
     if actor:
         if db.execute("SELECT name_key FROM org_people WHERE id=%s", (actor,)).fetchone()[0] != key:

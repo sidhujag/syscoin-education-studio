@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_messages, org_agent_history, org_store as store
+from studio import agent_messages, org_agent_history, org_arrival_mail, org_store as store
 from studio.agent_store import digest
 from tests.peer_workspace import peer_workspace
 from tests.native_signed_checks import schema, measured
@@ -84,14 +84,15 @@ class HandoffHistory(TestCase):
                     db.execute('ANALYZE "'+name.replace('"','""')+'"')
         with w.db(write=True) as db:
             self.assertFalse(index_exists(db,retired))
+            self.assertTrue(has_index(db))
             self.assertTrue(index_exists(db,"org_event_reply"))
             analyze_current_fixture(db)
         first,small,_=measure("A genuine release note.","first")
         self.assertEqual(first["state"],"delivered")
         ack(b,first["event"])
         with w.db(write=True) as db:
-            # A restored workspace need not have this later writer index.
-            db.execute(f"DROP INDEX IF EXISTS {index}")
+            # Exercise delivery and rollback without the setup index.
+            db.execute(f"DROP INDEX {index}")
             start=w.now
             applicant=db.execute("SELECT applicant FROM org_arrival_mail WHERE event=%s",(first["event"],)).fetchone()[0]
             for i in range(4000):
@@ -110,7 +111,7 @@ class HandoffHistory(TestCase):
             w.now=when+300
             analyze_current_fixture(db)
             before_schema=schema(db)
-        # Current poll/read does not install the writer index.
+        # Polls leave the fixture schema alone.
         agent_messages.poll(b,w.transport)
         with w.db() as db:
             self.assertFalse(has_index(db))
@@ -136,17 +137,20 @@ class HandoffHistory(TestCase):
         with w.db(write=True) as db:
             db.execute("DROP TRIGGER fixture_abort_handoff ON org_arrival_mail")
             db.execute("DROP FUNCTION fixture_abort_handoff()")
-        installed=post("A new ordinary release note.","rollback")
-        self.assertEqual(installed["state"],"delivered")
-        ack(b,installed["event"])
+        delivered=post("A new ordinary release note.","rollback")
+        self.assertEqual(delivered["state"],"delivered")
+        ack(b,delivered["event"])
+        with w.db(write=True) as db:
+            self.assertFalse(has_index(db))
+            org_arrival_mail.install(db)
+            self.assertTrue(has_index(db))
         novel,work,queries=measure("Another ordinary release note.","measured")
         self.assertEqual(novel["state"],"delivered")
-        # A successful cold writer still repairs the existing publication
-        # index. No signed post scans the retained history for matching prose.
+        # No signed post scans the retained history for matching prose.
         # The acknowledged exact authored observation is also a bounded
         # point read, even with the thread's mature historical statistics.
         self.assertLessEqual(work,small+100,(small,work))
-        self.assertFalse(any(f"CREATE INDEX IF NOT EXISTS {index}" in q for q in queries))
+        self.assertFalse(any(index in q for q in queries))
         with w.db() as db:
             self.assertTrue(has_index(db))
         ack(b,novel["event"])

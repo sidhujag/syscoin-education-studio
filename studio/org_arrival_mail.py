@@ -45,11 +45,6 @@ def _inbox_fence(db, actor, action, data):
         if origin and origin["kind"] == "handoff" and origin["peer_id"] == actor:
             audience.append(origin["member_id"])
             db.lock_scope("pair", *sorted(audience))
-        # A cold/missing receipt index is repaired later in this transaction.
-        # Serialize that exceptional DDL before taking any shared event gate.
-        if not db.execute("SELECT to_regclass('org_arrival_mail_event')").fetchone()[0]:
-            db.lock_scope("events")
-            return
     db.lock_event_audience(*audience, shared=action!="deliver")
 
 
@@ -916,12 +911,8 @@ def _handoff(db, now, actor, recipient, subject, body, reply=None, *, return_adm
             raise store.Conflict("This contact is unavailable for direct messages.")
         if return_admission and reply is None and db.scoped and db.in_transaction:
             admission=scope,sender,target
-    # Only the actual receipt-event seek is still needed for publication.
-    # A missing receipt index retains the existing broad event fence until
-    # this transaction repairs it; no handoff-prose index is required.
     pair_publication=(scoped_pair and admission is not None
-                      and not sender["sponsor"] and not target["sponsor"]
-                      and bool(db.execute("SELECT to_regclass('org_arrival_mail_event')").fetchone()[0]))
+                      and not sender["sponsor"] and not target["sponsor"])
     sent=store.event(db, now, actor, "handoff", subject, body, peer=recipient, notify=mode=="normal",
                      reply_to=reply, scoped_pair=pair_publication)
     if mode=="muted":
@@ -1284,8 +1275,6 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             if not body:
                 raise ValueError("An amendment needs a replacement message.")
             org_chat_sources.add(db,now,actor,sent,data["supersedes"])
-        if not db.execute("SELECT to_regclass('org_arrival_mail_event')").fetchone()[0]:
-            db.execute("CREATE INDEX org_arrival_mail_event ON org_arrival_mail(event)")
         db.execute("INSERT INTO org_arrival_mail VALUES(%s,%s,%s,%s)", (applicant["id"], key, checksum, sent))
     result={"state":"delivered" if body else "read","event":sent}
     if event and body and communication and not applicant["sponsor"]:

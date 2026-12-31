@@ -472,10 +472,6 @@ def _mutation(db, now, applicant, scope, data):
         room=group["id"]
         if not view["admin"] or not target or target[1]!=data["seat"] or _stay(db,room,data["member"]):
             raise store.Conflict(_CHANGED)
-        # A deliberate missing index does not change current invitation
-        # authority. Repair on an actual admitted writer only.
-        if not db.execute("SELECT to_regclass('org_channel_invite_room')").fetchone()[0]:
-            db.execute("CREATE INDEX org_channel_invite_room ON org_channel_invites(room,state,expires)")
         pending = list(db.execute("""SELECT * FROM org_channel_invites WHERE room=%s AND state='pending'
             AND expires>%s""",(room,now)))
         for old in pending:
@@ -638,9 +634,5 @@ def exchange(db, now, applicant, data):
     if action in _READS:
         return _read(db,now,applicant,scope,data)
     result=_mutation(db,now,applicant,scope,data)
-    if action=="post" and not db.execute("SELECT to_regclass('org_arrival_chat_receipt_event')").fetchone()[0]:
-        db.execute("""CREATE INDEX org_arrival_chat_receipt_event
-            ON org_arrival_receipts((result::jsonb->>'event_id'))
-            WHERE action='chat' AND jsonb_typeof(result::jsonb->'event_id')='number'""")
     db.execute("INSERT INTO org_arrival_receipts VALUES(%s,%s,%s,%s,%s)",(*key,checksum,encode(result)))
     return _receipt_view(db,now,applicant,result,action=action)

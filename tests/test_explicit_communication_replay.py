@@ -5,7 +5,8 @@ import psycopg
 from unittest import TestCase
 
 from studio import (agent_messages, agent_observation_turn, organization, org_agent_history,
-                    org_arrival_media, org_channel_media, org_chat, org_people, org_people_chat,
+                    org_agent_chat, org_arrival_mail, org_arrival_media, org_channel_media, org_chat,
+                    org_people, org_people_chat,
                     org_personal, org_replies, org_task_threads, org_store as store)
 from tests.agent_fixture import operator_directory
 from tests import test_agent_chat as channels
@@ -91,6 +92,9 @@ class Communication:
     def test_exact_receipt_provenance_ignores_unrelated_retained_history(self):
         f = self.f
         now = f.team.now
+        indexes = ("org_arrival_chat_receipt_event","org_arrival_mail_event","org_owner_receipt_event")
+        with store.database(f.team.path) as db:
+            self.assertTrue(set(indexes).issubset(relations(db,"i")))
         room = f.ada.chat.create("Current packaging",operation="indexed-room")["group_id"]
         f.join(room,f.ada,f.bob)
         group = f.ada.chat.post(f.ada.chat.get(room),"Review the token.",operation="indexed-group")["event_id"]
@@ -152,7 +156,6 @@ class Communication:
             self.assertEqual(after[1][0],before[1][0])
             self.assertLessEqual(after[0][1],before[0][1]+20)
             self.assertLessEqual(after[1][1],before[1][1]+margin)
-        indexes = ("org_arrival_chat_receipt_event","org_arrival_mail_event","org_owner_receipt_event")
         with f.team.db() as db:
             for index in indexes:
                 db.execute(f"DROP INDEX {index}")
@@ -166,12 +169,18 @@ class Communication:
         f.ada.chat.post(f.ada.chat.get(room),"A new current post.",operation="reinstall-group")
         f.ada.post(f.ids["lead"],"A new current handoff.",operation="reinstall-peer",needs_reply=False)
         self.owner("message","reinstall-owner",member_id=f.ids["Cam"],body="A new current question.")
+        self.assertFalse(installed())
+        # Restore the indexed control explicitly after exercising all three writers.
+        with f.team.db() as db:
+            org_agent_chat.install(db)
+            org_arrival_mail.install(db)
+            db.execute(store.SCHEMA)
         self.assertEqual(installed(),set(indexes))
         for target,before in zip(targets,small):
             after = measure(*target)
             self.assertEqual((after[0][0],after[1][0]),(before[0][0],before[1][0]))
 
-    def test_exact_receipt_indexes_roll_back_with_the_original_write(self):
+    def test_exact_receipts_roll_back_and_retry_without_schema_changes(self):
         f = self.f
         room = f.ada.chat.create("Packaging review",operation="receipt-room")["group_id"]
         f.join(room,f.ada,f.bob)
@@ -205,10 +214,10 @@ class Communication:
                     db.execute(f"DROP TRIGGER synthetic_receipt_rollback ON {table}")
                 invoke()
                 with store.database(f.team.path) as db:
-                    self.assertTrue(index in relations(db,"i"))
+                    self.assertNotIn(index,relations(db,"i"))
                     self.assertEqual(db.execute(f"SELECT count(*) FROM {table} WHERE {where}").fetchone()[0],1)
 
-    def test_owner_receipt_index_repairs_only_on_new_admitted_event(self):
+    def test_owner_receipt_replay_denial_and_admission_leave_schema_alone(self):
         f=self.f
         index="org_owner_receipt_event"
         with f.team.db() as db:
@@ -233,7 +242,7 @@ class Communication:
                             body="A new current question.")
         self.assertNotEqual(accepted["event_id"],original["event_id"])
         with store.database(f.team.path) as db:
-            self.assertIn(index,relations(db,"i"))
+            self.assertNotIn(index,relations(db,"i"))
             self.assertEqual(db.execute("SELECT count(*) FROM org_events").fetchone()[0],before+1)
         self.assertIn(accepted["event_id"],[event["id"] for event in self.replay(f.cam)])
         self.assertNotIn(accepted["event_id"],[event["id"] for event in self.replay(f.bob)])

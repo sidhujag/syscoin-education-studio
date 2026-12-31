@@ -25,6 +25,13 @@ const heading=text=>node("h3","ap-title",text);
 // Names and providers need not be unique. Keep the installation visible
 // from selection through review, even when it is the sole search hit.
 export const appSource=a=>line(a.provider,!a.native&&(a.app||a.id));
+// The search API counts Unicode code points. Native maxlength clips UTF-16
+// units and can silently send a different query. Local filters send nothing.
+export function appQueryError(query){
+  let size=0;
+  for(const _ of query||"")if(++size>160)return "Use up to 160 characters.";
+  return "";
+}
 const appPreference=a=>a.enabled===true?"Enabled for you":a.enabled===false?"Off for you":"Enabled state unknown";
 const exact=value=>JSON.isRawJSON?.(value);
 const display=value=>exact(value)?value.rawJSON:typeof value==="boolean"?(value?"Yes":"No"):String(value);
@@ -1656,7 +1663,7 @@ export function createApps(host){
     const out=div("list"),notice=status(),more=button("Show more",event=>retryRead(true,event),"ap-more");
     const search=node("form","ap-search"),input=node("input");
     input.type="search";input.placeholder=input.ariaLabel=name;input.value=v.query||"";
-    input.autocomplete="off";if(local)input.maxLength=160;input.dataset.returnKey="search";
+    input.autocomplete="off";input.dataset.returnKey="search";
     search.append(icon("search"),input);
     const filter=filters&&node("select");
     if(filter){
@@ -1749,8 +1756,9 @@ export function createApps(host){
         };
       };
       if(!append){out.replaceChildren();next=0;loaded=0;more.hidden=true;}
-      if(!local&&Array.from(v.query||"").length>160){
-        notice.textContent="Use up to 160 characters.";releasePark(park);
+      const error=!local&&appQueryError(v.query);
+      if(error){
+        notice.textContent=error;releasePark(park);
         if(directoryPendingReader===pending){pending?.close();directoryPendingReader=null;}
         if(number===seq&&editor&&directorySearchReader===editor){editor.reader.close();directorySearchReader=null;}return;
       }
@@ -1899,8 +1907,6 @@ export function createApps(host){
       filter.value=v.filter;
       filter.ariaLabel=discovery?"Filter results":"Filter apps";
       input.placeholder=input.ariaLabel=v.author?"Search published references":discovery?"Find in Studio":"Search apps";
-      // Catalog and discovery both validate Unicode code points in load().
-      input.removeAttribute("maxlength");
     }
     // Returning to discovery can skip the catalog read that grants Manage.
     if(host.owner&&discovery&&(v.query||findKinds[v.filter]))catalog().catch(()=>{});

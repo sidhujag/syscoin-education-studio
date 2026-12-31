@@ -1937,6 +1937,45 @@ test("Apps chooser · Search again keeps the query reachable for "+role+" after 
   assert.deepEqual(writes,[]);assert.ok(!requests.some(r=>["call","share","vote"].includes(r.action)));
 });
 
+for(const [role,width] of [["owner",320],["participant",1180]])
+test("Apps chooser · exact Unicode query and recovery for "+role,async t=>{
+  const {p,dm,writes,requests,app,state}=await mount(t,{role,width,height:640});
+  const owner=role==="owner";if(owner)await dm();
+  const draft=p.locator(owner?"#draft":".ph-main textarea"),menu=p.locator(".apps-chooser");
+  await draft.fill("Keep this draft.");
+  await p.locator((owner?"#send":".ph-main")+" .apps-add").click();
+  await menu.locator(".apps-result").first().waitFor();
+  const search=menu.getByRole("searchbox"),rows=menu.locator(".apps-result");
+  const prefix=String.fromCodePoint(0x20000).repeat(80),north=prefix+"X",south=prefix+"Y";
+  const choices=[{...app,id:"north",name:"North build",description:north},
+                 {...app,id:"south",name:"South build",description:south}];
+  const queries=[];
+  state.hook=d=>{
+    if(d.action!=="catalog")return;
+    queries.push(d.query);
+    return {items:choices.filter(a=>a.description.includes(d.query)),pins:[],next:null};
+  };
+  const type=async raw=>{
+    await search.focus();await search.selectText();await p.keyboard.insertText(raw);
+    await p.clock.fastForward(160);
+    assert.equal(await search.inputValue(),raw);
+  };
+  await type(north);await rows.first().waitFor();
+  assert.deepEqual(await rows.locator("strong").allTextContents(),["North build"]);
+  const before=requests.length;
+  await type(prefix.repeat(2)+"Z");
+  await menu.getByText("Use up to 160 characters.",{exact:true}).waitFor();
+  await search.press("ArrowDown");
+  assert.ok(await search.evaluate(el=>el===document.activeElement));
+  assert.equal(await rows.count(),0);assert.equal(requests.length,before);
+  await type(prefix.repeat(2));await menu.getByText("No matching apps.",{exact:true}).waitFor();
+  await type(south);await rows.first().waitFor();
+  assert.deepEqual(await rows.locator("strong").allTextContents(),["South build"]);
+  assert.deepEqual(queries,[north,prefix.repeat(2),south]);
+  await search.press("ArrowDown");assert.ok(await rows.evaluate(el=>el===document.activeElement));
+  assert.equal(await draft.inputValue(),"Keep this draft.");assert.deepEqual(writes,[]);
+});
+
 for(const role of ["owner","participant"])
 test("Apps chooser · retry a typed search after 503 for "+role,async t=>{
   const {p,dm,writes,requests,app}=await mount(t,{role,width:320,height:180});

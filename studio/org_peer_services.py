@@ -52,7 +52,7 @@ def stale_approvals(db, now, deployment, keys, *, current=None, actor=None):
         # The profile needs only its member's current seat. Learning may
         # reuse the exact approval snapshot already built for its owner form.
         current = (approval(db,now,deployment) if actor is None else
-                   [deployment,[(actor,binding(uses._scope(db,now,actor),deployment))]])
+                   [deployment,[(actor,binding(uses._scope(db,now,actor,actor_only=True),deployment))]])
     deployed, seats = current if current else ("",())
     seats = dict(seats)
     return {r["grant_id"] for r in rows if r["deployment"]!=deployed or seats.get(r["actor"])!=r["seat"]}
@@ -133,7 +133,7 @@ def _available(scope, deployment, item):
 def current(db, now, row, deployment):
     """Rebuild scope in each worker transaction, including before dispatch and delivery."""
     item = _record(db, row["actor"], key=row["id"])
-    return _available(uses._scope(db, now, row["actor"]), deployment, item)
+    return _available(uses._scope(db, now, row["actor"], actor_only=True), deployment, item)
 
 
 def _result(scope, deployment, old):

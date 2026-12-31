@@ -1053,6 +1053,30 @@ class CurrentServiceScope(TestCase):
         self.assertEqual(f.menu(1)["services"],[])
         f.transport.assert_not_called()
 
+    def test_current_service_and_profile_only_read_the_actor_lineage(self):
+        from studio import org_peer_access, org_roster
+        f=self.case()
+        w=f.w
+        queued=f.call(f.request)
+        with w.db(write=True) as db:
+            row=db.execute("SELECT * FROM org_service_requests WHERE id=%s",(queued["id"],)).fetchone()
+            lineage={r["id"] for r in org_roster._lineage(db,f.actor)}
+            projection=org_peer_access._roster_projection
+            with patch.object(org_peer_access,"_roster_projection",wraps=projection) as read:
+                self.assertTrue(org_peer_services.current(db,w.now,row,f.deployment))
+                self.assertEqual(org_peer_services.stale_approvals(db,w.now,f.deployment,[f.approved["id"]],
+                                                                  actor=f.actor),set())
+                self.assertEqual(read.call_count,2)
+                for call in read.call_args_list:
+                    self.assertEqual(len(call.args),2,"Current service opened the whole roster")
+                    self.assertEqual(set(call.args[1]),lineage)
+            with patch.object(org_peer_access,"_roster_projection",wraps=projection) as read:
+                approval=org_peer_services.approval(db,w.now,f.deployment)
+                self.assertEqual(dict(approval[1])[f.actor],f.request["grant"])
+                self.assertEqual(read.call_count,1)
+                self.assertEqual(len(read.call_args.args),1)
+        f.transport.assert_not_called()
+
     def test_owner_service_approval_reuses_limits_for_current_placements(self):
         from studio import org_arrivals, sdk
         from tests.independent_fixtures import place

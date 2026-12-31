@@ -60498,6 +60498,51 @@ test("Community uncertain new invitation · "+mode+" at "+width,async t=>{
  assert.ok(await panel.getByRole("button",{name:"Refresh projects",exact:true}).evaluate(el=>el===document.activeElement));
 });
 
+for(const width of [320,1180])for(const second of [400,403,503,200])
+test("Community independent invitation receipts · second "+second+" at "+width,async t=>{
+ const {p,open,user,handlers,posts}=await portal(t,{role:"owner",width});user.community=true;
+ const projects=[],receipts=new Map(),questions=[];
+ const view=()=>({owner:true,can_invite:true,now,projects});
+ handlers.community=view;
+ handlers.contribute=body=>{
+  if(receipts.has(body.request_id)){assert.deepEqual(body,receipts.get(body.request_id));return view();}
+  if(posts.length===2&&second<500&&second!==200)return {status:second,error:"Declined separate invitation"};
+  receipts.set(body.request_id,structuredClone(body));
+  projects.push({id:String(projects.length+1).padStart(32,"0"),label:body.label,brief:body.brief,kind:"general",
+    start:now,initial_end:now+604800,end:now+1209600,evidence:[],
+    members:[{id:projects.length,revision:1,state:"invited",credit:"",posts:[]}]});
+  return projects.length===1||second===503?{status:503,error:"Lost response"}:view();
+ };
+ p.on("dialog",d=>{questions.push(d.message());return d.accept();});
+ await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),start=panel.locator('[data-key="new"]'),form=start.locator("form");
+ const retry=panel.getByRole("button",{name:"Retry original update",exact:true});
+ const send=async brief=>{
+  if(!await form.isVisible())await start.locator("summary").press("Enter");
+  await form.locator('[name="label"]').fill("Fictional reading group");
+  await form.locator('[name="email"]').fill("reader@example.invalid");
+  await form.locator('[name="brief"]').fill(brief);
+  await form.getByRole("button",{name:"Invite in Studio",exact:true}).press("Enter");
+  await p.waitForFunction(()=>!document.getElementById("community-panel").inert);
+ };
+ await send("First brief");await retry.waitFor();
+ await send("Second brief");
+ assert.match(questions[1],/separate project and invitation/);
+ assert.notEqual(posts[0].body.request_id,posts[1].body.request_id);
+ assert.equal(await retry.count(),second===503?2:1);
+ if(second===503){
+  assert.match(await retry.first().getAttribute("aria-description"),/First brief/);
+  assert.match(await retry.last().getAttribute("aria-description"),/Second brief/);
+  await retry.last().press("Enter");
+  await p.waitForFunction(()=>!document.getElementById("community-panel").inert);
+  assert.deepEqual(posts[2].body,posts[1].body);assert.equal(await retry.count(),1);
+ }
+ await send("First brief");
+ assert.deepEqual(posts.at(-1).body,posts[0].body);
+ assert.equal(projects.length,second===200||second===503?2:1);
+ assert.equal(await retry.count(),0);
+});
+
 for(const width of [320,1180])for(const mode of ["new","existing"])test("Community invite email preserves oversize raw address "+width+" "+mode,async t=>{
  const {p,user,open,handlers,posts,reads}=await portal(t,{role:"owner",width});user.community=true;
  const id="00000000000040008000000000000001";

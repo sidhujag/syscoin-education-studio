@@ -21,7 +21,8 @@ import { teamBoard } from "./team-board.js";
 const labels={progress:"Reported progress",blocked:"Needs help",waiting:"Waiting for input",work:"Added work",interruption:"Turn interrupted"};
 let session, state, config, view="team", filter="", selected=null, currentUser, busy=false, retired=false;
 let tick,viewRead,version=0,refreshNumber=0,pendingPost=null;
-let sessionTimer,freshTimer,lastWorkspaceUpdate="";
+let sessionTimer,freshTimer,activityTimer,lastWorkspaceUpdate="";
+let reportDeadlines=new Map();
 let roster=new Map(), reportsByManager=new Map(), rosterLabels=new Map();
 let rosterLabelProjection;
 const branchChoices=new Map();
@@ -817,7 +818,7 @@ function clean(){
   workReturning=false;workOrigin="team";returnHistory=focusHistory=null;closeHistory(false);
   chatPage=1;chatKind="";maxChats=6;filterRemote=revealChats=false;
   portraits.close();
-  clearTimeout(sessionTimer);clearTimeout(freshTimer);
+  clearTimeout(sessionTimer);clearTimeout(freshTimer);clearTimeout(activityTimer);reportDeadlines.clear();
   appLoad=null;apps?.clear();apps=null;
   for(const row of $("alert").querySelectorAll(".delivery-notice"))row.remove();
   notice();
@@ -973,6 +974,36 @@ function expireRosterActivity(){
     delete p.live;
     p.activity_status={state:"unknown"};
   }
+}
+// The server supplies the expiry of each accepted independent report. A
+// slow snapshot must not extend that known deadline or keep counting it as
+// current work. Use the dispatch clock conservatively; another copy of
+// the same report may shorten the deadline but cannot restart its lifetime.
+function recordReportDeadlines(readAt){
+  const next=new Map(),now=state.now*1000;
+  for(const p of state.members){
+    const report=p.activity_status;
+    if(report?.source!=="reported"||!Number.isFinite(report.expires))continue;
+    const key=JSON.stringify([report.at,report.expires,report.state]),old=reportDeadlines.get(p.id);
+    const end=readAt+Math.max(0,report.expires*1000-now);
+    next.set(p.id,{key,end:old?.key===key?Math.min(end,old.end):end});
+  }
+  reportDeadlines=next;
+  expireReportedActivity(false);
+}
+function expireReportedActivity(repaint=true){
+  clearTimeout(activityTimer);
+  if(retired||!owner()||!state||document.hidden)return;
+  const now=performance.now();
+  let changed=false,next=Infinity;
+  for(const p of state.members){
+    const deadline=reportDeadlines.get(p.id)?.end;
+    if(p.activity_status?.source!=="reported"||!Number.isFinite(deadline))continue;
+    if(deadline<=now){p.activity_status={state:"unknown"};changed=true;}
+    else next=Math.min(next,deadline);
+  }
+  if(changed&&repaint&&view==="team")render();
+  if(Number.isFinite(next))activityTimer=setTimeout(expireReportedActivity,Math.min(2147483647,Math.ceil(next-now)));
 }
 function reportedActivity(p){
   // A placement or an old report is not evidence of present activity.
@@ -2733,9 +2764,10 @@ $("activity").addEventListener("toggle",event=>{
     event.stopPropagation();
   }else box.removeAttribute("aria-busy");
 },true);
-function adoptRoster(next){
+function adoptRoster(next,readAt){
   // A reserved seat in an older snapshot is not a person the owner can contact.
   state=next.founder_pending?{...next,members:[]}:next;
+  recordReportDeadlines(readAt);
   if(teamTask&&!teamTaskAllowed())closeTeamTask();
   roster=new Map(state.members.map(p=>[p.id,p]));
   rosterLabelProjection=projectMemberLabels(roster.values(),rosterLabelProjection);
@@ -4025,11 +4057,11 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     }
     const messages=overview||skipMessages?null:readChat(auth);
     sharedScroll=watchSharedScroll();
-    const snapshot=read("snapshot");
+    const snapshotStarted=performance.now(),snapshot=read("snapshot");
     // A slow briefing needn't stall an explicitly requested section.
     const early=!state&&view==="activity"&&owner()&&Promise.all([auth,snapshot]).then(([user,next])=>{
       if(!pending||v!==version||seq!==refreshNumber||!currentSession(user))return;
-      adoptRoster(next);
+      adoptRoster(next,snapshotStarted);
       inbox.update(next.inbox);
       rail.update(contactReader);
     });
@@ -4045,7 +4077,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     if(teamEnabled)retainAction=board.retainAction();
     const scrollFocus=sharedScroll?.focused();
     stream.start();
-    if(!early)adoptRoster(next);
+    if(!early)adoptRoster(next,snapshotStarted);
     if(owner()&&apps?.changed(next.app_revision,findReader)&&overview&&selected)requestHistory();
     community.sync(view==="activity"&&user.community?user:null);
     if(member){
@@ -4492,9 +4524,10 @@ document.addEventListener("visibilitychange",()=>{
     board.cancel();
     if(taskDialog.open)teamReader.suspend();
     refreshNumber++;shownSequence=chatSequence;
-    stream.stop();pool.reset();hosting.suspend();learning.lock();peers.clear();tools.hide(true);clearTimeout(tick);
+    stream.stop();pool.reset();hosting.suspend();learning.lock();peers.clear();tools.hide(true);clearTimeout(tick);clearTimeout(activityTimer);
   }
   else{
+    expireReportedActivity();
     if(roster.get(currentMember())?.independent){
       shownSequence=chatSequence;
       if(voice.active())chat.previews(false);else staleMember();

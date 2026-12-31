@@ -16087,6 +16087,48 @@ async function independentCPU(t,{width=390,fresh=300,existing=false,wheel=false}
   return Object.assign(f,{box,pick,actor,server,grant,job,compute,inspection});
 }
 
+for(const width of [320,1180])test("Independent CPU · show exact observed grant pressure without inferring job status "+width,async t=>{
+  const {p,box,team,compute,grant,server,posts,reads}=await independentCPU(t,{width,existing:true});
+  const sibling={...grant,id:25,name:"Kai",actor:"external-two"};
+  compute.grants.push(sibling);
+  Object.assign(server,{load100:500,ram_available_mib:500});
+  grant.alert={issue:"Low available memory, Sustained CPU load",since:now-30,checked:now};
+  const before=reads.filter(r=>r==="assembly").length;
+  await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
+  const pressure=box.getByText(/CPU pressure ·/);
+  assert.equal(await pressure.count(),1);
+  const times=await p.evaluate(({since,checked})=>[since,checked].map(t=>new Date(t*1000).toLocaleString()),grant.alert);
+  assert.equal(await pressure.innerText(),"CPU pressure · Low available memory, Sustained CPU load · Observed since "+times[0]+" · Checked "+times[1]);
+  const position=await pressure.evaluate(el=>({
+    prior:el.previousElementSibling?.previousElementSibling?.textContent,
+    next:el.nextElementSibling?.nextElementSibling?.textContent
+  }));
+  assert.match(position.prior,/#24 · Ren · active/);
+  assert.match(position.next,/#25 · Kai · active/);
+  assert.equal(await box.getByText(/Check build totals · completed/).count(),1);
+  assert.equal(reads.filter(r=>r==="assembly").length,before+1);
+  assert.deepEqual(posts,[]);
+  const original=await pressure.elementHandle();
+  await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
+  assert.ok(await original.evaluate(el=>el.isConnected));
+  // A new authoritative snapshot retires the first alert and projects the
+  // sibling's own observation; sharing a host never transfers a warning.
+  delete grant.alert;grant.state="revoked";
+  server.ram_available_mib=2048;
+  sibling.alert={issue:"Sustained CPU load",since:now-26,checked:now};
+  await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
+  assert.equal(await pressure.count(),1);
+  assert.doesNotMatch(await pressure.innerText(),/Low available memory/);
+  assert.match(await pressure.evaluate(el=>el.previousElementSibling?.previousElementSibling?.textContent),/#25 · Kai · active/);
+  assert.equal(await box.getByText(/Check build totals · completed/).count(),1);
+  delete sibling.alert;server.load100=125;
+  await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
+  assert.equal(await pressure.count(),0);
+  assert.equal(reads.filter(r=>r==="assembly").length,before+4);
+  assert.equal(await box.evaluate(el=>el.scrollWidth-el.clientWidth),0);
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Independent CPU · bounded grant and immediate revoke "+width,async t=>{
   const f=await independentCPU(t,{width}),{p,box,pick,posts,compute,actor,grant,team}=f;
   f.submit=body=>{

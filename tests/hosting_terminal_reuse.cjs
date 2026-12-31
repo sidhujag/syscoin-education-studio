@@ -35,7 +35,7 @@ async function fixture(t,width,count,edges=false){
       Object.assign(invites[2],{ref:"f1c71000"+"2".repeat(24),masked:"a•••@e•••.com"});
       Object.assign(invites[3],{state:"expired",revision:1});
     }
-    window.board={state:"active",batch:"fiction",preview:"",invite:true,email:{enabled:true,invites,proposals:[]}};
+    window.board={state:"active",batch:"fiction",preview:"",invite:true,email:{enabled:true,invites}};
     const host={state:"off",slot:"",reader:false,revision:1,options:[]};
     window.panel=hostingPanel({api:async(op,body)=>{
       if(body){posts.push([op,body]);throw Error("Unexpected change");}

@@ -3,8 +3,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from tests import test_vercel_http as web
-from studio import org_pods, org_store as store
-
+from studio import org_store as store
 
 
 class ProfileHTTP(TestCase):
@@ -29,9 +28,7 @@ class ProfileHTTP(TestCase):
             self.assertEqual(c.get(url).status_code, 400, url)
         self.assertEqual(c.get(web.API+"member-inspection&member=missing").status_code, 409)
         with store.database(w.service.swarm.db_path, write=True) as db:
-            # Earlier sealed settings and records: explicitly seed history
-            # against the real signed placement, never use retired write routes.
-            org_pods.configure(db, actor, revision=0, voice="ash", recall=3)
+            self.assertFalse(db.table_exists("org_pod_settings"))
             w.service.private_records.put_note(db, actor, "secret-map", 0, "Hidden title", "Private contents")
             w.service.private_records.put_credential(db, actor, "service-id", 0, "Hidden connection",
                                                    ("private-site","private-account"), b"private-test-secret")
@@ -42,7 +39,7 @@ class ProfileHTTP(TestCase):
         self.assertEqual(original.status_code, 200, original.text)
         self.assertIn("no-store", original.headers["Cache-Control"])
         data = original.json()
-        self.assertEqual(data["settings"], dict(voice="ash", recall=3))
+        self.assertNotIn("settings", data)
         self.assertEqual(data["mode"], "independent")
         self.assertEqual(data["model"]["route"], "Agent-managed")
         for forbidden in ("secret-map","Hidden","Private","private-","service-id",w.config.owner):

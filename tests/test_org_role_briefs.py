@@ -2,7 +2,7 @@
 import json
 from unittest import TestCase
 
-from studio import agent_arrival_mail, cloud_voice, org_pods
+from studio import agent_arrival_mail, cloud_voice
 from studio import org_role_briefs as briefs, org_store as store
 from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_initiative as workers, test_agent_mail_context as conversation
@@ -47,7 +47,7 @@ class Assignments(TestCase):
     def test_one_current_recipient_in_text_and_calls_after_restart(self):
         with store.database(self.team.path, write=True) as db:
             actor = "rpc"
-            before = org_pods.preferences(db, actor)
+            before = cloud_voice.voice(actor)
             original = store.member(db, actor)
             self.assertEqual(briefs.profile(db, actor)["revision"], 0)
             self.assertFalse(briefs.current(db, actor))
@@ -61,12 +61,13 @@ class Assignments(TestCase):
             self.assertFalse({"outlook","focus","turns","tool","review_at","last_change","last_at"}.intersection(who.keys()))
             for key in ("interests", "personality"):
                 self.assertEqual(who[key], original[key])
-            self.assertEqual(org_pods.preferences(db, actor), before)
             self.assertEqual(briefs.profile(db, actor), saved)
             for shared in (False, True):
                 for person in (who, store.member(db, "auxpow")):
                     packet = cloud_voice.setup(db, person, self.team.now, "offline", shared=shared)
                     self.assertEqual(GUIDANCE in str(packet), person["id"] == actor)
+                    if person["id"] == actor:
+                        self.assertEqual(packet["audio"]["output"]["voice"], before)
             ctx = dict(you=dict(id=actor))
             ctx["role_brief"]=briefs.current(db,actor)
             self.assertEqual(ctx["role_brief"], GUIDANCE)

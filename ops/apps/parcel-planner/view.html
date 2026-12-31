@@ -26,9 +26,9 @@ button:disabled{opacity:.65;cursor:default}
 #art svg{width:100%;height:clamp(112px,25vh,164px);max-width:300px}
 fieldset{border:0;margin:0;padding:0;min-width:0}
 .fields{margin-top:18px;flex-wrap:wrap}
-label{position:relative;font-size:13px;font-weight:600;flex:1 1 min(5em,100%);min-width:0}
+label{position:relative;font-size:13px;font-weight:600;flex:1 1 min(5em,100%);min-width:min(4em + 22px,100%)}
 label span{position:absolute;right:10px;bottom:13px;color:var(--muted);font-weight:450}
-input{display:block;width:100%;height:max(46px,1lh + 8px);margin-top:5px;padding:0 max(30px,1.5em) 0 10px;font-weight:520;font-size:16px}
+input{display:block;width:100%;height:max(46px,1lh + 8px);margin-top:5px;padding:0 max(1.5em,1.25em + 10px) 0 10px;font-weight:520;font-size:16px}
 input[aria-invalid=true]{border-color:currentColor}
 #notice{color:var(--ink);font-size:14px}
 #notice:empty{display:none}
@@ -50,7 +50,7 @@ progress::-moz-progress-bar{background:currentColor}
   #art{align-self:stretch;margin:0}#art svg{height:auto}
   #results{grid-template-columns:1.35fr 1fr}.rail{margin-top:14px}
 }
-@media(max-width:300px){.fields{gap:6px}input{padding:0 max(23px,calc(1.5em - 1px)) 0 7px}label span{right:5px;font-size:12px}#bars button{padding:7px}}
+@media(max-width:300px){.fields{gap:6px}label{min-width:0}input{padding:0 max(23px,calc(1.5em - 1px)) 0 7px}label span{right:5px;font-size:12px}#bars button{padding:7px}}
 @media(max-height:405px){main{padding-block:10px}header{margin-bottom:10px}.fields,.actions,#tip,#again{margin-top:10px}}
 @media(max-height:405px) and (max-width:559px){#art{display:none}}
 </style>

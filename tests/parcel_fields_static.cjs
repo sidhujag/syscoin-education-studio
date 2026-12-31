@@ -8,7 +8,7 @@ assert.ok(source.includes('<h1 tabindex="-1">Measure the box</h1>')&&source.incl
 const W=process.env.STUDIO_STATIC_WEBKIT==='1';let browser;
 before(async()=>browser=await(W?webkit:chromium).launch(W?{}:{executablePath:process.env.CHROME_PATH}));
 after(()=>browser?.close());
-for(const [width,height,scale] of [[240,360,1],[320,480,1],[320,480,2],[320,480,3],[240,360,3],[568,320,2],[1180,640,1]])test('Sample dimension fields readable '+[width,height,scale].join(' '),async t=>{
+for(const [width,height,scale] of [[240,360,1],[320,480,1],[320,480,2],[320,480,3],[240,360,3],[568,320,2],[1180,640,1],[302,480,1.3],[390,540,1.25],[390,540,2]])test('Sample dimension fields readable '+[width,height,scale].join(' '),async t=>{
  const p=await browser.newPage({viewport:{width,height},deviceScaleFactor:1,offline:true,reducedMotion:'reduce',serviceWorkers:'block'});const requests=[];await p.route('**/*',r=>{requests.push(r.request().url());return r.abort()});t.after(async()=>{await p.close();assert.deepEqual(requests,[])});
  const labels=['Length','Width','Height'].map(x=>'<label>'+x+'<input value="123" inputmode="numeric"><span>cm</span></label>').join('');
  await p.setContent('<!doctype html><html><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><main><header>Parcel planner <span id="stage"></span></header><div id="entry"><div id="art" aria-hidden="true"><svg viewBox="0 0 270 154"><rect x="10" y="10" width="100" height="60"/></svg></div><fieldset><section><h1>Measure the box</h1><p>Use the outside dimensions, rounded up to whole centimeters.</p><div class="fields">'+labels+'</div><div class="actions"><button type="button" class="primary">Next</button></div></section></fieldset></div></main></html>');

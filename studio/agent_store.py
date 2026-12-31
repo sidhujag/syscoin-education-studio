@@ -89,6 +89,11 @@ def identifier(value):
     return text(value, 100)
 
 
+def has_table(db, name):
+    """Check an optional feature's own table without scanning the schema."""
+    return db.execute("SELECT 1 FROM pragma_table_info(?, 'main') LIMIT 1", (name,)).fetchone() is not None
+
+
 def placement(db):
     """Read the local seat identity without loading a signer or a transport."""
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_link'").fetchone():

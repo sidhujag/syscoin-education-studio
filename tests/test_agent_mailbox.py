@@ -382,7 +382,7 @@ class Mailbox(TestCase):
         self.assertNotIn(KEY,str(self.agent.mailbox.status()))
         self.assertNotIn(KEY,str(self.agent.mailbox.receipt("first")))
 
-    def test_recent_mail_history_seeks_current_generation_and_installs_on_write(self):
+    def test_recent_mail_history_seeks_current_generation_without_schema_writes(self):
         from studio import agent_observation_turn as attention, agent_recall, agent_store
         self.configure()
         self.assertEqual(self.send()["state"],"accepted")
@@ -405,7 +405,8 @@ class Mailbox(TestCase):
                 return rows,pins,pending,retained,len(ticks)
         with self.agent.store(write=True) as db:
             self.assertTrue(installed(db))
-            db.execute("DROP INDEX "+name)  # Existing indexless private store.
+            schema=db.execute("PRAGMA schema_version").fetchone()[0]
+            self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name='personal_mail_replies_active'").fetchone())
             policy=local._policy(db)
             mailbox,generation=local._mailbox(policy),policy["permission"]
             def row(i,mailbox=mailbox,generation=generation,*,withdrawn=False):
@@ -435,11 +436,8 @@ class Mailbox(TestCase):
         self.assertEqual(len(self.requests),wire)
         self.assertEqual(len(old[0]),12)
         self.assertTrue(all(old[1].values()))
-        self.assertGreater(old[-1],1000)
-        with self.agent.store() as db:
-            self.assertFalse(installed(db))  # Read never installs or changes state.
-        # Real current poll writes the index too. A failed capture rolls both
-        # the schema change and source transaction back, with the same cursor.
+        self.assertLess(old[-1],max(40,small[-1]*3))
+        # A failed capture must leave every original receipt and its cursor intact.
         self.f.now+=1
         self.native=dict(inbox_id=INBOX,message_id="native",thread_id="thread-1",timestamp=self.f.now,
             labels=["received"],to=[INBOX],subject="Newest café",text="Current signed source.",
@@ -448,13 +446,14 @@ class Mailbox(TestCase):
             with self.assertRaisesRegex(RuntimeError,"local capture interrupted"):
                 self.agent.mailbox.poll()
         with self.agent.store() as db:
-            self.assertFalse(installed(db))
+            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
         self.assertEqual(read()[:-1],old[:-1])
         self.f.now+=121
         self.assertEqual(self.agent.mailbox.poll(),"observed")
         new=read()
         with self.agent.store() as db:
             self.assertTrue(installed(db))
+            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
             self.assertEqual(new[0][0]["body"]["title"],"Newest café")
             self.assertNotIn("Current signed source.",str(new[0]))
             self.assertEqual(new[0][1:],old[0][:-1])
@@ -465,7 +464,6 @@ class Mailbox(TestCase):
         self.assertEqual(new[2][-1],new[0][0]["source_id"])
         self.assertEqual(new[3],old[3])
         self.assertLess(new[-1],max(40,small[-1]*3))
-        self.assertLess(new[-1]*20,old[-1])
         self.assertEqual(len(self.sent),1)
         # A renewal keeps the same indexed retained history. An unconsidered
         # preview still belongs only to the original permission.
@@ -1672,10 +1670,10 @@ class Mailbox(TestCase):
                 self.assertEqual(cold.mailbox.dispatch_reply(),"idle")
             return len(ticks)
 
-        before=idle_work()
-        self.assertGreater(before,400)
+        # Idle dispatch must already be sparse before the first approval.
+        self.assertLess(idle_work(),40)
         with cold.store() as db:
-            self.assertFalse(indexed(db))
+            self.assertTrue(indexed(db))
         approval=local.approve_reply
         def interrupted(*args,**kwargs):
             approval(*args,**kwargs)
@@ -1684,7 +1682,7 @@ class Mailbox(TestCase):
             with patch.object(local,"approve_reply",interrupted),self.assertRaisesRegex(RuntimeError,"Approval rollback"):
                 cold.run()
             with cold.store() as db:
-                self.assertFalse(indexed(db))
+                self.assertTrue(indexed(db))
                 self.assertEqual(dict(db.execute("SELECT * FROM personal_mail_replies WHERE operation=?",
                                                 (sample["operation"],)).fetchone()),sample)
             self.assertEqual(Agent(cold.path).run()["state"],"completed")
@@ -1706,7 +1704,7 @@ class Mailbox(TestCase):
         self.assertEqual(Agent(cold.path).mailbox.dispatch_reply(),"accepted")
         self.assertEqual(len(self.sent),1)
         self.assertEqual(self.sent[0]["text"],sample["body"])
-        self.assertLess(idle_work(),before//20)
+        self.assertLess(idle_work(),40)
         self.assertEqual(len(self.sent),1)
         with cold.store() as db:
             self.assertEqual(db.execute("SELECT state FROM personal_mail_replies WHERE operation='old-claim-0'").fetchone()[0],"sending")
@@ -2161,7 +2159,7 @@ class ReopenedSent(TestCase):
     test_idle_committed_reply_reports_positive_receipt_once=Mailbox.test_idle_committed_reply_reports_positive_receipt_once
     test_idle_committed_reply_unknown_receipt_does_not_retry=Mailbox.test_idle_committed_reply_unknown_receipt_does_not_retry
     test_cold_reply_dispatch_seeks_active_states_after_real_approval=Mailbox.test_cold_reply_dispatch_seeks_active_states_after_real_approval
-    test_recent_mail_history_seeks_current_generation_and_installs_on_write=Mailbox.test_recent_mail_history_seeks_current_generation_and_installs_on_write
+    test_recent_mail_history_seeks_current_generation_without_schema_writes=Mailbox.test_recent_mail_history_seeks_current_generation_without_schema_writes
     test_installed_mail_recency_index_needs_no_repeated_writer_ddl=Mailbox.test_installed_mail_recency_index_needs_no_repeated_writer_ddl
     test_accepted_own_mail_is_retained_not_a_new_reply_or_wake=Mailbox.test_accepted_own_mail_is_retained_not_a_new_reply_or_wake
     test_exact_recovery_captures_accepted_own_mail_once=Mailbox.test_exact_recovery_captures_accepted_own_mail_once

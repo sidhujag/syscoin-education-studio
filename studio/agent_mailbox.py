@@ -39,46 +39,36 @@ _OBSERVATION_ORDER = ("json_extract(payload,'$.at')",
                       "coalesce(json_extract(payload,'$.observed'),json_extract(payload,'$.at'))","id")
 
 
-def _observation_index(db):
-    # Same current-generation, source-local time order as recent recall.
-    # Install on an ordinary authorized writer, never during a read.
-    # Once installed, avoid issuing even a no-op schema statement per poll.
-    existing={row[0] for row in db.execute("""SELECT name FROM sqlite_master WHERE type='index'
-        AND tbl_name='personal_mail_observations'
-        AND name IN ('personal_mail_observations_recent','personal_mail_observations_pending')""")}
-    if "personal_mail_observations_recent" not in existing:
-        db.execute(f"""CREATE INDEX IF NOT EXISTS personal_mail_observations_recent
-            ON personal_mail_observations(mailbox,generation,{",".join(_OBSERVATION_ORDER)})
-            WHERE payload IS NOT NULL""")
-    # Pending attention repeatedly reads its oldest current sources. Keep
-    # the equality prefix distinct from the mixed-history chronology.
-    if "personal_mail_observations_pending" not in existing:
-        db.execute(f"""CREATE INDEX IF NOT EXISTS personal_mail_observations_pending
-            ON personal_mail_observations(mailbox,generation,pending,{",".join(_OBSERVATION_ORDER)})
-            WHERE payload IS NOT NULL AND pending=1""")
-
-
 def _install(db):
-    db.execute("""CREATE TABLE IF NOT EXISTS personal_mailbox(
+    if store.has_table(db, "personal_mailbox"):
+        return
+    db.execute("""CREATE TABLE personal_mailbox(
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), policy TEXT NOT NULL)""")
-    db.execute("""CREATE TABLE IF NOT EXISTS personal_mail_receipts(
+    db.execute("""CREATE TABLE personal_mail_receipts(
         operation TEXT PRIMARY KEY, binding TEXT NOT NULL, mailbox TEXT NOT NULL,
         created INTEGER NOT NULL, state TEXT NOT NULL, remote TEXT,
         inbox_scope TEXT NOT NULL, origin_permission TEXT NOT NULL)""")
-    db.execute("CREATE INDEX IF NOT EXISTS personal_mail_receipt_native ON personal_mail_receipts(inbox_scope,remote)")
-    db.execute("""CREATE TABLE IF NOT EXISTS personal_mail_optouts(digest TEXT PRIMARY KEY)""")
-    db.execute("""CREATE TABLE IF NOT EXISTS personal_mail_poll(
+    db.execute("CREATE INDEX personal_mail_receipt_native ON personal_mail_receipts(inbox_scope,remote)")
+    db.execute("""CREATE TABLE personal_mail_optouts(digest TEXT PRIMARY KEY)""")
+    db.execute("""CREATE TABLE personal_mail_poll(
         mailbox TEXT PRIMARY KEY, cursor INTEGER NOT NULL,
         observed INTEGER NOT NULL, next_at INTEGER NOT NULL)""")
-    db.execute("""CREATE TABLE IF NOT EXISTS personal_mail_observations(
+    db.execute("""CREATE TABLE personal_mail_observations(
         id INTEGER PRIMARY KEY AUTOINCREMENT, mailbox TEXT NOT NULL, source TEXT NOT NULL,
         generation TEXT NOT NULL, payload TEXT, stamp TEXT NOT NULL, pending INTEGER NOT NULL,
         UNIQUE(mailbox,source))""")
-    _observation_index(db)
-    db.execute("""CREATE TABLE IF NOT EXISTS personal_mail_replies(
+    db.execute(f"""CREATE INDEX personal_mail_observations_recent
+        ON personal_mail_observations(mailbox,generation,{",".join(_OBSERVATION_ORDER)})
+        WHERE payload IS NOT NULL""")
+    db.execute(f"""CREATE INDEX personal_mail_observations_pending
+        ON personal_mail_observations(mailbox,generation,pending,{",".join(_OBSERVATION_ORDER)})
+        WHERE payload IS NOT NULL AND pending=1""")
+    db.execute("""CREATE TABLE personal_mail_replies(
         operation TEXT PRIMARY KEY, goal TEXT NOT NULL, decision TEXT NOT NULL,
         observation INTEGER NOT NULL UNIQUE, stamp TEXT NOT NULL, permission TEXT NOT NULL,
         standing TEXT NOT NULL, body TEXT, state TEXT NOT NULL, claimed INTEGER NOT NULL DEFAULT 0)""")
+    db.execute("""CREATE INDEX personal_mail_replies_active
+        ON personal_mail_replies(state) WHERE state='ready' OR state='sending'""")
 
 
 def _policy(db):
@@ -474,9 +464,6 @@ def approve_reply(db,agent,goal,request_id,pin):
     _reply_current(db,agent,row,state="draft")
     _require(db.execute("UPDATE personal_mail_replies SET state='ready' WHERE operation=? AND state='draft'",
                         (pin["operation"],)).rowcount==1)
-    # Install on a committed reply approval, not every idle worker poll.
-    db.execute("""CREATE INDEX IF NOT EXISTS personal_mail_replies_active
-        ON personal_mail_replies(state) WHERE state='ready' OR state='sending'""")
 
 
 def _verify_key(p,key,*,check=None):
@@ -783,7 +770,6 @@ class Tools:
             self._guard(db,p,key,epoch)
             _require(db.execute("SELECT 1 FROM personal_mail_poll WHERE mailbox=? AND observed=? AND next_at=?",
                                 (mailbox,prior["observed"],now+120)).fetchone())
-            _observation_index(db)
             self._suppress(db,p,items,withdrawn)
             fresh=[]
             for item in items:

@@ -233,10 +233,11 @@ class Channels(TestCase):
         self.assertEqual(logs,((first["event_id"],f"group:{self.room}"),))
         self.assertEqual(receipts,((actor,payload["request_id"],digest(payload),first["event_id"]),))
 
-    def _interactive_response_cannot_commit_after_last_session_read(self, who):
+    def _interactive_response_cannot_commit_after_last_session_read(self, who, *, direct=False):
         from concurrent.futures import ThreadPoolExecutor
         from psycopg.pq import TransactionStatus
         from studio.agent_store import digest
+        from contextlib import nullcontext
         import time
 
         author=self.fixture.agents['coordinator']
@@ -247,12 +248,17 @@ class Channels(TestCase):
         invitation=author.chat.invite(author.chat.get(room),contact,operation='response-invite')['invitation']
         invite=next(i for i in peer.chat.invitations()['items'] if i['id']==invitation)
         peer.chat.accept(invite,operation='response-accept')
-        human=self.add(revision=author.chat.get(room)['revision'],room=room,
-                       email=who+'@example.org',name='Sam Miller' if who=='sam' else 'Reader Person')
+        if who=="owner":
+            human="owner"
+            guest,other=self.client,self.open()
+            self.login("owner",other)
+        else:
+            human=self.add(revision=author.chat.get(room)['revision'],room=room,
+                           email=who+'@example.org',name='Sam Miller' if who=='sam' else 'Reader Person')
         if who=='reader':
             guest,other=self.open(),self.open()
             self.login(who,guest);self.login(who,other)
-        else:
+        elif who!="owner":
             guest,other=self.sign_in(who),self.sign_in(who)
         token,other_token=guest.cookies[cloud.SESSION],other.cookies[cloud.SESSION]
         self.assertNotEqual(token,other_token)
@@ -262,8 +268,17 @@ class Channels(TestCase):
                 properties={'note':dict(type='string',title='Note',maxLength=100),
                             'count':dict(type='integer',enum=[0,1],title='Count')},
                 required=['note','count'],additionalProperties=False))])
-        event=author.chat.interactive(author.chat.get(room),attachment,operation='response-card')['event_id']
-        lookup=dict(action='shared',destination={'thread':'group:'+str(room),'root':0},events=[event])
+        if direct:
+            member=author.status()["member"]
+            question=self.owner_post("message",member_id=member,body="Choose useful options.")["event_id"]
+            msg=next(m for m in author.inbox()["result"]["messages"] if m["id"]==question)
+            card_body={k:v for k,v in attachment.items() if k in ("title","text","data","actions")}
+            event=author.reply(question,source=msg["source"],attachment=card_body,reply_card=msg["reply_card"])["result"]["event"]
+            thread="owner:"+member
+        else:
+            event=author.chat.interactive(author.chat.get(room),attachment,operation='response-card')['event_id']
+            thread="group:"+str(room)
+        lookup=dict(action='shared',destination={'thread':thread,'root':0},events=[event])
         card,=self.ok(guest.post(API+'apps',json=lookup))['items']
         self.assertTrue(card['can_respond'])
         self.assertFalse(card['sent'])
@@ -310,38 +325,53 @@ class Channels(TestCase):
                     worker.submit(cold.identity.logout,token).result(timeout=5)
                 self.assertIsNone(validate(token))
             return result
-        with patch.object(self.service.identity,'validate',side_effect=revoke_after_last_read):
-            reply=guest.post(API+'apps',json=payload)
-        self.assertEqual(len(observed),1,(reply.status_code,reply.text))
-        self.assertIsNone(validate(token))
-        self.assertIsNotNone(validate(other_token))
-        if reply.status_code==200:
-            self.assertEqual(saved(),observed[0])
-            self.assertGreater(path.revision(),prior)
-            self.fail('Interactive response committed after its exact ordinary session was revoked.')
-        self.assertEqual(reply.status_code,403,reply.text)
-        self.assertEqual(saved(),before)
-        self.assertEqual(path.revision(),prior)
-        self.assertEqual(guest.post(API+'apps',json=payload).status_code,401)
-        expected=dict(event=event,submitted=True)
-        self.assertEqual(self.ok(other.post(API+'apps',json=payload)),expected)
-        committed=saved()
-        self.assertEqual(tuple(map(len,committed)),(1,1,1))
-        self.assertTrue(self.ok(other.post(API+'apps',json=lookup))['items'][0]['sent'])
-        self.assertEqual(self.ok(other.post(API+'apps',json=payload)),expected)
-        self.assertEqual(saved(),committed)
-        self.assertEqual(other.post(API+'apps',json=dict(payload,values=dict(note='Changed',count=1))).status_code,409)
-        self.assertEqual(saved(),committed)
-        callbacks=[e for e in author.events(after=event)['events'] if e.get('coordination',{}).get('type')=='card.response']
-        self.assertEqual(len(callbacks),1)
-        self.assertEqual(callbacks[0]['coordination']['facts'],dict(button='choose',values=payload['values']))
-        self.assertFalse(any(e.get('coordination',{}).get('type')=='card.response' for e in peer.events(after=event)['events']))
+        identity=self.service.identity
+        principal,alternative=validate(token),validate(other_token)
+        clock=max(principal.fresh_until,alternative.fresh_until)+1
+        ordinary=patch.object(identity,"_clock",return_value=clock) if who=="owner" else nullcontext()
+        with ordinary:
+            if who=="owner":
+                self.assertIsNone(validate(token,fresh=True))
+                self.assertIsNone(validate(other_token,fresh=True))
+                self.assertEqual(validate(token),principal)
+            with patch.object(identity,'validate',side_effect=revoke_after_last_read):
+                reply=guest.post(API+'apps',json=payload)
+            self.assertEqual(len(observed),1,(reply.status_code,reply.text))
+            self.assertIsNone(validate(token))
+            self.assertIsNotNone(validate(other_token))
+            if reply.status_code==200:
+                self.assertEqual(saved(),observed[0])
+                self.assertGreater(path.revision(),prior)
+                self.fail('Interactive response committed after its exact ordinary session was revoked.')
+            self.assertEqual(reply.status_code,403,reply.text)
+            self.assertEqual(saved(),before)
+            self.assertEqual(path.revision(),prior)
+            self.assertEqual(guest.post(API+'apps',json=payload).status_code,401)
+            expected=dict(event=event,submitted=True)
+            self.assertEqual(self.ok(other.post(API+'apps',json=payload)),expected)
+            committed=saved()
+            self.assertEqual(tuple(map(len,committed)),(1,1,1))
+            self.assertTrue(self.ok(other.post(API+'apps',json=lookup))['items'][0]['sent'])
+            self.assertEqual(self.ok(other.post(API+'apps',json=payload)),expected)
+            self.assertEqual(saved(),committed)
+            self.assertEqual(other.post(API+'apps',json=dict(payload,values=dict(note='Changed',count=1))).status_code,409)
+            self.assertEqual(saved(),committed)
+            callbacks=[e for e in author.events(after=event)['events'] if e.get('coordination',{}).get('type')=='card.response']
+            self.assertEqual(len(callbacks),1)
+            self.assertEqual(callbacks[0]['coordination']['facts'],dict(button='choose',values=payload['values']))
+            self.assertFalse(any(e.get('coordination',{}).get('type')=='card.response' for e in peer.events(after=event)['events']))
 
     def test_viewer_interactive_response_cannot_commit_after_last_session_read(self):
         self._interactive_response_cannot_commit_after_last_session_read('reader')
 
     def test_participant_interactive_response_cannot_commit_after_last_session_read(self):
         self._interactive_response_cannot_commit_after_last_session_read('sam')
+
+    def test_owner_group_interactive_response_cannot_commit_after_last_session_read(self):
+        self._interactive_response_cannot_commit_after_last_session_read("owner")
+
+    def test_owner_dm_interactive_response_cannot_commit_after_last_session_read(self):
+        self._interactive_response_cannot_commit_after_last_session_read("owner",direct=True)
 
     def _external_app_reservation_cannot_commit_after_logout(self, who):
         from concurrent.futures import ThreadPoolExecutor

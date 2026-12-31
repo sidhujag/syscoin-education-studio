@@ -2114,12 +2114,14 @@ class Scenarios:
         attachment["actions"][0]["inputSchema"]["properties"]["note"]["maxLength"]=200
         event=self.ada.chat.interactive(self.ada.chat.get(room),attachment,operation="card")["event_id"]
         service=self.team.service
+        service.pool=self.team.path.pool
         service.apps=org_apps.Hub(owner="owner@example.org")
         for actor,role in [("owner","owner"),(human,"participant")]:
             user=SimpleNamespace(role=role,email=actor,expires_at=self.team.now+7200)
             commit=Mock(side_effect=lambda token,expected,pg: token=="session" and expected is user and pg is self.team.path.pool.local.connection)
+            owner_commit=Mock(side_effect=lambda token,expected,pg,fresh: token=="session" and expected is user and pg is self.team.path.pool.local.connection and fresh is False)
             service.identity=SimpleNamespace(validate=lambda token:user if token=="session" else None,
-                                              confirm_current_commit=commit)
+                                              confirm_current_commit=commit,confirm_owner_commit=owner_commit)
             def portal(data,token="session"):
                 with patch.object(cloud_apps,"time",SimpleNamespace(time=lambda:self.team.now)):
                     return cloud_apps.portal(service,token,user,data)
@@ -2155,6 +2157,7 @@ class Scenarios:
                            values=dict(note="Another private response",count=0))),
                            dict(event=event,submitted=True))
             self.assertEqual(commit.call_count,2 if role=="participant" else 0)
+            self.assertEqual(owner_commit.call_count,1 if role=="owner" else 0)
         callbacks=self.callbacks(self.ada)
         self.assertEqual([e["coordination"]["facts"]["values"]["note"] for e in callbacks],
                          ["Private owner","Private participant","Another private response"])

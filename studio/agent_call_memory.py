@@ -17,7 +17,7 @@ OUTPUT_PARTIAL = "local.output_transcript.partial"
 OUTPUT_PROVIDER = "local.output_transcript.provider"
 OUTPUT_INTERRUPTED = "local.output_transcript.interrupted"
 RENDERER_OUTPUTS = (OUTPUT_PARTIAL, OUTPUT_PROVIDER, OUTPUT_INTERRUPTED)
-OUTPUT_ROLES = ("draft","assistant","draft_partial","draft_provider","draft_interrupted")
+OUTPUT_ROLES = ("draft","draft_partial","draft_provider","draft_interrupted")
 _ROLES = {
     "session.input_transcript.delta": "user",
     INPUT_COMPLETE: "user_complete",
@@ -116,16 +116,11 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
         # provider caption IDs and forwarded client event IDs cannot collide.
         if forwarded:
             event_id="text:"+event_id
-        # Older receipts used different roles. Match exact retries, but
-        # leave the stored originals and their evidence pins untouched.
         values=(scope(record),"room_input" if forwarded else _ROLES[kind],start,end,body)
-        original_role={"draft":"assistant","room_input":"context"}.get(values[1])
         if _has_dispositions(db) and (prior:=db.execute(
                 "SELECT stamp,retained FROM agent_caption_dispositions WHERE ticket=? AND event=?",
                 (record["ticket"],event_id)).fetchone()) and not prior["retained"]:
             stamps={digest(list(values))}
-            if original_role:
-                stamps.add(digest([values[0],original_role,*values[2:]]))
             if client_live.rendered_id(call["model"]) and kind in (*RENDERER_OUTPUTS,client_live.OUTPUT_DRAFT):
                 # The body was erased, but its exact prior role/timing and
                 # content stamp remain. An update cannot resurrect it.
@@ -142,10 +137,7 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
                    (record["ticket"],event_id,*values[:4],observed,body))
         old=db.execute("""SELECT scope,role,start,end,body FROM agent_private_captions
                        WHERE ticket=? AND event=?""",(record["ticket"],event_id)).fetchone()
-        original=tuple(old)
-        if original[1]==original_role:
-            original=(original[0],values[1],*original[2:])
-        if original!=values:
+        if tuple(old)!=values:
             # Only the actor-local Anam adapter may advance a single exact
             # cumulative message. Preserve its first observed time; changing
             # the content pin invalidates stale derivative evidence.
@@ -188,19 +180,17 @@ def _receipt_filter(db):
     """The original relay qualifies received input and own drafts at capture."""
     # An admitted room update is received context even when the other tile's
     # audio was suppressed. Its zero timestamps never qualify it as speech.
-    received="(o.role IN ('user_complete','user_partial','context','room_input') OR (o.role='user' AND o.end>o.start))"
-    valid=" AND (o.role!='user' OR o.end>o.start)"
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_direct_observers'").fetchone():
-        # A worker can stop before writing a terminal. Expiry and voice
-        # withdrawal govern new captures, not existing observations.
-        observed=f"""EXISTS (SELECT 1 FROM agent_direct_observers d
-            WHERE d.ticket=c.ticket AND d.session=c.session AND
-            ({received} OR o.role IN {OUTPUT_ROLES}))"""
-        # Older Meet captures without an observer still require an ended
-        # call for the agent's own drafts.
-        prior_meet="(c.channel='Meet' AND NOT EXISTS (SELECT 1 FROM agent_direct_observers d WHERE d.ticket=c.ticket))"
-        return valid+f" AND ({observed} OR ({prior_meet} AND ({received} OR c.state='ended')))"
-    return valid+f" AND c.channel!='Studio call' AND ({received} OR c.state='ended')"
+    received="(o.role IN ('user_complete','user_partial','room_input') OR (o.role='user' AND o.end>o.start))"
+    # Meet can also record input without attaching a direct observer. In
+    # that case draft output becomes available when the call ends.
+    meeting=f"c.channel='Meet' AND ({received} OR (c.state='ended' AND o.role IN {OUTPUT_ROLES}))"
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_direct_observers'").fetchone():
+        return f" AND ({meeting})"
+    # A worker can stop before writing a terminal. Expiry and voice
+    # withdrawal govern new captures, not existing observations.
+    return f""" AND (({received} OR o.role IN {OUTPUT_ROLES}) AND EXISTS (
+        SELECT 1 FROM agent_direct_observers d WHERE d.ticket=c.ticket AND d.session=c.session)
+        OR ({meeting} AND NOT EXISTS (SELECT 1 FROM agent_direct_observers d WHERE d.ticket=c.ticket)))"""
 
 
 def output_status(item,role,start,end):

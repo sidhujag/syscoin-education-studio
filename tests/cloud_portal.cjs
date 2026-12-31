@@ -17740,6 +17740,48 @@ for(const [width,height] of [[320,220],[568,240],[1180,220]])for(const mode of [
  assert.equal(reads.filter(op=>op==="worklog").length,count+(mode==="retry"?2:1));assert.deepEqual(posts,[]);await kept();
 });
 
+for(const [start,end] of [[390,390],[1180,320],[320,1180]])for(const mode of ["open","retry","newer focus"])
+test("Chat linked task · delayed handoff "+start+" to "+end+" "+mode,async t=>{
+ const {p,handlers,reads,posts,kept,card}=await taskChat(t,start);
+ const viewport=width=>({width,height:width===1180?350:width===390?240:220});
+ await p.setViewportSize(viewport(start));
+ const read=handlers.worklog,held=Promise.withResolvers(),started=Promise.withResolvers();
+ t.after(()=>held.resolve());
+ let attempts=0;
+ handlers.worklog=async(...args)=>{
+   if(args[3].get("item")!==card.key)return read(...args);
+   if(++attempts===1){
+     started.resolve();await held.promise;
+     if(mode==="retry")return {status:503,error:"Temporarily unavailable"};
+   }
+   return read(...args);
+ };
+ const count=reads.filter(op=>op==="worklog").length;
+ const trigger=p.locator("#messages .linked-task"),close=p.locator("#side-close");
+ await trigger.press("Enter");await started.promise;
+ await p.waitForSelector("#chat-side:focus");
+ if(mode==="newer focus")await close.focus();
+ if(start!==end){
+   await p.setViewportSize(viewport(end));
+   await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ }
+ held.resolve();
+ if(mode==="retry"){
+   const retry=p.locator("#side-work").getByRole("button",{name:"Retry",exact:true});
+   await retry.waitFor();assert.ok(await retry.evaluate(el=>el===document.activeElement));
+   await p.keyboard.press("Enter");
+ }
+ const heading=p.locator("#side-work .task-title");
+ await heading.waitFor();assert.equal(await heading.textContent(),card.title);
+ const target=mode==="newer focus"?close:heading;
+ assert.ok(await target.evaluate(el=>el===document.activeElement));
+ await close.press("Enter");
+ assert.ok(await trigger.evaluate(el=>el===document.activeElement));
+ await kept();
+ assert.equal(reads.filter(op=>op==="worklog").length-count,mode==="retry"?2:1);
+ assert.deepEqual(posts,[]);
+});
+
 for(const [width,height] of [[320,340],[1180,340]])for(const kind of ["unlink","add"])for(const mode of ["owned","newer focus"])test("Pass27 task linkage keyboard "+kind+" "+mode+" at "+width,async t=>{
  const {p,kept,posts,handlers}=await taskChat(t,width);await p.setViewportSize({width,height});
  await p.click(".linked-task");await p.waitForSelector("#side-work .task-unlink");
@@ -34240,7 +34282,7 @@ for(const width of [320,568,1180])for(const scale of [1,2])for(const key of ["En
 test("Agent permissions · duplicate long member IDs remain readable at 320x220 text=2",async t=>{
  const {p,inspect,posts,reads}=await learningPage(t,320,"settings",data=>{
   for(const n of ["001","002"]){const id="education-curriculum-research-"+n;data.roster.push({id,name:"Cristina Alexandra Fernández de la Vega",role:"Independent curriculum researcher",rank:"staff",manager_id:"eng",simulated:false});data.service_members.push(id);}
- });
+ },{wheel:true});
  await p.setViewportSize({width:320,height:220});await inspect("New permission");
  const actor=p.locator(grantForm+"[name=actor]");await actor.scrollIntoViewIfNeeded();await actor.focus();await actor.fill("cristina");
  const picker=p.locator("#permissions [role=listbox]");await picker.waitFor();

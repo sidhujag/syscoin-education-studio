@@ -151,6 +151,7 @@ def qualify(source,source_id,scope,original):
 
 
 def _call_body(original):
+    from . import agent_call_memory
     # A caption is local, source-scoped and attributed, not a verified fact.
     # Never turn timing metadata or unconfirmed output into authority.
     body={k:original[k] for k in ("id","channel","role","start","end","text")}
@@ -159,15 +160,11 @@ def _call_body(original):
         if body["role"] in ("user_complete","user_partial") and body["end"]==body["start"]:
             body["timing"]="unobserved"
         body["role"]="user"
-    elif body["role"] in ("draft","assistant","draft_partial","draft_provider","draft_interrupted"):
-        from . import agent_call_memory
+    elif body["role"] in agent_call_memory.OUTPUT_ROLES:
         agent_call_memory.output_status(body,body["role"],body["start"],body["end"])
         body.update(role="draft",speech="playback_unconfirmed")
-    elif body["role"] in ("context","room_input"):
-        # Earlier forwarded rows were recorded after send. A new room
-        # input is observed at ingress, independent of provider delivery.
-        body["speech"]="context_sent" if body["role"]=="context" else "context_received"
-        body["role"]="context"
+    elif body["role"]=="room_input":
+        body.update(role="context",speech="context_received")
     if not _safe_prose([body["text"]]):
         return dict(id=original["id"],withheld=True)
     return body
@@ -282,10 +279,11 @@ def _direction(original,source,scope):
     if source=="personal_mail":
         return "outgoing" if original.get("direction")=="outgoing" else "incoming"
     if source in _CALL_CHANNELS:
+        from . import agent_call_memory
         role=original["role"]
         if role in ("user","user_complete","user_partial"):
             return "incoming"
-        if role in ("draft","assistant","draft_partial","draft_provider","draft_interrupted"):
+        if role in agent_call_memory.OUTPUT_ROLES:
             return "outgoing"
         return "context"  # Forwarded context is not an authored/played utterance.
     if original.get("kind")=="coordination":

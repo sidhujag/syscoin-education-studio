@@ -420,13 +420,17 @@ class Agent:
                 from . import source_ref
                 source_ref.resolve(row["brief"], json.loads(arguments), selection)
                 evidence["selection"] = selection
+            step=row["step"]
+            if row["phase"]=="tool" and db.execute("""SELECT 1 FROM checkpoints WHERE goal=? AND step=?
+                    AND phase='failed' AND json_type(receipt,'$.tool_receipt')='object'""",(goal,step)).fetchone():
+                step+=1  # Preserve the actual failed observation before the explicit replan.
             db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
-                (goal, row["step"], "replan", encode(row["reason"]), encode(evidence), agent_local.now()))
+                (goal, step, "replan", encode(row["reason"]), encode(evidence), agent_local.now()))
             # Accepted reconsideration supersedes any unclaimed automatic
             # summary selection. Its exact observation/receipt checks above
             # still apply, and a timed lease remains ineligible.
-            db.execute("""UPDATE goals SET tool=?,arguments=?,step=step+1,state='ready',phase='plan',
-                          reason='',lease='' WHERE id=?""", (plain(tool, 300), arguments, goal))
+            db.execute("""UPDATE goals SET tool=?,arguments=?,step=?,state='ready',phase='plan',
+                          reason='',lease='' WHERE id=?""", (plain(tool, 300), arguments, step+1, goal))
             agent_discovery.reselect(db, self, goal, contacts=contacts)
             from . import agent_relay
             agent_relay.clear_policy(db, goal)
@@ -665,6 +669,9 @@ class Agent:
 
     def _selected(self, db, kind, ref):
         if kind == "memory":
+            from .agent_notepad import ID as working_notepad
+            if ref == working_notepad:
+                raise ValueError("The private working note is not a shareable snapshot.")
             row = db.execute("SELECT text FROM memories WHERE id=?", (ref,)).fetchone()
             if row:
                 return {"text": row[0]}

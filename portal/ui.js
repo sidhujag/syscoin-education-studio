@@ -829,8 +829,10 @@ export function identitySuffixes(items,nameOf,identityOf,{initial=new Map(),rese
   for(;;){
     const groups=[];
     current.forEach((item,i)=>{
+      let previous,key;
       labels(item,suffixes.get(item.id)).forEach((label,variant)=>{
-        const key=visibleName(label).toLowerCase(),group=groups[variant]??=new Map();
+        if(typeof label!=="string"||label!==previous){previous=label;key=visibleName(label).toLowerCase();}
+        const group=groups[variant]??=new Map();
         if(!group.has(key))group.set(key,[]);
         group.get(key).push(i);
       });

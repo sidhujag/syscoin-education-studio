@@ -96,7 +96,7 @@ function workStatus(item){
 }
 
 // Only open details awaiting their current storyboard read can carry a choice.
-const pendingStoryboardSelections=new WeakMap(),decisionSources=new WeakMap();
+const pendingStoryboardSelections=new WeakMap(),decisionSources=new WeakMap(),directAskSources=new WeakMap();
 function brief(item,load,memberName,storyboard,ask,available,selection){
   const detail=node("details","trace"),body=node("div");
   detail.append(node("summary","","Details · "+item.category+" #"+item.id),body);
@@ -278,6 +278,7 @@ function initiative(item,{memberName,elapsed,ask,available,details,decide,storyb
     card.append(buttons);
     return card;
   }
+  directAskSources.set(card,JSON.stringify(item));
   for(const actor of new Set([coordinator,item.lead_id])){
     if(!available(actor))continue;
     const btn=node("button","",actor===coordinator?"Ask "+memberName(actor):"Ask lead");
@@ -355,13 +356,34 @@ export function drawWork(items,actions,previous=expandedWork()){
   const decisionMarks=identitySuffixes(items.filter(item=>item.category==="Decision"),item=>item.title,item=>"Decision #"+item.id,{
     labels:(item,mark)=>[line(workStatus(item),line(item.title,mark),actions.memberName(item.lead_id))]
   });
-  const cards=items.map(item=>{
+  const cards=items.map((item,index)=>{
     const old=previous.get(item.category+"-"+item.id);
     const choice=storyboardSelection(old)??pendingStoryboardSelections.get(old);
     const card=initiative(item,actions,choice,item.category==="Decision"?decisionMarks.get(item.id):undefined),detail=card.querySelector("details");
     if(detail){
       const key=JSON.stringify([item.title,item.lead_id,item.status,item.updated_at,item.revision,item.media_revision,item.held_fields]);
       detail.dataset.version=key;
+      // Keep a native press on the exact unchanged direct Ask launcher.
+      // An unrelated card update must not interrupt that local draft choice.
+      const askKey=directAskSources.get(card),attached=prior?.querySelector?.(":scope > details");
+      if(action?.parentElement===prior?.querySelector?.(":scope > .buttons")&&uniquePrior&&
+         prior===root.children[index]&&askKey&&directAskSources.get(prior)===askKey&&
+         items.filter(item=>item.category+"-"+item.id===prior.dataset.key).length===1&&
+         attached?.dataset.version===key&&(!old||old===attached)){
+        const oldClock=prior.querySelector("[data-initiative-updated]"),clock=card.querySelector("[data-initiative-updated]"),label=clock.textContent;
+        clock.textContent=oldClock.textContent;
+        const before=[...prior.children].filter(child=>child!==attached),after=[...card.children].filter(child=>child!==detail);
+        const exactActions=[...prior.querySelectorAll(":scope > .buttons > button")],freshActions=[...card.querySelectorAll(":scope > .buttons > button")];
+        if(before.length===after.length&&before.every((child,i)=>child.isEqualNode(after[i]))&&
+           exactActions.length===freshActions.length&&exactActions.every((button,i)=>initiativeActions.get(button)===initiativeActions.get(freshActions[i]))){
+          if(oldClock.textContent!==label)oldClock.textContent=label;
+          // Keep only an already-open current brief, as the normal redraw does.
+          // Closed details receive a fresh reader and no previous controls.
+          if(old)reconcileWorkContacts(actions.available,old);else attached.replaceWith(detail);
+          return prior;
+        }
+        clock.textContent=label;
+      }
       if(old&&old.dataset.version===key){
         // Returning Work can retain the exact historical detail off-DOM.
         // Recheck its current contacts before putting it back on the page.
@@ -397,6 +419,7 @@ export function drawWork(items,actions,previous=expandedWork()){
     // sibling changes. Its displayed identity and full source must agree.
     for(const [i,card] of cards.entries()){
       const key=decisionSources.get(card),previous=old[i];
+      if(card===previous){retained=true;continue;}
       if(!key||decisionSources.get(previous)!==key)continue;
       // The waiting clock is refreshed separately from the card identity.
       const clock=card.querySelector("[data-wait]"),label=clock.textContent;

@@ -10985,6 +10985,103 @@ for(const width of [320,1180])test("Pass16 passive Learning · failed read retai
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const view of ["activity","settings"])for(const newer of [false,true])
+test("Learning owner read denial retires previous private projection "+width+" "+view+" "+(newer?"newer focus":"retired focus"),async t=>{
+ const activity=view==="activity",marker=activity?"Private observation report":"Fictional private service request";
+ const {p,inspect,posts,data,handlers,reads}=await learningPage(t,width,view,board=>{
+   if(activity)board.studies[0]={...board.studies[0],title:marker};
+   else board.grants=[grantReceipt({operation:"service_read",actor:"eng",team:false,target:board.targets[0].target,
+     evidence:marker,remedy:"Review the current receipt.",day_limit:1,expires_at:now+8600,limit_micros:0,max_micros:0},["eng"],{id:17,status:"active"})];
+ });
+ await p.setViewportSize({width,height:380});
+ const panel=p.locator(activity?"#experiments":"#permissions"),outer=panel.locator(":scope > summary"),refresh=panel.getByRole("button",{name:"Refresh",exact:true});
+ const title=activity?marker:"#17",row=panel.locator("summary").filter({hasText:title}).first();
+ await inspect(title);assert.ok((await panel.innerText()).includes(marker));
+ const held=Promise.withResolvers(),started=Promise.withResolvers();
+ t.after(()=>held.resolve(data));
+ handlers.learning=()=>{started.resolve();return held.promise;};
+ const count=reads.filter(x=>x==="learning").length;
+ await refresh.press("Enter");await started.promise;
+ const current=newer?outer:row;
+ await current.focus();await current.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ const prior=await current.evaluate(el=>el===document.activeElement);assert.ok(prior);
+ held.resolve({status:403,error:"Owner permission required."});
+ await panel.locator(".learn-message").filter({hasText:/Owner access is unavailable|Could not refresh/}).waitFor();
+ await p.waitForFunction(view=>!document.querySelector(view==="activity"?"#experiments .buttons button":"#permissions .buttons button").disabled,view);
+ const observation=await panel.evaluate((el,marker)=>({marker:el.textContent.includes(marker),records:el.querySelectorAll(".learn-item").length,
+   active:document.activeElement===el.querySelector(":scope > summary")?"outer":document.activeElement===el.querySelector(".buttons button")?"refresh":"other",
+   notice:el.querySelector(".learn-message").textContent}),marker);
+ console.log("LEARNING_READ_DENIAL",JSON.stringify({width,view,newer,observation,posts}));
+ assert.equal(observation.marker,false);assert.equal(observation.records,0);assert.match(observation.notice,/Owner access is unavailable/);
+ assert.equal(observation.active,newer?"outer":"refresh");
+ assert.equal(reads.filter(x=>x==="learning").length,count+1);assert.deepEqual(posts,[]);
+ handlers.learning=()=>data;await refresh.press("Enter");await row.waitFor();
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(x=>x==="learning").length,count+2);
+});
+
+for(const view of ["activity","settings"])test("Learning refused owner read clears cached unconfirmed intent "+view,async t=>{
+ const activity=view==="activity";
+ const {p,handlers,posts,data,inspect}=await learningPage(t,320,view,board=>{
+   if(!activity)board.grants=[grantReceipt({operation:"service_read",actor:"eng",team:false,target:board.targets[0].target,
+     evidence:"Fictional earlier approval",remedy:"Review the current receipt.",day_limit:1,expires_at:now+8600,limit_micros:0,max_micros:0},["eng"],{id:17,status:"active"})];
+ });
+ const panel=p.locator(activity?"#experiments":"#permissions"),retry=panel.getByRole("button",{name:"Retry same request",exact:true}),refresh=panel.getByRole("button",{name:"Refresh",exact:true});
+ handlers.learning_action=()=>"drop";
+ if(activity){
+   await inspect("Faster first transfer");await inspect("Add observation");
+   await p.fill('[name=numerator]',"9");await p.fill('[name=denominator]',"10");
+   await p.fill('[name=source_ref]',"fictional-observation");await p.fill('[name=cost]',"0.001021");
+ }else await inspect("#17");
+ p.once("dialog",d=>d.accept());
+ await panel.locator(activity?'button:text-is("Record observation")':'button:text-is("Pause")').first().press("Enter");
+ await retry.waitFor();assert.equal(posts.length,1);
+ handlers.learning=()=>({status:403,error:"Owner permission required."});
+ await refresh.press("Enter");
+ await panel.locator(".learn-message").filter({hasText:/Owner access is unavailable|Could not refresh/}).waitFor();
+ assert.equal(await retry.isVisible(),false);
+ assert.equal(await panel.locator(".learn-item").count(),0);
+ handlers.learning=()=>data;await refresh.press("Enter");await panel.locator(".learn-item").first().waitFor();
+ assert.equal(await retry.isVisible(),false);assert.equal(posts.length,1);
+});
+
+for(const width of [320,1180])test("Learning owner read denial after confirmed older experiment withdrawal "+width,async t=>{
+  const cursor="1:1800000000:11";let old,deny=false;
+  const {p,handlers,posts,data}=await learningPage(t,width,"activity",board=>{
+    old={...board.studies[3],decision:"adopt",verified:true};
+    board.studies=Array.from({length:100},(_,i)=>({...board.studies[0],id:110-i,status:"proposed",title:"Private current study "+(110-i)}));
+    board.older_studies=cursor;
+  });
+  const box=p.locator("#experiments"),older=box.getByRole("button",{name:"Older experiments",exact:true}),
+    refresh=box.getByRole("button",{name:"Refresh",exact:true}),retry=box.getByRole("button",{name:"Retry same request",exact:true}),
+    card=box.locator('details[data-study-id="10"]'),requests=[];
+  handlers.learning=(_m,_b,_j,q)=>{
+    const before=q.get("study_before")||"";requests.push(before);
+    if(deny){assert.equal(before,cursor);return {status:403,error:"Owner permission required."};}
+    return before?{...data,studies:[old],older_studies:""}:data;
+  };
+  await older.press("Enter");await card.waitFor();await card.locator(":scope > summary").press("Enter");
+  await card.locator("summary").filter({hasText:"Withdraw result"}).click();
+  const reason="The source counted one person twice.";
+  await card.getByLabel("Reason for withdrawal").fill(reason);
+  handlers.learning_action=b=>{
+    old={...old,status:"withdrawn",decision:"withdrawn",revision:b.revision+1,reason:b.reason,lesson:"",reviewers:[],verified:false};
+    data.outcomes=[];deny=true;return {...data,request_id:b.request_id,result:{id:old.id,revision:old.revision}};
+  };
+  p.once("dialog",d=>d.accept());await card.getByRole("button",{name:"Withdraw result"}).press("Enter");
+  await box.locator(".learn-message").filter({hasText:/Owner access is unavailable|Latest experiments shown/}).waitFor();
+  const visible=await box.evaluate(el=>({rows:el.querySelectorAll("details[data-study-id]").length,
+    previous:el.textContent.includes("Private current study"),old:el.textContent.includes("First cohort"),notice:el.querySelector(".learn-message").textContent}));
+  console.log("LEARNING_DENIED_POST_READBACK",JSON.stringify({width,visible,requests,posts}));
+  assert.equal(visible.rows,0);assert.equal(visible.previous,false);assert.equal(visible.old,false);assert.match(visible.notice,/Change confirmed\. Owner access is unavailable/);
+  assert.ok(await refresh.evaluate(e=>e===document.activeElement));
+  assert.equal(await retry.isVisible(),false);assert.equal(posts.length,1);
+  assert.deepEqual(posts[0].body,{action:"stop_study",id:10,revision:2,reason,request_id:posts[0].body.request_id});
+  assert.deepEqual(requests,[cursor,cursor]);
+  deny=false;await refresh.press("Enter");await box.locator('details[data-study-id="110"]').waitFor();
+  assert.equal(await box.locator("details[data-study-id]").count(),100);assert.equal(await retry.isVisible(),false);
+  assert.deepEqual(requests,[cursor,cursor,""]);assert.equal(posts.length,1);
+});
+
 for(const width of [320,1180])test("Pass16 passive Learning · delayed refresh respects focus outside evidence at "+width,async t=>{
   const {p,inspect,posts,data,handlers}=await learningPage(t,width,"activity");
   await inspect("Saved method");
@@ -64901,4 +64998,43 @@ test("Chats Inbox · current conversation return after rail collapse "+width+" "
  assert.equal(context.draft,"Fictional unchanged local draft");assert.equal(context.hash,hash);assert.ok(context.chat&&!context.rail);
  assert.ok(!context.newReads.some(op=>["conversation","messages","briefing"].includes(op)));
  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["unknown","changed","retired","other retired"])
+test("Channel People · uncertain removal returns exact reviewed target "+width+" "+mode,async t=>{
+ const {p,state,enter,handlers,posts}=await channelFixture(t,width),room=state.group;
+ const first={id:"human-"+"1".repeat(32),name:"Morgan Bay"},other={id:"human-"+"2".repeat(32),name:"Morganᅟ Bay"};
+ room.people=[first,other];
+ handlers["channel-people"]=body=>{
+   assert.equal(body.action,"remove");assert.equal(body.id,other.id);assert.equal(body.revision,2);
+   if(mode==="changed"){room.revision++;room.people.reverse();return {status:409,error:"Fictional membership changed"};}
+   if(mode==="other retired"){room.revision++;room.people=[other];return {status:409,error:"Fictional other removal"};}
+   if(mode==="retired"){room.revision++;room.people=[first];}
+   return {status:503,error:"Fictional removal response unconfirmed"};
+ };
+ await p.setViewportSize({width,height:640});await enter();if(!await p.locator("#manage-group").isVisible())await p.locator("#chat-tools").press("Enter");
+ await p.locator("#manage-group").press("Enter");await p.locator("#group-humans").press("Enter");
+ const label=other.name+" · "+other.id,source=p.getByRole("button",{name:"Remove "+label,exact:true}),status=p.locator("#people-status");
+ await source.focus();await source.scrollIntoViewIfNeeded();await p.keyboard.press("Enter");
+ await p.waitForFunction(mode=>{
+   const text=document.getElementById("people-status").textContent;
+   return mode==="changed"||mode==="other retired"?text.startsWith("Membership changed"):text.startsWith("No confirmation")||text.startsWith("Removal unconfirmed");
+ },mode);
+ const actual=await p.evaluate(async()=>{
+   const active=document.activeElement,{elementPlacement}=await import("/ui.js"),r=active.getBoundingClientRect();
+   return {id:active.id,label:active.getAttribute("aria-label"),visible:elementPlacement(active)?.visible,full:elementPlacement(active)?.full,
+     hit:active.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),text:document.getElementById("people-status").textContent,
+     row:active.closest("#people-list .contact")?.querySelector("strong").textContent};
+ });
+ console.log("PEOPLE_REMOVAL_RECOVERY",JSON.stringify({width,mode,actual}));
+ assert.equal(posts.filter(x=>x.op==="channel-people").length,1);
+ if(mode==="retired"){
+   assert.equal(await source.count(),0);assert.equal(actual.id,"people-status");assert.match(actual.text,/no longer in the current list/);
+ }else{
+   const current=mode==="other retired"?p.getByRole("button",{name:"Remove "+other.name,exact:true}):source;
+   assert.ok(await current.evaluate(e=>e===document.activeElement));assert.equal(actual.row,mode==="other retired"?other.name:label);assert.match(actual.text,/Review /);
+ }
+ assert.ok(actual.text.includes(other.id));assert.ok(actual.visible&&actual.hit);
+ assert.equal(await p.locator("#people-list .contact").count(),mode.endsWith("retired")?1:2);
+ assert.ok(posts.every(x=>x.op==="channel-people"));assert.equal(await p.inputValue("#people-name"),"");
 });

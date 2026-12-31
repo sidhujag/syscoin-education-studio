@@ -114,7 +114,17 @@
 #knowledge-detail{display:none;outline:none;padding:26px;background:#15231f;overflow-wrap:anywhere;overflow-anchor:none}
 #knowledge-detail:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 #knowledge.kb-selected #knowledge-detail{display:block}
-#knowledge.kb-selected .kb-browser{flex:0 0 41%;border-inline-end:1px solid var(--line)}
+#knowledge.kb-selected .kb-body{--result-width:41%}
+#knowledge.kb-selected .kb-browser{flex:0 0 var(--result-width);border-inline-end:1px solid var(--line)}
+/* Bound the reader during layout, before the container query can reopen
+   results. Even one full-width layout can truncate the scroll range. */
+@supports (width:calc(1px * sign(1px))){
+  #knowledge.kb-selected #knowledge-detail{
+    --split:max(0,sign(100% - 740px));
+    max-inline-size:calc(100% - var(--result-width) * var(--split));
+    padding:calc(18px + 8px * var(--split))
+  }
+}
 #knowledge.kb-selected #knowledge-list{grid-template-columns:1fr}
 #knowledge-detail h3{unicode-bidi:plaintext;font-size:clamp(21px,3cqw,28px);line-height:1.2;margin:12px 0 8px;letter-spacing:-.035em}
 #knowledge h4{font-weight:600;font-size:16px;margin:0 0 10px}

@@ -37384,11 +37384,13 @@ test("Knowledge source follows visible keyboard focus only "+width+(parked?" par
  assert.deepEqual(posts,[]);
 });
 
-for(const mode of ["change height","reopen results","reopen without link focus"])
+for(const mode of ["change height","reopen results","reopen without link focus","move before split"])
 test("Knowledge reading position through resize · "+mode,async t=>{
- const grow=mode==="change height",narrow={width:grow?568:320,height:340},wide={width:1180,height:700};
- const {p,open,handlers,user,posts}=await portal(t,{width:grow?narrow.width:wide.width,nativeClock:true});
- await p.setViewportSize(grow?narrow:wide);
+ const grow=mode==="change height",move=mode==="move before split";
+ const narrow={width:grow||move?568:320,height:move?260:340},wide={width:1180,height:move?340:700};
+ const first=grow||move?narrow:wide;
+ const {p,open,handlers,user,posts}=await portal(t,{width:first.width,nativeClock:true});
+ await p.setViewportSize(first);
  Object.assign(user,{conversations:true,briefing:true});
  handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
  const body=Array.from({length:30},(_,i)=>"Weekly reading notes with additional context that wraps at narrow widths, "+i+".").join("\n");
@@ -37407,19 +37409,20 @@ test("Knowledge reading position through resize · "+mode,async t=>{
  });
  const frames=()=>p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
  await pane.focus();
- const focusLink=mode!=="reopen without link focus";
+ const focusLink=!move&&mode!=="reopen without link focus";
  if(focusLink){
    for(let i=0;i<5&&!await link.evaluate(a=>a===document.activeElement);i++)await p.keyboard.press("Tab");
    assert.ok(await link.evaluate(a=>a===document.activeElement));
  }
  await frames();
- const before=await pane.evaluate(el=>{
-   el.scrollTop=el.scrollHeight-el.clientHeight-150;
+ if(move){await pane.evaluate(el=>el.scrollTop=370);await frames();}
+ const before=await pane.evaluate((el,move)=>{
+   el.scrollTop=move?el.scrollTop-132:el.scrollHeight-el.clientHeight-150;
    return {offset:el.scrollTop,page:scrollY};
- });
- assert.ok(before.offset>300);
- if(!grow)await frames();
- for(const size of grow?[{width:narrow.width,height:narrow.height+8}]:[narrow,wide]){
+ },move);
+ if(move)assert.equal(before.offset,238);else assert.ok(before.offset>300);
+ if(!grow&&!move)await frames();
+ for(const size of grow?[{width:narrow.width,height:narrow.height+8}]:move?[wide]:[narrow,wide]){
    await p.setViewportSize(size);await frames();
    const reading=await pane.evaluate(el=>({offset:el.scrollTop,page:scrollY}));
    assert.deepEqual(reading,before);

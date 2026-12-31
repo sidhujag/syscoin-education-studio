@@ -136,25 +136,30 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const valid=()=>box.open&&allowed()&&session===thread();
   const isDocked=()=>box.parentElement===side;
   let peek,activeRow,total=0,disputes=0,anchor,disputeOrigin=null,returnVisible=false;
-  let reading,readerTransfer,authorContact,displayed,failedReturn;
-  const resultBrowser=scroll.parentElement;
-  function readingPosition(){
-    if(!valid()||!key||isDocked())return null;
+  let sourceFocus,readerTransfer,authorContact,displayed,failedReturn;
+  function sourcePosition(){
     const link=document.activeElement;
-    const view={width:innerWidth,height:innerHeight,offset:detail.scrollTop,
-      split:!!resultBrowser.getClientRects().length};
-    if(!detail.contains(link)||!link.matches(".kb-source a"))return view;
+    if(!valid()||!key||isDocked()||!detail.contains(link)||!link.matches(".kb-source a"))return null;
     const r=link.getBoundingClientRect(),bounds=detail.getBoundingClientRect();
-    return {...view,link,top:Math.max(bounds.top,0),bottom:Math.min(bounds.bottom,innerHeight),
+    return {link,width:innerWidth,height:innerHeight,offset:detail.scrollTop,
+      top:Math.max(bounds.top,0),bottom:Math.min(bounds.bottom,innerHeight),
       start:r.top,end:r.bottom};
   }
-  function rememberReading(){reading=readingPosition();}
-  detail.addEventListener("focusin",rememberReading);
-  detail.addEventListener("focusout",()=>{if(reading)delete reading.link;});
+  const sourceReader=watchReaderScroll({events:detail,
+    focused:()=>sourceFocus?.link===document.activeElement?sourceFocus.link:null,
+    position:()=>detail.scrollTop,limit:()=>detail.scrollHeight-detail.clientHeight});
+  function rememberSourceFocus(){
+    sourceFocus=sourcePosition();
+    sourceReader.reset();
+  }
+  detail.addEventListener("focusin",rememberSourceFocus);
+  detail.addEventListener("focusout",()=>{sourceFocus=null;});
   detail.addEventListener("scroll",()=>{
-    // Layout can scroll before resize. Keep the last position in the old viewport.
-    if(!reading||reading.width===innerWidth&&reading.height===innerHeight)rememberReading();
+    // A resize can fire a scroll through browser anchoring. Do not replace
+    // the previous viewport's visibility with that intermediate geometry.
+    if(!sourceFocus||sourceFocus.width===innerWidth&&sourceFocus.height===innerHeight)rememberSourceFocus();
   },{passive:true});
+  const resultBrowser=scroll.parentElement;
   function retireHiddenResult(focused){
     // A compact selected view hides the entire results browser. Retire
     // only its exact attached hidden focus, not ordinary row replacement.
@@ -169,18 +174,12 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   });
   window.addEventListener("resize",()=>{
     retireHiddenResult(document.activeElement);
-    const previous=reading;
-    let current=readingPosition();
-    // The results column can reopen after an intermediate full-width layout
-    // has shortened the article. Restore its position against the final range.
-    if(previous&&!previous.split&&current?.split&&current.offset<previous.offset){
-      detail.scrollTop=previous.offset;
-      current=readingPosition();
-    }
-    // A pending Tab or scroll can change the position before its event.
-    // Count only the movement beyond any clamp imposed by the new range.
+    const previous=sourceFocus,current=sourcePosition();
+    // Compare with the old position inside the new range. A native Tab may
+    // precede its scroll event, while a reader gesture owns its own movement.
+    const moved=sourceReader.snapshot();
     const shift=previous&&current?current.offset-Math.min(previous.offset,detail.scrollHeight-detail.clientHeight):0;
-    if(previous?.link&&previous.link===current?.link&&
+    if(!moved&&previous&&current&&previous.link===current.link&&
        (previous.width!==current.width||previous.height!==current.height)&&
        previous.start-shift>=previous.top&&previous.end-shift<=previous.bottom){
       // Reveal the same, formerly wholly visible source within this reader,
@@ -191,7 +190,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         if(delta)detail.scrollTop+=delta;
       }else if(end<=top||start>=bottom)detail.scrollTop+=Math.floor(start-top);
     }
-    rememberReading();
+    rememberSourceFocus();
     followFilterResize();
   });
   function summary(size,flagged){
@@ -305,7 +304,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   }
   function resetDetail(preserveInline=false){
     returnVisible=false;
-    reading=authorContact=displayed=null;
+    sourceFocus=authorContact=displayed=null;
     if(!preserveInline)resetInline();
     pick?.abort();key="";detail.replaceChildren();detail.scrollTop=0;
     back.hidden=true;box.classList.remove("kb-selected");
@@ -519,7 +518,10 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
           // Use the mounted paragraph, including a retained native selection.
           const body=feedback.nextElementSibling,place=elementPlacement(actions);
           const reading=place&&place.rect.bottom<=place.clip.top;
-          const top=reading&&body.getBoundingClientRect().top;
+          // Compare rounded content coordinates. Repeated fractional changes
+          // must cancel when a long caption becomes short again.
+          const start=()=>Math.round(body.getBoundingClientRect().top+detail.scrollTop);
+          const top=reading&&start();
           if(name)message.textContent=caption;
           else{
             if(focused){
@@ -528,7 +530,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
             }
             message.hidden=true;
           }
-          if(reading)detail.scrollTop+=body.getBoundingClientRect().top-top;
+          if(reading)detail.scrollTop+=start()-top;
           else if(visible&&(name||document.activeElement===feedback))revealAuthor(name?message:feedback);
         }
       };
@@ -649,7 +651,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
           // card supersedes an older Details request, including its actions.
           if(key===current.key&&target===b&&JSON.stringify(displayed)!==JSON.stringify(current)){
             pick.abort();pick=new AbortController();
-            reading=authorContact=null;
+            sourceFocus=authorContact=null;
             if(detail.contains(document.activeElement))detail.focus({preventScroll:true});
             draw(current,sourceVersion);
           }

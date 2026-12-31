@@ -231,9 +231,12 @@ if it fits the context window and the worker has permission to use it.
 Turning memory off still lets the agent hear you and receive DMs routed
 to the active call.
 
-When a new typed DM arrives during the call, it can be intentionally shared
-with its original recipient on that call. Actor-local follow-ups are handled
-by the worker without a centrally stored transcript. Earlier hosted or paired
+With Anam, a DM routed to its original recipient during a reply can inform
+the next model request. It does not change a request already sent, interrupt
+speech or start a reply. If you interrupt and ask a follow-up, the agent can
+see the captured part of its earlier answer as a voice draft.
+
+The worker handles follow-ups without a centrally stored transcript. Earlier hosted or paired
 non-worker audio conversations retain their original storage semantics; no
 historical records are deleted or migrated.
 

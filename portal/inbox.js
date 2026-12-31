@@ -319,9 +319,15 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       // may continue a keyboard visit only for the same exact question.
       if(row.kind==="decision")button.dataset.decisionIdentity=JSON.stringify([row.id,row.sender]);
       readingMarks.set(button,{action,reading:mark});
-      copy.append(setMemberName(node("strong"),sender),node("small","",
-        row.kind==="decision"?decision:
-          row.kind==="dm"?"Direct message":(row.kind==="mention"?"Mentioned you in ":"Replied in ")+group));
+      const subtitle=node("small");
+      if(row.kind==="decision"){
+        const caption=decisionLabel(row.title),prefix="Decision needed";
+        subtitle.append(prefix);
+        if(caption.length>prefix.length)subtitle.append(" · ",node("bdi","",caption.slice(prefix.length+3)));
+        const marker=decisionMarks.get(row.thread);
+        if(marker){const exact=node("bdi","",marker);exact.dir="ltr";subtitle.append(" · ",exact);}
+      }else subtitle.textContent=row.kind==="dm"?"Direct message":(row.kind==="mention"?"Mentioned you in ":"Replied in ")+group;
+      copy.append(setMemberName(node("strong"),sender),subtitle);
       button.append(copy);
       if(row.kind!=="decision")button.append(node("small","count",row.count));
       button.onclick=()=>jump(row);

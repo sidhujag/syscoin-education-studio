@@ -3058,3 +3058,77 @@ test("Poll exact Retry keyboard reader · "+width+" "+view+" "+mode,async t=>{
  if(mode==="newer")assert.deepEqual(await newer.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),["Fictional newer input",3,9,"backward"]);
  const attempts=await calls(p,"vote");assert.equal(attempts.length,2);assert.deepEqual(attempts[0],attempts[1]);assert.equal(attempts[0].choice,mode==="withdraw"?null:1);
 });
+
+// Provider schema titles are presentation, not their distinct argument keys.
+for(const width of [320,1180])test("Provider operation form · exact duplicate field identity "+width,async t=>{
+  const p=await mount(t,width,640);
+  await p.evaluate(()=>{
+    const properties={source_location:{type:"string",title:"Location"},destination_location:{type:"string",title:"Location"},
+      fallback_location:{type:"string",title:"Location · source_location"},ordinary:{type:"string",title:"Ordinary"},
+      blank:{type:"string",title:"\u2800"},"":{type:"string",title:"Blank key"},
+      "\u2800":{type:"string",title:"Blank key"}};
+    fx.tool.inputSchema={type:"object",properties,required:Object.keys(properties)};
+    fx.open();
+  });
+  const fields=p.locator(".ap-form .ap-field");await fields.nth(6).waitFor();
+  const actual=await fields.evaluateAll(rows=>rows.map(row=>{const input=row.querySelector("input");return {title:row.firstChild.textContent,whole:row.textContent,name:input.ariaLabel,key:input.dataset.returnKey};}));
+  console.log("PROVIDER_OPERATION_FIELD_NAMES",JSON.stringify({width,actual}));
+  const expected=["Location · source_location","Location · destination_location","Location · source_location · fallback_location","Ordinary","blank",'Blank key · ""','Blank key · "\\u{2800}"'];
+  assert.deepEqual(actual.map(x=>x.name),expected);
+  for(const [i,title] of expected.entries()){
+    const field=p.getByRole("textbox",{name:title,exact:true});assert.equal(await field.count(),1);
+    await field.focus();assert.ok(await field.evaluate(e=>e===document.activeElement));await field.fill("Fictional input "+i);
+    if(i<expected.length-1){await p.keyboard.press("Tab");assert.ok(await p.getByRole("textbox",{name:expected[i+1],exact:true}).evaluate(e=>e===document.activeElement));}
+    const marker=fields.nth(i).locator("bdi").last();
+    if(i!==3){assert.ok(await marker.isVisible());assert.equal(await marker.getAttribute("dir"),"ltr");}
+    else assert.equal(await marker.count(),0);
+  }
+  assert.deepEqual(await fields.evaluateAll(rows=>rows.map(row=>row.querySelector("input").value)),expected.map((_,i)=>"Fictional input "+i));
+  assert.deepEqual(await calls(p,"call"),[]);
+});
+
+// Final blank-form review preserves the exact key that distinguished the
+// selected operation. The two server-authorized titles may be identical.
+for(const width of [320,1180])test("Share blank form · exact selected operation identity "+width,async t=>{
+ const p=await mount(t,width,680);
+ await p.evaluate(()=>{
+   const make=(name,title,token)=>{
+     const version=token.repeat(64);
+     return {...fx.tool,name,title,version,description:"Fictional review",inputSchema:{type:"object",properties:{scope:{type:"string",title:"Scope"}}},
+       form_source:"form:label:"+token.repeat(64)+":"+JSON.stringify([version,name,title])};
+   };
+   const tools=[make("status_a","Check current status","a"),make("status_b","Check current status","b"),make("ordinary","Ordinary view","c")];
+   fx.hook=d=>{
+     if(d.action==="tools")return {items:tools,next:null};
+     if(d.action==="describe")return {item:tools.find(x=>x.name===d.tool&&x.version===d.version)};
+     if(d.action==="preview"){
+       const item=tools.find(x=>x.form_source===d.source);
+       if(!item)throw Error("Wrong fictional source");
+       return {form:true,title:item.title,audience:"Fictional release · Thread #93",stamp:"stamp-"+item.name,choices:[]};
+     }
+   };
+   fx.open();
+ });
+ const pane=p.locator(".ap-scroll"),form=p.locator(".ap-form"),records=[];
+ for(const [key,title] of [["status_a","Check current status"],["status_b","Check current status"],["ordinary","Ordinary view"]]){
+   const name=title+" Fictional review"+(key==="ordinary"?"":" "+key);
+   const row=p.getByRole("button",{name,exact:true});await row.waitFor();await row.focus();await p.keyboard.press("Enter");
+   await p.getByLabel("Scope",{exact:true}).waitFor();
+   assert.equal(await form.locator(".ap-operation-key").count(),key==="ordinary"?0:1);
+   await p.getByLabel("Scope",{exact:true}).fill("Fictional draft "+key);
+   await byName(p,"Share blank form…").press("Enter");await byName(p,"Share form").waitFor();
+   const marker=pane.locator(".ap-operation-key");
+   const actual=await marker.count()?await marker.textContent():null;
+   records.push({key,title:await pane.getByText(title,{exact:true}).textContent(),marker:actual,ax:await pane.ariaSnapshot()});
+   await byName(p,"Back").press("Enter");await p.getByLabel("Scope",{exact:true}).waitFor();
+   assert.equal(await p.getByLabel("Scope",{exact:true}).inputValue(),"Fictional draft "+key);
+   await byName(p,"Back").press("Enter");await row.waitFor();assert.ok(await row.evaluate(e=>e===document.activeElement));
+ }
+ console.log("BLANK_FORM_EXACT_SELECTION",JSON.stringify({width,records}));
+ assert.deepEqual(records.map(x=>x.marker),["status_a","status_b",null]);
+ assert.ok(records.slice(0,2).every(x=>x.ax.includes(x.key)));
+ const previews=await calls(p,"preview");
+ assert.deepEqual(previews.map(d=>JSON.parse(d.source.slice(d.source.indexOf(":[")+1))[1]),["status_a","status_b","ordinary"]);
+ assert.ok(previews.every(d=>d.destination.thread==="group:12"&&d.destination.root===93));
+ assert.deepEqual(await calls(p,"share"),[]);assert.deepEqual(await calls(p,"call"),[]);
+});

@@ -1,4 +1,4 @@
-import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, readerBounds, fullyInReader, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line, trimUnicodeWhitespace } from "./ui.js";
+import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, readerBounds, fullyInReader, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line, trimUnicodeWhitespace, selectedChildRange } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton, refreshPostTime } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
@@ -229,23 +229,24 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     }
     return false;
   }
-  // Retain the current native selection only on a uniquely identified,
-  // completely unchanged output. Rebuild the rest from the fresh page.
+  // Retain a native selection only across consecutive, uniquely identified,
+  // completely unchanged outputs in the same order. Leave all of its
+  // original nodes attached, rebuilding only the rest of the fresh page.
   function selectedOutputPage(box){
     const old=root.childNodes.length===1&&root.firstElementChild;
-    const selection=document.getSelection();
-    if(!old||!old.matches(".task-page")||selection?.rangeCount!==1||selection.isCollapsed)return box;
-    const rows=[...old.children].filter(row=>outputKeys.has(row));
-    const prior=rows.find(row=>row.contains(selection.anchorNode)&&row.contains(selection.focusNode));
-    if(!prior)return box;
-    const key=outputKeys.get(prior);
-    const same=row=>outputKeys.get(row)===key;
-    const fresh=[...box.children].filter(same);
-    if(rows.filter(same).length!==1||fresh.length!==1||!prior.isEqualNode(fresh[0]))return box;
-    const children=[...box.children],at=children.indexOf(fresh[0]);
-    for(const row of [...old.children])if(row!==prior)row.remove();
-    prior.before(...children.slice(0,at));
-    prior.after(...children.slice(at+1));
+    if(!old||!old.matches(".task-page"))return box;
+    const selected=selectedChildRange(old,row=>outputKeys.has(row));
+    if(!selected.length)return box;
+    const prior=[...old.children],children=[...box.children];
+    const at=children.findIndex(row=>outputKeys.get(row)===outputKeys.get(selected[0]));
+    if(at<0||!selected.every((row,i)=>{
+      const key=outputKeys.get(row),same=el=>outputKeys.get(el)===key,fresh=children[at+i];
+      return prior.filter(same).length===1&&children.filter(same).length===1&&
+        fresh&&same(fresh)&&row.isEqualNode(fresh);
+    }))return box;
+    for(const row of prior)if(!selected.includes(row))row.remove();
+    selected[0].before(...children.slice(0,at));
+    selected.at(-1).after(...children.slice(at+selected.length));
     return old;
   }
   function anchor(el){
@@ -347,7 +348,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
         if(target.tagName!=="BUTTON")target.tabIndex=-1;
         // An explicit new task or Retry can focus a title below the compact
         // toolbar. Reveal that owned title, not a previous reading anchor.
-        if((team||root.id==="side-work")&&!at&&focusPage&&reveal&&target.matches(".task-title"))
+        if((team||embedded||root.id==="side-work")&&!at&&focusPage&&reveal&&target.matches(".task-title"))
           focusControl(target,true);
         else target.focus({preventScroll:true});
         if(page.search&&target.matches(".task-card:focus-visible"))followTask(target);

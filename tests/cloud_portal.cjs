@@ -69356,3 +69356,40 @@ test("Knowledge · system colors keep the current command clear of its content "
  await trigger.press("Enter");await p.waitForSelector("#knowledge",{state:"hidden"});
  assert.equal(await trigger.getAttribute("aria-expanded"),"false");assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Knowledge pending and temporary refusal keep exact hidden selected reference "+width,async t=>{
+ const {p,item,handlers,posts}=await libraryDesk(t,width);await p.setViewportSize({width,height:640});
+ const title="Matching fictional reference",first={...item,key:"note:71",kind:"note",title,summary:"Identical summary.",scope:"Studio",task_key:"",source:"",body:"First fictional body."},second={...first,key:"note:72",body:"Second fictional body."};
+ const rows=[first,second],requests=[],a=Promise.withResolvers(),b=Promise.withResolvers(),startedA=Promise.withResolvers(),startedB=Promise.withResolvers();
+ t.after(()=>{a.resolve({status:503,error:"Fixture closed"});b.resolve({status:503,error:"Fixture closed"});});
+ handlers.knowledge=(_m,_b,_j,q)=>{
+  if(!q.has("item"))return {items:rows,before:"",total:2,disputed:0};
+  const key=q.get("item");requests.push(key);
+  if(requests.length===1){startedA.resolve();return a.promise;}
+  if(requests.length===2){startedB.resolve();return b.promise;}
+  if(requests.length===3)return {item:second};
+  return {status:404,error:"Fictional record no longer available"};
+ };
+ await p.click("#top-knowledge");const firstCard=p.locator('[data-item="note:71"]'),secondCard=p.locator('[data-item="note:72"]'),back=p.locator("#knowledge-back"),detail=p.locator("#knowledge-detail");
+ await secondCard.waitFor();assert.ok((await firstCard.innerText()).includes(first.key));assert.ok((await secondCard.innerText()).includes(second.key));
+ async function observe(phase){
+  const sourceVisible=await p.locator("#knowledge .kb-browser").isVisible(),context=detail.locator(".kb-pending-context"),visible=await context.isVisible();
+  const text=await detail.innerText(),marker=visible?await context.textContent():"",ax=visible?await context.ariaSnapshot():"";
+  const glyphs=visible?await context.evaluate(e=>{const r=new Range(),w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n;const glyph=[];while(n=w.nextNode())for(const m of n.data.matchAll(/\S/gu)){r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);const q=r.getBoundingClientRect();glyph.push(q.width>0&&q.height>0&&e.contains(document.elementFromPoint(q.x+q.width/2,q.y+q.height/2)));}return glyph.length>0&&glyph.every(Boolean);}):null;
+  return {phase,sourceVisible,visible,text,marker,ax,glyphs};
+ }
+ await firstCard.press("Enter");await startedA.promise;const pendingA=await observe("pending first");
+ await back.press("Enter");assert.ok(await firstCard.evaluate(e=>e===document.activeElement));await secondCard.press("Enter");await startedB.promise;const pendingB=await observe("pending second");
+ a.resolve({status:503,error:"Fictional old refused read"});await p.clock.runFor(32);
+ const afterOld=await observe("obsolete refusal");assert.doesNotMatch(afterOld.text,/old refused|note:71/);
+ b.resolve({status:503,error:"Fictional temporary refusal"});const retry=detail.getByRole("button",{name:"Try again",exact:true});await retry.waitFor();const refused=await observe("temporary refusal");
+ await retry.press("Enter");await detail.getByText(second.body,{exact:true}).waitFor();assert.equal(await detail.locator(".kb-pending-context").count(),0);assert.ok((await detail.innerText()).includes(second.key));
+ await back.press("Enter");assert.ok(await secondCard.evaluate(e=>e===document.activeElement));await firstCard.press("Enter");await detail.getByText("This reference is no longer available.",{exact:true}).waitFor();
+ assert.equal(await detail.locator(".kb-pending-context").count(),0);assert.doesNotMatch(await detail.innerText(),/note:71|Matching fictional reference/);assert.equal(await detail.getByRole("button",{name:"Refresh results",exact:true}).count(),1);
+ console.log("KNOWLEDGE_PENDING_REFERENCE_IDENTITY",JSON.stringify({width,pendingA,pendingB,afterOld,refused,requests}));
+ assert.deepEqual(requests,[first.key,second.key,second.key,first.key]);assert.deepEqual(posts,[]);
+ for(const [sample,key] of [[pendingA,first.key],[pendingB,second.key],[afterOld,second.key],[refused,second.key]]){
+  if(sample.sourceVisible)assert.equal(sample.visible,false);
+  else{assert.ok(sample.visible&&sample.glyphs&&sample.marker===title+" · "+key&&sample.text.includes(key)&&sample.ax.includes(key),JSON.stringify(sample));}
+ }
+});

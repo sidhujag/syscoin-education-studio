@@ -2496,3 +2496,46 @@ test("Apps shared event identity stable through exact pagination "+width+" "+vie
  if(view==="Updates"){const prior=(await p.evaluate(()=>fx.calls)).length;await host.getByLabel("Filter shared updates").fill("Release ready.");assert.equal(await host.locator(".ap-row:visible").count(),2);assert.equal((await p.evaluate(()=>fx.calls)).length,prior);}
  assert.ok((await p.evaluate(()=>fx.calls)).every(d=>["catalog","shared","updates"].includes(d.action)));
 });
+
+// Equal content and metadata can still belong to different shared messages.
+// Open only already saved fictional snapshots; no app invocation or vote.
+for(const width of [320,1180])for(const view of ["Shared","Updates"])
+test("Pass81 exact shared detail visible identity "+width+" "+view,async t=>{
+ const p=await mount(t,width,640,{guest:width===320});
+ await p.evaluate(()=>{
+   fx.shared=[41,42].map(event=>({event,app:fx.app.id,name:fx.app.name,provider:fx.app.provider,revision:fx.app.revision,
+    tool:fx.tool.name,mode:"snapshot",author:"Ari",audience:"Release · 6 members",destination:fx.ctx.destination,
+    summary:"Release ready.",stamp:"stamp"+event,updated:1800000000,data:{build:"Same fictional evidence",review:"Same result"}}));
+   fx.hook=d=>{
+     if(d.action==="shared")return {items:d.events?fx.shared.filter(c=>d.events.includes(c.event)):fx.shared.slice().reverse(),next:null};
+     if(d.action==="updates")return {items:fx.shared,after:52,more:false};
+   };
+   fx.panel.shared();
+ });
+ await click(p,view);const host=p.locator(".ap-panel"),rows=host.locator(".ap-row");await rows.nth(1).waitFor();
+ const exact=[],details=[];
+ for(const id of [41,42]){
+   const row=host.locator('.ap-row[data-return-key="'+id+'"]');
+   await row.focus();assert.ok(await row.evaluate(e=>e===document.activeElement));await p.keyboard.press("Enter");
+   const card=host.locator('[data-app-event="'+id+'"]');await card.waitFor();await card.getByText("Same fictional evidence",{exact:true}).waitFor();
+   const content=host.locator(".ap-content"),raw=await content.innerText(),ax=await content.ariaSnapshot();
+   const marker=content.locator("bdi").filter({hasText:new RegExp("^Message #"+id+"$")});
+   let visible=null;
+   if(await marker.count()===1){
+     await marker.scrollIntoViewIfNeeded();
+     visible=await marker.evaluate(e=>{const n=e.firstChild,pane=e.closest(".ap-scroll"),b=pane.getBoundingClientRect(),r=e.getBoundingClientRect(),glyphs=[];
+       for(const m of n.data.matchAll(/\S/gu)){const q=new Range();q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const g=q.getBoundingClientRect();glyphs.push({c:m[0],positive:g.width>0&&g.height>0,full:g.top>=Math.max(0,b.top+pane.clientTop)-.5&&g.bottom<=Math.min(innerHeight,b.top+pane.clientTop+pane.clientHeight)+.5&&g.left>=r.left-.5&&g.right<=r.right+.5,hit:e.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2))});}
+       return {text:e.textContent,dir:e.dir,glyphs};});
+   }
+   details.push({id,raw,ax,visible});exact.push((await calls(p,"shared")).filter(d=>d.events).at(-1).events);
+   await byName(p,"Back").press("Enter");await row.waitFor();
+   assert.ok(await row.evaluate(e=>e===document.activeElement),"Back restores the exact original shared row");
+ }
+ console.log("PASS81_SHARED_DETAIL",JSON.stringify({width,view,details,exact}));
+ assert.deepEqual(exact,[[41],[42]]);
+ assert.notEqual(details[0].raw,details[1].raw,"distinct exact shared message remains visibly distinguishable after opening");
+ assert.notEqual(details[0].ax,details[1].ax,"distinct exact shared message remains accessible after opening");
+ for(const d of details)assert.ok(d.raw.includes("Message #"+d.id)&&d.ax.includes("Message #"+d.id)&&d.visible?.dir==="ltr"&&d.visible.glyphs.length>0&&d.visible.glyphs.every(g=>g.positive&&g.full&&g.hit),JSON.stringify(d));
+ assert.ok((await p.evaluate(()=>fx.calls)).every(d=>["catalog","shared","updates"].includes(d.action)));
+ assert.deepEqual(await p.evaluate(()=>[fx.writes.size,fx.shared.length]),[0,2]);
+});

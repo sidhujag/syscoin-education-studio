@@ -920,11 +920,13 @@ class Assigned(TestCase):
             self.assertEqual(self.status(stop=True)["state"],"stopped")
             cold=self.w.reopen(0)
             self.assertEqual(cold.run()["state"],"idle")
+            item=next(g for g in cold.inspect()["goals"] if g["id"]==goal)
+            self.assertEqual((item["state"],item["reason"]),("held","The initiative approval was stopped."))
             self.assertEqual(cold.run(goal=goal)["state"],"held")
             self.assertEqual(self.model.call_count,2)
             with cold.store() as db:
                 self.assertEqual(tuple(db.execute("SELECT state,reason FROM goals WHERE id=?",
-                                                  (goal,)).fetchone()),("held","The initiative approval was stopped."))
+                                                  (goal,)).fetchone()),("held","Continue this task from its original signed assignment."))
 
     def test_expired_retirement_rolls_back_and_retries_without_schema_changes(self):
         self.prepare();self.tools();goal=self.start()

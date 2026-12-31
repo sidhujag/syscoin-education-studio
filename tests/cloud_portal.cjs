@@ -3524,6 +3524,52 @@ test("Viewer profile retires a selection spanning a renamed manager and keeps an
   assert.deepEqual(posts,[]);
 });
 
+for(const [role,width] of [["owner",1180],["viewer",320]])for(const backward of [false,true])
+test("Profile selection across fields on manager rename and withdrawal · "+role+" "+(backward?"backward":"forward"),async t=>{
+  const {p,open,handlers,reads,posts}=await portal(t,{role,width});
+  const members=handlers.snapshot().members,manager=members.find(m=>m.id==="coordinator");
+  const owner=role==="owner",end=owner?"#profile-assignment":"#reports h3",exit=owner?"side-close":"close";
+  if(owner)members.find(m=>m.id==="eng").assignment={key:"peer:71",title:"Review release notes",active:true,at:now-10};
+  await open();await p.locator("#team-people").press("Enter");
+  await p.locator('#people [data-member="eng"]').press("Enter");
+  if(owner){await p.waitForSelector("#messages article");await p.locator("#profile-toggle").press("Enter");}
+  const contact=p.locator('#description [data-manager="coordinator"]');
+  await contact.waitFor();await p.locator(end).waitFor();await p.locator("#"+exit).focus();
+  const select=cross=>p.evaluate(({end,backward,cross})=>{
+    const last=document.querySelector(end).firstChild,first=cross?document.querySelector("#description").firstChild:last;
+    const s=getSelection();
+    if(backward)s.setBaseAndExtent(last,last.length,first,0);
+    else s.setBaseAndExtent(first,0,last,last.length);
+    window.passage=[s.anchorNode,s.anchorOffset,s.focusNode,s.focusOffset,s.toString()];
+    return s.getRangeAt(0).intersectsNode(document.querySelector("#description [data-manager]"));
+  },{end,backward,cross});
+  const same=()=>p.evaluate(()=>{
+    const s=getSelection();
+    return [s.anchorNode,s.anchorOffset,s.focusNode,s.focusOffset,s.toString()].every((v,i)=>v===window.passage[i]);
+  });
+  const refresh=async()=>{
+    const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot"&&r.ok());
+    await p.clock.fastForward(5300);await (await response).finished();await p.clock.runFor(50);
+  };
+  assert.equal(await select(true),true);await refresh();assert.ok(await same());
+  manager.name="New reviewer";await refresh();await contact.filter({hasText:manager.name}).waitFor();
+  assert.ok(await p.evaluate(()=>getSelection().isCollapsed));
+  assert.equal(await select(false),false);
+  manager.name="Updated reviewer";await refresh();await contact.filter({hasText:manager.name}).waitFor();
+  assert.ok(await same());assert.equal(await p.evaluate(()=>document.activeElement.id),exit);
+  const old=await contact.elementHandle();assert.equal(await select(true),true);
+  members.splice(members.indexOf(manager),1);await refresh();await contact.waitFor({state:"detached"});
+  assert.ok(await p.evaluate(()=>getSelection().isCollapsed));
+  const count=reads.length;await old.evaluate(el=>el.click());
+  assert.equal(await p.evaluate(()=>document.activeElement.id),exit);
+  assert.equal(await p.textContent("#person"),"Sam");assert.equal(reads.length,count);
+  members.push(manager);await refresh();await contact.waitFor();
+  assert.equal(await select(true),true);
+  members.splice(members.findIndex(m=>m.id==="eng"),1);await refresh();
+  assert.ok(await p.evaluate(()=>getSelection().isCollapsed));
+  assert.equal(await p.evaluate(()=>document.activeElement.id),exit);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Viewer profile fits its public content and scrolls long reports at "+width,async t=>{
   const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
   const roster=handlers.snapshot().members;

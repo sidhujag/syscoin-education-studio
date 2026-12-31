@@ -3488,6 +3488,13 @@ function updateMemberStatus(){
   const p=roster.get(selected);
   portraits.show(p);
   $("profile-methods").hidden=!(apps&&owner()&&!thread&&p);
+  if(!thread&&!p&&selected&&profileDescriptionMember===selected){
+    // The history can stay open. Retire the selected passage before its
+    // assignment or reports disappear, only on the member's withdrawal.
+    const box=$("description"),selection=profileSelection(box);
+    if(selection?.getRangeAt(0).intersectsNode(box))selection.removeAllRanges();
+    profileDescriptionMember=undefined;
+  }
   profileAssignment(owner()&&!thread?p?.assignment:null);
   if(thread||!p)return clearSchedule();
   drawMemberDescription(p);
@@ -3555,6 +3562,11 @@ function openRelatedMember(from,id,name,manager=false,focus=manager){
 }
 const profileActivity=node("span","profile-activity");
 let profileDescriptionMember;
+function profileSelection(box){
+  const reader=$("person-more")||box,selection=document.getSelection();
+  return selection?.rangeCount===1&&!selection.isCollapsed&&reader.contains(selection.anchorNode)&&
+    reader.contains(selection.focusNode)?selection:null;
+}
 function drawMemberDescription(person){
   const box=$("description"),manager=roster.get(person.manager_id);
   const same=profileDescriptionMember===person.id;
@@ -3567,8 +3579,7 @@ function drawMemberDescription(person){
   const suffix=" · "+(activityLabel(person)||lastActivity(person));
   // Do not let a native range silently shrink onto a different caption
   // when its selected prose changes. Unchanged sibling text stays selected.
-  const selection=document.getSelection(),range=same&&selection?.rangeCount===1&&!selection.isCollapsed&&
-    box.contains(selection.anchorNode)&&box.contains(selection.focusNode)?selection.getRangeAt(0):null;
+  const selection=same?profileSelection(box):null,range=selection?.getRangeAt(0);
   if(range&&(profileActivity.textContent!==suffix&&range.intersectsNode(profileActivity)||
      prior&&manager&&range.intersectsNode(prior)&&prior.textContent!==memberDisplayName(rosterContact(manager))||
      box.firstChild instanceof Text&&box.firstChild.data!==prefix&&range.intersectsNode(box.firstChild)))

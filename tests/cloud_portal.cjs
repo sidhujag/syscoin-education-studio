@@ -58204,18 +58204,51 @@ test("Team activity launcher · explicit People focus "+[width,height,scale,dir]
  const launcher=p.locator("#team-working"),people=p.locator("#team-people");
  await p.evaluate(({scale,dir})=>{document.documentElement.dir=dir;const box=document.querySelector("#workspace"),nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},{scale,dir});
  await p.setViewportSize({width,height});
- const geom=e=>e.evaluate(async n=>{const {elementPlacement}=await import("/ui.js");const g=elementPlacement(n),r=n.getBoundingClientRect();return {focus:n===document.activeElement,full:g?.full,visible:g?.visible,hit:n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,width:r.width,height:r.height,y:scrollY};});
+ // Capture the actual destination after native focus, before the
+ // explicit reveal. Directory layout can change independently of width.
+ await people.evaluate(el=>{
+  window.activityPlacement=n=>{
+   const r=n.getBoundingClientRect(),v=window.visualViewport;
+   let left=v?.offsetLeft??0,top=v?.offsetTop??0,right=left+(v?.width??innerWidth),bottom=top+(v?.height??innerHeight);
+   for(let parent=n.parentElement;parent;parent=parent.parentElement){
+    if(!parent.getClientRects().length)continue;
+    const style=getComputedStyle(parent),b=parent.getBoundingClientRect();
+    if(style.overflowX!=="visible"){left=Math.max(left,b.left+parent.clientLeft);right=Math.min(right,b.left+parent.clientLeft+parent.clientWidth);}
+    if(style.overflowY!=="visible"){top=Math.max(top,b.top+parent.clientTop);bottom=Math.min(bottom,b.top+parent.clientTop+parent.clientHeight);}
+   }
+   return {focus:n===document.activeElement,full:r.width>0&&r.height>0&&r.left>=left-.5&&r.right<=right+.5&&r.top>=top-.5&&r.bottom<=bottom+.5,
+    visible:Math.max(left,r.left)<Math.min(right,r.right)&&Math.max(top,r.top)<Math.min(bottom,r.bottom),
+    hit:n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+    top:r.top,bottom:r.bottom,width:r.width,height:r.height,y:scrollY,clip:{left,right,top,bottom}};
+  };
+  window.activityLandings=[];
+  const focus=el.focus,reveal=el.scrollIntoView;
+  el.focus=function(...args){const result=focus.apply(this,args);activityLandings.push({before:activityPlacement(this),reveals:[]});return result;};
+  el.scrollIntoView=function(...args){activityLandings.at(-1)?.reveals.push({placement:activityPlacement(this),options:args[0]});return reveal.apply(this,args);};
+ });
+ const geom=e=>e.evaluate(n=>activityPlacement(n));
  const outcomes=[];
  for(const action of ["keyboard","pointer"]){
   await p.locator("#team-work").press("Enter");await launcher.scrollIntoViewIfNeeded();
-  const before=await geom(launcher);assert.ok(before.full&&before.hit,JSON.stringify(before));
+  const before=await geom(launcher),prior=await p.evaluate(()=>activityLandings.length);assert.ok(before.full&&before.hit,JSON.stringify(before));
   if(action==="keyboard")await launcher.press("Enter");
   else{const b=await launcher.boundingBox();await p.mouse.click(b.x+b.width/2,b.y+b.height/2);}
   const immediate=await geom(people);await p.waitForTimeout(240);const settled=await geom(people);
+  const landings=await p.evaluate(n=>activityLandings.slice(n),prior);
   const active=await p.locator("#people [data-member]").count(),pressed=await people.getAttribute("aria-pressed");
-  console.log("TEAM_ACTIVITY_PEOPLE",JSON.stringify({width,height,scale,dir,action,before,immediate,settled,active,pressed}));
+  console.log("TEAM_ACTIVITY_PEOPLE",JSON.stringify({width,height,scale,dir,action,before,landings,immediate,settled,active,pressed}));
   assert.equal(active,3);assert.equal(pressed,"true");assert.ok(settled.focus);
-  if(scale===1||width===320)assert.equal(settled.y,before.y);
+  assert.equal(landings.length,1);
+  const {before:destination,reveals}=landings[0];assert.ok(destination.focus);
+  assert.equal(reveals.length,destination.full?0:1);
+  if(destination.full)assert.equal(settled.y,destination.y);
+  else{
+   const {placement,options}=reveals[0];assert.ok(placement.focus&&!placement.full);
+   assert.deepEqual(options,{block:"nearest",behavior:"instant"});
+   const down=placement.bottom-placement.clip.bottom,up=placement.clip.top-placement.top;
+   if(down>.5)assert.ok(settled.y-placement.y>=down-.5);
+   else if(up>.5)assert.ok(placement.y-settled.y>=up-.5);
+  }
   outcomes.push({action,immediate,settled});
  }
  assert.ok(outcomes.every(o=>o.settled.full&&o.settled.hit),JSON.stringify(outcomes));

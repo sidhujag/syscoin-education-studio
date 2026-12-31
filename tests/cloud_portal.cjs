@@ -10342,6 +10342,35 @@ async function learningPage(t,width,view,configure=()=>{},options={}){
   return {...page,item,data,click,inspect,response};
 }
 
+for(const width of [320,1180])for(const settle of ["before release","after release","no refresh"])
+test("Learning · a held Space cannot toggle a newly focused summary "+width+" "+settle,async t=>{
+  const {p,data,handlers,reads,posts}=await learningPage(t,width,"activity",board=>{board.studies[1].decision="inconclusive";});
+  await p.setViewportSize({width,height:600});
+  const section=p.locator("#experiments"),outer=section.locator(":scope > summary");
+  const inner=section.locator('[data-study-id="8"] > summary'),count=reads.filter(op=>op==="learning").length;
+  const pending=settle!=="no refresh",started=Promise.withResolvers(),late=Promise.withResolvers();
+  if(pending){
+    t.after(()=>late.resolve(data));
+    handlers.learning=()=>{started.resolve();return late.promise;};
+    await section.getByRole("button",{name:"Refresh",exact:true}).press("Enter");await started.promise;
+  }
+  const finish=async()=>{late.resolve(data);await waitOutcomeRefresh(p);};
+  await inner.focus();await nextAction(p,true);await nextAction(p);
+  await inner.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+  assert.ok(await inner.evaluate(e=>e===document.activeElement&&!e.parentElement.open));
+  await p.keyboard.down("Space");await outer.focus();
+  if(settle==="before release")await finish();
+  assert.ok(await outer.evaluate(e=>e===document.activeElement&&e.parentElement.open));
+  await p.keyboard.up("Space");
+  if(settle==="after release")await finish();
+  assert.ok(await outer.evaluate(e=>e===document.activeElement&&e.parentElement.open));
+  assert.ok(await inner.evaluate(e=>!e.parentElement.open));
+  assert.equal(reads.filter(op=>op==="learning").length,count+Number(pending));
+  await p.keyboard.press("Space");
+  assert.ok(await outer.evaluate(e=>e===document.activeElement&&!e.parentElement.open));
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180]){
   test("Learning · version and measured comparison remain distinct "+width,async t=>{
     const {p,inspect,posts}=await learningPage(t,width,"activity",board=>{

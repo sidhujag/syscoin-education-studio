@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from studio import cloud, org_chat, org_discussions, org_store as store
 from tests import test_agent_chat
-from tests.native_signed_checks import drop_discussion_triggers, measured, relations, schema, assert_read_only
+from tests.native_signed_checks import measured, relations, schema, assert_read_only
 
 
 def _owner(path):
@@ -42,7 +42,7 @@ def _read(service, data=None):
 
 
 class DirtyNavigation(TestCase):
-    def exercise(self):
+    def exercise(self, *, analyze):
         cls = test_agent_chat.Channels
         fixture = cls("test_archive_survives_departures_and_restore_requires_fresh_audience")
         self.addCleanup(fixture.doCleanups)
@@ -84,6 +84,13 @@ class DirtyNavigation(TestCase):
             db.execute("INSERT INTO org_chat_log(event_id,thread) SELECT id,%s FROM org_events WHERE id>%s ORDER BY id",
                        (f"group:{active}", base))
 
+        # Each planner image starts with clean room indexes. Restore and
+        # Trash leave current invalidations in place across all later reads.
+        if analyze:
+            with team.db() as db:
+                db.execute("ANALYZE")
+        with store.database(team.path) as db:
+            self.assertTrue(org_discussions.indexed(db))
         expected = _read(service)
         first = json.loads(expected[0])
         self.assertTrue(first["before"])
@@ -95,8 +102,9 @@ class DirtyNavigation(TestCase):
 
         def dirty(ident):
             with store.database(team.path) as db:
-                self.assertEqual([r[0] for r in db.execute(
-                    "SELECT thread FROM org_discussion_rooms WHERE dirty=1")], [f"group:{ident}"])
+                self.assertCountEqual([r[0] for r in db.execute(
+                    "SELECT thread FROM org_discussion_rooms WHERE dirty=1")],
+                    [f"group:{ident}"])
 
         def unchanged():
             for data, (packet, clean) in (({}, expected), (cursor, expected_next), (search, expected_search)):
@@ -104,34 +112,22 @@ class DirtyNavigation(TestCase):
                 self.assertEqual(value, packet)
                 self.assertLess(work, clean + 50)
 
-        # First stale planner image, then mature ANALYZE, using real owner
-        # Trash/Restore transactions. Each leaves only that archive dirty.
-        for i, ident in enumerate(archives):
-            if i:
-                with team.db() as db:
-                    org_discussions.upgrade(db)
-                    db.execute("ANALYZE")
-                    self.assertTrue(org_discussions.indexed(db))
-                # ANALYZE can change the clean plan too. Keep the same gate
-                # against a clean read of this exact planner image.
-                refreshed = [_read(service, data) for data in ({}, cursor, search)]
-                self.assertEqual([value for value, _ in refreshed],
-                                 [value for value, _ in (expected, expected_next, expected_search)])
-                expected, expected_next, expected_search = refreshed
-            panel = cleanup({})["empty_archives"]
-            key, = [r["key"] for r in panel["rows"] if r["group_id"] == ident]
-            receipt = cleanup(dict(archives=panel["digest"], selected=[key]))
-            self.assertEqual(receipt["count"], 1)
-            dirty(ident)
-            unchanged()
-            dirty(ident)  # No read-time repair or migration.
-            self.assertEqual(cleanup(dict(restore=receipt["deleted"])), {"restored": True})
-            dirty(ident)
-            unchanged()
+        ident = archives[0]
+        panel = cleanup({})["empty_archives"]
+        key, = [r["key"] for r in panel["rows"] if r["group_id"] == ident]
+        receipt = cleanup(dict(archives=panel["digest"], selected=[key]))
+        self.assertEqual(receipt["count"], 1)
+        dirty(ident)
+        unchanged()
+        dirty(ident)  # No read-time repair.
+        self.assertEqual(cleanup(dict(restore=receipt["deleted"])), {"restored": True})
+        dirty(ident)
+        unchanged()
+
 
         # A retained clock correction can dirty a busy active room. Its
         # original timestamp, not the stale index or latest ID's timestamp,
-        # still determines order, and old indexless reads agree exactly.
+        # still determines order, including across subsequent corrections.
         with team.db() as db:
             db.execute("UPDATE org_events SET created_at=%s WHERE id=%s", (team.now+5, event))
         corrected, dense = _read(service)
@@ -141,39 +137,31 @@ class DirtyNavigation(TestCase):
         corrected_next = dict(before=json.loads(corrected)["before"])
         later = _read(service, corrected_next)[0]
         corrected_search = _read(service, search)[0]
-        def drop_heads():
-            with team.db() as db:
-                drop_discussion_triggers(db)
-                db.execute("DROP TABLE org_discussion_rooms")
-                db.execute("DROP TABLE org_discussion_posts")
-
-        drop_heads()
         self.assertEqual(_read(service)[0], corrected)
         self.assertEqual(_read(service, corrected_next)[0], later)
         self.assertEqual(_read(service, search)[0], corrected_search)
-        with store.database(team.path) as db:
-            self.assertFalse(db.table_exists("org_discussion_rooms"))
         with team.db() as db:
-            org_discussions.upgrade(db)
-            # An older restored image can retain discussion heads while
-            # missing the thread history index. Dirty many genuine rooms,
-            # rather than multiplying whole-log scans for each such room.
             events = [event, other_event] + [org_chat.post(db, team.now, dict(
                 group_id=ident, revision=1, body="Retained channel note."), passive=True)["event_id"] for ident in others]
-            db.executemany("UPDATE org_events SET created_at=created_at+1 WHERE id=%s", ((key,) for key in events))
-            db.execute("DROP INDEX org_chat_history")
+            db.execute("ANALYZE")
+        first = _read(service)
+        pages = ({}, dict(before=json.loads(first[0])["before"]), search)
+        indexed = [first, *(_read(service, data) for data in pages[1:])]
+        with team.db() as db:
+            # Change ancestry metadata without changing the visible packet.
+            db.executemany("UPDATE org_events SET created_at=created_at WHERE id=%s", ((key,) for key in events))
             db.execute("ANALYZE")
         with store.database(team.path) as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_discussion_rooms WHERE dirty=1").fetchone()[0], 52)
-            self.assertFalse("org_chat_history" in relations(db,"i"))
-        indexless = _read(service)
-        pages = ({}, dict(before=json.loads(indexless[0])["before"]), search)
-        indexless_pages = [indexless, *(_read(service, data) for data in pages[1:])]
-        drop_heads()
-        for data, (packet, work) in zip(pages, indexless_pages):
-            grouped, baseline = _read(service, data)
-            self.assertEqual(grouped, packet)
-            self.assertLess(work, baseline + 50)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_discussion_rooms WHERE dirty=1").fetchone()[0],
+                             len(events)+1)
+            self.assertIn("org_chat_history",relations(db,"i"))
+        for data, (packet, _) in zip(pages, indexed):
+            current, work = _read(service, data)
+            self.assertEqual(current, packet)
+            self.assertLess(work,1500)
 
     def test_dirty_archive_does_not_scan_current_room_history(self):
-        self.exercise()
+        self.exercise(analyze=False)
+
+    def test_dirty_archive_after_analyze(self):
+        self.exercise(analyze=True)

@@ -15,6 +15,9 @@ const extract=(text,start,end)=>{
 };
 const node=ui.match(/export function node\(tag, cls, value\) \{[\s\S]*?\n}/)?.[0].replace(/^export /,"");
 const progress=extract(ui,"export function showProgress(","function focusedPostControl(").replace(/^export /,"");
+const trim=extract(ui,"export function trimUnicodeWhitespace(value){","\n}\n")+"\n}";
+const searchRules=extract(source,"  const searchTooLong=","  function searchState(");
+assert.ok(searchRules.includes("function searchProblem("));
 const helper=extract(ui,"export function searchResultFocus(","// When a chat control disappears").replace(/^export /,"");
 const expand=extract(source,"  function expand(","  for(const button of sections)button.onclick");
 const drawRows=extract(source,"  function drawRows(","  function reconcile(");
@@ -25,13 +28,15 @@ const useWebKit=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;
 before(async()=>browser=await(useWebKit?webkit:chromium).launch(useWebKit?{}:{executablePath:process.env.CHROME_PATH}));after(()=>browser?.close());
 async function pageFor(t,width=320,height=180,dir="ltr"){
  const p=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:"block",reducedMotion:"reduce"});
- const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});
- t.after(async()=>{await p.close();assert.deepEqual(requests,[]);});
+ const requests=[],errors=[];p.on("pageerror",error=>errors.push(error.message));
+ await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});
+ t.after(async()=>{await p.close();assert.deepEqual(requests,[]);assert.deepEqual(errors,[]);});
  await p.setContent('<!doctype html><html dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><dialog id="detail" class="with-rail board-only'+(width<860?' rail-only':'')+'" aria-labelledby="rail-title">'+rail+board+'</dialog></html>');
- const script=[node,progress,helper,`
+ const script=[node,trim.replace(/^export /,""),progress,helper,`
  const $=id=>document.getElementById(id),rail=$("chat-rail"),query=$("rail-search"),scroller=$("rail-scroll"),modal=$("detail");
  const retry=$("rail-retry"),sections=rail.querySelectorAll(".rail-label h3 button"),rowKeys=new WeakMap();
- let request,timer,loaded,limit,stack,page,signature,expanded,failed;
+ let request,timer,loaded,limit,stack,page,signature,expanded,failed,composing=false;
+ ${searchRules}
  $("rail-inbox").hidden=true;
  if(innerWidth>=860)$("rail-back").parentElement.append($("rail-close"));
  modal.showModal();
@@ -54,6 +59,8 @@ async function pageFor(t,width=320,height=180,dir="ltr"){
  draw();
  `].join("\n");
  await p.addScriptTag({content:script});
+ assert.deepEqual(await p.locator("#rail-channels > .rail-empty").allTextContents(),["Loading…"]);
+ assert.deepEqual(await p.locator("#rail-dms > .rail-empty").allTextContents(),["No matching people"]);
  return p;
 }
 async function down(p){

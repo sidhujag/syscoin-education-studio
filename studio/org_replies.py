@@ -1,7 +1,6 @@
 """Bind a group answer and an optional return to the owner to the actual question.
 
 Only event references live here. Never forward a private report into a group.
-Existing workspaces gain the table on their first routed post.
 """
 import re
 
@@ -16,48 +15,22 @@ class ThreadUnavailable(store.Conflict):
         super().__init__(self.message)
 
 
-def _installed(db):
-    return db.table_exists("org_chat_routes")
-
-
-def pending_index(db):
-    """Index the actual open reply queue, not settled ordinary acknowledgements."""
-    if _installed(db):
-        db.execute("""CREATE INDEX IF NOT EXISTS org_chat_open_routes ON org_chat_routes(member,event)
-            WHERE answer IS NULL OR ((question IS NOT NULL OR voice IS NOT NULL) AND report IS NULL)""")
-        # This writer installs the current index first. The superseded
-        # broad index includes settled acknowledgements and no current writer
-        # creates it. Explicit repair retires it only in this workspace.
-        old=db.execute("""SELECT schemaname FROM pg_indexes WHERE schemaname=current_schema()
-            AND tablename='org_chat_routes' AND indexname='org_chat_pending'""").fetchone()
-        if old:
-            from psycopg import sql
-            db.execute(sql.SQL("DROP INDEX {}").format(sql.Identifier(old[0],"org_chat_pending")))
-
-
-def lookup_indexes(db):
-    """Keep exact task/message links cheap even after their routes settle."""
-    if _installed(db):
-        # The event is already the primary key. Each other direction needs
-        # a key even after report/answer have been filled; the pending-work
-        # indexes deliberately stop covering those historical routes.
-        for field in ("question", "answer", "report"):
-            db.execute(f"""CREATE INDEX IF NOT EXISTS org_chat_route_{field}
-                ON org_chat_routes({field}) WHERE {field} IS NOT NULL""")
-
-
 def install(db):
     """Install current routed message/answer links and their partial indexes."""
-    db.execute("""CREATE TABLE IF NOT EXISTS org_chat_routes(
+    db.execute("""CREATE TABLE org_chat_routes(
         event BIGINT NOT NULL REFERENCES org_events(id), member TEXT NOT NULL REFERENCES org_members(id),
         room BIGINT REFERENCES org_chat_groups(id), question BIGINT REFERENCES org_events(id),
         voice BIGINT REFERENCES org_notes(id),
         answer BIGINT REFERENCES org_events(id), report BIGINT REFERENCES org_events(id),
         PRIMARY KEY(event,member))""")
-    pending_index(db)
-    db.execute("""CREATE INDEX IF NOT EXISTS org_chat_children ON org_chat_routes(question)
+    db.execute("""CREATE INDEX org_chat_open_routes ON org_chat_routes(member,event)
+        WHERE answer IS NULL OR ((question IS NOT NULL OR voice IS NOT NULL) AND report IS NULL)""")
+    db.execute("""CREATE INDEX org_chat_children ON org_chat_routes(question)
                   WHERE report IS NULL""")
-    lookup_indexes(db)
+    # Task links can still be followed after the open queue settles.
+    for field in ("question", "answer", "report"):
+        db.execute(f"""CREATE INDEX org_chat_route_{field}
+            ON org_chat_routes({field}) WHERE {field} IS NOT NULL""")
 
 
 def _save(db, event, member, group, question):
@@ -69,7 +42,7 @@ def _save(db, event, member, group, question):
 def authorities(db, events):
     """Exact private direction per root, including nested delegations."""
     result={event:{event} for event in events}
-    if not result or not _installed(db):
+    if not result:
         return result
     keys=list(result)
     # Bound each batch without capping the total roots or ancestry depth.
@@ -120,14 +93,13 @@ def origin(db, context, mail):
         return None
     # A colleague can need a second opinion before answering. Link the
     # nested check only when its incoming request is unambiguous.
-    if _installed(db):
-        possible=[m["id"] for m in context.get("messages",()) if m.get("kind")=="handoff"
-                  and m.get("body") and not m.get("held_event") and m.get("sender")!=mail.get("to")]
-        parents=list(db.execute("""SELECT event FROM org_chat_routes WHERE member=%s
-            AND answer IS NULL AND event IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb)) LIMIT 2""",
-            (context["you"]["id"],store.compact(possible))))
-        if len(parents)==1:
-            return {"event":parents[0][0]}
+    possible=[m["id"] for m in context.get("messages",()) if m.get("kind")=="handoff"
+              and m.get("body") and not m.get("held_event") and m.get("sender")!=mail.get("to")]
+    parents=list(db.execute("""SELECT event FROM org_chat_routes WHERE member=%s
+        AND answer IS NULL AND event IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb)) LIMIT 2""",
+        (context["you"]["id"],store.compact(possible))))
+    if len(parents)==1:
+        return {"event":parents[0][0]}
 
 
 def _mentions(db, body, people, *, room=None):
@@ -290,8 +262,6 @@ def acknowledge(db,event,member):
 
 
 def _answered(db,now,event,member,answer):
-    if not _installed(db):
-        return
     row=db.execute("""UPDATE org_chat_routes SET answer=%s,report=NULL WHERE event=%s AND member=%s AND answer IS NULL
                      RETURNING question,voice""",(answer,event,member)).fetchone()
     if row and not any(row):
@@ -347,8 +317,6 @@ def inbox_routes(db, now, actor, limit, position, events):
 
 def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_status=False,rooms=None,after=None,incoming_groups=False,events=None,committed=False,page=None):
     """Use the same visible receipts for scheduling, pagination and delivery."""
-    if not _installed(db):
-        return []
     # An event cursor excludes older routes before their ancestry and holds
     # are resolved. Ordinary pending reads still include all open work.
     cursor=" AND r.event>%(after)s" if after is not None else ""

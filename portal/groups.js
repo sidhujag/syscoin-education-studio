@@ -15,7 +15,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
   const panel=$("people-form"),humans=$("group-humans"),person=$("people-name"),email=$("people-email");
   const confirm=$("people-confirm"),copy=$("people-copy"),roster=$("people-list");
   const selected=new Set(),expanded=new Set();
-  let group,mode,pending,version,epoch=0,saving=false,people=[],reports,labelProjection;
+  let group,mode,pending,version,epoch=0,saving=false,people=[],reports,labelProjection,teamLabels;
   const controls=()=>Array.from($("group-form").querySelectorAll("input,button"));
   const editing=()=>panel&&!panel.hidden;
   const expired=()=>!(session?.()?.fresh_until*1000>Date.now());
@@ -241,7 +241,16 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     const term=search.value.trim(),members=new Set(group?.members);
     const peopleShown=people.filter(p=>mode==="remove"?members.has(p.id):
       !members.has(p.id)||reports.has(p.id)).filter(memberMatcher(term));
-    const {labels}=labelProjection=projectMemberLabels(people,labelProjection);
+    const prior=labelProjection,{labels}=labelProjection=projectMemberLabels(people,prior);
+    // The visible phrase is also the start of the AX name. Reserve every
+    // primary checkbox name so an authored member name cannot shadow a
+    // whole-team action, even when that member is outside the current search.
+    if(prior!==labelProjection){
+      const primary=p=>[p.name,labels.get(p.id)].filter(Boolean).join(", ");
+      const teams=people.filter(p=>reports.has(p.id)).map(p=>({id:p.id,label:"Whole team · "+primary(p)}));
+      const marks=identitySuffixes(teams,p=>p.label,p=>p.id,{reserved:people.map(p=>[p.id,primary(p)])});
+      teamLabels=new Map(teams.map(p=>[p.id,line(p.label,marks.get(p.id))]));
+    }
     const content=peopleShown.slice(0,100).map(p=>{
       const row=node("div","contact"),label=node("label"),pick=node("input"),copy=node("span","copy");
       row.dataset.member=p.id;
@@ -254,7 +263,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
       if(reports.has(p.id)){
         const plus=node("label","expand"),team=node("input");
         team.type="checkbox";team.checked=expanded.has(p.id);
-        team.ariaLabel=["Include "+p.name+"’s team",detail].filter(Boolean).join(", ");
+        team.ariaLabel=teamLabels.get(p.id);
         plus.append(team,node("span","","Whole team"));
         row.append(plus);
         team.onchange=()=>{
@@ -290,7 +299,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     epoch++;dialog.close();saving=false;
     clearPeople();switchPanel(false);
     $("group-people").replaceChildren();title.value=search.value="";boundedName(title,72);
-    people=[];labelProjection=undefined;selected.clear();expanded.clear();group=pending=reports=null;
+    people=[];labelProjection=undefined;teamLabels=undefined;selected.clear();expanded.clear();group=pending=reports=null;
   }
   function open(current,section){
     if(!allowed()||!state()||dialog.open)return;

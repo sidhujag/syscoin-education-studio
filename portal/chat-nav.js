@@ -602,17 +602,19 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
   modal.addEventListener("focusin",preferPane);
   modal.addEventListener("pointerdown",preferPane);
   phone.addEventListener("change",()=>{
-    // A resize can reveal the pane before an explicit Resume. Its newer
-    // visible reader must not inherit the old hidden-list anchor.
-    sharedReturn=null;
+    // When both panes fit, consume the hidden reader once. A later
+    // collapse over the rail must start at the reader's new position.
+    const resume=sharedReturn;sharedReturn=null;
     if(!current())return;
     const railWasHidden=rail.hidden;
     const keepRail=phone.matches&&!railWasHidden&&rail.contains(document.activeElement);
+    if(keepRail&&thread())sharedReturn=tools.rememberSharedReader();
     if(phone.matches)library.undock();
     if(thread())showList=keepRail;
     // A resize can expose a hidden pane. Leave a visible pane's
     // pending read or Retry alone until the next normal refresh.
     layout(modal.classList.contains("rail-only"),railWasHidden);draw();
+    if(!phone.matches)resume?.();
   });
   $("show-chats").onclick=e=>{
     if(!allowed()||modal.open)return;

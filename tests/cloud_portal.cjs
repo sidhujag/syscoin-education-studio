@@ -18408,8 +18408,8 @@ for(const width of [320,1180])test("Shared Links · deliberate focus movement su
 });
 
 
-async function passiveHandoutIndex(t,width,mode,{height=440,long=false,rasterScreenshot=false}={}){
-  const f=await portal(t,{width,rasterScreenshot}),{p,handlers,open}=f;
+async function passiveHandoutIndex(t,width,mode,{height=440,long=false,rasterScreenshot=false,wheel=false}={}){
+  const f=await portal(t,{width,rasterScreenshot,wheel}),{p,handlers,open}=f;
   handlers.messages=member=>({member,items:[{id:91,member_id:member,created_at:now-90,body:"The reading notes are listed under Files."}]});
   await pauseBeforeOpen(p,2);
   const item=(id,title="Reading notes "+id,version=1)=>({id,member_id:"eng",created_at:now-id,work:{id:id+100,version,title}});
@@ -69017,5 +69017,135 @@ test("Inbox held exact current head · "+[width,driver,mode].join(" "),async t=>
    if(mode==="newer focus"||mode==="removed")assert.ok(await close.evaluate(e=>e===document.activeElement));
    assert.equal(await inbox.isVisible(),mode!=="no inbox");
  }
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Owner Chat · exact opened thread root identity "+width,async t=>{
+ const {p,state,enter,handlers,posts}=await channelFixture(t,width);
+ const originalBody="Identical fictional root question.",replyBody="Identical fictional reply.";
+ for(const root of state.roots)Object.assign(root,{member_id:"eng",body:originalBody,created_at:now-360});
+ state.replies.splice(0,state.replies.length,
+   {id:6,member_id:"dev-1",body:replyBody,created_at:now-180,reply_to:4},
+   {id:7,member_id:"dev-1",body:replyBody,created_at:now-180,reply_to:5});
+ const load=handlers.conversation,targets=[];
+ handlers.conversation=(...args)=>{const root=args[3].get("root");if(root)targets.push(Number(root));return load(...args);};
+ await enter();await p.fill("#draft","Keep this fictional channel draft.");
+ const log=p.locator(".discussion-list"),observed=[];
+ for(const [root,reply] of [[4,6],[5,7]]){
+   const link=p.locator('#messages .thread-summary[data-root="'+root+'"]');
+   assert.match(await link.ariaSnapshot(),new RegExp("Message #"+root));
+   await link.focus();const count=targets.length;await p.keyboard.press("Enter");
+   await p.waitForSelector('.discussion-root[data-message="'+root+'"]');
+   await p.waitForSelector('.discussion-list [data-message="'+reply+'"]');
+   const article=log.locator(".discussion-root"),marker=article.locator(".discussion-identity"),ax=(await log.ariaSnapshot()).split("\n")[0];
+   const label=await log.getAttribute("aria-label"),visible=await marker.count()===1?await marker.innerText():null;
+   observed.push({root,label,ax,visible,feed:(await log.innerText()).replace(/Message #[45]/g,"")});
+   if(visible)assert.ok(await marker.isVisible());
+   assert.equal(await log.locator(".discussion-identity").count(),visible?1:0);
+   assert.ok(targets.slice(count).includes(root));
+   assert.equal(await p.inputValue("#discussion-draft"),"");
+   await p.locator("#side-close").press("Enter");
+   await link.waitFor({state:"visible"});assert.ok(await link.evaluate(e=>e===document.activeElement));
+ }
+ console.log("OWNER_THREAD_EXACT_ROOT",JSON.stringify({width,observed}));
+ assert.ok(observed.every(r=>r.visible==="Message #"+r.root&&r.label==="Thread replies · "+r.visible&&r.ax.includes(r.label)),JSON.stringify(observed));
+ assert.equal(await log.getAttribute("aria-label"),"Thread replies");
+ assert.equal(await p.inputValue("#draft"),"Keep this fictional channel draft.");assert.deepEqual(posts,[]);
+});
+
+// A read-only attachment title must be recognizable from the initial keyboard landing.
+for(const [width,height,scale,dir,native] of [[320,480,1,"ltr"],[390,560,1,"rtl"],[320,240,3,"ltr"],[390,280,3,"rtl"],
+                                              [332,250,3,"ltr",true],[332,250,3,"rtl",true]])
+test("Shared Files · long attachment heading keyboard aperture "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,state,item,tab,posts,reads}=await passiveHandoutIndex(t,320,"ready",{height:540});
+ const title="Release appendix: "+"Detailed operational review notes and readable supporting observations "+"Final reference";
+ state.rows=[item(81,title),item(80,"Other document")];
+ await p.clock.fastForward(16000);
+ const row=p.locator('.shelf-entry[data-event="81"]'),summary=row.locator("summary"),jump=row.locator(".shelf-jump");
+ await summary.getByText(title,{exact:true}).waitFor();
+ await p.setViewportSize({width,height});
+ await p.evaluate(({scale,dir})=>{
+  document.documentElement.dir=dir;
+  const d=document.querySelector("#side-shared"),nodes=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+  nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },{scale,dir});
+ const sample=()=>summary.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),clip=g.clip,node=e.querySelector("strong").firstChild;
+   const glyphs=[];for(const m of node.data.matchAll(/\S/gu)){const r=new Range();r.setStart(node,m.index);r.setEnd(node,m.index+m[0].length);const b=r.getBoundingClientRect();glyphs.push({ch:m[0],top:b.top,full:b.left>=clip.left-.5&&b.right<=clip.right+.5&&b.top>=clip.top-.5&&b.bottom<=clip.bottom+.5,hit:e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))});}
+   const first=glyphs.filter(x=>Math.abs(x.top-glyphs[0].top)<1);
+   return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:g.full,visible:g.visible,rect:g.rect.toJSON(),clip,first:first.length,visibleFirst:first.filter(x=>x.full&&x.hit).length,scroll:e.closest("#side-shared").scrollTop};
+ });
+ if(native)await p.clock.resume();
+ const settle=()=>native?p.waitForTimeout(350):p.clock.runFor(80);
+ await tab.focus();await p.keyboard.press("Tab");assert.ok(await summary.evaluate(e=>e===document.activeElement));await settle();
+ const forward=await sample();
+ await p.keyboard.press("Tab");assert.ok(await jump.evaluate(e=>e===document.activeElement));
+ await p.keyboard.press("Shift+Tab");await settle();const reverse=await sample();
+ console.log("PASS138_FILE_HEADING",JSON.stringify({width,height,scale,dir,forward,reverse}));
+ for(const x of [forward,reverse])assert.ok(x.focus&&x.keyboard&&x.visible&&x.first>0&&x.visibleFirst===x.first,JSON.stringify(x));
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);
+});
+
+for(const [width,height,dir,mode] of [[320,240,"ltr","wheel"],[390,280,"rtl","newer focus"]])
+test("Shared Files · long attachment held Tab reader intent "+mode+" "+width,async t=>{
+ const {p,state,item,tab,posts,reads}=await passiveHandoutIndex(t,320,"ready",{height:540,wheel:mode==="wheel"});
+ const title="Release appendix: Detailed operational review notes and readable supporting observations Final reference";
+ state.rows=[item(81,title),item(80,"Other document")];await p.clock.fastForward(16000);
+ const row=p.locator('.shelf-entry[data-event="81"]'),summary=row.locator("summary"),jump=row.locator(".shelf-jump");
+ const newer=p.locator('.shelf-entry[data-event="80"] summary');
+ await summary.getByText(title,{exact:true}).waitFor();await p.setViewportSize({width,height});
+ await p.evaluate(dir=>{
+  document.documentElement.dir=dir;
+  const d=document.querySelector("#side-shared"),nodes=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+  nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));
+ },dir);
+ await tab.focus();await p.keyboard.press("Tab");await p.keyboard.press("Tab");assert.ok(await jump.evaluate(e=>e===document.activeElement));
+ await p.keyboard.down("Shift");await p.keyboard.down("Tab");await p.keyboard.up("Shift");assert.ok(await summary.evaluate(e=>e===document.activeElement));
+ await p.clock.resume();
+ const position=()=>p.evaluate(()=>({scroll:document.getElementById("side-shared").scrollTop,event:document.activeElement.closest(".shelf-entry")?.dataset.event,keyboard:document.activeElement.matches(":focus-visible")}));
+ const landed=await position();
+ if(mode==="wheel"){
+   const pane=p.locator("#side-shared"),b=await pane.boundingBox();
+   await pane.evaluate(el=>{
+     window.fileWheel={deltas:[],ends:[]};
+     el.addEventListener("wheel",e=>{if(e.isTrusted)fileWheel.deltas.push(e.deltaY);},{capture:true,passive:true});
+     el.addEventListener("scrollend",()=>fileWheel.ends.push(el.scrollTop));
+   });
+   await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-75);
+   await p.waitForFunction(y=>fileWheel.ends.includes(y),landed.scroll-75);
+   assert.deepEqual(await p.evaluate(()=>fileWheel.deltas),[-75]);
+ }else{
+   await newer.focus();assert.ok(await newer.evaluate(e=>e===document.activeElement));
+ }
+ const parked=await position();await p.keyboard.up("Tab");await p.waitForTimeout(120);const after=await position();
+ console.log("PASS138_FILE_HELD",JSON.stringify({width,mode,landed,parked,after}));
+ assert.deepEqual(after,parked);assert.equal(after.event,mode==="wheel"?"81":"80");
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);
+});
+
+for(const width of [320,1180])test("Portrait preview · exact visible profile identity "+width,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width});
+ const snapshot=handlers.snapshot;
+ handlers.snapshot=()=>({...snapshot(),owner_portrait:"p01",members:snapshot().members.map(m=>["eng","dev-1"].includes(m.id)?
+   {...m,name:"Same fictional agent",portrait:"p02",appearance_managed:false}:m)});
+ await open("/#settings");const card=p.locator("#portraits");await card.locator("summary").press("Enter");
+ const select=card.locator("select"),opener=card.locator("button"),observed=[];
+ for(const id of ["eng","dev-1","owner"]){
+   await select.selectOption(id);await opener.press("Enter");
+   const dialog=p.locator(".portrait-picker[open]");await dialog.waitFor();
+   const heading=await dialog.locator("h2").innerText(),eyebrow=await dialog.locator(".portrait-heading .eyebrow").textContent();
+   const selected=await select.locator("option:checked").innerText();
+   const ax=(await dialog.ariaSnapshot()).split("\n")[0],painted=await dialog.locator(".portrait-heading .eyebrow").innerText();
+   const expected=id==="owner"?"Your portrait":heading+" "+eyebrow;
+   observed.push({id,heading,eyebrow,painted,selected,ax,expected});
+   assert.equal(await dialog.locator("input:checked").getAttribute("value"),id==="owner"?"p01":"p02");
+   assert.ok(await dialog.getByRole("button",{name:"Save portrait",exact:true}).isDisabled());
+   if(id==="eng")await p.keyboard.press("Escape");else await dialog.getByRole("button",{name:"Cancel",exact:true}).press("Enter");
+   await dialog.waitFor({state:"detached"});assert.ok(await opener.evaluate(e=>e===document.activeElement));
+ }
+ console.log("PORTRAIT_PREVIEW_EXACT_IDENTITY",JSON.stringify({width,observed}));
+ assert.ok(observed.every(r=>r.ax.includes('"'+r.expected+'"')||r.id!=="owner"&&r.ax.includes('"'+r.heading+" "+r.painted+'"')),JSON.stringify(observed));
+ assert.deepEqual(observed.slice(0,2).map(r=>[r.heading,r.eyebrow,r.selected]),["eng","dev-1"].map(id=>["Same fictional agent","Agent · "+id,"Same fictional agent · "+id]));
+ assert.equal(observed[2].eyebrow,"Profile picture");
  assert.deepEqual(posts,[]);
 });

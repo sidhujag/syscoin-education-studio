@@ -6,7 +6,9 @@ const {chromium,webkit}=require("playwright-core"),portal=path.join(__dirname,".
 const read=name=>fs.readFileSync(path.join(portal,name),"utf8"),css=read("style.css")+"\n"+read("knowledge.css"),markup=read("index.html").match(/<dialog id="knowledge"[\s\S]*?<\/dialog>/)[0];
 const knowledge=process.env.STUDIO_KB_PARENT_JS?fs.readFileSync(process.env.STUDIO_KB_PARENT_JS,"utf8"):read("knowledge.js");
 const a=knowledge.indexOf("  async function load("),b=knowledge.indexOf("  function filter(",a);assert.ok(a>=0&&b>a);
-const load=knowledge.slice(a,b),ui=read("ui.js");
+const loading=knowledge.slice(a,b);
+const pending=loading.includes("identifyPending()")?knowledge.match(/^  function identifyPending\(\)[\s\S]*?^  }/m)[0]:"";
+const load=pending+"\n"+loading,ui=read("ui.js");
 const helpers=withReaderClientLeft(ui,["elementPlacement","watchReaderScroll","searchResultFocus","showProgress"].map(name=>ui.match(new RegExp("export function "+name+"[\\s\\S]*?\\n}\\n"))[0].replace("export ","")).join("\n"));
 const W=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;
 before(async()=>{browser=await(W?webkit:chromium).launch(W?{}:{executablePath:process.env.CHROME_PATH});});
@@ -26,7 +28,7 @@ test(`Knowledge short header reader during ${action} · ${mode} ${dir}`,async t=
       const box=$("knowledge"),search=$("knowledge-search"),list=$("knowledge-list"),scroll=$("knowledge-results"),status=$("knowledge-status"),more=$("knowledge-more"),issues=$("knowledge-issues"),first=node("button","","First results"),detail=$("knowledge-detail"),back=$("knowledge-back");
       const valid=()=>box.open,isDocked=()=>false,searchProblem=()=>"",searchText=()=>search.value,distinguishCards=()=>{},summary=()=>{},inspect=()=>{};
       const reset=()=>{list.replaceChildren();status.textContent="";more.hidden=first.hidden=true;};
-      let read,key="",kind="",before="next",composing=false,readerTransfer,cursors=[];
+      let read,key="",kind="",before="next",composing=false,readerTransfer,cursors=[],target=null,displayed=null;
       let resolve;const result=new Promise(r=>resolve=r),get=()=>result;window.finish=()=>resolve({items:[{key:"new"}],before:null,total:3});
       const card=item=>{const row=node("article","kb-entry"),button=node("button","kb-card");button.dataset.item=item.key;
         const title=node("strong","","Fictional item "+item.key);title.style.fontSize="48px";button.append(title);row.append(button);return row;};

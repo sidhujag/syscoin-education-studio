@@ -1442,7 +1442,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const slow=access?"Still loading access…":"Still loading experiments…";
     const progress=action&&(access||movingPage)?actionProgress(action,access,"Loading…",slow,movingPage):null;
     controls();if(!progress)showProgress(message,"Loading…",slow);
-    let clearMessage=false,readingY,serviceVisit,summaryVisit;const readingAnchors=[];
+    let clearMessage=false,deniedRead=false,readingY,serviceVisit,summaryVisit,retiredReadFocus;const readingAnchors=[];
     try{
       const data=await studyRead(before);
       if(seq!==serial)return;
@@ -1484,10 +1484,21 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
         if(pending)message.textContent="Still awaiting confirmation. Check the list before retrying.";
         else clearReadStatus();
       }
-    }catch{
+    }catch(error){
       if(seq!==serial)return;
       progress?.beforeApply();stale=true;
-      message.textContent="Could not refresh. Check your connection and try again.";
+      if([401,403].includes(error.status)){
+        deniedRead=true;
+        // A refused owner-only read is not an interrupted connection.
+        // The prior reports, action controls, and unconfirmed intent
+        // must not remain attached to a different signed-in account.
+        const active=document.activeElement;
+        if(body.contains(active)||pages.contains(active)||actions.contains(active))
+          retiredReadFocus={control:active,reveal:elementPlacement(active)?.full};
+        board=pending=null;team=studyPage=olderStudies="";dirty=false;
+        asOf.textContent="";body.replaceChildren();
+        message.textContent="Owner access is unavailable. Refresh to check your access.";
+      }else message.textContent="Could not refresh. Check your connection and try again.";
     }finally{
       scrollGuard.abort();readerScroll?.close();nestedReader?.close();disclosureReader.close();clearPartialStudy();
       if(seq===serial){
@@ -1495,8 +1506,12 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
         loading=false;leaveReader();controls();
         // Page reads use the same owned status/reader handoff as access
         // reads. A deliberate scroll or newer focus cannot reclaim it.
-        const target=movingPage?(stale?action:body.querySelector(":scope > details[data-study-id] > summary")||(!latest.hidden?latest:refresh)):refresh;
+        const target=!deniedRead&&movingPage?(stale?action:body.querySelector(":scope > details[data-study-id] > summary")||(!latest.hidden?latest:refresh)):refresh;
         progress?.finish(target);
+        if(retiredReadFocus&&[retiredReadFocus.control,document.body].includes(document.activeElement)&&here()){
+          refresh.focus({preventScroll:true});
+          if(retiredReadFocus.reveal&&document.activeElement===refresh)revealControl(refresh);
+        }
         if(reveal&&here()&&document.activeElement===refresh){
           const place=elementPlacement(refresh),r=place?.rect;
           if(r&&(!place.full||r.top<0||r.bottom>innerHeight||r.left<0||r.right>innerWidth)){

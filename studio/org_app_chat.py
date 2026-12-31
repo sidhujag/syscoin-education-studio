@@ -430,7 +430,7 @@ class _View:
             raise store.Conflict(_CLOSED)
         return card
 
-    def write(self, data, *, check_only=False):
+    def write(self, data, *, check_only=False, on_change=None):
         db, actor = self.db, self.actor
         request = data["request_id"]
         if not isinstance(request, str) or not _REQUEST.fullmatch(request):
@@ -459,6 +459,8 @@ class _View:
             self.audiences.clear()
         seq = db.execute("INSERT INTO org_app_posts(actor,request,checksum,event) VALUES(%s,%s,%s,%s) RETURNING id",
                          (actor, request, checksum, event)).fetchone()[0]
+        if on_change:
+            on_change()
         if voting:
             if choice == card["choice"]:
                 return card
@@ -679,7 +681,7 @@ def dispatch(db, now, hub, actor, data, *, on_change=None):
             or (action == "vote" and set(data) == _WRITE | {"event", "choice"})):
         db.execute("SAVEPOINT app_publication")
         try:
-            return dict(item=view.write(data, check_only=check_only))
+            return dict(item=view.write(data, check_only=check_only, on_change=on_change))
         except Exception:
             db.execute("ROLLBACK TO app_publication")
             raise

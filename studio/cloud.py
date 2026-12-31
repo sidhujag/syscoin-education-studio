@@ -640,7 +640,7 @@ class Service:
                 return self.owner_action(op,data,member,authorize=authorize,authorize_commit=commit)
             except PermissionError:
                 return error(428, "You’re signed in. Confirm with Google for this change.")
-        if op in ("task-link","decision","message","group-message","group","remove-media","seen") or op=="cleanup" and _cleanup_write(data):
+        if op in ("task-link","decision","message","group-message","group","upload","remove-media","seen") or op=="cleanup" and _cleanup_write(data):
             # These are local ordinary owner edits. Retain the same workspace
             # transaction until the exact current session commits with it.
             try:

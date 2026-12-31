@@ -2343,3 +2343,64 @@ test("Apps overview recovery · actual accepted lookup "+width+" "+mode,async t=
  assert.equal((await calls(p,"tools")).length,1);
  for(const op of ["call","describe","preferences","share","vote","acknowledge"])assert.deepEqual(await calls(p,op),[]);
 });
+
+for(const [width,mode,dir,scale] of [[320,"same page","ltr",1],[1180,"later page","ltr",1],[320,"later page","rtl",2],[1180,"same page","rtl",2]])
+test("App operation picker retains selected exact identity in opened form · "+width+" "+mode+" "+dir+" "+scale+"x",async t=>{
+ const p=await mount(t,width,760);
+ await p.evaluate(({mode,dir})=>{
+   document.documentElement.dir=dir;
+   const first={...fx.tool,name:"status_a",title:"Check current status",description:"Read the current result.",
+     inputSchema:{type:"object",properties:{scope:{type:"string",title:"Scope"}}}};
+   const second={...first,name:"status_b"},ordinary={...first,name:"ordinary",title:"Ordinary view",description:"Read a separate result."};
+   const tools=[first,second,ordinary];
+   fx.hook=data=>{
+     if(data.action==="tools"){
+       if(data.query==="status_a")return {items:[first],next:null};
+       return mode==="later page"?(data.cursor?{items:[second],next:null}:{items:[first,ordinary],next:1}):{items:tools,next:null};
+     }
+     if(data.action==="describe")return {item:tools.find(tool=>tool.name===data.tool&&tool.version===data.version)};
+   };
+   fx.open();
+ },{mode,dir});
+ const panel=p.locator(".apps-host"),rows=panel.locator(".ap-list .ap-row"),form=panel.locator(".ap-form"),search=panel.getByLabel("Find an operation");
+ const ordinary=panel.getByRole("button",{name:"Ordinary view Read a separate result.",exact:true});
+ await ordinary.waitFor();
+ if(mode==="later page")await byName(p,"Show more").press("Enter");
+ await p.waitForFunction(()=>document.querySelectorAll(".ap-list .ap-row").length===3);
+ const keyRow=key=>panel.getByRole("button",{name:"Check current status Read the current result. "+key,exact:true});
+ const records=[];
+ for(const key of ["status_a","status_b"]){
+   const row=keyRow(key);await row.waitFor();await row.focus();await p.keyboard.press("Enter");
+   await panel.getByLabel("Scope",{exact:true}).waitFor();await form.waitFor();
+   if(scale===2)await form.evaluate((el,scale)=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+   const mark=form.locator(".ap-operation-key");
+   let glyphs=null;
+   if(await mark.count()){
+     await mark.scrollIntoViewIfNeeded();
+     glyphs=await mark.evaluate(async el=>{
+       const {elementPlacement}=await import("/ui.js"),clip=elementPlacement(el)?.clip,n=el.firstChild,range=new Range(),out=[];
+       for(let i=0;i<n.length;i++){
+         range.setStart(n,i);range.setEnd(n,i+1);const r=range.getBoundingClientRect();
+         out.push({c:n.data[i],positive:r.width>0&&r.height>0,full:r.left>=clip.left-.5&&r.right<=clip.right+.5&&r.top>=clip.top-.5&&r.bottom<=clip.bottom+.5,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))});
+       }
+       return out;
+     });
+   }
+   records.push({key,text:await form.innerText(),ax:await form.ariaSnapshot(),marker:await mark.count()?await mark.textContent():null,glyphs});
+   const field=panel.getByLabel("Scope",{exact:true});await field.focus();await field.scrollIntoViewIfNeeded();assert.ok(await field.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();return e===document.activeElement&&elementPlacement(e)?.full&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+   await byName(p,"Back").press("Enter");await row.waitFor();
+   assert.ok(await row.evaluate(e=>e===document.activeElement));
+ }
+ console.log("OPENED_OPERATION_IDENTITY",JSON.stringify({width,mode,dir,scale,records}));
+ assert.deepEqual(records.map(r=>r.marker),["status_a","status_b"]);
+ for(const r of records){assert.ok(r.ax.includes(r.key)&&r.glyphs?.length===r.key.length&&r.glyphs.every(g=>g.positive&&g.full&&g.hit),JSON.stringify(r));}
+ for(const row of [ordinary]){
+   await row.press("Enter");await panel.getByLabel("Scope",{exact:true}).waitFor();assert.equal(await form.locator(".ap-operation-key").count(),0);
+   await byName(p,"Back").press("Enter");await row.waitFor();assert.ok(await row.evaluate(e=>e===document.activeElement));
+ }
+ await search.fill("status_a");await search.press("Enter");
+ const only=panel.getByRole("button",{name:"Check current status Read the current result.",exact:true});await only.waitFor();assert.equal(await rows.count(),1);
+ await only.press("Enter");await panel.getByLabel("Scope",{exact:true}).waitFor();assert.equal(await form.locator(".ap-operation-key").count(),0);
+ assert.deepEqual((await calls(p,"describe")).map(d=>d.tool),["status_a","status_b","ordinary","status_a"]);
+ assert.equal((await calls(p,"call")).length,0);assert.equal((await calls(p,"preferences")).length,0);
+});

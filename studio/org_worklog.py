@@ -323,10 +323,33 @@ class View:
     def _legacy(self, member, before):
         if self.owner:
             yield from org_activity.cards(self.db, self.now, member, before=before, limit=_PAGE + 1)
-        else:
+        elif not (getattr(self.db,"repeatable_snapshot",False) or
+                  getattr(self.db,"write",False) and not getattr(self.db,"scoped",False)):
+            # Retain the full point-card ordering without a stable read/write lock.
             for ref in self._projects():
-                if row := org_activity.card(self.db, self.now, f"project:{ref}"):
+                if row := org_activity.card(self.db,self.now,f"project:{ref}"):
                     yield row
+        else:
+            # Only the first eligible project page can reach the merged task
+            # page. Keep the participant's current branch and exact card checks.
+            key = "('project:'||p.id::text) COLLATE \"C\""
+            params = dict(who=self.actor,member=member)
+            cursor = ""
+            if before:
+                params.update(at=before[0],key=before[1])
+                cursor = f" AND (p.updated_at,{key})<(%(at)s,%(key)s)"
+            with self.db.stream(org_projects._BRANCH + f"""SELECT {key} AS key FROM org_projects p
+                WHERE {org_projects._VISIBLE} AND (%(member)s='' OR %(member)s IN (p.proposer_id,p.manager_id,p.lead_id))
+                {cursor} ORDER BY p.updated_at DESC,key DESC""",params) as candidates:
+                count = 0
+                for (ref,) in candidates:
+                    row = org_activity.card(self.db,self.now,ref)
+                    if (row and (not before or _order(row)<before)
+                            and (not member or member in (row["creator"],row["supervisor"],*row["assignees"]))):
+                        yield row
+                        count += 1
+                        if count == _PAGE+1:
+                            break
 
     def summaries(self, before, limit, *, public_members=None):
         """A page-local board for the unfiltered owner or public participant list."""

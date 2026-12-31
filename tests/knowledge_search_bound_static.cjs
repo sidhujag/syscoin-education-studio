@@ -14,6 +14,8 @@ function block(text,start,end){
 const trim=block(ui,"export function trimUnicodeWhitespace", "\n// Enter acts immediately").replace("export ","");
 const validation=block(source,"const searchText=()=>", "\n  const first=");
 const edit=block(source,"function editSearch(event)", "\n  const firstResult=");
+const placement=block(ui,"export function elementPlacement","// Unrounded distance").replace("export ","");
+const reveal=block(source,"function revealSearch()","function toResults(");
 const useW=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;
 before(async()=>browser=await (useW?webkit:chromium).launch(useW?{}:{executablePath:process.env.CHROME_PATH}));
 after(()=>browser?.close());
@@ -25,7 +27,7 @@ for(const width of [320,1180])test("Knowledge accepts complete copied citations 
   await p.addScriptTag({content:`${trim}\nconst search=document.getElementById("knowledge-search"),status=document.getElementById("status");
     let timer,composing=false;window.reads=[];window.inputs=[];
     function reset(){clearTimeout(timer);timer=null;}function load(){reads.push(searchText());}
-    ${validation}\n${edit}\nsearch.addEventListener("input",e=>inputs.push(e.isTrusted));`});
+    ${placement}\n${reveal}\n${validation}\n${edit}\nsearch.addEventListener("input",e=>inputs.push(e.isTrusted));`});
   const field=p.getByRole("searchbox",{name:"Search knowledge",exact:true});
   const longTitle=String.fromCodePoint(0x20000).repeat(125),citation="knowledge:7 · "+longTitle;
   assert.equal([...citation].length,139);

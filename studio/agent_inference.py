@@ -1230,10 +1230,11 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 (actor, objective, target, decision["effort"], kind, check_id)).fetchone():
             return _hold(target, "This model has already attempted that check. Use its original receipt.")
         keys, pin = _credentials(db, row["key_env"], target)
+        from .client_json import contains_key
         contract = _json(functions or schema) if (functions or schema) and keys else ""
         guide=_presented_history(prompt,instructions,frame,prior)
         if (not hmac.compare_digest(pin, row["pin"])
-                or any(k in prompt or k in guide or k in contract for k in keys)):
+                or keys and contains_key((prompt,guide,contract,functions or schema),keys)):
             return _hold(target, "Check the approved provider settings.")
         reserve = decision["reserve_micros"]
         if goal:
@@ -1445,7 +1446,6 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             answer=models.native_turn(answer.text,answer.call,functions)
             calls=answer.call if isinstance(answer.call,tuple) else (answer.call,) if answer.call else ()
             normalized=_json([answer.text,[{k:v for k,v in call.items() if k!="id"} for call in calls]])
-            from .client_json import contains_key
             if any(k in normalized for k in keys) or contains_key([answer.text,[{k:v for k,v in call.items() if k!="id"} for call in calls]],keys) or any(line in normalized for line in private_totals) or _unsafe(normalized):
                 raise ValueError("Unsafe model response.")
             reminder_calls=tuple(c for c in calls if c["name"] in agent_reminders.FUNCTIONS)

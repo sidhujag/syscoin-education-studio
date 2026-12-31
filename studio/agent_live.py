@@ -339,7 +339,8 @@ class Grant:
                 return ""
             text=self_status_text(db,self._agent.actor,int(time.time()))
             _,keys=_source(db,self._agent,self._cfg)
-            return "" if any(key in text for key in (*keys,*((self._anam.key,) if self._anam else ()))) else text
+            from .client_json import contains_key
+            return "" if contains_key(text,(*keys,*((self._anam.key,) if self._anam else ()))) else text
 
     def live_context(self, query="",seen=None):
         """Fresh actor-owned context for an actual worker-owned reasoning turn."""
@@ -734,7 +735,8 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
         reminder_tools=()
         if approved:=agent_reminders.approval(db,agent.actor):
             candidate=agent_reminders.contract(db,agent.actor,now,approved=approved,include_cancel=True)
-            if not any(secret in encode(candidate) for secret in (*keys,*((account.key,) if account else ()))):
+            from .client_json import contains_key
+            if not contains_key((encode(candidate),candidate),(*keys,*((account.key,) if account else ()))):
                 reminder_generation,reminder_tools=approved[0],candidate
     return Grant(key, row["route"].partition(":")[2], instructions,
                  "private" if channel == "Studio call" else "meet", ticket, agent, parent, cfg, record,

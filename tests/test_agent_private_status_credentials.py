@@ -1,0 +1,115 @@
+"""An approved actor's private status and local timer contracts must not carry keys."""
+import asyncio
+from functools import partial
+import json
+import os
+from pathlib import Path
+import time
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import AsyncMock, patch
+
+from studio import (agent_cloud, agent_context, agent_inference, agent_live,
+                    agent_live_sdk, agent_models, agent_reminders, client_json)
+from studio.agent import Agent
+
+ROUTE = "openai:synthetic-private-live"
+ESCAPED = 'fictional-provider"opaque\\value'
+PLAIN = "fictional-provider-opaque-value"
+OTHER = "fictional-other-account-value"
+
+
+class PrivateStatusCredentials(TestCase):
+    def setUp(self):
+        for method in ("socket.socket.connect", "socket.getaddrinfo", "socket.create_connection"):
+            self.enterContext(patch(method, side_effect=AssertionError("Offline only.")))
+        self.now = int(time.time())
+
+    def actor(self, key):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        pool = "synthetic-review-pool"
+        self.enterContext(patch.dict(os.environ, dict(
+            AGENT_MODEL_POOLS=json.dumps({pool: dict(provider="openai",
+                accounts=["PERSONAL_FIXTURE_A","PERSONAL_FIXTURE_B"])}),
+            PERSONAL_FIXTURE_A=key, PERSONAL_FIXTURE_B=OTHER,
+            OPENAI_ORG_ID="", OPENAI_PROJECT_ID="", OPENAI_CUSTOM_HEADERS="")))
+        actor = Agent.create(agent_cloud.Fleet(root,b"a"*32).slot("worker"),"Synthetic reviewer")
+        agent_cloud.grant_pool(actor,pool,route=ROUTE,private=True,
+            provider_managed=True,input_rate=1,output_rate=2,efforts=["low"])
+        return actor
+
+    @staticmethod
+    def ordinary(actor, goal):
+        calls=[]
+        def complete(route,prompt,**kw):
+            if kw.get("before_post"):
+                kw["before_post"]()
+            calls.append((prompt,{k:kw.get(k) for k in ("instructions","functions","schema")}))
+            answer=agent_models.NativeTurn("The separate result is ready.") if kw.get("functions") else "The separate result is ready."
+            return answer,(30,8)
+        with patch.object(agent_models,"complete",side_effect=complete):
+            result=actor.run(goal=goal,route=ROUTE)
+        return result,calls
+
+    def test_status_stream_and_final_renderer_admission_omit_configured_key(self):
+        for key,unsafe in ((ESCAPED,False),(PLAIN,True),(ESCAPED,True)):
+            with self.subTest(escaped=key==ESCAPED,unsafe=unsafe):
+                actor=self.actor(key)
+                objective="Compare "+key if unsafe else "Continue independent build review"
+                goal=actor.goal(objective)
+                cfg=SimpleNamespace(voice=True,live_route=ROUTE)
+                with actor.store(write=True) as db:
+                    db.execute("UPDATE goals SET lease=?,deadline=? WHERE id=?",
+                        ("fixture-active-lease",self.now+600,goal))
+                    _,keys=agent_live._source(db,actor,cfg)
+                    self.assertIn(key,keys)  # Actual accepted pinned pool.
+                    self.assertEqual(agent_context.self_status(db,actor.actor,self.now)["active_objectives"],
+                        [{"text":objective}])
+                grant=SimpleNamespace(_agent=actor,context="meet",media=None,_cfg=cfg,
+                    _anam=None,current=lambda db=None:True,api_key=OTHER)
+                grant.self_status=partial(agent_live.Grant.self_status,grant)
+                live=SimpleNamespace(send=AsyncMock(return_value=None))
+                room=AsyncMock(side_effect=AssertionError("No room transport."))
+                relay=agent_live_sdk._Relay(grant,live,room,set(),"synthetic-local-session")
+                asyncio.run(relay._refresh_self())
+                content="".join(c.args[0]["content"] for c in live.send.call_args_list)
+                grant.media={"fixture":True}
+                _,_,admit=relay._renderer_context("",set())
+                rendered,_=admit()
+                grant.context="private"
+                grant.context_access=lambda *args,**kwargs:True
+                ambient="Independent fictional ambient context."
+                relay.renderer_context=(ambient,set(),{}, {})
+                _,_,admit=relay._renderer_context("",set())
+                final,_=admit()  # Same actor-local snapshot, own(db).
+                result,calls=self.ordinary(actor,actor.goal("A separate ordinary task"))
+                self.assertTrue(final.startswith(ambient))
+                room.assert_not_called()
+                self.assertEqual((len(live.send.call_args_list),bool(rendered),result["state"],len(calls)),
+                    (0,False,"held",0) if unsafe else (1,True,"completed",1))
+                self.assertFalse(client_json.contains_key((content,rendered,final,calls),[key]))
+                if not unsafe:
+                    self.assertIn(objective,content)
+                    self.assertIn(objective,rendered)
+                    self.assertIn(objective,final)
+                    self.assertIn(objective,calls[0][1]["instructions"])
+
+    def test_prior_local_timer_description_has_same_credential_fence(self):
+        for key,unsafe in ((ESCAPED,True),(PLAIN,True),(ESCAPED,False)):
+            with self.subTest(escaped=key==ESCAPED,unsafe=unsafe):
+                actor=self.actor(key)
+                other=actor.goal("Unrelated ordinary work before standing approval")
+                with actor.store(write=True) as db:
+                    agent_inference.grant(db,actor.actor,route="llama:timer-review",private=True,calls=20)
+                actor.continuation(dict(route="llama:timer-review",effort="low",steps=4,budget_micros=0))
+                with actor.store(write=True) as db:
+                    generation,_=agent_reminders.approval(db,actor.actor)
+                    reason="Compare "+key if unsafe else "Review the independent scheduled result"
+                    self.assertTrue(agent_reminders.schedule(db,actor.actor,generation,"prior-timer",
+                        dict(at=self.now+900,reason=reason),now=self.now))
+                result,calls=self.ordinary(actor,other)
+                self.assertEqual((result["state"],len(calls)),("held",0) if unsafe else ("completed",1))
+                self.assertFalse(client_json.contains_key(calls,[key]))
+                if not unsafe:
+                    self.assertIn(reason,str(calls[0][1]["functions"]))

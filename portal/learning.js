@@ -685,12 +685,18 @@ function grantTargets(data,people){
 
 function serviceReviews(body,rows,people,commit){
   if(!rows?.length)return;
-  const box=detail("Unconfirmed service requests");box.dataset.serviceRequests="";
+  // A local observation is not a provider receipt. Expose the owner's
+  // remaining review queue independently of the raw delivery state.
+  const awaiting=rows.filter(row=>row.binding).length, reviewed=rows.filter(row=>row.checked!=null).length;
+  const box=detail("Unconfirmed service requests","Shown · "+awaiting+" awaiting local observation · "+reviewed+" recorded locally");
+  box.dataset.serviceRequests="";
   box.append(note("Only record a unique match. A local observation cannot confirm delivery, release a hold or send another request."));
   for(const row of rows){
     const title="Request #"+row.id+" · "+row.connection+" · "+row.operation;
     const who=identity(people,row.actor)+" · Permission #"+row.grant_id;
-    const card=detail(title,who+" · "+(row.state==="unknown"?"unconfirmed":label(row.state)));
+    const delivery=row.state==="unknown"?"unconfirmed":label(row.state);
+    const local=row.binding?"Needs local observation":row.checked!=null?"Local observation recorded":"";
+    const card=detail(title,[who,delivery,local].filter(Boolean).join(" · "));
     card.dataset.serviceRequestId=String(row.id);
     card.append(facts([["Action",operations[row.action]],["Requested",date(row.created)],
       ["Last update",date(row.updated)],["Maximum",dollars(row.max_micros)],

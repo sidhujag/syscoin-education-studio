@@ -4,7 +4,7 @@ const fs=require("node:fs"),path=require("node:path"),assert=require("node:asser
 const {before,after,test}=require("node:test"),{chromium,webkit}=require("playwright-core");
 const root=path.join(__dirname,"../portal"),read=name=>fs.readFileSync(path.join(root,name),"utf8");
 const css=read("style.css"),html=read("index.html"),source=read("learning.js");
-for(const literal of ['detail("Shared invoice or allocation")','editor("Add observation"','detail("Unconfirmed service requests")','node("details","learn-item")','top.append(node("strong","",title))','area.append(shared)','box.append(observe(item,commit,now))','serviceReviews(next,data.service_reviews,people,commit)'])assert.ok(source.includes(literal),literal);
+for(const literal of ['detail("Shared invoice or allocation")','editor("Add observation"','detail("Unconfirmed service requests","Shown · "+awaiting+" awaiting local observation · "+reviewed+" recorded locally")','node("details","learn-item")','top.append(node("strong","",title))','area.append(shared)','box.append(observe(item,commit,now))','serviceReviews(next,data.service_reviews,people,commit)'])assert.ok(source.includes(literal),literal);
 const outer=(id,body)=>{
  const start=html.match(new RegExp('<details[^>]*id="'+id+'"[^>]*>'))[0],summary=html.slice(html.indexOf(start)+start.length).match(/<summary>[\s\S]*?<\/summary>/)[0];
  return start.replace(" hidden","").replace(/>$/," open>")+summary+body+"</details>";
@@ -25,7 +25,7 @@ function markup(opened){
  const invoice=detail("invoice","Shared invoice or allocation",opened,note);
  const observation=detail("observation","Add observation",true,'<form><fieldset>'+note+invoice+note+'</fieldset></form>');
  const study=detail("study","Fictional study",true,note+observation+detail("study-end","Record final cost",opened,note),"Running · Fictional scope");
- const requests=detail("requests","Unconfirmed service requests",opened,note+detail("request","Request #17 · Fictional connection",true,note+detail("local","Record a local observation",false,note),"Fictional member · unconfirmed"));
+ const requests=detail("requests","Unconfirmed service requests",opened,note+detail("request","Request #17 · Docs · read",true,note+detail("local","Record a local observation",false,note),"Mira · Permission #7 · unconfirmed · Needs local observation"),"Shown · 1 awaiting local observation · 0 recorded locally");
  return '<section id="workspace"><section id="activity"><section class="panel" id="work-tools">'+outer("experiments",'<div>'+study+'</div>')+'</section></section><section id="settings"><section class="panel" id="collaboration">'+outer("permissions",'<div>'+detail("permission","Fictional permission",false,note,"Fictional member")+requests+'</div>')+'</section></section></section>';
 }
 const matrix=[];

@@ -669,6 +669,9 @@ class Agent:
 
     def _selected(self, db, kind, ref):
         if kind == "memory":
+            from .agent_notepad import ID as working_notepad
+            if ref == working_notepad:
+                raise ValueError("The private working note is not a shareable snapshot.")
             row = db.execute("SELECT text FROM memories WHERE id=?", (ref,)).fetchone()
             if row:
                 return {"text": row[0]}

@@ -1902,6 +1902,7 @@ function render(scrollFocus=null,updatedAt="",directoryFocus=teamDirectoryFocus(
   if(keepWelcome)restoreRetiredLauncher(sharingFocus,$("team-sharing"),revealSharing);
 }
 function waitForSettings(failed=false){
+  config=null;
   delete $("settings").dataset.ready;
   const prior=owner()&&Date.now()>=expires()?confirmationWarning(true):null;
   if($("resources").open)pool.update(prior);

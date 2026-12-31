@@ -70037,3 +70037,34 @@ for(const width of [320,1180])test("Settings ordinary service status distinguish
  assert.ok([pending,failed,recovered].every(x=>!x.warning&&x.glyphs===x.total));
  assert.deepEqual(posts,[]);
 });
+
+test("Settings · sending a chat cannot revive a failed read or lose a goal draft",async t=>{
+  const {p,open,config,handlers,posts,aster}=await chatDesk(t,1180);
+  hostingFixture(handlers);
+  const access={...accessView,goal:"Current goal"},draft="Keep this unsaved direction";
+  Object.assign(config,{independent:true,founder_pending:false,shared_work:access,
+    invitation_check:{state:"checked",seen:now,matched:1},calendar:{state:"checked",seen:now}});
+  handlers.assembly=()=>({...activeAssembly,independent:true,founder_pending:false,founder_revision:6,placed:2,access});
+  await open("/#settings",{host:true});await p.waitForSelector("#meet-pick:enabled");
+  const goal=p.locator("#shared-goal"),save=p.locator("#shared-save");
+  await goal.fill(draft);assert.ok(await save.isEnabled());
+  await p.click("#show-chats");await p.click(aster);await p.waitForSelector("#messages article");
+  handlers.settings=()=>({status:503,error:"Settings unavailable."});
+  await p.clock.fastForward(5200);await p.locator('#alert[data-offline="true"]').waitFor({state:"attached"});
+  const held=Promise.withResolvers(),entered=Promise.withResolvers();
+  handlers.message=()=>{entered.resolve();return held.promise;};
+  try{
+    await p.fill("#draft","Fixture chat");await p.click("#post");await entered.promise;
+    assert.equal(await p.getAttribute("#settings","data-ready"),null);
+    assert.equal(await p.textContent("#heartbeat"),"Studio service status unavailable. Reconnecting…");
+    assert.equal(await p.textContent("#invitation-health"),"Invitation status unavailable.");
+    assert.equal(await p.textContent("#calendar-health"),"Meet connector status unavailable.");
+    assert.ok(await save.isDisabled());assert.equal(await goal.inputValue(),draft);
+    handlers.settings=()=>({...config,invitation_check:{state:"checked",seen:now,matched:0}});
+  }finally{held.resolve({event_id:93});}
+  await p.locator('#settings[data-ready="true"]').waitFor({state:"attached"});
+  await p.click("#close");await p.waitForSelector("#settings:visible");
+  assert.match(await p.textContent("#invitation-health"),/No eligible invitations/);
+  assert.equal(await goal.inputValue(),draft);assert.ok(await goal.isEditable());assert.ok(await save.isEnabled());
+  assert.deepEqual(posts.map(row=>row.op),["message"]);
+});

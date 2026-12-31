@@ -248,6 +248,7 @@ class Independent(TestCase):
             agent_arrival.join(third,code,dict(replacement,name="Third"),self.send)
 
     def test_direct_invite_rotation_and_revocation(self):
+        install = self.enterContext(patch.object(org_arrivals, "install", wraps=org_arrivals.install))
         before = self.api()
         old = self.invite()
         self.api(self.payload(team=before), expected=409)
@@ -261,6 +262,7 @@ class Independent(TestCase):
         self.assertTrue(self.api()["founder_pending"])
         self.assertEqual(self.api()["founder_manual_expires"], 0)
         self.assertEqual(self.join(self.invite())["member"], "coordinator")
+        install.assert_not_called()
 
     def test_first_invitation_uses_the_same_exact_fields_as_direct_email(self):
         before=self.api()

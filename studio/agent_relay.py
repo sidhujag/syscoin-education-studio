@@ -10,7 +10,7 @@ import time
 from uuid import uuid4
 
 from .client_connector import Unavailable, WorkspaceOffline
-from .agent_store import digest, encode, fresh, identifier, text
+from .agent_store import digest, encode, fresh, has_table, identifier, text
 
 
 _ROOT = ("message", "question", "task")
@@ -47,23 +47,25 @@ def acknowledge(studio, binding, operations):
 # The address book contains no authority. Received dialogue is never archived.
 _PENDING = "state IN ('queued','unknown','held')"
 _LOCAL = (
-    """CREATE TABLE IF NOT EXISTS relay_port (
+    """CREATE TABLE relay_port (
        singleton INTEGER PRIMARY KEY CHECK(singleton=1), workspace TEXT, actor TEXT, revision INTEGER,
        contacts TEXT NOT NULL, generation TEXT NOT NULL DEFAULT '')""",
-    """CREATE TABLE IF NOT EXISTS relay_out (
+    """CREATE TABLE relay_out (
        operation TEXT PRIMARY KEY, workspace TEXT, actor TEXT, revision INTEGER, peer TEXT,
        target TEXT, nonce TEXT, kind TEXT, parent TEXT, checksum TEXT, subject TEXT, body TEXT,
        state TEXT, reason TEXT, created INTEGER, reserved INTEGER NOT NULL CHECK(reserved IN (0,1)))""",
-    """CREATE TABLE IF NOT EXISTS relay_in (
+    """CREATE TABLE relay_in (
        operation TEXT PRIMARY KEY, workspace TEXT, data TEXT NOT NULL)""",
     # Settled history is durable, but queue discovery needs only pending
     # states. The constant true key streams their original rowid order.
-    f"""CREATE INDEX IF NOT EXISTS relay_out_pending ON relay_out(({_PENDING}))
+    f"""CREATE INDEX relay_out_pending ON relay_out(({_PENDING}))
         WHERE {_PENDING}"""
 )
 
 
 def _install(db):
+    if has_table(db, "relay_port"):
+        return
     for sql in _LOCAL:
         db.execute(sql)
 

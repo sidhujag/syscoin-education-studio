@@ -1,4 +1,4 @@
-import { $, node, text, setMemberName, memberDisplayName, channelTitle, channelDisambiguators, identitySuffixes, line, watchReaderScroll, elementPlacement, ownedReader, statusText } from "./ui.js";
+import { $, node, text, setMemberName, memberDisplayName, channelTitle, channelDisambiguators, identitySuffixes, line, watchReaderScroll, elementPlacement, ownedReader, statusText, authoredDisplayName } from "./ui.js";
 
 function decisionLabel(title){
   if(!title)return "Decision needed";
@@ -296,8 +296,8 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       labels:(row,mark)=>[memberDisplayName(name(row.sender))+" "+line(decisionLabel(row.title),mark)]
     });
     const rows=[...decisions,...current.filter(row=>row.kind!=="decision")].map((row,i)=>{
-      const group=row.thread.startsWith("group:")?channelTitle(row.title,row.thread.slice(6),"",groups.get(row.thread.slice(6))):
-        row.title||"channel #"+row.thread.slice(6);
+      const groupId=row.thread.startsWith("group:")?row.thread.slice(6):"",groupMark=groups.get(groupId);
+      const group=groupId?channelTitle(row.title,groupId,"",groupMark):row.title||"channel #"+row.thread.slice(6);
       const decision=row.kind==="decision"?line(decisionLabel(row.title),decisionMarks.get(row.thread)):null;
       const sender=name(row.sender),fields=[row.thread,row.id,row.sender,sender,row.kind,row.title,decision||group];
       const action=JSON.stringify(fields),mark=JSON.stringify([...fields,row.count]);
@@ -319,9 +319,18 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       // may continue a keyboard visit only for the same exact question.
       if(row.kind==="decision")button.dataset.decisionIdentity=JSON.stringify([row.id,row.sender]);
       readingMarks.set(button,{action,reading:mark});
-      copy.append(setMemberName(node("strong"),sender),node("small","",
-        row.kind==="decision"?decision:
-          row.kind==="dm"?"Direct message":(row.kind==="mention"?"Mentioned you in ":"Replied in ")+group));
+      const subtitle=node("small","",row.kind==="decision"?decision:
+        row.kind==="dm"?"Direct message":(row.kind==="mention"?"Mentioned you in ":"Replied in ")+group);
+      if(groupId&&row.kind!=="decision"&&row.kind!=="dm"){
+        // Authored channel punctuation must retain its own direction even
+        // when surrounded by the English activity prefix and exact marker.
+        const prefix=row.kind==="mention"?"Mentioned you in ":"Replied in ",title=authoredDisplayName(row.title||"");
+        subtitle.replaceChildren(prefix);
+        if(title){subtitle.append(node("bdi","",channelTitle(title,groupId,"")));}
+        const mark=title?groupMark:group;
+        if(mark){const exact=node("bdi","",mark);exact.dir="ltr";if(title)subtitle.append(" · ");subtitle.append(exact);}
+      }
+      copy.append(setMemberName(node("strong"),sender),subtitle);
       button.append(copy);
       if(row.kind!=="decision")button.append(node("small","count",row.count));
       button.onclick=()=>jump(row);

@@ -282,12 +282,6 @@ def _reserve_many(agent, cfg, people, current):
             tenant TEXT, pools TEXT NOT NULL, voice INTEGER NOT NULL, inbox TEXT DEFAULT '',
             identity TEXT DEFAULT '', public_key TEXT DEFAULT '', live_route TEXT DEFAULT '',
             self_start INTEGER NOT NULL DEFAULT 0, voice_socket INTEGER NOT NULL DEFAULT 0)""")
-        if not any(c[1] == "live_route" for c in db.execute("PRAGMA table_info(operator_hires)")):
-            db.execute("ALTER TABLE operator_hires ADD COLUMN live_route TEXT DEFAULT ''")
-        if not any(c[1] == "self_start" for c in db.execute("PRAGMA table_info(operator_hires)")):
-            db.execute("ALTER TABLE operator_hires ADD COLUMN self_start INTEGER NOT NULL DEFAULT 0")
-        if not any(c[1] == "voice_socket" for c in db.execute("PRAGMA table_info(operator_hires)")):
-            db.execute("ALTER TABLE operator_hires ADD COLUMN voice_socket INTEGER NOT NULL DEFAULT 0")
         workspace, reference, epoch = _authority(db, cfg)
         reserved = {r["operation"]: r for r in _slots(db)}
         new = profiles.keys() - reserved.keys()

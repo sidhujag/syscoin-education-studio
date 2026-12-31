@@ -1,6 +1,4 @@
 """Private model activity grouped by request start, independent of payer limits."""
-from . import agent_model_pool
-
 
 INDEX = "CREATE INDEX IF NOT EXISTS agent_model_usage ON agent_model_runs(actor,started)"
 
@@ -15,10 +13,9 @@ def snapshot(db, actor, now):
     Dispatches include unresolved claims. A retry belongs to the same request
     and never multiplies its usage. None means no reported value for that field.
     """
-    sends = "coalesce(sum(dispatches),0)" if agent_model_pool.counted(db) else "count(*)"
     # Valid individual receipts can reach 2**53 - 1. Sum in parts to avoid
     # overflowing SQLite's integer accumulator or rounding through floats.
-    query = f"""SELECT count(*),{sends},count(*) FILTER (WHERE state='unknown'),
+    query = """SELECT count(*),coalesce(sum(dispatches),0),count(*) FILTER (WHERE state='unknown'),
                count(*) FILTER (WHERE inputs IS NULL OR outputs IS NULL),count(*)-count(cost),
                sum(inputs/1000000),sum(inputs%1000000),sum(outputs/1000000),sum(outputs%1000000),
                sum(cost/1000000),sum(cost%1000000)

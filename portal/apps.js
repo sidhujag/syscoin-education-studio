@@ -2748,11 +2748,41 @@ export function createApps(host){
   function history(v,token){
     const a=v.app;
     main.append(hint(a.native?"These receipts show request status. Open the app for current details.":line(a.name,appSource(a),"Only you in Studio")));
+    const receipts=new WeakMap();
+    function distinguishReceipts(out){
+      const rows=[...out.children].map(el=>({el,...receipts.get(el)}));
+      const refs=new Map();
+      for(const row of rows){
+        const short=receiptRef({request_id:row.id});
+        if(!refs.has(short))refs.set(short,new Set());
+        refs.get(short).add(row.id);
+      }
+      // Distinct requests can finish with the same summary and timestamp.
+      // A short reference stays compact unless its suffix also collides.
+      const marks=identitySuffixes(rows,row=>row.parts.join(" "),row=>{
+        const short=receiptRef({request_id:row.id});
+        return "Receipt "+(refs.get(short).size>1?"#"+row.id:short);
+      });
+      for(const row of rows){
+        const copy=row.el.querySelector(".ap-copy"),old=copy.querySelector(".ap-receipt-key"),mark=marks.get(row.id);
+        if(mark){
+          if(old){if(old.textContent!==mark)old.textContent=mark;}
+          else{const key=node("bdi","ap-kind ap-operation-key ap-receipt-key",mark);key.dir="ltr";copy.append(key);}
+        }else old?.remove();
+      }
+    }
     return list(v,token,{name:a.native?"Search my receipts":"Search my results",empty:a.native?"No receipts yet.":"No private results yet.",
       read:cursor=>host.api({action:"results",...identity(a),cursor,query:v.query||""}),
-      item:r=>row(a.native&&r.state==="cancelled"?"Cancelled before processing":
-        r.state==="succeeded"?r.summary:stateName[r.state]||"Unavailable",
-        line(r.tool&&label(r.tool),when(r.updated),a.native&&receiptRef(r)),()=>showReceipt(a,r.request_id))});
+      distinguish:distinguishReceipts,
+      item:r=>{
+        const title=a.native&&r.state==="cancelled"?"Cancelled before processing":
+          r.state==="succeeded"?r.summary:stateName[r.state]||"Unavailable";
+        const subtitle=line(r.tool&&label(r.tool),when(r.updated),a.native&&receiptRef(r));
+        const entry=row(title,subtitle,()=>push({kind:"result",title:a.name,app:a,source:r.request_id,
+          receiptIdentity:entry.querySelector(".ap-receipt-key")?.textContent}));
+        receipts.set(entry,{id:r.request_id,parts:[title,subtitle]});
+        return entry;
+      }});
   }
   // A request can outlive its original form. Only the latest matching
   // view may observe settlement, without replaying the action.
@@ -3045,6 +3075,10 @@ export function createApps(host){
     if(!live(token))return;
     if(app.native&&!direct&&!sameReceipt(r,app,source)){
       main.append(hint("Couldn’t verify this receipt."),button("Check receipt",()=>paint(),"ap-retry"));return;
+    }
+    if(v.receiptIdentity){
+      const mark=node("bdi","ap-kind ap-operation-key ap-receipt-key",v.receiptIdentity);
+      mark.dir="ltr";main.append(mark);
     }
     if(app.native&&r.state==="not_recorded"){
       const pending=heading("No receipt yet");pending.classList.add("ap-pending-receipt");

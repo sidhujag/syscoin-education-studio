@@ -378,10 +378,10 @@ class Board:
         elif checks:
             record["reason"] = "Checked. No fresh use reported yet."
 
-    def page(self, before=0, limit=16, *, _all=False, attention=False, omit=None):
+    def page(self, before=0, limit=16, *, attention=False, omit=None):
         scope = self.scope
         before = store.integer(before,0,2**63-1,"page")
-        limit = len(self.records) if _all else store.integer(limit,1,32,"page size")
+        limit = store.integer(limit,1,32,"page size")
         # The owner Work reader omits current catalog entries only after
         # projecting their feedback, but before counts, filters and paging.
         records = [r for r in reversed(self.records.values()) if not omit or not omit(self, r)]
@@ -413,7 +413,7 @@ class Board:
             people = self.people(page)
             if people:
                 data["people"] = people
-            while not _all and len(page)>1 and len(encode(data).encode())>_BOARD_BYTES:
+            while len(page)>1 and len(encode(data).encode())>_BOARD_BYTES:
                 del page[(len(page)+1)//2:]
                 data.update(before=page[-1]["id"],people=self.people(page))
         return data

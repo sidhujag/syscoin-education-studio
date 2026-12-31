@@ -30,6 +30,20 @@ class CallMemory(IsolatedAsyncioTestCase):
         record=self.f.record(agent,channel=channel,content=digest(packet))
         return agent_live.reserve(self.f.f.fleet,cfg or self.f.cfg,record,packet=packet)
 
+    def assert_status_frames(self, packets, expected):
+        self.assertTrue(packets)
+        ids=[]
+        for packet in packets:
+            self.assertEqual(set(packet),{"type","delegation_id","event_id","content"})
+            self.assertEqual(packet["type"],"session.thinking.append")
+            self.assertIsNone(packet["delegation_id"])
+            self.assertRegex(packet["event_id"],r"^hint-[0-9a-f]{32}$")
+            ids.append(packet["event_id"])
+            self.assertGreater(len(packet["content"].encode()),0)
+            self.assertLessEqual(len(packet["content"].encode()),client_live.HINT_BYTES)
+        self.assertEqual(len(ids),len(set(ids)))
+        self.assertEqual("".join(packet["content"] for packet in packets),expected)
+
     async def test_previous_forwarding_receipts_survive_reopen_retry_and_discard(self):
         grant=self.open(channel="Meet")
         sid="existing-room"
@@ -334,12 +348,10 @@ class CallMemory(IsolatedAsyncioTestCase):
                 self.assertEqual(admit(),(held.self_status(),set()))
                 self.assertNotIn(text,held.self_status())
             else:
-                live.send.assert_awaited_once()
-                packet,=live.send.await_args.args
-                self.assertEqual(packet["type"],"session.thinking.append")
-                self.assertEqual(packet["content"],held.self_status())
-                self.assertNotIn(text,str(packet))
-                self.assertNotIn(item["id"],str(packet))
+                packets=[call.args[0] for call in live.send.await_args_list]
+                self.assert_status_frames(packets,held.self_status())
+                self.assertNotIn(text,str(packets))
+                self.assertNotIn(item["id"],str(packets))
         held.settle({"seconds":1},final=True)
         held.end_observer(disabled_sid,closed=True)
         self.agent.memory(enabled=True)
@@ -756,8 +768,8 @@ class CallMemory(IsolatedAsyncioTestCase):
                         await asyncio.wait_for(draft_received.wait(),3)
                         yield terminal
                     async def send(self,packet):
-                        if packet.get("content")==activity:
-                            hints.append(packet["type"])
+                        if packet.get("event_id","").startswith("hint-"):
+                            hints.append(packet)
                             return
                         sent.append(packet)
                         if len(sent)==5:
@@ -772,7 +784,10 @@ class CallMemory(IsolatedAsyncioTestCase):
                     incoming.put_nowait(event)
                 await agent_live_sdk._Relay(grant,Stream(),send,set(),sid).pump(incoming.get)
                 self.assertEqual(sent,[keyed,keyed,unkeyed,unkeyed,invitation])
-                self.assertEqual(hints,[] if rendered else ["session.thinking.append"])
+                if rendered:
+                    self.assertEqual(hints,[])
+                else:
+                    self.assert_status_frames(hints,activity)
                 self.assertEqual(sum(d["type"]=="session.input_transcript.delta" for d in delivered),2)
                 with self.agent.store() as db:
                     rows=db.execute("""SELECT event,role,body FROM agent_private_captions

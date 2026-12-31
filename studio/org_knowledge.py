@@ -258,14 +258,7 @@ def _scope(sector, member_id, group_ids, member_only, only_scope, *, db=None):
         return "TRUE", ()
     known = org_roster.known_department(db, sector)
     if only_scope == "shared" and (sector is None or known):
-        # The public shelf never includes historical source-linked work or
-        # speech. Apply the same boundary before every search and exact read.
-        where = "n.shared=1"
-        if db is not None:
-            for table, predicate in (("org_meet_parts", "note=n.id"), ("org_spoken", "note=n.id")):
-                if db.table_exists(table):
-                    where += f" AND NOT EXISTS(SELECT 1 FROM {table} WHERE {predicate})"
-        return where, ()
+        return "n.shared=1", ()
     if not known:
         raise ValueError("Specify the member's sector.")
     if only_scope in ("lessons", "conversation"):
@@ -365,7 +358,7 @@ def _hit_words(row):
 
 
 def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=False,
-           only_scope="", kind=None, limit=12, vector=None, ids=None, own_notes=None, rank_titles=False):
+           only_scope="", kind=None, limit=12, vector=None, ids=None, rank_titles=False):
     """Search only the supplied audience. An entirely unscoped search is owner-only.
 
     Empty searches return newest first. Otherwise sum title/body/source weights
@@ -391,17 +384,6 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
             raise ValueError("Choose a bounded set of memory IDs.")
         active += " AND n.id = ANY(%s::bigint[])"
         args = (*args,list(ids))
-    # A grouped Meet fragment can be half a number or a negation. Members
-    # recall it only through the complete, visibility-checked spoken view.
-    if member_id and only_scope != "shared" and db.table_exists("org_meet_parts"):
-        active += " AND NOT EXISTS(SELECT 1 FROM org_meet_parts p WHERE p.note=n.id)"
-    if own_notes is not None and member_id:
-        from . import org_spoken
-        if org_spoken.installed(db):
-            # Apply the same window before both lexical and semantic ranking.
-            active += f""" AND NOT EXISTS (SELECT 1 FROM org_spoken s JOIN org_calls c ON c.id=s.call
-                WHERE s.note=n.id AND c.actor=%s AND NOT {org_spoken.REPLY_WINDOW})"""
-            args = (*args,member_id,own_notes,own_notes)
     sample = query[:MAX_QUERY]
     if not limit:
         return []

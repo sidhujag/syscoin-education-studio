@@ -10,7 +10,7 @@ from unittest import TestCase, IsolatedAsyncioTestCase, SkipTest
 from unittest.mock import Mock, patch
 
 from tests.independent_voice_pg_fixture import paired
-from studio import cloud_calendar, cloud_meet, cloud_operator_live, cloud_voice, org_spoken, org_store as store
+from studio import org_chat, cloud_calendar, cloud_meet, cloud_operator_live, cloud_voice, org_store as store
 
 try:
     from openai import AsyncOpenAI
@@ -330,11 +330,11 @@ class Stream(IsolatedAsyncioTestCase):
         self.assertNotIn("private phrase",str(tools))
         self.assertEqual(control.count("/bot_one/leave"),1)
         with store.database(self.f.cold().swarm.db_path) as db:
-            heard=org_spoken.history(db,"coordinator",self.f.now)
+            heard=org_chat.history(db,self.f.now,"dm:coordinator")["items"]
             self.assertFalse(heard)
-            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
+            self.assertFalse(db.table_exists("org_spoken"))
             self.assertTrue(db.execute("SELECT 1 FROM org_calls WHERE actor='coordinator' AND channel='Meet'").fetchone())
-            self.assertFalse(org_spoken.history(db,self.engineer,self.f.now))
+            self.assertFalse(org_chat.history(db,self.f.now,"dm:"+self.engineer)["items"])
 
     async def test_invite_revoked_while_admission_posts_does_not_leave_an_orphan(self):
         import threading

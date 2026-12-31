@@ -3,7 +3,7 @@ from unittest import TestCase
 
 from tests import historical_delivery_fixture
 from studio import agent_messages, cloud_learning, cloud_voice, org_chat
-from studio import org_dialogue, org_spoken, org_store as store
+from studio import org_dialogue, org_store as store
 from tests import test_peer_services
 
 
@@ -56,13 +56,9 @@ class ServiceReplay(TestCase):
     def test_private_voice_and_shared_search_do_not_rebroadcast_service_results(self):
         f=self.f
         # Even with the original grant, voice and general history are not result channels.
-        call=dict(id=1,actor=self.actor,room="",dm_cursor=self.normal-1)
-        with f.w.db() as db:
-            updates,through=org_spoken.incoming(db,call,f.w.now)
-            self.assertEqual(through,self.normal)
-            self.assertNotIn("worker-only",str(updates))
-            self.assertIn("Blue orchid.",str(updates))
-            self.assertIn("How tall is it?",str(updates))
+        page=agent_messages.events(f.w.reopen(0),f.w.transport,after=self.normal-1)
+        self.assertNotIn("worker-only",str(page))
+        self.assertIn("How tall is it?",str(page))
         f.revoke()
         f.share(False)
         with f.w.db() as db:

@@ -38,13 +38,12 @@ class Duplex(TestCase):
         fresh = "What do we need from the graphics team?"
         event = p.ask(fresh)
         self.assertNotIn(fresh, str(p.posts))
-        update = voice.process(self.service, connection.TICKET, {})
-        self.assertEqual(update["through"], event)
-        frame, = update["events"]
-        self.assertEqual(frame["type"], "session.thinking.append")
-        self.assertIn(fresh, frame["content"])
-        ack = voice.process(self.service, connection.TICKET, dict(through=event))
-        self.assertEqual(ack["events"], [])
+        from studio import agent_messages
+        update=agent_messages.events(p.f.agent,p.f.send,after=event-1)
+        frame,=update["events"]
+        self.assertEqual((frame["id"],frame["text"]),(event,fresh))
+        self.assertFalse(agent_messages.events(p.f.agent,p.f.send,cursor=update["cursor"])["events"])
+        self.assertEqual(voice.process(self.service,connection.TICKET,{},status_only=True)["events"],[])
         p.finish()
 
     def test_ordinary_meet_poll_delivers_owner_and_worker_messages_without_browser_refresh(self):

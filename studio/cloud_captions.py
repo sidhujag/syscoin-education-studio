@@ -30,11 +30,10 @@ def _words(text):
 
 
 class Captions:
-    def __init__(self,api,bot,epoch_ms,*,transient=False):
+    def __init__(self,api,bot,epoch_ms):
         self.api=participants(api)
         self.bot=bot
         self.epoch=epoch_ms
-        self.transient=transient
         self.live_lines=[]
         self.captions={}
         self.events={}
@@ -73,11 +72,10 @@ class Captions:
                     self.speech=True
         if rows is not None:
             self.transcript_watermark=now
-        if self.transient:
-            # The optional provider's word evidence is needed only briefly
-            # for current speaker attribution; never retain a room transcript.
-            self.captions=dict(sorted(((key,row) for key,row in self.captions.items() if key[1]>=now-60000),
-                                      key=lambda pair:pair[0][1])[-256:])
+        # The optional provider's word evidence is needed only briefly
+        # for current speaker attribution; never retain a room transcript.
+        self.captions=dict(sorted(((key,row) for key,row in self.captions.items() if key[1]>=now-60000),
+                                  key=lambda pair:pair[0][1])[-256:])
         self.watermark=now
 
     def boundary(self,key,offset,at):
@@ -275,56 +273,3 @@ class Captions:
         # A repeated phrase must have unique evidence in both directions.
         return {parts[0][0]:(turns,parts,cut) for turns,parts,cut,keys in matches
                 if all(claims[k]==1 for k in keys) and all(used[key]==1 for key,_ in parts)}
-
-    def reconcile(self,path,ticket):
-        """Check only active, already saved lines. Never import caption text as a memory."""
-        def heard(db):
-            return [dict(r) for r in db.execute("""SELECT s.event AS id,s.speaker AS role,
-                CASE WHEN n.withdrawn_at IS NULL AND n.superseded_by IS NULL THEN n.body END AS text,
-                s.start_ms AS "from",s.end_ms AS "to",s.note FROM org_calls c
-                JOIN org_spoken s ON c.id=s.call JOIN org_notes n ON s.note=n.id AND n.member_id=c.actor
-                WHERE c.ticket=%s AND c.channel='Meet' AND c.status='live'
-                AND s.end_ms<=(c.expires-c.start)*1000
-                ORDER BY s.start_ms,n.id""",(ticket,))]
-        with store.database(path) as db:
-            lines=heard(db)
-        if self._matches(lines)==self.labels:
-            return []
-        with store.database(path,write=True) as db:
-            lines=heard(db)
-            labels=self._matches(lines)
-            db.execute("""CREATE TABLE IF NOT EXISTS org_meet_names(
-                note BIGINT PRIMARY KEY REFERENCES org_notes(id) ON DELETE CASCADE, display TEXT NOT NULL)""")
-            db.execute("""CREATE TABLE IF NOT EXISTS org_meet_parts(
-                note BIGINT PRIMARY KEY REFERENCES org_notes(id) ON DELETE CASCADE,
-                head BIGINT NOT NULL REFERENCES org_notes(id) ON DELETE CASCADE,
-                position INTEGER NOT NULL, spacer TEXT NOT NULL)""")
-            db.execute("CREATE INDEX IF NOT EXISTS org_meet_heads ON org_meet_parts(head,position)")
-            db.execute("""CREATE TABLE IF NOT EXISTS org_meet_splits(
-                note BIGINT PRIMARY KEY REFERENCES org_meet_parts(note) ON DELETE CASCADE,
-                "offset" INTEGER NOT NULL, elapsed INTEGER NOT NULL, first TEXT NOT NULL, second TEXT NOT NULL)""")
-            ids={line["id"]:line["note"] for line in lines}
-            visible={line["id"] for line in lines if line["text"]}
-            updates=[]
-            for key,(turns,parts,cut) in self.labels.items():
-                if labels.get(key)==self.labels[key] or key not in ids:
-                    continue
-                db.execute("DELETE FROM org_meet_names WHERE note=%s",(ids[key],))
-                db.execute("DELETE FROM org_meet_parts WHERE head=%s",(ids[key],))
-                if (key not in labels or labels[key][1:]!=(parts,cut)) and all(k in visible for k,_ in parts):
-                    updates.extend(dict(display="unknown",heard=text) for _,text in turns)
-            for key,(turns,parts,cut) in labels.items():
-                if self.labels.get(key)==labels[key]:
-                    continue
-                if not cut:
-                    db.execute("INSERT INTO org_meet_names VALUES(%s,%s) ON CONFLICT(note) DO UPDATE SET display=excluded.display",(ids[key],turns[0][0]))
-                # Both projections keep the raw note out of generic recall.
-                if len(parts)>1 or cut:
-                    db.executemany("INSERT INTO org_meet_parts VALUES(%s,%s,%s,%s)",
-                        ((ids[event],ids[key],i,sep) for i,(event,sep) in enumerate(parts)))
-                if cut:
-                    db.execute("INSERT INTO org_meet_splits VALUES(%s,%s,%s,%s,%s)",
-                               (ids[key],*cut,turns[0][0],turns[1][0]))
-                updates.extend(dict(display=name,heard=text) for name,text in turns)
-        self.labels=labels
-        return updates

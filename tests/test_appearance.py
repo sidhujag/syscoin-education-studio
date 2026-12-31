@@ -1170,4 +1170,4 @@ class Appearance(TestCase):
             call=db.execute("SELECT * FROM org_calls WHERE id=1").fetchone()
             self.assertEqual((call["last_ping"],call["live_seconds"]),(self.team.now-1,3))
             self.assertEqual(db.execute("SELECT inputs,outputs FROM org_voice_usage").fetchone()[:],(10,2))
-            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
+            self.assertFalse(db.table_exists("org_spoken"))

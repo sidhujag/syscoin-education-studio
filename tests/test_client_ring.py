@@ -10,7 +10,7 @@ from studio import client_live, client_ring as ring, client_stream as mail, clou
 READY = dict(type="ready", nonce="a"*64)
 DECLINE = dict(type="error", status="refused")
 OFFER = dict(type="private", session={}, sdp="v=0",turn={"ticket":"fixture"})
-ANSWER = dict(type="private", id="test", sdp="v=0", sources=[4],voice_transport="worker_relay")
+ANSWER = dict(type="private", id="test", sdp="v=0", voice_transport="worker_relay")
 
 
 class Signalling(IsolatedAsyncioTestCase):
@@ -35,7 +35,7 @@ class Signalling(IsolatedAsyncioTestCase):
         async def worker(read, write):
             await write(READY)
             observed.append(await read())
-            for frame in (dict(type="dispatch", nonce="b"*64), dict(type="recall", ids=[4]),
+            for frame in (dict(type="dispatch", nonce="b"*64),
                           dict(type="background", nonce="c"*64)):
                 await write(frame)
                 observed.append(await read())
@@ -48,11 +48,9 @@ class Signalling(IsolatedAsyncioTestCase):
                 self.assertFalse(server.message(dict(type="request", id=1, message={})))
                 stream = live._Stream(None, read, write, READY["nonce"], None)
                 await stream.send(OFFER)
-                self.assertEqual(await read(), dict(type="recall", ids=[4]))
-                await stream.send(dict(type="recall", authorization=None))
                 await stream.confirm(OFFER, await read())
                 self.assertEqual(await read(), ANSWER)
-        self.assertEqual([v["type"] for v in observed], ["open", "dispatch", "recall", "background"])
+        self.assertEqual([v["type"] for v in observed], ["open", "dispatch", "background"])
         self.assertEqual(observed[0]["packet"], OFFER)
         self.assertEqual(sum(v["type"] == "ring" for v in self.sent), 1)
 
@@ -232,6 +230,11 @@ class Signalling(IsolatedAsyncioTestCase):
         server, client = await self.pair(blocked)
         with self.assertRaises(ValueError):
             ring._check({k:v for k,v in ANSWER.items() if k!="voice_transport"},True)
+        for packet,worker in ((dict(type="recall",ids=[4]),True),
+                              (dict(type="recall",authorization=None),False),
+                              (dict(ANSWER,sources=[4]),True)):
+            with self.subTest(packet=packet), self.assertRaises(ValueError):
+                ring._check(packet,worker)
         for bad in (dict(type="ring", id="A"*32), dict(type="ring", id="d"*32, extra=True),
                     dict(type="voice", id=2, frame=READY)):
             with self.assertRaises(ValueError):

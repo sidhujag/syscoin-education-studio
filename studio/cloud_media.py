@@ -5,9 +5,8 @@ the message share a Postgres transaction, including on a lost-receipt retry.
 """
 from base64 import b64decode, b64encode
 from uuid import UUID
-import time
 
-from . import org_chat, org_store, pg_org
+from . import org_store, pg_org
 from .client_media import MAX_FILES, MAX_MESSAGE, MAX_PREVIEW, _valid
 
 CHUNK = 256 * 1024
@@ -108,8 +107,7 @@ def transfer(service, pg, data, *, upload):
         raise ValueError("Invalid attachment.")
     event = org_store.integer(data["event_id"],1,2**63-1,"message")
     with org_store.database(service.swarm.db_path) as db:
-        if (not db.execute("SELECT 1 FROM org_chat_log WHERE event_id=%s",(event,)).fetchone()
-                or org_chat._held(db,int(time.time()),[event])):
+        if not db.execute("SELECT 1 FROM org_chat_log WHERE event_id=%s",(event,)).fetchone():
             raise ValueError("Unavailable attachment.")
         row = pg.execute("""SELECT CASE WHEN %s=-1 THEN f.preview ELSE p.data END FROM studio_media f
                       LEFT JOIN studio_media_chunk p ON p.id=f.id AND p.part=%s
@@ -142,7 +140,7 @@ def bind(pg, ids, event):
 
 
 def describe(pool, messages):
-    items = {m["id"]:m for m in messages if not m.get("held")}
+    items = {m["id"]:m for m in messages}
     if items:
         with pool.connection() as pg:
             for eid,key,mime,size in pg.execute("""SELECT event_id,id,mime,size FROM studio_media

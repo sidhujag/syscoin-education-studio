@@ -96,21 +96,11 @@ def _record(db, operation, event, actor, peer, source, target, kind, parent, che
                (operation, event, actor, peer, source, target, kind, parent, checksum, encode(origin)))
 
 
-def _visible(db, now, event, parent=""):
-    from . import org_chat
-    ids = [event]
-    if parent:
-        ids.append(db.execute("SELECT event FROM org_portable_relay WHERE operation=%s", (parent,)).fetchone()[0])
-    if org_chat._held(db, now, ids):
-        raise Unavailable("The original handoff is no longer available.")
-
-
-def _response(db, now, item, source, target):
+def _response(db, item, source, target):
     row = db.execute("SELECT * FROM org_portable_relay WHERE operation=%s", (item["parent"],)).fetchone()
     if (not row or row["parent"] or row["sender"] != item["peer"] or row["recipient"] != item["actor"]
             or row["source"] != target or row["target"] != source):
         raise Unavailable("Reply only to a current handoff addressed to this agent.")
-    _visible(db, now, row["event"])
     prior = {r[0] for r in db.execute("SELECT kind FROM org_portable_relay WHERE parent=%s", (item["parent"],))}
     if prior.intersection(("reply", "decline")):
         raise Unavailable("This handoff already has a final answer.")
@@ -142,7 +132,6 @@ def send(studio, binding, item):
         if prior:
             if prior["checksum"] != checksum or prior["source"] != source or prior["target"] != target:
                 raise Unavailable("A different reply or earlier authorization already owns this operation.")
-            _visible(db, now, prior["event"], parent)
             return
         if not item["body"]:
             raise Unavailable("This archive omitted the handoff. Send it from the original device.")
@@ -150,7 +139,7 @@ def send(studio, binding, item):
         body = org_store.clean(item["body"], 1200)
         if checksum != _content(actor, peer, kind, parent, subject, body):
             raise ValueError("The selected message changed.")
-        request = _response(db, now, item, source, target) if parent else None
+        request = _response(db, item, source, target) if parent else None
         notify = target == _HOST and kind != "accept"
         if notify:
             waiting = db.execute("SELECT count(*) FROM org_events WHERE member_id=%s AND peer_id=%s AND unread=1",
@@ -172,7 +161,6 @@ def send(studio, binding, item):
 
 def read(studio, binding):
     """Read only currently authorized, directed events. Never return the rest of the room."""
-    from . import org_chat
     actor = binding.actor
     with studio._db() as db:
         studio._check(db, binding.identity, "relay", expected=binding)
@@ -183,13 +171,12 @@ def read(studio, binding):
              FROM org_portable_relay x JOIN org_events e ON e.id=x.event
              WHERE (x.sender=%s OR x.recipient=%s) AND e.member_id=x.sender
                AND e.peer_id=x.recipient AND e.kind='handoff' ORDER BY x.event""", (actor, actor)))
-        held = org_chat._held(db, now, [r["event"] for r in rows]) if rows else ()
         items, pending = {}, []
         for row in rows:
             outgoing = row["sender"] == actor
             peer = row["recipient"] if outgoing else row["sender"]
             link = (own, peers.get(peer)) if outgoing else (peers.get(peer), own)
-            if (link != (row["source"], row["target"]) or row["event"] in held
+            if (link != (row["source"], row["target"])
                     or row["parent"] and row["parent"] not in items
                     or row["checksum"] != _content(row["sender"], row["recipient"], row["kind"],
                                                    row["parent"], row["subject"], row["text"])):

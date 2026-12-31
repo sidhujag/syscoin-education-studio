@@ -6,7 +6,7 @@ from . import org_chat_sources, org_task_threads
 # supposedly current body. The ordinary, individually authorized links remain.
 _MAX_LINKS = 1024
 _ATTACHMENTS = {"org_app_cards":"event", "studio_media":"event_id", "org_private_media":"event",
-                "org_channel_previews":"event", "org_meet_chat":"message", "org_voice_followups":"message"}
+                "org_channel_previews":"event", "org_meet_chat":"message"}
 
 
 def _plain(db, thread, ids):

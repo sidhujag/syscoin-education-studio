@@ -7510,6 +7510,37 @@ test("Private call activity · a refused opening leaves an existing observation 
   assert.ok(await original.evaluate(n=>n===document.querySelector("#root .time")));
 });
 
+test("Private call activity · a snapshot in flight at close keeps only surviving signals",async t=>{
+  const fixture=await portal(t,{width:390}),{p,handlers,posts}=fixture;
+  await pauseBeforeOpen(p,30);
+  await liveCall(t,390,false,true,{},fixture);await p.waitForSelector("#mute");
+  const snapshot=handlers.snapshot,[member,other]=snapshot().members;
+  other.working=false;member.working=true;member.live=[{label:"On a call"}];
+  const row=p.locator("#root .time"),profile=p.locator("#description .profile-activity");
+  await p.clock.fastForward(5200);await row.filter({hasText:"On a call"}).waitFor({state:"attached"});
+  await p.fill("#draft","Keep my draft");
+  const started=Promise.withResolvers(),reply=Promise.withResolvers();
+  t.after(()=>reply.resolve(snapshot()));
+  handlers.snapshot=()=>{started.resolve();return reply.promise;};
+  await p.clock.fastForward(5200);await started.promise;
+  const pending=structuredClone(snapshot());
+  pending.members[0].activity_status={source:"reported",state:"idle",at:now,expires:now+120};
+  Object.assign(pending.members[1],{working:true,live:[{label:"In Meet"}]});
+  await p.evaluate(()=>emitLive({type:"session.closed",reason:"remote_hangup",usage:{seconds:7}}));
+  await p.waitForSelector("#call:enabled",{state:"attached"});
+  assert.equal(await p.textContent("#working"),"0");
+  handlers.snapshot=snapshot;reply.resolve(pending);
+  await row.filter({hasText:"Idle (reported)"}).waitFor({state:"attached"});
+  assert.equal(await profile.textContent()," · Idle (reported)");
+  assert.equal(await p.textContent("#working"),"1");
+  assert.equal(await p.textContent("#call-status"),"Call ended.");
+  assert.equal(await p.inputValue("#draft"),"Keep my draft");
+  member.live=[{label:"Speaking"}];
+  await p.clock.fastForward(5200);await row.filter({hasText:"Speaking"}).waitFor({state:"attached"});
+  assert.equal(await profile.textContent()," · Speaking");
+  assert.equal(posts.filter(r=>r.op==="voice"&&r.body.action==="end").length,1);
+});
+
 test("Private call activity · delayed end response preserves a newer observation",async t=>{
   const fixture=await portal(t,{width:390}),{p,handlers,posts}=fixture;
   await pauseBeforeOpen(p,30);await liveCall(t,390,false,true,{},fixture);await p.waitForSelector("#mute");

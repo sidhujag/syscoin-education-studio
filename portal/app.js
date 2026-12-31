@@ -248,10 +248,10 @@ const picker=groups({api,state:()=>state,allowed:()=>owner()&&!busy&&!retired,re
   }
 });
 const voice=voicePanel(api,(id,ended,established)=>{
+  if(established)closedDuringSnapshot?.add(ended);
   if(established&&roster.has(ended)){
     const member=roster.get(ended),before=activityLabel(member);
-    member.live=member.live?.filter(a=>!["On a call","Speaking","Connecting"].includes(a.label))||[];
-    member.working=!!member.live.length;
+    clearCallActivity(member);
     // Finish closing the call before updating its profile and roster.
     if(activityLabel(member)!==before)queueMicrotask(()=>{
       if(!retired&&owner()&&roster.get(ended)===member)repaintActivity(member);
@@ -261,6 +261,15 @@ const voice=voicePanel(api,(id,ended,established)=>{
   if(ended)rail.recheck();
   if(selected)chat.presence(roster,selected,thread,rosterLabels);
 },()=>session?.expires_at,id=>roster.get(id)?.portrait);
+// Only the newest refresh can adopt a roster. Keep the rest of its
+// snapshot, including independent reports, when a call closes mid-read.
+let closedDuringSnapshot=null;
+function clearCallActivity(member){
+  const live=member.live?.filter(a=>!["On a call","Speaking","Connecting"].includes(a.label));
+  if(!live||live.length===member.live.length)return;
+  member.live=live;
+  member.working=!!live.length;
+}
 let inboxTarget=null;
 // A history read can finish after the owner has returned to a draft or
 // another control. Still reveal the source, but leave that newer focus alone.
@@ -2840,6 +2849,7 @@ function adoptRoster(next,readAt){
   recordReportDeadlines(readAt);
   if(teamTask&&!teamTaskAllowed())closeTeamTask();
   roster=new Map(state.members.map(p=>[p.id,p]));
+  for(const id of closedDuringSnapshot)if(roster.has(id))clearCallActivity(roster.get(id));
   rosterLabelProjection=projectMemberLabels(roster.values(),rosterLabelProjection);
   rosterLabels=rosterLabelProjection.labels;
   // A conversation read may have rendered before this authoritative roster.
@@ -4200,6 +4210,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     }
     const messages=overview||skipMessages?null:readChat(auth);
     sharedScroll=watchSharedScroll();
+    closedDuringSnapshot=new Set();
     const snapshotStarted=performance.now(),snapshot=read("snapshot");
     // A slow briefing needn't stall an explicitly requested section.
     const early=!state&&view==="activity"&&owner()&&Promise.all([auth,snapshot]).then(([user,next])=>{
@@ -4325,6 +4336,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     sharedScroll?.close();contactReader?.close();findReader?.close();
     pending=false;
     if(seq===refreshNumber&&!retired){
+      closedDuringSnapshot=null;
       retainAction?.();
       if(member)chat.showDelivery();
       const slower=stream.live()&&view!=="settings";

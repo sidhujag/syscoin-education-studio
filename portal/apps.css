@@ -565,14 +565,17 @@ ol.ap-items{padding-inline:max(16px,1.5em) 0}
 
 /* The pending receipt warning and recovery controls must remain readable
    even when the fixed header and footer cannot fit together. */
+.ap-panel:has(>.ap-scroll>.ap-content>.ap-audience):has(>.ap-bar>[data-return-key="confirm-install"]),
 .ap-panel:has(>.ap-scroll>.ap-content>.ap-pending-receipt){
   grid-template-rows:auto auto minmax(max(48px,1.8em),1fr) auto;
   overflow-y:auto;overscroll-behavior-y:contain;scrollbar-width:thin;
 }
+.ap-panel:has(>.ap-scroll>.ap-content>.ap-audience):has(>.ap-bar>[data-return-key="confirm-install"])>:is(.ap-scroll,.ap-bar),
 .ap-panel:has(>.ap-scroll>.ap-content>.ap-pending-receipt)>:is(.ap-scroll,.ap-bar){
   overscroll-behavior-y:auto;
 }
 @container app (max-height:260px){
+  .ap-panel:has(>.ap-scroll>.ap-content>.ap-audience):has(>.ap-bar>[data-return-key="confirm-install"])>.ap-bar:not(:empty),
   .ap-panel:has(>.ap-scroll>.ap-content>.ap-pending-receipt)>.ap-bar:not(:empty){
     min-height:max(var(--ap-bar-limit),calc(1.8em + 2px));
     max-height:max(var(--ap-bar-limit),calc(1.8em + 2px));

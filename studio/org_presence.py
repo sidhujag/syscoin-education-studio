@@ -27,8 +27,6 @@ def report(db, now, applicant, data):
     team = cloud_assembly.current(db)
     if not team or team["state"] != "active" or team["batch"] != applicant["batch"]:
         raise ValueError("Check the current Studio placement.")
-    if not db.execute("SELECT to_regclass('org_presence_expiry')").fetchone()[0]:
-        db.execute("CREATE INDEX org_presence_expiry ON org_presence_reports(expires)")
     old = db.execute("SELECT * FROM org_presence_reports WHERE applicant=%s",
                      (applicant["id"],)).fetchone()
     # A rejected heartbeat is not an acknowledgment or a lease extension.

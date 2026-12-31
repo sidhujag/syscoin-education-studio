@@ -2,6 +2,7 @@
 from hashlib import sha256
 from contextlib import ExitStack
 from unittest import TestCase
+from unittest.mock import patch
 
 from studio import org_chat, org_chat_cleanup as trash
 from studio import org_groups, org_people as api, org_store as store
@@ -72,7 +73,9 @@ class People(TestCase):
         first = self.say(self.first)
         other = self.say(self.second)
         count = db.execute("SELECT count(*) FROM org_members").fetchone()[0]
-        actor = self.add(self.first)
+        self.assertTrue(db.table_exists("org_people_channels"))
+        with patch.object(api,"_install",side_effect=AssertionError("Group changes must not install tables")):
+            actor = self.add(self.first)
         self.assertRegex(actor, r"^human-[0-9a-f]{32}$")
         self.assertEqual(self.revision(self.first), 2)
         self.assertEqual(api.identity(db, ADDRESS), actor)

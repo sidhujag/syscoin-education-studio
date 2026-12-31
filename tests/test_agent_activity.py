@@ -142,6 +142,8 @@ class Activity(TestCase):
     def _report_scale(self):
         from studio import org_store as store
         p = self.team
+        with store.database(p.path) as db:
+            self.assertIn("org_presence_expiry",relations(db,"i"))
         self.assertTrue(self.report("working")["accepted"])
         other = p.submit("Other")
         p.call(p.decision(policy=fixture.chart),agent=self.client)
@@ -191,8 +193,7 @@ class Activity(TestCase):
         self.assertEqual({m["id"]:m["activity_status"] for m in owner["members"]},base)
         self.assertFalse(any("activity_status" in m for m in cloud_view.snapshot(p.service.swarm,p.now)["members"]))
 
-        # A read with a deliberately removed index installs nothing. A report
-        # and its index repair must roll back together without rewriting receipts.
+        # Both rolled-back and committed reports leave index management to setup.
         with p.db() as db:
             db.execute("DROP INDEX org_presence_expiry")
             history = receipts(db)
@@ -202,15 +203,18 @@ class Activity(TestCase):
         with self.assertRaisesRegex(RuntimeError,"rollback"):
             with p.db() as db:
                 applicant = db.execute("SELECT * FROM org_arrivals WHERE member='coordinator'").fetchone()
-                self.assertTrue(org_presence.report(db,p.now,applicant,dict(state="paused",at=self.ms+3))["accepted"])
-                self.assertTrue(installed(db))
+                sql = []
+                with measured(db,sql=sql):
+                    self.assertTrue(org_presence.report(db,p.now,applicant,dict(state="paused",at=self.ms+3))["accepted"])
+                self.assertFalse(any("org_presence_expiry" in query for query in sql),sql)
+                self.assertFalse(installed(db))
                 raise RuntimeError("rollback")
         with store.database(p.path) as db:
             self.assertFalse(installed(db))
             self.assertEqual(receipts(db),history)
         self.assertTrue(self.report("paused",4)["accepted"])
         with store.database(p.path) as db:
-            self.assertTrue(installed(db))
+            self.assertFalse(installed(db))
             applicant = db.execute("SELECT id FROM org_arrivals WHERE member='coordinator'").fetchone()[0]
             self.assertEqual([r for r in receipts(db) if r[0]!=applicant],[r for r in history if r[0]!=applicant])
             self.assertEqual(org_presence.current(db,p.now)["coordinator"]["state"],"paused")
@@ -219,6 +223,8 @@ class Activity(TestCase):
         # Even fresh-looking historical, retired, and future-seen reports
         # retain the existing current-placement and expiry boundaries.
         with p.db() as db:
+            org_presence.install(db)
+            self.assertTrue(installed(db))
             db.execute("""UPDATE org_presence_reports SET expires=%s,seen=%s WHERE applicant IN
                 (SELECT id FROM org_arrivals WHERE member IN ('former-0','former-1'))""",(p.now+60,p.now))
             db.execute("""UPDATE org_presence_reports SET seen=%s WHERE applicant IN

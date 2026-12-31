@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import org_store as store
+from studio import org_agent_chat, org_store as store
 from studio.client_invites import TTL
 from tests import test_agent_chat
 from tests.independent_fixtures import place
@@ -69,6 +69,8 @@ class Scenario:
 
     def test_sparse_invite_history_and_exact_dense_fallback(self):
         f,p=self.fixture,self.team
+        with store.database(p.path) as db:
+            self.assertIn("org_channel_invite_room",relations(db,"i"))
         self.assertEqual(self.target.chat.invitations(),dict(items=[],before=0))
         room1,declined=self.invite("Previously declined")
         self.target.chat.decline(declined,operation="decline-old")
@@ -92,17 +94,22 @@ class Scenario:
         # not the complete selected-room predicate, preview or read-only scope.
         with p.db() as db:
             db.execute("DROP INDEX org_channel_invite_room")
-        old,legacy_work=self.inbox()
-        self.assertEqual(old,page)
-        self.assertLess(work,legacy_work//2)
-        with p.db() as db:
-            self.assertFalse("org_channel_invite_room" in relations(db,"i"))
-        # The already-supported ordinary invite writer recreates the index.
+        unindexed,unindexed_work=self.inbox()
+        self.assertEqual(unindexed,page)
+        self.assertLess(work,unindexed_work//2)
+        with store.database(p.path) as db:
+            self.assertNotIn("org_channel_invite_room",relations(db,"i"))
+        # A fresh invitation still works without repairing the dropped index.
         self.sender.chat.withdraw(fresh,operation="withdraw-fresh")
         _,fresh=self.invite(room=room)
         page,_=self.inbox()
         self.assertEqual([r["id"] for r in page["items"]],[fresh])
         invitation=page["items"][0]
+        with p.db() as db:
+            self.assertNotIn("org_channel_invite_room",relations(db,"i"))
+            org_agent_chat.install(db)
+            self.assertIn("org_channel_invite_room",relations(db,"i"))
+        self.assertEqual(self.inbox()[0],page)
 
         # Changing the target's real placement cannot revive an old room
         # invitation just because the group is in the complete probe set.

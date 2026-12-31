@@ -1529,7 +1529,10 @@ export function answerWithSources(answer){
     // A matched <…> marks the exact destination. Only infer where bare prose ends.
     const explicit=match[1]==="<"&&answer[match.index+match[0].length]===">";
     const raw=explicit?match[2]:linkEnd(match[2]);
-    const a=citation(raw);
+    // Preserve the Shared Links reader's literal spelling checks before
+    // URL construction can normalize a different raw destination.
+    const authority=raw.match(/^https?:\/\/([^/?#]+)/i)?.[1];
+    const a=authority&&!/[\\\p{Cc}\p{Cf}\p{Cs}]/u.test(raw)&&!/[%@]/.test(authority)&&!/:0+$/.test(authority)?citation(raw):null;
     if(a){
       const start=match.index+match[1].length;
       value.append(answer.slice(offset,start),a);

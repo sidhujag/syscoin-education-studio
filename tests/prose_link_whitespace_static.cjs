@@ -40,6 +40,29 @@ const cases=(()=>{
   cases.push([raw,[raw]]);
  cases.push(["Read <"+exact+"> next",[exact]],["See ("+url+"(part)).",[url+"(part)"]],
   ["Read abc+"+url+" next",[]],["No source here.",[]]);
+ // Literal prose must not silently normalize a raw destination that the
+ // Shared Links reader cannot preserve. All values are fictional.
+ const rejected=[
+  url+"\u200bpart",url+"\u200epart",url+"\u202epart",url+"\u2060part",url+"\u0086part",
+  url+"\\part","https://example.invalid\\lesson",
+  "https://%65xample.invalid/lesson","https://example%2einvalid/lesson",
+  "https://@example.invalid/lesson","https://:@example.invalid/lesson",
+  "https://example.invalid:0/lesson","https://example.invalid:00/lesson",
+  "https:///example.invalid/lesson","https:////example.invalid/lesson"
+ ];
+ for(const raw of rejected)cases.push([raw,[]],["Read <"+raw+">, then "+other,[other]]);
+ const literal=[
+  url+"/%E2%80%8B",url+"/%5C",url+"/@part",url+"?q=%40",url+"#@part",
+  "https://example.invalid:8080/lesson","https://example.invalid:00080/lesson",
+  "http://example.invalid:80/lesson","https://example.invalid:65535/lesson",
+  "https://[2001:db8::1]:8080/lesson","https://例子.invalid/紹介","HTTPS://example.invalid/lesson"
+ ];
+ for(const raw of literal)cases.push(["Read <"+raw+"> next",[raw]]);
+ // Keep the existing explicit empty port spelling, and reject impossible
+ // port/authority shapes without altering the following ordinary URL.
+ cases.push(["<https://example.invalid:> then "+other,["https://example.invalid:",other]],
+  ["<https://example.invalid:65536/lesson> then "+other,[other]],
+  ["<https://?lesson> then "+other,[other]]);
  return cases;
 })();
 test("Public prose links preserve punctuation, copied whitespace and literal text",()=>{

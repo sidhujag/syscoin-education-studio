@@ -62599,10 +62599,17 @@ for(const width of [320,1180])test("Provider credential invalid typed draft is r
  await field.evaluate(el=>el.setCustomValidity(""));await save.evaluate(button=>button.form.dispatchEvent(new SubmitEvent("submit",{bubbles:true,cancelable:true,submitter:button})));
  await p.waitForTimeout(100);assert.deepEqual(posts,[]);assert.equal(await field.inputValue()===raw,true);
  await field.fill(core+"A");assert.equal(await field.inputValue().then(v=>v.length),1001);assert.ok(await field.evaluate(el=>!el.validity.valid));
- // The previous native validity prompt can cover Save while the field is invalid.
- // A second native Enter attempts submission without dismissing or bypassing it.
+ // Repeat with the keyboard and the pointer. Feedback must not obscure Save.
  await field.press("Enter");await p.waitForTimeout(100);assert.deepEqual(posts,[]);
+ const hint=p.locator("#compute-key-hint");
+ assert.equal(await field.getAttribute("aria-describedby"),"compute-key-hint");
+ assert.ok(await hint.isVisible());assert.equal(await hint.innerText(),before.message);
+ await save.scrollIntoViewIfNeeded();
+ assert.ok(await save.evaluate(e=>{const r=e.getBoundingClientRect();return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+ await save.click();assert.ok(await field.evaluate(e=>e===document.activeElement&&!e.validity.valid));
+ assert.deepEqual(posts,[]);assert.ok(await field.inputValue()===core+"A");
  await field.fill(raw);await field.focus();await p.keyboard.press("End");await p.keyboard.press("Backspace");
+ assert.equal(await hint.textContent(),"");
  assert.equal(await field.inputValue()===value,true);assert.ok(await field.evaluate(el=>el.validity.valid));assert.equal(await field.getAttribute("aria-invalid"),null);
  // Existing typed edge whitespace normalization stays unchanged.
  await field.fill(" "+value+" ");assert.equal(await field.inputValue().then(v=>v.length),1004);

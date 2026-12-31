@@ -332,8 +332,8 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #email-joining label{margin-block:10px 5px}
 #email-invite,.invite-entry{max-width:42rem}
 #email-invite :is(input,button){scroll-margin-block:8px}
-#invite-message-hint{display:block;margin:5px 0 12px}
-#invite-message[aria-invalid="true"]+#invite-message-hint{color:#eccb85}
+#invite-message-hint,#compute-key-hint:not(:empty){display:block;margin:5px 0 12px}
+#invite-message[aria-invalid="true"]+#invite-message-hint,#compute-key-hint{color:#eccb85}
 .invite-entry{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .invite-entry select{flex:1 1 16rem}
 #email-invitations:not(:empty){margin-top:18px;max-height:24rem;overflow:auto}

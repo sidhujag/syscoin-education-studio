@@ -18,11 +18,18 @@ export function resourcePanel({api,visible,expires}){
   let inventory=null, resourceEpoch=0, requesting=false, concealTimer, resourceTimer, readingControl, readingRefresh;
   const refresh=$("resource-refresh"),status=$("resource-status"),help=$("report-help").querySelector(":scope > summary"),serverControl=$("server");
   const tokenFile=()=>$("inbox-token").files[0];
-  const keyInput=$("compute-key");
+  const keyInput=$("compute-key"),keyHint=$("compute-key-hint");
+  // Keep the native validity check, but show the error beside the field.
+  // The browser bubble can cover Save during subsequent edits.
+  keyInput.oninvalid=event=>{
+    if(keyInput.validity.customError){event.preventDefault();keyInput.focus();}
+  };
   function checkedTypedKey(){
     const value=keyInput.value.trim(),valid=validProviderKey(value);
-    keyInput.setCustomValidity(keyInput.value&&!valid?"Enter one provider API key with up to 1,000 characters plus optional padding.":"");
-    if(keyInput.validity.customError)keyInput.setAttribute("aria-invalid","true");else keyInput.removeAttribute("aria-invalid");
+    const hint=keyInput.value&&!valid?"Enter one provider API key with up to 1,000 characters plus optional padding.":"";
+    keyInput.setCustomValidity(hint);
+    if(hint)keyInput.setAttribute("aria-invalid","true");else keyInput.removeAttribute("aria-invalid");
+    if(keyHint.textContent!==hint)keyHint.textContent=hint;
     return valid?value:null;
   }
   const keyEditing=()=>!!keyInput.value||!!tokenFile();

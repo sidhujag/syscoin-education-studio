@@ -123,19 +123,30 @@ class LocalDispatch(TestCase):
         self.assertEqual([(r["state"],r["cost"],r["dispatches"]) for r in self.f.rows("agent_model_runs")],
                          [("failed",0,1)])
         self.grant=self.f.reserve("Meet",content=digest(self.body))
+        grant=self.grant
         commands=[]
         class Provider:
             async def send(self,packet):
-                commands.append(packet["type"])
+                commands.append(packet)
             async def recv(self):
                 return SimpleNamespace(type="session.started",
                     session=SimpleNamespace(id="synthetic-next",model=client_live.MODEL))
             async def __aiter__(self):
+                # Read the worker's own status while this retry is still open.
+                self.status=await asyncio.to_thread(grant.self_status)
                 yield SimpleNamespace(type="session.closed",reason="remote_hangup",
                     session=SimpleNamespace(id="synthetic-next"),usage=SimpleNamespace(seconds=3))
-        asyncio.run(self.run_call(Provider()))
-        self.assertEqual(commands.count("session.start"),1)
-        self.assertTrue(set(commands)<={"session.start","session.close"})
+        provider=Provider()
+        asyncio.run(self.run_call(provider))
+        types=[c["type"] for c in commands]
+        frames=[c for c in commands if c["type"]=="session.thinking.append"]
+        expected=["session.start"]+["session.thinking.append"]*len(frames)
+        self.assertIn(types,(expected,expected+["session.close"]))
+        self.assertTrue(provider.status)
+        self.assertTrue(all(c["delegation_id"] is None and c["content"] for c in frames))
+        self.assertEqual("".join(c["content"] for c in frames),provider.status)
+        self.assertEqual([(r["state"],r["dispatches"]) for r in self.f.rows("agent_model_runs")],
+                         [("failed",1),("completed",1)])
         self.assertEqual([(r["state"],r["seconds"],r["final"]) for r in self.f.rows()],
                          [("refused",None,0),("ended",3,1)])
 

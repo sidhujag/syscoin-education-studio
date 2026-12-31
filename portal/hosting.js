@@ -259,7 +259,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   }
   function lockMail(){
     if(!recent())clearDraft();
-    else if(!settings()&&!waitingDraft&&(address.value||message.value)){
+    else if(!settings()&&team&&(address.value||message.value)){
       // Keep only a reference to the reviewed target until it can be
       // checked again. The unsent values stay in the disabled form.
       const choice=suggestion.value;
@@ -777,9 +777,13 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       });
     }
   }
+  function reviewDraft(){
+    if(waitingDraft&&team&&canView()&&!inFlight)request("pulse");
+  }
   async function request(kind="read",body=null,beforeInspect){
     if(!active()||inFlight)return;
     const call=++generation, last=selected(), full=kind==="read";
+    const reviewed=canView()?waitingDraft:null;
     const restore=capturePanelFocus(kind,body);
     const cpuAction=kind==="assembly"&&body.action.startsWith("compute_");
     // Inspect owns its result. Grant and Revoke use the same focus handoff
@@ -828,7 +832,9 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
           host=hostView(h.value);
           if(!host){toggle.hidden=true;pick.replaceChildren();text("host-summary","Refresh to check the Meet host.");}
         }
-        if(checkTeam){
+        // A result can be parked behind the host read through an outage.
+        // Only a read begun for this draft can release its pending review.
+        if(checkTeam&&(!waitingDraft||reviewed===waitingDraft||a.status==="rejected")){
           // Sample the actual reader before applying this pulse, including a
           // newer focus on the region after the request began.
           const focused=kind==="pulse"&&document.hasFocus()&&document.activeElement===invitations;
@@ -909,6 +915,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
         focusOn(!refresh.disabled&&refresh.getClientRects().length?refresh:panel.querySelector(":scope > summary"));
       }
       if(reader){parking.removeEventListener("click",reader.close);reader.handoff(refresh);reader.close();}
+      if(current&&waitingDraft!==reviewed)reviewDraft();
     }
   }
   toggle.onclick=()=>{
@@ -944,10 +951,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       const data=settings()?.shared_work;
       if(data&&data!==settingsAccess){settingsAccess=data;overview(data);}
       else overview(null,false);
-      if(panel.open){
-        lock();
-        if(waitingDraft&&team&&canView()&&!inFlight)request("pulse");
-      }
+      if(panel.open){lock();reviewDraft();}
     }
   };
 }

@@ -14743,6 +14743,33 @@ for(const [width,trigger,change] of [
  assert.deepEqual(posts,[]);
 });
 
+for(const changed of [false,true])
+test("Owner Settings · delayed host cannot unlock an earlier invitation after reconnect changed="+changed,async t=>{
+ const f=await assemblyPage(t,{width:320,status:{...activeAssembly,independent:true,founder_pending:false,
+   founder_revision:6,placed:2,email:{enabled:true,invites:[]}},configuration:{independent:true,founder_pending:false}});
+ const {p,handlers,posts,team}=f,refresh=p.locator("#hosting-refresh"),draft="Confirm before sending";
+ await pauseAfterSetup(p);
+ await p.fill("#invite-message",draft);
+ const host=handlers["meet-host"],snap=handlers.snapshot,gate=Promise.withResolvers(),checks=[];
+ t.after(()=>gate.resolve(host()));
+ handlers["meet-host"]=()=>gate.promise;
+ handlers.assembly=body=>{assert.equal(body,null);checks.push(team.batch);return structuredClone(team);};
+ const old=p.waitForResponse(r=>r.url().endsWith("op=assembly")&&r.request().method()==="GET");
+ await refresh.press("Enter");await (await old).finished();
+ assert.ok(await refresh.isDisabled());assert.deepEqual(checks,["batch-1"]);
+ handlers.snapshot=()=>({status:503,error:"Workspace interrupted"});
+ await p.clock.fastForward(5100);await p.waitForSelector('#alert[data-offline="true"]');
+ if(changed)team.batch="batch-2";
+ handlers.snapshot=snap;await p.clock.fastForward(5100);
+ await p.waitForFunction(()=>!document.getElementById("alert").dataset.offline&&document.getElementById("settings").dataset.ready==="true");
+ assert.ok(await p.isDisabled("#invite-message")&&await p.isDisabled("#email-send"));
+ handlers["meet-host"]=host;gate.resolve(host());
+ await p.waitForSelector("#hosting-refresh:enabled");
+ assert.deepEqual(checks,["batch-1",team.batch]);
+ assert.equal(await p.inputValue("#invite-message"),changed?"":draft);
+ assert.ok(await p.isEnabled("#invite-message"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Shared goal draft survives a declined navigation and is discarded only on confirmation at "+width,async t=>{
   const f=await assemblyPage(t,{width,status:{...activeAssembly,access:{...accessView,goal:"Current direction"}}}),{p,posts}=f;
   await p.fill("#shared-goal","Unsent improvement");

@@ -57,6 +57,20 @@ class ChannelMedia(TestCase):
         self.assertEqual(self.ok(self.client.post(API+"media", json=original)),
                          {"data": b64encode(ORIGINAL).decode()})
 
+    def test_retired_document_selectors_leave_current_channel_media_available(self):
+        self.add()
+        key = self.upload()
+        event = self.publish(2, key)["event"]
+        directory = API + f"thread_files&member=group:{self.room}&category="
+        guest = self.sign_in()
+        for url in (directory + "files", API + f"briefing&item=update:{event}"):
+            self.assertEqual(self.client.get(url).status_code, 400)
+            self.assertEqual(guest.get(url).status_code, 403)
+        item, = self.ok(self.client.get(directory + "media"))["items"]
+        self.assertEqual((item["id"], item["media"][0]["id"]), (event, key))
+        self.assertEqual(self.ok(self.client.get(directory + "links"))["items"], [])
+        self.assertEqual(guest.get(directory + "media").status_code, 403)
+
     def test_exact_owner_session_rechecked_before_attachment_disclosure(self):
         from concurrent.futures import ThreadPoolExecutor
         from unittest.mock import patch

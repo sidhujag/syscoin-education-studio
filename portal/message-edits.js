@@ -32,7 +32,7 @@ export function messageAt(log,key){
 }
 export function editable(item){
   return id(item?.id)&&item.member_id==="owner"&&item.editable!==false&&!item.held&&!item.simulated&&!item.inferred&&
-    !item.work&&!item.work_unavailable&&!item.app_card&&!item.meet_delivery&&!item.media?.length&&
+    !item.app_card&&!item.meet_delivery&&!item.media?.length&&
     (!item.kind||item.kind==="message"||item.kind==="group")&&!!trimUnicodeWhitespace(item.body||"")&&
     (!item.superseded&&!item.superseded_by&&!item.supersedes||!!revision(item));
 }

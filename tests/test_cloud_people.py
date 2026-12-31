@@ -343,6 +343,145 @@ class Channels(TestCase):
     def test_participant_interactive_response_cannot_commit_after_last_session_read(self):
         self._interactive_response_cannot_commit_after_last_session_read('sam')
 
+    def _external_app_reservation_cannot_commit_after_logout(self, who):
+        from concurrent.futures import ThreadPoolExecutor
+        from contextlib import nullcontext
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from psycopg.pq import TransactionStatus
+        from studio import app_mcp, org_apps
+        from studio.agent_store import digest
+        from studio.pg_org import Database
+        import json
+
+        if who == "owner":
+            actor, guest, other = "owner", self.client, self.open()
+            self.login("owner", other)
+        else:
+            actor = self.add(email=who+"@example.org", name="App reader")
+            if who == "reader":
+                guest, other = self.open(), self.open()
+                self.login(who, guest)
+                self.login(who, other)
+            else:
+                guest, other = self.sign_in(who), self.sign_in(who)
+        token, other_token = guest.cookies[cloud.SESSION], other.cookies[cloud.SESSION]
+        self.assertNotEqual(token, other_token)
+        identity = self.service.identity
+        validate = identity.validate
+        principal, alternative = validate(token), validate(other_token)
+        self.assertIsNotNone(principal)
+        self.assertIsNotNone(alternative)
+        self.assertEqual(principal.role, alternative.role)
+        self.assertEqual(principal.email, alternative.email)
+        config = Path(self.enterContext(TemporaryDirectory())) / "apps.json"
+        tool = dict(name="availability", title="Availability", version="a"*64,
+                    description="Check the synthetic room.", inputSchema=dict(type="object",
+                    properties=dict(floor=dict(type="integer")), required=["floor"]))
+        grant = dict(invoke=[tool["name"]], present=[tool["name"]], subscribe=False)
+        entry = dict(id="resources", name="Room finder", description="Synthetic reference",
+                     provider="Synthetic", revision="1",
+                     server=dict(command=["/never/run-room-service"]), access={actor:grant})
+        config.write_text(json.dumps(dict(installations=[entry])))
+        self.service.apps = self.service.swarm.org_apps = org_apps.Hub(config, owner=self.config.owner)
+        app, = self.ok(guest.post(API+"apps", json=dict(action="catalog")))["items"]
+        target = dict(app=app["id"], revision=app["revision"])
+        enabled = self.ok(guest.post(API+"apps", json=dict(action="preferences", **target,
+                   preference_stamp=app["preference_stamp"], enabled=True)))["item"]
+        self.assertTrue(enabled["enabled"])
+        payload = dict(action="call", **target, request_id="request_external_fence_1",
+                       tool=tool["name"], version=tool["version"], arguments=dict(floor=2))
+        path = self.service.swarm.db_path
+        cold = self.fixture.cold(self.config)
+        def state(db):
+            row = db.execute("""SELECT actor,request,checksum,app,revision,binding,tool,version,state,summary,data
+                FROM org_app_results WHERE actor=%s AND request=%s""",
+                (actor,payload["request_id"])).fetchone()
+            return tuple(row) if row else None
+        def saved():
+            with org_store.database(path) as db:
+                return state(db)
+        prior = path.revision()
+        self.assertIsNone(saved())
+        staged, dispatched = [], []
+        execute = Database.execute
+        def after_insert(db, query, params=None):
+            result = execute(db, query, params)
+            if (isinstance(query, str) and "INSERT INTO org_app_results" in query
+                    and "'unconfirmed'" in query and tuple((params or ())[:2])==(actor,payload["request_id"])):
+                pg = db._pg
+                self.assertIs(pg, self.pool.local.connection)
+                self.assertEqual(pg.info.transaction_status, TransactionStatus.INTRANS)
+                self.assertEqual(staged, [])
+                row = state(pg)
+                self.assertEqual(row[:5], (actor,payload["request_id"],digest(payload),
+                                           payload["app"],payload["revision"]))
+                self.assertTrue(row[5])
+                self.assertEqual(row[6:], (tool["name"],tool["version"],"unconfirmed","","null"))
+                staged.append(row)
+                self.assertIsNotNone(validate(token))
+                with ThreadPoolExecutor(1) as worker:
+                    worker.submit(cold.identity.logout, token).result(timeout=5)
+                self.assertIsNone(validate(token))
+                self.assertIsNotNone(validate(other_token))
+            return result
+        answer = dict(summary="Synthetic room available", data=dict(seats=3))
+        def invoke(server, name, version, args, *, before_call, **options):
+            self.assertEqual((name,version,args), (tool["name"],tool["version"],payload["arguments"]))
+            if before_call() is False:
+                raise app_mcp.Rejected()
+            row = saved()
+            self.assertIsNotNone(row)
+            self.assertEqual(row[2], digest(payload))
+            self.assertEqual(row[8], "unconfirmed")
+            dispatched.append(row)
+            return answer
+
+        # Owner invocation is an ordinary session action. Both cookies are
+        # deliberately past recent confirmation, but not absolute expiry.
+        clock = max(principal.fresh_until, alternative.fresh_until)+1
+        ordinary = patch.object(identity, "_clock", return_value=clock) if who=="owner" else nullcontext()
+        with ordinary, patch.object(app_mcp,"invoke",side_effect=invoke):
+            if who=="owner":
+                self.assertEqual(validate(token), principal)
+                self.assertEqual(validate(other_token), alternative)
+                self.assertIsNone(validate(token,fresh=True))
+                self.assertIsNone(validate(other_token,fresh=True))
+            with patch.object(Database, "execute", after_insert):
+                first = guest.post(API+"apps", json=payload)
+            self.assertEqual(len(staged),1,(first.status_code,first.text))
+            self.assertIsNone(validate(token))
+            self.assertIsNotNone(validate(other_token))
+            if dispatched:
+                self.assertEqual(dispatched, staged)
+                self.assertEqual(first.status_code,409,first.text)
+                self.assertEqual(saved()[:8],staged[0][:8])
+                self.assertEqual(saved()[8:],("withheld","","null"))
+                self.assertGreater(path.revision(),prior)
+                self.assertEqual(guest.post(API+"apps",json=payload).status_code,401)
+                self.fail("External dispatch occurred after logout before reservation commit.")
+            self.assertEqual(first.status_code,403,first.text)
+            self.assertIsNone(saved())
+            self.assertEqual(path.revision(),prior)
+            self.assertEqual(guest.post(API+"apps",json=payload).status_code,401)
+            settled = self.ok(other.post(API+"apps",json=payload))["item"]
+            self.assertEqual(settled["state"],"succeeded")
+            self.assertEqual(settled["data"],answer["data"])
+            self.assertEqual(len(dispatched),1)
+            self.assertEqual(saved()[8],"succeeded")
+            self.assertEqual(self.ok(other.post(API+"apps",json=payload))["item"],settled)
+            self.assertEqual(other.post(API+"apps",json=dict(payload,arguments=dict(floor=9))).status_code,409)
+            self.assertEqual(len(dispatched),1)
+
+    def test_owner_external_app_reservation_cannot_commit_after_logout(self):
+        self._external_app_reservation_cannot_commit_after_logout("owner")
+
+    def test_participant_external_app_reservation_cannot_commit_after_logout(self):
+        self._external_app_reservation_cannot_commit_after_logout("sam")
+
+    def test_viewer_external_app_reservation_cannot_commit_after_logout(self):
+        self._external_app_reservation_cannot_commit_after_logout("reader")
+
     def test_exact_logged_out_or_rotated_session_cannot_commit_channel_post(self):
         from concurrent.futures import ThreadPoolExecutor
         from studio import cloud_people,org_people_chat,org_people_view

@@ -738,3 +738,121 @@ class InstallationAudience(TestCase):
 
     def test_installation_audience_reuses_current_scope(self):
         self._check()
+
+
+class OwnerInstallCommit(TestCase):
+    """Only a current freshly confirmed owner can commit a new installation journal row."""
+    from tests import test_vercel_http as web
+    setUp,open,identity,login=(web.VercelHTTP.setUp,web.VercelHTTP.open,
+                               web.VercelHTTP.identity,web.VercelHTTP.login)
+
+    def _after_last_fresh_read(self, *, installing):
+        from dataclasses import replace
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from psycopg.pq import TransactionStatus
+        from studio import cloud
+        from studio.agent_store import digest
+        from tests.test_vercel_http import API
+
+        entry=dict(id="synthetic-install",name="Synthetic install",provider="Fixture",
+                   description="Synthetic read-only configuration.",revision="1",managed=True,
+                   server={"command":["/never/run-fixture"]},
+                   access={"owner":{"invoke":["lookup"]}})
+        path=Path(self.enterContext(TemporaryDirectory()))/"apps.json"
+        path.write_text(json.dumps({"installations":[entry]}))
+        self.config=replace(self.config,apps_file=str(path))
+        self.service=cloud.Service(self.config,self.pool)
+        self.client=self.open()
+        self.login()
+        old=self.client.cookies[cloud.SESSION]
+        cold=cloud.Service(self.config,self.pool)
+        alternate=self.open(cold)
+        self.login(client=alternate)
+        other=alternate.cookies[cloud.SESSION]
+        self.assertNotEqual(old,other)
+        principals=(self.service.identity.validate(old,fresh=True),cold.identity.validate(other,fresh=True))
+        self.assertTrue(all(user and user.role=="owner" for user in principals))
+        self.assertEqual(principals[0].email,principals[1].email)
+
+        def api(client,data):
+            result=client.post(API+"apps",json=data)
+            self.assertEqual(result.status_code,200,result.text)
+            return result.json()
+
+        def plan(client,desired,request):
+            data=dict(action="install_preview",app=entry["id"],installed=desired)
+            preview=api(client,data)
+            self.assertEqual(preview["affected"],1)
+            return dict(data,action="install_change",preview=preview["preview"],request_id=request)
+
+        if not installing:
+            initial=plan(alternate,True,"managed_setup_fixture")
+            self.assertTrue(api(alternate,initial)["receipt"]["installed"])
+        data=plan(self.client,installing,"managed_commit_fixture")
+        workspace=self.service.swarm.db_path
+        def rows():
+            with store.database(workspace) as db:
+                return [tuple(r) for r in db.execute("SELECT * FROM org_app_installations ORDER BY id")]
+        before=rows()
+        revision=workspace.revision()
+        staged=[]
+        auth=self.service.identity
+        validate=auth.validate
+
+        def revoke_after_read(token, *, fresh=False):
+            user=validate(token,fresh=fresh)
+            pg=getattr(self.pool.local,"connection",None)
+            if fresh and token==old and user and pg is not None and not staged:
+                row=pg.execute("""SELECT app,policy,installed,epoch,curator,request,checksum
+                    FROM org_app_installations WHERE curator=%s AND request=%s""",
+                    (self.service.apps.owner,data["request_id"])).fetchone()
+                if row:
+                    self.assertEqual(pg.info.transaction_status,TransactionStatus.INTRANS)
+                    self.assertEqual((row[0],row[1],row[2],row[4],row[5],row[6]),
+                        (entry["id"],org_apps.Installation.configured(entry).profile["revision"],
+                         int(installing),self.service.apps.owner,data["request_id"],digest(data)))
+                    self.assertRegex(row[3],r"^[0-9a-f]{32}$")
+                    staged.append(row)
+                    def revoke():
+                        self.assertEqual(rows(),before)
+                        self.assertEqual(workspace.revision(),revision)
+                        cold.identity.logout(old)
+                        self.assertIsNone(cold.identity.validate(old))
+                        self.assertIsNotNone(cold.identity.validate(other,fresh=True))
+                    with ThreadPoolExecutor(max_workers=1) as worker:
+                        worker.submit(revoke).result(timeout=5)
+            return user
+
+        with patch.object(auth,"validate",side_effect=revoke_after_read):
+            response=self.client.post(API+"apps",json=data)
+        self.assertEqual(len(staged),1,"The actual final fresh read did not observe a staged installation write.")
+        after=rows()
+        if response.status_code==200:
+            self.assertEqual(len(after),len(before)+1)
+            self.assertEqual(workspace.revision(),revision+1)
+            self.assertEqual(after[:-1],before)
+            self.assertEqual(self.client.get(API+"session").status_code,401)
+            self.assertEqual(alternate.get(API+"session").status_code,200)
+            self.fail("Managed installation committed after logout before fresh commit.")
+        self.assertEqual((response.status_code,after,workspace.revision()),(428,before,revision),
+                         (response.text,staged))
+        self.assertEqual(self.client.get(API+"session").status_code,401)
+        self.assertEqual(alternate.get(API+"session").status_code,200)
+        first=api(alternate,data)
+        self.assertEqual(first["receipt"]["installed"],installing)
+        self.assertEqual(first["receipt"]["request_id"],data["request_id"])
+        committed=rows()
+        self.assertEqual(len(committed),len(before)+1)
+        self.assertEqual(workspace.revision(),revision+1)
+        self.assertEqual(api(alternate,data),first)
+        self.assertEqual(rows(),committed)
+        self.assertEqual(workspace.revision(),revision+1)
+        self.assertEqual(alternate.post(API+"apps",json=dict(data,installed=not installing)).status_code,409)
+        self.assertEqual(rows(),committed)
+
+    def test_install_cannot_commit_after_the_last_fresh_read(self):
+        self._after_last_fresh_read(installing=True)
+
+    def test_removal_cannot_commit_after_the_last_fresh_read(self):
+        self._after_last_fresh_read(installing=False)

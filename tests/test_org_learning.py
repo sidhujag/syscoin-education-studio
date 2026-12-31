@@ -107,8 +107,10 @@ class Learning(TestCase):
                 # Exact independent single-study reads do not share lineage
                 # facts. They serve as the full projection oracle.
                 expected={key:studies.get(db,self.now,key) for key in ids}
-                with patch.object(studies,"_report",counted):
+                with patch.object(studies,"_report",counted),patch.object(
+                        studies.org_roster,"coordinator",wraps=studies.org_roster.coordinator) as roots:
                     rows=studies.view(db,self.now)
+                self.assertLessEqual(roots.call_count,len(calls))
                 self.assertEqual({r["id"]:r for r in rows},expected)
                 self.assertEqual(len(calls),len(set(calls)))
                 self.assertLessEqual(len(calls),len(ids)-1)
@@ -117,14 +119,26 @@ class Learning(TestCase):
                 self.assertTrue(all(r["withdrawn"]==withdrawn for r in rows))
                 calls.clear()
                 reports=[]
-                with patch.object(studies,"_report",counted):
+                with patch.object(studies,"_report",counted),patch.object(
+                        studies.org_roster,"coordinator",wraps=studies.org_roster.coordinator) as roots:
                     summary=studies.summary(db,self.now,on_started=reports.append)
+                self.assertLessEqual(roots.call_count,len(calls))
                 self.assertEqual(len(calls),len(set(calls)))
                 self.assertLessEqual(len(calls),len(ids)-1)
                 self.assertEqual({r["id"]:r for r in reports},expected)
                 self.assertEqual(summary,studies.summary(db,self.now,owner_page=expected.values()))
         read(False)
         self.start_write()
+        # Each writer ancestor still resolves the live native reporting root.
+        with patch.object(studies.org_roster,"coordinator",wraps=studies.org_roster.coordinator) as roots:
+            self.assertFalse(studies.get(self.db,self.now,ids[-1])["withdrawn"])
+        self.assertEqual(roots.call_count,len(ids)-1)
+        # A missing reporting root must not turn internal lineage validation
+        # into an implicit owner projection. Keep the fixture edit rolled back.
+        with self.assertRaisesRegex(ValueError,"reporting root needs review"),self.db.transaction():
+            self.db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE active=1 AND rank='coordinator'",(self.now,))
+            studies.get(self.db,self.now,ids[-1])
+        self.assertEqual(studies.org_roster.coordinator(self.db),"coordinator")
         first=studies.get(self.db,self.now,ids[0])
         self.call(first,"stop_study","owner",reason="The initial owner control is withdrawn.")
         self.finish_write()

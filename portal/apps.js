@@ -84,6 +84,10 @@ const identity=app=>({app:app.id,revision:app.revision});
 const when=time=>time?new Date(time*1000).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"}):"";
 const timestamp=value=>Number.isSafeInteger(value)&&value>0&&value<8640000000000;
 const receiptRef=r=>r.request_id?"#"+r.request_id.slice(-8):"";
+function receiptMarker(text){
+  const mark=node("bdi","ap-kind ap-operation-key ap-receipt-key",text);
+  mark.dir="ltr";return mark;
+}
 const logo=name=>node("span","ap-mark",displayMark(name.trim()||"A"));
 const stateName={succeeded:"Saved",unconfirmed:"Unconfirmed",withheld:"Withheld",failed:"Failed"};
 const findKind={person:"Person",method:"Note",tool:"Tool",guide:"Guide",note:"Note",
@@ -1648,6 +1652,9 @@ export function createApps(host){
       const target=headerFocus&&Array.from(top.querySelectorAll("button[data-panel-control]")).find(b=>!b.disabled&&b.dataset.panelControl===headerFocus);
       (target||title).focus({preventScroll:true});
     }
+    // This identifies the selected row, even while its read is pending or fails.
+    const receiptMark=v.receiptIdentity&&receiptMarker(v.receiptIdentity);
+    if(receiptMark)main.append(receiptMark);
     const loading=hint("");
     // Lists show progress alongside the search field.
     if(!["directory","shared","updates","results"].includes(v.kind))
@@ -1670,7 +1677,8 @@ export function createApps(host){
       bar.replaceChildren();
       if(v.kind!=="app")replaceContent();
       const checkingReceipt=v.kind==="result"&&v.app.native&&v.source;
-      if(checkingReceipt)main.append(heading("Receipt "+receiptRef({request_id:v.source})));
+      if(receiptMark)main.append(receiptMark);
+      else if(checkingReceipt)main.append(heading("Receipt "+receiptRef({request_id:v.source})));
       const notice=checkingReceipt&&!definite(e)?
         "Couldn’t check this receipt. Trying again won’t submit another request.":message(e);
       main.append(hint(notice),button("Try again",()=>paint(),"ap-retry"));
@@ -2778,7 +2786,7 @@ export function createApps(host){
         const copy=row.el.querySelector(".ap-copy"),old=copy.querySelector(".ap-receipt-key"),mark=marks.get(row.id);
         if(mark){
           if(old){if(old.textContent!==mark)old.textContent=mark;}
-          else{const key=node("bdi","ap-kind ap-operation-key ap-receipt-key",mark);key.dir="ltr";copy.append(key);}
+          else copy.append(receiptMarker(mark));
         }else old?.remove();
       }
     }
@@ -3088,10 +3096,6 @@ export function createApps(host){
     if(!live(token))return;
     if(app.native&&!direct&&!sameReceipt(r,app,source)){
       main.append(hint("Couldn’t verify this receipt."),button("Check receipt",()=>paint(),"ap-retry"));return;
-    }
-    if(v.receiptIdentity){
-      const mark=node("bdi","ap-kind ap-operation-key ap-receipt-key",v.receiptIdentity);
-      mark.dir="ltr";main.append(mark);
     }
     if(app.native&&r.state==="not_recorded"){
       const pending=heading("No receipt yet");pending.classList.add("ap-pending-receipt");

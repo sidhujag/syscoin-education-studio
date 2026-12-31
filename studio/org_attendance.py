@@ -17,12 +17,6 @@ def installed(db):
     return db.table_exists("org_attendance")
 
 
-# The prior-departure fence includes expired visits, but a confirmed exit
-# leaves bot empty. Seek retained unresolved visits without scanning them all.
-_PRIOR_BOT_INDEX = """CREATE INDEX IF NOT EXISTS org_attendance_prior_bot
-    ON org_attendance(actor) WHERE bot<>''"""
-
-
 def install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS org_attendance(
         actor TEXT NOT NULL REFERENCES org_members(id), room TEXT NOT NULL,
@@ -36,18 +30,12 @@ def install(db):
         PRIMARY KEY(actor,room))""")
     db.execute("CREATE INDEX IF NOT EXISTS org_attendance_expiry ON org_attendance(expires)")
     db.execute("CREATE INDEX IF NOT EXISTS org_attendance_actor_expiry ON org_attendance(actor,expires,checked)")
-    db.execute(_PRIOR_BOT_INDEX)
+    # Prior departures can outlive an invitation. Only unresolved exits have a bot.
+    db.execute("""CREATE INDEX IF NOT EXISTS org_attendance_prior_bot
+        ON org_attendance(actor) WHERE bot<>''""")
     db.execute("""CREATE TABLE IF NOT EXISTS org_meet_hosts(
         ticket TEXT PRIMARY KEY, scheduled BIGINT NOT NULL, ceiling BIGINT NOT NULL,
         observed BIGINT NOT NULL DEFAULT 0)""")
-
-
-def _install(db):
-    # Current schema is installed eagerly. Only admitted writes can restore an
-    # explicitly removed performance index; reads never issue DDL.
-    if not db.execute("""SELECT 1 FROM pg_indexes WHERE schemaname=current_schema()
-            AND tablename='org_attendance' AND indexname='org_attendance_prior_bot'""").fetchone():
-        db.execute(_PRIOR_BOT_INDEX)
 
 
 def _register(db, invite, now, deployment=""):
@@ -192,7 +180,6 @@ def sync(db, events, now, *, deployment=""):
     """Apply an authorized admission or host-confirmed continuation, never a substituted link."""
     if not events and not installed(db):
         return {}
-    _install(db)
     for invite in events.values():
         if not invite.scheduled:
             _register(db,invite,now,deployment)
@@ -259,7 +246,6 @@ def sync(db, events, now, *, deployment=""):
 
 def claim(db, invite, now):
     """Runs inside the call reservation. A second connector cannot take the same turn."""
-    _install(db)
     if invite.scheduled or not invite.start<=now<invite.end:
         raise store.Conflict("The invitation is not current.")
     row=_row(db,invite.ticket)

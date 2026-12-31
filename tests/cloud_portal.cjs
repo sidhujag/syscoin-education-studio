@@ -65333,7 +65333,10 @@ test("Settings · delayed old confirmation refusal after accepted renewal "+widt
  }
  const count=reads.filter(op=>op==="resources").length;
  const response=p.waitForResponse(r=>r.url().endsWith("op=resource")&&r.status()===428);
- held.resolve(refusal);await response;await p.waitForTimeout(100);
+ held.resolve(refusal);await (await response).finished();
+ // The response event precedes the caller reading its body and settling.
+ if(mode==="same pending renewed")await p.waitForFunction(()=>document.getElementById("resource-status").textContent!=="Checking…");
+ await p.waitForTimeout(100);
  const observed=await p.evaluate(()=>({warning:!document.getElementById("reauth").hidden,open:document.getElementById("resources").open,
    editor:!document.getElementById("ssh").hidden,label:document.getElementById("ssh-label").value,active:document.activeElement.id,
    caret:[document.getElementById("ssh-label").selectionStart,document.getElementById("ssh-label").selectionEnd,document.getElementById("ssh-label").selectionDirection],

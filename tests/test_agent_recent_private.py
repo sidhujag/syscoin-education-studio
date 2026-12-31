@@ -168,6 +168,69 @@ class Standalone(PrivateTurn):
             self.assertNotIn(value,prompt)
 
 
+class SpokenTurn(PrivateTurn):
+    def opening(self,grant,context):
+        grant=replace(grant,context=context,_media_json=json.dumps(MEDIA))
+        relay=agent_live_sdk._Relay(grant,SimpleNamespace(),None,{"local_recall"},"fixture")
+        asyncio.run(relay.refresh_context())
+        return relay
+
+    def test_first_commit_reaches_next_question_without_a_poll(self):
+        f=setup_fixture(self,meet.Recall())
+        f.agent.memory(enabled=True,core=[])
+        with f.agent.store(write=True) as db:
+            agent_inference.grant(db,f.agent.actor,route=LLAMA,private=True,calls=4,payer="own")
+        relays=[self.opening(f.grant,kind) for kind in ("private","meet")]
+        for relay in relays:
+            self.assertEqual(relay.renderer_context[0],"")
+        self.seed(Agent(f.agent.path))
+        pending=[]
+        with patch.object(type(f.grant),"live_context",side_effect=AssertionError("Extra event sweep")):
+            for relay in relays:
+                with self.subTest(kind=relay.grant.context):
+                    view,_,admit=relay.current_renderer_context("Anything new?",set())
+                    self.assertEqual(view.count(ANSWER),1)
+                    self.assertEqual(view.count(THOUGHT),1)
+                    self.assertNotIn(BRIEF,view)
+                    self.assertEqual(admit(),(view,set()))
+                    self.assertEqual(relay.renderer_context[0],"")
+                    pending.append(admit)
+            self.agent.memory(enabled=False)
+            for admit in pending:
+                current,_=admit()
+                self.assertNotIn(ANSWER,current)
+                self.assertNotIn(THOUGHT,current)
+        self.model.assert_called_once()
+
+    def test_new_call_input_shares_one_proof_with_existing_signed_sources(self):
+        from studio import agent_arrival,agent_messages
+        from tests.test_agent_practice_history_provenance import seed_messages
+        from tests.received_speech_fixture import received,SPEECH
+        f=setup_fixture(self,meet.Recall())
+        first,second=seed_messages(f.agent)
+        with (patch.object(agent_arrival,"https",return_value=object()),
+              patch.object(agent_messages,"catch_up",return_value="caught_up") as poll,
+              patch.object(type(f.grant),"source_snapshot",side_effect=lambda pins,checks:(pins,set())) as proof):
+            relay=self.opening(f.grant,"meet")
+            self.assertIn(first,relay.renderer_context[0])
+            self.assertIn(second,relay.renderer_context[0])
+            key=received(Agent(f.agent.path))
+            poll.reset_mock()
+            proof.reset_mock()
+            proof.side_effect=lambda pins,checks:({second:pins[second]},set())
+            view,_,admit=relay.current_renderer_context("Is there an update?",set())
+            self.assertEqual(view.count(SPEECH),1)
+            self.assertNotIn(first,view)
+            self.assertIn(second,view)
+            f.agent.consume_observations([key],retain=False)
+            final,_=admit()
+            self.assertNotIn(SPEECH,final)
+            self.assertIn(second,final)
+            proof.assert_called_once()
+            self.assertEqual(set(proof.call_args.args[0]),{first,second})
+            poll.assert_not_called()
+
+
 class MixedSources(PrivateTurn):
     def test_private_sources_share_the_bounded_window_with_each_observation_source(self):
         from tests import test_agent_unified_experience as experience

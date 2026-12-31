@@ -295,7 +295,9 @@ _EVENT_STAMP_LIMIT = 640
 
 
 def event_ids(ids):
-    if (not isinstance(ids,list) or not 1<=len(ids)<=_EVENT_STAMP_LIMIT
+    if isinstance(ids,list) and len(ids)>_EVENT_STAMP_LIMIT:
+        raise agent_arrival.RequestTooLarge("Choose distinct exact event references.")
+    if (not isinstance(ids,list) or not ids
             or any(type(key) is not int or not 0<key<=_MAX_EVENT for key in ids)
             or len(set(ids))!=len(ids)):
         raise ValueError("Choose distinct exact event references.")

@@ -466,6 +466,9 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
         # Seek each exact (goal,step) rather than scanning all history.
         source="json_each(?) k CROSS JOIN checkpoints c ON c.goal=json_extract(k.value,'$[0]') AND c.step=json_extract(k.value,'$[1]')"
         args.append(agent_store.encode(keys))
+    elif recent is None:
+        # Every work observation requires local origin, including attention.
+        source="originated o CROSS JOIN checkpoints c ON c.goal=o.goal"
     actions=",".join("?" for _ in _WORK_RESPONSE_TYPES)
     args.extend(_WORK_RESPONSE_TYPES)
     if _receipt_links is not None:
@@ -490,7 +493,7 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
         reserved="g.id IN (SELECT goal FROM reserved_goals)" if agent_store._reservations(db) else "0"
         search=f",g.objective,{reserved} AS reserved"
     for row in db.execute(f"""SELECT c.goal,c.step,c.phase,c.value,c.recorded,c.rowid,p.value AS choice{search}
-        FROM {source} JOIN goals g ON g.id=c.goal
+        FROM {source} CROSS JOIN goals g ON g.id=c.goal
         LEFT JOIN checkpoints p ON c.phase IN ('iterate_tool','tool','failed') AND p.goal=c.goal AND p.step=c.step-1 AND p.phase IN ('iterate','plan','decision')
         WHERE (c.step<g.step OR (c.phase='failed' AND c.step=g.step AND g.phase='tool')) AND typeof(c.recorded)='integer' AND (
             c.phase IN ('iterate_tool','tool')
@@ -868,15 +871,21 @@ def _sources(db, agent=None, *, terms=(), include_observations=True, include_ref
     eligible=agent_memory.retired_work_clause(db) if current_work else ""
     context=("CASE WHEN json_valid(c.receipt) THEN json_extract(c.receipt,'$.memory_context') IS NOT NULL ELSE 1 END"
              if current_work else "0")
-    # Visit recent completions first to establish the cutoff for same-score
-    # matches. Keep exact reads on the goal index.
-    newest=" ORDER BY c.recorded DESC,c.rowid DESC" if work_filter and native is None else ""
-    index="INDEXED BY agent_checkpoint_time" if newest else ""
+    # Traverse only originating goals. A transfer carries checkpoints, but
+    # never the local origin of a goal. Order just rowids and times before
+    # reading the full text. LIMIT -1 keeps SQLite from flattening the sort.
+    work=f"""FROM ({local}) o CROSS JOIN goals g ON g.id=o.goal
+             CROSS JOIN checkpoints c ON c.goal=g.id AND c.step=g.step-1
+             WHERE g.state='completed' AND g.phase='done'
+             AND c.phase IN ('answer','decision','summarize','iterate'){eligible}"""
+    if work_filter and native is None:
+        work=f"""FROM (SELECT g.rowid gid,c.rowid cid {work}
+                       ORDER BY c.recorded DESC,c.rowid DESC LIMIT -1) ranked
+                 CROSS JOIN goals g ON g.rowid=ranked.gid
+                 CROSS JOIN checkpoints c ON c.rowid=ranked.cid"""
     for order, key, question, brief, result, inputs, phase, at, assigned, bound in db.execute(f"""
             SELECT c.rowid,g.id,g.objective,g.brief,g.result,g.memories,c.phase,c.recorded,{assignment},{context}
-            FROM goals g JOIN checkpoints c {index} ON c.goal=g.id AND c.step=g.step-1
-            WHERE g.id IN ({local}) AND g.state='completed' AND g.phase='done'
-            AND c.phase IN ('answer','decision','summarize','iterate'){eligible}{newest}""",
+            {work}""",
             () if native is None else (agent_store.encode(native),)):
         if not _safe(key, question, brief, result) or not set(json.loads(inputs)) <= notes:
             continue

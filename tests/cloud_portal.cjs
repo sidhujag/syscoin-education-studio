@@ -61779,6 +61779,55 @@ for(const width of [320,390])test("Learning owner missing count readable at enla
  assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Learning service receipt · distinguish pending local observation from delivery state "+width,async t=>{
+  const {p,data,handlers,inspect,posts,reads}=await learningPage(t,width,"settings",board=>{
+    const common={actor:"eng",connection:"documents",operation:"read",grant_id:7,action:"service_read",
+      created:now-120,updated:now-100,max_micros:120,spent_micros:null};
+    board.service_reviews=[
+      {...common,id:20,state:"unknown",binding:"fixture-attempt-20"},
+      {...common,id:30,state:"unknown",checked:now-10,observation:"recorded",evidence:"a1".repeat(32)},
+      {...common,id:31,state:"succeeded",checked:now-20,observation:"declined",evidence:"b2".repeat(32),spent_micros:100}];
+  });
+  const list=p.locator("#permissions details[data-service-requests]"),summary=list.locator(":scope > summary");
+  const card=id=>list.locator('[data-service-request-id="'+id+'"]');
+  const title=id=>card(id).locator(":scope > summary");
+  assert.match(await summary.innerText(),/1 awaiting local observation · 2 recorded locally/);
+  await inspect("Unconfirmed service requests");
+  assert.match(await title(20).innerText(),/unconfirmed · Needs local observation/);
+  assert.match(await title(30).innerText(),/unconfirmed · Local observation recorded/);
+  assert.match(await title(31).innerText(),/succeeded · Local observation recorded/);
+  assert.ok(await card(20).evaluate(e=>!e.open)&&await card(30).evaluate(e=>!e.open));
+  await inspect("Request #20 ·");
+  await card(20).getByText("Record a local observation").click();
+  await card(20).locator("select").selectOption("recorded");
+  await card(20).locator("input[type=file]").setInputFiles({name:"provider-record.txt",mimeType:"text/plain",buffer:Buffer.from("Fictional exact observation")});
+  await card(20).getByText(/SHA-256 · [0-9a-f]{64}/).waitFor();
+  await card(20).locator("input[type=checkbox]").check();
+  handlers.learning_action=b=>{
+    const old=data.service_reviews[0];const {binding,...row}=old;
+    data.service_reviews=[{...row,checked:now,observation:b.observation,evidence:b.evidence},...data.service_reviews.slice(1)];
+    return {...data,request_id:b.request_id,result:{id:b.id,status:"reviewed",observation:b.observation,evidence:b.evidence}};
+  };
+  p.once("dialog",d=>d.accept());await card(20).locator("form button").click();
+  await p.getByText(/Local observation saved for request #20/).waitFor();
+  assert.match(await summary.innerText(),/0 awaiting local observation · 3 recorded locally/);
+  if(!await list.evaluate(e=>e.open))await summary.click();
+  assert.match(await title(20).innerText(),/unconfirmed · Local observation recorded/);
+  assert.equal(await card(20).locator("form").count(),0);
+  assert.equal(posts.filter(row=>row.op==="learning_action").length,1);
+  // A later provider receipt changes only the service's delivery state.
+  data.service_reviews[0]={...data.service_reviews[0],state:"succeeded",spent_micros:110,updated:now+2};
+  const count=reads.filter(op=>op==="learning").length;
+  await p.locator("#permissions").getByRole("button",{name:"Refresh",exact:true}).click();
+  await p.waitForFunction(()=>!document.querySelector("#permissions .buttons button").disabled);
+  if(!await list.evaluate(e=>e.open))await summary.click();
+  assert.match(await title(20).innerText(),/succeeded · Local observation recorded/);
+  assert.match(await summary.innerText(),/0 awaiting local observation · 3 recorded locally/);
+  assert.equal(reads.filter(op=>op==="learning").length,count+1);
+  assert.equal(posts.filter(row=>row.op==="learning_action").length,1);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+});
+
 // Reviewed service receipts have no binding (no observation editor).
 // A native selection of exact current evidence survives unrelated reads
 // only while that full current receipt still matches; other controls redraw.

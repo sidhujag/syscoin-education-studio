@@ -1,8 +1,9 @@
 // Detached inert reader: classic native mouse scrollbar ownership.
-const {before,after,test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),{chromium}=require('playwright-core');
+const {before,after,test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),{chromium,webkit}=require('playwright-core');
 const ui=fs.readFileSync(path.join(__dirname,'../portal/ui.js'),'utf8'),extract=n=>ui.match(new RegExp('export function '+n+'\\([\\s\\S]*?\\n}'))[0].replace('export ','');
 const code=extract('watchReaderScroll')+'\n'+extract('watchFocusedReader');let browser;
-before(async()=>browser=await chromium.launch({executablePath:process.env.CHROME_PATH,ignoreDefaultArgs:['--hide-scrollbars'],args:['--disable-features=OverlayScrollbar']}));
+const useW=process.env.STUDIO_STATIC_WEBKIT==='1';
+before(async()=>browser=await(useW?webkit:chromium).launch(useW?{}:{executablePath:process.env.CHROME_PATH,ignoreDefaultArgs:['--hide-scrollbars'],args:['--disable-features=OverlayScrollbar']}));
 after(()=>browser?.close());
 for(const width of [320,1180])for(const dir of ['ltr','rtl'])for(const mode of ['stationary','scrollbar-return','thumb-no-travel','wheel-return','layout-return','newer'])test(`Focused reader scrollbar ${width} ${dir} ${mode}`,async t=>{
   const p=await browser.newPage({viewport:{width,height:340},offline:true});t.after(()=>p.close());

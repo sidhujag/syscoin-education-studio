@@ -506,8 +506,12 @@ export function watchFocusedReader(focused,{port=document.scrollingElement,curre
   document.addEventListener("pointerdown",event=>{
     scrollbarPress=false;
     if(!event.isTrusted||!event.isPrimary||event.button!==0||event.target!==(page?document.documentElement:port))return;
-    const left=port.getBoundingClientRect().left+port.clientLeft,right=left+port.clientWidth;
-    scrollbarPress=event.clientX<left||event.clientX>=right;
+    const bounds=port.getBoundingClientRect(),style=getComputedStyle(port);
+    const left=bounds.left+port.clientLeft,right=left+port.clientWidth;
+    // WebKit may omit the physical RTL scrollbar from clientLeft.
+    const borderLeft=parseFloat(style.borderLeftWidth),gutter=Math.max(0,port.offsetWidth-port.clientWidth-borderLeft-parseFloat(style.borderRightWidth));
+    scrollbarPress=event.clientX<left||event.clientX>=right||
+      !page&&style.direction==="rtl"&&gutter>1&&event.clientX<bounds.left+borderLeft+gutter;
   },options);
   const endPress=()=>{scrollbarPress=false;};
   document.addEventListener("pointerup",endPress,options);

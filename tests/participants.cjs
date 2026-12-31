@@ -98,6 +98,15 @@ async function mount(t,width,timezoneId,{height=760,passiveDirectory=false,mouse
         const items=rows.slice(-40);
         const data=structuredClone({thread:"group:"+id,names,root:roots,group:{id,revision:group.revision,title:group.title,
           members:id===1?(f.groupMembers||["ana","kai"]):[],people:f.people},items,before:rows.length>40?items[0].id:null});
+        if(f.heldPreviewVerification&&q.get("before")==="40"&&!root){
+          const result=f.heldPreviewVerification;f.heldPreviewVerification=null;
+          await new Promise(resolve=>{f.releasePreviewVerification=resolve;});
+          if(result==="failure")throw Object.assign(Error("Synthetic delayed read failure"),{status:503});
+          if(result==="mismatch"){
+            const post=data.items.find(item=>item.id===39);
+            if(post)post.previews=post.previews.filter(file=>file.slot!==0);
+          }
+        }
         if(f.withdrawPreviewCheck&&q.get("before")==="40"&&!root){
           const post=data.items.find(item=>item.id===39);
           if(post)post.previews=post.previews.filter(file=>file.slot!==0);
@@ -105,6 +114,8 @@ async function mount(t,width,timezoneId,{height=760,passiveDirectory=false,mouse
         if(f.wait&&(!f.waitForThread||root)){
           f.wait=false;await new Promise(resolve=>{f.release=resolve;});
         }
+        if(!root&&!q.has("before")&&f.latestPreviewReadError)
+          throw Object.assign(Error("Synthetic latest page failure"),{status:f.latestPreviewReadError});
         if(!root&&f.channelError)throw Object.assign(Error("Channel read failed"),{status:f.channelError});
         return data;
       }
@@ -7908,4 +7919,125 @@ test(`Participant terminal composer keyboard retirement ${width} ${mode}`,async 
    }
  }
  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null,c.query])),[["channel-list",null,""],["channel-read",null,"&member=group:1"]]);await noParticipantWrites(p);
+});
+
+// The preview is a synthetic local swatch. An earlier metadata-only check
+// must not retire the same preview after a newer accepted page verified it.
+for(const width of [320,1180])for(const mode of ["newer failure","newer mismatch","changed current","current failure","current mismatch"])
+test("Participant preview · obsolete verification after accepted page "+width+" "+mode,async t=>{
+  const p=await mount(t,width);await visualPost(p);
+  const main=p.locator(".ph-main"),row=main.locator("[data-message='39']"),toggle=button(row,"Image preview 1 of 4"),draft=typed(p,"Message #Release planning");
+  await toggle.focus();await p.keyboard.press("Enter");
+  const image=row.locator(".ph-frame img");await image.waitFor();
+  const original=await image.elementHandle(),opener=await toggle.elementHandle(),src=await image.getAttribute("src"),before=await previewCalls(p);
+  assert.ok(src.startsWith("blob:")&&await urls(p)===1);assert.equal(before.length,1);
+  await draft.fill("Fictional current local draft");
+  await draft.focus();await draft.evaluate(e=>e.setSelectionRange(3,9,"backward"));
+  const checks=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read"&&new URLSearchParams(c.query).get("before")==="40").length);
+  const count=await checks();
+  await p.evaluate(mode=>{
+    fixture.heldPreviewVerification=mode.endsWith("mismatch")?"mismatch":"failure";
+    fixture.verificationRead=home.refresh("chat");
+  },mode);
+  await p.waitForFunction(()=>typeof fixture.releasePreviewVerification==="function");
+  let released=false;
+  try{
+    if(mode.startsWith("newer")||mode==="changed current"){
+      await p.evaluate(async changed=>{
+        if(changed)fixture.owner.previews[0]={...fixture.owner.previews[0],preview:"a".repeat(64)};
+        fixture.add(1,43,"kai","Fictional newer accepted page");
+        await home.refresh("chat");
+      },mode==="changed current");
+      await main.getByText("Fictional newer accepted page",{exact:true}).waitFor();
+      if(mode==="changed current"){
+        assert.ok(await original.evaluate(e=>!e.isConnected));
+        assert.equal(await urls(p),0);
+      }else{
+        assert.ok(await original.evaluate(e=>e.isConnected));assert.equal(await image.getAttribute("src"),src);
+        assert.equal(await toggle.getAttribute("aria-expanded"),"true");
+      }
+    }
+    await p.evaluate(async()=>{fixture.releasePreviewVerification();await fixture.verificationRead;});released=true;
+    await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    const state={retained:await original.evaluate(e=>e.isConnected),opener:await opener.evaluate(e=>e.isConnected),
+      images:await image.count(),urls:await urls(p),active:await draft.evaluate(e=>e===document.activeElement),
+      notes:await row.locator(".ph-visuals > small").allTextContents(),checks:await checks()};
+    console.log("PARTICIPANT_PREVIEW_VERIFICATION",JSON.stringify({width,mode,state,before}));
+    if(mode.startsWith("newer")){
+      assert.ok(state.retained&&state.opener&&state.images===1&&state.urls===1,JSON.stringify(state));
+      assert.equal(await image.getAttribute("src"),src);assert.equal(await toggle.getAttribute("aria-expanded"),"true");
+    }else{
+      assert.ok(!state.retained&&state.images===0&&state.urls===0,JSON.stringify(state));
+      if(mode==="current failure")assert.match(await row.innerText(),/Couldn’t verify access/);
+      if(mode==="current mismatch")assert.match(await row.innerText(),/This preview is no longer available/);
+    }
+    assert.equal(state.checks,count+1);assert.ok(state.active);
+    assert.equal(await draft.inputValue(),"Fictional current local draft");
+    assert.deepEqual(await draft.evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection]),[3,9,"backward"]);
+    assert.deepEqual(await previewCalls(p),before);
+    assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-list","channel-read","channel-preview"].includes(c.op))));
+  }finally{
+    if(!released)await p.evaluate(()=>fixture.releasePreviewVerification?.());
+  }
+});
+
+// A same-generation ordinary read may have started before the separate
+// verification. Its positive response does not invalidate a later check.
+for(const width of [320,1180])for(const mode of ["failure","mismatch"])
+test("Participant preview · obsolete verification same-generation later check "+width+" "+mode,async t=>{
+ const p=await mount(t,width);await visualPost(p);
+ const main=p.locator(".ph-main"),row=main.locator("[data-message='39']"),toggle=button(row,"Image preview 1 of 4"),draft=typed(p,"Message #Release planning");
+ await toggle.focus();await p.keyboard.press("Enter");
+ const image=row.locator(".ph-frame img");await image.waitFor();
+ const original=await image.elementHandle(),src=await image.getAttribute("src"),before=await previewCalls(p);
+ assert.ok(src.startsWith("blob:"));assert.equal(await urls(p),1);assert.equal(before.length,1);
+ // Keep the actual current preview through a single failed latest-page
+ // read. Its separate metadata check still succeeds.
+ await p.evaluate(async()=>{
+   fixture.latestPreviewReadError=503;
+   fixture.add(1,43,"kai","Fictional page accepted on retry");
+   await home.refresh("chat");
+   fixture.latestPreviewReadError=0;
+ });
+ const retry=main.getByRole("button",{name:"Try again",exact:true});await retry.waitFor();
+ assert.ok(await original.evaluate(e=>e.isConnected));
+ const start=await p.evaluate(()=>fixture.calls.length);
+ // The next workspace read increments the generation before the directory
+ // response. Start a genuine retry while that directory read is pending.
+ await p.evaluate(()=>{
+   fixture.holdDirectory=true;fixture.pendingOverview=home.refresh("chat");
+ });
+ await p.waitForFunction(()=>typeof fixture.releaseDirectory==="function");
+ let directoryReleased=false,pageReleased=false,verificationReleased=false;
+ try{
+   await p.evaluate(()=>{fixture.wait=true;delete fixture.release;});
+   await retry.press("Enter");await p.waitForFunction(()=>typeof fixture.release==="function");
+   await p.evaluate(mode=>{
+     fixture.heldPreviewVerification=mode;fixture.releaseDirectory();
+   },mode);directoryReleased=true;
+   await p.waitForFunction(()=>typeof fixture.releasePreviewVerification==="function");
+   // The ordinary page was issued before the metadata-only check, but
+   // both belong to this same workspace generation. Settle them in order.
+   assert.deepEqual(await p.evaluate(start=>fixture.calls.slice(start).map(c=>[c.op,c.query]),start),[
+     ["channel-list",""],["channel-read","&member=group:1"],["channel-read","&member=group:1&before=40"]
+   ]);
+   await draft.fill("Fictional later reader");await draft.focus();await draft.evaluate(e=>e.setSelectionRange(3,9,"backward"));
+   await p.evaluate(()=>fixture.release());pageReleased=true;
+   await main.getByText("Fictional page accepted on retry",{exact:true}).waitFor();
+   assert.ok(await original.evaluate(e=>e.isConnected));assert.equal(await image.getAttribute("src"),src);
+   await p.evaluate(async()=>{fixture.releasePreviewVerification();await fixture.pendingOverview;});verificationReleased=true;
+   await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   const state={retained:await original.evaluate(e=>e.isConnected),images:await image.count(),urls:await urls(p),active:await draft.evaluate(e=>e===document.activeElement),notes:await row.locator(".ph-visuals > small").allTextContents()};
+   console.log("PARTICIPANT_PREVIEW_SAME_GENERATION",JSON.stringify({width,mode,state}));
+   assert.ok(!state.retained&&state.images===0&&state.urls===0&&state.active,JSON.stringify(state));
+   assert.match(await row.innerText(),mode==="failure"?/Couldn’t verify access/:/This preview is no longer available/);
+   assert.equal(await draft.inputValue(),"Fictional later reader");
+   assert.deepEqual(await draft.evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection]),[3,9,"backward"]);
+   assert.deepEqual(await previewCalls(p),before);
+   assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-list","channel-read","channel-preview"].includes(c.op))));
+ }finally{
+   if(!directoryReleased)await p.evaluate(()=>fixture.releaseDirectory?.());
+   if(!pageReleased)await p.evaluate(()=>fixture.release?.());
+   if(!verificationReleased)await p.evaluate(()=>fixture.releasePreviewVerification?.());
+ }
 });

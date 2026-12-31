@@ -798,7 +798,7 @@ def _advance(fleet, agent, cfg, row, transport):
     return result
 
 
-def run_team(fleet, cfg, *, transport=None, parallel=1, exclude=()):
+def run_team(fleet, cfg, *, transport=None, parallel=1, exclude=(), online=None, argv=None):
     """One sweep per remaining slot, in reservation order regardless of completion time."""
     if (type(parallel) is not int or not 1 <= parallel <= 16
             or not isinstance(exclude, (tuple, list, set, frozenset))):
@@ -820,7 +820,10 @@ def run_team(fleet, cfg, *, transport=None, parallel=1, exclude=()):
         except Exception:
             return "check slot"
 
-    if parallel == 1 or len(rows) < 2:
+    if parallel == 1 or not rows or len(rows)<2 and online is None:
         return [state for row in rows if (state := advance(row)) is not None]
-    with ThreadPoolExecutor(max_workers=min(parallel, len(rows))) as workers:
-        return [state for state in workers.map(advance, rows) if state is not None]
+    with ThreadPoolExecutor(max_workers=parallel if online is not None else min(parallel,len(rows))) as workers:
+        jobs=[workers.submit(advance,row) for row in rows]
+        if online is not None:
+            online.during(workers,jobs,argv,parallel)
+        return [state for job in jobs if (state:=job.result()) is not None]

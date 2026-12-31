@@ -1,5 +1,5 @@
 """Wake a signed agent on a committed change. The mailbox remains the source of truth."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import redirect_stderr, redirect_stdout
 from functools import partial
 import json
@@ -51,7 +51,7 @@ def _members(fleet, args, slots, host):
     return eligible, host
 
 
-def _answer(fleet, name, row, area, args, host, *, links=None, replay=None, continued=None):
+def _answer(fleet, name, row, area, args, host, *, links=None, replay=None, continued=None, advance_attention=False):
     """A hint can accelerate a signed delivery, never start an unrelated personal goal."""
     if row is not None:
         from . import agent_hiring as team
@@ -136,6 +136,8 @@ def _answer(fleet, name, row, area, args, host, *, links=None, replay=None, cont
     try:
         cfg = host if row is not None else args
         state = agent_cloud._studio_turn(agent, None, transport, answer, area=area,
+                                        advance_attention=advance_attention,
+                                        attention_steps=args.steps if row is None else None,
                                         participate=cfg.participate,
                                         allow_paid_participation=cfg.allow_paid_participation,
                                         oversee_participation=cfg.oversee_participation,
@@ -175,19 +177,40 @@ class Inbox:
             self.pending[name] = area
             self.event.set()
 
-    def take(self):
+    def take(self, limit=None, exclude=()):
         with self.lock:
-            self.event.clear()
-            pending, self.pending = self.pending, {}
+            pending = {}
+            for name in list(self.pending):
+                if name not in exclude and (limit is None or len(pending)<limit):
+                    pending[name] = self.pending.pop(name)
             # A genuine new hint keeps its ordinary meaning. Replay-only
             # work stays separate and bounded, not a synthetic chat wake.
             for name, stamp in list(self.replay.items()):
-                if name not in pending:
+                if name not in pending and name not in exclude and (limit is None or len(pending)<limit):
                     pending[name] = ("replay", stamp)
                     del self.replay[name]
-            if self.replay:
-                self.event.set()
+            if not (self.pending or self.replay):
+                self.event.clear()
             return pending
+
+    def during(self, pool, ordinary, argv, capacity):
+        """Use the same timed-worker lanes for independent signed hints."""
+        ordinary=set(ordinary)
+        hints={}
+        while ordinary:
+            if getattr(self,"stop",None) is not None and self.stop.is_set():
+                return
+            ordinary={job for job in ordinary if not job.done()}
+            hints={name:job for name,job in hints.items() if not job.done()}
+            free=capacity-len(ordinary)-len(hints)
+            if ordinary and free>0:
+                for name, area in self.take(free,hints).items():
+                    # Only genuine pending hints can use spare lanes. The
+                    # same slot cannot overlap two hint dispatches; later
+                    # coalesced hints stay eligible even during long work.
+                    hints[name]=pool.submit(self.respond,argv,{name:area},advance_attention=True)
+            if ordinary:
+                wait(ordinary|set(hints.values()),timeout=.05 if free>0 else None,return_when=FIRST_COMPLETED)
 
     def sync(self, fleet, args, slots, host):
         options = {}
@@ -228,7 +251,7 @@ class Inbox:
         # only its actor's own configured key and current local grant.
         self.links.mailboxes(fleet,list(dict.fromkeys([*slots,*options])))
 
-    def respond(self, argv, changes):
+    def respond(self, argv, changes, *, advance_attention=False):
         args, slots, plan, host = agent_worker.configuration(argv)
         args.mail_policy = self.mail_policy
         with agent_cloud.deployment() as fleet:
@@ -268,10 +291,11 @@ class Inbox:
                                 agent=Agent(fleet.slot(name))
                             observed=agent_mailbox.Tools(agent).poll(hint=True)
                             if observed=="observed":
-                                # Scheduling only, under the existing explicit
-                                # standing event allowance. No provider callback text.
-                                state=agent_observation_turn.wake(agent)
-                                if state=="ready":
+                                # The explicit standing event allowance governs
+                                # both allocation and any exact scheduled advance.
+                                state=(agent_observation_turn.wake(agent,advance=True,steps=args.steps if row is None else None)
+                                       if advance_attention else agent_observation_turn.wake(agent))
+                                if state!="idle":
                                     return state
                             if not shared_due:
                                 return "idle"
@@ -285,7 +309,8 @@ class Inbox:
                                 self.wake(name,"all")
                     state = _answer(fleet, name, seats[name], area, args, host,
                                     links=getattr(self, "links", None), replay=replay,
-                                    continued=partial(self.continue_replay,name))
+                                    continued=partial(self.continue_replay,name),
+                                    advance_attention=advance_attention)
                     # A work-capable hint may have advanced work or mail.
                     # Keep its remaining work check available; chat-only
                     # hints still cannot advance the work lanes.
@@ -310,6 +335,7 @@ class Inbox:
 def serve(argv, interval, stop, *, mail_policy=None):
     """Keep the timed poll independent of push traffic, even when a socket is unavailable."""
     inbox = Inbox(mail_policy=mail_policy)
+    inbox.stop=stop
     due = 0
     started = unavailable = False
     try:
@@ -346,7 +372,7 @@ def serve(argv, interval, stop, *, mail_policy=None):
                 changed = inbox.take()
                 try:
                     with open(os.devnull, "w") as quiet, redirect_stderr(quiet), redirect_stdout(quiet):
-                        states = inbox.respond(argv, changed)
+                        states = inbox.respond(argv, changed,advance_attention=True)
                     if states:
                         print(json.dumps({"updates": states}))
                 except Exception:

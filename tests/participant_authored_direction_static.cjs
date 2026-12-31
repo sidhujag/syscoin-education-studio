@@ -5,8 +5,9 @@ const {before,after,test}=require("node:test"),{chromium}=require("playwright-co
 const root=path.resolve(__dirname,".."),source=name=>fs.readFileSync(path.join(root,"portal",name),"utf8");
 const css=["style.css","participants.css"].map(source).join("\n");
 const js=source("participants.js");
-assert.match(js,/node\("h3","ph-title",item\.title\)/);
-assert.match(js,/b\.append\(node\("span","ph-label",taskState\(item\.state\)\),node\("strong","",item\.title\)/);
+assert.match(js,/function taskTitle\(tag,cls,item,mark=taskMarks\.get\(item\.key\)\)\{\s*const label=memberDisplayName\(item\.title\),title=node\(tag,cls,label\);/);
+assert.match(js,/taskTitle\("h3","ph-title",item\)/);
+assert.match(js,/b\.append\(node\("span","ph-label",row\.state\),taskTitle\("strong","",row,row\.mark\)/);
 const pairs={
   short:["نص تعليمي قصير","Short sample text"],
   long:["نص تعليمي قصير مع أمثلة أخرى للتوضيح. ".repeat(3)+"النهاية","Short sample text with fictional examples and neutral notes. ".repeat(3)+"End"]

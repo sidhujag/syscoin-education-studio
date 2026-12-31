@@ -36,7 +36,7 @@ async function mount(t,width,timezoneId,{height=760,passiveDirectory=false,mouse
       '<header><div class="shell mast"><a class="brand"><img src="/syscoin.svg" width="31" height="31">Syscoin <b>Studio</b></a>'+
       '<div class="actions" id="profile"><button class="quiet">Sign out</button></div></div></header>'+
       '<main class="shell"><div id="alert" hidden></div><section id="participant-home"></section></main>'});
-    if(url.origin!==origin||!/^\/((participants|ui|chat|message-edits|media|work|storyboard|portraits|portrait-image)\.js|(participants|style|portraits)\.css|syscoin\.svg|(?:p01|team)\.png)$/.test(url.pathname)){
+    if(url.origin!==origin||!/^\/((participants|ui|chat|message-edits|media|work|portraits|portrait-image)\.js|(participants|style|portraits)\.css|syscoin\.svg|(?:p01|team)\.png)$/.test(url.pathname)){
       errors.push("Unexpected request");return route.abort();
     }
     return route.fulfill({path:path.join(__dirname,"../portal",url.pathname)});

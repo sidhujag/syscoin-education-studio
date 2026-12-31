@@ -55,7 +55,7 @@ export function portraitPicker({api,refresh,person,members}){
     if(active||!initial||initial.appearance_managed)return;
     const {name,human}=initial,previous=initial.portrait||"";
     const modal=active=node("dialog","portrait-picker");
-    modal.setAttribute("aria-labelledby","portrait-heading");
+    modal.setAttribute("aria-labelledby",human?"portrait-heading":"portrait-heading portrait-target");
     // A passive profile change can retire the Settings launcher while the
     // dialog owns focus. Only its explicit dismissal may recover that
     // invocation; the exported close remains a teardown without a return.
@@ -74,7 +74,8 @@ export function portraitPicker({api,refresh,person,members}){
     const head=node("div","portrait-heading"),preview=node("span","portrait-preview",avatarInitials(name));
     preview.ariaHidden="true";
     const label=node("div");
-    label.append(node("small","eyebrow",human?"Profile picture":"Agent · "+id),title);
+    const target=node("small","eyebrow",human?"Profile picture":"Agent · "+id);
+    target.id="portrait-target";label.append(target,title);
     head.append(preview,label);
     const options=node("div","portrait-options"),choices=node("div","portrait-grid");
     const note=node("small","portrait-note");

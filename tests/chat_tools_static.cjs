@@ -15,14 +15,21 @@ before(async()=>browser=await (nativeChromium?chromium:webkit).launch(nativeChro
 after(()=>browser?.close());
 const layouts=nativeScrollbar?[[960,120,3]]:[...([320,568,960].flatMap(width=>[1,2,3].map(scale=>[width,180,scale]))),
   ...[320,568,960].map(width=>[width,118,3]),[960,118,1],[960,118,2],[960,140,3],...[119,120,121].map(height=>[960,height,3])];
-for(const [width,height,scale] of layouts)for(const dir of ["ltr","rtl"])
-test(`Compact Chat tools ${width}px ${height}px ${scale}x ${dir}`,async t=>{
+// Keep the original diagnostics intact and exercise the same popup in
+// system colors with a native-sized label, a tall stack and a compact row.
+const marked=nativeChromium&&!nativeScrollbar?[[320,180,1,true],[320,180,3,true],[960,118,3,true],[960,180,3,true]]:[];
+for(const [width,height,scale,forced] of [...layouts,...marked])for(const dir of ["ltr","rtl"])
+test(`Compact Chat tools ${width}px ${height}px ${scale}x ${dir}${forced?" system colors":""}`,async t=>{
   const page=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:"block",reducedMotion:"reduce"});
   t.after(()=>page.close());
+  if(forced)await page.emulateMedia({forcedColors:"active",colorScheme:dir==="rtl"?"light":"dark"});
   const requests=[],errors=[];
   page.on("pageerror",error=>errors.push(error.message));
   const html=`<!doctype html><html dir="${dir}"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}
     #chat-actions button[data-omit-ink]::after{visibility:hidden!important}
+    #chat-actions button[data-omit-mark]::before{visibility:hidden!important}
+    #chat-actions button[data-omit-ring]{outline:none!important}
+    #chat-actions button[data-omit-mark][data-omit-ink] svg{visibility:hidden!important}
     </style><dialog id="detail" class="channel-chat">${head}<div id="chat-body"><section id="chat"><div id="messages">Fictional conversation</div></section></div></dialog></html>`;
   await page.route("**/*",route=>{requests.push(route.request().url());return route.abort();});
   await page.setContent(html);
@@ -123,8 +130,40 @@ test(`Compact Chat tools ${width}px ${height}px ${scale}x ${dir}`,async t=>{
     assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.changed>3&&delta.maxRGB>32,JSON.stringify({id,delta}));
     restoredRaster(await rasterChange(page,before,restored));
   };
+  const readerMark=async(id,before)=>{
+    const button=page.locator("#"+id);
+    await button.evaluate(e=>e.ariaExpanded="true");
+    const after=await repeat(id);
+    assert.deepEqual(after.rect,before.rect);
+    const r=after.rect,clip={x:Math.floor(r.left),y:Math.floor(r.top),
+      width:Math.ceil(r.right)-Math.floor(r.left),height:Math.ceil(r.bottom)-Math.floor(r.top)};
+    const {area,interior}=await button.evaluate((e,clip)=>{
+      const s=getComputedStyle(e,"::before"),box=e.getBoundingClientRect(),w=parseFloat(s.width),h=parseFloat(s.height);
+      const left=(s.direction==="rtl"?box.right-parseFloat(s.right)-w:box.left+parseFloat(s.left))-clip.x;
+      const top=box.top+parseFloat(s.top)-clip.y,inset=-parseFloat(getComputedStyle(e).outlineOffset);
+      return {area:{left:Math.round(left),top:Math.round(top),right:Math.round(left+w),bottom:Math.round(top+h)},
+        interior:{left:Math.round(box.left)-clip.x+inset,right:Math.round(box.right)-clip.x-inset,
+          top:Math.round(box.top)-clip.y+inset,bottom:Math.round(box.bottom)-clip.y-inset}};
+    },clip);
+    const shot=()=>page.screenshot({clip,animations:"disabled",caret:"hide",scale:"css"});
+    const current=await shot();
+    await button.evaluate(e=>e.setAttribute("data-omit-mark",""));
+    const bare=await shot();
+    await button.evaluate(e=>e.setAttribute("data-omit-ring",""));
+    const unframed=await shot();
+    await button.evaluate(e=>e.setAttribute("data-omit-ink",""));
+    const empty=await shot();
+    await button.evaluate(e=>{e.removeAttribute("data-omit-ring");e.removeAttribute("data-omit-ink");e.removeAttribute("data-omit-mark");e.ariaExpanded="false";});
+    const mark=await rasterChange(page,current,bare,area),ink=await rasterChange(page,bare,empty,area);
+    const ring=await rasterChange(page,bare,unframed,interior),body=await rasterChange(page,unframed,empty,interior);
+    assert.ok(ring.sameSize&&ring.outsideMaxRGB>20,JSON.stringify({id,interior,ring}));
+    assert.ok(body.sameSize&&body.insideMaxRGB>20&&body.outsideMaxRGB<=2,JSON.stringify({id,interior,body}));
+    assert.ok(mark.sameSize&&mark.insideChanged>=8&&mark.insideMaxRGB>20,JSON.stringify({id,area,mark}));
+    assert.ok(ink.sameSize&&ink.insideMaxRGB<=2&&ink.outsideMaxRGB>20,JSON.stringify({id,area,ink}));
+  };
   for(const id of active){
     await page.keyboard.press("Tab");const m=await repeat(id);
+    if(forced&&ids.indexOf(id)<3)await readerMark(id,m);
     assert.equal(m.label,JSON.stringify(labels[ids.indexOf(id)]));
     assert.equal(m.visibility,"visible");assert.equal(m.font,12*scale);
     if(width===960&&height===118&&scale===3&&id===active[0]){

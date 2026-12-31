@@ -69074,3 +69074,285 @@ test("Knowledge · focused result stays in place through "+(retry?"retry":"appen
  assert.deepEqual(pages,[{op:"knowledge"},...Array(retry?2:1).fill({op:"knowledge",before:cursor})]);
  assert.equal(await p.inputValue("#draft"),"Keep my place.");assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Owner Chat · exact opened thread root identity "+width,async t=>{
+ const {p,state,enter,handlers,posts}=await channelFixture(t,width);
+ const originalBody="Identical fictional root question.",replyBody="Identical fictional reply.";
+ for(const root of state.roots)Object.assign(root,{member_id:"eng",body:originalBody,created_at:now-360});
+ state.replies.splice(0,state.replies.length,
+   {id:6,member_id:"dev-1",body:replyBody,created_at:now-180,reply_to:4},
+   {id:7,member_id:"dev-1",body:replyBody,created_at:now-180,reply_to:5});
+ const load=handlers.conversation,targets=[];
+ handlers.conversation=(...args)=>{const root=args[3].get("root");if(root)targets.push(Number(root));return load(...args);};
+ await enter();await p.fill("#draft","Keep this fictional channel draft.");
+ const log=p.locator(".discussion-list"),observed=[];
+ for(const [root,reply] of [[4,6],[5,7]]){
+   const link=p.locator('#messages .thread-summary[data-root="'+root+'"]');
+   assert.match(await link.ariaSnapshot(),new RegExp("Message #"+root));
+   await link.focus();const count=targets.length;await p.keyboard.press("Enter");
+   await p.waitForSelector('.discussion-root[data-message="'+root+'"]');
+   await p.waitForSelector('.discussion-list [data-message="'+reply+'"]');
+   const article=log.locator(".discussion-root"),marker=article.locator(".discussion-identity"),ax=(await log.ariaSnapshot()).split("\n")[0];
+   const label=await log.getAttribute("aria-label"),visible=await marker.count()===1?await marker.innerText():null;
+   observed.push({root,label,ax,visible,feed:(await log.innerText()).replace(/Message #[45]/g,"")});
+   if(visible)assert.ok(await marker.isVisible());
+   assert.equal(await log.locator(".discussion-identity").count(),visible?1:0);
+   assert.ok(targets.slice(count).includes(root));
+   assert.equal(await p.inputValue("#discussion-draft"),"");
+   await p.locator("#side-close").press("Enter");
+   await link.waitFor({state:"visible"});assert.ok(await link.evaluate(e=>e===document.activeElement));
+ }
+ console.log("OWNER_THREAD_EXACT_ROOT",JSON.stringify({width,observed}));
+ assert.ok(observed.every(r=>r.visible==="Message #"+r.root&&r.label==="Thread replies · "+r.visible&&r.ax.includes(r.label)),JSON.stringify(observed));
+ assert.equal(await log.getAttribute("aria-label"),"Thread replies");
+ assert.equal(await p.inputValue("#draft"),"Keep this fictional channel draft.");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Portrait preview · exact visible profile identity "+width,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width});
+ const snapshot=handlers.snapshot;
+ handlers.snapshot=()=>({...snapshot(),owner_portrait:"p01",members:snapshot().members.map(m=>["eng","dev-1"].includes(m.id)?
+   {...m,name:"Same fictional agent",portrait:"p02",appearance_managed:false}:m)});
+ await open("/#settings");const card=p.locator("#portraits");await card.locator("summary").press("Enter");
+ const select=card.locator("select"),opener=card.locator("button"),observed=[];
+ for(const id of ["eng","dev-1","owner"]){
+   await select.selectOption(id);await opener.press("Enter");
+   const dialog=p.locator(".portrait-picker[open]");await dialog.waitFor();
+   const heading=await dialog.locator("h2").innerText(),eyebrow=await dialog.locator(".portrait-heading .eyebrow").textContent();
+   const selected=await select.locator("option:checked").innerText();
+   const ax=(await dialog.ariaSnapshot()).split("\n")[0],painted=await dialog.locator(".portrait-heading .eyebrow").innerText();
+   const expected=id==="owner"?"Your portrait":heading+" "+eyebrow;
+   observed.push({id,heading,eyebrow,painted,selected,ax,expected});
+   assert.equal(await dialog.locator("input:checked").getAttribute("value"),id==="owner"?"p01":"p02");
+   assert.ok(await dialog.getByRole("button",{name:"Save portrait",exact:true}).isDisabled());
+   if(id==="eng")await p.keyboard.press("Escape");else await dialog.getByRole("button",{name:"Cancel",exact:true}).press("Enter");
+   await dialog.waitFor({state:"detached"});assert.ok(await opener.evaluate(e=>e===document.activeElement));
+ }
+ console.log("PORTRAIT_PREVIEW_EXACT_IDENTITY",JSON.stringify({width,observed}));
+ assert.ok(observed.every(r=>r.ax.includes('"'+r.expected+'"')||r.id!=="owner"&&r.ax.includes('"'+r.heading+" "+r.painted+'"')),JSON.stringify(observed));
+ assert.deepEqual(observed.slice(0,2).map(r=>[r.heading,r.eyebrow,r.selected]),["eng","dev-1"].map(id=>["Same fictional agent","Agent · "+id,"Same fictional agent · "+id]));
+ assert.equal(observed[2].eyebrow,"Profile picture");
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const dir of ["ltr","rtl"])
+test("Profile latest report · authored direction and retained selection "+width+" "+dir,async t=>{
+ const {p,start,handlers,reads,posts}=await chatDesk(t,width);
+ const title=dir==="ltr"?"مرحبا!":"Ready!",authored=dir==="ltr"?"rtl":"ltr";
+ const reports=[{id:70,title,kind:"progress",created_at:now-90}],rows=[{id:78,member_id:"eng",body:"Fictional private note.",created_at:now-10}];
+ handlers.messages=member=>({member,items:rows,reports});
+ await start();await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.click('#rail-dms [data-thread="dm:eng"]');await p.waitForSelector('#messages [data-message="78"]');
+ await p.click("#profile-toggle");await pauseAfterSetup(p);
+ const report=p.locator("#recent > p");await report.waitFor();await report.scrollIntoViewIfNeeded();
+ async function measure(explicit=null){
+   return report.evaluate((e,explicit)=>{
+     const original=e.getAttribute("dir");
+     if(explicit!==null)e.dir=explicit;
+     try{
+     const n=e.firstChild,word=document.createRange(),punct=document.createRange();
+     word.setStart(n,0);word.setEnd(n,n.length-1);punct.setStart(n,n.length-1);punct.setEnd(n,n.length);
+     const a=word.getBoundingClientRect(),b=punct.getBoundingClientRect(),s=getComputedStyle(e);
+     const target=document.createRange();target.setStart(n,1);target.setEnd(n,2);
+     const r=target.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+     const fits=e.contains(document.elementFromPoint(x,y))&&e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+     return {dir:s.direction,markup:e.dir,word:{left:a.left,right:a.right,top:a.top},punct:{left:b.left,right:b.right,top:b.top},
+       x,y,fits,text:e.textContent};
+     }finally{
+       if(explicit!==null){if(original===null)e.removeAttribute("dir");else e.setAttribute("dir",original);}
+     }
+   },explicit);
+ }
+ const before=await measure(),reference=await measure(authored),opposite=await measure(dir);
+ assert.ok(before.fits&&before.word.top===before.punct.top,JSON.stringify(before));
+ assert.equal(await report.getAttribute("dir"),before.markup||null);
+ // Native ranges include font overhang, so adjacent glyph bounds can
+ // overlap without clipping. Compare the actual same-element native
+ // authored direction to an explicit same-font reference, and distinguish
+ // it from the opposite direction before starting the native selection.
+ const geometry=({markup,...metric})=>metric;
+ const left=metric=>metric.punct.left+metric.punct.right<metric.word.left+metric.word.right;
+ assert.ok(reference.dir===authored&&opposite.dir===dir&&reference.fits&&opposite.fits);
+ assert.equal(left(reference),authored==="rtl");
+ assert.equal(left(opposite),dir==="rtl");
+ await p.mouse.dblclick(before.x,before.y);
+ const selected=await report.evaluate(e=>{const s=getSelection();window.profileReportSelection={el:e,anchor:s.anchorNode,focus:s.focusNode,a:s.anchorOffset,f:s.focusOffset,text:s.toString()};return {owned:e.contains(s.anchorNode)&&e.contains(s.focusNode),value:s.toString(),collapsed:s.isCollapsed};});
+ assert.ok(selected.owned&&!selected.collapsed&&selected.value.trim(),JSON.stringify(selected));
+ rows.push({id:79,member_id:"eng",body:"Another fictional private note.",created_at:now});
+ const stamp=await p.textContent("#sync"),prior=reads.filter(op=>op==="messages").length;
+ const accepted=p.waitForResponse(r=>{const q=new URL(r.url()).searchParams;return q.get("op")==="messages"&&q.get("member")==="eng"&&!q.has("before");});
+ await p.clock.fastForward(4100);await (await accepted).finished();
+ await p.waitForFunction(prior=>document.getElementById("sync").textContent!==prior,stamp);
+ await p.waitForSelector('#messages [data-message="79"]');
+ const after=await measure();
+ const retained=await report.evaluate(e=>{const s=getSelection(),old=profileReportSelection;return old.el===e&&old.anchor===s.anchorNode&&old.focus===s.focusNode&&old.a===s.anchorOffset&&old.f===s.focusOffset&&old.text===s.toString();});
+ console.log("PROFILE_REPORT_AUTHORED_DIRECTION",JSON.stringify({width,dir,authored,before,after,reference,opposite,retained}));
+ assert.equal(await report.textContent(),title);assert.ok(retained);
+ assert.equal(reads.filter(op=>op==="messages").length,prior+1);
+ assert.deepEqual(posts,[]);
+ assert.equal(before.markup,"auto");assert.equal(after.markup,"auto");
+ assert.deepEqual(geometry(before),geometry(reference));
+ assert.deepEqual(geometry(after),geometry(reference));
+});
+
+// Unexpected external fields cannot replace a current report or expose an address.
+for(const width of [320,1180])for(const mode of ["changed email","removed email"])
+test("Profile independent report · untrusted field changed "+width+" "+mode,async t=>{
+ const {p,start,handlers,reads,posts}=await chatDesk(t,width);
+ let email="reader@example.invalid";
+ const reports=[{id:70,title:"Release evidence remains available for review.",kind:"progress",created_at:now-90}];
+ const rows=[{id:78,member_id:"eng",body:"A fictional private note.",created_at:now-10}];
+ handlers.messages=member=>({member,email,items:rows,reports});
+ await start();await p.click('#rail-dms [data-thread="dm:eng"]');await p.waitForSelector('#messages [data-message="78"]');
+ await p.click("#profile-toggle");await pauseAfterSetup(p);
+ const report=p.locator("#recent > p");
+ await report.waitFor();assert.equal(await report.textContent(),reports[0].title);assert.equal(await report.count(),1);assert.ok(!(await p.textContent("#recent")).includes("@example.invalid"));
+ await report.scrollIntoViewIfNeeded();
+ const point=await report.evaluate(e=>{const r=new Range();r.setStart(e.firstChild,3);r.setEnd(e.firstChild,4);
+   const b=r.getBoundingClientRect(),x=b.x+b.width/2,y=b.y+b.height/2;
+   return {x,y,hit:e.contains(document.elementFromPoint(x,y)),width:b.width,height:b.height};});
+ assert.ok(point.hit&&point.width>0&&point.height>0,JSON.stringify(point));
+ await p.mouse.dblclick(point.x,point.y);
+ const before=await report.evaluate(e=>{const s=getSelection();window.exactReportUntrustedField={el:e,anchor:s.anchorNode,focus:s.focusNode,a:s.anchorOffset,f:s.focusOffset,text:s.toString()};
+   return {owned:e.contains(s.anchorNode)&&e.contains(s.focusNode),text:s.toString(),collapsed:s.isCollapsed};});
+ assert.ok(before.owned&&!before.collapsed&&before.text.trim()==="Release",JSON.stringify(before));
+ email=mode==="changed email"?"other@example.invalid":undefined;
+ rows.push({id:79,member_id:"eng",body:"Another fictional private note.",created_at:now});
+ const stamp=await p.textContent("#sync"),prior=reads.filter(op=>op==="messages").length;
+ const accepted=p.waitForResponse(r=>{const q=new URL(r.url()).searchParams;return q.get("op")==="messages"&&q.get("member")==="eng"&&!q.has("before");});
+ await p.clock.fastForward(4100);await (await accepted).finished();await p.waitForFunction(prior=>document.getElementById("sync").textContent!==prior,stamp);
+ await p.waitForSelector('#messages [data-message="79"]');
+ assert.equal(await report.textContent(),reports[0].title);
+ assert.equal(await report.count(),1);assert.ok(!(await p.textContent("#recent")).includes("@example.invalid"));
+ const after=await p.evaluate(()=>{const s=getSelection(),old=exactReportUntrustedField;return {selected:s.toString(),
+   connected:old.el.isConnected,same:old.el===document.querySelector("#recent > p"),
+   owned:old.el.contains(s.anchorNode)&&old.el.contains(s.focusNode),endpoints:old.anchor===s.anchorNode&&old.focus===s.focusNode&&old.a===s.anchorOffset&&old.f===s.focusOffset};});
+ console.log("PROFILE_INDEPENDENT_REPORT_UNTRUSTED_FIELD",JSON.stringify({width,mode,before,after}));
+ assert.equal(reads.filter(op=>op==="messages").length,prior+1);assert.deepEqual(posts,[]);
+ assert.ok(after.connected&&after.same&&after.owned&&after.endpoints&&after.selected===before.text,JSON.stringify(after));
+});
+
+// System colors must not erase the current passive side-reader command.
+for(const [width,height,scale,dir,forced] of [[1180,420,1,"ltr","none"],[1180,420,1,"rtl","active"],[1180,240,2,"ltr","active"],[568,300,2,"rtl","active"]])
+test("Shared reader current command visible in system colors "+[width,height,scale,dir,forced].join(" "),async t=>{
+ const {rasterChange}=require("./support/static_raster.cjs");
+ const {p,start,aster,handlers,reads,posts}=await chatDesk(t,width,{rasterScreenshot:true});
+ handlers.thread_files=(thread,_before,_job,q)=>({thread,category:q.get("category"),items:[],before:0});
+ await start();await p.locator(aster).press("Enter");await p.waitForSelector("#messages article");
+ await p.emulateMedia({forcedColors:forced,colorScheme:dir==="rtl"?"light":"dark"});
+ await p.evaluate(({scale,dir})=>{
+   document.documentElement.dir=dir;const header=document.querySelector("#detail .chat-head"),nodes=[header,...header.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+   nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },{scale,dir});await p.setViewportSize({width,height});
+ const trigger=p.locator("#open-shared"),tools=p.locator("#chat-tools"),exit=p.locator("#close");
+ const ensure=async()=>{
+   if(!await trigger.isVisible())await tools.press("Enter");
+   await trigger.waitFor();await trigger.scrollIntoViewIfNeeded();
+ };
+ const snapshot=async()=>{
+   await ensure();
+   await (await tools.isVisible()?tools:exit).focus();
+   await p.mouse.move(0,0);await p.waitForTimeout(140);
+   const info=await trigger.evaluate(async e=>{
+     const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),s=getComputedStyle(e),b=getComputedStyle(e,"::before"),r=e.getBoundingClientRect();
+     return {expanded:e.getAttribute("aria-expanded"),focus:e===document.activeElement,full:g.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r.toJSON(),
+      visual:[s.backgroundColor,s.color,s.borderColor,s.borderStyle,s.borderWidth,s.boxShadow,s.textDecorationLine,b.content,b.borderStyle,b.borderWidth,b.borderColor]};
+   });
+   assert.ok(!info.focus&&info.full&&info.hit,JSON.stringify(info));
+   return {info,image:await trigger.screenshot({animations:"disabled"})};
+ };
+ const collapsed=await snapshot();assert.equal(collapsed.info.expanded,"false");
+ await trigger.press("Enter");await p.waitForSelector("#side-shared:not([hidden])");await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ const expanded=await snapshot();assert.equal(expanded.info.expanded,"true");
+ const region={left:6,right:Math.floor(collapsed.info.rect.width)-6,top:3,bottom:8};
+ const change=await rasterChange(p,collapsed.image,expanded.image,region);
+ console.log("PASS145_SIDE_MARKER",JSON.stringify({width,height,scale,dir,forced,collapsed:collapsed.info,expanded:expanded.info,change}));
+ assert.ok(change.sameSize&&change.insideChanged>=8&&change.insideMaxRGB>=20,JSON.stringify({collapsed:collapsed.info,expanded:expanded.info,change}));
+ if(forced==="active"){
+   assert.equal(collapsed.info.visual[7],"none");
+   assert.notEqual(expanded.info.visual[7],"none");
+   assert.equal(expanded.info.visual[8],"solid");assert.equal(expanded.info.visual[9],"1px");
+ }
+ await trigger.focus();const focus=await trigger.evaluate(async e=>{
+   const g=(await import("/ui.js")).elementPlacement(e),s=getComputedStyle(e);return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:g.full,outline:[s.outlineStyle,parseFloat(s.outlineWidth),parseFloat(s.outlineOffset)]};
+ });
+ assert.ok(focus.focus&&focus.keyboard&&focus.full&&focus.outline[0]!=="none"&&focus.outline[1]>=2,JSON.stringify(focus));
+ await trigger.press("Enter");await p.waitForSelector("#side-shared",{state:"hidden"});
+ assert.equal(await trigger.getAttribute("aria-expanded"),"false");assert.deepEqual(posts,[]);
+});
+
+for(const [width,mode] of [[320,"stationary"],[320,"wheel return"],[1180,"stationary"],[1180,"wheel return"]])test("Meet video initial read · exact reader return "+width+" "+mode,async t=>{
+ const {p,handlers,posts,settings}=await meetProfile(t,{width,independent:true,wheel:true});
+ await p.setViewportSize({width,height:width===320?640:340});await p.fill("#draft","Retain this fictional DM.");
+ const pane=p.locator("#person-more"),panel=p.locator("#meet-video"),summary=panel.locator("summary"),camera=p.locator("#meet-camera");
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve(settings));
+ handlers.voice=body=>{assert.deepEqual(body,{action:"visuals",member:"eng"});started.resolve();return held.promise;};
+ await summary.evaluate(e=>{e.scrollIntoView({block:"center",behavior:"instant"});e.focus({preventScroll:true});});
+ await p.keyboard.press("Enter");await started.promise;
+ const measure=()=>pane.evaluate(e=>{const q=e.querySelector("#meet-video"),b=e.getBoundingClientRect(),r=q.getBoundingClientRect();return {scroll:e.scrollTop,top:r.top-b.top,height:r.height,aperture:e.clientHeight,limit:e.scrollHeight-e.clientHeight,focus:document.activeElement===q.querySelector("summary")};});
+ const at=await measure();assert.ok(at.focus&&at.scroll>40&&at.top>8,JSON.stringify(at));
+ if(mode==="wheel return"){
+   await p.clock.resume();
+   await p.evaluate(()=>{window.meetOpeningWheel=0;document.addEventListener("wheel",e=>{if(e.isTrusted)meetOpeningWheel++;},{passive:true});});
+   const b=await pane.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);
+   const settle=async()=>{let last=-1,stable=0;for(let i=0;i<90&&stable<4;i++){await p.waitForTimeout(16);const y=await pane.evaluate(e=>e.scrollTop);stable=y===last?stable+1:0;last=y;}assert.equal(stable,4);return last;};
+   await p.mouse.wheel(0,-40);await p.waitForFunction(y=>document.getElementById("person-more").scrollTop<y,at.scroll);
+   const away=await settle();assert.ok(away<at.scroll);
+   await p.mouse.wheel(0,at.scroll-away);await p.waitForFunction(y=>document.getElementById("person-more").scrollTop>y,away);
+   await settle();
+   assert.equal(await p.evaluate(()=>meetOpeningWheel),2);
+ }
+ const parked=await measure();assert.equal(parked.scroll,at.scroll,JSON.stringify({at,parked}));assert.ok(parked.focus);
+ held.resolve(settings);await camera.waitFor();await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ const after=await measure();console.log("MEET_INITIAL_READ_RETURN",JSON.stringify({width,mode,at,parked,after}));
+ assert.ok(after.focus&&after.height>parked.height,JSON.stringify({at,parked,after}));
+ assert.deepEqual(posts,[{op:"voice",body:{action:"visuals",member:"eng"}}]);
+ assert.equal(await p.inputValue("#draft"),"Retain this fictional DM.");
+ if(mode==="stationary")assert.ok(after.scroll>parked.scroll,JSON.stringify({parked,after}));
+ else assert.equal(after.scroll,parked.scroll,JSON.stringify({parked,after}));
+});
+
+// An enlarged command label can be taller than its icon. Measure their
+// separate rectangles so the empty space over the book is usable.
+for(const dir of ["ltr","rtl"])for(const [width,scale] of [[1140,1],[1920,3]])
+test("Knowledge · system colors keep the current command clear of its content "+dir+" "+scale+"×",async t=>{
+ const {rasterChange}=require("./support/static_raster.cjs");
+ const {p,start,channel,handlers,posts}=await chatDesk(t,width,{rasterScreenshot:true});
+ handlers.knowledge=()=>({items:[],total:0,disputed:0});
+ await start();await p.locator(channel).press("Enter");await p.waitForSelector("#messages article");
+ await p.emulateMedia({forcedColors:"active",colorScheme:dir==="rtl"?"light":"dark"});
+ await p.evaluate(({dir,scale})=>{
+   document.documentElement.dir=dir;
+   const header=document.querySelector("#detail .chat-head"),els=[header,...header.querySelectorAll("*")].filter(e=>e instanceof HTMLElement);
+   const sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
+   els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },{dir,scale});
+ const trigger=p.locator("#top-knowledge");
+ await trigger.press("Enter");await p.waitForSelector("#side-knowledge #knowledge-search");
+ await trigger.focus();
+ const content=await trigger.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),box=e.getBoundingClientRect(),icon=e.querySelector("svg").getBoundingClientRect(),range=new Range();
+   range.selectNodeContents(e.querySelector("span"));
+   const label=range.getBoundingClientRect(),s=getComputedStyle(e);
+   const region=r=>({left:Math.floor(r.left)-Math.floor(box.left),right:Math.ceil(r.right)-Math.floor(box.left),
+     top:Math.floor(r.top)-Math.floor(box.top),bottom:Math.ceil(r.bottom)-Math.floor(box.top)});
+   return {expanded:e.ariaExpanded,dir:s.direction,focus:e.matches(":focus-visible")&&parseFloat(s.outlineWidth)>=2,
+     full:elementPlacement(e).full,hit:e.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)),
+     readable:[icon,label].every(r=>r.width>0&&r.height>0&&r.left>=box.left&&r.right<=box.right),
+     contained:[icon,label].every(r=>r.top>=box.top&&r.bottom<=box.bottom),
+     regions:[region(icon),region(label)],clip:{x:Math.floor(box.x),y:Math.floor(box.y),
+       width:Math.ceil(box.right)-Math.floor(box.x),height:Math.ceil(box.bottom)-Math.floor(box.y)}};
+ });
+ assert.ok(content.expanded==="true"&&content.dir===dir&&content.focus&&content.full&&content.hit&&content.readable,JSON.stringify(content));
+ if(scale===1)assert.ok(content.contained,JSON.stringify(content));
+ const shot=()=>p.screenshot({clip:content.clip,scale:"css",animations:"disabled",caret:"hide"}),marked=await shot();
+ const rule=await p.evaluate(()=>document.styleSheets[0].insertRule("#top-knowledge::before{visibility:hidden!important}"));
+ let bare;
+ try{bare=await shot();}finally{await p.evaluate(i=>document.styleSheets[0].deleteRule(i),rule);}
+ for(const region of content.regions){
+   const paint=await rasterChange(p,bare,marked,region);
+   assert.ok(paint.sameSize&&paint.changed>=8&&paint.outsideMaxRGB>=20&&paint.insideMaxRGB<=2,JSON.stringify({content,region,paint}));
+ }
+ await trigger.press("Enter");await p.waitForSelector("#knowledge",{state:"hidden"});
+ assert.equal(await trigger.getAttribute("aria-expanded"),"false");assert.deepEqual(posts,[]);
+});

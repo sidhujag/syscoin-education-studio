@@ -69070,3 +69070,36 @@ test("Knowledge · focused result stays in place through "+(retry?"retry":"appen
  assert.deepEqual(pages,[{op:"knowledge"},...Array(retry?2:1).fill({op:"knowledge",before:cursor})]);
  assert.equal(await p.inputValue("#draft"),"Keep my place.");assert.deepEqual(posts,[]);
 });
+
+for(const [width,height,scale,dir] of [[320,480,1,"ltr"],[1180,600,1,"rtl"],[320,240,3,"rtl"],[568,220,3,"ltr"]])
+test("Pass154 Shared passive category focus and selected ink "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,posts,reads,tab}=await passiveHandoutIndex(t,width,"empty",{height,rasterScreenshot:true});
+ const tabs=p.locator("#side-shared .shelf-tabs [role=tab]");
+ await p.emulateMedia({forcedColors:"active",colorScheme:"light"});
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ if(scale>1)await p.locator("#side-shared").evaluate((root,scale)=>{const nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*scale+"px","important");},scale);
+ const {rasterChange}=require("./support/static_raster.cjs"),records=[];
+ for(const category of ["media","files","links"]){
+   const key=category==="media"?(dir==="rtl"?"ArrowRight":"ArrowLeft"):(dir==="rtl"?"ArrowLeft":"ArrowRight");
+   await p.keyboard.press(key);
+   const active=p.locator("#side-shared [role=tab][data-category='"+category+"']");
+   await p.waitForFunction(c=>document.activeElement?.dataset.category===c&&document.activeElement.getAttribute("aria-selected")==="true",category);
+   await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+   await p.clock.runFor(100);
+   const state=await active.evaluate(async e=>{const {rect:r,clip}= (await import("/ui.js")).elementPlacement(e),s=getComputedStyle(e),range=document.createRange();range.selectNodeContents(e);return {label:e.textContent,focus:e.matches(":focus-visible"),full:r.left>=clip.left-.5&&r.right<=clip.right+.5&&r.top>=clip.top-.5&&r.bottom<=clip.bottom+.5,hit:e.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2)),glyphs:[...range.getClientRects()].every(q=>q.left>=Math.max(r.left,clip.left)-.5&&q.right<=Math.min(r.right,clip.right)+.5&&q.top>=Math.max(r.top,clip.top)-.5&&q.bottom<=Math.min(r.bottom,clip.bottom)+.5),outline:[s.outlineStyle,s.outlineWidth,s.outlineOffset],decoration:s.textDecorationLine,rect:r.toJSON(),clip,horizontal:document.documentElement.scrollWidth-innerWidth};});
+   const painted=await controlPixels(p);
+   await active.evaluate(e=>e.style.setProperty("outline","none","important"));
+   const noRing=await controlPixels(p);
+   await active.evaluate(e=>{e.style.removeProperty("outline");e.style.setProperty("text-decoration","none","important");});
+   const noMarker=await controlPixels(p);
+   await active.evaluate(e=>e.style.removeProperty("text-decoration"));
+   const region={left:Math.floor(state.rect.left)-6,top:Math.floor(state.rect.top)-6,right:Math.ceil(state.rect.right)+6,bottom:Math.ceil(state.rect.bottom)+6};
+   const ring=await rasterChange(p,painted,noRing,region),marker=await rasterChange(p,painted,noMarker,region);
+   const bottomRegion={left:Math.ceil(state.rect.left+8),right:Math.floor(state.rect.right-8),top:Math.floor(state.rect.bottom-5),bottom:Math.ceil(state.rect.bottom+6)};
+   const bottomRing=await rasterChange(p,painted,noRing,bottomRegion);
+   records.push({category,state,ring,marker,bottomRing});
+ }
+ console.log("PASS154_SHELF_INK",JSON.stringify({width,height,scale,dir,records}));
+ assert.ok(records.every(({state:s,ring,marker,bottomRing})=>bottomRing.insideChanged>3&&bottomRing.insideMaxRGB>2&&s.focus&&s.full&&s.hit&&s.glyphs&&s.horizontal===0&&s.decoration.includes("underline")&&ring.sameSize&&ring.insideChanged>3&&ring.insideMaxRGB>2&&marker.sameSize&&marker.insideChanged>3&&marker.insideMaxRGB>2),JSON.stringify(records));
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);
+});

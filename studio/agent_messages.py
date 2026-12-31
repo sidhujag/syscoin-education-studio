@@ -302,6 +302,11 @@ def event_ids(ids):
     return sorted(ids)
 
 
+def reply_source(msg):
+    """Use the signed envelope for both plain replies and tool-assisted turns."""
+    return "group" if msg["kind"]=="group" else "direct"
+
+
 def event_source(item):
     return "studio_callbacks" if item.get("coordination",{}).get("type")=="card.response" else "studio_chat"
 

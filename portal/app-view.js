@@ -1,4 +1,4 @@
-import {node,showProgress,elementPlacement,button as control} from "./ui.js";
+import {node,showProgress,elementPlacement,button as control,authoredDisplayName,exactKeyLabels} from "./ui.js";
 
 // A deliberately small MCP Apps host. The relay is the only frame Studio
 // talks to. The view never receives a workspace handle or a transport.
@@ -145,11 +145,12 @@ const hint=text=>node("p","ap-hint",text);
 const caption=text=>node("strong","ap-title",text);
 function details(args,tool){
   const fields=node("dl","ap-view-fields");
+  const keys=exactKeyLabels(Object.keys(args));
   for(const [key,value] of Object.entries(args)){
     const label=tool.inputSchema.properties?.[key]?.title;
-    const title=typeof label==="string"&&label.trim()&&label!==key?label:null;
-    const term=node("dt","",title||key);
-    if(title)term.append(node("code","",key));
+    const title=typeof label==="string"&&label!==key?authoredDisplayName(label):"";
+    const exact=keys.get(key),term=node("dt","",title||exact);
+    if(title){const mark=node("code","",exact);mark.dir="ltr";term.append(mark);}
     fields.append(term,node("dd","",JSON.stringify(value,null,2)));
   }
   return fields.childElementCount?fields:hint("No input fields.");

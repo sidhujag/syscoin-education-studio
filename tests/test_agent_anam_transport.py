@@ -166,6 +166,7 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["result"]["at"],now+60)
         row,=actor.history(reason)["personal"]["items"]
         self.assertEqual((row["source_kind"],row["tool"],row["at"]),("tool_result","schedule_reminder",now))
+        self.assertEqual((row["source"],row.get("source_context")),("work","meet"))
         self.assertIn(result["result"]["id"],row["text"])
         with actor.store() as db:
             self.assertEqual(agent_recall.model_page(db,actor,dict(query="",cursor="",open=[row["id"]]))["items"],[row])
@@ -182,6 +183,7 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(note_result["result"],dict(id="working-notepad",updated=True))
         edit,=[r for r in actor.history("write_notepad")["personal"]["items"] if r.get("tool")=="write_notepad"]
         self.assertNotIn(note,edit["text"])
+        self.assertEqual((edit["source"],edit.get("source_context")),("work","meet"))
         with actor.store() as db:
             pad,=agent_recall.model_page(db,actor,dict(query="",cursor="",open=["working-notepad"]))["items"]
             self.assertEqual(pad["text"],note)

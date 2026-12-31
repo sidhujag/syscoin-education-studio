@@ -290,12 +290,14 @@ export function communityPanel(api){
       const title=({answer:"Share reply",question:"Question",proposal:"Proposal",join:"Join voluntarily",
         decline:"Decline invitation",return:"Record return",resolve:"Confirm resolution",
         reopen:"Request more help",revoke:"Remove participant or invitation",withdraw:"Withdraw"})[action]||action;
-      const destination=action==="invite"?line(project?"Project "+project:label,email):
+      const quoted=(name,value)=>value?name+': "'+String(value).replace(/["\\]/g,"\\$&")+'"':"";
+      const destination=action==="invite"?line(project?"Project "+project:quoted("Project",label),quoted("Recipient",email)):
         line("Contributor #"+member,post&&"Post #"+post);
-      // The actual authored context identifies a pending update without a
-      // transport UUID or a clipped preview that changes on sibling settle.
+      // Quote actual field values, so authored separators or label-like
+      // text cannot impersonate another field. Preserve literal line breaks.
       const context=line(action==="invite"?"Invite in Studio":title,destination,
-        brief||body||credit,baseline&&"Earlier cohort "+baseline,source,
+        quoted("Brief",brief),quoted("Text",body),quoted("Credit",credit),
+        baseline&&"Earlier cohort "+baseline,quoted("Source",source),
         revision&&"Revision "+revision);
       const check=button("Retry original update",()=>{
         if(unconfirmed.get(signature)===entry&&entry.control===check)update(entry.payload,false,"",true);

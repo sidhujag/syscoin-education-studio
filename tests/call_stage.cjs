@@ -557,7 +557,7 @@ for(const width of [320,1180])for(const mode of ["missing","expiry","refused","n
 
 test("Only approved clip identifiers resolve. The agent's clip is muted and released on withdrawal",async t=>{
   const p=await mount(t,320);
-  const body=await require("./stage_clip.js")(browser,"private-paper");
+  const body=await require("./stage_clip.js")("private-paper");
   const reads=[];
   await p.route(site+"/clips/paper.webm",route=>{
     reads.push(route.request().method());
@@ -569,8 +569,28 @@ test("Only approved clip identifiers resolve. The agent's clip is muted and rele
     return invalid.every(obj=>!player.offer(obj));
   },deck),true);
   assert.deepEqual(reads,[]);
-  await p.evaluate(()=>{window.offeredAt=performance.now();player.offer({clip:"paper"});});
-  await p.waitForFunction(()=>document.querySelector("video")?.currentTime>0);
+  await p.evaluate(()=>{
+    window.clipEvents=[];
+    const state=v=>({event:v.type,ready:v.target.readyState,network:v.target.networkState,
+      time:v.target.currentTime,duration:v.target.duration,paused:v.target.paused,error:v.target.error?.code,
+      detail:v.target.error?.message});
+    for(const name of ["loadstart","loadedmetadata","loadeddata","canplay","playing","timeupdate","waiting","stalled","error","abort","emptied"])
+      document.addEventListener(name,e=>{if(e.target instanceof HTMLVideoElement)clipEvents.push(state(e));},true);
+    document.addEventListener("securitypolicyviolation",e=>clipEvents.push({event:e.type,directive:e.violatedDirective,blocked:e.blockedURI}));
+    window.offeredAt=performance.now();
+    player.offer({clip:"paper"});
+  });
+  try{await p.waitForFunction(()=>document.querySelector("video")?.currentTime>0);}
+  catch(error){
+    console.log("STAGE_REAL_CLIP_DIAGNOSTIC",JSON.stringify({reads,...await p.evaluate(()=>{
+      const v=document.querySelector("video");
+      return {events:clipEvents,stage:document.querySelector("#stage").innerText,
+        support:document.createElement("video").canPlayType('video/webm; codecs="vp8"'),
+        video:v&&{ready:v.readyState,network:v.networkState,time:v.currentTime,duration:v.duration,
+                  paused:v.paused,error:v.error?.code,detail:v.error?.message,src:v.src}};
+    })}));
+    throw error;
+  }
   assert.ok(reads.length>0&&reads.every(m=>m==="GET"));
   assert.equal(await p.locator("video").evaluate(v=>v.muted&&v.playsInline),true);
   await p.waitForFunction(()=>document.querySelector("video").currentTime>.35);

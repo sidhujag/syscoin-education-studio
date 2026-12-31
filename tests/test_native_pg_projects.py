@@ -19,6 +19,12 @@ class ProjectSpine(TestCase):
         db.execute("INSERT INTO org_minds(id) VALUES(%s)",(key,))
         return org_store.member(db,key)
 
+    def test_retired_education_work_kind_is_not_authorable(self):
+        spec=dict(kind="storyboard",title="Synthetic former type",body="No creation surface",
+                  code="",revision_of=0,fixture="{}")
+        with self.assertRaisesRegex(ValueError,"Unknown work type"):
+            org_work.prepare(spec,None)
+
     def test_exact_project_work_attachment_and_current_branch(self):
         root="coordinator"
         with self.workspace.org_database(write=True) as db:

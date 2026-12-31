@@ -14,6 +14,7 @@ button:hover:enabled{border-color:#85bd9e;background:#233f34}
 :focus-visible{outline:2px solid #ffcb7e;outline-offset:3px}
 button:disabled,input:disabled,select:disabled{opacity:.52;cursor:default}
 input:not([type=checkbox]),textarea,select{width:100%;background:#0b1513;font-size:16px}
+input::placeholder,textarea::placeholder{color:var(--muted);opacity:1}
 textarea{resize:vertical}
 input[type=checkbox]{width:18px;height:18px;flex:none;accent-color:var(--mint);margin:2px 0}
 /* One member lookup for native Apps and authorized Settings forms. */
@@ -46,11 +47,9 @@ nav button[aria-current],#workspace-work[aria-current],.segments button[aria-pre
 #nav button[aria-current="page"]{text-decoration:underline 2px currentColor;text-underline-offset:.2em}
 #account{max-width:230px;overflow-wrap:anywhere;text-align:end;color:var(--muted);font-size:13px}
 .tag{color:var(--muted);font-size:13px;margin-bottom:14px}
-#running,.time.active,.eyebrow,.pill{color:var(--mint);font-size:11px;letter-spacing:.085em;text-transform:uppercase;font-family:var(--mono)}
-#running{color:#efc492}
-#running.on{color:var(--mint)}
-#running::before,.time.active::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:8px;background:currentColor}
-#running.on::before,.time.active::before{box-shadow:0 0 11px currentColor}
+.time.active,.eyebrow,.pill{color:var(--mint);font-size:11px;letter-spacing:.085em;text-transform:uppercase;font-family:var(--mono)}
+.time.active::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:8px;background:currentColor}
+.time.active::before{box-shadow:0 0 11px currentColor}
 .intro{align-items:end;margin-bottom:34px}
 .workspace-heading{justify-content:flex-start;flex-wrap:wrap;gap:8px}
 #team-all button,#workspace-work,#work-back{scroll-margin-block:8px}
@@ -446,12 +445,6 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
  #workspace:has(>:is(#team,#activity):not([hidden])) .stats div{display:grid;flex:1 1 0;align-self:stretch;align-items:start;grid-template-rows:1fr auto;gap:4px;min-width:min-content}
  #workspace:has(>:is(#team,#activity):not([hidden])) .stats span{min-width:min-content}
 }
-/* Preserve reading styles for static notes without loading private reflections in Chats. */
-.learning{margin:.6rem 0 1rem}
-.learning summary{font-weight:600;cursor:pointer}
-.viewpoint{padding:.8rem 0;overflow-wrap:anywhere;border-bottom:1px solid var(--hair)}
-.viewpoint p{white-space:pre-wrap;margin:.35rem 0}
-.viewpoint small{display:block;margin-top:.4rem;line-height:1.45}
 #call-bar{justify-content:flex-start;flex-wrap:wrap;gap:.6rem;margin-block:1rem}
 #call-bar:not(.live):has(#call-status:empty):has(#hangup[hidden]){display:none}
 #call-status{flex:1 1 125px}

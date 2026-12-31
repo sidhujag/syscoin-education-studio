@@ -475,9 +475,9 @@ function field(schema,required,native,textBytes=0){
   if(options?.length===1)schema={...schema,...options[0]};
   const type=Array.isArray(schema.type)?schema.type.filter(v=>v!=="null"): [schema.type];
   const kind=type.length===1?type[0]:null;
-  // Native forms may name each choice and keep older values valid for saved requests.
+  // Native forms can provide a display name for each available choice.
   const named=native&&schema.oneOf?.length&&schema.oneOf.every(v=>typeof v.const==="string"&&typeof v.title==="string")?
-    schema.oneOf.filter(v=>!v.deprecated):null;
+    schema.oneOf:null;
   const choices=schema.enum??(named?named.map(v=>v.const):Object.hasOwn(schema,"const")?[schema.const]:kind==="boolean"?[true,false]:null);
   if(Array.isArray(choices)&&choices.length&&choices.every(v=>v===null||exact(v)||["string","boolean","number"].includes(typeof v))){
     const input=node("select");

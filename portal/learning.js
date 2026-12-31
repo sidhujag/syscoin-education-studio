@@ -47,13 +47,15 @@ function quantityFormatter(){
   let format;
   return data=>{
     if(!data||!data.denominator)return "No sample";
-    const percent=data.numerator*100/data.denominator;
+    const numerator=BigInt(data.numerator),denominator=BigInt(data.denominator);
+    // Round the exact count ratio before converting to the localized two-decimal display.
+    const percent=Number((numerator*20000n+denominator)/(2n*denominator))/100;
     format??=new Intl.NumberFormat(undefined,{maximumFractionDigits:2}).format;
     // Preserve the distinction between a measured endpoint and a rare outcome
     // that would otherwise round to it in a two-decimal display.
-    const threshold=data.denominator/10000,missing=data.denominator-data.numerator;
-    const rate=data.numerator>0&&data.numerator<threshold?"<"+format(0.01):
-      missing>0&&missing<threshold?">"+format(99.99):format(percent);
+    const missing=denominator-numerator;
+    const rate=numerator>0n&&numerator*10000n<denominator?"<"+format(0.01):
+      missing>0n&&missing*10000n<denominator?">"+format(99.99):format(percent);
     return data.numerator+" of "+data.denominator+" ("+rate+"%)";
   };
 }

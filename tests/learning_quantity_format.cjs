@@ -18,14 +18,19 @@ const counts=[
   {numerator:Number.MAX_SAFE_INTEGER-1,denominator:Number.MAX_SAFE_INTEGER},
   {numerator:1,denominator:Number.MAX_SAFE_INTEGER},{numerator:Number.MAX_SAFE_INTEGER,denominator:Number.MAX_SAFE_INTEGER},
   {numerator:9007199254740989,denominator:9007199254740990},
-  {numerator:9007199254740944,denominator:9007199254740944}
+  {numerator:9007199254740944,denominator:9007199254740944},
+  {numerator:362539770003285,denominator:9007199254740000},
+  {numerator:8644659484736715,denominator:9007199254740000},
+  {numerator:161,denominator:4000}
 ];
 for(let i=counts.length;i<200;i++){const denominator=i*37+1;counts.push({numerator:(i*137)%denominator,denominator});}
 function expectedLabel(data,locale){
   if(!data||!data.denominator)return "No sample";
-  const percent=data.numerator*100/data.denominator,format=value=>value.toLocaleString(locale,{maximumFractionDigits:2});
+  const format=value=>value.toLocaleString(locale,{maximumFractionDigits:2});
   // Exact integer comparisons keep the oracle independent of percent rounding.
   const numerator=BigInt(data.numerator),denominator=BigInt(data.denominator),missing=denominator-numerator;
+  const scaled=numerator*10000n,whole=scaled/denominator,rem=scaled%denominator;
+  const percent=Number(whole+(rem*2n>=denominator?1n:0n))/100;
   const rate=numerator>0n&&numerator*10000n<denominator?"<"+format(0.01):
     missing>0n&&missing*10000n<denominator?">"+format(99.99):format(percent);
   return data.numerator+" of "+data.denominator+" ("+rate+"%)";

@@ -104,9 +104,9 @@ export function portraitPicker({api,refresh,person,members}){
       radio.checked=radio.autofocus=key===previous;
       radio.onchange=()=>{
         choose(key);
-        // Enlarged initials can change the header height after native
-        // radio navigation has scrolled the previous layout into view.
-        if(document.activeElement===radio&&!elementPlacement(label)?.full)
+        // A label click can change the selection before the radio gets
+        // focus. Reveal the choice after the preview resizes, in either order.
+        if(!elementPlacement(label)?.full)
           label.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
       };
       label.append(radio);

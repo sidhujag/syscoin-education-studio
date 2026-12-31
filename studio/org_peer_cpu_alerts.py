@@ -1,6 +1,6 @@
 """Project CPU and memory pressure into an authorized supervisor's regular status."""
 
-from . import org_fleet, org_peer_access, org_shared_work, org_store
+from . import org_fleet, org_peer_access, org_shared_work
 
 
 _ISSUES = ("Low available memory", "Sustained CPU load")
@@ -32,10 +32,7 @@ def observe(db, slot, revision, now, metrics):
 
 
 def _sharing(db):
-    ctl=org_store.settings(db)
-    if ctl["enabled"]:
-        return False  # The sponsored fleet already handles its own incident delivery.
-    sharing=org_shared_work.access(db,ctl)
+    sharing=org_shared_work.access(db)
     return sharing["explicit"] and sharing["enabled"]
 
 

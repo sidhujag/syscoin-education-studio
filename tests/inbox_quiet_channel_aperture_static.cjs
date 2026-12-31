@@ -22,7 +22,7 @@ for(const dir of ["ltr","rtl"])test(kind+" target reader "+[width,height,scale,d
   const dialog=document.querySelector("#chat-inbox"),shell=dialog.querySelector("#organize"),results=shell.querySelector("#cleanup-results");
   const rows=[{key:"fictional-1",title:"Release checks",group_id:"83",sender:"Casey",preview:"Evidence ready."},{key:"fictional-2",title:"Incident review",group_id:"93",sender:"Riley",preview:"Report checked."}];
   const execute=()=>{throw Error("cleanup not allowed")};
-  const panel=kind==="Quiet channel"?quietGroups(rows,execute):emptyArchives({rows,total:rows.length,stopped:true,digest:"fictional"},execute);
+  const panel=kind==="Quiet channel"?quietGroups(rows,execute):emptyArchives({rows,total:rows.length,digest:"a".repeat(64)},execute);
   panel.open=true;shell.open=true;results.append(panel);
   const els=[dialog,...dialog.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
   els.forEach((e,i)=>e.style.fontSize=sizes[i]*scale+"px");dialog.showModal();

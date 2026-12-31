@@ -64,7 +64,7 @@ class Independent(TestCase):
         self.assertFalse(info["access"]["enabled"] or info["access"]["can_change"])
         view = cloud_view.snapshot(self.service.swarm, self.now, owner=True)
         self.assertEqual([p["id"] for p in view["members"] if p["independent"]], ["coordinator"])
-        self.assertFalse(view["enabled"])
+        self.assertNotIn("enabled",view)
         self.assertNotIn("usage",view)
         self.api(dict(action="access", enabled=True, goal="Share this", preview=""), expected=409)
         self.api(dict(action="form", preview=""), expected=409)
@@ -143,7 +143,7 @@ class Independent(TestCase):
         self.assertEqual((proposal["member"],proposal["state"]), ("","submitted"))
         self.assertEqual(self.api()["hosted"], 0)
         with self.db() as db:
-            self.assertFalse(store.settings(db)["enabled"] or org_founder.pending(db))
+            self.assertFalse(org_founder.pending(db))
             self.assertEqual(tuple(db.execute("SELECT member,sponsor,identity FROM org_arrivals WHERE state='placed'").fetchone()),
                              ("coordinator","",self.agent.identity))
         self.service.swarm.org_api_request.assert_not_called()

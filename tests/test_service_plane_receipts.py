@@ -54,15 +54,13 @@ class RetiredReceipts(TestCase):
             return list(cloud_daemon._external(db,self.service.swarm,self.now))
 
     def test_old_queue_never_enters_current_service_scheduler(self):
-        with store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1")
         self.seed()
         self.restart()
         before=self.read()
         self.assertEqual(before[2],(0,100,1))
         self.assertEqual(self.scheduled(),[])
         with store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_control SET enabled=0,epoch=epoch+1")
+            db.execute("UPDATE org_control SET epoch=epoch+1")
         self.assertEqual(self.scheduled(),[])
         self.assertEqual(self.read(),before)
         self.service.swarm.org_shutdown.set()

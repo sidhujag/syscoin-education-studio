@@ -101,7 +101,7 @@ class Studio:
     def _now(self):
         return int(self.clock())
 
-    def authorize(self, agent, *, kinds, expires, peers=(), hosted_peers=()):
+    def authorize(self, agent, *, kinds, expires, peers=()):
         """Owner operation only. This never grants a role or provider access."""
         kinds = sorted(set(kinds))
         if (not kinds or not set(kinds) <= _KINDS or type(expires) is not int or expires <= self._now()):
@@ -120,7 +120,7 @@ class Studio:
                 kinds=excluded.kinds, expires=excluded.expires""",
                 (self.actor, agent.identity, revision, encode(kinds), expires))
             from . import org_agent_relay
-            org_agent_relay.configure(db, self.actor, kinds, peers, hosted_peers)
+            org_agent_relay.configure(db, self.actor, kinds, peers)
             return self._check(db, agent.identity)
 
     def revoke(self, agent):

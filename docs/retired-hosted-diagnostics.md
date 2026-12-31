@@ -339,18 +339,14 @@ restart and receipt controls stay separate. No provider is called by these
 fixtures.
 
 
-The central private reminder writer and hosted revisit scheduler
-(`org_agenda.schema/describe/apply`) are retired; the original historical
-reminder table and index remain unchanged. Historical Trash restore, exact
-stored reminder rows and their source lineage are still tested via explicit
-archived fixtures in `test_org_chat_cleanup`, `test_empty_archives`,
-`test_org_agenda` and `test_org_skill_discovery`. No actor-local scheduler,
-goal/attention timing, or signed event wake behavior is changed. The nine
-retired `AgendaTests` methods listed in `retired-python-methods.md` tested
-the old hosted revisit delay/schema, reminder create/move/clear/complete
-and recurrence/overdue scheduling, hosted stale response and reader passing,
-not a current SDK or HTTP operation. The scoped historical packet case and
-withdrawal/source check are retained.
+Studio no longer stores a central agenda or schedules hosted revisits.
+Agents schedule their own reminders. The ten retired agenda tests covered
+hosted timing, reminder changes and restoration of a fabricated archive
+format. The historical inbox fixture also restored unrelated private notes,
+reminders and progress. Fresh Studio creates Trash receipts containing only
+reviewed archive IDs, message IDs and membership. The current tests in
+`test_org_chat_cleanup` and `test_empty_archives` cover eligibility,
+interrupted restore, restart, retry and preservation of unrelated data.
 
 ## Retired central publication portal browser inventory
 

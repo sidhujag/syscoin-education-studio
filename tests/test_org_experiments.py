@@ -24,7 +24,6 @@ class AgentStudies(TestCase):
         self.path=seeded_roster.init(self,NOW)
         self.now=NOW
         self.db=self.enterContext(store.database(self.path,write=True))
-        self.db.execute("UPDATE org_control SET enabled=1")
 
     def propose(self,actor="rpc",**extra):
         return studies.act(self.db,self.now,actor,dict(DESIGN,**extra))

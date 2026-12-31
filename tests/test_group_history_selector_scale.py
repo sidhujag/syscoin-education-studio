@@ -160,7 +160,7 @@ class Selection:
         fresh = f.ada.chat.post(f.ada.chat.get(room),"New stay.",operation="selected-fresh")["event_id"]
         self.assertEqual(self.ids(str(room)),[fresh])
         with f.team.db() as db:
-            org_chat_cleanup._trash(db,f.team.now,"selected-close",[room],[fresh],{})
+            org_chat_cleanup._trash(db,f.team.now,"selected-close",[room],[fresh])
         self.assertEqual(self.ids(str(room)),[alias_event])
         _,missing_event = self.room("000001","noncanonical-title")
         self.assertEqual(self.ids("000001"),[missing_event])

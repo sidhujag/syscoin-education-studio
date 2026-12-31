@@ -39,7 +39,7 @@ class Journal(TestCase):
                 db.execute("INSERT INTO org_members VALUES('1',1,'original','research','lead','staff','Agent')")
                 db.execute("INSERT INTO org_minds VALUES('1')")
                 db.execute("INSERT INTO org_arrivals(id,state,member,sponsor,batch,identity,serial) VALUES(9,'placed','1','','b','key',0)")
-                db.execute("INSERT INTO org_control(id,enabled,goal,staffing) VALUES(1,1,'Old goal',0)")
+                db.execute("INSERT INTO org_control(id,goal,staffing) VALUES(1,'Old goal',0)")
                 db.execute("""INSERT INTO org_peer_entries VALUES
                     (3,'checked','contribution','studio','{"format":"tool"}'),
                     (4,'checked','contribution','studio','{"format":"method"}')""")

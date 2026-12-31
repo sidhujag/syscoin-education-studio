@@ -19,7 +19,6 @@ class GuideMethods(TestCase):
         t.setUp()
         self.db=t.db
         studies.install(self.db)
-        self.db.execute("UPDATE org_control SET enabled=1")
         self.design=fixtures.with_control(self.db,t.now,fixtures.DESIGN)
         self.card("share",0)
 

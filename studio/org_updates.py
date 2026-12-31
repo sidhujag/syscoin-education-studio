@@ -35,7 +35,7 @@ _WATCH = {
     # Managed installation journal commits change the owner's Apps catalog.
     "app_installations": ("id", ""),
     "members": ("id", "active parent_id sector role rank name"),
-    "control": ("id", "enabled goal staffing"),
+    "control": ("id", "goal staffing"),
     "shared_work": ("id", "enabled"),
     # A signed plan changes the owner's department overview, not worker authority.
     "team_plan": ("name", ""),

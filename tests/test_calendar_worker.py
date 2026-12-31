@@ -81,8 +81,6 @@ class CalendarWorker(TestCase):
         self.servers.assert_called_once()
 
     def test_legacy_enabled_without_model_does_not_block_calendar_or_signed_lanes(self):
-        with store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1")
         self.invite_due.return_value=True
         self.cycles(7)
         self.assertEqual((self.calendar.call_count,self.servers.call_count),(2,2))

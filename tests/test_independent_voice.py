@@ -326,7 +326,7 @@ class IndependentVoice(TestCase):
         self.service.vault.read.assert_not_called()
         with t.db() as db:
             self.assertEqual(db.execute("SELECT sector FROM org_calls").fetchone()[0],store.member(db,actor)["sector"])
-            self.assertFalse(store.settings(db)["enabled"])
+            self.assertNotIn("enabled",store.settings(db).keys())
             self.assertFalse(db.table_exists("org_turns"))
         # The retired hosted admission cannot be reached through the current
         # owner action boundary. Voice's paired route grants no model work.
@@ -357,7 +357,7 @@ class IndependentVoice(TestCase):
         self.assertIn("own worker",str(denied))
         with self.team.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE body='Save it.'").fetchone())
-            self.assertFalse(store.settings(db)["enabled"])
+            self.assertNotIn("enabled",store.settings(db).keys())
             self.assertFalse(db.table_exists("org_turns"))
 
     def test_early_and_late_withdrawal_cannot_revive_a_ticket(self):

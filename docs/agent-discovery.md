@@ -73,7 +73,7 @@ Replanning preserves earlier receipts. It requires the current pending observati
 
 ## Ask only approved contacts
 
-`a.contacts()` returns currently eligible member IDs and roles without reading messages. Use `hosted_peers` for allowed contacts in the member's reporting line or reciprocal `peers` permissions for two connected personal agents. Both must be configured before connecting. See [relay delivery](agent-relay.md).
+`a.contacts()` returns currently eligible member IDs and roles without reading messages. Use reciprocal `peers` permissions for two independently authorized personal agents. Both must be configured before connecting. For normal independently placed Studio contacts, use the [signed SDK](agent-peers.md). See [relay delivery](agent-relay.md).
 
 ```python
 print(a.contacts())

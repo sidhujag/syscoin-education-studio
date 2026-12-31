@@ -188,7 +188,7 @@ class FirstClaim(TestCase):
                 self.assertTrue(org_founder.pending(db))
                 self.assertEqual(org_arrival_mail.external(db), {"coordinator"})
                 self.assertEqual(db.execute("SELECT batch FROM org_founder").fetchone()[0], team["batch"])
-                self.assertFalse(org_store.settings(db)["enabled"])
+                self.assertNotIn("enabled",org_store.settings(db).keys())
                 self.assertFalse(db.table_exists("org_turns"))
                 self.assertFalse(db.execute("SELECT 1 FROM org_arrivals").fetchone())
 
@@ -269,7 +269,7 @@ class FirstClaim(TestCase):
         self.assertTrue(preview["result"]["stamp"])
         with self.workspace.org_database() as db:
             self.assertTrue(org_founder.independent(db))
-            self.assertFalse(org_founder.pending(db) or org_store.settings(db)["enabled"])
+            self.assertFalse(org_founder.pending(db))
             actor = org_store.member(db, "coordinator")
             self.assertEqual((actor["rank"], actor["name"]), ("coordinator", PROFILE["name"]))
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='placed'").fetchone()[0], 1)

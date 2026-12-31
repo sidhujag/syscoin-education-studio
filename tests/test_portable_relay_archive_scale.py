@@ -90,8 +90,8 @@ class PortableRelayArchiveScale(TestCase):
             db.executemany("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)",
                 ((tail+i+1,org_chat.pair(cam,dan)) for i in range(count)))
             db.executemany("""INSERT INTO org_portable_relay
-                (operation,event,sender,recipient,source,target,kind,parent,checksum,received,origin)
-                VALUES(%s,%s,%s,%s,'fixture-source','fixture-target','question','','fixture-checksum',%s,'null')""",
+                (operation,event,sender,recipient,source,target,kind,parent,checksum,received)
+                VALUES(%s,%s,%s,%s,'fixture-source','fixture-target','question','','fixture-checksum',%s)""",
                 ((f"unrelated-relay-{i}",tail+i+1,cam,dan,f.team.now) for i in range(count)))
             advance_fixture_identity(db,"org_events")
             db.execute("ANALYZE org_events, org_chat_log, org_portable_relay")

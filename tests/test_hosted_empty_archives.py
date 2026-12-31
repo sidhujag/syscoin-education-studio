@@ -48,7 +48,7 @@ class ArchiveHTTP(TestCase):
         first=c.get(URL).json()["empty_archives"]
         second=c.get(URL+"&page=2").json()["empty_archives"]
         self.assertEqual(first["digest"],second["digest"])
-        self.assertEqual((first["stopped"],first["total"],first["pages"],len(first["rows"])),(True,129,2,128))
+        self.assertEqual((first["total"],first["pages"],len(first["rows"])),(129,2,128))
         self.assertEqual((second["page"],len(second["rows"])),(2,1))
         result=c.post(URL,json=dict(archives=second["digest"],selected=[second["rows"][0]["key"]]))
         self.assertEqual(result.json()["count"],1)

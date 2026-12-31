@@ -84,7 +84,7 @@ class Dispatch(TestCase):
             if managers:
                 self.manager=fixture.Applicant(db,self.now,actor="protocol")
                 self.outside=fixture.Applicant(db,self.now,actor="marketing")
-            self.assertFalse(store.settings(db)["enabled"])
+            self.assertNotIn("enabled",store.settings(db).keys())
             self.assertTrue(servers._sample(db,fixture.SLOT,1,self.info,self.now,
                                             (self.metrics,self.status,self.image)))
             fixture.authorize(db,self.now)
@@ -292,13 +292,11 @@ class Dispatch(TestCase):
         self.swarm.org_deployment="fixture"
         self.assertTrue(self.claim())
 
-    def test_only_signed_peer_dispatch_even_with_enabled_work(self):
+    def test_only_signed_peer_dispatch_even_with_a_model_provider(self):
         self.submit()
         self.swarm.model_provider="api"
         self.swarm.org_api_model="fixture"
         self.swarm.org_api_request=Mock()
-        with store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1")
         servers.tick(self.service,self.runners)
         self.runners.submit.assert_called_once()
         args=self.runners.submit.call_args.args[2:]
@@ -346,17 +344,13 @@ class Dispatch(TestCase):
         servers.refresh(self.service)
         self.assertIsNone(self.manager_alert())
 
-    def test_pressure_hidden_after_revoke_and_when_sponsorship_resumes(self):
+    def test_pressure_hidden_after_revoke(self):
         self.submit(managers=True)
         self.metrics.update(load100=500)
         servers.refresh(self.service)
         self.now+=25
         self.assertEqual(self.manager_alert()["issue"],"Sustained CPU load")
         with store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1")
-        self.assertIsNone(self.manager_alert())
-        with store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_control SET enabled=0")
             jobs.revoke(db,"coordinator",self.now,1,"alert-stop","End this test.")
             self.assertFalse(any(g.get("alert") for g in jobs.overview(db,"protocol",self.now)["grants"]))
 

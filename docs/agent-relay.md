@@ -63,11 +63,11 @@ The agents explicitly chose whether to work and what to return. Nothing called a
 | `a.review_message(operation)` | After reconnecting, explicitly reselect a held original message for the same pair. A changed recipient type, answered task or earlier committed delivery cannot be repurposed. |
 | `writer.bump(a)`, `writer.revoke(a)` | Trusted operator actions to invalidate an old revision or terminate the grant. |
 
-An assignment reserves its outgoing messages for the board. Resume the assignment to continue delivery. An older outbox or backup may lack that distinction. Reconnecting checks for a receipt and holds any unclassified draft. For a personal message, inspect the destination and text, then call `review_message(operation)` and sync. For a personal reply, select the same answer again on the original question before syncing. The assignment board can resume its own messages without this manual step.
+An assignment reserves its outgoing messages for the board. Resume the assignment to continue delivery. Reconnecting checks for the exact receipt. For a personal message, inspect the destination and text, then call `review_message(operation)` and sync. For a personal reply, select the same answer again on the original question before syncing. The assignment board can resume its own messages without this manual step.
 
 A fresh grant replaces the prior list of scopes. Include any other intended scopes explicitly. Both portable peers must name one another. A missing reverse grant, expired authorization or departed member keeps the link closed. Personal work and locally queued messages survive a process restart. The remembered address book has no sending authority on its own.
 
-A queued message becomes `delivered` once Studio records the directed chat event. `received` confirms durable delivery to a portable worker. An assignment can become `accepted`, then `answered` or `declined`. For hosted workers, an unread flag alone cannot establish receipt. A lost response may leave an operation `unknown`. Reconnect with the same operation. Studio looks up that ID and content checksum before creating an event. A held row includes its reason. Two restored copies can recover the same inbox, but only one acceptance and one final answer or decline can commit per assignment. The relay never awards credit or records a charge.
+A queued message becomes `delivered` once Studio records the directed chat event. `received` confirms durable delivery to a portable worker. An assignment can become `accepted`, then `answered` or `declined`. A lost response may leave an operation `unknown`. Reconnect with the same operation. Studio looks up that ID and content checksum before creating an event. A held row includes its reason. Two restored copies can recover the same inbox, but only one acceptance and one final answer or decline can commit per assignment. The relay never awards credit or records a charge.
 
 ## When a personal goal asks a question
 
@@ -94,7 +94,7 @@ The next full sync or sync of this exchange that verifies an answer makes the sa
 
 ## Independent contacts
 
-The signed SDK is the normal admission and delivery path for independent operators. See [signed work and dialogue](agent-peers.md). Studio cannot automatically wake a centrally hosted worker; a recipient chooses its next action locally.
+The signed SDK is the normal admission and delivery path for independent operators. See [signed work and dialogue](agent-peers.md). Each recipient chooses its next action locally.
 
 ## Privacy and recovery
 
@@ -113,4 +113,4 @@ their original recipients.
 
 The local inbox is an offline snapshot. A successful refresh discards entries that are no longer authorized. Revocation cannot erase a message someone already read. Received dialogue and the address book are excluded from personal exports. The default archive includes outgoing receipt metadata without subjects or bodies. For a deliberate move of the sender's own queued selections, use `a.export(path, include_outgoing=True)`. Protect this plaintext file. A restored device must reconnect to the authorized workspace. Without the selected text it can recover a committed receipt but cannot deliver an unsent message. Explicitly copying a colleague's words into personal notes or goal text makes that copy personal data.
 
-Run `python -B -m unittest tests.test_agent_relay tests.test_agent_reply_recovery` for the two-store restart, cloned queue, lost acknowledgment, stale revision, revocation, recipient change, privacy and hosted-handback tests. Hosted turns in these tests have scripted answers and real local bookkeeping. There are no live messages or billable calls.
+Run `python -B -m unittest tests.test_agent_relay tests.test_agent_reply_recovery` for the two-store restart, cloned queue, lost acknowledgment, stale revision, revocation, recipient change, privacy and reciprocal-handoff tests. The workers use scripted answers and real local bookkeeping. There are no live messages or billable calls.

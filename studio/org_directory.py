@@ -177,4 +177,4 @@ def private(db, who, now, query=""):
         AND kind IN ('handoff','coach') ORDER BY id LIMIT 5""",(actor,)))
     pending=[r["title"] for r in waiting if org_readers.visible(who,r["title"])]
     return dict(email=email(db,actor),org_chart=chart(db,query),pending_handoffs=pending,
-                team_enabled=bool(store.settings(db)["enabled"]),**work(db,who,now,query,recent=True))
+                **work(db,who,now,query,recent=True))

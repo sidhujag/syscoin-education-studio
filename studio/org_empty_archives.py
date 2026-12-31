@@ -77,12 +77,12 @@ def digest(rows):
     return _hash(["empty-archives-v1",[row["key"] for row in rows]])
 
 
-def preview(rows, stopped, page):
+def preview(rows, page):
     pages=(len(rows)+PAGE-1)//PAGE
     if page<1 or page>pages:
         page=1
     window=rows[(page-1)*PAGE:page*PAGE]
-    return dict(total=len(rows), digest=digest(rows), stopped=stopped, page=page, pages=pages,
+    return dict(total=len(rows), digest=digest(rows), page=page, pages=pages,
                 rows=[{k:v for k,v in row.items() if k!="event"} for row in window])
 
 
@@ -111,9 +111,9 @@ def move(db, now, data):
             raise store.Conflict(_STALE)
     groups = [r["group_id"] for r in rows]
     ids = [r["event"] for r in rows if r["event"]]
-    trash._trash(db,now,batch,groups,ids,dict(archives=groups))
+    trash._trash(db,now,batch,groups,ids)
     # Trash advances the membership revision. Preserve the archive decision
-    # on that revision now so either release can restore the original index.
+    # on that revision so restoring keeps the channel archived.
     for room in groups:
         original = current[room]
         org_groups._record(db,now,dict(original,revision=original["revision"]+1),"owner","archived")

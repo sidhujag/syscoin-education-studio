@@ -140,7 +140,7 @@ class TaskThreads(TestCase):
     def test_trash_hides_both_directions_and_restore_rechecks_membership(self):
         room,thread,event = self.group()
         self.bind(event,"owner",thread)
-        org_chat_cleanup._trash(self.db,NOW,"batch",[room],[event],{})
+        org_chat_cleanup._trash(self.db,NOW,"batch",[room],[event])
         self.assertFalse(self.ids())
         self.assertFalse(self.keys([event],thread=thread))
         with self.assertRaises(store.Conflict):

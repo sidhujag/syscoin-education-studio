@@ -504,8 +504,8 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     submit.onclick=event=>execute({action:"archive_quiet",selected:selected(),version:version(),request_id:crypto.randomUUID()},"group",event.isTrusted?submit:null);
     return panel;
   }
-  function emptyArchives({total,rows,digest,stopped,page=1,pages=1},execute){
-    const locked=stopped!==true;
+  function emptyArchives({total,rows,digest,page=1,pages=1},execute,retry){
+    const locked=typeof digest!=="string"||!/^[a-f0-9]{64}$/.test(digest);
     const panel=node("details"),list=node("div"),remove=node("button","danger");
     const all=node("button","danger","Delete all empty archives ("+total+")");
     panel.id="empty-archives";panel.dataset.cleanupKind="archives";
@@ -524,7 +524,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
         panel.append(button);
       }
     }
-    if(locked)panel.append(node("small","","Stop the team and wait for active work to finish before deleting."));
+    if(locked)panel.append(node("small","","Refresh the archive list before deleting."),retry);
     const checks=groupChecks(rows,list,count,locked);
     const selected=()=>checks.filter(c=>c.checked).map(c=>c.value);
     function count(){
@@ -648,7 +648,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
         }finally{reader?.close();}
       };
       if(empty_archives?.total>0){
-        const archives=emptyArchives(empty_archives,execute);
+        const archives=emptyArchives(empty_archives,execute,retry);
         archives.open=!!prior;
         section.append(archives);
       }

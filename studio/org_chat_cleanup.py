@@ -1,8 +1,5 @@
-"""Owner-reviewed empty archive cleanup and exact historical Trash restore.
+"""Move reviewed empty archives to Trash and restore their exact conversations."""
 
-Preserve original events, accounting, membership boundaries and receipts.
-Restoring history never queues another turn.
-"""
 import json
 
 from . import org_store as store
@@ -41,20 +38,11 @@ def preview(db,now,*,page=1):
     info=dict(deleted=_deleted(db), quiet=org_groups.quiet(db,now,current=current))
     archives=org_empty_archives.candidates(db,current)
     if archives:
-        info["empty_archives"]=org_empty_archives.preview(archives,not store.settings(db)["enabled"],page)
+        info["empty_archives"]=org_empty_archives.preview(archives,page)
     return info
 
 
-def suppressed(db,key):
-    if not installed(db):
-        return []
-    return [r[0] for r in db.execute("""SELECT j.value::bigint FROM org_chat_trash t,
-                 jsonb_array_elements_text(t.originals::jsonb->%s) j""",(key,))]
-
-
 def move(db,now,data):
-    if store.settings(db)["enabled"]:
-        raise store.Conflict("Stop work and let current turns finish first.")
     if set(data)=={"restore"}:
         return _restore(db,data["restore"])
     if "archives" in data:
@@ -71,9 +59,9 @@ def install(db):
                 batch TEXT NOT NULL REFERENCES org_chat_trash(id))""")
 
 
-def _trash(db,now,batch,groups,ids,state):
+def _trash(db,now,batch,groups,ids):
     from . import org_people
-    state["messages"]=ids
+    state=dict(archives=groups,messages=ids)
     state["members"]=[list(row) for row in db.execute("""SELECT group_id,member_id,joined_after,seen
         FROM org_chat_members WHERE group_id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb)) ORDER BY ordinal""",(store.compact(groups),))]
     db.execute("INSERT INTO org_chat_trash VALUES(%s,%s,%s,%s,%s)",(batch,now,len(groups),len(ids),store.compact(state)))
@@ -101,13 +89,6 @@ def _restore(db,key):
         db.execute("""INSERT INTO org_chat_members(group_id,member_id,joined_after,seen) SELECT %s,%s,%s,greatest(%s,coalesce(
              (SELECT max(event_id) FROM org_chat_log WHERE thread='group:'||%s),0))
              WHERE EXISTS(SELECT 1 FROM org_members WHERE id=%s AND active=1)""",(group,actor,joined,seen,group,actor))
-    for item in state.get("agenda",()):
-        db.execute("""INSERT INTO org_agenda VALUES(%(id)s,%(member_id)s,%(title)s,%(due_at)s,%(repeat_minutes)s) ON CONFLICT(id) DO NOTHING""",item)
-    for actor,field,value in state.get("minds",()):
-        if field in ("focus","outlook"):
-            db.execute(f"UPDATE org_minds SET {field}=%s WHERE id=%s AND {field}=''",(value,actor))
-    for ident in state.get("notes",()):
-        db.execute("UPDATE org_notes SET withdrawn_at=NULL WHERE id=%s AND withdrawn_at=%s",(ident,row["at"]))
     db.execute("DELETE FROM org_closed_chats WHERE batch=%s",(key,))
     db.execute("DELETE FROM org_chat_trash WHERE id=%s",(key,))
     return {"restored":True}

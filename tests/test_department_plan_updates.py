@@ -19,14 +19,12 @@ class DepartmentPlanUpdates(TestCase):
                 return founder._send(request,channel="recruit")
             def shown(owner=True):
                 return cloud_view.snapshot(w.service.swarm, w.now, owner=owner).get("departments",[])
-            def state():
-                with w.db() as db:
-                    return tuple(db.execute("SELECT enabled,goal,staffing,version FROM org_control WHERE id=1").fetchone())
             def roles():
                 with w.db() as db:
                     return [tuple(r) for r in db.execute("SELECT id,name,parent_id,role,rank,sector FROM org_members ORDER BY id")]
             self.assertEqual(shown(),[])
-            self.assertTrue(state()[2])
+            with w.db() as db:
+                self.assertTrue(db.execute("SELECT staffing FROM org_control WHERE id=1").fetchone()[0])
             before=roles()
             first=[dict(name="Release notes",purpose="Review the release notes.")]
             changed=[dict(name="Release notes",purpose="Review compatibility changes.")]

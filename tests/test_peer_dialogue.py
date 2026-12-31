@@ -32,7 +32,7 @@ class Workspace(TestCase):
 
     def trash(self):
         with store.database(self.f.path,write=True) as db:
-            org_chat_cleanup._trash(db,self.f.now,"gone",[self.room],[self.post],{})
+            org_chat_cleanup._trash(db,self.f.now,"gone",[self.room],[self.post])
 
 
 class CoordinatorRead(Workspace):

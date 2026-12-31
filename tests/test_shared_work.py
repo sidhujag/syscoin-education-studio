@@ -115,7 +115,7 @@ class SharedWork(TestCase):
 
     def no_hosted(self):
         with self.db() as db:
-            self.assertFalse(store.settings(db)["enabled"])
+            self.assertNotIn("enabled",store.settings(db).keys())
             self.assertFalse(db.table_exists("org_turns"))
 
     def test_free_opening_preserves_existing_roster_history_and_work(self):
@@ -214,7 +214,7 @@ class SharedWork(TestCase):
         # A missing row is not a new paused approval or authorization reset.
         with self.db(True) as db:
             db.execute("DELETE FROM org_shared_work")
-            db.execute("UPDATE org_control SET enabled=1,epoch=epoch+1")
+            db.execute("UPDATE org_control SET epoch=epoch+1")
         self.restart()
         state=self.api()["access"]
         self.assertEqual((state["enabled"],state["explicit"],state["revision"],

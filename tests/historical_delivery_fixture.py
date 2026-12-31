@@ -161,7 +161,7 @@ def recent(db, actor, *, standup=False):
     Filter before LIMIT so a run of handoffs does not displace unrelated work.
     The owner still has the complete, original event history.
     """
-    from studio import org_chat, org_chat_cleanup
+    from studio import org_chat
     # A group event can inherit the opening title even on a later, unrelated
     # post. Only group_chats has a checked current heading and its source.
     fields = "kind,title,substr(body,1,520) AS detail,created_at" if standup else (
@@ -172,6 +172,5 @@ def recent(db, actor, *, standup=False):
             LEFT JOIN org_chat_log c ON c.event_id=e.id
             WHERE e.member_id=%s AND {kinds} {org_chat.replay_filter(db)}
             AND (c.thread IS NULL OR c.thread NOT LIKE 'trash:%%')
-            AND e.id NOT IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))
             ORDER BY e.id DESC LIMIT %s""",
-            (actor,compact(org_chat_cleanup.suppressed(db,"progress")),6 if standup else 5))]
+            (actor,6 if standup else 5))]

@@ -124,7 +124,7 @@ class ThreadFiles(TestCase):
         self.assertEqual(self.page("dm:rpc")["items"][0]["links"], ["https://dm.test"])
         self.assertEqual(cursors, [tuple(r) for r in self.f.rows("SELECT * FROM org_chat_members")])
         with store.database(self.f.path, write=True) as db:
-            org_chat_cleanup._trash(db, self.f.now, "gone", [group], [pair, post], {})
+            org_chat_cleanup._trash(db, self.f.now, "gone", [group], [pair, post])
         self.assertEqual(self.page("pair:engineering:rpc")["items"], [])
         with self.assertRaises(store.Conflict):
             self.page(key)

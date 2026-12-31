@@ -999,11 +999,14 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // this task panel. An unrelated room rename must not retire a held link.
     const discussions=type==="task"?taskDiscussions(item):null;
     // An unrelated roster change should leave a detail panel intact.
+    // The public Tasks list uses the same current read-only row projection
+    // as the member view; unrelated activity and portraits are not rendered.
     const signature=JSON.stringify(type==="person"?
       [person,directoryNames.get(id),visible.map(taskRow),pages,overview.before]:
       type==="people"?[group,group?.members.map(member),group&&[owner,...group.people,...group.members.map(member)]
         .map(p=>channelNames.get(p?.id)),overview.owner_portrait,overview.portrait]:
       type==="task"?[item,item?.workers.map(member),item&&workerNames(item),taskMarks.get(key),discussions]:
+      type==="tasks"?[visible.map(taskRow),pages,overview.before]:
       [visible,overview.members,pages,overview.before]);
     if(this.version===signature){
       // Another channel can change this caption without changing a single
@@ -2177,6 +2180,14 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       fit();
     }
     const path=wanted,cursor=path.at(-1);
+    // Keep the exact Retry and its focus while this read owns recovery.
+    // An ordinary poll may already be checking the same requested page.
+    const retry=notice.querySelector("button");
+    if(retry&&retry.getAttribute("aria-disabled")!=="true"){
+      retry.setAttribute("aria-disabled","true");
+      const progress=showProgress(node("span"),"Checking your workspace…","Still checking your workspace…",{announce:false});
+      notice.firstChild.replaceWith(progress);
+    }
     let next;
     try{
       next=cursor?await api("channel-list",null,"&before="+encodeURIComponent(cursor)):await api("channel-list");
@@ -2199,8 +2210,17 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         retryPane=[sidebar,side,base].find(pane=>pane.contains(active));
         const reveal=retryPane&&elementPlacement(active)?.full&&
           !(list.contains(active)&&directoryReader.moved(active));
-        notice.replaceChildren("Couldn’t update your workspace. ",button("ph-inline","Try again",()=>refresh()));
+        const retry=button("ph-inline","Try again",()=>{
+          if(retry.getAttribute("aria-disabled")!=="true")refresh();
+        });
+        notice.replaceChildren("Couldn’t update your workspace. ",retry);
         if(reveal&&!elementPlacement(active)?.full)active.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+      }else{
+        // Repeated failure restores the same action, without replacing the
+        // keyboard stop that a previous recovery had temporarily disabled.
+        const retry=notice.querySelector("button");
+        notice.firstChild.replaceWith(document.createTextNode("Couldn’t update your workspace. "));
+        retry.removeAttribute("aria-disabled");
       }
       return;
     }

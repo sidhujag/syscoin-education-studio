@@ -1004,7 +1004,10 @@ function expireReportedActivity(repaint=true){
       if(repaint&&view==="team"&&!thread&&p.id===selected)drawMemberDescription(p);
     }else next=Math.min(next,deadline);
   }
-  if(changed&&repaint&&view==="team")render();
+  if(changed&&repaint){
+    if(view==="team")render();
+    else renderWorkingCount();
+  }
   if(Number.isFinite(next))activityTimer=setTimeout(expireReportedActivity,Math.min(2147483647,Math.ceil(next-now)));
 }
 function reportedActivity(p){
@@ -1742,6 +1745,20 @@ function restoreViewerSharedFocus(anchor){
     }
   }
 }
+function renderWorkingCount(){
+  if($("working-label").textContent!=="Working now")text("working-label","Working now");
+  const activeMembers=state.members.filter(workingNow);
+  if($("working").textContent!==String(activeMembers.length))text("working",activeMembers.length);
+  // The roster distinguishes Studio-observed activity from self-reports.
+  const reported=activeMembers.filter(p=>!p.working).length;
+  const counts=["idle","waiting","paused","unknown"].map(kind=>
+    state.members.filter(p=>!p.working&&reportedActivity(p)===kind).length+" "+kind);
+  const summary=state.members.some(p=>p.independent||p.activity_status)?activeMembers.length-reported+" observed · "+reported+
+    " reported working · "+counts.join(" · "):"Studio-observed activity";
+  if($("working").title!==summary)$("working").title=summary;
+  if($("working").ariaLabel!==summary)$("working").ariaLabel=summary;
+  return {activeMembers,reported};
+}
 function render(scrollFocus=null,updatedAt="",directoryFocus=teamDirectoryFocus()){
   const sharedFocus=viewerSharedFocus(scrollFocus),active=memberFocus();
   if(updatedAt)text("sync","Updated "+updatedAt);
@@ -1777,17 +1794,7 @@ function render(scrollFocus=null,updatedAt="",directoryFocus=teamDirectoryFocus(
       pauseLink.focus({preventScroll:true});
   }
   if(!keepWelcome)restoreRetiredLauncher(sharingFocus,keepPause?goalLink:pauseLink,revealSharing);
-  if($("working-label").textContent!=="Working now")text("working-label","Working now");
-  const activeMembers=state.members.filter(workingNow);
-  if($("working").textContent!==String(activeMembers.length))text("working",activeMembers.length);
-  // The roster distinguishes Studio-observed activity from self-reports.
-  const reported=activeMembers.filter(p=>!p.working).length;
-  const counts=["idle","waiting","paused","unknown"].map(kind=>
-    state.members.filter(p=>!p.working&&reportedActivity(p)===kind).length+" "+kind);
-  const summary=state.members.some(p=>p.independent||p.activity_status)?activeMembers.length-reported+" observed · "+reported+
-    " reported working · "+counts.join(" · "):"Studio-observed activity";
-  if($("working").title!==summary)$("working").title=summary;
-  if($("working").ariaLabel!==summary)$("working").ariaLabel=summary;
+  const {activeMembers,reported}=renderWorkingCount();
   $("team-threads").hidden=!historyAllowed()||hasRail();
   $("rail-history").hidden=!historyAllowed();
   $("new-group").hidden=hasRail();

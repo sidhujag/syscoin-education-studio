@@ -32840,6 +32840,25 @@ for(const width of [320,1180])test("Team activity · distinguish observed calls 
  assert.ok(posts.every(post=>post.op==="apps"));
 });
 
+for(const width of [320,1180])test("Team activity · Work count follows report expiry at "+width,async t=>{
+ const {p,ready,members,reads}=await boardDesk(t,width);
+ for(const m of members)if(m.activity_status)m.activity_status.at=now;
+ members.find(m=>m.id==="eng").activity_status={source:"reported",state:"working",at:now-118,expires:now+2};
+ await pauseBeforeOpen(p,30);await ready();
+ await p.locator("#workspace-work").press("Enter");await p.waitForSelector("#work-back:focus");
+ const count=p.locator("#working");
+ const summary=async()=>[await count.textContent(),await count.getAttribute("title"),await count.getAttribute("aria-label")];
+ await p.clock.runFor(1999);
+ const [total,description,label]=await summary();
+ assert.equal(total,"3");assert.equal(label,description);assert.match(description,/3 reported working/);
+ const before=reads.length;
+ await p.clock.runFor(1);
+ const [expired,details,updated]=await summary();
+ assert.equal(expired,"2");assert.equal(updated,details);assert.match(details,/2 reported working/);
+ assert.ok(await p.locator("#work-back:focus").count());
+ assert.equal(reads.slice(before).filter(op=>op==="snapshot").length,0);
+});
+
 for(const width of [320,1180])test("Team activity · open Profile follows report expiry and recovery at "+width,async t=>{
  const {p,ready,members,handlers,reads,posts}=await boardDesk(t,width);
  const lead=members.find(m=>m.id==="eng"),snapshot=handlers.snapshot;

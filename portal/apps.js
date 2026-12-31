@@ -1024,6 +1024,7 @@ export function createApps(host){
   let preferenceOrder=0;
   const preferenceKey=app=>JSON.stringify([app.id,app.revision]);
   const current=()=>stack.at(-1);
+  const currentApp=()=>current()?.app||current()?.pinApp;
   const currentSource=o=>!host.current||host.current(o);
   const valid=o=>!document.hidden&&currentSource(o);
   const live=token=>token===serial&&!!current()&&valid(origin);
@@ -1172,17 +1173,17 @@ export function createApps(host){
     if(abandoned)accessRead++;
     checking.finish();checking=null;
   }
-  async function refresh(revision,refreshPins=false){
+  async function refresh(revision,refreshPins=false,app=current()?.app){
     // Concurrent snapshots replace one another. A private response waits for
     // the newest check, even when an older request has not finished yet.
     const change=++accessRead,before=pinRead;
     if(!checking){
       let finish;
       const settled=new Promise(resolve=>{finish=resolve;});
-      checking={settled,finish,app:current()?.app};
+      checking={settled,finish,app};
     }
     try{
-      const read=checkAccess(revision,change);
+      const read=checkAccess(revision,change,app);
       // A targeted catalog read already refreshes the navigation pins.
       if(refreshPins&&before===pinRead)catalog().catch(()=>{});
       await read;
@@ -1191,12 +1192,14 @@ export function createApps(host){
     }
   }
   async function currentAccess(token,recheck=false){
+    // A preference can check a shared detail’s current Pin in place.
+    // Workspace refreshes still reauthorize the event before showing it.
+    if(recheck)refresh(undefined,true,currentApp());
     // A newer snapshot may supersede a preference readback as well as a
     // private result. Neither should settle from an obsolete response.
-    if(recheck)refresh(undefined,true);
     while(checking&&live(token))await checking.settled;
   }
-  async function checkAccess(revision,change){
+  async function checkAccess(revision,change,app){
     let v=current();
     if(!live(serial))return;
     if(v.kind==="provider"){
@@ -1259,11 +1262,11 @@ export function createApps(host){
     if(!v.viewStamp&&revision&&revision===applied&&main.childElementCount)return;
     // Don't rebuild an active editor (or contact its provider) just because
     // someone voted elsewhere. Recheck installation and access first.
-    if(v.app?.id){
+    if(app?.id){
       // Back can move from receipts to the same app during the read.
       // Follow that app object within this opening only.
-      const app=v.app,context=origin;
-      const relevant=()=>change===accessRead&&origin===context&&current()?.app===app&&live(serial);
+      const context=origin;
+      const relevant=()=>change===accessRead&&origin===context&&currentApp()===app&&live(serial);
       try{
         let next,before;
         do{
@@ -1294,7 +1297,10 @@ export function createApps(host){
             recovered.textContent="App lookup is available again. Browse apps to reopen it.";
           }
           syncPreferences(app);
-          if(v.kind==="app"||v.kind==="tool"||v.viewStamp)return;
+          if(v.kind==="app"||v.kind==="tool"||v.kind==="card"||v.viewStamp)return;
+          // A setting change must not repeat a pending or refused read.
+          // Only a deliberate retry should replace the current control.
+          if(v.receiptRead===serial)return;
         }
         if(!app.enabled||!sameAccess){reloadSearch=null;forget(app);}
         if(v.kind==="tool"){
@@ -1308,6 +1314,9 @@ export function createApps(host){
         if(!relevant())return;
         // A response can move the form to its receipt during the lookup.
         v=current();
+        // A transient preference failure leaves the post and retry in place.
+        if(v.pinApp&&!definite(e))return;
+        delete v.pinApp;
         if(definite(e))forget(app);
         const refusal=v.preferenceRefusal?.token===serial?v.preferenceRefusal.info:null;
         const token=++serial;
@@ -1610,9 +1619,9 @@ export function createApps(host){
     stopMatchFocus();stopProvider();
     if(current()?.expired)return back();
     const token=++serial,v=current();
-    // An inline Run belongs only to this opening, never to Back or a refresh.
+    // An inline Run and a shared post’s Pin belong only to this opening.
     const inlineArgs=v.inlineArgs;
-    delete v.inlineArgs;
+    delete v.inlineArgs;delete v.pinApp;
     if(checking&&checking.app!==v.app)finishCheck(true);
     if(!valid(origin))return;
     // The outgoing heading or button can still own focus until it is detached.
@@ -2482,6 +2491,10 @@ export function createApps(host){
     const token=serial,entry=session;
     if(!live(token)||control.disabled)return;
     const view=current(),{observed,fromCard}=view;
+    // An opening shared post names its app before it has a Pin control.
+    const invalidateLookup=()=>{
+      if(currentApp()?.id===app.id||current()?.card?.app===app.id)settingsChange++;
+    };
     const grant=preferenceKey(app);
     // An explicit Enable from a current Off view begins a new local input
     // lifetime. Neither the old draft nor an older Disable receipt owns it.
@@ -2530,10 +2543,10 @@ export function createApps(host){
       if(entry!==session)return;
       if(values.enabled===true&&item.id===app.id&&item.revision===app.revision&&item.enabled===true&&
          inputLifetime&&preferenceGrants.get(grant)===inputLifetime)inputLifetime.accepted=true;
-      settingsChange++;
+      invalidateLookup();
       if("enabled" in values)host.changed?.(null);
       const reconcile=!live(token)||observed!==current().observed;
-      if(reconcile&&current()?.app?.id===app.id)await currentAccess(token,true);
+      if(reconcile&&currentApp()?.id===app.id)await currentAccess(token,true);
       else{
         const newer=preferenceGrants.get(grant);
         // An obsolete acknowledgment cannot retire an input for a
@@ -2557,6 +2570,7 @@ export function createApps(host){
       }
     }catch(e){
       if(entry!==session)return;
+      if(!definite(e)||e?.status===409)invalidateLookup();
       // Another session may already have enabled this app, or this post
       // may have lost its grant. Read both again without repeating the save.
       if(fromCard&&values.enabled&&e?.status===409&&live(token)){
@@ -2570,7 +2584,7 @@ export function createApps(host){
           if(view.kind==="app")view.preferenceRefusal={token,info};
         }
         try{
-          if(current()?.app?.id===app.id)await currentAccess(token,true);
+          if(currentApp()?.id===app.id)await currentAccess(token,true);
           else catalog().catch(()=>{});
         }finally{
           if(view.preferenceRefusal?.info===info)delete view.preferenceRefusal;
@@ -2587,7 +2601,7 @@ export function createApps(host){
         // Rechecking a shared post rebuilds its access panel. Carry the
         // notice only to that review, and show it only if still disabled.
         if(fromCard&&values.enabled&&current()?.fromCard===fromCard)current().checkEnable=true;
-        if(current()?.app?.id===app.id)await currentAccess(token,true);
+        if(currentApp()?.id===app.id)await currentAccess(token,true);
         else catalog().catch(()=>{});
         if("enabled" in values)host.changed?.(null);
         if(live(token)&&matches())return confirmed();
@@ -3094,9 +3108,11 @@ export function createApps(host){
     }
     delete v.submission;
     const direct=!!v.result;
+    if(!direct&&!v.checked)v.receiptRead=token;
     const r=v.result||v.checked||(await host.api({action:"receipt",...identity(app),request_id:source})).item;
     delete v.result;delete v.checked;
     if(!live(token))return;
+    if(r.state!=="withheld")delete v.receiptRead;
     if(app.native&&!direct&&!sameReceipt(r,app,source)){
       main.append(hint("Couldn’t verify this receipt."),button("Check receipt",()=>paint(),"ap-retry"));return;
     }
@@ -3659,10 +3675,18 @@ export function createApps(host){
     if(c.mode==="form"?!c.can_fill:c.data==null&&!c.choices)return;
     // A focused result can be pinned directly. Read permitted catalog
     // metadata only here. Rendering the timeline never visits an app.
-    let app;
-    try{app=await lookup(c.app);}
-    catch(e){if(live(token))main.append(hint(message(e)));return;}
-    if(!live(token)||app.revision!==c.revision||!app.enabled||!app.permissions.invoke)return;
+    let app,before;
+    try{
+      // Back can open another post while a preference is saving. As in
+      // checkAccess, settle from a current read before exposing the action.
+      do{
+        before=settingsChange;
+        app=await lookup(c.app);
+        if(!relevant())return;
+      }while(before!==settingsChange);
+    }catch(e){if(live(token))main.append(hint(message(e)));return;}
+    if(app.revision!==c.revision||!app.enabled||!app.permissions.invoke)return;
+    v.pinApp=app;
     pinControl(app);
     if(c.mode==="form"){
       if(!app.native)bar.append(button("Open private form",()=>push({kind:"tool",title:app.name,app,

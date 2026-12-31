@@ -38,6 +38,72 @@ class ActiveCallContext(TestCase):
         call.settle({"session_id":"active-meeting"},final=False)
         return call
 
+
+    def test_active_ordinary_dm_status_and_cold_unknown_keep_distinct_meaning(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from studio import agent_activity,agent_context,agent_local
+        from studio.agent import Agent
+        from tests.activity_fixture import track_activity_reporters
+        tracker=track_activity_reporters(self,owns=lambda agent:agent.path==self.agent.path)
+        call=self.meeting()
+        self.f.owner("message",member_id="coordinator",body="Review the ordinary private receipt.")
+        entered,release=threading.Event(),threading.Event()
+        def answer(*args,**kwargs):
+            entered.set()
+            if not release.wait(10):
+                raise AssertionError("Synthetic provider was not released.")
+            return agent_models.NativeTurn("Receipt reviewed."),(30,8)
+        def dispatch():
+            track=agent_activity.begin(self.agent,self.f.transport)
+            result="unknown"
+            try:
+                result=agent_arrival_mail.idle(self.agent,self.f.transport,mail_tools=True)
+                return result
+            finally:
+                track.finish(result)
+        def status():
+            marker="Current own local activity: "
+            text=call.self_status()
+            return json.JSONDecoder().raw_decode(text.split(marker,1)[1])[0]
+        try:
+            with patch.object(agent_models,"complete",side_effect=answer) as model,ThreadPoolExecutor(max_workers=1) as pool:
+                future=pool.submit(dispatch)
+                try:
+                    self.assertTrue(entered.wait(10),"Actual ordinary model dispatch did not begin.")
+                    with self.agent.store() as db:
+                        self.assertFalse(db.execute("SELECT 1 FROM goals WHERE lease!=''").fetchone())
+                        pending=db.execute("SELECT request_id FROM agent_model_runs WHERE kind='ordinary' AND state='unknown' AND ended IS NULL").fetchall()
+                        self.assertEqual(len(pending),1)
+                        local=agent_context.self_status(db,self.agent.actor,agent_local.now())
+                    with agent_activity._changed:
+                        self.assertEqual(len(tracker.reporters),1)
+                        self.assertIn("working",tracker.reporters[0].sessions.values())
+                    active=status()
+                    self.assertEqual(active["local_live_session"],dict(channel="Meet",state="open"))
+                finally:
+                    release.set()
+                self.assertEqual(future.result(timeout=10),"completed")
+                model.assert_called_once()
+            tracker.drain()
+            self.f.owner("message",member_id="coordinator",body="Consider another ordinary receipt.")
+            with patch.object(agent_models,"complete",side_effect=OSError("Synthetic connection interrupted.")) as model:
+                result=dispatch()
+                model.assert_called_once()
+            tracker.drain()
+            cold=Agent(self.agent.path)
+            with cold.store() as db:
+                self.assertFalse(db.execute("SELECT 1 FROM goals WHERE lease!=''").fetchone())
+                self.assertTrue(db.execute("SELECT 1 FROM agent_model_runs WHERE kind='ordinary' AND state='unknown'").fetchone())
+                waiting=agent_context.self_status(db,cold.actor,agent_local.now())
+            cold_meet=status()
+            print("ACTUAL_ORDINARY_ACTIVITY",local["status"],active["status"],waiting["status"],cold_meet["status"],result,flush=True)
+            self.assertEqual(waiting["status"],"waiting")
+            self.assertEqual(cold_meet["status"],"waiting")
+            self.assertEqual((local["status"],active["status"]),("working","working"))
+        finally:
+            call.settle({"seconds":1},final=True)
+
     def test_completed_phrase_and_interrupted_draft_reach_next_dm_group_and_private_work(self):
         from studio import agent_inference
         cap=9371

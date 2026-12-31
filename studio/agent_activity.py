@@ -59,6 +59,19 @@ def local_status(db,actor,now):
         return "paused"
     if db.execute("SELECT 1 FROM goals WHERE lease!='' AND deadline>? LIMIT 1",(now,)).fetchone():
         return "working"
+    # The existing process-local worker tracker also knows ordinary
+    # dispatches without a goal lease. An unresolved cold receipt alone is
+    # still waiting; never consult Studio presence or infer work from it.
+    if _reporters:
+        from . import agent_arrival as wire
+        if (link:=wire._link(db)) and link["state"]=="placed":
+            placement=tuple(link[k] for k in ("workspace","reference","id","member"))
+            identity=db.execute("SELECT identity FROM person WHERE actor=?",(actor,)).fetchone()
+            with _changed:
+                reporter=_reporters.get(placement)
+                if (identity and reporter and reporter.agent.identity==identity[0]
+                        and reporter.agent.actor==actor and "working" in reporter.sessions.values()):
+                    return "working"
     return "waiting" if _waiting(db,actor) else "idle"
 
 

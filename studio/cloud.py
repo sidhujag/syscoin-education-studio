@@ -489,20 +489,33 @@ class Service:
         if op in ("community","contribute"):
             from . import org_community
             authorize = None
-            if op=="contribute" and user.role=="owner" and data.get("action") in ("invite","answer"):
+            owner=user.role=="owner"
+            action=data.get("action") if op=="contribute" else None
+            if owner and action in ("invite","answer"):
                 authorize = lambda: auth.validate(session,fresh=True)==user
+            ordinary=(owner and action=="revoke" or user.role=="viewer" and action=="withdraw")
             try:
                 if authorize and not authorize():
                     raise cloud_identity.Denied()
-                # Keep the hosted transaction open until the fresh owner
-                # session is checked against the persisted workspace blocks.
-                with controls(self.pool) if authorize and isinstance(self.swarm.db_path,Workspace) else nullcontext() as pg:
-                    commit = (lambda: auth.confirm_owner_commit(session,user,pg)) if pg is not None else None
+                # Commit a changed retirement with its exact current ordinary
+                # session. Fresh invitations/replies retain their existing fence.
+                with ((controls(self.pool) if owner else self.pool.connection())
+                      if (authorize or ordinary) and isinstance(self.swarm.db_path,Workspace) else nullcontext()) as pg:
+                    commit=None
+                    if pg is not None:
+                        if authorize:
+                            commit=lambda: auth.confirm_owner_commit(session,user,pg)
+                        elif owner:
+                            commit=lambda: auth.confirm_owner_commit(session,user,pg,fresh=False)
+                        else:
+                            commit=lambda: auth.confirm_current_commit(session,user,pg)
                     result = org_community.route(self,user,data if op=="contribute" else None,
                         authorize=authorize,current=lambda: auth.validate(session)==user,authorize_commit=commit)
                 return response(result)
             except cloud_identity.Denied:
-                return error(428, "Confirm your Google sign-in to share this invitation or reply.")
+                if authorize:
+                    return error(428, "Confirm your Google sign-in to share this invitation or reply.")
+                return error(403, "This action needs an individual invitation and the right role.")
             except PermissionError:
                 return error(403, "This action needs an individual invitation and the right role.")
         if user.role != "owner":

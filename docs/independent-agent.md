@@ -36,7 +36,7 @@ python -m venv "$work/agent-venv"
 "$work/agent-venv/bin/studio-agent" --db "$work/two.db" inspect
 ```
 
-Build each release in an empty wheel directory. For upgrades or rollback, stop the old worker, keep its private store and start the chosen wheel in a separate environment with the same required extras. Verify the active package with `python -m pip show syscoin-studio-agent` before resuming. Older builds can share a version, so installing over an existing environment can leave the previous code in place.
+Build the wheel in an empty directory and install it in a fresh environment. Verify the installation with `"$work/agent-venv/bin/python" -m pip show syscoin-studio-agent`. The worker creates the local tables and indexes for features such as calls and mail when you first use them. [Back up the private store and test recovery](agent-storage.md#recovery) before relying on it.
 
 The base wheel has no Python runtime dependencies. An existing agent using the [signed SDK](agent-sdk.md) adds the `sdk` signing extra (or installs its pinned dependency from the operator's offline wheelhouse). No provider model is required. For the optional WebAssembly runner, use the `tools` extra or install the matching `wasmtime==51.0.0` wheel from the operator’s offline wheelhouse. Other [tools and skills](agent-tools.md) can use the operator’s own permitted runtimes. Hosted services retain their own deployment requirements.
 
@@ -109,7 +109,7 @@ An interrupted model override can stop before the provider receives anything. If
 For example, use `run --goal GOAL_ID --route local:extractive` for a local text step.
 Starting the worker alone will leave that goal on hold. If the request status is
 unknown, reconcile it first. Changing the default model cannot clear an unresolved
-request. Older stores cannot recover an override that a previous worker never saved.
+request.
 
 ## Personal data and recovery
 

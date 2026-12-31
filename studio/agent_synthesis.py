@@ -73,11 +73,15 @@ def _field(text):
     return re.fullmatch(LABEL, syntax(text)) is not None
 
 
-def cuts_key(text, start, reader=None):
-    """A prose delimiter needs a whole word. Field and row names need a whole identifier."""
+def _cuts_key(text, start, reader, identifiers):
     prose = reader and reader.get("fields") == [] and not reader.get("field_slot")
     part = r"\w" if prose else _PART
-    return 0 < start < len(text) and re.fullmatch(part + r"{2}", syntax(text, identifiers=True)[start-1:start+1]) is not None
+    return re.fullmatch(part + r"{2}", identifiers[start-1:start+1]) is not None
+
+
+def cuts_key(text, start, reader=None):
+    """A prose delimiter needs a whole word. Field and row names need a whole identifier."""
+    return 0 < start < len(text) and _cuts_key(text, start, reader, syntax(text, identifiers=True))
 
 
 def infix(text, i, c):
@@ -491,6 +495,7 @@ def _literal(text, token):
 def positions(reader, text):
     """Replay the executable's two seeks for every slice, in source coordinates."""
     ranges = []
+    identifiers = None
     for tokens in (*reader.get("forms", ()), *reader.get("opaque", ())):
         left, right = (_literal(text, t) for t in tokens)
         if left is None or right is None:
@@ -502,8 +507,11 @@ def positions(reader, text):
         hit = re.search(pattern, text)
         if not hit:
             return
-        if left and cuts_key(text, hit.start(), reader):
-            return
+        if left and 0 < hit.start() < len(text):
+            if identifiers is None:
+                identifiers = syntax(text, identifiers=True)
+            if _cuts_key(text, hit.start(), reader, identifiers):
+                return
         stop = text.find(right, hit.end()) if right else len(text)
         if stop <= hit.end():
             return

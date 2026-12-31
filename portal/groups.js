@@ -40,11 +40,12 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     return members.map(p=>({id:p.id,label:line(authoredDisplayName(p.name),marks.get(p.id))}));
   }
   function showPeople(message="",renew=expired(),members=namedPeople()){
-    const archived=!!group.status?.archived;
+    const archived=!!group.status?.archived,actions=new Map();
     const rows=members.map(p=>{
       const row=node("div","contact"),remove=node("button","sub","Remove");
       remove.type="button";remove.ariaLabel="Remove "+p.label;
       remove.onclick=()=>{if(remove.isConnected)savePerson(p);};
+      actions.set(p.id,remove);
       row.append(setMemberName(node("strong","copy"),p.label),remove);
       return row;
     });
@@ -54,6 +55,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     panel.querySelectorAll("input,button").forEach(el=>el.disabled=el!==copy&&el!==confirm&&(archived||renew));
     text("people-status",archived?"Restore the channel to add people.":
       renew?"Confirm with Google before changing access.":message);
+    return actions;
   }
   function openPeople(){
     if(!panel||!group||!allowed()||saving||editing())return;
@@ -177,8 +179,19 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     if(verified&&!confirmed)note="Membership changed again. Check the current list.";
     if(confirmed&&remove&&!saved)note=remove.label+" no longer has access to this channel.";
     if(saved&&!remove)note=saved.label+" added. Share the Studio link so they can sign in.";
-    showPeople(note,expired(),members);
-    handoff.finish(!confirm.hidden?confirm:saved&&!remove&&!copy.hidden?copy:person);
+    const present=remove&&members.find(p=>p.id===remove.id);
+    if(remove&&!confirmed&&(!verified||present)){
+      const target=remove.label;
+      note=(verified?"Membership changed again. ":status===409?"Membership changed. ":"Removal unconfirmed. ")+
+        (present?"Review "+target+" in the current list before removing access.":"The selected membership ("+target+") is no longer in the current list.");
+    }
+    const actions=showPeople(note,expired(),members);
+    // Read-back may keep the original removal target at a different row,
+    // or retire it altogether. Never return an uncertain removal to the
+    // unrelated Add person editor or another namesake's removal control.
+    const removal=remove&&!confirmed?actions.get(remove.id):null;
+    const recovery=remove&&!confirmed?(removal&&!removal.disabled?removal:$("people-status")):person;
+    handoff.finish(!confirm.hidden?confirm:saved&&!remove&&!copy.hidden?copy:recovery);
     updated();
   }
   // Follow an actual text field visit or edit immediately. A later Tab

@@ -1,15 +1,12 @@
 """The coordinator can read the team chat index without joining or delivering anything."""
-import json
 from unittest import TestCase
-from unittest.mock import Mock
 
-from studio import org_chat, org_chat_cleanup, org_lineage
+from studio import org_chat, org_chat_cleanup
 from studio import org_peer_dialogue as dialogue, org_personal, org_store as store
 from tests import historical_workspace_fixture as fixture
 
 
 PAIR = "pair:engineering:rpc"
-SUMMARY = "A second packaging check would help."
 PRIVATE = "Release planning is waiting on the build."
 ASK = "Which team needs another check?"
 
@@ -128,31 +125,25 @@ class CoordinatorRead(Workspace):
         with self.assertRaises(store.Conflict):
             self.read()
 
-
     def test_only_private_coordinator_work_can_request_a_page(self):
         f = self.f
-        with store.database(f.path) as db:
-            def attempt(actor,query="@conversations",**extra):
-                who = store.member(db,actor)
-                inputs = org_lineage.Inputs()
-                context = dict(you={"id":actor},**extra)
-                dialogue.offer(db,who,context,inputs,f.now)
-                return dialogue.lookup(db,who,query,context,inputs,f.now)
+        with store.database(f.path,write=True) as db:
+            who=store.member(db,"coordinator")
+            event=store.event(db,f.now,"owner","message","Question",ASK,peer="coordinator",notify=True)
+            msg=dict(id=event,sender="owner",kind="message",body=ASK)
+            context=dict(you={"id":"coordinator"},messages=[msg])
+            self.assertEqual(dialogue._scope(db,who,context,f.now),"owner")
             for key in ("group_request","decision_request","team_result","group_review","public",
                         "open_checks","huddle","voice_request","voice_followup","coaching_request",
                         "team_check","calendar_changes","quality_inbox","simulation","reading_project"):
                 with self.subTest(key=key):
-                    self.assertEqual(attempt("coordinator",**{key:{"source":"Studio call"}}),{})
+                    self.assertIsNone(dialogue._scope(db,who,{**context,key:{"source":"Studio call"}},f.now))
+            for invalid in (None,dict(you=context["you"]),dict(context,messages=[dict(msg,id=3832)])):
+                self.assertIsNone(dialogue._scope(db,who,invalid,f.now))
             for actor in ("engineering","rpc"):
-                self.assertEqual(attempt(actor),{})
-            for query in ("@conversations:dm:rpc","@conversations:pair:owner:rpc","@conversations:group:0"):
-                self.assertEqual(attempt("coordinator",query),{})
-            self.assertEqual(attempt("coordinator",messages=[dict(id=3832,sender="owner",kind="message",body=ASK)]),
-                             {})
-            who=store.member(db,"coordinator")
-            self.assertEqual(dialogue.lookup(db,who,"@conversations",None,org_lineage.Inputs(),f.now),{})
-            self.assertEqual(dialogue.lookup(db,who,"@conversations",{"you":{"id":"coordinator"}},org_lineage.Inputs(),f.now),{})
-            page = attempt("coordinator","@conversations:before:"+str(self.post))["conversations"]
+                with self.assertRaises(store.Conflict):
+                    dialogue.read(db,actor,f.now,dict(action="conversations"))
+            page=dialogue.read(db,"coordinator",f.now,dict(action="conversations",before=self.post))
             self.assertEqual([r["id"] for r in page["items"]],[self.msg])
 
     def test_live_queued_question_is_not_a_private_management_request(self):
@@ -162,11 +153,7 @@ class CoordinatorRead(Workspace):
             event = store.event(db,f.now,"owner","message","Owner question",ASK,peer="coordinator",notify=True)
             ctx = dict(you={"id":"coordinator"},
                        messages=[dict(id=event,sender="owner",kind="message",body=ASK)])
-            def request():
-                inputs = org_lineage.Inputs()
-                who = store.member(db,"coordinator")
-                dialogue.offer(db,who,ctx,inputs,f.now)
-                return dialogue.lookup(db,who,"@conversations",ctx,inputs,f.now)
-            self.assertIn("conversations",request())
+            who=store.member(db,"coordinator")
+            self.assertEqual(dialogue._scope(db,who,ctx,f.now),"owner")
             org_meet_chat.queue(db,f.now,"coordinator",event,"a"*20)
-            self.assertEqual(request(),{})
+            self.assertIsNone(dialogue._scope(db,who,ctx,f.now))

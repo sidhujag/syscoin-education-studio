@@ -63216,6 +63216,49 @@ test("Profile standing · held exact reviewed task "+width+" "+mode,async t=>{
  assert.deepEqual(posts,[]);
 });
 
+// A pointer page turn hides the pager. A keyboard reader can still scroll
+// the document without ever focusing the title or another control.
+for(const width of [320,1180])for(const key of ["Home","Shift+Space","Space"])
+test("Work project page · pointer then document "+key+" "+width,async t=>{
+ const {p,items,data,handlers,posts,reads}=await passiveCurrentBriefing(t,width);
+ await p.setViewportSize({width,height:280});
+ const first={...data,more_projects:true},second={...data,items:[{...items[0],id:99,title:"Older fictional project"}],more_projects:false};
+ const gate=Promise.withResolvers(),started=Promise.withResolvers(),requests=[];
+ t.after(()=>gate.resolve(second));
+ handlers.briefing=(_,before,job,q)=>{
+  const page=Number(q.get("project_page")||1);requests.push(page);
+  if(page===1)return first;
+  started.resolve();return gate.promise;
+ };
+ await passiveBriefingTick(p);
+ const more=p.locator("#show-more");await more.getByText("More projects",{exact:true}).waitFor();requests.length=0;
+ await more.click();await started.promise;await more.waitFor({state:"hidden"});
+ const position=()=>p.evaluate(()=>{
+  const r=document.getElementById("work-back").getBoundingClientRect();
+  return {body:document.activeElement===document.body,y:scrollY,back:r.top>=0&&r.bottom<=innerHeight};
+ });
+ await p.waitForFunction(()=>document.activeElement===document.body&&scrollY>40,null,{polling:20});
+ if(key==="Space")await p.evaluate(()=>scrollTo({top:0,behavior:"instant"}));
+ await p.evaluate(combo=>{
+  const from=scrollY,dir=combo==="Space"?1:-1;
+  let pressed=false;window.workPageScrolled=false;
+  document.addEventListener("keydown",e=>{
+   if(e.isTrusted&&e.target===document.body&&e.key===(combo==="Home"?"Home":" ")&&e.shiftKey===(combo==="Shift+Space"))pressed=true;
+  },true);
+  document.addEventListener("scrollend",e=>{
+   if(e.isTrusted&&e.target===document&&pressed&&(scrollY-from)*dir>30)window.workPageScrolled=true;
+  },true);
+ },key);
+ await p.keyboard.press(key);
+ await p.waitForFunction(()=>window.workPageScrolled,null,{polling:20});
+ const before=await position();assert.ok(before.body,JSON.stringify(before));
+ if(key==="Home")assert.ok(before.back&&before.y<=1,JSON.stringify(before));
+ gate.resolve(second);await p.locator('#initiatives [data-key="Project-99"]').waitFor();await p.clock.runFor(160);
+ const after=await position();assert.ok(after.body&&Math.abs(after.y-before.y)<=1,JSON.stringify({before,after}));
+ if(key==="Home")assert.ok(after.back,JSON.stringify(after));
+ assert.deepEqual(requests,[2]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const retry of [false,true])
 test("Work project page · pointer then newer keyboard choice "+width+(retry?" retry":" first read"),async t=>{
  const {p,items,data,handlers,posts}=await passiveCurrentBriefing(t,width);

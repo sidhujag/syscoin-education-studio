@@ -49,6 +49,7 @@ async function mount(t,width=390,height=844,guest=false,controlledClock=false,ti
       assert.ok(!guest);
       const key=u.get("item")||u.get("search");
       calls.push({action:"knowledge",key});
+      if(state.knowledgeRead)await state.knowledgeRead(key);
       const row=rows.find(r=>r.reference===key);
       if(!row)return {item:null};
       const item={...row,key,kind:row.kind==="solution"?"note":row.kind,body:"Current text for "+key,
@@ -2743,4 +2744,64 @@ for(const [width,scale] of [[320,2],[568,2],[1180,1]])test("Find tools and skill
  const ordinary=await pick("Release checklist").locator("strong").evaluate(e=>({height:e.getBoundingClientRect().height,line:parseFloat(getComputedStyle(e).lineHeight)}));
  assert.ok(ordinary.height<=2*ordinary.line+.5);
  assert.ok(calls.every(c=>["catalog","discover"].includes(c.action)));assert.equal(calls.filter(c=>c.action==="discover").length,1);
+});
+
+// An unrelated app catalog revision rechecks the settled public reference.
+// Current header navigation and the newer external chat draft are not that
+// source read; neither should surrender its exact focus to the heading.
+for(const width of [320,1180])for(const mode of ["Back","Close Apps","Expand app","retired","newer during read"])
+test("Find settled reference passive revision · "+width+" "+mode,async t=>{
+ const {p,panel,directory,find,pick,button,state,rows,calls}=await mount(t,width,640,false,true,15000);
+ await directory();await find();
+ const result=pick("Release timing"),reading=panel.getByText("Current text for knowledge:4",{exact:true});
+ await result.press("Enter");await reading.waitFor();
+ const heading=panel.locator(".ap-heading"),initial=button(["retired","newer during read"].includes(mode)?"Back":mode);
+ // Native Tab or Shift+Tab from the focused heading visits the exact
+ // current header action without activating Back, Close or Expand.
+ assert.ok(await heading.evaluate(e=>e===document.activeElement));
+ if(["Back","retired","newer during read"].includes(mode))await p.keyboard.press("Shift+Tab");
+ else for(let i=0;i<3&&!await initial.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ const geometry=loc=>loc.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect();
+   return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:g?.full,
+     hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),key:e.dataset.panelControl??null};
+ });
+ const prior=await geometry(initial);assert.ok(prior.focus&&prior.keyboard&&prior.full&&prior.hit,JSON.stringify(prior));
+ const old=await initial.elementHandle(),held=Promise.withResolvers(),started=Promise.withResolvers();
+ t.after(()=>held.resolve());state.knowledgeRead=key=>{if(key==="knowledge:4"){started.resolve();return held.promise;}};
+ const count=calls.filter(c=>c.action==="knowledge").length;
+ state.appRevision++;const tick=p.clock.fastForward(16000);await started.promise;
+ const during=await geometry(initial);
+ let owner=initial;
+ if(mode==="newer during read"){owner=button("Close Apps");await owner.focus();assert.ok((await geometry(owner)).focus);}
+ if(mode==="retired")rows.splice(rows.findIndex(row=>row.reference==="knowledge:4"),1);
+ held.resolve();await tick;
+ if(mode==="retired"){await panel.getByText(/changed or is no longer available/).waitFor();assert.equal(await reading.count(),0);}
+ else await reading.waitFor();
+ await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ const after=await geometry(owner),retired=await old.evaluate(e=>!e.isConnected);
+ console.log("FIND_SETTLED_REFERENCE_HEADER",JSON.stringify({width,mode,prior,during,after,retired}));
+ assert.ok(retired&&during.focus&&during.keyboard&&during.full&&during.hit&&after.focus&&after.full&&after.hit,JSON.stringify({prior,during,after,retired}));
+ assert.equal(calls.filter(c=>c.action==="knowledge").length,count+1);
+ assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
+});
+
+test("Find settled reference passive revision · newer docked draft remains focused",async t=>{
+ const {p,panel,find,pick,state,calls}=await mount(t,1320,856,false,true,15000);
+ await p.locator('#branches [data-member="sam"]').click();await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();
+ await find();await pick("Release timing").press("Enter");
+ const reading=panel.getByText("Current text for knowledge:4",{exact:true});await reading.waitFor();
+ const draft=p.locator("#draft");await draft.fill("Keep this exact fictional draft.");await draft.focus();
+ await draft.evaluate(e=>e.setSelectionRange(2,8,"backward"));
+ const stateOf=()=>draft.evaluate(e=>({focus:e===document.activeElement,value:e.value,start:e.selectionStart,end:e.selectionEnd,direction:e.selectionDirection}));
+ const before=await stateOf();assert.ok(before.focus);
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve());
+ state.knowledgeRead=key=>{if(key==="knowledge:4"){started.resolve();return held.promise;}};
+ const count=calls.filter(c=>c.action==="knowledge").length;
+ state.appRevision++;const tick=p.clock.fastForward(16000);await started.promise;
+ const during=await stateOf();held.resolve();await tick;await reading.waitFor();
+ await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ const after=await stateOf();console.log("FIND_SETTLED_REFERENCE_DRAFT",JSON.stringify({before,during,after}));
+ assert.deepEqual(during,before);assert.deepEqual(after,before);
+ assert.equal(calls.filter(c=>c.action==="knowledge").length,count+1);assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
 });

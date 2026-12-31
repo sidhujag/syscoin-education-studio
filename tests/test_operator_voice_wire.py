@@ -21,6 +21,7 @@ from tests.meet_fixtures import event
 
 HOST = "127.0.0.1"
 LOG = "provider.txt"
+CONTEXT_LOG = "provider-context.jsonl"
 SESSION = "synthetic_session"
 
 
@@ -46,6 +47,9 @@ class _Live:
     async def send(self, packet):
         kind = packet["type"]
         _record(kind)
+        if kind == "session.thinking.append":
+            with open(CONTEXT_LOG,"a",encoding="utf8") as output:
+                print(json.dumps(packet),file=output)
         if kind == "session.start":
             await self.events.put(Event(type="session.started",session=Event(id=SESSION,model=cloud_voice.MODEL)))
         elif kind == "session.close":
@@ -110,7 +114,11 @@ class Wire(TestCase):
         self.enterContext(patch.object(socket.socket,"connect",loopback))
         self.enterContext(patch.object(socket,"getaddrinfo",numeric))
         self.f = f = test.f
-        self.env = dict(PYTHONPATH=os.pathsep.join(str(Path(p).absolute()) for p in sys.path if p),
+        # The isolated qualifier loads unittest with python -c, where
+        # sys.path[0] is empty. Child cwd is a private actor directory.
+        source=str(Path(__file__).resolve().parents[1])
+        self.env = dict(PYTHONPATH=os.pathsep.join(dict.fromkeys([source,*(
+                            str(Path(p).absolute()) for p in sys.path if p)])),
                         PYTHONNOUSERSITE="1",HOME=str(f.root),AGENT_KEY=b64encode(f.key).decode(),
                         AGENT_DATA_DIR=str(f.personal),FIXTURE_NOW=str(self.now),FIXTURE_MODEL=pool.MODEL.split(":")[1],
                         AGENT_MODEL_POOLS=pool.config(),**dict(zip(pool.NAMES,pool.VALUES)))
@@ -234,9 +242,19 @@ class Wire(TestCase):
         service = self.test.service
         actor = "coordinator"
         invite = event(actor,self.now)
+        # Another local task is already running. Its objective is private
+        # reasoning context only, not a message to the Meet or its host.
+        objective="Finish the fictional private compatibility check."
+        private_brief="Fictional private detailed work input."
+        lease="synthetic-wire-private-lease"
+        goal=self.f.agent.goal(objective,text=private_brief)
+        with self.f.agent.store(write=True) as db:
+            db.execute("UPDATE goals SET lease=?,deadline=? WHERE id=?",(lease,self.now+300,goal))
         with self.f.db() as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
                 VALUES(%s,'email','agentmail',%s,%s,'fixture',%s)""",(actor,actor,invite.address,self.now))
+        from tests.meet_fixtures import choose_join
+        choose_join(service, invite)
         cloud_voice.reserve(service,actor,invite.ticket,room=invite.room,expiry=invite.end,invitation=invite)
         cloud_meet._name(service,invite)
         cloud_meet._bot(service,invite.ticket,"bot_synthetic")
@@ -253,7 +271,20 @@ class Wire(TestCase):
                     await stream.send(dict(type="session.close"))
                     terminal = await stream.recv()
                     self.assertEqual((terminal.type,terminal.usage.seconds),("session.closed",9))
-        self.assertEqual(self.sent,["session.start","session.close"])
+        self.assertEqual(self.sent,["session.start","session.thinking.append","session.close"])
+        packet,=[json.loads(line) for line in (self.f.root/CONTEXT_LOG).read_text().splitlines()]
+        self.assertEqual(set(packet),{"type","delegation_id","event_id","content"})
+        self.assertEqual(packet["type"],"session.thinking.append")
+        self.assertIsNone(packet["delegation_id"])
+        self.assertRegex(packet["event_id"],r"^hint-[0-9a-f]{32}$")
+        prefix="\nCurrent own local activity: "
+        self.assertTrue(packet["content"].startswith(prefix))
+        self.assertEqual(json.loads(packet["content"][len(prefix):]),
+            dict(source="actor_local_activity",status="working",active_objectives=[dict(text=objective)]))
+        for value in (private_brief,lease,self.test.secret):
+            self.assertNotIn(value,repr(packet))
+        for value in (objective,private_brief,lease,"Current own local activity"):
+            self.assertNotIn(value,repr(self.frames))
         with self.f.agent.store() as db:
             self.assertEqual(tuple(db.execute("SELECT seconds,final FROM agent_live_calls").fetchone()),(9,1))
 

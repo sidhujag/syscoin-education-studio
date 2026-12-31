@@ -285,6 +285,17 @@ class Linked(IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.cleanup,task)
         return task
 
+    async def choose_offers(self,*actors):
+        from studio import org_attendance
+        def offered():
+            with self.f.db() as db:
+                return all((v:=org_attendance.view(db,a,self.f.now)) and v["state"]=="offered" for a in actors)
+        await self.wait(offered)
+        with self.f.db(True) as db:
+            for actor in actors:
+                v=org_attendance.view(db,actor,self.f.now)
+                self.assertTrue(org_attendance.request(db,actor,self.f.now,v["reference"],"join")["accepted"])
+
     async def cleanup(self,task):
         self.stop.set()
         await asyncio.wait_for(asyncio.gather(task,return_exceptions=True),3)
@@ -324,6 +335,7 @@ class Linked(IsolatedAsyncioTestCase):
 
     async def test_stopped_team_capacity_and_vacancy(self):
         task=await self.worker()
+        await self.choose_offers(self.member,self.other)
         await self.wait(lambda:len(self.calls)==1)
         with self.f.db() as db:
             self.assertFalse(db.execute("SELECT enabled FROM org_control").fetchone()[0])
@@ -372,6 +384,7 @@ class Linked(IsolatedAsyncioTestCase):
             return row.copy()
         self.api=participant
         await self.worker()
+        await self.choose_offers(self.member,self.other,self.third)
         await self.wait(lambda:len(bots)==2)
         await self.wait(lambda:self.session.get.call_count>=3)
         self.assertEqual(len(checks),1)
@@ -404,6 +417,7 @@ class Linked(IsolatedAsyncioTestCase):
             return api(path,body)
         self.api=occupied
         await self.worker()
+        await self.choose_offers(self.member,self.other)
         await self.wait(lambda:len(polls)>=3)
         self.page["items"]=[]
         await self.wait(lambda:self.session.get.call_count>=polls[-1]+3)
@@ -430,6 +444,7 @@ class Linked(IsolatedAsyncioTestCase):
 
     async def test_revocation_during_lobby_leaves(self):
         task=await self.worker()
+        await self.choose_offers(self.member,self.other)
         await self.wait(lambda:len(self.calls)==1)
         self.grant="revision-2"
         with self.assertRaisesRegex(link._Unavailable,"stopped"):
@@ -446,6 +461,7 @@ class Linked(IsolatedAsyncioTestCase):
             return result
         with patch.object(cloud_meet.cloud_voice,"reserve",changed):
             task=await self.worker()
+            await self.choose_offers(self.member,self.other)
             with self.assertRaisesRegex(link._Unavailable,"stopped"):
                 await task
         self.assertFalse(self.calls)
@@ -454,6 +470,7 @@ class Linked(IsolatedAsyncioTestCase):
 
     async def test_loss_of_lease_cancels_pending_visit(self):
         task=await self.worker()
+        await self.choose_offers(self.member,self.other)
         await self.wait(lambda:len(self.calls)==1)
         self.lease.set()
         with self.assertRaisesRegex(link._Unavailable,"transport"):
@@ -479,14 +496,18 @@ class Linked(IsolatedAsyncioTestCase):
 
     async def test_damaged_participant_api_fails_before_reservation(self):
         self.api=Mock(return_value={"next":"unexpected"})
+        task=await self.worker()
+        # This health check is part of an actual requested admission, not
+        # merely an invitation. Exercise the actor's explicit current choice.
+        await self.choose_offers(self.member,self.other)
         with self.assertRaisesRegex(link._Unavailable,"participant"):
-            await self.linked()
+            await task
         self.assertTrue(self.api.call_count)
         self.assertTrue(all(args[0].startswith("?") for args,_ in self.api.call_args_list))
         with self.f.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_attendance WHERE state<>'ready'").fetchone())
 
-    async def test_owner_leave_during_last_host_check(self):
+    async def test_actor_leave_during_last_host_check(self):
         from studio import org_attendance
         self.page["items"]=[self.event()]
         requested=threading.Event()
@@ -496,11 +517,13 @@ class Linked(IsolatedAsyncioTestCase):
                 if org_attendance.installed(db):
                     row=db.execute("SELECT ticket FROM org_attendance WHERE state='active'").fetchone()
                     if row:
-                        org_attendance.leaving(db,row[0],self.f.now)
+                        visit=org_attendance.view(db,self.member,self.f.now)
+                        self.assertTrue(org_attendance.request(db,self.member,self.f.now,visit["reference"],"leave")["accepted"])
                         requested.set()
             return binding()
         self.current=current
         task=await self.worker()
+        await self.choose_offers(self.member)
         await self.wait(requested.is_set)
         await self.wait(lambda: len(self.status)>=2)
         self.stop.set()
@@ -515,8 +538,10 @@ class Linked(IsolatedAsyncioTestCase):
             await self.wait(lambda:len(self.calls)==1)
             raise link._Unavailable("transport")
         with patch.object(link,"_keepalive",lost):
+            task=await self.worker()
+            await self.choose_offers(self.member,self.other)
             with self.assertRaisesRegex(link._Unavailable,"transport"):
-                await self.linked()
+                await task
         self.assertEqual(self.leaves,["/bot_1/leave"])
 
     async def test_service_stop_releases_the_lease_and_marks_offline(self):
@@ -532,6 +557,7 @@ class Linked(IsolatedAsyncioTestCase):
         with patch.object(link,"_host",host):
             task=asyncio.create_task(link.run(self.service,self.stop,self.current,self.observe))
             try:
+                await self.choose_offers(self.member,self.other)
                 await self.wait(lambda:self.calls and ("revision-1","connected") in self.status)
             finally:
                 self.stop.set()

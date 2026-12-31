@@ -14,8 +14,61 @@ CONTINUATION = ("The working context is full. In your private reflection, summar
                 "Use only what you actually saw. Leave it empty if nothing needs carrying forward.")
 
 
+SELF_GUIDANCE = ("Your source-labelled private observations, work, notes and reflections form one history. "
+                 "You manage it and reminders; Studio coordinates signed shared resources.")
+
+
 PRIVATE=("work","reflection")
 SHARED=("studio_chat","studio_callbacks")
+
+
+def self_status(db,actor,now,goal=""):
+    """The actor's current local activity, not a new task or memory store."""
+    from . import agent_activity
+    from .agent_recall import _safe
+    person=db.execute("SELECT actor,paused FROM person").fetchone()
+    if not person or person["actor"]!=actor:
+        return None
+    state=agent_activity.local_status(db,actor,now)
+    status=dict(source="actor_local_activity",status=state)
+    if state=="working":
+        # A new active task may not yet have authored history. Read only
+        # existing local work leases, not queued tasks, briefs or arguments.
+        # The current ordinary work already has its own objective in input.
+        rows=list(db.execute("""SELECT g.objective FROM goals g WHERE g.id!=? AND g.lease!=''
+            AND g.deadline>? AND g.state NOT IN ('completed','failed')
+            AND EXISTS (SELECT 1 FROM originated o WHERE o.goal=g.id)
+            ORDER BY g.deadline DESC,g.id LIMIT 4""",(goal,now)))
+        entries=[]
+        for index,row in enumerate(rows[:3]):
+            value=row["objective"]
+            if _safe("observation",value):
+                if len(value.encode())<=512:
+                    entries.append((index,dict(text=value)))
+                elif excerpt:=_excerpt(value):
+                    entries.append((index,dict(text=excerpt,excerpt=True)))
+        packed,_=pack(entries,budget=1200)
+        if packed:
+            status["active_objectives"]=[body for _,body in packed]
+        if len(packed)<len(rows):
+            status["more_active_work"]=True
+    return status
+
+
+def _activity_text(status):
+    return ("\nCurrent own local activity: "+encode(status)) if status else ""
+
+
+def self_status_text(db,actor,now,goal=""):
+    return _activity_text(self_status(db,actor,now,goal))
+
+
+IDLE_ACTIVITY=_activity_text(dict(source="actor_local_activity",status="idle"))
+
+
+def activity_change(current,previous=IDLE_ACTIVITY):
+    """A fresh context has no active work. Ongoing sessions still see work ending."""
+    return current if current!=previous else ""
 
 
 def excerpted(rows):
@@ -44,7 +97,7 @@ class LocalPin(NamedTuple):
 def source(ident):
     # Work uses the existing opaque goal ID. All other automatic entries
     # use a qualified source prefix.
-    return "work" if ident.startswith("model:") else ident.partition(":")[0] if ":" in ident else "work"
+    return "work" if ident.startswith(("model:", "effect:")) else ident.partition(":")[0] if ":" in ident else "work"
 
 
 def families(pins):

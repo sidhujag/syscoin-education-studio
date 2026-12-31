@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from typing import NamedTuple
 
 from . import agent_arrival, agent_context, agent_model_pool, agent_store, client_dialogue, client_live, client_media, agent_call_memory
+from .client_json import contains_key as _contains_key
 
 MAX_PACKET = 2**20
 _CONTEXT_INTERVAL = 5
@@ -50,17 +51,6 @@ def _id(value):
 def _keys(grant):
     account = getattr(grant,"anam_account",None)
     return (grant.api_key,account.key) if account else (grant.api_key,)
-
-
-def _contains_key(value,keys):
-    """Check known local keys in decoded JSON names and values."""
-    if isinstance(value,str):
-        return any(key and key in value for key in keys)
-    if isinstance(value,dict):
-        return any(_contains_key(k,keys) or _contains_key(v,keys) for k,v in value.items())
-    if isinstance(value,list):
-        return any(_contains_key(v,keys) for v in value)
-    return False
 
 
 def _bounded(packet,key,limit=MAX_PACKET):
@@ -155,11 +145,20 @@ def _profile(grant,packet,meet,*,native=False):
             description="Recall your own source-labelled private observations and memories."+agent_recall.LOOKUP_GUIDE,
             parameters=agent_recall.SELECTION_SCHEMA)])
         names.add("local_recall")
+        from . import agent_notepad
+        # The same ordinary note and existing exact recall, never room tools.
+        from .agent_decisions import native_function
+        backend=dict(backend,tools=[*backend["tools"],native_function(agent_notepad.NAME,agent_notepad.GUIDE,{"text":dict(type="string")})])
+        names.add(agent_notepad.NAME)
         if meet:
             # Keep the public opening free of private history. After admission
             # only this actor's reasoning session can receive private context.
             backend=dict(backend,instructions=backend["instructions"]+
                 "\nYou are in a shared Meet conversation. "+client_dialogue.MEMORY_DISCRETION)
+    if reminder_tools:=getattr(grant,"reminder_tools",lambda:())():
+        # The timer belongs to the worker, never the Studio/Meet transport.
+        backend=dict(backend,tools=[*backend["tools"],*reminder_tools])
+        names.update(tool["name"] for tool in reminder_tools)
     if native:
         # Local approval, not an extra Studio-supplied tool. The model
         # chooses exact offered capabilities and any required inputs; neither
@@ -349,6 +348,7 @@ class _Relay:
         self._native_task=None
         self._native_call=None
         self.context_seen={}
+        self._self_status_seen=agent_context.IDLE_ACTIVITY
         self._chat_inputs=set()
         self._direct_tail=None
         self._context_tail=None
@@ -506,7 +506,7 @@ class _Relay:
                 _require(set(event)=={"type","item"})
                 item = event["item"]
                 call = _id(item["call_id"])
-                _require(call in self.pending and self.pending[call] not in ("studio_native","local_recall"))
+                _require(call in self.pending and self.pending[call] not in ("studio_native","local_recall","schedule_reminder","cancel_reminder","write_notepad"))
                 _result(item,self.pending.pop(call)=="view_screen")
                 self.ready.add(call)
                 _require(await asyncio.to_thread(self.grant.current))
@@ -1143,7 +1143,9 @@ class _Relay:
                             self._discard_tool(call)
                             continue
                 local_recall=(nested.get("type")=="response.output_item.done" and item["name"]=="local_recall")
-                if self.worker is not None or local_recall:
+                local_reminder=(nested.get("type")=="response.output_item.done" and
+                                item["name"] in ("schedule_reminder","cancel_reminder","write_notepad"))
+                if self.worker is not None or local_recall or local_reminder:
                     # Even on the Meet relay private recall is exclusively a
                     # provider-side tool, never a forwarded Meet function.
                     if nested.get("type")=="response.output_item.done":
@@ -1215,11 +1217,11 @@ class _Relay:
                                 # admitted source pins, so its raw prior result can be qualified.
                                 if send_current and self._can_deliver():
                                     self.remember_recall(call,value,result)
-                        elif await self._while_open(self._send_tool(self.live.send,event,call,check_voice=local_recall)) is False:
+                        elif await self._while_open(self._send_tool(self.live.send,event,call,check_voice=local_recall or local_reminder)) is False:
                             continue
                         if self._can_deliver():
                             await self._while_open(self._send_tool(self.live.send,dict(type="response.create"),call,
-                                                                   check_voice=local_recall))
+                                                                   check_voice=local_recall or local_reminder))
                     continue  # Tool args/results/response events stay worker-local.
                 data["event"] = nested
             elif self.draining:
@@ -1406,11 +1408,12 @@ class _Relay:
         if not self._can_deliver() or not self._current():
             raise ValueError("Check the current call authority.")
         select=getattr(self.grant,"turn_reminders",None)
+        own=getattr(self.grant,"self_status",None)
         personal=select(query,prior) if query and select else None
         if not context and not ids and not personal:
             def admit_empty():
                 _require(self._current() and self._can_deliver())
-                return "",set()
+                return agent_context.activity_change(own()) if own else "",set()
             return "",set(),admit_empty
         # The provider's tool IDs are strings. The visit's event numbers
         # name messages still waiting for their first reasoning request.
@@ -1531,6 +1534,8 @@ class _Relay:
                     projection=None
                 if not self._current(self.grant.current,db) or not self._can_deliver():
                     raise ValueError("Check the current call authority.")
+                if own:
+                    accepted+=agent_context.activity_change(own(db))
                 return accepted,allowed,(allowed,view,tuple(selected),projection)
 
         accepted,allowed,initial=local()
@@ -1861,8 +1866,29 @@ class _Relay:
                 self._direct_tail=None
             await self._send_direct(event,ident,parts,stamp)
 
+    async def _refresh_self(self):
+        """Changed local status is ordinary private context, not a new voice turn."""
+        own=getattr(self.grant,"self_status",None)
+        if not own or getattr(self.grant,"media",None) or not self._can_deliver():
+            return
+        text=agent_context.activity_change(await asyncio.to_thread(own),self._self_status_seen)
+        if not text:
+            return
+        raw=text.encode()
+        # An ambiguous append is never retried; the next changed snapshot
+        # remains independent. No new source pin or provider response.
+        self._self_status_seen=text
+        while raw and self._can_deliver() and await asyncio.to_thread(self._current):
+            part=raw[:client_live.HINT_BYTES].decode(errors="ignore")
+            if await self.live.send(dict(type="session.thinking.append",delegation_id=None,
+                    event_id="hint-"+secrets.token_hex(16),content=part)) is False:
+                return
+            raw=raw[len(part.encode()):]
+
     async def refresh_context(self):
         await self._resume_direct()
+        with contextlib.suppress(ValueError,OSError,TypeError,KeyError):
+            await self._refresh_self()
         tail,self._context_tail=self._context_tail,None
         if not self._can_deliver() or not hasattr(self.grant,"live_context"):
             return
@@ -1979,8 +2005,11 @@ class _Relay:
     async def pump(self,receive):
         # The room transports audio. Only the worker's own reasoning
         # session receives the same bounded context as a direct call.
-        if "local_recall" in self.names:
+        if "local_recall" in self.names or (getattr(self.grant,"media",None) and hasattr(self.grant,"self_status")):
             await self.prime_context()
+        else:
+            with contextlib.suppress(ValueError,OSError,TypeError,KeyError):
+                await self._refresh_self()
         from .agent_live_command import _finish
         reader = asyncio.create_task(self.outgoing())
         writer = asyncio.create_task(self.incoming(receive))

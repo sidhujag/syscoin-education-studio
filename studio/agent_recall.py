@@ -195,6 +195,8 @@ def _iteration_receipt(db, goal, memo, *, learned=False, experience=False,step=N
             return
         value, usage = json.loads(checkpoint["value"]), json.loads(checkpoint["receipt"])
         proposal = json.loads(run["proposed"] or "null")
+        if isinstance(proposal,dict):
+            proposal.pop("own_effects",None)
         if (run["state"] != "completed" or run["kind"] != "ordinary" or run["scope"] != "private"
                 or run["delegate"] or run["check_id"] or run["plan_digest"] or run["payer"] != config["payer"]
                 or run["objective"] != client_expenses.objective_id(row["objective"])
@@ -393,6 +395,7 @@ def _work_response(db,current,work,row,value,usage,memo=None,*,_receipt_links=Fa
     proposal=json.loads(run["proposed"] or "null")
     if not isinstance(proposal,dict):
         return
+    proposal.pop("own_effects",None)  # Actor-local observed facts are not checkpoint arguments.
     action=proposal.get("action")
     authored=proposal.get("assistant_text")
     authored=authored if isinstance(authored,str) and authored.strip() else None
@@ -444,7 +447,7 @@ def _work_response(db,current,work,row,value,usage,memo=None,*,_receipt_links=Fa
 
 def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _receipt_links=None):
     """Project recorded work observations/responses, not another history store."""
-    from . import agent_memory, agent_public_scope, agent_tools, agent_outcomes
+    from . import agent_memory, agent_public_scope, agent_tools, agent_outcomes, agent_iterative, agent_studio_turn
     current=_actor(db)
     if agent and (agent.identity,agent.actor)!=(current.identity,current.actor):
         return
@@ -472,7 +475,7 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
         # Keep its original observation as the current work source instead.
         terminal=("NOT EXISTS (SELECT 1 FROM agent_iteration_context x WHERE x.goal=g.id AND x.step=g.step-1 AND x.retired=0)"
                   if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone() else "1")
-        where.extend([f"(g.state!='completed' OR (c.phase='tool' AND {terminal}) OR (c.phase IN ('iterate','decision') AND CASE WHEN json_valid(c.value) THEN (json_type(c.value,'$.assistant_text')='text' OR json_type(c.value,'$.task_update')='object') ELSE 0 END))",
+        where.extend([f"(g.state!='completed' OR (c.phase='tool' AND {terminal}) OR (c.phase='iterate_tool' AND c.step=g.step-1 AND {terminal}) OR (c.phase IN ('iterate','decision') AND CASE WHEN json_valid(c.value) THEN (json_type(c.value,'$.assistant_text')='text' OR json_type(c.value,'$.task_update')='object') ELSE 0 END))",
                       "c.rowid IN (SELECT rowid FROM checkpoints ORDER BY recorded DESC,rowid DESC LIMIT ?)"])
         args.append(recent)
     extra=" AND "+" AND ".join(where) if where else ""
@@ -499,7 +502,21 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
                 elif iteration:=_iteration(db,goal,experience=True,withdrawal_links=_receipt_links is not None):
                     work=iteration[0]
             goals[cache]=work
-        if not (work:=goals[cache]):
+        work=goals[cache]
+        attention_work=False
+        if not work and row["phase"]=="iterate_tool":
+            # A local-attention goal is not an ordinary work answer. Its
+            # committed signed action can still be the actor's own experience.
+            try:
+                saved=agent_iterative.policy(db,goal)
+                config=json.loads(saved["config"]) if saved else {}
+            except (KeyError,ValueError,TypeError):
+                continue
+            if config.get("identity")==current.identity and config.get("local_attention"):
+                work=db.execute("""SELECT g.* FROM goals g JOIN originated o ON o.goal=g.id
+                    WHERE g.id=? AND g.context='private' AND g.memories='[]'""",(goal,)).fetchone()
+                attention_work=bool(work)
+        if not work:
             continue
         public=agent_public_scope.history(db,goal)
         if public and public["begin"]<=step and (public["end"] is None or step<=public["end"]):
@@ -528,6 +545,31 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
                         audience="agent_private",who="self",origin="internal",source_kind=kind,goal=goal,step=step,**source_meta)
                 continue
             choice=json.loads(row["choice"])
+            if row["phase"]=="iterate_tool" and "studio" in usage:
+                saved=agent_iterative.policy(db,goal)
+                config=json.loads(saved["config"])
+                request=agent_store.digest([current.identity,goal,step])
+                if config.get("identity")!=current.identity or usage.get("studio")!=request:
+                    continue
+                original=agent_studio_turn.load(db,goal,request)
+                if not original or original["route"]!=saved["route"]:
+                    continue
+                actual,proof,record=agent_studio_turn.expected(db,goal,request,config)
+                if (actual!=value or proof!=usage or
+                        choice.get("tool_plan")!=dict(studio=record["kind"],pin=agent_store.digest(record["plan"]))):
+                    continue
+                # Same bounded local projection the original decision receives.
+                # Do not expose the saved action plan or private arguments.
+                visible,=agent_studio_turn.projection([record])
+                result=agent_store.encode(visible["result"])
+                name="Studio "+record["kind"]
+                if _safe(key,work["objective"],name,result):
+                    yield key,"work",row["recorded"],row["rowid"],(work["objective"],name,result),dict(
+                        audience="agent_private",tool=name,who=name,origin="internal",source_kind="tool_result",
+                        goal=goal,step=step,ok=actual["ok"])
+                continue
+            if attention_work:
+                continue
             pin=usage["tool"]
             request=agent_store.digest([current.identity,goal,step])
             planned=choice["tool"] if ordinary else choice["tool_plan"]["tool"]
@@ -604,6 +646,56 @@ def _model_observations(db,agent=None,*,only=None,recent=None,memo=None):
             continue
         yield ("model:"+row["request_id"],"work",row["started"],row["rowid"],
                (row["objective"],"",text),dict(audience="agent_private",source_kind="authored_text"))
+        count+=1
+        if recent is not None and count>=recent:
+            return
+
+
+def effect_observation_key(ident):
+    if isinstance(ident,str) and ident.startswith("effect:"):
+        request,sep,index=ident.removeprefix("effect:").rpartition(":")
+        if sep and model_observation_key("model:"+request) and re.fullmatch(r"0|[1-9][0-9]{0,9}",index):
+            return request,int(index)
+
+
+def _local_effect_observations(db,agent=None,*,only=None,recent=None,memo=None):
+    """Actual local function outcomes, never provider prose or a proposed effect."""
+    from . import agent_memory, agent_local_effects
+    current=_actor(db)
+    if agent and (agent.actor,agent.identity)!=(current.actor,current.identity):
+        return
+    if recent is not None and not agent_memory.settings(db):
+        return
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_model_runs'").fetchone():
+        return
+    args=[current.actor]
+    where="actor=? AND scope='private' AND kind IN ('ordinary','live') AND json_type(proposed,'$.own_effects')='array'"
+    if only is not None:
+        keys={key[0] for ident in only if (key:=effect_observation_key(ident))}
+        if not keys:
+            return
+        where+=" AND request_id IN (SELECT value FROM json_each(?))"
+        args.append(agent_store.encode(sorted(keys)))
+    sql=("SELECT r.rowid,r.request_id,j.key AS ordinal,j.value AS effect FROM agent_model_runs r "
+         "JOIN json_each(r.proposed,'$.own_effects') j WHERE "+where)
+    if recent is not None:
+        sql+=" ORDER BY json_extract(j.value,'$.at') DESC,r.rowid DESC,j.key DESC"
+    count=0
+    for row in db.execute(sql,args):
+        ident=f'effect:{row["request_id"]}:{row["ordinal"]}'
+        if only is not None and ident not in only:
+            continue
+        item=json.loads(row["effect"])
+        if (not isinstance(item,dict) or item.get("source") not in agent_local_effects.SOURCES
+                or type(item.get("at")) is not int or not isinstance(item.get("origins"),dict)
+                or not isinstance(item.get("name"),str) or not isinstance(item.get("result"),dict)):
+            continue
+        result=agent_store.encode(item["result"])
+        origins={k:v for k,v in item["origins"].items() if k not in ("parents","recent")}
+        if not _safe(row["request_id"],item["name"],result) or not agent_memory._valid(db,origins,memo):
+            continue
+        yield ident,"work",item["at"],row["rowid"],(item["source"],item["name"],result),dict(
+            audience="agent_private",source_kind="tool_result",tool=item["name"],who=item["name"],origin="internal",ok=True)
         count+=1
         if recent is not None and count>=recent:
             return
@@ -724,6 +816,7 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
 
     yield from _work_observations(db,agent,only=only,memo=memo)
     yield from _model_observations(db,agent,only=only,memo=memo)
+    yield from _local_effect_observations(db,agent,only=only,memo=memo)
     if local is None:
         return
     assignment = ("EXISTS (SELECT 1 FROM agent_goal_loops l WHERE l.goal=g.id "
@@ -1234,7 +1327,8 @@ def recent_work(db, agent=None, *, limit=4, authored=False, skipped=None):
     completed=_sources(db,"",limit,agent,include_observations=False,include_reflections=False,only=keys,current_work=True) if keys else ()
     observations=_work_observations(db,agent,recent=min(agent_history.MAX_REFERENCES,2*limit))
     model_text=_model_observations(db,agent,recent=min(agent_history.MAX_REFERENCES,2*limit))
-    for key,source,at,order,fields,meta in chain(completed,observations,model_text):
+    local_effects=_local_effect_observations(db,agent,recent=min(agent_history.MAX_REFERENCES,2*limit))
+    for key,source,at,order,fields,meta in chain(completed,observations,model_text,local_effects):
         if source != "work":
             continue
         record = _record(key, source, at, fields, meta)
@@ -1255,7 +1349,7 @@ def work_pin(db, ident, agent=None, memo=None, *, authored=False):
     """Recheck one answer under the same source rules, even outside the recent window."""
     if not isinstance(ident,str):
         return None
-    if model_observation_key(ident):
+    if model_observation_key(ident) or effect_observation_key(ident):
         from . import agent_memory
         current=_actor(db)
         if not agent_memory.settings(db) or agent and (agent.actor,agent.identity)!=(current.actor,current.identity):

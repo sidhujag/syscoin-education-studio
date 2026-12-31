@@ -48,3 +48,26 @@ def signed_workspace(case, *, child=False, worker=False):
         case.assertNotEqual(actor,"coordinator")
         case.assertTrue(agent_arrival.voice(member,team.exchange,enabled=True,worker=worker,meet=worker,approver=team.agent)["enabled"])
     return team,actor
+
+
+def choose_join(service, invite):
+    """Explicit actor decision for synthetic transport fixtures, not a poll.
+
+    The signed app path is tested separately. Register only this fixture's
+    verified synthetic invitation (do not cancel other actors' offers via a
+    singleton sync), then exercise the same exact domain decision.
+    """
+    import time
+    from studio import org_attendance, org_store as store
+    now = int(time.time())
+    with store.database(service.swarm.db_path, write=True) as db:
+        org_attendance._register(db, invite, now, service.config.deployment)
+        current = org_attendance.view(db, invite.actor, now)
+        row = org_attendance._row(db, invite.ticket)
+        assert row is not None and current is not None
+        assert current["reference"] == org_attendance._reference(row)
+        if current["state"] == "ready":
+            return
+        assert "join" in current["actions"], current
+        result = org_attendance.request(db, invite.actor, now, current["reference"], "join")
+        assert result["accepted"], result

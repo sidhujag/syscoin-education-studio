@@ -3,6 +3,40 @@ from contextlib import asynccontextmanager, contextmanager
 import json
 import re
 
+# Stable own-Meet contract used by both independent workers and the signed
+# Studio implementation. Knowing a descriptor confers no attendance right.
+MEET_APP_FIELDS=("studio.meet","Calendar and Meet","Check invitations, Meet attendance and voice permissions.")
+MEET_APP_REVISION="1"
+MEET_ATTENDANCE_FIELDS=("attend","My Meet attendance",
+    "Choose whether to join, reconnect or leave your exact current Meet. Joining may use paid voice.")
+MEET_ATTENDANCE_REVISION="1"
+MEET_ATTENDANCE_REQUIRED=("reference","intent")
+MEET_VISIT_FIELDS=("my_visit","My Meet invitation and visit",
+    "Check your own current invitation, choices and eligible speech references.")
+MEET_VISIT_REVISION="1"
+
+
+def meet_attendance_inputs():
+    return {"reference":{"type":"string","title":"Visit reference","minLength":20,"maxLength":20},
+            "intent":{"type":"string","title":"Action","enum":["join","rejoin","leave"]}}
+
+
+def meet_app_profile():
+    from . import agent_apps
+    return agent_apps.native_app_profile(*MEET_APP_FIELDS,revision=MEET_APP_REVISION)
+
+
+def meet_attendance_profile(scope=""):
+    from . import agent_apps
+    return agent_apps.native_tool_profile(*MEET_ATTENDANCE_FIELDS,inputs=meet_attendance_inputs(),
+        required=MEET_ATTENDANCE_REQUIRED,write=True,revision=MEET_ATTENDANCE_REVISION,scope=scope)
+
+
+def meet_visit_profile(scope=""):
+    from . import agent_apps
+    return agent_apps.native_tool_profile(*MEET_VISIT_FIELDS,inputs={},revision=MEET_VISIT_REVISION,scope=scope)
+
+
 MODEL = "gpt-live-1.2"
 # An authored caption has no receipt for the last sample. Keep it distinct
 # on the wire so an older consumer can only ignore an unsupported event.

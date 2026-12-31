@@ -13,16 +13,16 @@ def reflection_fields(kw):
     return kw["schema"]["properties"]["reflection"]["properties"]
 
 
-def native_fixture(result, kw):
+def native_fixture(result, kw, prompt=""):
     """Express old scenario inputs as actual native test calls, never product decoding."""
     from studio import agent_models
     functions=actual_functions(kw)
     if kw.get("instructions","").startswith("Reply naturally to the current sender"):
         from tests.native_mail_fixture import native_mail_fixture
         return native_mail_fixture(result,kw)
-    if kw.get("instructions","").startswith("Consider your own private observed events naturally"):
+    if "manage_observations" in functions:
         from tests.native_attention_fixture import native_attention_fixture
-        return native_attention_fixture(result,kw)
+        return native_attention_fixture(result,kw,prompt)
     if not functions or not isinstance(result,tuple) or not isinstance(result[0],str):
         return result
     raw,usage=result
@@ -107,7 +107,7 @@ def native_fixture(result, kw):
 
 class NativeMemoryFixture(MagicMock):
     def _execute_mock_call(self,*args,**kw):
-        return native_fixture(super()._execute_mock_call(*args,**kw),kw)
+        return native_fixture(super()._execute_mock_call(*args,**kw),kw,args[1] if len(args)>1 else kw.get("prompt",""))
 
 
 def wire_native(connection,result):
@@ -117,7 +117,12 @@ def wire_native(connection,result):
     funcs=tuple(t.get("function",t) for t in data.get("tools",()))
     instructions=data.get("instructions") or next(
         (m["content"] for m in data.get("messages",()) if m["role"]=="system"),"")
-    answer,_=native_fixture((json.dumps(result),(93,17)),dict(functions=funcs,instructions=instructions))
+    prompt=data.get("input") or next((m["content"] for m in reversed(data.get("messages",())) if m["role"]=="user"),"")
+    if isinstance(prompt,list):
+        prompt=next((m.get("content","") for m in reversed(prompt) if m.get("role")=="user"),"")
+    if isinstance(prompt,list):
+        prompt=next((p.get("text","") for p in prompt if p.get("type") in ("input_text","text")),"")
+    answer,_=native_fixture((json.dumps(result),(93,17)),dict(functions=funcs,instructions=instructions),prompt)
     return answer if isinstance(answer,agent_models.NativeTurn) else None
 
 

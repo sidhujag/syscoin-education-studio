@@ -7,6 +7,7 @@ import asyncio
 from contextlib import nullcontext
 from dataclasses import dataclass
 import json
+import sqlite3
 import os
 import re
 import secrets
@@ -189,6 +190,8 @@ class Grant:
     _connection: client_stream.Snapshot | None = None
     _anam: agent_anam_account.Account | None = None
     _media_json: str = ""
+    _reminder_generation: str = ""
+    _reminder_tools: tuple = ()
 
     @property
     def media(self):
@@ -325,6 +328,18 @@ class Grant:
             _require(db.execute("""UPDATE agent_account_sends SET until=max(until,?)
                 WHERE actor=? AND request_id=?""", (int(time.time()) + seconds + 1, self._agent.actor,
                                                     call["request"])).rowcount)
+
+    def self_status(self,db=None):
+        """The already approved private call's own current local work, never room data."""
+        from .agent_context import self_status_text
+        if self.context not in ("private","meet"):
+            return ""
+        with (self._agent.store() if db is None else nullcontext(db)) as db:
+            if not self.current(db):
+                return ""
+            text=self_status_text(db,self._agent.actor,int(time.time()))
+            _,keys=_source(db,self._agent,self._cfg)
+            return "" if any(key in text for key in (*keys,*((self._anam.key,) if self._anam else ()))) else text
 
     def live_context(self, query="",seen=None):
         """Fresh actor-owned context for an actual worker-owned reasoning turn."""
@@ -495,7 +510,73 @@ class Grant:
                 return bool(pin and pin==agent_context.recall_pin(db,self._agent,authority[1],item))
             return dict(value,items=[item for item in value["items"] if allowed(item)])
 
+    def reminder_tools(self):
+        return self._reminder_tools
+
+    def local_reminder(self,name,call_id,arguments):
+        from . import agent_reminders, agent_models
+        from .agent_studio_turn import read_current
+        if not self.current() or not read_current(self.observer_current,self.current):
+            return None
+        try:
+            with self._agent.store(write=True) as db:
+                if not self.current(db):
+                    return None
+                # The observer read retries only the original voice authority.
+                # Recheck the admitted local session and own standing here;
+                # neither the read nor the private effect advances a Studio serial.
+                call=_row(db,self.ticket)
+                if call["state"]!="open" or not call["session"]:
+                    return None
+                offered=next((tool for tool in self._reminder_tools if tool["name"]==name),None)
+                if not offered:
+                    return {"result":{"error":"Local reminder is unavailable."}}
+                normalized=agent_models.native_turn("",dict(id=call_id,name=name,arguments=arguments),(offered,)).call
+                args=normalized["arguments"]
+                _,keys=_source(db,self._agent,self._cfg)
+                from .client_json import contains_key
+                _require(not contains_key(args,(*keys,*((self._anam.key,) if self._anam else ()))))
+                receipt=call["request"]
+                result=agent_reminders.settle(db,self._agent.actor,self._reminder_generation,
+                    "live:"+digest([self.ticket,call_id]),receipt,call_id,name,args,
+                    now=int(time.time()),source="meet" if self.context=="meet" else "private_call",origins={})
+                return {"result":{k:v for k,v in result.items() if k!="reason"} if result else {"error":"Local reminder is unavailable or no longer pending."}}
+        except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
+            return {"result":{"error":"Choose a valid future local time or an exact pending reminder."}}
+
+    def local_notepad(self,call_id,arguments):
+        from . import agent_notepad, agent_models
+        from .agent_studio_turn import read_current
+        if not self.current() or not read_current(self.observer_current,self.current):
+            return None
+        try:
+            with self._agent.store(write=True) as db:
+                if not self.current(db) or not self.context_access(db=db):
+                    return None
+                call=_row(db,self.ticket)
+                if call["state"]!="open" or not call["session"]:
+                    return None
+                offered=agent_notepad.contract(db,self._agent.actor)
+                normalized=agent_models.native_turn("",dict(id=call_id,name=agent_notepad.NAME,arguments=arguments),offered).call
+                args=normalized["arguments"]
+                _,keys=_source(db,self._agent,self._cfg)
+                from .client_json import contains_key
+                _require(not contains_key(args,(*keys,*((self._anam.key,) if self._anam else ()))))
+                from . import agent_local_effects
+                at=int(time.time())
+                result=agent_notepad.write(db,self._agent.actor,args,now=at)
+                agent_local_effects.record(db,self._agent.actor,call["request"],call_id,
+                    agent_notepad.NAME,result,at=at,source="meet" if self.context=="meet" else "private_call",origins={})
+                return {"result":result}
+        except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
+            return {"result":{"error":"Choose a valid private working note within its size limit."}}
+
     def live_tool(self,name,call_id,arguments):
+        from . import agent_reminders, agent_notepad
+        if name==agent_notepad.NAME:
+            return self.local_notepad(call_id,arguments)
+        if name in agent_reminders.FUNCTIONS:
+            return self.local_reminder(name,call_id,arguments)
         if name=="local_recall":
             return self.local_recall(arguments)
         if not self.current():
@@ -648,9 +729,17 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
                        model,expires,state) VALUES(?,?,?,?,?,?,?,?,'ready')""",
                    (ticket, request, digest(record), digest(_seat(db, agent)), pin, channel,
                     media_id or client_live.MODEL, record["expires"]))
+        from . import agent_reminders
+        reminder_generation=""
+        reminder_tools=()
+        if approved:=agent_reminders.approval(db,agent.actor):
+            candidate=agent_reminders.contract(db,agent.actor,now,approved=approved,include_cancel=True)
+            if not any(secret in encode(candidate) for secret in (*keys,*((account.key,) if account else ()))):
+                reminder_generation,reminder_tools=approved[0],candidate
     return Grant(key, row["route"].partition(":")[2], instructions,
                  "private" if channel == "Studio call" else "meet", ticket, agent, parent, cfg, record,
-                 _connection=connection,_anam=account,_media_json=encode(media) if media else "")
+                 _connection=connection,_anam=account,_media_json=encode(media) if media else "",
+                 _reminder_generation=reminder_generation,_reminder_tools=reminder_tools)
 
 
 def _record(db, actor, call, now, *, refused=False):

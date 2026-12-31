@@ -49,6 +49,8 @@ _SCHEMA = (
     "CREATE INDEX IF NOT EXISTS agent_model_spend ON agent_model_runs(payer,started)",
     _WINDOW_INDEX,
     agent_usage.INDEX,
+    """CREATE INDEX IF NOT EXISTS agent_model_own_effects ON agent_model_runs(actor,started)
+       WHERE json_type(proposed,'$.own_effects')='array'""",
     """CREATE INDEX IF NOT EXISTS agent_model_own_text ON agent_model_runs(actor,scope,started)
        WHERE state='completed' AND text!='' AND json_type(proposed,'$.own_context')='object'
        AND coalesce(json_extract(proposed,'$.own_retired'),0)=0""",
@@ -738,7 +740,8 @@ def operation_proposal(proposal):
     if isinstance(proposal,dict):
         # Actor-local source lineage and archive settlement are not operation
         # arguments. Dispatch, replay and compaction use this same projection.
-        return {k:v for k,v in proposal.items() if k not in ("own_context","own_retired","mail_compacted","own_reply")}
+        public={k:v for k,v in proposal.items() if k not in ("own_context","own_retired","mail_compacted","own_reply","own_effects","own_pending_effect")}
+        return None if any(k in proposal for k in ("own_effects","own_pending_effect")) and not public else public
     return proposal
 
 
@@ -820,14 +823,19 @@ def _contract(tools, delegate):
     return ("Respond naturally. Use an offered function only to propose the actual named operation. Ordinary text alone proposes no operation. Nothing has been executed.",functions)
 
 
-def _guidance(db, actor, now, instructions, decision):
+def _guidance(db, actor, now, instructions, decision, *, own=False, goal=""):
+    from .agent_context import SELF_GUIDANCE
+    if own and not getattr(decision,"public_release",False):
+        from .agent_context import self_status_text
+        instructions+=self_status_text(db,actor,now,goal)
+        if decision is None or getattr(decision,"channel",False):
+            instructions+="\n"+SELF_GUIDANCE
     # Usage belongs only in private decisions, never in shared answers or tool inputs.
     if decision is None or getattr(decision, "channel", False) or getattr(decision, "public_release", False):
         return instructions, ()
     feedback, private_totals = agent_usage.feedback(db, actor, now)
-    return (instructions + "\nPrivate guidance. " + feedback +
-            " Inference costs money. Decide how much effort is useful given the stakes,"
-            " progress and cost. Keep these figures out of messages and tool arguments."), private_totals
+    return (instructions + "\n" + SELF_GUIDANCE + "\nPrivate guidance. " + feedback +
+            " Balance inference effort, stakes and cost. Keep figures private."), private_totals
 
 
 def _response_contract(schema, functions, frame, *, ordinary, native=False):
@@ -892,7 +900,7 @@ def _personal_contract(offer):
     return guide,None,offer.native_contract(),True
 
 
-def _private_response(db, prompt, instructions, schema, functions, frame, *, ordinary, personal, native):
+def _private_response(db, prompt, instructions, schema, functions, frame, *, ordinary, personal, native, reminders=()):
     # Profile-only/private draft decisions also permit an optional local
     # lesson independent of selecting an actual shared operation.
     if native and getattr(personal,"remember_own_text",False) and frame and not schema:
@@ -904,7 +912,7 @@ def _private_response(db, prompt, instructions, schema, functions, frame, *, ord
         advice,reflection=agent_reflection._contract(db,cards,frame.learning_scope,visible=visible)
         instructions+=advice
         schema={"properties":{"reflection":reflection}}
-    schema,functions=_response_contract(schema,functions,frame,ordinary=ordinary,native=native)
+    schema,functions=_response_contract(schema,(*functions,*reminders),frame,ordinary=ordinary,native=native)
     return instructions,schema,functions
 
 
@@ -915,9 +923,11 @@ def message_bound(db, actor, now, prompt, offer, frame, *, route, preview_count)
     instructions = _conversation(offer, instructions)
     prompt,instructions,schema,frame=agent_reflection.augment(
         db,now,prompt,instructions,schema,goal="",frame=frame,decision=offer,preview=True,route=route)
+    from . import agent_reminders, agent_notepad
+    reminders=(*agent_reminders.contract(db,actor,now),*agent_notepad.contract(db,actor)) if not getattr(offer,"public_release",False) else ()
     instructions,schema,functions=_private_response(db,prompt,instructions,schema,functions,frame,
-        ordinary=False,personal=offer,native=native)
-    instructions, _ = _guidance(db, actor, now, instructions, offer)
+        ordinary=False,personal=offer,native=native,reminders=reminders)
+    instructions, _ = _guidance(db, actor, now, instructions, offer, own=True)
     return _bound(prompt, instructions, functions or schema, preview_count=preview_count,frame=frame)
 
 
@@ -1124,6 +1134,17 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             if preview["available"] and preview["structured"]:
                 memory_route=preview["route"]
 
+        from . import agent_reminders, agent_notepad
+        reminder_generation=None
+        reminder_tools=()
+        if (context=="private" and kind=="ordinary" and task not in ("summarize","plan")
+                and (personal is not None or goal) and not (check_id or plan_digest or release)):
+            if approved:=agent_reminders.approval(db,actor):
+                reminder_generation=approved[0]
+                reminder_tools=agent_reminders.contract(db,actor,now,approved=approved)
+
+        note_tools=agent_notepad.contract(db,actor) if memory_route else ()
+
         def compose(byte_limit=PROMPT_BYTES, *, refresh=False):
             prompt,instructions,schema=plain
             frame=None
@@ -1132,8 +1153,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                     db,now,prompt,instructions,schema,goal=goal,frame=memory,
                     decision=personal,route=memory_route,preview=refresh,byte_limit=byte_limit)
             instructions,schema,functions=_private_response(db,prompt,instructions,schema,base_functions,frame,
-                ordinary=personal is None and bool(goal),personal=personal,native=base_native)
-            instructions,private_totals=_guidance(db,actor,now,instructions,personal)
+                ordinary=personal is None and bool(goal),personal=personal,native=base_native,reminders=(*reminder_tools,*note_tools))
+            instructions,private_totals=_guidance(db,actor,now,instructions,personal,own=bool(memory_route),goal=goal)
             return prompt,instructions,schema,functions,frame,base_native or bool(functions),private_totals
 
         prompt,instructions,schema,functions,frame,native_mode,private_totals=compose()
@@ -1184,7 +1205,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             if decision.get("input_too_large"):
                 hold["input_too_large"]=True
             return hold
-        if frame and personal is None and not decision["structured"]:
+        if (frame or memory_route) and personal is None and not decision["structured"]:
             # A local extractive method can win a price comparison after
             # pricing the augmented prompt. It returns verbatim input lines.
             # Keep its original answer surface and never expose a reminder.
@@ -1283,6 +1304,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     counts = None
     text, proposal, reflection = "", None, None
     native_effect = False
+    reminder_calls = ()
+    note_call = None
     delay = 0
     try:
         reprojection=False
@@ -1422,8 +1445,16 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             answer=models.native_turn(answer.text,answer.call,functions)
             calls=answer.call if isinstance(answer.call,tuple) else (answer.call,) if answer.call else ()
             normalized=_json([answer.text,[{k:v for k,v in call.items() if k!="id"} for call in calls]])
-            if any(k in normalized for k in keys) or any(line in normalized for line in private_totals) or _unsafe(normalized):
+            from .client_json import contains_key
+            if any(k in normalized for k in keys) or contains_key([answer.text,[{k:v for k,v in call.items() if k!="id"} for call in calls]],keys) or any(line in normalized for line in private_totals) or _unsafe(normalized):
                 raise ValueError("Unsafe model response.")
+            reminder_calls=tuple(c for c in calls if c["name"] in agent_reminders.FUNCTIONS)
+            note_call=next((c for c in calls if c["name"]==agent_notepad.NAME),None)
+            if reminder_calls or note_call:
+                # Optional local actions are independent of the actual
+                # conversational/assignment operation chosen by this turn.
+                remaining=tuple(c for c in calls if c["name"] not in (*agent_reminders.FUNCTIONS,agent_notepad.NAME))
+                answer=models.NativeTurn(answer.text,remaining or None)
             from .agent_decisions import native_calls
             actual,_ = native_calls(answer)
             native_effect = bool(actual and actual["name"] != "prefer_next_model")
@@ -1485,6 +1516,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             state, reason, text, proposal = "failed", agent_outcomes.GRANT_CHANGED, "", None
         if state == "completed" and frame and not frame.current(db,direct=direct):
             state, reason, text, proposal = "failed", agent_outcomes.CONTEXT_WITHDRAWN, "", None
+        reminder_ready=(state=="completed" and bool(reminder_calls) and reminder_generation is not None)
+        note_ready=(state=="completed" and note_call is not None)
         # A completed provider turn is not necessarily a usable goal result.
         # A valid offered operation can continue without prose; changing a
         # preference alone cannot. An optional lesson must pass the current
@@ -1527,6 +1560,22 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                  AND state='unknown' AND ended IS NULL""",
                  (now+elapsed//1000, state, reason, text, proposal, elapsed, inputs, outputs, cost,
                   estimate, estimate or 0, actor, request_id))
+        if updated.rowcount and reminder_ready and not input_retired:
+            # Settle the private one-shot intent atomically with the exact
+            # terminal provider receipt. An invalid optional timer cannot
+            # cancel unrelated valid prose or a chosen work action.
+            # This is an actually committed local operation, not a reflection
+            # derived from all prior ambient material. Its durable occurrence
+            # remains factual after unrelated note edits or context aging.
+            for call in reminder_calls:
+                db.execute("SAVEPOINT local_reminder")
+                try:
+                    agent_reminders.settle(db,actor,reminder_generation,request_id,request_id,call["id"],
+                        call["name"],call["arguments"],now=now+elapsed//1000,source="work",origins={})
+                except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
+                    db.execute("ROLLBACK TO local_reminder")
+                finally:
+                    db.execute("RELEASE local_reminder")
         if updated.rowcount and state == "completed":
             app_lookup = bool(frame and personal and request_id.startswith("mail-choose:") and
                               proposal and selection.get("action") == "apps")
@@ -1539,6 +1588,26 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                                       if (standalone or frame and frame.event) and native_mode and reflection is not None
                                       else selection["action"] if frame and frame.event and proposal
                                       and selection.get("action") in ("answer","remember","read") else ""),now=now,direct=direct)
+        if updated.rowcount and note_ready and not input_retired:
+            # A local edit is not a completed work result. Preserve actual
+            # independent narration and settle the edit only in this receipt.
+            db.execute("SAVEPOINT local_notepad")
+            try:
+                from . import agent_local_effects
+                at=now+elapsed//1000
+                if goal and isinstance(personal,agent_iterative.Choice) and state=="completed":
+                    # This step's exact selected history may include its own
+                    # editable pad. Settle after the existing checkpoint's
+                    # source/authority checks in that same local writer.
+                    agent_notepad.stage_edit(db,actor,request_id,note_call,at=at)
+                else:
+                    result=agent_notepad.write(db,actor,note_call["arguments"],now=at)
+                    agent_local_effects.record(db,actor,request_id,note_call["id"],agent_notepad.NAME,result,
+                        at=at,source="work",origins={})
+            except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
+                db.execute("ROLLBACK TO local_notepad")
+            finally:
+                db.execute("RELEASE local_notepad")
         receipt = _record(db, actor, request_id)
         # An operator can stop and explicitly recover a lease while this
         # original provider call is in flight. Settle its retired assignment
@@ -1627,6 +1696,9 @@ def export_state(db, actor):
                         # A private own body is intentionally absent from a
                         # portable export. Its absence is not a signed reply.
                         row["proposed"]=_json({"mail_compacted":False}) if request.startswith("mail-") else None
+                elif isinstance(proposal,dict) and any(k in proposal for k in ("own_effects","own_pending_effect")):
+                    public=operation_proposal(proposal)
+                    row["proposed"]=_json(public) if public is not None else None
         if "id" in columns:
             for row in data[table]:
                 del row["id"]
@@ -1658,7 +1730,7 @@ def restore_state(db, actor, data):
                 if type(record["peer_reply"]) is not int or record["peer_reply"] not in (0, 1):
                     raise ValueError("Invalid mail receipt type.")
                 proposal=json.loads(record.get("proposed") or "null")
-                if isinstance(proposal,dict) and ("own_context" in proposal or "own_retired" in proposal):
+                if isinstance(proposal,dict) and any(k in proposal for k in ("own_context","own_retired","own_effects","own_pending_effect")):
                     raise ValueError("Portable model history cannot contain local observation context.")
             if not isinstance(record, dict) or set(record) != set(columns) or record["actor"] != actor:
                 raise ValueError("Invalid model history.")

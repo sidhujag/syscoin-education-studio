@@ -140,6 +140,17 @@ class WorkerCalendar(TestCase):
     def poll(self):
         return cloud_meet._poll(self.worker, self.calendar, None, int(time.time()), {})
 
+    def accept_poll(self):
+        # Calendar verification presents an offer; this fixture chooses the
+        # exact actor's visit before testing connector admission/withdrawal.
+        self.assertFalse(self.poll())
+        with store.database(self.path,write=True) as db:
+            now=int(time.time())
+            current=org_attendance.view(db,self.actor,now)
+            self.assertIsNotNone(current)
+            self.assertTrue(org_attendance.request(db,self.actor,now,current["reference"],"join")["accepted"])
+        return self.poll()
+
     def offers(self):
         with store.database(self.path) as db:
             return org_invited.offers(db, self.actor, int(time.time()))
@@ -155,10 +166,10 @@ class WorkerCalendar(TestCase):
         self.assertEqual(self.offers(), [])
         self.oidc = ["fixture-platform-two"]
         self.watch()
-        self.assertIn(self.actor, self.poll())
+        self.assertIn(self.actor, self.accept_poll())
         self.assertEqual(self.offers()[0]["title"], "Design meeting")
-        self.assertEqual(self.actions, ["profile","invitations","meet"])
-        self.assertEqual(self.google, ["exchange","reader","events"]*2)
+        self.assertEqual(self.actions, ["profile","invitations","meet","meet"])
+        self.assertEqual(self.google, ["exchange","reader","events"]*3)
         self.assertIsNone(self.worker.calendar_reader.session)
         self.assertIsNone(self.api.calendar_reader.session)
 
@@ -175,7 +186,7 @@ class WorkerCalendar(TestCase):
 
     def test_withdraw_during_google_read(self):
         self.watch()
-        self.assertTrue(self.poll())
+        self.assertTrue(self.accept_poll())
         self.during = lambda:self.approve("disable")
         with self.assertRaises(PermissionError):
             self.poll()
@@ -184,21 +195,21 @@ class WorkerCalendar(TestCase):
 
     def test_withdraw_after_http_success(self):
         self.watch()
-        self.assertTrue(self.poll())
+        self.assertTrue(self.accept_poll())
         self.after = lambda:self.approve("disable")
         with self.assertRaises(PermissionError):
             self.poll()
         self.assertEqual(self.status[-1], 200)
         self.assertEqual(self.offers(), [])
 
-    def test_owner_leave_after_http_success_stays_out(self):
+    def test_actor_leave_after_http_success_stays_out(self):
         self.watch()
-        prior = self.poll()[self.actor]
+        prior = self.accept_poll()[self.actor]
         def leave():
             with store.database(self.path, write=True) as db:
                 now = int(time.time())
                 ref = org_attendance.view(db, self.actor, now)["reference"]
-                self.assertTrue(org_attendance.request(db, self.actor, now, ref, "leave", owner=True)["accepted"])
+                self.assertTrue(org_attendance.request(db, self.actor, now, ref, "leave")["accepted"])
         self.after = leave
         self.assertEqual(self.poll(), {})
         with store.database(self.path, write=True) as db:
@@ -207,7 +218,7 @@ class WorkerCalendar(TestCase):
 
     def test_changed_calendar_schema_is_not_an_admission(self):
         self.watch()
-        self.assertTrue(self.poll())
+        self.assertTrue(self.accept_poll())
         self.page["accessRole"] = "writer"
         with self.assertRaises(PermissionError):
             self.poll()
@@ -221,7 +232,7 @@ class WorkerCalendar(TestCase):
         from fastapi.testclient import TestClient
         from tests.pg_fixture import pg_pool
         self.watch()
-        prior = self.poll()[self.actor]
+        prior = self.accept_poll()[self.actor]
         with pg_pool(shared=True) as other:
             other_api = cloud.Service(self.api.config, other)
             with TestClient(cloud.routes(other_api), base_url=self.api.config.origin) as other_client:
@@ -231,7 +242,7 @@ class WorkerCalendar(TestCase):
                     with self.assertRaises(PermissionError):
                         self.worker.calendar_reader.tick(self.worker)
         self.assertEqual(self.status[-2:], [403,403])
-        self.assertEqual(self.google, ["exchange","reader","events"])
+        self.assertEqual(self.google, ["exchange","reader","events"]*2)
         self.assertEqual(self.offers(), [])
         with store.database(self.path, write=True) as db:
             with self.assertRaises(store.Conflict):
@@ -239,7 +250,7 @@ class WorkerCalendar(TestCase):
 
     def test_late_or_malformed_response_does_not_let_stale_join_through(self):
         self.watch()
-        prior = self.poll()[self.actor]
+        prior = self.accept_poll()[self.actor]
         for invalid in (dict(checked=self.f.now-60), dict(calendar="other"), dict(replies=42)):
             self.override = invalid
             with self.assertRaises((PermissionError,TypeError,ValueError)):
@@ -252,7 +263,7 @@ class WorkerCalendar(TestCase):
 
     def test_non_unique_meet_snapshot_never_selects_or_keeps_a_join(self):
         self.watch()
-        prior = self.poll()[self.actor]
+        prior = self.accept_poll()[self.actor]
         self.page["items"].append(dict(id=self.event["id"], status="cancelled"))
         self.assertEqual(self.poll(), {})
         self.assertEqual(self.offers(), [])
@@ -262,13 +273,13 @@ class WorkerCalendar(TestCase):
 
     def test_server_turns_off_host_while_worker_has_old_profile(self):
         self.watch()
-        self.assertTrue(self.poll())
+        self.assertTrue(self.accept_poll())
         self.portal["STUDIO_OPERATOR_MEET"] = "0"
         self.assertTrue(host.current(self.worker))
         with self.assertRaises(PermissionError):
             self.poll()
         self.assertEqual(self.status[-1], 403)
-        self.assertEqual(self.google, ["exchange","reader","events"])
+        self.assertEqual(self.google, ["exchange","reader","events"]*2)
         self.assertEqual(self.offers(), [])
         # The independent display read still works.
         self.worker.calendar_reader.tick(self.worker)

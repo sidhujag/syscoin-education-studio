@@ -21,6 +21,8 @@ class Privacy(IsolatedAsyncioTestCase):
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
                        VALUES(%s,'email','agentmail','fixture',%s,'fixture',%s)""",
                        (self.actor,invite.address,int(time.time())))
+        from tests.meet_fixtures import choose_join
+        choose_join(self.service, invite)
         cloud_voice.reserve(self.service,self.actor,self.ticket,room=invite.room,invitation=invite)
         binding=cloud_voice.credential(self.service,self.ticket,address=invite.address)
         self.profile=cloud_voice.preflight(self.service,self.ticket,address=invite.address,admitted=True,expected=binding)

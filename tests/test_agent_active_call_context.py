@@ -45,9 +45,34 @@ class ActiveCallContext(TestCase):
             await relay._remember()
         asyncio.run(capture())
 
+        # An actual actor-local goal is already held by another work visit.
+        # No provider, status reporter or external lookup is needed to know it.
+        from studio import agent_local
+        sibling=self.agent.goal("Prepare the private lilac invoice.")
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE goals SET lease=?,deadline=? WHERE id=?",
+                       ("synthetic-sibling-lease",agent_local.now()+300,sibling))
+        def status(instructions):
+            marker="Current own local activity: "
+            return json.JSONDecoder().raw_decode(instructions.split(marker,1)[1])[0]
+        relay=agent_live_sdk._Relay(call,None,None,set(),sid)
+        _,_,admit=relay._renderer_context("",set())
+        private_status,unused=admit()
+        self.assertFalse(unused)
+        view=status(private_status)
+        self.assertEqual(view["status"],"working")
+        self.assertIn("Prepare the private lilac invoice.",str(view["active_objectives"]))
+        self.assertNotIn("synthetic-sibling-lease",private_status)
+
         def decide(route,prompt,**kwargs):
             self.assertTrue(call.current())
             body=json.loads(prompt)
+            present=status(kwargs["instructions"])
+            self.assertEqual(present["status"],"working")
+            self.assertIn("Prepare the private lilac invoice.",str(present["active_objectives"]))
+            self.assertNotIn("synthetic-sibling-lease",kwargs["instructions"])
+            if body.get("objective")=="Review the order.":
+                self.assertNotIn("Review the order.",str(present.get("active_objectives",())))
             records=[r for r in body["your_memory"]["recent_observations"] if r["source"]=="meet_calls"]
             self.assertEqual([r["text"] for r in records],[phrase,draft])
             received,spoken=records
@@ -71,7 +96,7 @@ class ActiveCallContext(TestCase):
             goal=self.agent.goal("Review the order.",loop=dict(route=experience.ROUTE,effort="low",steps=2,budget_micros=0))
             self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
             self.assertEqual(model.call_count,3)
-        self.assertFalse(any(s in str(self.f.team.sent) for s in (phrase,draft,sid)))
+        self.assertFalse(any(s in str(self.f.team.sent) for s in (phrase,draft,sid,"Prepare the private lilac invoice.","synthetic-sibling-lease")))
         call.settle({"seconds":3},final=True)
         call.end_observer(sid,closed=True)
 

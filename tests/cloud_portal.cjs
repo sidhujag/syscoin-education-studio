@@ -58978,7 +58978,7 @@ test("Team filters · exact focus after short rotation "+[start,width,height,sca
  assert.deepEqual(posts.filter(c=>!(c.op==="apps"&&c.body?.action==="catalog")),[]);
 });
 
-for(const mode of ["immediate","raw","raw return","raw passive","away and back","newer","fresh pointer"])
+for(const mode of ["immediate","raw","raw return","raw passive","away and back","newer","fresh pointer","raw reflow"])
 test("Team filters · breakpoint handoff ownership "+mode,async t=>{
  const {p,ready,posts,members}=await boardDesk(t,1180,{wheel:true});
  if(mode.startsWith("raw")||mode==="away and back")for(let i=0;i<24;i++)members.push({...members[2],id:"filter-reader-"+i,name:"Reader "+i,portrait:null,assignment:undefined});
@@ -58989,7 +58989,7 @@ test("Team filters · breakpoint handoff ownership "+mode,async t=>{
   sheet.insertRule("#directory.team-operating #filters button{font-size:28px!important}",sheet.cssRules.length);
   sheet.insertRule("#directory.team-operating #filters select{font-size:32px!important}",sheet.cssRules.length);
  });
- await p.setViewportSize({width:1180,height:241});
+ await p.setViewportSize({width:1180,height:mode==="raw reflow"?340:241});
  const chip=group=>p.locator('#filters button[data-group="'+group+'"]'),search=p.locator("#find");
  let group="engineering",chosen=chip(group);await chosen.press("Enter");
  if(mode==="fresh pointer"){
@@ -59030,14 +59030,35 @@ test("Team filters · breakpoint handoff ownership "+mode,async t=>{
  }
  if(mode==="newer"){await search.focus();assert.ok(await search.evaluate(e=>e===document.activeElement));}
  const before=await geo(chosen),count=await p.locator("#directory-count").innerText(),records=await p.locator("#people [data-member]").evaluateAll(els=>els.map(n=>n.dataset.member));
- await p.evaluate(()=>{window.handoffReveals=[];const original=Element.prototype.scrollIntoView;
-  Element.prototype.scrollIntoView=function(...args){if(this.closest("#filters"))handoffReveals.push(this.dataset.group);return original.apply(this,args);};});
+ await p.evaluate(mode=>{window.handoffReveals=[];window.handoffOld=[];const original=Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView=function(...args){if(this.closest("#filters"))handoffReveals.push(this.dataset.group);return original.apply(this,args);};
+  if(mode==="raw reflow"){
+   // The actual old focused chip may briefly fit in the new viewport before
+   // it is replaced. Observe that geometry at the real replacement boundary.
+   const replace=Element.prototype.replaceChildren;
+   Element.prototype.replaceChildren=function(...nodes){
+    if(this.id==="filters"&&nodes.some(n=>n.tagName==="SELECT")){
+     const el=document.activeElement,r=el.getBoundingClientRect(),strip=this.getBoundingClientRect();
+     handoffOld.push({group:el.dataset.group,chip:el.matches("#filters>button"),top:r.top,bottom:r.bottom,y:scrollY,width:innerWidth,
+      full:r.height>0&&r.width>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=Math.max(0,strip.left)&&r.right<=Math.min(innerWidth,strip.right)});
+    }
+    return replace.apply(this,nodes);
+   };
+  }
+ },mode);
  await p.setViewportSize({width:320,height:180});const select=p.locator("#filters select");await select.waitFor();await p.waitForTimeout(240);
- const after=await geo(select),reveals=await p.evaluate(()=>handoffReveals);
+ const after=await geo(select),reveals=await p.evaluate(()=>handoffReveals),old=await p.evaluate(()=>handoffOld);
  const current=async()=>{assert.equal(await p.locator("#directory-count").innerText(),count);assert.deepEqual(await p.locator("#people [data-member]").evaluateAll(els=>els.map(n=>n.dataset.member)),records);};
  assert.equal(await select.inputValue(),group);await current();
  if(mode==="newer"){assert.ok(await search.evaluate(e=>e===document.activeElement));assert.deepEqual(reveals,[]);}
- else if(mode==="raw"||mode==="raw passive"||mode==="away and back"){assert.ok(after.focus);assert.deepEqual(reveals,[]);}
+ else if(mode==="raw"||mode==="raw passive"||mode==="away and back"||mode==="raw reflow"){
+  assert.ok(after.focus);
+  if(mode==="raw reflow"){
+   console.log("TEAM_FILTER_RAW_REFLOW",JSON.stringify({before,after,old,reveals}));
+   assert.ok(old.length===1&&old[0].group===group&&old[0].chip&&old[0].full&&old[0].width===320,JSON.stringify(old));
+  }
+  assert.deepEqual(reveals,[]);
+ }
  else if(before.focus)assert.ok(after.focus&&after.full&&after.hit,JSON.stringify({before,after}));
  else{assert.equal(after.focus,false);assert.deepEqual(reveals,[]);}
  if(mode==="immediate"||mode==="raw return")assert.ok(before.focus&&after.focus&&after.full&&after.hit,JSON.stringify({before,after}));

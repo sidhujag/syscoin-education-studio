@@ -1534,6 +1534,54 @@ test("Apps inputs · definite refusal with an optional preset "+(clear?"cleared"
   assert.deepEqual(sent,[clear?{}:{build:"Monday"}]);
 });
 
+for(const [status,pending] of [[403,false],[503,false],["withheld",false],[503,true]])
+test("Saved receipt · late Unpin respects "+status+(pending?" during Retry":" before Retry"),async t=>{
+  const {p,app,tool,card,state,writes,dm}=await mount(t);
+  app.pinned=true;
+  for(const key of ["choice","choices","counts"])delete card[key];
+  Object.assign(card,{mode:"snapshot",summary:"Posted checks",data:{checks:24}});
+  const id="11111111-1111-4111-8111-111111111111";
+  const item={app:app.id,revision:app.revision,tool:tool.name,version:tool.version,request_id:id,
+    state:"succeeded",summary:"Build checked",updated:1800000000,present:true,data:{observation:"Build 1"}};
+  const save=Promise.withResolvers(),answer=Promise.withResolvers(),reads=[],saves=[];
+  t.after(()=>{save.resolve();answer.resolve();});
+  state.hook=d=>d.action==="results"?{items:[item],next:null}:null;
+  await p.route("**/api/studio?op=apps",async route=>{
+    const d=route.request().postDataJSON();
+    if(d.action==="preferences"){
+      saves.push(d);await save.promise;app.pinned=d.pinned;
+      return route.fulfill({json:{item:app}});
+    }
+    if(d.action!=="receipt")return route.fallback();
+    if(reads.push(d.request_id)===1)return route.fulfill(status==="withheld"?
+      {json:{item:{...item,state:"withheld",present:false,data:null}}}:{status,json:{error:"Unavailable"}});
+    await answer.promise;return route.fulfill({json:{item}});
+  });
+  const panel=p.locator(".apps-host[open]"),retry=button(panel,status==="withheld"?"Check receipt":"Try again");
+  await dm();await p.locator("#send .apps-add").press("Enter");
+  await p.locator(".apps-chooser .apps-result").first().waitFor();
+  await p.locator(".apps-chooser .apps-shared").press("Enter");
+  await panel.locator('.ap-row[data-return-key="'+card.event+'"]').press("Enter");
+  await button(panel,"Open app privately").press("Enter");
+  await button(panel,"Unpin app").press("Enter");
+  await panel.locator(".ap-top .ap-setting-status").filter({hasText:/Saving/}).waitFor();
+  await button(panel,"My results").press("Enter");
+  await panel.locator('.ap-row[data-return-key="'+id+'"]').press("Enter");
+  await retry.waitFor();assert.deepEqual(reads,[id]);
+  if(pending){
+    const next=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action==="receipt");
+    await retry.press("Enter");await next;
+  }
+  const reader=pending?button(panel,"Back"):retry;
+  await reader.focus();const original=await reader.elementHandle();
+  save.resolve();await button(panel,"Pin app").waitFor();
+  assert.ok(await original.evaluate(e=>e.isConnected&&e===document.activeElement));
+  assert.deepEqual(reads,pending?[id,id]:[id]);
+  if(!pending)await p.keyboard.press("Enter");
+  answer.resolve();await panel.getByText("Build 1",{exact:true}).waitFor();
+  assert.deepEqual(reads,[id,id]);assert.equal(saves.length,1);assert.deepEqual(writes,[]);
+});
+
 test("Apps inputs · a recovered receipt releases only its own exit warning",async t=>{
   const {p,state,requests,writes}=await mount(t),warnings=[];
   const open=async()=>{

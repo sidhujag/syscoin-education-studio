@@ -1298,6 +1298,9 @@ export function createApps(host){
           }
           syncPreferences(app);
           if(v.kind==="app"||v.kind==="tool"||v.kind==="card"||v.viewStamp)return;
+          // A setting change must not repeat a pending or refused read.
+          // Only a deliberate retry should replace the current control.
+          if(v.receiptRead===serial)return;
         }
         if(!app.enabled||!sameAccess){reloadSearch=null;forget(app);}
         if(v.kind==="tool"){
@@ -3105,9 +3108,11 @@ export function createApps(host){
     }
     delete v.submission;
     const direct=!!v.result;
+    if(!direct&&!v.checked)v.receiptRead=token;
     const r=v.result||v.checked||(await host.api({action:"receipt",...identity(app),request_id:source})).item;
     delete v.result;delete v.checked;
     if(!live(token))return;
+    if(r.state!=="withheld")delete v.receiptRead;
     if(app.native&&!direct&&!sameReceipt(r,app,source)){
       main.append(hint("Couldn’t verify this receipt."),button("Check receipt",()=>paint(),"ap-retry"));return;
     }

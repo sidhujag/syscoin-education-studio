@@ -431,8 +431,9 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
     button.type="button";if(audio)button.classList.add("audio-file");else button.append(image);button.append(label);
     const remove=node("button","delete-file");
     remove.type="button";
-    const ordinal=item.media?.indexOf(file);
-    remove.title=remove.ariaLabel=ordinal>=0&&item.id?"Remove attachment "+(ordinal+1)+" from message #"+item.id:"Remove attachment";
+    const ordinal=item.media?.indexOf(file),attachment=ordinal>=0&&item.id?"attachment "+(ordinal+1)+" from message #"+item.id:"attachment";
+    remove.title=remove.ariaLabel="Remove "+attachment;
+    if(!readOnly)button.ariaLabel=(audio?"Play audio":video?"Play video":"Open image")+" · "+attachment;
     frame.append(button);
     if(!readOnly){
       const bin=pathIcon("M3 6h18M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M5 6l1 13a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-13M10 10v7m4-7v7");
@@ -512,7 +513,7 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
     function failed(){
       label.textContent="Try again";
       if(picture)label.classList.add("photo-retry");
-      if(readOnly)button.ariaLabel="Try again · "+(action??=button.ariaLabel);
+      button.ariaLabel="Try again · "+(action??=button.ariaLabel);
     }
     const full=()=>original??=load(false).catch(error=>{original=null;throw error;});
     if(readOnly){
@@ -599,7 +600,7 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
             if(focused)button.focus({preventScroll:true});
           },{once:true});
           player.controls=true;player.playsInline=true;player.src=url;
-          player.ariaLabel=audio?"Audio recording":"Video recording";
+          player.ariaLabel=(audio?"Audio recording":"Video recording")+(readOnly?"":" · "+attachment);
           const focused=document.activeElement===button,placed=focused&&elementPlacement(button);
           const reveal=placed&&(placed.full||placed.visible&&reader?.reveal()&&placed.rect.height>launch.rect.height);
           button.replaceWith(player);

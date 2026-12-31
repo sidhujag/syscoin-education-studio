@@ -39705,6 +39705,20 @@ test("Mention placement rejects a sub-line interior but retains readable compact
  assert.deepEqual(posts,[]);assert.equal(reads.length,initial);assert.equal(await p.evaluate(()=>Date.now()),frozen);
 });
 
+// These identity/retry tests exercise decoding an incoming attachment, not
+// capture. Use exact offline silent VP8 clips on both engines; MediaRecorder
+// is not available in the Linux native WebKit qualification build.
+async function recordedChatFixture(p,width,height){
+  const data=require("node:fs").readFileSync(path.join(__dirname,"support","owner-video-"+width+"x"+height+".webm"));
+  assert.ok(data.length>0&&data.length<256*1024);
+  const preview=await p.evaluate(({width,height})=>{
+    const canvas=document.createElement("canvas");canvas.width=width;canvas.height=height;
+    const ctx=canvas.getContext("2d");ctx.fillStyle="#265";ctx.fillRect(0,0,width,height);
+    return canvas.toDataURL("image/jpeg",.5).split(",")[1];
+  },{width,height});
+  return {size:data.length,data:data.toString("base64"),preview};
+}
+
 async function largeChatVideo(p,portrait){
   return p.evaluate(async portrait=>{
     const canvas=document.createElement("canvas");
@@ -39751,7 +39765,7 @@ for(const shared of [false,true])for(const video of [false,true])
 test("Chat media · retry a damaged "+(video?"video":"audio recording")+" in "+(shared?"Shared":"messages"),async t=>{
   const {p,handlers,open,posts}=await portal(t,{width:320});
   await open();
-  const wav=silence().buffer,clip=video?await largeChatVideo(p,false):{size:wav.length,data:wav.toString("base64")};
+  const wav=silence().buffer,clip=video?await recordedChatFixture(p,1920,1080):{size:wav.length,data:wav.toString("base64")};
   const mime=video?"video/webm":"audio/wav",file={id:"c".repeat(32),mime,size:clip.size};
   const item={id:8,body:"Recorded lesson",member_id:"owner",created_at:now,media:[file]};
   handlers.messages=member=>({member,items:[item]});
@@ -61412,3 +61426,123 @@ test("Work passive · storyboard format chooser "+width+" "+mode,async t=>{
  if(mode==="sibling"||mode==="quiet"){assert.ok(exact.focus&&sameCard);}
  else assert.equal(exact.focus,false);
 });
+
+for(const width of [320,1180])test("Owner photo launcher identity · "+width,async t=>{
+ const {p,page,handlers,posts}=await previewDM(t,width);
+ const ids=["00000000-0000-4000-8000-000000000001","00000000-0000-4000-8000-000000000002","00000000-0000-4000-8000-000000000003"];
+ const data=await p.evaluate(ids=>Object.fromEntries(ids.map((id,i)=>{
+   const canvas=document.createElement("canvas");canvas.width=8+i;canvas.height=8;
+   const ctx=canvas.getContext("2d");ctx.fillStyle=["#45a981","#557abc","#a84f4f"][i];ctx.fillRect(0,0,8+i,8);
+   return [id,{original:canvas.toDataURL("image/png").split(",")[1],preview:canvas.toDataURL("image/jpeg").split(",")[1]}];
+ })),ids);
+ const files=ids.map(id=>({id,mime:"image/png",size:Buffer.from(data[id].original,"base64").length}));
+ page.items.push({id:81,member_id:"owner",body:"Two distinct images",created_at:now,media:files.slice(0,2)},
+   {id:82,member_id:"owner",body:"Another image",created_at:now+1,media:files.slice(2)});
+ let failed=false;
+ handlers.media=body=>{
+   const exact=data[body.id];assert.ok(exact);assert.equal(body.event_id,body.id===ids[2]?82:81);
+   if(body.part===-1)return {data:exact.preview};
+   if(body.id===ids[1]&&!failed){failed=true;return {status:503,error:"Synthetic unavailable"};}
+   return {data:exact.original};
+ };
+ await p.clock.fastForward(4100);
+ const controls=p.locator("#messages .preview");await controls.nth(2).waitFor();assert.equal(await controls.count(),3);
+ await controls.evaluateAll(es=>window.ownerPhotoOriginals=es);
+ const expected=["Open image · attachment 1 from message #81","Open image · attachment 2 from message #81","Open image · attachment 1 from message #82"],names=[];
+ for(let i=0;i<3;i++){const button=controls.nth(i);names.push((await button.ariaSnapshot()).split("\n")[0]);assert.equal(await button.innerText(),"Open");}
+ const photo=p.locator("#photo-view"),retry=controls.nth(1),returned=[];
+ let retryName;
+ for(let i=0;i<3;i++){
+   const button=controls.nth(i);await button.focus();await p.keyboard.press("Enter");
+   if(i===1){
+     await retry.getByText("Try again",{exact:true}).waitFor();
+     retryName=(await retry.ariaSnapshot()).split("\n")[0];
+     console.log("OWNER_PHOTO_RETRY",JSON.stringify({width,name:retryName,focus:await retry.evaluate(el=>el===document.activeElement)}));
+     assert.equal(await retry.innerText(),"Try again");assert.ok(await retry.evaluate(el=>el===document.activeElement));
+     await p.keyboard.press("Enter");
+   }
+   await photo.waitFor();await p.waitForFunction(n=>document.querySelector("#photo-full").naturalWidth===n,i+8);
+   await p.keyboard.press("Escape");await photo.waitFor({state:"hidden"});
+   assert.ok(await button.evaluate(el=>el===document.activeElement));
+   assert.equal(await button.innerText(),"Open");returned.push((await button.ariaSnapshot()).split("\n")[0]);
+ }
+ page.items.push({id:83,member_id:"eng",body:"Unrelated incoming photo chat message",created_at:now+2});
+ await p.clock.fastForward(4100);await p.getByText("Unrelated incoming photo chat message",{exact:true}).waitFor();
+ assert.ok(await controls.evaluateAll(es=>es.length===3&&es.every((el,i)=>el===window.ownerPhotoOriginals[i])&&es[2]===document.activeElement));
+ assert.deepEqual(await Promise.all((await controls.all()).map(async el=>(await el.ariaSnapshot()).split("\n")[0])),returned);
+ const opened=posts.filter(row=>row.op==="media"&&row.body.part===0).map(row=>[row.body.event_id,row.body.id]);
+ console.log("OWNER_PHOTO_LAUNCHER_IDENTITY",JSON.stringify({width,names,opened}));
+ assert.deepEqual(opened,[[81,ids[0]],[81,ids[1]],[81,ids[1]],[82,ids[2]]]);
+ assert.ok(posts.every(row=>row.op==="media"));
+ assert.equal(new Set(names).size,3,JSON.stringify(names));
+ assert.ok(names.every((name,i)=>name.includes('"'+expected[i]+'"')),JSON.stringify(names));
+ assert.ok(retryName.includes('"Try again · '+expected[1]+'"'),retryName);
+ assert.deepEqual(returned,names);
+});
+
+for(const width of [320,1180])for(const kind of ["audio","video"])test("Owner recording launcher identity · "+kind+" at "+width,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width});
+ const ids=["00000000-0000-4000-8000-000000000011","00000000-0000-4000-8000-000000000012","00000000-0000-4000-8000-000000000013"];
+ await open();
+ const video=kind==="video",wav=silence().buffer,clip=video?await recordedChatFixture(p,160,90):{size:wav.length,data:wav.toString("base64")};assert.ok(clip.size>0&&clip.size<256*1024);
+ const mime=video?"video/webm":"audio/wav";
+ const media=ids.map(id=>({id,mime,size:clip.size}));
+ const items=[{id:81,member_id:"owner",body:"Two distinct recorded attachments",created_at:now,media:media.slice(0,2)},
+   {id:82,member_id:"owner",body:"Another recording",created_at:now+1,media:media.slice(2)}];
+ handlers.messages=member=>({member,items});
+ let failed=false;
+ handlers.media=body=>{
+   assert.ok(ids.includes(body.id));assert.equal(body.event_id,body.id===ids[2]?82:81);
+   if(body.part===-1)return {data:clip.preview};
+   if(body.id===ids[1]&&!failed){failed=true;return {status:503,error:"Synthetic unavailable"};}
+   assert.equal(body.part,0);return {data:clip.data};
+ };
+ await p.click("#branches button");
+ const controls=p.locator("#messages .preview");await controls.nth(2).waitFor();assert.equal(await controls.count(),3);
+ const frames=ids.map(id=>p.locator('#messages .chat-file[data-file="'+id+'"]'));
+ const attachment=["attachment 1 from message #81","attachment 2 from message #81","attachment 1 from message #82"];
+ const expected=attachment.map(x=>(video?"Play video":"Play audio")+" · "+x),expectedPlayers=attachment.map(x=>(video?"Video recording":"Audio recording")+" · "+x);
+ const names=[],players=[];let retryName;
+ for(let i=0;i<3;i++){
+   const button=frames[i].locator(".preview");names.push((await button.ariaSnapshot()).split("\n")[0]);
+   assert.equal(await button.innerText(),video?"▶ Play":"▶ Audio");
+   assert.equal(await frames[i].locator(".delete-file").getAttribute("aria-label"),"Remove "+attachment[i]);
+ }
+ for(let i=0;i<3;i++){
+   const button=frames[i].locator(".preview");await button.focus();await p.keyboard.press("Enter");
+   if(i===1){
+     await button.getByText("Try again",{exact:true}).waitFor();assert.ok(await button.evaluate(el=>el===document.activeElement));
+     retryName=(await button.ariaSnapshot()).split("\n")[0];assert.equal(await button.innerText(),"Try again");
+     console.log("OWNER_RECORDING_RETRY",JSON.stringify({width,kind,name:retryName}));
+     await p.keyboard.press("Enter");
+   }
+   const player=frames[i].locator(kind);await player.waitFor();await p.waitForFunction(({id,kind})=>document.querySelector('.chat-file[data-file="'+id+'"] '+kind)?.readyState>=2,{id:ids[i],kind});
+   await player.evaluate(el=>el.pause());
+   assert.ok(await player.evaluate(el=>el===document.activeElement&&el.controls));
+   let native=null;
+   // The actual Chromium media roles are omitted by ariaSnapshot but
+   // exposed by the browser accessibility tree, including their name.
+   if(p.context().browser().browserType().name()==="chromium"){
+     const cdp=await p.context().newCDPSession(p);const {root}=await cdp.send("DOM.getDocument");
+     const {nodeId}=await cdp.send("DOM.querySelector",{nodeId:root.nodeId,selector:'.chat-file[data-file="'+ids[i]+'"] '+kind});
+     const {nodes}=await cdp.send("Accessibility.getPartialAXTree",{nodeId,fetchRelatives:false});
+     const ax=nodes[0];native={role:ax.role?.value,name:ax.name?.value,ignored:ax.ignored};await cdp.detach();
+   }
+   if(video)assert.deepEqual(await player.evaluate(el=>[el.videoWidth,el.videoHeight]),[160,90]);
+   players.push({native,label:await player.getAttribute("aria-label")});
+ }
+ const allPlayers=p.locator("#messages "+kind);await allPlayers.evaluateAll(es=>window.ownerRecordingOriginals=es);
+ items.push({id:83,member_id:"eng",body:"Unrelated incoming recording chat message",created_at:now+2});
+ await p.clock.fastForward(4100);await p.getByText("Unrelated incoming recording chat message",{exact:true}).waitFor();
+ assert.ok(await allPlayers.evaluateAll(es=>es.length===3&&es.every((el,i)=>el===window.ownerRecordingOriginals[i])&&es[2]===document.activeElement));
+ assert.deepEqual(await allPlayers.evaluateAll(es=>es.map(el=>el.getAttribute("aria-label"))),players.map(x=>x.label));
+ const opened=posts.filter(row=>row.op==="media"&&row.body.part===0).map(row=>[row.body.event_id,row.body.id]);
+ console.log("OWNER_RECORDING_IDENTITY",JSON.stringify({width,kind,names,players,opened}));
+ assert.deepEqual(opened,[[81,ids[0]],[81,ids[1]],[81,ids[1]],[82,ids[2]]]);assert.ok(posts.every(row=>row.op==="media"));
+ assert.equal(new Set(names).size,3,JSON.stringify(names));
+ assert.ok(names.every((name,i)=>name.includes('"'+expected[i]+'"')),JSON.stringify(names));
+ assert.ok(retryName.includes('"Try again · '+expected[1]+'"'),retryName);
+ assert.deepEqual(players.map(row=>row.label),expectedPlayers);
+ for(let i=0;i<3;i++)if(players[i].native)assert.deepEqual(players[i].native,{role:video?"Video":"Audio",name:expectedPlayers[i],ignored:false});
+});
+

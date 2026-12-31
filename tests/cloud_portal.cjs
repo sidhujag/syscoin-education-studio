@@ -10183,7 +10183,7 @@ for(const width of [320,1180]){
     const {p,inspect,click,posts}=await learningPage(t,width,"activity",board=>{
       const objective="goal:"+"a".repeat(32);
       board.objectives=[{objective,current:true,attempts:1,charges:1,inputs:6,outputs:1,unknown:0,
-        reported_micros:701,outcomes:0,per_outcome_micros:null,kinds:{ordinary:1}}];
+        reported_micros:701,outcomes:0,per_outcome_micros:null,kinds:{voice:1}}];
       board.confirmed_usage=[{objective,member:"eng",usage_ref:"voice:12",cost_micros:701,started:1800000000}];
     });
     await inspect("Cost by objective");await inspect("Recent confirmed charges");
@@ -51270,7 +51270,7 @@ for(const width of [320,1180]) for(const mode of ["selection","static selection"
       progress:{owner_wait:{open:1,oldest_seconds:60}},
       outcomes:[{title:"Adjacent result before",source:"receipt",status:"verified",detail:"Before"}],
       objectives:[{objective,current:true,attempts:1,charges:1,inputs:6,outputs:1,unknown:0,
-        reported_micros:701,outcomes:0,per_outcome_micros:null,kinds:{ordinary:1}}],
+        reported_micros:701,outcomes:0,per_outcome_micros:null,kinds:{voice:1}}],
       confirmed_usage:[{objective,member:"eng",usage_ref:"voice:12",cost_micros:701,started:now}],
       unpriced:mode==="existing price editor"?[{objective,member:"eng",usage_ref:"voice:14",kind:"voice"}]:[]});
   },{wheel:mode==="nested wheel"});

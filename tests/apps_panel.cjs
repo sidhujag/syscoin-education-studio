@@ -3399,3 +3399,47 @@ for(const [width,dir,scale] of [[320,"ltr",1],[1180,"rtl",1],[320,"rtl",2]])test
  assert.deepEqual((await calls(p,"receipt")).map(r=>r.request_id),[ids[6],ids[0]]);
  assert.deepEqual(await calls(p,"call"),[]);
 });
+for(const width of [320,1180])for(const status of [403,409,503])
+test("Private history append · retire current access refusal, retain transient retry "+width+" "+status,async t=>{
+  const p=await mount(t,width,680);
+  const ids=await p.evaluate(status=>{
+    const keys=Array.from({length:7},(_,i)=>"fixture-private-result-"+String(27-i).padStart(8,"0"));
+    for(const [i,key] of keys.entries())fx.records.set(key,{app:fx.app.id,revision:fx.app.revision,
+      tool:fx.tool.name,version:fx.tool.version,request_id:key,state:"succeeded",
+      summary:"Fictional private history "+i,updated:1800000000-i,present:true,data:{observation:"Fictional record "+i}});
+    fx.refused=true;
+    fx.hook=d=>{
+      if(d.action!=="results")return null;
+      const items=(d.cursor===21?keys.slice(6):keys.slice(0,6)).map(key=>fx.records.get(key));
+      if(d.cursor===21&&fx.refused)return new Promise((resolve,reject)=>{
+        fx.releaseDenied=()=>reject(Object.assign(Error(status===503?"Service unavailable. Refresh to verify the saved state.":status===403?"Check your membership and app access.":"The workspace changed. Refresh before trying again."),{status}));
+      });
+      return {items,next:d.cursor===21?null:21};
+    };
+    fx.open();return keys;
+  },status);
+  await click(p,"My results");
+  const rows=p.locator(".ap-list .ap-row"),chosen=p.locator('.ap-row[data-return-key="'+ids[2]+'"]');
+  await rows.nth(5).waitFor();
+  assert.deepEqual(await rows.evaluateAll(e=>e.map(x=>x.dataset.returnKey)),ids.slice(0,6));
+  const prior=await chosen.elementHandle();
+  await byName(p,"Show more").press("Enter");await p.waitForFunction(()=>!!fx.releaseDenied);
+  await chosen.focus();assert.ok(await prior.evaluate(e=>e===document.activeElement));
+  await p.evaluate(()=>fx.releaseDenied());
+  const retry=byName(p,"Try again");await retry.waitFor();
+  const retired=status!==503;
+  const observed=await rows.evaluateAll(e=>e.map(x=>x.dataset.returnKey));
+  console.log("PRIVATE_HISTORY_AUTHORITY",JSON.stringify({width,status,observed,active:await p.evaluate(()=>document.activeElement?.textContent)}));
+  assert.deepEqual(observed,retired?[]:ids.slice(0,6));
+  if(retired){
+    assert.ok(await retry.evaluate(e=>e===document.activeElement));
+    assert.equal(await prior.evaluate(e=>e.isConnected),false);
+    assert.equal(await p.getByText(/Fictional private history/).count(),0);
+  }else assert.deepEqual(await prior.evaluate(e=>[e.isConnected,e===document.activeElement]),[true,true]);
+  await p.evaluate(()=>fx.refused=false);
+  await retry.press("Enter");
+  await rows.nth(retired?5:6).waitFor();
+  assert.deepEqual(await rows.evaluateAll(e=>e.map(x=>x.dataset.returnKey)),retired?ids.slice(0,6):ids);
+  assert.deepEqual((await calls(p,"results")).map(d=>d.cursor),[0,21,retired?0:21]);
+  for(const action of ["receipt","call","share","vote","preferences"])assert.deepEqual(await calls(p,action),[]);
+});

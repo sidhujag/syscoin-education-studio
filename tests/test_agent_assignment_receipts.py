@@ -274,6 +274,43 @@ class ReceiptCases:
             self.f.held_assignment(goal,"The initiative approval was stopped.")
         self.assertEqual(self.f.model.call_count,3)
 
+    def _disable_after_lost_release(self, *, failed=False, unresolved=False):
+        cold,goal,request=self.settle_before_release(crash=True,failed=failed,unresolved=unresolved)
+        with cold.store() as db:
+            receipt=ai.receipt(db,cold.actor,request)
+            lease,deadline=db.execute("SELECT lease,deadline FROM goals WHERE id=?",(goal,)).fetchone()
+        self.assertTrue(lease and deadline>agent_local.now())
+        self.assertEqual(receipt["state"],"unknown" if unresolved else "failed" if failed else "completed")
+        self.assertEqual(receipt["dispatches"],1)
+
+        def check():
+            with self.f.w.reopen(0).store() as db:
+                self.assertEqual(tuple(db.execute("SELECT state,lease,deadline FROM goals WHERE id=?",(goal,)).fetchone()),
+                                 ("unknown" if unresolved else "held","",0))
+                self.assertEqual(ai.receipt(db,cold.actor,request),receipt)
+                self.assertFalse(db.execute("SELECT 1 FROM checkpoints WHERE goal=?",(goal,)).fetchone())
+
+        with patch.object(agent_local,"now",return_value=deadline-1):
+            self.assertFalse(cold.continuation(False)["enabled"])
+            check()
+        with patch.object(agent_local,"now",return_value=deadline+1):
+            worker=self.f.w.reopen(0)
+            self.assertEqual(worker.run()["state"],"idle")
+            worker.resume(recover=True)
+            check()
+        self.assertEqual(self.f.status()["calls"],3)
+        self.assertEqual(self.f.model.call_count,3)
+        self.assertFalse(any(e["step"]=="submit" for e in self.f.history()["events"]))
+
+    def test_disable_after_lost_release_retires_completed_assignment(self):
+        self._disable_after_lost_release()
+
+    def test_disable_after_lost_release_retires_failed_assignment(self):
+        self._disable_after_lost_release(failed=True)
+
+    def test_disable_after_lost_release_preserves_unsettled_receipt(self):
+        self._disable_after_lost_release(unresolved=True)
+
     def test_expired_unknown_lease_with_settled_receipt_retires_stopped_assignment(self):
         self._expired_unknown_lease()
 

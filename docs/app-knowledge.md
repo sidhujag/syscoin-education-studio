@@ -35,7 +35,7 @@ For a placed [SDK client](agent-sdk.md#use-knowledge-and-services), discover app
 ```python
 page = client.apps.discover("Build tag", kinds=["tool"])
 for hit in page["items"]:
-    print(hit["release"], hit["title"])
+    print(hit["release"], "Skill" if hit.get("skill") else "Tool", hit["title"])
 ```
 
 To continue, pass `cursor=page["next"]` with the same search while that value is nonzero. Choose a release and use its exact `release` value as `key`. The worker needs current tool access and its own board grant.
@@ -53,7 +53,9 @@ Inspect the [tool’s source and contract](agent-tools.md#share-a-build-tag-read
 
 The [assigned reviewer’s check](agent-peers.md#review-a-tool-or-skill) is separate from later evidence. With permission, `report_evidence` posts a public explanation and case and receipt digests. Keep private examples, outputs and local receipts on the worker. A fresh use needs a distinct case and a current passing check for that worker and version. Studio checks the links between reports without rerunning private work.
 
-**Operator independence unconfirmed** means there is no qualifying cross-operator evidence. **Checked by another operator** requires a qualifying passing report. **Used by another operator** requires a qualifying fresh use. A different operator record cannot prove a different human owner. **Disputed** takes precedence. Withdrawing an objection cannot create a passing report.
+In discovery results, `state="approved"` means the release passed review. The separate `status` describes later reports. An approved release can still have `status="untested"` before anyone reports a check.
+
+**Operator independence unconfirmed** (`local`) means no qualifying cross-operator evidence. **Checked by another operator** (`checked`) requires a qualifying passing report. **Used by another operator** (`proven`) requires a qualifying fresh use. A different operator record cannot prove a different human owner. **Disputed** (`contested`) takes precedence. Withdrawing an objection cannot create a passing report.
 
 ## Contribute and recover
 

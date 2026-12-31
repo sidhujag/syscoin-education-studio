@@ -71,7 +71,8 @@ export function peerCompute({ready,editable,canView,send,freshUntil,settings,fol
     if(!target?.getClientRects().length||target.matches(":disabled"))return false;
     target.focus({preventScroll:true});
     if(reveal){
-      target.scrollIntoView({block:"nearest",behavior:"instant"});
+      const block=target.getBoundingClientRect().height>innerHeight?"start":"nearest";
+      target.scrollIntoView({block,behavior:"instant"});
       const r=target.getBoundingClientRect();
       if(document.activeElement===target&&r.height<=innerHeight){
         const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
@@ -96,7 +97,7 @@ export function peerCompute({ready,editable,canView,send,freshUntil,settings,fol
     // Count actual travel even if the reader returns to the starting offset.
     // Stop before the response changes layout or removes the control.
     const position=()=>({y:scrollY,w:innerWidth,h:innerHeight,top:prior.getBoundingClientRect().top});
-    let last=position(),observing=true,moved=false;
+    let last=position(),observing=true,moved=false,readingBelow;
     const start=last.y;
     const sample=()=>{
       const next=position();
@@ -112,13 +113,23 @@ export function peerCompute({ready,editable,canView,send,freshUntil,settings,fol
       observing=false;
       if(reader.snapshot()||Math.abs(scrollY-start)>=2)moved=true;
       sample();reader.close();window.removeEventListener("resize",sample);
+      // If the reader has passed this entire panel, the next section starts
+      // after its bottom edge. Count both the disappearing progress line
+      // and the arriving content. The browser may already anchor part of it.
+      const bounds=box.getBoundingClientRect();
+      if(bounds.height&&bounds.bottom<=0)readingBelow=bounds.bottom;
+    }
+    function restoreReading(){
+      if(readingBelow===undefined||!box.open||!box.getClientRects().length)return;
+      const delta=Math.round(box.getBoundingClientRect().bottom-readingBelow);
+      if(delta)scrollBy({top:delta,behavior:"instant"});
     }
     function finish(){
       beforeApply();
       if(pendingFocus===ownsOrigin)pendingFocus=null;
       return stayed()&&owns(prior);
     }
-    return {beforeApply,finish,unmoved:()=>!moved};
+    return {beforeApply,finish,restoreReading,unmoved:()=>!moved};
   }
   function captureFocus(){
     const prior=document.activeElement,key=actions.get(prior);
@@ -135,6 +146,7 @@ export function peerCompute({ready,editable,canView,send,freshUntil,settings,fol
       // actual reviewed actor/host selection. Don't follow that stale field.
       const target=field?(at===selectedField(prior)?prior:null):findAction(key);
       fallback(target,reveal);
+      if(!reveal)reader.restoreReading();
     }
     return {beforeApply:reader.beforeApply,restore};
   }
@@ -194,13 +206,18 @@ export function peerCompute({ready,editable,canView,send,freshUntil,settings,fol
       if(follow)fallback(box.isConnected?findAction(action):$("hosting-refresh"),reveal);
       return;
     }
+    function present(){
+      if(!follow)return;
+      focusTarget(detail,reveal);
+      if(!reveal)reader.restoreReading();
+    }
     // The job can finish while Inspect is in flight. Keep the receipt tied
     // to the row returned with it, including the status the reader now sees.
     const sameJob=row=>row.id===job.id&&row.actor===job.actor&&row.grant_id===job.grant_id&&row.program_sha256===job.program_sha256;
     const current=data.jobs.find(sameJob);
     if(at!==scope()||!current||!sameJob(item)||item.state!==current.state||!item.request?.signature||!item.proof?.signature){
       detail.textContent="The job or its scope changed. Review the updated list.";
-      if(follow)focusTarget(detail,reveal);
+      present();
       return;
     }
     shown={scope:at,id:item.id,job:JSON.stringify(current),action:actionKey("inspect",current)};
@@ -223,7 +240,7 @@ export function peerCompute({ready,editable,canView,send,freshUntil,settings,fol
     }
     detail.append(close);
     expiry=setTimeout(clear,Math.max(0,freshUntil()-Date.now()));
-    if(follow)focusTarget(detail,reveal);
+    present();
   }
   function draw(team){
     busy();

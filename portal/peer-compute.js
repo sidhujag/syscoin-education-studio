@@ -90,6 +90,31 @@ export function peerCompute({ready,editable,canView,send,freshUntil,settings,fol
   // Some browsers keep a disabled control focused through removal. The
   // pending request owns that handoff until Refresh is enabled again.
   let pendingFocus;
+  function keepFollowingSection(section,scrolling){
+    const bounds=section?.getBoundingClientRect();
+    if(!bounds?.height||bounds.bottom>0||section.style.blockSize)return;
+    const correct=bottom=>{
+      const current=section.getBoundingClientRect();
+      const delta=Math.round(current.bottom-bottom);
+      if(current.height&&delta)scrollBy({top:delta,behavior:"instant"});
+    };
+    if(!scrolling||!("onscrollend" in document))return ()=>correct(bounds.bottom);
+
+    // An instant correction interrupts a native scroll. Apply the result now
+    // but keep the offscreen section's space until the gesture finishes.
+    section.style.blockSize=bounds.height+"px";
+    section.style.overflow="clip";
+    const guard=new AbortController();
+    const release=()=>{
+      guard.abort();
+      const before=section.getBoundingClientRect();
+      section.style.blockSize=section.style.overflow="";
+      if(before.height&&before.bottom<=0)correct(before.bottom);
+    };
+    for(const type of ["scrollend","pointerdown","keydown","visibilitychange"])
+      document.addEventListener(type,release,{signal:guard.signal});
+    window.addEventListener("resize",release,{signal:guard.signal});
+  }
   function trackFocus(prior){
     const stayed=followFocus(prior);
     const ownsOrigin=()=>stayed.owns()&&owns(prior);
@@ -97,7 +122,9 @@ export function peerCompute({ready,editable,canView,send,freshUntil,settings,fol
     // Count actual travel even if the reader returns to the starting offset.
     // Stop before the response changes layout or removes the control.
     const position=()=>({y:scrollY,w:innerWidth,h:innerHeight,top:prior.getBoundingClientRect().top});
-    let last=position(),observing=true,moved=false,readingBelow;
+    let last=position(),observing=true,moved=false,scrolling=false,restoreReading;
+    const settled=()=>{scrolling=false;};
+    document.addEventListener("scrollend",settled);
     const start=last.y;
     const sample=()=>{
       const next=position();
@@ -106,30 +133,25 @@ export function peerCompute({ready,editable,canView,send,freshUntil,settings,fol
     };
     const reader=watchReaderScroll({events:document,scrollEvents:window,
       focused:()=>ownsOrigin()?prior:null,position:()=>scrollY,
-      limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight),sampled:sample});
+      limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight),
+      sampled:travel=>{if(travel)scrolling=true;sample();}});
     window.addEventListener("resize",sample);
     function beforeApply(){
       if(!observing)return;
       observing=false;
-      if(reader.snapshot()||Math.abs(scrollY-start)>=2)moved=true;
+      const motion=reader.snapshot();
+      if(motion||Math.abs(scrollY-start)>=2)moved=true;
       sample();reader.close();window.removeEventListener("resize",sample);
-      // If the reader has passed this entire panel, the next section starts
-      // after its bottom edge. Count both the disappearing progress line
-      // and the arriving content. The browser may already anchor part of it.
-      const bounds=box.getBoundingClientRect();
-      if(bounds.height&&bounds.bottom<=0)readingBelow=bounds.bottom;
-    }
-    function restoreReading(){
-      if(readingBelow===undefined||!box.open||!box.getClientRects().length)return;
-      const delta=Math.round(box.getBoundingClientRect().bottom-readingBelow);
-      if(delta)scrollBy({top:delta,behavior:"instant"});
+      document.removeEventListener("scrollend",settled);
+      // The parent survives a failed refresh that removes the entire panel.
+      if(ownsOrigin())restoreReading=keepFollowingSection(box.parentElement,motion&&scrolling);
     }
     function finish(){
       beforeApply();
       if(pendingFocus===ownsOrigin)pendingFocus=null;
       return stayed()&&owns(prior);
     }
-    return {beforeApply,finish,restoreReading,unmoved:()=>!moved};
+    return {beforeApply,finish,restoreReading:()=>restoreReading?.(),unmoved:()=>!moved};
   }
   function captureFocus(){
     const prior=document.activeElement,key=actions.get(prior);
@@ -141,10 +163,10 @@ export function peerCompute({ready,editable,canView,send,freshUntil,settings,fol
       const reveal=inView(bounds)&&reader.unmoved();
       // Freshness may expire while the control is disabled. Hand off only
       // to safe visible navigation, never an action that lost authority.
-      if(!canView()){fallback($("hosting-confirm").querySelector("a"),reveal);return;}
       // A server replacement can keep the selector node but invalidate the
       // actual reviewed actor/host selection. Don't follow that stale field.
-      const target=field?(at===selectedField(prior)?prior:null):findAction(key);
+      const target=!canView()?$("hosting-confirm").querySelector("a"):
+        field?(at===selectedField(prior)?prior:null):findAction(key);
       fallback(target,reveal);
       if(!reveal)reader.restoreReading();
     }
@@ -202,14 +224,14 @@ export function peerCompute({ready,editable,canView,send,freshUntil,settings,fol
     try{item=await send({action:"compute_inspect",id:job.id},reader.beforeApply);}
     finally{follow=reader.finish();}
     const reveal=reader.unmoved()&&Math.abs(scrollY-y)<2;
-    if(key!==serial||!allowed()||!item){
-      if(follow)fallback(box.isConnected?findAction(action):$("hosting-refresh"),reveal);
-      return;
-    }
-    function present(){
+    function present(target){
       if(!follow)return;
-      focusTarget(detail,reveal);
+      fallback(target,reveal);
       if(!reveal)reader.restoreReading();
+    }
+    if(key!==serial||!allowed()||!item){
+      present(box.isConnected?findAction(action):$("hosting-refresh"));
+      return;
     }
     // The job can finish while Inspect is in flight. Keep the receipt tied
     // to the row returned with it, including the status the reader now sees.
@@ -217,7 +239,7 @@ export function peerCompute({ready,editable,canView,send,freshUntil,settings,fol
     const current=data.jobs.find(sameJob);
     if(at!==scope()||!current||!sameJob(item)||item.state!==current.state||!item.request?.signature||!item.proof?.signature){
       detail.textContent="The job or its scope changed. Review the updated list.";
-      present();
+      present(detail);
       return;
     }
     shown={scope:at,id:item.id,job:JSON.stringify(current),action:actionKey("inspect",current)};
@@ -240,7 +262,7 @@ export function peerCompute({ready,editable,canView,send,freshUntil,settings,fol
     }
     detail.append(close);
     expiry=setTimeout(clear,Math.max(0,freshUntil()-Date.now()));
-    present();
+    present(detail);
   }
   function draw(team){
     busy();

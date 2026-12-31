@@ -162,6 +162,8 @@ class Mission:
             scores = None
             available = plan["limit"] - _tally(plan)
             eligible = []
+            checked_history = False
+            history = None
             for offer in offers:
                 need = offer.need
                 if (need not in plan["goals"] or need not in plan["participants"].get(offer.member, ())
@@ -171,8 +173,19 @@ class Mission:
                 if need in current or not set(inputs) <= current.keys():
                     continue
                 parents = {k: current[k]["operation"] for k in inputs}
-                if any((j["member"], j["need"], j["method"], j["inputs"]) ==
-                       (offer.member, need, offer.method, parents) for j in plan["jobs"]):
+                key = (offer.member, need, offer.method)
+                if not checked_history:
+                    checked_history = True
+                    duplicate = any((j["member"], j["need"], j["method"], j["inputs"]) ==
+                                    (*key, parents) for j in plan["jobs"])
+                else:
+                    if history is None:
+                        history = {}
+                        for job in plan["jobs"]:
+                            prior = (job["member"], job["need"], job["method"])
+                            history.setdefault(prior, []).append(job["inputs"])
+                    duplicate = parents in history.get(key, ())
+                if duplicate:
                     continue
                 if offer.decline or offer.peak > available:
                     reason = "declined" if offer.decline else "insufficient allowance"

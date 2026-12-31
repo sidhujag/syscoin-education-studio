@@ -104,7 +104,6 @@ class Inputs:
         self.inference_route = None
         self.member_route = None
         self.peer_view = None
-        self.conversation_scope = self.conversation_view = None
         self.calendar_current = None
 
     def focus(self, db, now, who):
@@ -153,8 +152,6 @@ class Inputs:
             if earlier and not earlier.items() <= org_cost_sources.usage_prices(db,kinds).items():
                 return False
         if self.peer_view and not departure_only and not self.peer_view.current(db,now):
-            return False
-        if self.conversation_view and not departure_only and not self.conversation_view.current(db,now):
             return False
         if self.alerts:
             ids,prior = self.alerts

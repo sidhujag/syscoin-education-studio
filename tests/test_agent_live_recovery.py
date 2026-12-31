@@ -158,7 +158,7 @@ class Recovery(TestCase):
         self.t.now += 7200
         limit=client_live.LENGTH//30+4
         with self.cold.store(write=True) as db:
-            db.execute("DROP INDEX agent_live_active_poll")
+            schema=db.execute("PRAGMA schema_version").fetchone()[0]
             # Retained signed-ticket shapes. None of these older tickets
             # qualifies for another call or a trusted settlement.
             fields=list(self.original)
@@ -178,9 +178,10 @@ class Recovery(TestCase):
                     rows.append(tuple(row[k] for k in fields))
                 db.executemany(f"INSERT INTO agent_live_calls({','.join(fields)}) VALUES({','.join('?' for _ in fields)})",rows)
 
-        def indexed():
+        def unchanged():
             with self.cold.store() as db:
-                return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_live_active_poll'").fetchone())
+                self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
+                self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_live_active_poll'").fetchone())
 
         def poll():
             ticks=[]
@@ -197,26 +198,25 @@ class Recovery(TestCase):
                 self.assertEqual(self.check(),0)
             return len(ticks)
 
-        before=poll()
-        self.assertGreater(before,400)
-        self.assertFalse(indexed())  # A legacy cold read is not a writer.
+        unchanged()
+        self.assertLess(poll(),40)
         self.assertEqual(self.t.f.sent,[])
         self.assertEqual(self.receipt()["state"],"failed")
         self.assertEqual(self.check(),1)
-        self.assertFalse(indexed())
+        unchanged()
         self.assertEqual(self.t.f.sent,[])
-        # A failed admission must roll back its schema change too.
+        # Neither a failed admission nor the next success changes the schema.
         with patch.object(live.pools,"select",side_effect=RuntimeError("Rollback admission")),self.assertRaisesRegex(RuntimeError,"Rollback admission"):
             self.t.reserve("Studio call")
-        self.assertFalse(indexed())
+        unchanged()
         current=self.t.open("Studio call")
-        self.assertTrue(indexed())
+        unchanged()
         self.t.outside(current.ticket)
         self.t.f.sent.clear()
         self.assertEqual(self.check(),1)
         self.assertEqual([packet["data"] for packet in self.t.f.sent],[dict(ticket=current.ticket)])
         self.t.f.sent.clear()
-        self.assertLess(poll(),before//20)
+        self.assertLess(poll(),40)
         self.assertEqual(self.t.f.sent,[])
         with self.cold.store() as db:
             self.assertEqual(live._row(db,self.original["ticket"])["state"],"expired")

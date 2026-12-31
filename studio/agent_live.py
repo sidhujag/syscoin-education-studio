@@ -40,18 +40,20 @@ def _require(ok):
 
 
 def _install(db):
-    db.execute("""CREATE TABLE IF NOT EXISTS agent_live_calls(
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_live_calls'").fetchone():
+        return
+    db.execute("""CREATE TABLE agent_live_calls(
         ticket TEXT PRIMARY KEY, request TEXT UNIQUE, binding TEXT, seat TEXT, approval TEXT, channel TEXT,
         model TEXT, expires INTEGER, state TEXT, session TEXT UNIQUE, seconds INTEGER, final INTEGER DEFAULT 0,
         poll INTEGER DEFAULT 0, polls INTEGER DEFAULT 0, ended INTEGER)""")
     # A cold poll needs only still-recoverable calls, not the retained
-    # terminal history or exhausted browser polls. Install on admission.
-    db.execute(f"""CREATE INDEX IF NOT EXISTS {_RECOVERY_INDEX} ON agent_live_calls(channel,seat,poll)
+    # terminal history or exhausted browser polls.
+    db.execute(f"""CREATE INDEX {_RECOVERY_INDEX} ON agent_live_calls(channel,seat,poll)
         WHERE state IN ('unknown','open') AND (channel='Meet' OR polls<{client_live.LENGTH // 30 + 4})""")
     # Own activity reads only currently open local receipts, not settled history.
-    db.execute("""CREATE INDEX IF NOT EXISTS agent_live_open_receipt ON agent_live_calls(expires)
+    db.execute("""CREATE INDEX agent_live_open_receipt ON agent_live_calls(expires)
         WHERE state='open' AND session IS NOT NULL""")
-    db.execute("""CREATE TABLE IF NOT EXISTS agent_live_responses(
+    db.execute("""CREATE TABLE agent_live_responses(
         ticket TEXT REFERENCES agent_live_calls(ticket), response TEXT PRIMARY KEY,
         inputs INTEGER, outputs INTEGER, cached INTEGER)""")
 
@@ -727,13 +729,8 @@ class Grant:
 
 def _settled_meet(db, actor, now):
     """Only a trusted import and its matching charge can retire a lost opening."""
-    # The session uniqueness index can include a long archive of NULL
-    # sessions. Prefer the sparse recovery index, retaining the old lookup
-    # on a restored slot before its first new admission. The repeated state
-    # predicate lets SQLite prove the partial index covers this lookup.
-    indexed = db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?", (_RECOVERY_INDEX,)).fetchone()
-    source = f"agent_live_calls c INDEXED BY {_RECOVERY_INDEX}" if indexed else "agent_live_calls c"
-    row = db.execute(f"""SELECT c.ticket FROM {source}
+    # The extra state predicate lets SQLite prove the partial index applies.
+    row = db.execute(f"""SELECT c.ticket FROM agent_live_calls c INDEXED BY {_RECOVERY_INDEX}
         WHERE c.channel='Meet' AND c.state='unknown' AND c.state IN ('unknown','open') AND c.expires<?
           AND c.session IS NULL AND c.seconds IS NULL AND NOT c.final AND c.ended IS NULL
           AND EXISTS (SELECT 1 FROM agent_model_runs r

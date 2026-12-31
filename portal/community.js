@@ -490,10 +490,14 @@ export function communityPanel(api){
       box.append(part);
     }
     if(m.state==="active"||owner&&m.state==="invited"){
-      const remove=button(owner?"Remove invitation":"Withdraw",()=>{
-        if(confirm("Remove participation, posts, credit and outcomes from this project?"))
+      const action=owner?(m.state==="active"?"Remove participant":"Remove invitation"):"Withdraw";
+      const contributor="Contributor #"+m.id,project="Project "+p.id;
+      const target=contributor+" · "+project+" · "+p.label;
+      const remove=button(action,()=>{
+        if(confirm(action+" — "+target+"?\n\nThis removes participation, posts, credit and outcomes from this project."))
           send(owner?"revoke":"withdraw");
       },"quiet");
+      remove.ariaDescription=target;
       box.append(memberAction(remove,p,m,owner?"revoke":"withdraw"));
     }
     return box;

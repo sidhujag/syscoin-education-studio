@@ -21,7 +21,7 @@ Use a raw `worker.env` file with one entry per line. Supply `VERCEL_DEPLOYMENT_I
 
 - Drain the previous scheduler and verify termination before first use. Earlier releases cannot see the new worker's advisory lock. **Stop work** alone does not stop maintenance, Calendar or previously authorized operations.
 - Start with `docker compose up -d --pull never scheduler`. The worker requires an existing namespace, the selected release and credentials, and an exclusive in-database session lock before it launches the scheduler. A lost session stops dispatch. A competing remote worker cannot take over a healthy lock. If the service restarts, check whether active receipts still need settlement.
-- Check `docker compose ps`, **Worker online**, indexing, an actual permitted search, and the separate Calendar and Meet receipts. A matching heartbeat alone does not establish provider readiness. A paired administrator can run the following fixed diagnostic from the installation directory. It sends one public search phrase, makes no model-provider request and returns timings and flags only.
+- Check `docker compose ps`, **Settings → Studio services** (**Studio service online** and **Last heartbeat**), indexing, an actual permitted search, and the separate Calendar and Meet receipts. A matching heartbeat alone does not establish provider readiness. A paired administrator can run the following fixed diagnostic from the installation directory. It sends one public search phrase, makes no model-provider request and returns timings and flags only.
 
 ```sh
 docker compose exec -T scheduler python -B -c '

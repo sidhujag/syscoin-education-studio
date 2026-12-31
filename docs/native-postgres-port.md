@@ -158,7 +158,7 @@ org_projects.py org_public.py org_public_media.py org_public_support.py org_qual
 org_recruitment.py org_reference_sources.py org_repairs.py org_requests.py org_research.py
 org_review_links.py org_reviews.py org_role_briefs.py org_service_receipts.py org_sessions.py
 org_setup.py org_shared_guides.py org_signals.py org_signoffs.py org_signup_returns.py
-org_standing.py org_steering.py org_storyboard.py org_study_evidence.py org_study_expenses.py
+org_standing.py org_steering.py org_study_evidence.py org_study_expenses.py
 org_task_threads.py org_team_plan.py org_turn_history.py org_voice_access.py org_voice_followup.py
 org_voice_outcomes.py org_voice_recall.py org_weekly.py org_work.py org_worker_mail.py
 ```
@@ -167,7 +167,7 @@ Mixed entrypoints, inspect exact DB boundary rather than convert actor-local SQL
 
 ```text
 agent_connector.py app_directory.py app_knowledge.py app_native.py call_media.py operations.py
-organization.py sdk.py story_render.py
+organization.py sdk.py
 ```
 
 ### Baseline shared schema producer candidates (127)
@@ -194,9 +194,9 @@ org_public_media.py org_public_support.py org_quality.py org_readers.py org_reca
 org_recruitment.py org_reference_sources.py org_repairs.py org_replies.py org_requests.py
 org_research.py org_review_links.py org_reviews.py org_role_briefs.py org_roster.py org_semantic.py
 org_service_receipts.py org_shared_work.py org_signoffs.py org_spoken.py org_store.py
-org_storyboard.py org_study_expenses.py org_task_threads.py org_team_plan.py org_tool_review.py
+org_study_expenses.py org_task_threads.py org_team_plan.py org_tool_review.py
 org_updates.py org_voice_access.py org_voice_outcomes.py org_weekly.py org_worklog.py pg_vectors.py
-pg_workspace.py sdk.py story_render.py
+pg_workspace.py sdk.py
 ```
 
 ### Central fixture and mixed integration scope (547)
@@ -354,8 +354,7 @@ test_rpc_runbook.py test_sdk.py test_service_inventory_snapshot.py test_service_
 test_service_receipts.py test_service_replay.py test_service_review_history.py
 test_session_budgets.py test_shared_work.py test_signed_library_history_scope.py
 test_signed_recruitment.py test_signed_task_discussion_scope.py test_signup_returns.py
-test_status_context.py test_story_captions.py test_storyboard.py test_storyboard_caption_reuse.py
-test_storyboard_preview_projection.py test_storyboard_review_scale.py test_storyboard_text.py
+test_status_context.py
 test_studio_apps.py test_study_deployment.py test_task_link_scale.py test_task_threads.py
 test_thread_files.py test_thread_link_page.py test_unspent_status.py
 test_vercel_http.py test_voice_contact_projection_scale.py test_voice_enrollment.py

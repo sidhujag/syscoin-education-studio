@@ -2969,7 +2969,6 @@ function drawBriefing(next){
       drawWork(visible,{
         memberName:memberCaption, elapsed, available:id=>roster.has(id),coordinator:head,
         decide:source=>openDecision(source,true),
-        storyboard:body=>api("storyboard",body),
         details:item=>api("briefing",null,"&item="+item.category.toLowerCase()+":"+item.id),
         ask(actor,ref,title,prompt){
           if(!roster.has(actor))return;

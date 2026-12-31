@@ -153,13 +153,21 @@ def _has_checks(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_revisit'").fetchone()
 
 
+def _current_approval(kind, terms):
+    """Use only the current local approval shape, without expanding a prior scope."""
+    if kind=="volunteer":
+        return terms.get("team_tasks") is True
+    return (type(terms.get("review")) is bool and
+            (terms.get("standing") is True if terms["review"] else "standing" not in terms))
+
+
 def renew(db, kind, operation, approval):
     """Lift only the confirmed local limit. The caller verifies current Studio authority."""
     table = {"volunteer": "peer_initiative", "review": "peer_placement"}[kind]
     terms = json.loads(approval)
     limit = terms["calls"]
     link = agent_arrival._link(db)
-    if (type(limit) is not int or not 1 <= limit <= 5000 or not link
+    if (not _current_approval(kind,terms) or type(limit) is not int or not 1 <= limit <= 5000 or not link
             or link["state"] not in ("submitted", "placed")
             or [link["workspace"], link["reference"]] != terms["link"]):
         raise ValueError("Check the original limit and placement before renewing.")
@@ -170,12 +178,11 @@ def renew(db, kind, operation, approval):
         raise ValueError("Check the active approval and settle any pending decision before renewing.")
 
 
-def _replay(db, kind, operation, previous, *options):
-    # Preserve the exact signed scope, including any older one-shot review.
-    allowed = [encode(option) for option in options]
-    if previous in allowed:
+def _replay(db, kind, operation, previous, option):
+    allowed = encode(option)
+    if previous == allowed:
         return
-    if encode(dict(json.loads(previous), calls=None)) not in allowed:
+    if encode(dict(json.loads(previous), calls=None)) != allowed:
         raise ValueError("Choose a new operation for different terms.")
     renew(db, kind, operation, previous)
 
@@ -186,8 +193,7 @@ def _save(db, operation, spec):
         spent INTEGER NOT NULL DEFAULT 0, previous TEXT NOT NULL DEFAULT '',
         run TEXT, last_result TEXT NOT NULL DEFAULT '')""")
     if old:=db.execute("SELECT approval FROM peer_initiative WHERE operation=?",(operation,)).fetchone():
-        # Replaying or extending an older approval cannot expand its audience.
-        _replay(db, "volunteer", operation, old[0], spec, dict(spec,team_tasks=True))
+        _replay(db, "volunteer", operation, old[0], dict(spec,team_tasks=True))
         return
     if db.execute("SELECT 1 FROM peer_initiative WHERE state='active'").fetchone():
         raise ValueError("Stop the existing initiative before changing objectives.")
@@ -370,7 +376,7 @@ def _assignment(row, spec, invited, seen, recheck):
             options = {k:v for k,v in task["offers"].items() if k in ("accept","decline")}
             return ticket,row,signal,dict(id=row["id"],task=dict(state="offered",offers=options))
         return
-    if not spec.get("team_tasks") or "submit" not in task["offers"]:
+    if "submit" not in task["offers"]:
         return
     # Recheck the existing work event during a handoff, but never offer it
     # as a new decision until the recipient answers.
@@ -587,16 +593,12 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
         _,row,signal,card = min(addressed,key=lambda i:i[0])
         stamps["reviews"] = [signal]
         visible.append(card)
-        # The server's assignee-only stamp fences exactly this view and its
-        # offered self actions. Preserve older invitation-only approvals'
-        # original signed payload and marker on retry across the upgrade.
-        stamp = row["task"]["stamp"]
-        if spec.get("team_tasks"):
-            stamps["assignment"] = signal
-            # Only a recheck can see a pending transfer. Do not substitute
-            # the wider board stamp for the withheld assignment stamp.
-            stamp = None if _transferring(row["task"],actor) else row["task"].get("assignment_stamp",stamp)
-        stamps[str(row["id"])] = stamp
+        # The server's assignee-only stamp fences exactly the offered self actions.
+        stamps["assignment"] = signal
+        # Only a recheck can see a pending transfer. Do not substitute
+        # the wider board stamp for the withheld assignment stamp.
+        stamps[str(row["id"])] = (None if _transferring(row["task"],actor)
+                                  else row["task"].get("assignment_stamp",row["task"]["stamp"]))
         prompt["team_only"] = True
     elif reviews:
         row,task,signals = max(reviews,key=lambda i:tasks.priority(i[0],actor))
@@ -877,7 +879,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
             if ((participate,allow_paid_participation)!=(cfg["calls"],cfg["allow_paid"])
                     or oversee_participation!=cfg["participate"].get("oversee",False)):
                 return "held"
-        if row and work._link(db)!=cfg["link"]:
+        if row and (not _current_approval("volunteer",cfg) or work._link(db)!=cfg["link"]):
             return "held"
         reminder = None
         checks = cfg.get("revisit") or resources and row and _has_checks(db)

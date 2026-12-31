@@ -743,6 +743,22 @@ def previous_words(db,agent,*requests,packet):
     return {},False
 
 
+def _note_source(key,text,origin,at,order):
+    """One typed local note projection for exact reads and their source receipts."""
+    provided=re.fullmatch(r"goal-input:([a-f0-9]{32}):([0-9]+)",origin)
+    if origin=="personal" or provided:
+        source="note"
+    elif origin=="local practice":
+        source="practice"
+    else:
+        return None
+    meta=dict(audience="agent_private")
+    if provided:
+        meta.update(source_kind="provided_input",origin="external",who="operator",
+                    goal=provided[1],step=int(provided[2]))
+    return key,source,at,order,(text,),meta
+
+
 def _sources(db, agent=None, *, terms=(), include_observations=True, include_reflections=True,memo=None,only=None,current_work=False):
     from . import agent_observation_turn as attention, agent_memory
     # A previously selected page names exact local IDs. Reopen only those
@@ -778,18 +794,12 @@ def _sources(db, agent=None, *, terms=(), include_observations=True, include_ref
             SELECT rowid,id,text,provenance,created FROM memories m WHERE """+current+note_filter,args):
         if not _safe(key, text):
             continue
-        provided=re.fullmatch(r"goal-input:([a-f0-9]{32}):([0-9]+)",origin)
-        if origin == "personal" or provided:
-            source = "note"
-        elif origin == "local practice" and key in practices()[0]:
-            source = "practice"
-        else:
+        record=_note_source(key,text,origin,at,order)
+        if not record or record[1]=="practice" and key not in practices()[0]:
             continue
         notes.add(key)
         if only is None or key in only:
-            yield key, source, at, order, (text,), dict(audience="agent_private",
-                **(dict(source_kind="provided_input",origin="external",who="operator",
-                         goal=provided[1],step=int(provided[2])) if provided else {}))
+            yield record
 
     # One source-typed local timeline. The observation adapter rechecks
     # current placement/mailbox ownership and original source projection.
@@ -839,21 +849,23 @@ def _sources(db, agent=None, *, terms=(), include_observations=True, include_ref
                   "AND json_type(l.config,'$.assignment')='object')"
                   if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_goal_loops'").fetchone() else "0")
     eligible=agent_memory.retired_work_clause(db) if current_work else ""
-    for order, key, question, brief, result, inputs, phase, at, assigned in db.execute(f"""
-            SELECT c.rowid,g.id,g.objective,g.brief,g.result,g.memories,c.phase,c.recorded,{assignment}
+    context=("CASE WHEN json_valid(c.receipt) THEN json_extract(c.receipt,'$.memory_context') IS NOT NULL ELSE 1 END"
+             if current_work else "0")
+    for order, key, question, brief, result, inputs, phase, at, assigned, bound in db.execute(f"""
+            SELECT c.rowid,g.id,g.objective,g.brief,g.result,g.memories,c.phase,c.recorded,{assignment},{context}
             FROM goals g JOIN checkpoints c ON c.goal=g.id AND c.step=g.step-1
             WHERE g.id IN ({local}) AND g.state='completed' AND g.phase='done'
             AND c.phase IN ('answer','decision','summarize','iterate'){eligible}""",
             () if native is None else (agent_store.encode(native),)):
-        if phase=="summarize":
-            if current_work:
-                # A non-model exact delivery is the canonical original tool
-                # observation above, not another own answer under its goal ID.
-                if (not isinstance(memo,_ContextMemo) or key not in memo.checked_work) and key not in _work_candidates(
-                        db,agent,ident=key,authored=True,memo=memo):
-                    continue
-            elif not practices(plans=True)[1].get(key):
+        # Revalidate context-bound answers for model search, exact opens and
+        # replay. Plain inputs keep their own checks. Exact tool deliveries
+        # already appear as observations and require no authored summary.
+        if current_work and (phase=="summarize" or phase in ("answer","decision") and bound):
+            if (not isinstance(memo,_ContextMemo) or key not in memo.checked_work) and key not in _work_candidates(
+                    db,agent,ident=key,authored=True,memo=memo):
                 continue
+        elif phase=="summarize" and not practices(plans=True)[1].get(key):
+            continue
         if (assigned and phase != "iterate" or phase == "iterate" and not iteration_receipt(db,key,memo,experience=True)):
             continue
         if not _safe(key, question, brief, result) or not set(json.loads(inputs)) <= notes:
@@ -1200,16 +1212,6 @@ def record_pin(db,ident,agent=None,memo=None,*,current_work=False):
                 memo.observations.add(ident)
             elif record["source"] in ("note", "practice") or record["source"]=="work" and record.get("source_kind")=="tool_result":
                 memo.records[ident] = pin
-            elif (record["source"]=="work" and not model_observation_key(ident)
-                    and not _work_observation_key(ident) and ident not in memo.checked_work):
-                # Explicit opens can reach the same private result via a
-                # reflection. Its paid-turn evidence also applies there.
-                if db.execute("""SELECT 1 FROM goals g JOIN checkpoints c ON c.goal=g.id
-                        AND c.step=g.step-1 WHERE g.id=? AND c.phase IN ('answer','decision','summarize')
-                        AND (NOT json_valid(c.receipt) OR json_extract(c.receipt,'$.memory_context') IS NOT NULL)""",
-                        (ident,)).fetchone():
-                    if ident not in _work_candidates(db, agent, ident=ident, authored=True, memo=memo):
-                        return None
         memo[key]=pin
         memo["local-record-source",ident]=record["source"]
     return memo[key]

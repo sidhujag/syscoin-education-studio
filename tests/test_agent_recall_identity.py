@@ -743,6 +743,38 @@ class ConversationIdentity(TestCase):
                  next(row["id"] for row in self.exact.values() if row["id"].startswith(f"studio_chat:{original['id']}:")),
                  original["thread"],text) for event,original,text in cases]
 
+    def test_corrected_context_retires_ordinary_answers_from_model_history_only(self):
+        a=self.agent
+        a.memory(enabled=True)
+        a.consume_observations(list(self.exact),retain=True)
+        with a.store(write=True) as db:
+            agent_inference.grant(db,a.actor,route=practice.ROUTE,payer="own",calls=4,private=True)
+        note=a.remember("Read the manifest.")
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture) as model:
+            def finish(*,decide=False,**options):
+                goal=a.goal("Check the crate.",text="Check shipping.",**options)
+                text="Cormorant manifest reviewed."
+                model.return_value=practice.response("answer",text) if decide else (text,(30,8))
+                self.assertEqual(a.run(goal=goal,route=practice.ROUTE,decide=decide)["state"],"completed")
+                return goal
+            independent=[finish(context="minimal"),finish(memories=[note])]
+            dependent=[finish(),finish(decide=True)]
+        selectors=[dict(query="Cormorant",cursor="",open=[]),dict(query="",cursor="",open=independent+dependent)]
+        with a.store() as db:
+            pages=[recall.capture_page(db,a,s) for s in selectors]
+            for page,_ in pages:
+                self.assertCountEqual([row["id"] for row in page["items"]],independent+dependent)
+        self.corrected_sources()
+        cold=Agent(a.path)
+        with cold.store() as db:
+            for goal in dependent:
+                self.assertTrue(recall.record_pin(db,goal))
+                self.assertIsNone(recall.record_pin(db,goal,current_work=True))
+            for selector,(_,pin) in zip(selectors,pages):
+                self.assertCountEqual([row["id"] for row in recall.model_page(db,cold,selector)["items"]],independent)
+                with self.assertRaises(ValueError):
+                    recall.restore_page(db,cold,selector,pin)
+
     def test_signed_correction_predecessor_survives_ranked_and_exact_history(self):
         for ident,prior,thread,text in self.corrected_sources():
             with self.subTest(thread=thread),self.agent.store() as db:

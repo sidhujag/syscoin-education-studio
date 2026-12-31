@@ -771,10 +771,10 @@ class Agent:
                     # A late send receipt cannot override a newer withdrawal.
                     result = dict(db.execute("SELECT operation,state,reason FROM selected WHERE operation=?",
                                              (key,)).fetchone())
-                elif (result["state"]=="withdrawn" and item["kind"]=="result"
+                elif (result["state"]=="withdrawn" and item["kind"] in ("memory","result")
                       and item["state"] not in ("withdrawing","withdrawn")):
                     from . import agent_memory
-                    agent_memory.withdraw_result(db,item["ref"])
+                    agent_memory.withdraw_selection(db,item["kind"],item["ref"])
             results.append(result)
         from . import agent_relay
         if only is None:
@@ -849,9 +849,9 @@ class Agent:
                     return True
                 db.execute("""UPDATE selected SET state='withdrawing',
                     reason='Reconnect to confirm the withdrawal.' WHERE operation=?""", (operation,))
-                if item["kind"]=="result" and item["state"]!="withdrawing":
+                if item["state"]!="withdrawing":
                     from . import agent_memory
-                    agent_memory.withdraw_result(db,item["ref"])
+                    agent_memory.withdraw_selection(db,item["kind"],item["ref"])
         if item:
             try:
                 return self._withdraw_selected(item)

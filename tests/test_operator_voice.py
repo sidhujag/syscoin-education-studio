@@ -294,6 +294,8 @@ class OperatorVoice(TestCase):
                           side_effect=AssertionError("Studio must not open the provider")) as direct:
             try:
                 async with asyncio.timeout(5):
+                    from tests.meet_fixtures import choose_join
+                    choose_join(self.service,self.invite)
                     await cloud_meet.visit(self.service,api,Item(slot=slot),self.invite,cloud_meet.Floor())
             finally:
                 direct.assert_not_called()

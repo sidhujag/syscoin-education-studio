@@ -52,7 +52,7 @@ class Ordinary(TestCase):
         goal=self.agent.goal("Check the calibration",text="The measured calibration is stable.")
         def model(payload,functions):
             self.assertIn("your_memory",str(payload))
-            self.assertEqual(set(functions),{"remember_reflection"})
+            self.assertEqual(set(functions),{"remember_reflection","write_notepad"})
             return NATURAL,self.reflection(functions,"Calibration","Check measured stability.")
         self.respond(model)
         result=self.agent.run(goal=goal,route=ROUTE)
@@ -62,6 +62,33 @@ class Ordinary(TestCase):
         self.assertEqual(self.client.request.call_count,1)
         with cold.store() as db:
             self.assertTrue(agent_recall.work_pin(db,goal,cold,authored=True))
+
+    def test_native_local_timer_and_reflection_share_actual_private_context(self):
+        from studio import agent_local, agent_reminders
+        self.agent.memory(enabled=True)
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=3,budget_micros=0))
+        now=1800000000
+        goal=self.agent.goal("Check the Olivine calibration")
+        with patch.object(agent_local,"now",return_value=now) as clock:
+            def model(payload,functions):
+                self.assertIn("schedule_reminder",functions)
+                if self.client.request.call_count==1:
+                    return "I measured Olivine calibration.",[
+                        self.reflection(functions,"Olivine calibration","The original calibration was stable."),
+                        ("schedule_reminder",dict(at=now+60,reason="Recheck Olivine calibration"))]
+                self.assertIn("The original calibration was stable.",str(payload))
+                self.assertIn("Recheck Olivine calibration",str(payload))
+                return "The later calibration check is complete.",None
+            self.respond(model)
+            self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
+            self.assertEqual(self.client.request.call_count,1)
+            with self.agent.store() as db:
+                self.assertEqual(len(agent_reminders.pending(db)),1)
+            restarted=Agent(self.path)
+            self.assertEqual(restarted.run()["state"],"idle")
+            clock.return_value=now+60
+            self.assertEqual(restarted.run()["text"],"The later calibration check is complete.")
+            self.assertEqual(self.client.request.call_count,2)
 
     def test_direct_reflection_only_does_not_invent_authored_text(self):
         self.agent.memory(enabled=True)
@@ -112,6 +139,35 @@ class Ordinary(TestCase):
                         self.assertEqual(tuple(db.execute("SELECT state,result FROM goals WHERE id=?",(goal,)).fetchone()),("failed",""))
                         self.assertEqual([tuple(r) for r in db.execute("""SELECT r.state,r.inputs,r.outputs FROM agent_model_runs r
                             JOIN agent_model_steps s USING(actor,usage_ref) WHERE s.goal=?""",(goal,))],[("failed",30,8)])
+
+    def test_native_local_effect_never_retains_raw_or_escaped_configured_key(self):
+        import os
+        from studio import agent_local,agent_reminders,cloud_usage
+        key='fictional-provider"key\\value'
+        route="openai:test-chat"
+        now=1800000000
+        self.agent.memory(enabled=True)
+        with patch.dict(os.environ,TEST_PERSONAL_MODEL=key),patch.object(agent_local,"now",return_value=now):
+            with self.agent.store(write=True) as db:
+                ai.grant(db,self.agent.actor,route=route,private=True,calls=20,input_rate=1000,
+                    output_rate=2000,budget_micros=100000,key_env="TEST_PERSONAL_MODEL")
+            self.agent.continuation(dict(route=route,effort="low",steps=3,budget_micros=100000))
+            for form in (key,json.dumps(key)[1:-1]):
+                with self.subTest(form=form):
+                    goal=self.agent.goal("Review the calibration")
+                    def provider(*args,**kw):
+                        kw["before_post"]()
+                        self.assertIn("schedule_reminder",{t["name"] for t in kw["functions"]})
+                        return agent_models.NativeTurn("",dict(id="local-guard",name="schedule_reminder",
+                            arguments=dict(at=now+60,reason="Remember "+form))),cloud_usage.Usage((30,8),{},cost_micros=17)
+                    with patch.object(agent_models,"complete",side_effect=provider) as sent:
+                        result=self.agent.run(goal=goal)
+                        self.assertEqual(result["state"],"failed",result)
+                        sent.assert_called_once()
+                    with self.agent.store() as db:
+                        self.assertEqual(agent_reminders.pending(db),[])
+                        self.assertNotIn("fictional-provider",str([tuple(r) for r in db.execute("SELECT proposed,text FROM agent_model_runs")]))
+            self.assertEqual(self.agent.history("fictional-provider")["personal"]["items"],[])
 
     def test_empty_paid_reflection_keeps_exact_charge_but_not_work_success(self):
         import os

@@ -170,6 +170,8 @@ class Stream(IsolatedAsyncioTestCase):
                                    self.invites[self.engineer],cloud_meet.Floor())
         api.assert_not_called()
         invite=self.invite
+        from tests.meet_fixtures import choose_join
+        choose_join(self.service,invite)
         cloud_voice.reserve(self.service,invite.actor,invite.ticket,room=invite.room,expiry=invite.end,invitation=invite)
         cloud_voice.preflight(self.service,invite.ticket,address=invite.address)
         with store.database(self.service.swarm.db_path,write=True) as db:
@@ -180,6 +182,8 @@ class Stream(IsolatedAsyncioTestCase):
     async def test_admission_before_inference_and_distinct_attendees(self):
         sent=[]
         for invite in self.invites.values():
+            from tests.meet_fixtures import choose_join
+            choose_join(self.service,invite)
             def api(url,body=None):
                 if not url:
                     sent.append(body)
@@ -204,6 +208,8 @@ class Stream(IsolatedAsyncioTestCase):
             finally:
                 seen.append("left")
                 stop.set()
+        from tests.meet_fixtures import choose_join
+        choose_join(self.service,self.invite)
         calendar=Mock()
         calendar.poll.side_effect=[{"coordinator":self.invite},{}]
         await asyncio.wait_for(cloud_meet.watch(self.service,calendar,None,None,stop,interval=.02,attend=attend),2)
@@ -218,6 +224,8 @@ class Stream(IsolatedAsyncioTestCase):
                 seen=[]
                 stop=asyncio.Event()
                 first=replace(self.invite,end=now+original)
+                from tests.meet_fixtures import choose_join
+                choose_join(self.service,first)
                 changed=replace(first,end=now+edited)
                 def poll(_, *, replies):
                     turn=calendar.poll.call_count
@@ -310,6 +318,8 @@ class Stream(IsolatedAsyncioTestCase):
                 async with asyncio.timeout(8):
                     async with asyncio.TaskGroup() as tasks:
                         tasks.create_task(participant())
+                        from tests.meet_fixtures import choose_join
+                        choose_join(self.service,self.invite)
                         tasks.create_task(cloud_meet.visit(self.service,api,lobby,self.invite,
                                                           cloud_meet.Floor()))
         self.assertEqual(self.frames[0]["data"]["chunk"],answer_frame)
@@ -340,6 +350,8 @@ class Stream(IsolatedAsyncioTestCase):
                 return {}
             raise AssertionError("Cancelled before admission")
         client=self.enterContext(patch.object(cloud_operator_live,"meeting",side_effect=AssertionError("No paid audio without admission.")))
+        from tests.meet_fixtures import choose_join
+        choose_join(self.service,self.invite)
         visit=asyncio.create_task(cloud_meet.visit(self.service,api,cloud_meet.Lobby("ws://127.0.0.1:8164"),
             self.invite,cloud_meet.Floor()))
         self.assertTrue(await asyncio.to_thread(posting.wait,2))

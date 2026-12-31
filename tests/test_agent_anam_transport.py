@@ -140,6 +140,80 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(self.anam_key,str(self.external))
         self.peer.client.connect_async.assert_awaited_once()
 
+    async def test_actual_meet_local_tool_result_remains_private_and_reopenable(self):
+        from studio import agent_inference,agent_recall
+        actor=self.worker.agent
+        route="llama:private-meet-local-tool"
+        with actor.store(write=True) as db:
+            agent_inference.grant(db,actor.actor,route=route,private=True,calls=12,payer="own")
+        actor.continuation(dict(route=route,effort="low",steps=3,budget_micros=0))
+        actor.memory(enabled=True)
+        self.assertEqual((await self.open())["type"],"session.started")
+        self.assertEqual({tool["name"] for tool in self.grant.reminder_tools()},{"schedule_reminder","cancel_reminder"})
+        now=self.worker.now
+        for index,configured in enumerate((self.grant.api_key,self.anam_key)):
+            refused=await asyncio.to_thread(self.grant.local_reminder,"schedule_reminder",f"secret-{index}",
+                json.dumps(dict(at=now+60,reason="Remember "+configured)))
+            self.assertIn("error",refused["result"])
+            refused=await asyncio.to_thread(self.grant.local_notepad,f"secret-note-{index}",json.dumps(dict(text=configured)))
+            self.assertIn("error",refused["result"])
+        from studio import agent_reminders
+        with actor.store() as db:
+            self.assertFalse(agent_reminders.pending(db))
+        reason="Review the violet shipment after the meeting."
+        result=await asyncio.to_thread(self.grant.local_reminder,"schedule_reminder","real-local-callback",
+            json.dumps(dict(at=now+60,reason=reason)))
+        self.assertEqual(result["result"]["at"],now+60)
+        row,=actor.history(reason)["personal"]["items"]
+        self.assertEqual((row["source_kind"],row["tool"],row["at"]),("tool_result","schedule_reminder",now))
+        self.assertIn(result["result"]["id"],row["text"])
+        with actor.store() as db:
+            self.assertEqual(agent_recall.model_page(db,actor,dict(query="",cursor="",open=[row["id"]]))["items"],[row])
+            self.assertNotIn(reason,json.dumps(agent_inference.export_state(db,actor.actor)))
+        self.assertNotIn(reason,str(self.external))
+        canceled=await asyncio.to_thread(self.grant.local_reminder,"cancel_reminder","real-local-cancel",
+            json.dumps(dict(id=result["result"]["id"])))
+        self.assertEqual(canceled["result"],dict(canceled=result["result"]["id"]))
+        self.assertEqual({item["tool"] for item in actor.history(reason)["personal"]["items"]},
+                         {"schedule_reminder","cancel_reminder"})
+        note="Private indigo follow-up."
+        note_result=await asyncio.to_thread(self.grant.local_notepad,"real-local-notepad",
+            json.dumps(dict(text=note)))
+        self.assertEqual(note_result["result"],dict(id="working-notepad",updated=True))
+        edit,=[r for r in actor.history("write_notepad")["personal"]["items"] if r.get("tool")=="write_notepad"]
+        self.assertNotIn(note,edit["text"])
+        with actor.store() as db:
+            pad,=agent_recall.model_page(db,actor,dict(query="",cursor="",open=["working-notepad"]))["items"]
+            self.assertEqual(pad["text"],note)
+            self.assertNotIn(note,json.dumps(agent_inference.export_state(db,actor.actor)))
+        self.assertNotIn(note,str(self.external))
+        from studio import agent_context
+        entries=actor.history(reason)["personal"]["items"]+[edit]
+        ids=[item["id"] for item in entries]
+        selector=json.dumps(dict(query="",cursor="",open=ids))
+        recalled=await asyncio.to_thread(self.grant.local_recall,selector)
+        self.assertEqual({item["id"] for item in recalled["result"]["items"]},set(ids))
+        self.assertEqual(agent_context.families(recalled["pins"]),{"work"})
+        self.assertTrue(self.grant.context_access(["work"],pins=recalled["pins"]))
+        self.assertFalse(self.grant.context_access(["effect"],pins=recalled["pins"]))
+        unknown=ids[0].rsplit(":",1)[0]+":999"
+        self.assertFalse(self.grant.context_access(["work"],pins={unknown:recalled["pins"][ids[0]]}))
+        current=await asyncio.to_thread(self.grant.current_recall,recalled["result"],recalled["pins"],recalled["shared"])
+        self.assertEqual(current,recalled["result"])
+        self.assertNotIn(note,str(self.external))
+        actor.continuation(False)
+        refused=await asyncio.to_thread(self.grant.local_reminder,"schedule_reminder","revoked-own-standing",
+            json.dumps(dict(at=now+60,reason="Not authorized")))
+        self.assertIn("error",refused["result"])
+        await self.commands.put(dict(type="session.close"))
+        await self.ledger()
+        self.assertIsNone(await asyncio.to_thread(self.grant.local_reminder,"schedule_reminder","closed-timer",
+            json.dumps(dict(at=now+60,reason="Closed session"))))
+        self.assertIsNone(await asyncio.to_thread(self.grant.local_notepad,"closed-pad",json.dumps(dict(text="Closed session"))))
+        with actor.store() as db:
+            self.assertFalse(agent_reminders.pending(db))
+            self.assertEqual(agent_recall.model_page(db,actor,dict(query="",cursor="",open=["working-notepad"]))["items"][0]["text"],note)
+
     async def test_lost_starting_reply_settles_the_original_session(self):
         self.assertEqual(await self.open(lost=True),dict(type="error",status="unknown"))
         await self.ledger()

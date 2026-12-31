@@ -66,9 +66,12 @@ class Attention(TestCase):
         self.assertIsNone(kw["schema"])
         self.assertIn("manage_observations",actual_functions(kw))
         self.assertNotIn("prefer_next_model",actual_functions(kw))
+        # The offline reference fixture has a signed local observation
+        # stream, not a configured remote Studio origin or attendance action.
         self.assertEqual(body["methods"],{})
         with self.agent.store() as db:
-            from studio import agent_observation_turn as attention
+            from studio import agent_observation_turn as attention, agent_studio_turn
+            self.assertIsNone(agent_studio_turn.scope(db))
             scope=agent_messages._scope(db)
             retained={attention.qualify("studio_chat",key,scope,json.loads(raw))
                       for key,raw in db.execute("SELECT event,payload FROM arrival_observations WHERE workspace=? AND reference=? AND member=? AND payload IS NOT NULL",scope)
@@ -839,7 +842,11 @@ class Attention(TestCase):
         # Here the provider's absolute rolling ceiling, not the goal's
         # standing allocation, cannot buy the original large request.
         self.paid_attention(goal_budget=100000,grant_budget=4700)
-        large=self.f.dm("long detail. "*80)
+        # The earlier ASCII observation now fits individually after
+        # eliminating duplicate capability/ID bytes. Keep the original
+        # ceiling and test a real valid indivisible longer UTF-8 source.
+        long_body="詳細な観測。"*180  # 1080 characters, 3240 UTF-8 bytes
+        large=self.f.dm(long_body)
         small=self.f.dm("Small later note.")
         self.catch()
         seen=[]

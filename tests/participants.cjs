@@ -7211,3 +7211,184 @@ test("Participant directory warning · "+width+" "+mode,async t=>{
  if(mode==="newer")assert.ok(await search.evaluate(e=>e===document.activeElement&&e.value==="Public note"));
  assert.ok(await p.evaluate(()=>fixture.calls.every(c=>c.op==="channel-list"&&c.body==null)));
 });
+
+for(const width of [320,1180])for(const mode of ["retired former agent","retired former agent pending","still active former agent"])test("Participant older authorized history rechecks globally retired former author · "+mode+" at "+width,async t=>{
+ const p=await mount(t,width,"UTC"),main=p.locator(".ph-main"),feed=main.locator(".ph-feed");
+ await feed.locator('[data-message="42"]').waitFor();
+ await p.evaluate(async()=>{
+   // The owner removes Ana from the channel, but she remains an active
+   // Studio member. This fresh group revision does not revoke the guest.
+   fixture.groupMembers=["kai"];fixture.info.channels[0].revision++;
+   for(let i=43;i<=90;i++)fixture.add(1,i,"kai","Later independent public note "+i);
+   await home.refresh();
+ });
+ await feed.locator('[data-message="90"]').waitFor();
+ const before=()=>fixture.info.channels[0].revision;
+ const revision=await p.evaluate(before);
+ assert.equal(await feed.locator('[data-message="40"]').count(),0);
+ assert.equal(await feed.locator('[data-message="41"]').count(),0);
+ await feed.getByRole("button",{name:"Earlier messages",exact:true}).press("Enter");
+ const old=feed.locator('[data-message="40"]'),child=feed.locator('[data-message="41"]');
+ await old.waitFor();await child.waitFor();
+ assert.match(await old.locator(".ph-body").textContent(),/I ran a clean install on both machines/);
+ assert.match(await child.locator(".ph-body").textContent(),/On it/);
+ assert.equal(await p.evaluate(()=>fixture.info.members.some(m=>m.id==="ana")&&!fixture.groupMembers.includes("ana")),true);
+ assert.ok(await p.evaluate(()=>fixture.calls.some(c=>c.op==="channel-read"&&c.query.includes("&before=51"))));
+ const draft=main.locator("textarea"),text="Keep this unsent current channel draft.";
+ if(mode==="retired former agent pending"){await draft.fill(text);await draft.evaluate(e=>e.setSelectionRange(2,9,"backward"));assert.ok(await draft.evaluate(e=>e===document.activeElement));}
+ await p.evaluate(async mode=>{
+   fixture.calls.length=0;
+   if(mode.startsWith("retired former agent")){
+     // Actual org_roster.retire changes active membership, not a channel
+     // that the worker already left; participant _visible excludes that
+     // author and Discussions excludes dependent replies. Model the new
+     // authorized wire by removing those rows, not their original source.
+     fixture.info.members=fixture.info.members.filter(m=>m.id!=="ana");
+     const excluded=new Set(fixture.messages[1].filter(m=>m.member_id==="ana").map(m=>m.id));
+     for(const row of fixture.messages[1])if(excluded.has(row.reply?.id))excluded.add(row.id);
+     fixture.messages[1]=fixture.messages[1].filter(m=>!excluded.has(m.id));
+   }else fixture.add(1,91,"kai","One later independent public note.");
+   if(mode==="retired former agent pending"){fixture.wait=true;fixture.pending=home.refresh();}
+   else await home.refresh();
+ },mode);
+ if(mode==="retired former agent pending"){
+   await p.waitForFunction(()=>fixture.release);
+   const pending={old:await old.count(),child:await child.count()};
+   console.log("FORMER_AUTHOR_CACHE_PENDING",JSON.stringify({width,pending}));
+   await p.evaluate(async()=>{fixture.release();await fixture.pending;});
+   assert.deepEqual(pending,{old:0,child:0});
+   assert.deepEqual(await draft.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection,e===document.activeElement]),[text,2,9,"backward",true]);
+ }
+ await feed.locator('[data-message="'+(mode.startsWith("retired former agent")?90:91)+'"]').waitFor();
+ assert.equal(await p.evaluate(before),revision);
+ const observed={old:await old.count(),child:await child.count(),current:await feed.locator('[data-message="90"]').count(),
+   calls:await p.evaluate(()=>fixture.calls.map(({op,query})=>[op,query]))};
+ console.log("FORMER_AUTHOR_CACHE",JSON.stringify({width,mode,observed}));
+ assert.deepEqual(observed.calls,[["channel-list",""],["channel-read","&member=group:1"]]);
+ await noParticipantWrites(p);
+ if(mode.startsWith("retired former agent")){
+   assert.equal(await p.evaluate(()=>fixture.info.members.some(m=>m.id==="ana")||fixture.messages[1].some(m=>m.id===40||m.id===41)),false);
+   assert.equal(observed.old,0);assert.equal(observed.child,0);
+   assert.equal(await feed.getByText("On it. I’ll post an update here.",{exact:true}).count(),0);
+ }else{
+   assert.equal(observed.old,1);assert.equal(observed.child,1);
+ }
+ assert.equal(observed.current,1);
+});
+
+for(const width of [320,1180])test("Participant standalone unrelated cached history survives global roster withdrawal at "+width,async t=>{
+ const p=await mount(t,width,"UTC"),main=p.locator(".ph-main"),feed=main.locator(".ph-feed");
+ await p.evaluate(async()=>{
+   for(let i=101;i<=180;i++)fixture.add(2,i,"owner","Standalone authorized message "+i);
+   await home.refresh();
+ });
+ await menu(p,width);await p.locator('.ph-list [data-anchor="channel:2"]').press("Enter");await feed.locator('[data-message="180"]').waitFor();
+ await feed.getByRole("button",{name:"Earlier messages",exact:true}).press("Enter");
+ const old=feed.locator('[data-message="110"]');await old.waitFor();const exact=await old.elementHandle();
+ await p.evaluate(async()=>{fixture.calls.length=0;fixture.info.members=fixture.info.members.filter(m=>m.id!=="ana");await home.refresh();});
+ assert.ok(await exact.evaluate(e=>e.isConnected));assert.equal(await old.locator(".ph-body").textContent(),"Standalone authorized message 110");
+ assert.equal(await feed.locator('[data-message="180"]').count(),1);
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(({op,query})=>[op,query])),[["channel-list",""],["channel-read","&member=group:2"]]);await noParticipantWrites(p);
+});
+
+for(const width of [320,1180])test("Participant cached descendant rechecks an unloaded retired ancestor without naming that author at "+width,async t=>{
+ const p=await mount(t,width,"UTC"),main=p.locator(".ph-main"),feed=main.locator(".ph-feed");
+ await p.evaluate(async()=>{
+   // Legal deeper branch: root and the final immediate parent are active.
+   // The retired intermediate author is absent from the loaded page and
+   // the last-three participant labels, so direct author checks cannot suffice.
+   fixture.add(1,43,"kai","Independent branch root.");
+   fixture.add(1,44,"ana","Intermediate answer.",43);
+   fixture.add(1,45,"owner","Next parent.",44);
+   fixture.add(1,46,"kai","Later parent.",45);
+   for(let i=47;i<100;i++)fixture.add(1,i,"kai","Standalone note "+i);
+   fixture.add(1,100,fixture.info.id,"Dependent far descendant.",46);
+   for(let i=101;i<=160;i++)fixture.add(1,i,"kai","Standalone note "+i);
+   const discussion={root:43,member_id:"kai",count:4,latest:100,updated_at:1800000100,participants:[fixture.info.id,"kai","owner"]};
+   for(const row of fixture.messages[1])if([43,44,45,46,100].includes(row.id))row.discussion=discussion;
+   fixture.groupMembers=["kai"];fixture.info.channels[0].revision++;
+   await home.refresh();
+ });
+ await feed.locator('[data-message="160"]').waitFor();
+ await feed.getByRole("button",{name:"Earlier messages",exact:true}).press("Enter");
+ const descendant=feed.locator('[data-message="100"]');await descendant.waitFor();
+ assert.equal(await feed.locator('[data-message="44"]').count(),0);
+ assert.equal(await descendant.locator(".ph-body").textContent(),"Dependent far descendant.");
+ await p.evaluate(async()=>{
+   fixture.calls.length=0;fixture.info.members=fixture.info.members.filter(m=>m.id!=="ana");
+   const excluded=new Set(fixture.messages[1].filter(m=>m.member_id==="ana").map(m=>m.id));
+   for(const row of fixture.messages[1])if(excluded.has(row.reply?.id))excluded.add(row.id);
+   fixture.messages[1]=fixture.messages[1].filter(m=>!excluded.has(m.id));
+   const root=fixture.messages[1].find(m=>m.id===43);delete root.discussion;
+   await home.refresh();
+ });
+ assert.equal(await feed.locator('[data-message="160"]').count(),1);
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(({op,query})=>[op,query])),[["channel-list",""],["channel-read","&member=group:1"]]);await noParticipantWrites(p);
+ assert.equal(await descendant.count(),0);
+});
+
+for(const width of [320,1180])test("Participant pending old page response cannot restore retired former author at "+width,async t=>{
+ const p=await mount(t,width,"UTC"),main=p.locator(".ph-main"),feed=main.locator(".ph-feed");
+ await p.evaluate(async()=>{
+   fixture.groupMembers=["kai"];fixture.info.channels[0].revision++;
+   for(let i=43;i<=90;i++)fixture.add(1,i,"kai","Later independent public note "+i);
+   await home.refresh();
+ });
+ await feed.locator('[data-message="90"]').waitFor();
+ await p.evaluate(()=>fixture.wait=true);
+ await feed.getByRole("button",{name:"Earlier messages",exact:true}).press("Enter");
+ await p.waitForFunction(()=>fixture.release);
+ await p.evaluate(async()=>{
+   fixture.calls.length=0;fixture.info.members=fixture.info.members.filter(m=>m.id!=="ana");
+   const excluded=new Set(fixture.messages[1].filter(m=>m.member_id==="ana").map(m=>m.id));
+   for(const row of fixture.messages[1])if(excluded.has(row.reply?.id))excluded.add(row.id);
+   fixture.messages[1]=fixture.messages[1].filter(m=>!excluded.has(m.id));
+   fixture.pending=home.refresh();
+ });
+ // The old synthetic response was captured before retirement. Let its
+ // already requested promise settle; do not request that page again.
+ await p.evaluate(async()=>{fixture.release();await fixture.pending;});
+ await p.waitForFunction(()=>fixture.calls.some(c=>c.op==="channel-read"&&c.query==="&member=group:1"));
+ await feed.locator('[data-message="90"]').waitFor();
+ assert.equal(await feed.locator('[data-message="40"]').count(),0);assert.equal(await feed.locator('[data-message="41"]').count(),0);
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(({op,query})=>[op,query])),[["channel-list",""],["channel-read","&member=group:1"]]);await noParticipantWrites(p);
+});
+
+for(const width of [320,1180])test("Participant current-page overlap cannot retain newly retired former author at "+width,async t=>{
+ const p=await mount(t,width,"UTC"),feed=p.locator(".ph-main .ph-feed");
+ await p.evaluate(async()=>{fixture.groupMembers=["ana"];fixture.info.channels[0].revision++;await home.refresh();});
+ const old=feed.locator('[data-message="38"]');await old.waitFor();assert.equal(await feed.locator('[data-message="1"]').count(),0);
+ await p.evaluate(async()=>{
+   fixture.calls.length=0;fixture.info.members=fixture.info.members.filter(m=>m.id!=="kai");
+   fixture.messages[1]=fixture.messages[1].filter(m=>m.member_id!=="kai");
+   const group=fixture.info.channels[0],latest=fixture.messages[1].at(-1);group.latest=latest.id;group.updated_at=latest.created_at;
+   await home.refresh();
+ });
+ assert.equal(await feed.locator('[data-message="41"]').count(),1);
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(({op,query})=>[op,query])),[["channel-list",""],["channel-read","&member=group:1"]]);await noParticipantWrites(p);
+ assert.equal(await old.count(),0);assert.equal(await feed.locator('[data-message="42"]').count(),0);
+});
+
+for(const width of [320,1180])test("Participant open nested thread cannot restore retired former root from pending response at "+width,async t=>{
+ const p=await mount(t,width,"UTC"),main=p.locator(".ph-main"),side=p.locator(".ph-side");
+ await p.evaluate(async()=>{fixture.groupMembers=["kai"];fixture.info.channels[0].revision++;await home.refresh();});
+ await main.locator('[data-message="40"] .ph-reply').press("Enter");
+ const root=side.locator('[data-message="40"]'),child=side.locator('[data-message="41"]');await root.waitFor();await child.waitFor();
+ await p.evaluate(()=>{fixture.wait=fixture.waitForThread=true;fixture.add(1,43,"kai","A later independent note.");fixture.oldThread=home.refresh();});
+ await p.waitForFunction(()=>fixture.release);
+ await p.evaluate(async()=>{
+   fixture.calls.length=0;fixture.info.members=fixture.info.members.filter(m=>m.id!=="ana");
+   fixture.blockedRoots=[40];
+   fixture.messages[1]=fixture.messages[1].filter(m=>m.id!==40&&m.id!==41);
+   fixture.afterRetire=home.refresh();
+ });
+ // The open thread's old read was already captured; retirement must
+ // remove its old body before that response can complete.
+ const pending=await p.evaluate(()=>document.querySelectorAll(".ph-side [data-message='40'],.ph-side [data-message='41']").length);
+ console.log("FORMER_NESTED_PENDING",JSON.stringify({width,pending}));
+ await p.evaluate(async()=>{fixture.release();await fixture.oldThread;await fixture.afterRetire;});
+ await side.getByText("This conversation is no longer available.",{exact:true}).waitFor();
+ assert.equal(await root.count(),0);assert.equal(await child.count(),0);assert.equal(pending,0);
+ const calls=await p.evaluate(()=>fixture.calls.map(({op,query})=>[op,query]));
+ assert.deepEqual(calls,width===320?[["channel-list",""],["channel-read","&member=group:1&root=40"]]:[["channel-list",""],["channel-read","&member=group:1"],["channel-read","&member=group:1&root=40"]]);await noParticipantWrites(p);
+});

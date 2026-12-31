@@ -67,6 +67,8 @@ class Search(TestCase):
             with store.database(self.path,write=True) as db:
                 db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
                     VALUES(%s,'email','agentmail',%s,%s,'fixture',%s)""",(self.actor,self.actor,invite.address,self.f.now))
+            from tests.meet_fixtures import choose_join
+            choose_join(self.service, invite)
             cloud_voice.reserve(self.service,self.actor,self.ticket,room=invite.room,expiry=invite.end,invitation=invite)
             cloud_meet._name(self.service,invite)
             cloud_meet._bot(self.service,self.ticket,"synthetic")

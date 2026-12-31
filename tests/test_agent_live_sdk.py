@@ -608,6 +608,63 @@ class Live(TestCase):
         self.assertNotIn("studio_native",str(self.out))
         self.assertTrue(any(p["type"]=="session.output_audio.delta" for p in self.out))
 
+    def test_meet_local_reminder_stays_between_worker_and_reasoning_provider(self):
+        from studio.agent_decisions import native_function
+        calls=[]
+        reminder=native_function("schedule_reminder","Set a private one-shot local timer.",
+            {"at":dict(type="integer"),"reason":dict(type="string")})
+        self.grant.reminder_tools=lambda:(reminder,)
+        def local(name,call,arguments):
+            calls.append((name,call,json.loads(arguments)))
+            return {"result":{"id":"private-reminder","at":1800000060}}
+        self.grant.live_tool=local
+        original=self.send
+        async def send(command):
+            await original(command)
+            if json.loads(command)["type"]=="response.create":
+                self.ws.put_nowait(self.terminal)
+        self.send=send
+        async def emit(data):
+            await self.studio(data)
+            if data["type"]=="session.started":
+                self.ws.put_nowait(event("response.event",event=dict(type="response.output_item.done",
+                    item=dict(type="function_call",name="schedule_reminder",call_id="timer_meet",
+                              arguments='{"at":1800000060,"reason":"Private reminder reason"}'))))
+        self.exercise(self.packet(True),emit=emit)
+        self.assertEqual(calls,[("schedule_reminder","timer_meet",dict(at=1800000060,reason="Private reminder reason"))])
+        self.assertEqual(json.loads(next(p["item"]["output"] for p in self.commands
+                                        if p["type"]=="response.item.create")),{"id":"private-reminder","at":1800000060})
+        self.assertNotIn("Private reminder reason",str(self.out))
+        self.assertNotIn("private-reminder",str(self.out))
+        self.assertNotIn("schedule_reminder",str(self.out))
+
+    def test_meet_local_notepad_stays_between_worker_and_reasoning_provider(self):
+        calls=[]
+        self.grant.local_recall_allowed=lambda:True
+        def local(name,call,arguments):
+            calls.append((name,call,json.loads(arguments)))
+            return {"result":{"id":"working-notepad","updated":True}}
+        self.grant.live_tool=local
+        original=self.send
+        async def send(command):
+            await original(command)
+            if json.loads(command)["type"]=="response.create":
+                self.ws.put_nowait(self.terminal)
+        self.send=send
+        async def emit(data):
+            await self.studio(data)
+            if data["type"]=="session.started":
+                self.ws.put_nowait(event("response.event",event=dict(type="response.output_item.done",
+                    item=dict(type="function_call",name="write_notepad",call_id="note_meet",
+                              arguments='{"text":"Private working note"}'))))
+        self.exercise(self.packet(True),emit=emit)
+        self.assertEqual(calls,[("write_notepad","note_meet",dict(text="Private working note"))])
+        self.assertEqual(json.loads(next(p["item"]["output"] for p in self.commands
+                                        if p["type"]=="response.item.create")),{"id":"working-notepad","updated":True})
+        self.assertNotIn("Private working note",str(self.out))
+        self.assertNotIn("working-notepad",str(self.out))
+        self.assertNotIn("write_notepad",str(self.out))
+
     def test_meet_host_cannot_forge_native_lookup_result(self):
         from threading import Event
         from types import SimpleNamespace

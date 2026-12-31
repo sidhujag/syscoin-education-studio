@@ -71093,3 +71093,94 @@ test("Knowledge return after rotation from "+from+" via "+key,async t=>{
    return e===document.activeElement&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
  assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Work linked discussion empty older page has page-scoped status "+width,async t=>{
+ const {p,open,handlers,posts,reads}=await chatDesk(t,width),original=handlers.worklog;
+ let eligible=Array.from({length:21},(_,i)=>63-i);const queries=[];
+ const source=id=>({id,member_id:"eng",thread:"dm:eng",title:"Sam",
+   body:"Current linked discussion "+id,created_at:now-100+id,explicit:true});
+ handlers.worklog=(...args)=>{
+   const data=original(...args),q=args[3];if(!data.card)return data;
+   const cursor=q.get("linked_before");queries.push({item:q.get("item"),cursor});
+   const visible=eligible.filter(id=>!cursor||id<Number(cursor)),page=visible.slice(0,20);
+   return {...data,links:{items:page.map(source),before:visible.length>20?page.at(-1):0}};
+ };
+ await open();await p.click("#workspace-work");
+ const root=p.locator("#directory-work");
+ await root.locator(".task-card").first().press("Enter");
+ const item=await root.locator(".task-title").getAttribute("data-work-control"),key=item.slice("detail:title:".length);
+ await root.getByText("Current linked discussion 63",{exact:true}).waitFor();
+ assert.equal(await root.locator(".task-conversation").count(),20);
+ assert.equal(await root.locator(".task-conversation").last().getAttribute("data-source"),"dm:eng:44");
+ await pauseAfterSetup(p);const prior=queries.length;
+ // The 21st linked event was eligible when the first page advertised its cursor.
+ // Withdraw only that event before the current older read.
+ eligible=eligible.filter(id=>id!==43);
+ const older=root.getByRole("button",{name:"Older discussions",exact:true});
+ await older.press("Enter");
+ const newer=root.getByRole("button",{name:"Newer discussions",exact:true});
+ await newer.waitFor();assert.equal(await root.locator(".task-conversation").count(),0);
+ const pageText=await root.locator(".task-caption").allTextContents();
+ const heading=root.getByRole("heading",{name:"Discussions",exact:true});
+ const observed=await heading.evaluate(e=>({focused:e===document.activeElement,identity:e.dataset.workControl}));
+ await newer.press("Enter");await root.getByText("Current linked discussion 63",{exact:true}).waitFor();
+ assert.equal(await root.locator(".task-title").getAttribute("data-work-control"),item);
+ assert.equal(await root.locator(".task-conversation").count(),20);
+ assert.equal(await root.getByRole("button",{name:"Older discussions",exact:true}).count(),0);
+ eligible=[];await currentWorklogTick(p);
+ const latestText=await root.locator(".task-caption").allTextContents();
+ console.log("WORK_LINK_EMPTY_SCOPE",JSON.stringify({width,item,pageText,latestText,observed,queries}));
+ assert.ok(pageText.includes("No linked messages on this page."));assert.ok(!pageText.some(s=>s.includes("Link to task")));
+ assert.ok(latestText.includes("No linked messages to show. In a chat, open ••• on a message and choose Link to task."));
+ assert.deepEqual(observed,{focused:true,identity:"detail:section:links"});
+ assert.deepEqual(queries.slice(prior),[{item:key,cursor:"44"},{item:key,cursor:null},{item:key,cursor:null}]);
+ assert.equal(reads.filter(op=>op==="conversation").length,0);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["unchanged","changed","retired","newer focus"])
+test("Team linked discussion passive exact target selection "+width+" "+mode,async t=>{
+ const {p,open,handlers,posts,reads}=await chatDesk(t,width),conversation=handlers.conversation;
+ let context="Earlier fictional context",changed=false,retired=false;
+ handlers.conversation=(...args)=>{
+   const page=conversation(...args),source=page.items.find(row=>row.id===44);
+   if(!source)return page;
+   return {...page,items:[{id:43,member_id:"owner",created_at:now-65,body:context},
+     ...(retired?[]:[changed?{...source,body:"Updated target passage"}:source])]};
+ };
+ await open();
+ const root=p.locator("#team-task-work");
+ await p.click("#team-people");await p.fill("#find","Sam");await p.click('#filters [data-group="engineering"]');
+ await p.locator("#people .task-jump").press("Enter");
+ await root.locator('.task-conversation[data-source="group:7:44"]').press("Enter");
+ const body=root.locator(".task-target .task-copy");
+ await body.waitFor();await root.locator("summary").filter({hasText:"Earlier messages"}).click();
+ await pauseAfterSetup(p);
+ await body.click();
+ const original=await body.elementHandle();
+ const start=await body.evaluate(e=>{
+   const n=e.firstChild,s=getSelection();s.setBaseAndExtent(n,n.length,n,0);
+   return {text:s.toString(),anchor:s.anchorOffset,focus:s.focusOffset,active:document.activeElement.tagName};
+ });
+ assert.equal(start.text,"Test on Android");assert.equal(start.anchor,15);assert.equal(start.focus,0);
+ const close=p.locator("#team-task-close");
+ if(mode==="newer focus")await close.focus();
+ context="Updated fictional context";
+ if(mode==="changed")changed=true;
+ if(mode==="retired")retired=true;
+ const before=reads.filter(op=>op==="conversation").length;
+ const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="conversation");
+ await p.clock.fastForward(18000);await (await response).finished();
+ if(retired)await root.getByText("This message is no longer available.",{exact:true}).waitFor();
+ else await root.getByText(context,{exact:true}).waitFor({state:"attached"});
+ const result=await original.evaluate(e=>{
+   const n=e.firstChild,s=getSelection();
+   return {connected:e.isConnected,text:s.toString(),anchor:s.anchorOffset,focus:s.focusOffset,
+     same:s.anchorNode===n&&s.focusNode===n,active:document.activeElement.tagName};
+ });
+ console.log("TEAM_LINKED_RANGE",JSON.stringify({width,mode,start,result,before,after:reads.filter(op=>op==="conversation").length}));
+ if(mode==="unchanged")assert.deepEqual(result,{...start,connected:true,same:true});
+ else if(mode==="newer focus")assert.ok(await close.evaluate(e=>e===document.activeElement));
+ else{assert.equal(result.connected,false);assert.equal(result.text,"");}
+ if(changed)assert.equal(await body.textContent(),"Updated target passage");
+ assert.deepEqual(posts,[]);
+});

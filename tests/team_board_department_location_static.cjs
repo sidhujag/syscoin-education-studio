@@ -15,7 +15,7 @@ assert.ok(contactStart>=0&&contactEnd>contactStart);
 const actualContact=app.slice(contactStart,contactEnd);
 const ui=import("data:text/javascript;base64,"+Buffer.from(read("ui.js")).toString("base64"));
 async function reader(){
- const {departmentName,identitySuffixes,line,visibleName,memberDisambiguators,memberIdentity}=await ui;
+ const {departmentName,departmentKeyMark,identitySuffixes,line,visibleName,memberDisambiguators,memberIdentity}=await ui;
  const helper=source.slice(source.indexOf("function departmentTitles("),source.indexOf("function copy("));
  const people=new Map([
   ["studio-a",{name:"Alex",sector:"studio"}],["studio-b",{name:"Blair",sector:"studio"}],
@@ -36,14 +36,14 @@ async function reader(){
  ]);
  for(const [id,member] of people){member.id=id;member.role??="Reader";}
  const names={former:"Former label"};
- const projection=Function("person","contact","names","departmentName","identitySuffixes","line","visibleName","item",
+ const projection=Function("person","contact","names","departmentName","departmentKeyMark","identitySuffixes","line","visibleName","item",
   helper+"\n"+block+"\nconst sector={};if(location){"+tooltip+"}return {assigned,owners,total,departments,location,title:sector.title||''};");
  const show=item=>{
   const rosterLabels=memberDisambiguators(people.values());
   const contact=Function("rosterLabels","memberIdentity",actualContact+"return rosterContact;")(rosterLabels,memberIdentity);
   return projection(id=>people.get(id),(member,compact)=>{
    assert.equal(compact,true);return contact(member,compact);
-  },names,departmentName,identitySuffixes,line,visibleName,item);
+  },names,departmentName,departmentKeyMark,identitySuffixes,line,visibleName,item);
  };
  return Object.assign(show,{sector:(id,value)=>people.get(id).sector=value});
 }

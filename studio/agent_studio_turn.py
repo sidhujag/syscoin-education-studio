@@ -67,17 +67,17 @@ def _typed(row):
     return value if type(value) is dict else {}
 
 
-def _release(row):
+def _release(typed):
     # Explicitly local signed-intent data. Never turn the model's free text
     # or a remembered string into a shared write.
-    value=_typed(row).get("studio_release")
+    value=typed.get("studio_release")
     if type(value) is dict and len(encode(value).encode())<=8192:
         return value
     return {}
 
 
-def _inputs(row):
-    value=_typed(row).get("studio_inputs", {})
+def _inputs(typed):
+    value=typed.get("studio_inputs", {})
     return value if type(value) is dict else {}
 
 
@@ -101,12 +101,12 @@ def _safe_tool(tool):
             and not tool.get("protocol",{}).get("operation"))
 
 
-def _allowed_args(row,app,tool):
+def _allowed_args(typed,app,tool):
     # Goal-local inputs are explicitly selected once before running the
     # model and may only be passed to the named tool. They never enter the
     # model prompt; the model sees just the field names.
     key=digest([app["id"],app["revision"],tool["name"],tool["version"]])
-    supplied=_inputs(row).get(key,{})
+    supplied=_inputs(typed).get(key,{})
     if not isinstance(supplied,dict):
         return None
     props=tool["inputSchema"].get("properties",{})
@@ -127,8 +127,8 @@ def service_key(service,method):
     return digest(["service",service["grant_id"],service["revision"],service["target"],method])
 
 
-def _service_plan(row,grant,service,operation):
-    supplied=_inputs(row).get(service_key(service,operation["operation"]))
+def _service_plan(typed,grant,service,operation):
+    supplied=_inputs(typed).get(service_key(service,operation["operation"]))
     if (not isinstance(supplied,dict) or set(supplied)!={"arguments","purpose","max_micros"}
             or type(supplied["max_micros"]) is not int or supplied["max_micros"]<0
             or type(operation["max_micros"]) is not int
@@ -199,7 +199,8 @@ def menu(db,row,config,records,*,local_page=None):
         _offer(methods,"invitations")
     if "channels" in caps and "contacts" not in kinds:
         _offer(methods,"contacts")
-    card=_typed(row).get("studio_read_card")
+    typed=_typed(row)
+    card=typed.get("studio_read_card")
     if "channels" in caps and type(card) is int and 0<card<2**53 and "card" not in kinds:
         _offer(methods,"card",event=card)
     used={digest(record["plan"]) for record in records}
@@ -267,12 +268,12 @@ def menu(db,row,config,records,*,local_page=None):
             app=rec["plan"]["app"]
             tool=data
             if _safe_tool(tool) and "inputSchema" in tool and tool.get("source_check") is True:
-                args=_allowed_args(row,app,tool)
+                args=_allowed_args(typed,app,tool)
                 if args is not None:
                     plan=dict(studio="call",app=app,tool=tool,arguments=args)
                     if digest(plan) not in used:
                         _offer(methods,"call",app=app,tool=tool,arguments=args)
-                elif "studio_inputs" not in _typed(row) and not config.get("local_attention"):
+                elif "studio_inputs" not in typed and not config.get("local_attention"):
                     # The standing read grant also admits a model-selected input
                     # against this exact signed schema. An explicit input map,
                     # including an empty one, remains a fixed input policy.
@@ -280,7 +281,7 @@ def menu(db,row,config,records,*,local_page=None):
         elif rec["kind"]=="services" and "services" in caps:
             for service in data["services"]:
                 for op in service["operations"]:
-                    if (plan:=_service_plan(row,data["grant"],service,op)) and digest(plan) not in used:
+                    if (plan:=_service_plan(typed,data["grant"],service,op)) and digest(plan) not in used:
                         _offer(methods,"service_preview",**{k:v for k,v in plan.items() if k!="studio"})
         elif rec["kind"]=="service_preview" and "services" in caps:
             plan=dict(studio="service_call",preview=data,label=rec["plan"]["label"])
@@ -292,7 +293,7 @@ def menu(db,row,config,records,*,local_page=None):
                 if digest(plan) not in used:
                     _offer(methods,"channel",group_id=channel["group_id"],label=channel.get("title",""))
         elif rec["kind"]=="invitations" and "changes" in caps:
-            release=_release(row)
+            release=_release(typed)
             for invitation in _tools(data):
                 channel=invitation["channel"]
                 if release.get("kind") in ("join","decline") and release==dict(kind=release["kind"],
@@ -302,7 +303,7 @@ def menu(db,row,config,records,*,local_page=None):
                     if digest(plan) not in used:
                         _offer(methods,release["kind"],invitation=invitation)
         elif rec["kind"]=="channel" and "changes" in caps:
-            release=_release(row)
+            release=_release(typed)
             channel=data
             if (release.get("group_id")!=channel.get("group_id")
                     or release.get("audience")!=channel.get("audience")
@@ -328,15 +329,15 @@ def menu(db,row,config,records,*,local_page=None):
                 if digest(plan) not in used:
                     _offer(methods,"leave",channel=channel)
         elif rec["kind"]=="card" and "changes" in caps:
-            release=_release(row)
+            release=_release(typed)
             if (set(release)=={"kind","event","stamp","button","values"} and release["kind"]=="respond"
                     and release["event"]==data["event"] and release["stamp"]==data["stamp"]
                     and type(release["values"]) is dict):
                 plan=dict(studio="respond",card=data,button=release["button"],values=release["values"])
                 if digest(plan) not in used:
                     _offer(methods,"respond",card=data,button=release["button"],values=release["values"])
-    if "changes" in caps and "channels" in caps and _release(row).get("kind")=="create":
-        release=_release(row)
+    if "changes" in caps and "channels" in caps and _release(typed).get("kind")=="create":
+        release=_release(typed)
         if set(release)=={"kind","title"} and digest(dict(studio="create",title=release["title"])) not in used:
             _offer(methods,"create",title=release["title"])
     # Keep navigation controls and approved operations reachable before

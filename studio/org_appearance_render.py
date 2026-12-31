@@ -148,11 +148,14 @@ def job(db,row):
                           (row["applicant"],row["revision"])).fetchone()
 
 
-def media(db,row):
-    found=job(db,row)
+def _job_media(found):
     if found and found["state"]=="ready":
         selected=json.loads(found["request"])
         return dict(avatar_id=found["avatar"],voice_id=selected["voice_id"],avatar_model=selected["avatar_model"])
+
+
+def media(db,row):
+    return _job_media(job(db,row))
 
 
 def _worker_mode(db,applicant):
@@ -209,11 +212,18 @@ def _spent(db,target,key):
         (target["public_key"],key)).fetchone()[0] if installed(db) else 0
 
 
-def _reserved(db,target):
+def _reserved(db,target,*,jobs=False):
     from . import org_appearance
     if org_appearance._installed(db):
-        yield from db.execute("""SELECT p.* FROM org_arrival_appearance p
-            JOIN org_arrivals a ON a.id=p.applicant LEFT JOIN org_members m ON m.id=a.member
+        columns,join = "p.*",""
+        if jobs:
+            if installed(db):
+                columns="p.media,j.state,j.request,j.avatar"
+                join=" LEFT JOIN org_arrival_render_jobs j ON j.applicant=p.applicant AND j.revision=p.revision"
+            else:
+                columns="p.media,NULL::text AS state,NULL::text AS request,NULL::text AS avatar"
+        yield from db.execute(f"""SELECT {columns} FROM org_arrival_appearance p
+            JOIN org_arrivals a ON a.id=p.applicant LEFT JOIN org_members m ON m.id=a.member{join}
             WHERE a.batch=%s AND p.applicant!=%s AND p.state IN ('active','accepted')
             AND (a.state='submitted' OR a.state='placed' AND m.active=1)""",(target["batch"],target["id"]))
 
@@ -223,10 +233,16 @@ def _duplicate(db,target,row):
 
 
 def _reserved_media(db,target):
-    for row in _reserved(db,target):
-        pair=media(db,row) or json.loads(row["media"])
+    # The signed renderer paths use exclusive admission. A repeatable reader
+    # can use the same exact revision join; scoped callers keep fresh reads.
+    joined = db.repeatable_snapshot or db.write and not db.scoped
+    for row in _reserved(db,target,jobs=joined):
+        pair=(_job_media(row) if joined else media(db,row)) or json.loads(row["media"])
         if pair:
             yield pair
+        elif joined:
+            if row["request"] is not None:
+                yield json.loads(row["request"])
         elif pending:=job(db,row):
             yield json.loads(pending["request"])
 

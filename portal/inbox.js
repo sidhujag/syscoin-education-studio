@@ -428,7 +428,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     railReturn=$("rail-priority").contains(active)?active:null;
     workReturn=active===$("open-inbox");
     permissions();
-    dialog.showModal();
+    dialog.showModal();release();
   };
   function closeInbox(){
     const opener=railReturn;railReturn=null;workReturn=false;

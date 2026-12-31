@@ -42,6 +42,33 @@ class MemoryAssets:
         self.parts={k:v for k,v in self.parts.items() if k[0]!=key}
 
 
+def _seed_reviewed_queue(db, team):
+    """Synthetic reviewed scale rows in eight valid, distinct reporting branches."""
+    db.execute("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+        personality,interests,created_at)
+        SELECT 'queue-fixture-'||i,'coordinator','queue-fixture-'||i,'manager',
+            'Queue fixture manager '||i,'Review manager','Global','','',%s
+        FROM generate_series(1,8) i""",(team.now,))
+    db.execute("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+        personality,interests,created_at)
+        SELECT 'queue-fixture-'||i||'-'||j,'queue-fixture-'||i,'queue-fixture-'||i,'staff',
+            'Queue fixture staff '||i||'-'||j,'Review staff','Global','','',%s
+        FROM generate_series(1,8) i CROSS JOIN generate_series(1,15) j""",(team.now,))
+    db.execute("""INSERT INTO org_arrivals(batch,identity,public_key,name,role,region,state,
+        member,submitted,placed,reference,invite_hash,expires)
+        SELECT %s,md5('identity:'||id),encode(sha256(convert_to('public:'||id,'UTF8')),'hex'),
+            name,role,region,'placed',id,%s,%s,md5('reference:'||id),
+            encode(sha256(convert_to('invite:'||id,'UTF8')),'hex'),%s
+        FROM org_members WHERE starts_with(id,'queue-fixture-') ORDER BY ordinal""",
+        (team.batch,team.now,team.now,team.now+org_store.DAY))
+    return {r[0] for r in db.execute("""INSERT INTO org_arrival_appearance(applicant,revision,proposer,
+        asset,sha256,size,rights,media,state)
+        SELECT a.id,1,a.id,encode(sha256(convert_to('asset:'||member,'UTF8')),'hex'),
+            encode(sha256(convert_to('image:'||member,'UTF8')),'hex'),1,'synthetic','{}','active'
+        FROM org_arrivals a WHERE a.batch=%s AND starts_with(a.member,'queue-fixture-')
+        RETURNING applicant""",(team.batch,))}
+
+
 class Appearance(TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ,{"STUDIO_CANONICAL_APPEARANCE":"1","STUDIO_SHARED_VOICE":"1",
@@ -147,7 +174,15 @@ class Appearance(TestCase):
         from collections import Counter
         team=self.team
         people=[self.staff]+[team.submit(f"Reviewed candidate {i}") for i in range(11)]
-        team.call(team.decision("queue-chart"))
+        from tests.independent_fixtures import place
+        def chart(packet):
+            ids=[row["application"] for row in packet["applications"]]
+            return dict(placements=[
+                place(ids[0],sector="engineering",rank="manager",role="Engineering lead"),
+                place(ids[1],sector="community",rank="manager",role="Community lead"),
+                *[place(i,ids[0],sector="engineering") for i in ids[2:7]],
+                *[place(i,ids[1],sector="community") for i in ids[7:]]])
+        self.assertEqual(team.call(team.decision("queue-chart",policy=chart))["placed"],12)
         terminal=[]
         for i,person in enumerate(people):
             application=agent_arrival.call(person,"status",{},team.exchange)["id"]
@@ -161,6 +196,11 @@ class Appearance(TestCase):
         original=client.status()["canonical"]
         proposed=client.propose(png((100,110,120)),rights="synthetic",previous=original["revision"])
         self.aster.review(proposed,application=revised,decision="revise",note="Synthetic review.")
+        # Scale the already-reviewed population without dispatching or reading
+        # images. The ordinary signed seats above still exercise real activation.
+        with team.db() as db:
+            reviewed=_seed_reviewed_queue(db,team)
+        self.assertEqual(len(reviewed),128)
         # Additional current submitted applicants span two legitimate pages.
         pending=[agent_arrival.call(team.submit(f"Waiting candidate {i}"),"status",{},team.exchange)["id"] for i in range(14)]
         found=[]
@@ -175,13 +215,16 @@ class Appearance(TestCase):
             found.extend(rows)
             with self.subTest(page=number):
                 active=[c.args[1] for c in current.call_args_list if c.kwargs.get("active")]
+                latest=[c.args[1] for c in current.call_args_list if not c.kwargs.get("active")]
                 self.assertEqual(Counter(active),Counter(r["application"] for r in rows))
+                self.assertFalse(set(latest)&(reviewed|set(terminal)))
+                self.assertEqual(len(latest),len(rows)+int(bool(page["after"])))
                 media.assert_not_called()  # None of these targets offered a renderer policy.
                 self.assertEqual(page["after"],rows[-1]["application"] if number==0 else 0)
             after=page["after"]
         keys=[r["application"] for r in found]
         self.assertEqual(len(keys),len(set(keys)))
-        self.assertFalse(set(terminal)&set(keys))
+        self.assertFalse((set(terminal)|reviewed)&set(keys))
         self.assertTrue({revised,*pending}<=set(keys))
         row=next(r for r in found if r["application"]==revised)
         self.assertEqual(row["canonical"],original)

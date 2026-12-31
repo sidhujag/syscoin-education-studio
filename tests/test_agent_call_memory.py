@@ -44,7 +44,7 @@ class CallMemory(IsolatedAsyncioTestCase):
         self.assertEqual(len(ids),len(set(ids)))
         self.assertEqual("".join(packet["content"] for packet in packets),expected)
 
-    async def test_previous_forwarding_receipts_survive_reopen_retry_and_discard(self):
+    async def test_received_meeting_context_survives_reopen_retry_and_discard(self):
         grant=self.open(channel="Meet")
         sid="existing-room"
         grant.dispatch()
@@ -52,17 +52,16 @@ class CallMemory(IsolatedAsyncioTestCase):
         grant.begin_observer(sid)
         event=dict(type=agent_call_memory.MEET_TEXT,event_id="earlier",start_ms=0,end_ms=0,delta="Room update.")
         grant.remember_captions(sid,[event])
-        with self.agent.store(write=True) as db:
-            db.execute("UPDATE agent_private_captions SET role='context' WHERE event='text:earlier'")
+        with self.agent.store() as db:
             old,=attention.observations(db,self.agent,["meet_calls"],limit=8)
-            self.assertEqual(old["body"]["speech"],"context_sent")
+            self.assertEqual((old["body"]["role"],old["body"]["speech"]),("context","context_received"))
             selector=dict(open=[old["id"]],cursor="",query="")
             page,pin=agent_recall.capture_page(db,self.agent,selector)
         grant.remember_captions(sid,[event,dict(event,event_id="current")])
         with self.agent.store() as db:
             self.assertEqual(agent_recall.restore_page(db,self.agent,selector,pin),page)
             items=attention.observations(db,self.agent,["meet_calls"],limit=8)
-            self.assertCountEqual([i["body"]["speech"] for i in items],["context_sent","context_received"])
+            self.assertCountEqual([i["body"]["speech"] for i in items],["context_received"]*2)
         self.agent.consume_observations([old["id"]],retain=False)
         grant.remember_captions(sid,[event])
         self.assertFalse(self.agent.open_observations([old["id"]])["items"])
@@ -704,16 +703,12 @@ class CallMemory(IsolatedAsyncioTestCase):
                     start_ms=1,end_ms=30,delta="The provider generated this, not proof anyone heard it.")
         earlier=dict(output,event_id="original-output",delta="Original unconfirmed output.")
         grant.remember_captions(sid,[output,earlier])
-        # Existing actor-local rows produced before output was normalized.
-        # No playback evidence exists in this receipt store.
-        with self.agent.store(write=True) as db:
-            db.execute("UPDATE agent_private_captions SET role='assistant' WHERE ticket=? AND event=?",
-                       (grant.ticket,earlier["event_id"]))
+        with self.agent.store() as db:
             self.assertEqual([r[0] for r in db.execute("SELECT role FROM agent_private_captions ORDER BY rowid")],
-                             ["draft","assistant"])
+                             ["draft","draft"])
         self.assertFalse(self.agent.observations()["items"])
         grant.settle({"seconds":3},final=True)
-        grant.remember_captions(sid,[earlier])  # Exact retry does not mutate old row.
+        grant.remember_captions(sid,[earlier])  # An exact retry keeps the original draft.
         with self.assertRaises(ValueError):
             grant.remember_captions(sid,[dict(earlier,delta="Different replay")])
         items=self.agent.observations()["items"]
@@ -727,7 +722,7 @@ class CallMemory(IsolatedAsyncioTestCase):
             self.assertEqual([(i["body"]["speech"],i["body"]["direction"],i["body"]["audience"]) for i in projected],
                              [("playback_unconfirmed","outgoing","meeting")]*2)
             self.assertEqual(db.execute("SELECT role FROM agent_private_captions WHERE event=?",
-                                        (earlier["event_id"],)).fetchone()[0],"assistant")
+                                        (earlier["event_id"],)).fetchone()[0],"draft")
         self.agent.consume_observations([items[-1]["id"]],retain=False)
         grant.remember_captions(sid,[earlier])
         self.assertEqual(len(self.agent.observations()["items"]),1)

@@ -53647,6 +53647,24 @@ for(const width of [568,1180])for(const height of [180,240])for(const scale of [
  assert.ok(measured.count>0&&measured.full===measured.count&&measured.hit===measured.count,JSON.stringify(measured));
  const close=p.locator("#side-close");await close.focus();await composerTarget(p,"#side-close");await close.press("Enter");await p.waitForSelector("#side-work",{state:"hidden"});await kept();assert.deepEqual(posts,[]);
 });
+for(const [width,height,scale,dir] of [[568,180,3,"ltr"],[1180,180,3,"ltr"],[1180,240,3,"rtl"],[1180,180,1,"ltr"],[1180,760,1,"ltr"]])test("Chat Shared reader · short enlarged line aperture "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,kept,posts,reads}=await taskChat(t,1180);
+ await p.click("#open-shared");await p.getByRole("tab",{name:"Links",exact:true}).click();
+ const text=p.locator("#side-shared .shelf-link small");await text.waitFor();
+ assert.equal(await text.textContent(),"https://docs.example.invalid/wallet/readme");await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ const measured=await text.evaluate(el=>{
+  const pane=document.getElementById("side-shared"),d=document.getElementById("detail"),head=d.querySelector(".chat-head");
+  function clip(el){let t=0,b=innerHeight,l=0,r=innerWidth;for(let a=el.parentElement;a;a=a.parentElement){const z=a.getBoundingClientRect(),s=getComputedStyle(a);if(s.overflowY!=="visible"){t=Math.max(t,z.top+a.clientTop);b=Math.min(b,z.top+a.clientTop+a.clientHeight)}if(s.overflowX!=="visible"){l=Math.max(l,z.left+a.clientLeft);r=Math.min(r,z.left+a.clientLeft+a.clientWidth)}}return {t,b,l,r};}
+  const r=document.createRange(),n=el.firstChild,positions=[];
+  for(const m of n.data.matchAll(/\S/gu)){r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);let g=r.getBoundingClientRect(),box=pane.getBoundingClientRect();pane.scrollTop+=g.top+g.height/2-(box.top+pane.clientTop+pane.clientHeight/2);g=r.getBoundingClientRect();const c=clip(el);positions.push({h:g.height,full:g.width>0&&g.height>0&&g.top>=c.t-.5&&g.bottom<=c.b+.5&&g.left>=c.l-.5&&g.right<=c.r+.5,hit:el.contains(document.elementFromPoint(g.left+g.width/2,g.top+g.height/2)),clip:c});}
+  return {head:head.getBoundingClientRect().height,pane:pane.clientHeight,count:positions.length,full:positions.filter(g=>g.full).length,hit:positions.filter(g=>g.hit).length,glyph:positions[0]};
+ });
+ console.log("CHAT_SHARED_READER_APERTURE",JSON.stringify({width,height,scale,dir,measured}));
+ assert.ok(measured.count>0&&measured.full===measured.count&&measured.hit===measured.count,JSON.stringify(measured));
+ const close=p.locator("#side-close");await close.focus();await composerTarget(p,"#side-close");await close.press("Enter");await p.waitForSelector("#side-shared",{state:"hidden"});assert.equal(reads.filter(op=>op==="briefing"||op==="media").length,0);await kept();assert.deepEqual(posts,[]);
+});
+
 for(const [width,height,scale] of [[320,180,3],[568,180,2],[568,180,3],[568,240,3],[1180,180,1],[1180,180,3],[1180,240,3]])test("Chat duplicate name · short task reader aperture "+[width,height,scale].join(" "),async t=>{
  const {p,kept,posts,card}=await taskChat(t,1180,false,true);card.title="Fictional task";assert.equal(await p.locator("#chat-member-key").innerText(),"eng");assert.ok(await p.isVisible("#chat-member-key"));
  await p.click(".linked-task");const title=p.locator("#side-work .task-title");await title.waitFor();
@@ -53697,6 +53715,25 @@ for(const [width,height] of [[568,180],[1180,180],[1180,240]])test("Chat duplica
  const close=p.locator("#side-close");await close.focus();await composerTarget(p,"#side-close");await close.press("Enter");await p.waitForSelector("#side-work",{state:"hidden"});assert.equal(await p.locator("#chat-member-key").textContent(),first);
  const returned=await p.evaluate(()=>{const d=document.getElementById("detail"),k=document.getElementById("chat-member-key"),r=k.getBoundingClientRect();return {scroll:d.scrollTop,key:r.toJSON(),focus:document.activeElement.id,visible:r.top>=0&&r.bottom<=innerHeight&&k.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};});
  console.log("DUPLICATE_RETURN",JSON.stringify({width,height,returned}));assert.ok(returned.visible&&returned.scroll===0&&["chat-tools","open-work"].includes(returned.focus),JSON.stringify(returned));assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale,dir] of [[568,180,3,"ltr"],[1180,180,3,"ltr"],[1180,240,3,"rtl"]])test("Chat duplicate name · Shared reader aperture "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,kept,posts,reads}=await taskChat(t,1180,false,true);
+ await p.click("#open-shared");await p.getByRole("tab",{name:"Links",exact:true}).click();
+ const text=p.locator("#side-shared .shelf-link small");await text.waitFor();
+ assert.equal(await text.textContent(),"https://docs.example.invalid/wallet/readme");await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ assert.equal(await p.locator("#chat-member-key").textContent(),"eng");assert.equal(await p.getAttribute("#profile-toggle","aria-describedby"),"chat-member-key");
+ const measured=await text.evaluate(el=>{
+  const pane=document.getElementById("side-shared"),d=document.getElementById("detail"),head=d.querySelector(".chat-head");
+  function clip(el){let t=0,b=innerHeight,l=0,r=innerWidth;for(let a=el.parentElement;a;a=a.parentElement){const z=a.getBoundingClientRect(),s=getComputedStyle(a);if(s.overflowY!=="visible"){t=Math.max(t,z.top+a.clientTop);b=Math.min(b,z.top+a.clientTop+a.clientHeight)}if(s.overflowX!=="visible"){l=Math.max(l,z.left+a.clientLeft);r=Math.min(r,z.left+a.clientLeft+a.clientWidth)}}return {t,b,l,r};}
+  const r=document.createRange(),n=el.firstChild,positions=[];
+  for(const m of n.data.matchAll(/\S/gu)){r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);let g=r.getBoundingClientRect(),box=pane.getBoundingClientRect();pane.scrollTop+=g.top+g.height/2-(box.top+pane.clientTop+pane.clientHeight/2);g=r.getBoundingClientRect();const c=clip(el);positions.push({h:g.height,full:g.width>0&&g.height>0&&g.top>=c.t-.5&&g.bottom<=c.b+.5&&g.left>=c.l-.5&&g.right<=c.r+.5,hit:el.contains(document.elementFromPoint(g.left+g.width/2,g.top+g.height/2)),clip:c});}
+  return {head:head.getBoundingClientRect().height,pane:pane.clientHeight,count:positions.length,full:positions.filter(g=>g.full).length,hit:positions.filter(g=>g.hit).length,glyph:positions[0]};
+ });
+ console.log("CHAT_SHARED_READER_APERTURE",JSON.stringify({width,height,scale,dir,measured}));
+ assert.ok(measured.count>0&&measured.full===measured.count&&measured.hit===measured.count,JSON.stringify(measured));
+ const close=p.locator("#side-close");await close.focus();await composerTarget(p,"#side-close");await close.press("Enter");await p.waitForSelector("#side-shared",{state:"hidden"});assert.equal(reads.filter(op=>op==="briefing"||op==="media").length,0);await kept();assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])for(const mode of ["visible","clipped","offscreen","same size"])test("History passive focused row grows "+width+" "+mode,async t=>{

@@ -137,17 +137,32 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const isDocked=()=>box.parentElement===side;
   let peek,activeRow,total=0,disputes=0,anchor,disputeOrigin=null,returnVisible=false;
   let sourceFocus,readerTransfer,authorContact,displayed,failedReturn;
+  let detailScrolling=false,pendingAuthor;
   function sourcePosition(){
     const link=document.activeElement;
     if(!valid()||!key||isDocked()||!detail.contains(link)||!link.matches(".kb-source a"))return null;
     const r=link.getBoundingClientRect(),bounds=detail.getBoundingClientRect();
-    return {link,width:innerWidth,height:innerHeight,top:Math.max(bounds.top,0),bottom:Math.min(bounds.bottom,innerHeight),
+    return {link,width:innerWidth,height:innerHeight,offset:detail.scrollTop,extent:detail.scrollHeight,
+      top:Math.max(bounds.top,0),bottom:Math.min(bounds.bottom,innerHeight),
       start:r.top,end:r.bottom};
   }
-  function rememberSourceFocus(){sourceFocus=sourcePosition();}
+  const sourceReader=watchReaderScroll({events:detail,
+    focused:()=>sourceFocus?.link===document.activeElement?sourceFocus.link:null,
+    position:()=>detail.scrollTop,limit:()=>detail.scrollHeight-detail.clientHeight});
+  function rememberSourceFocus(){
+    sourceFocus=sourcePosition();
+    sourceReader.reset();
+  }
   detail.addEventListener("focusin",rememberSourceFocus);
   detail.addEventListener("focusout",()=>{sourceFocus=null;});
+  detail.addEventListener("scrollend",()=>{
+    detailScrolling=false;
+    const pending=pendingAuthor;
+    pendingAuthor=null;
+    if(pending&&pending===authorContact)pending.refresh();
+  });
   detail.addEventListener("scroll",()=>{
+    detailScrolling="onscrollend" in detail;
     // A resize can fire a scroll through browser anchoring. Do not replace
     // the previous viewport's visibility with that intermediate geometry.
     if(!sourceFocus||sourceFocus.width===innerWidth&&sourceFocus.height===innerHeight)rememberSourceFocus();
@@ -165,21 +180,36 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     // A real move to another current control never follows this fallback.
     if(event.isTrusted&&!event.relatedTarget&&document.activeElement===document.body)retireHiddenResult(event.target);
   });
-  window.addEventListener("resize",()=>{
+  function followReaderResize(){
     retireHiddenResult(document.activeElement);
-    const previous=sourceFocus,current=sourcePosition();
-    if(previous&&current&&previous.link===current.link&&
-       (previous.width!==current.width||previous.height!==current.height)&&
-       previous.start>=previous.top&&previous.end<=previous.bottom){
-      // Reveal the same, formerly wholly visible source within this reader,
-      // never the page/draft behind the modal or a deliberately clipped link.
-      const {start,end,top,bottom}=current;
-      if(end-start<=bottom-top){
-        const delta=start<top?Math.floor(start-top):end>bottom?Math.ceil(end-bottom):0;
-        if(delta)detail.scrollTop+=delta;
-      }else if(end<=top||start>=bottom)detail.scrollTop+=Math.floor(start-top);
+    const previous=sourceFocus;
+    if(!previous||previous.width===innerWidth&&previous.height===innerHeight)return;
+    const current=sourcePosition();
+    const moved=sourceReader.snapshot();
+    if(!moved&&current&&previous.link===current.link){
+      // When shorter content removes the old position, a browser can clamp
+      // during reflow before reaching its final range. Keep the last measured
+      // visibility in that case. Otherwise include pending focus or scroll.
+      const limit=current.extent-detail.clientHeight;
+      const reflowed=current.extent<previous.extent&&previous.offset>limit;
+      const shift=reflowed?0:current.offset-Math.min(previous.offset,limit);
+      if(previous.start-shift>=previous.top&&previous.end-shift<=previous.bottom)
+        revealSource(current);
     }
     rememberSourceFocus();
+  }
+  function revealSource({start,end,top,bottom}){
+    // Scroll only this reader, never the underlying page or draft.
+    if(end-start<=bottom-top){
+      const delta=start<top?Math.floor(start-top):end>bottom?Math.ceil(end-bottom):0;
+      if(delta)detail.scrollTop+=delta;
+    }else if(end<=top||start>=bottom)detail.scrollTop+=Math.floor(start-top);
+  }
+  // A pane may reflow before the browser sends window.resize. Handle the
+  // first delivery for this viewport and leave subsequent reader motion alone.
+  new ResizeObserver(followReaderResize).observe(detail);
+  window.addEventListener("resize",()=>{
+    followReaderResize();
     followFilterResize();
   });
   function summary(size,flagged){
@@ -293,7 +323,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   }
   function resetDetail(preserveInline=false){
     returnVisible=false;
-    sourceFocus=authorContact=displayed=null;
+    sourceFocus=authorContact=displayed=pendingAuthor=null;
+    detailScrolling=false;
     if(!preserveInline)resetInline();
     pick?.abort();key="";detail.replaceChildren();detail.scrollTop=0;
     back.hidden=true;box.classList.remove("kb-selected");
@@ -498,22 +529,35 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         },
         refresh(reader){
           if(!current()||message.hidden)return;
-          const name=eligible(),focused=document.activeElement===message;
+          const name=eligible(),caption=name&&"Message "+memberDisplayName(name);
+          if(name&&message.textContent===caption)return;
+          const focused=document.activeElement===message;
           const visible=focused&&reader?.reveal()&&elementPlacement(message)?.full;
-          if(name){
-            const caption="Message "+memberDisplayName(name);
-            if(message.textContent!==caption){
-              message.textContent=caption;
-              if(visible)revealAuthor(message);
-            }
+          // The reader keeps its offset through width changes. When controls
+          // above the viewport reflow instead, keep the text in the same place.
+          // Use the mounted paragraph, including a retained native selection.
+          const body=feedback.nextElementSibling,place=elementPlacement(actions);
+          const reading=place&&place.rect.bottom<=place.clip.top;
+          // Writing scrollTop during a native gesture cancels its remaining
+          // travel. Recheck the current author after the reader comes to rest.
+          if(reading&&detailScrolling){
+            pendingAuthor=authorContact;
             return;
           }
-          if(focused){
-            feedback.textContent="This person is no longer available. Refresh this reference.";
-            feedback.tabIndex=-1;feedback.focus({preventScroll:true});
+          // Compare rounded content coordinates. Repeated fractional changes
+          // must cancel when a long caption becomes short again.
+          const start=()=>Math.round(body.getBoundingClientRect().top+detail.scrollTop);
+          const top=reading&&start();
+          if(name)message.textContent=caption;
+          else{
+            if(focused){
+              feedback.textContent="This person is no longer available. Refresh this reference.";
+              feedback.tabIndex=-1;feedback.focus({preventScroll:true});
+            }
+            message.hidden=true;
           }
-          message.hidden=true;
-          if(visible&&document.activeElement===feedback)revealAuthor(feedback);
+          if(reading)detail.scrollTop+=start()-top;
+          else if(visible&&(name||document.activeElement===feedback))revealAuthor(name?message:feedback);
         }
       };
       actions.append(message);

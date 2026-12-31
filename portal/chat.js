@@ -1552,7 +1552,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     const bubble=node("div","bubble");
     if(item.subject&&!human)bubble.append(node("strong","",item.subject),node("br"));
     if(item.reply&&(!list.root||item.reply.id!==list.root.id)){
-      const back=node("button","quote");
+      const back=node("button","quote");back.dataset.quote=item.reply.id;
       const quoted=quote(item.reply,display);
       back.append(quoted);back.title="View quoted message";
       if(Number.isSafeInteger(item.reply.id+1)&&item.reply.id>0){
@@ -1688,7 +1688,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     const restore=rememberPosition(box);
     const answers=shell?.rememberResponses(box);
     const action=document.activeElement;
-    const origin=box.contains(action)&&action.matches(".message-more,.edit-history")&&action.closest("article");
+    const origin=box.contains(action)&&action.matches(".message-more,.edit-history,.quote")&&action.closest("article");
     const summary=box.contains(action)&&action.matches(".thread-summary");
     const returnTo=summary?Number(action.dataset.root):origin&&Number(origin.dataset.original||origin.dataset.message);
     const reveal=returnTo&&(action===visible||elementPlacement(action)?.full);
@@ -1794,9 +1794,11 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     // regained focus. Follow the same message or thread, never a neighbour.
     if(returnTo&&document.activeElement===document.body){
       const row=messageAt(box,returnTo)||box.querySelector('article[data-original="'+returnTo+'"]');
+      const quoted=action.matches(".quote"),quoteId=Number(action.dataset.quote);
       const replacement=summary?box.querySelector('.thread-summary[data-root="'+returnTo+'"]'):
-        row?.querySelector(action.matches(".edit-history")?".edit-history":".message-more");
-      const next=replacement||box;
+        row?.querySelector(quoted?".quote":action.matches(".edit-history")?".edit-history":".message-more");
+      const next=replacement&&(!quoted||Number.isSafeInteger(quoteId)&&quoteId>0&&
+        replacement.dataset.quote===action.dataset.quote&&replacement.textContent===action.textContent)?replacement:box;
       if(next===box)box.tabIndex=-1;
       // The resize observer samples the new reading position on focus.
       if(reveal&&next!==box)next.scrollIntoView({block:"nearest",behavior:"instant"});
@@ -1889,7 +1891,10 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
           row=node("article","unsent");
           const head=node("div","message-head"),remove=node("button","icon","×");
           remove.type="button";remove.ariaLabel="Dismiss unsent copy";
-          remove.onclick=()=>{forget();clearFirst();if(files.length)media.discard(files);};
+          remove.onclick=()=>{
+            if(document.activeElement===remove){box.tabIndex=-1;box.focus({preventScroll:true});}
+            forget();clearFirst();if(files.length)media.discard(files);
+          };
           head.append(node("strong","",uncertain?"Delivery unconfirmed":"Not sent"),remove);
           row.append(head,node("p","bubble",raw||body));
           const recover=node("button","quiet","Restore draft");

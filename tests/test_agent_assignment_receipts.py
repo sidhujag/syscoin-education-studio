@@ -152,7 +152,8 @@ class ReceiptCases:
         if deferred:
             other=cold.goal("Unrelated deferred local work",text="A separate observation.")
             with cold.store(write=True) as db:
-                db.execute("UPDATE goals SET deadline=? WHERE id=?",(agent_local.now()+3600,other))
+                other_deadline=agent_local.now()+3600
+                db.execute("UPDATE goals SET deadline=? WHERE id=?",(other_deadline,other))
                 other_state=db.execute("SELECT state FROM goals WHERE id=?",(other,)).fetchone()[0]
         def provider(*args,**kwargs):
             if stop:
@@ -199,7 +200,7 @@ class ReceiptCases:
                     if deferred:
                         with original(cold) as db:
                             self.assertEqual(tuple(db.execute("SELECT state,lease,deadline FROM goals WHERE id=?",(other,)).fetchone()),
-                                             (other_state,"",0))
+                                             (other_state,"",other_deadline))
         with patch.object(type(f.agent),"store",store):
             if crash:
                 with self.assertRaisesRegex(RuntimeError,"before the settled lease release"):
@@ -231,7 +232,7 @@ class ReceiptCases:
         self.assertEqual(self.f.wake(),"idle")
         self.assertEqual(self.f.model.call_count,3)
 
-    def test_explicit_release_keeps_active_assignment_and_clears_deferred_deadline(self):
+    def test_explicit_release_keeps_active_assignment_and_preserves_deferred_deadline(self):
         cold,goal,request=self.settle_before_release(recover=True,stop=False,deferred=True)
         with cold.store() as db:
             self.assertEqual(tuple(db.execute("SELECT state,lease FROM goals WHERE id=?",(goal,)).fetchone()),

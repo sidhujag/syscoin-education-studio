@@ -340,6 +340,7 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #email-invitations article>div:first-child{flex:1 1 20rem}
 #email-invitations small{display:block;margin-top:3px}
 #email-invitations button{padding:8px 12px}
+@media(any-pointer:coarse){#email-invitations button{min-width:44px;min-height:44px}}
 #invitation-value{max-height:10em;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 #resources details summary{font-size:19px;cursor:pointer}
 #resources .buttons{flex-wrap:wrap;margin-top:15px}
@@ -1150,7 +1151,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
  #photo-view{padding:0 var(--photo-tools) 0 0;border-radius:0 16px 16px 0}
  #photo-full{max-width:calc(96vw - var(--photo-tools));max-height:88dvh}
 }
-#group-picker h2{margin:0;font-size:28px}
+#group-picker h2{margin:0;font-size:28px;unicode-bidi:plaintext}
 #group-close{min-width:.625em;min-height:.625em;grid-template:minmax(0,1fr)/minmax(0,1fr)}
 #group-form{display:flex;flex-direction:column;gap:12px;max-height:77dvh}
 #group-picker:not(:has(#people-form:not([hidden]))) #group-form{max-height:none}
@@ -1214,6 +1215,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #ssh-key{max-width:100%;min-width:0;padding:9px}
 #ssh .buttons,#report-mode,#report-help{margin-top:12px}
 #ssh .consent{display:flex;gap:9px}
+@media(any-pointer:coarse){#ssh-options>label.consent:has(>#ssh-jobs){min-height:45px;align-items:center}}
 #server-state{overflow-wrap:anywhere}
 .storyboard{display:grid;gap:.75rem;padding:.9rem 0;border-block:1px solid var(--hair);margin:1rem 0}
 .storyboard ol{margin:0;padding-inline-start:1.4rem}

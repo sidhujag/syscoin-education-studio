@@ -825,7 +825,8 @@ export function createApps(host){
     if(footerFrame!==undefined||!main.querySelector(".ap-settings,:scope>.ap-reading"))return;
     footerFrame=requestAnimationFrame(()=>{footerFrame=undefined;placeFormActions();});
   }
-  const formSizes=new ResizeObserver(()=>{scheduleFormLayout();followDirectoryReader();});
+  let findReferenceLayout;
+  const formSizes=new ResizeObserver(()=>{scheduleFormLayout();followDirectoryReader();findReferenceLayout?.();});
   let directoryLayout,directoryReader,directorySearchReader,directoryPendingReader;
   const directoryView=v=>v&&!v.author&&["directory","shared","updates"].includes(v.kind);
   const directorySearch=()=>main.querySelector(".ap-search input");
@@ -995,7 +996,7 @@ export function createApps(host){
     stopControlReader();
     referenceSize.disconnect();
     body.removeAttribute("tabindex");body.removeAttribute("role");body.removeAttribute("aria-label");
-    formSizes.disconnect();
+    formSizes.disconnect();findReferenceLayout=null;
     formOpen.disconnect();
     if(footerFrame!==undefined)cancelAnimationFrame(footerFrame);
     footerFrame=undefined;
@@ -2053,8 +2054,41 @@ export function createApps(host){
     const referenceLabels=new WeakMap();
     function distinguishReferences(out){
       const rows=[...out.children].filter(el=>referenceLabels.has(el)).map(el=>({el,...referenceLabels.get(el)}));
-      const marks=identitySuffixes(rows,row=>row.parts.join(" "),row=>"Reference "+row.id,{
-        labels:(row,mark)=>[[...row.parts,mark].filter(Boolean).join(" ")]
+      // A clamp can hide the only different word. Compare visible line
+      // prefixes only among references with the same non-preview metadata.
+      // Keep the full authored title/description and distinct unclipped text.
+      const groups=new Map();
+      for(const row of rows){
+        const context=JSON.stringify([row.parts[0],...row.parts.slice(3)].map(visibleName));
+        const group=groups.get(context)||[];group.push(row);groups.set(context,group);
+        row.caption=row.parts.join(" ");
+      }
+      function visiblePart(el){
+        if(!el||el.scrollHeight<=el.clientHeight+1)return [false,visibleName(el?.textContent||"")];
+        const text=el.firstChild;
+        if(text?.nodeType!==Node.TEXT_NODE)return [true,visibleName(el.textContent)];
+        const range=document.createRange(),bottom=el.getBoundingClientRect().bottom+.5;
+        let low=0,high=text.length;
+        // Range rectangles follow wrapped lines, even below the clamp.
+        // Binary search the last prefix on the painted vertical lines.
+        while(high>low){
+          const mid=Math.ceil((low+high)/2);
+          range.setStart(text,0);range.setEnd(text,mid);
+          const rects=range.getClientRects(),last=rects[rects.length-1];
+          if(last&&last.bottom<=bottom)low=mid;else high=mid-1;
+        }
+        return [true,visibleName(text.data.slice(0,low))];
+      }
+      for(const [context,group] of groups){
+        if(group.length<2)continue;
+        for(const row of group){
+          const copy=row.el.querySelector(".ap-copy");
+          row.caption=JSON.stringify([context,visiblePart(copy.querySelector(":scope > strong")),
+            visiblePart(copy.querySelector(":scope > small"))]);
+        }
+      }
+      const marks=identitySuffixes(rows,row=>row.caption,row=>"Reference "+row.id,{
+        labels:(row,mark)=>[[...row.parts,mark].filter(Boolean).join(" "),line(row.caption,mark)]
       });
       for(const {el,id} of rows){
         const copy=el.querySelector(".ap-copy"),old=copy.querySelector(".ap-find-reference"),mark=marks.get(id);
@@ -2139,6 +2173,11 @@ export function createApps(host){
       return contact.length?div("person-result",result,...contact):result;
     }
     const ready=list(v,token,{name:"Find in Studio",filters,read,item,distinguish:distinguishReferences,empty:v.author?"No published references found.":"No apps available here."});
+    const listReader=main.querySelector(".ap-list");
+    if(listReader){
+      findReferenceLayout=()=>{if(live(token)&&listReader.isConnected)distinguishReferences(listReader);};
+      formSizes.observe(listReader);
+    }
     if(v.searchOnOpen&&live(token)){
       delete v.searchOnOpen;
       const input=main.querySelector(".ap-search input");

@@ -28,21 +28,17 @@ def usage(pg):
     return dict(bytes=reserved,limit=STORAGE)
 
 
-def install(pg):
-    index = "studio_media_live_reservations"
-    relations = pg_org.relation_kinds(pg, "studio_media", index)
-    if "studio_media" not in relations:
-        pg.execute("""CREATE TABLE studio_media(
-            id uuid PRIMARY KEY, mime text NOT NULL, size integer NOT NULL, preview bytea NOT NULL,
-            created timestamptz NOT NULL DEFAULT now(), event_id bigint, position integer,
-            UNIQUE(event_id,position))""")
-        pg.execute("""CREATE TABLE studio_media_chunk(
-            id uuid REFERENCES studio_media ON DELETE CASCADE, part integer, data bytea NOT NULL,
-            PRIMARY KEY(id,part))""")
+def install(db):
+    db.execute("""CREATE TABLE studio_media(
+        id uuid PRIMARY KEY, mime text NOT NULL, size integer NOT NULL, preview bytea NOT NULL,
+        created timestamptz NOT NULL DEFAULT now(), event_id bigint, position integer,
+        UNIQUE(event_id,position))""")
+    db.execute("""CREATE TABLE studio_media_chunk(
+        id uuid REFERENCES studio_media ON DELETE CASCADE, part integer, data bytea NOT NULL,
+        PRIMARY KEY(id,part))""")
     # Retained zero-byte receipts must not expand quota reads.
-    if relations.get(index) != "i":
-        pg.execute("""CREATE INDEX IF NOT EXISTS studio_media_live_reservations
-                    ON studio_media(size) WHERE size>0""")
+    db.execute("""CREATE INDEX studio_media_live_reservations
+                ON studio_media(size) WHERE size>0""")
 
 
 def _key(value):

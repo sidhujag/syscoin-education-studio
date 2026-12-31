@@ -16,13 +16,18 @@ const counts=[
   {numerator:1,denominator:10001},{numerator:1,denominator:10000},{numerator:9999,denominator:10000},
   {numerator:10000,denominator:10001},{numerator:1,denominator:3},{numerator:2,denominator:3},
   {numerator:Number.MAX_SAFE_INTEGER-1,denominator:Number.MAX_SAFE_INTEGER},
-  {numerator:1,denominator:Number.MAX_SAFE_INTEGER},{numerator:Number.MAX_SAFE_INTEGER,denominator:Number.MAX_SAFE_INTEGER}
+  {numerator:1,denominator:Number.MAX_SAFE_INTEGER},{numerator:Number.MAX_SAFE_INTEGER,denominator:Number.MAX_SAFE_INTEGER},
+  {numerator:9007199254740989,denominator:9007199254740990},
+  {numerator:9007199254740944,denominator:9007199254740944}
 ];
 for(let i=counts.length;i<200;i++){const denominator=i*37+1;counts.push({numerator:(i*137)%denominator,denominator});}
-function oldLabel(data,locale){
+function expectedLabel(data,locale){
   if(!data||!data.denominator)return "No sample";
   const percent=data.numerator*100/data.denominator,format=value=>value.toLocaleString(locale,{maximumFractionDigits:2});
-  const rate=percent>0&&percent<0.01?"<"+format(0.01):percent<100&&percent>99.99?">"+format(99.99):format(percent);
+  // Exact integer comparisons keep the oracle independent of percent rounding.
+  const numerator=BigInt(data.numerator),denominator=BigInt(data.denominator),missing=denominator-numerator;
+  const rate=numerator>0n&&numerator*10000n<denominator?"<"+format(0.01):
+    missing>0n&&missing*10000n<denominator?">"+format(99.99):format(percent);
   return data.numerator+" of "+data.denominator+" ("+rate+"%)";
 }
 for(const locale of locales)test("Quantity display parity and one formatter per draw "+locale,()=>{
@@ -45,13 +50,13 @@ for(const locale of locales)test("Quantity display parity and one formatter per 
   assert.equal(constructions,0,"Empty and no-sample draws construct no formatter");
   const studies=Array.from({length:100},(_,i)=>({status:i%2?"complete":"running",baseline:counts[2*i],observed:counts[2*i+1]}));
   const page=draw({studies},people,null,null,null);
-  const labels=items=>items.map(item=>[oldLabel(item.baseline,locale),oldLabel(item.observed,locale)]);
+  const labels=items=>items.map(item=>[expectedLabel(item.baseline,locale),expectedLabel(item.observed,locale)]);
   assert.deepEqual(page.current,labels(studies.filter(item=>item.status==="running")));
   assert.deepEqual(page.history,labels(studies.filter(item=>item.status==="complete")));
   assert.equal(constructions,1,"At most one number formatter serves 200 displayed quantities");
   activeLocale="de-DE";
   const nextPair={numerator:1,denominator:3};
   const second=draw({studies:[{status:"running",baseline:nextPair,observed:nextPair}]},people,null,null,null);
-  assert.deepEqual(second.current,[[oldLabel(nextPair,activeLocale),oldLabel(nextPair,activeLocale)]]);
+  assert.deepEqual(second.current,[[expectedLabel(nextPair,activeLocale),expectedLabel(nextPair,activeLocale)]]);
   assert.equal(constructions,2,"A fresh draw obtains its own locale");
 });

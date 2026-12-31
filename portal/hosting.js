@@ -75,6 +75,8 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   function offer(){
     const selected=proposalFor(team,suggestion.value);
     $("dismiss-proposal").hidden=!selected;
+    $("invite-selected-role").hidden=!selected;
+    text("invite-selected-role",selected?.role||"");
     text("invite-reason",selected?.reason||"");
     return selected;
   }

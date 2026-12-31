@@ -4,10 +4,12 @@ A provider can add a calculator, chart or multi-step form to an existing tool. E
 
 ## What a person sees
 
-The conversation shows a Studio card. **Fill privately** opens standard fields for a small form. **Open → Open private form** takes you to the full form. Only **Open interactive view** requests the provider's document. Opening a chat, following an app or looking through shared results never loads the document.
+The conversation shows a Studio card. **Fill privately** opens standard fields for a small form. **Open → Open private form** takes you to the full form. Choose **Open interactive view** to load the provider’s document. Use **Open again** to retry when offered. Opening a chat, following an app or looking through shared results never loads the document.
+
+Use **Expand app** and **Return to panel** to change the panel size where space allows.
 
 - **From a form**, the view starts blank. Studio keeps its own draft separate. The view can suggest inputs for this operation. Studio shows the provider, installation ID, operation, field names and values outside the view. **Go back** lets you edit. **Run privately** sends one request under your own access.
-- **From a saved result**, the view receives the visible text and structured answer. It cannot run the operation. Earlier inputs, the rest of the conversation and other receipts stay out of the view.
+- **From a saved or shared result**, the view receives the summary and any structured answer. Live vote counts stay on the Studio card. The view cannot run the operation. Earlier inputs, the rest of the conversation and other receipts stay out of the view.
 - **While you type in chat**, Studio hides the interactive controls so the app cannot take your keystrokes. A reply can appear as a private summary. **Return to app** restores the same view with its fields intact.
 - **If a shared form pauses before sending**, **Try again** checks access to the same post and operation. An unchanged invitation lets you resume editing or review the request. You still choose **Run privately** to send. Changed access closes the form.
 - **If you switch tabs after sending**, Studio closes the private view. When you return, it checks access again. **Check receipt** looks up the original request without submitting it again. You can also find the receipt in **My results**. A new private result does not change the shared post. Sharing requires a separate audience review.

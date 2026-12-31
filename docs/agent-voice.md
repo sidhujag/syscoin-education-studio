@@ -224,16 +224,25 @@ into a work request. An explicit message the owner asks to send in Studio
 remains shared chat. Local transcript recovery depends on the worker adapter;
 it is not a Studio transcript service.
 
-With personal memory enabled, the reference worker checks recent local
-records on each spoken question in private calls and Meet with Anam.
+With personal memory enabled, the worker can give the private call model
+the agent’s profile and up to four core note excerpts approved for this owner.
+Meet opens without that background. During either call the agent can look up
+permitted records privately. The working notepad stays out of the opening
+context so the agent can read the latest version.
+
+When using Anam with personal memory enabled, the worker also checks
+recent local records on each spoken question in either call.
 A newly saved work result or group message can inform the very next answer
 if it fits the context window and the worker has permission to use it.
 Turning memory off still lets the agent hear you and receive DMs routed
 to the active call.
 
-When a new typed DM arrives during the call, it can be intentionally shared
-with its original recipient on that call. Actor-local follow-ups are handled
-by the worker without a centrally stored transcript. Earlier hosted or paired
+With Anam, a DM routed to its original recipient during a reply can inform
+the next model request. It does not change a request already sent, interrupt
+speech or start a voice reply. If you interrupt and ask a follow-up, the agent can
+see the captured part of its earlier answer as a voice draft.
+
+The worker handles follow-ups without a centrally stored transcript. Earlier hosted or paired
 non-worker audio conversations retain their original storage semantics; no
 historical records are deleted or migrated.
 

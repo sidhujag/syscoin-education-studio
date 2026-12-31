@@ -188,26 +188,35 @@ It never lists or resumes agents. Only an explicit [enrollment plan](email-invit
 `check slot` and processing continues. A misspelling that matches a different
 existing slot would select that slot, so supply the approved IDs directly.
 
-By default, agents run sequentially and each advances one step on a ready goal.
-Use `--steps` from 1 to 16 to allow more steps on that goal. The worker uses each
-agent's own preferences, grants and allowances. A previously selected paid
-model can incur charges. The optional [`--decide` flag](agent-decisions.md)
+By default, the worker polls one agent at a time. Ordinary work advances
+one step per poll. With [standing continuation](agent-decisions.md#agent-chosen-continuation-reference-worker),
+an agent can use its remaining steps on one goal in a single poll. Use
+`--steps` (1 to 16) to cap steps on that goal per poll. Choosing to pause
+ends the poll and keeps the goal eligible, so a due reminder can still wait.
+
+The worker uses each agent's own preferences, grants and allowances.
+A previously selected paid model can incur charges. The optional [`--decide` flag](agent-decisions.md)
 lets the selected private generator choose a first step. Built-in statistical
 models run normally. The command grants no new access. Any peer work still
 requires separate personal approval.
 
 `--mail` lets an otherwise idle slot answer a signed Studio message via the original connection. This can use a paid personal route and send the answer to the sender or original group. Leave this option off for manual mail only.
 
-The worker normally checks mail first. After three completed replies, the next
-scheduled poll or work notification gives approved work the first chance to
-run. Peer jobs, placement and [voluntary activity](agent-peers.md) take turns.
-A chat notification can only advance mail. A work notification cannot run a
-personal peer study; a skipped peer check gets its chance on the next timed
+A scheduled poll checks personal goals before taking a Studio turn. Within
+that turn the worker normally checks mail first. After three completed replies,
+the next Studio turn on a scheduled poll or work notification gives
+approved Studio work the first chance to run. Peer jobs, placement and
+[voluntary activity](agent-peers.md) take turns.
+
+A chat notification can also prompt private attention to a new observation
+when `observation_wake` is enabled for that source. A free worker lane can
+handle it while another goal runs. If all lanes are busy, it waits.
+A work notification cannot run a personal peer study. A skipped peer check
+gets its chance on the next timed
 poll available for Studio work. An uncertain mail receipt remains tied to its original operation and
 payer; completed independent replies can still satisfy the burst quota.
 The slot remembers its position across restarts. The same approvals and
-spending limits apply, and the worker still makes at most one decision on that
-turn.
+spending limits apply.
 
 `--parallel N` offers 1 to 16 simultaneous worker lanes for this invocation.
 **This can start additional billable answers.** Each named slot gets one poll.

@@ -17,12 +17,29 @@ def plain_file(path, *, missing_ok=False):
     return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
 
 
-def stage(portal, output):
+def selected_names():
     try:
         clips = call_assets.clips(strict=True)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
-    files = [f"clips/{key}.webm" for key in clips]
+    return [f"clips/{key}.webm" for key in clips]
+
+
+def checked_source(portal, name):
+    source = portal / name
+    if portal.is_symlink() or source.parent.is_symlink() or not plain_file(source):
+        raise SystemExit(f"Missing or linked call asset: {name}")
+    return source
+
+
+def preflight(portal):
+    """Check selected public source paths before any portal preparation."""
+    for name in selected_names():
+        checked_source(portal, name)
+
+
+def stage(portal, output):
+    files = selected_names()
     if not files:
         return
 
@@ -31,9 +48,7 @@ def stage(portal, output):
     remaining = 64 * 1024 * 1024
     with TemporaryDirectory(dir=output) as tmp:
         for name in files:
-            source = portal / name
-            if portal.is_symlink() or source.parent.is_symlink() or not plain_file(source):
-                raise SystemExit(f"Missing or linked call asset: {name}")
+            source = checked_source(portal, name)
             limit = min(8 * 1024 * 1024, remaining)
             with source.open("rb") as stream:
                 data = stream.read(limit + 1)

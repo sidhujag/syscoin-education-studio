@@ -1559,7 +1559,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
         const jump=node("button","correction-reference",label);
         jump.type="button";jump.title=(amended?"Open correction":"Open original message")+" · Message #"+correction;
         jump.ariaLabel=label+" · "+jump.title;
-        jump.onclick=()=>openQuote(correction,article);
+        jump.onclick=()=>openQuote(correction,article,"Back to message");
         mark.append(jump);
       }else mark.textContent=label;
       byline.append(mark);

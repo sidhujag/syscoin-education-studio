@@ -349,6 +349,9 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #resources .buttons{flex-wrap:wrap;margin-top:15px}
 #resource-body>div>label{display:block;margin:19px 0 6px}
 #resource-status{color:var(--mint)}
+/* Return a little inline padding at unusually enlarged phone sizes
+   so the read-only retry can keep its word on one line. */
+#resource-refresh{padding-inline:clamp(4px,calc((100% - 3.7em)/2),15px)}
 #resource-body #resource-status:not(:empty){display:block;margin-top:12px;overflow-wrap:anywhere}
 #rent{margin-top:24px;border-top:1px solid var(--hair);padding-top:18px}
 #rent-enable label{margin-top:14px}
@@ -416,6 +419,12 @@ article p{white-space:pre-wrap;color:var(--fg)}
 .shell{width:91vw}.mast{flex-wrap:wrap;gap:4px;padding:12px 0}.brand{font-size:18px}nav{order:3;flex-basis:100%;justify-content:space-between;gap:0}nav button{flex:1}
 .intro{align-items:start;flex-direction:column;gap:24px;margin-bottom:24px}.stats{justify-content:space-between;width:100%;gap:2px}.stats div{padding-left:10px}.stats span{font-size:12px}
 .columns{grid-template-columns:1fr}.map{padding:12px;--tree-indent:6px}.map .person{padding:8px;gap:8px}.map .avatar{width:32px;height:32px;font-size:12px}.map .copy{display:flex;flex-direction:column;gap:2px}.map .time{align-self:start}.map .leader strong{font-size:16px}.map .person-task{margin-top:2px}.copy strong{font-size:15px}.copy small{font-size:12px}.time{font-size:11px;line-height:17px}.row.line{margin-top:32px}.panel .row{flex-wrap:wrap}.buttons{flex-wrap:wrap}.segments button{padding:6px 10px}dialog{padding:18px}
+}
+/* The Team masthead already wraps at larger text sizes. Keep the
+   ordinary Workspace navigation just as readable after changing section.
+   Installed Apps retain their independent horizontal shortcut scroller. */
+@media(max-width:750px){
+ body:not(.team-overview) #nav:not(:has(.apps-nav)){flex-wrap:wrap}
 }
 @media(max-width:470px){nav button{padding:9px 4px;font-size:13px;flex:auto}}
 @media(max-width:560px){

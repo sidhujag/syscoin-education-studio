@@ -58843,3 +58843,213 @@ for(const [width,height,scale,dir] of [[320,180,2,"rtl"],[1180,241,3,"rtl"]])tes
   assert.deepEqual(actual,{focus:true,full:true,hit:true,value:"F"});
   assert.ok(queries.slice(n).every(q=>q===""),"Unsubmitted draft starts no search");assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const surface of ["Shared Files","inline chat"])test("Work revision refusal retains its live feedback · "+surface+" · "+width,async t=>{
+ let f,summary,detail,success,work,id;
+ if(surface==="Shared Files"){
+   f=await passiveHandoutIndex(t,width,"ready",{height:440});
+   const row=f.p.locator('.shelf-entry[data-event="81"]');summary=row.locator("summary");detail=row.locator("details");
+   success=detail.locator(".shelf-document");work=f.state.rows[0].work;id=81;
+ }else{
+   f=await portal(t,{width});const {p,open,handlers}=f;
+   work={id:4,version:2,title:"Fictional revised notes"};id=15;
+   handlers.messages=member=>({member,items:[{id,member_id:member,kind:"progress",body:"A fictional revision.",created_at:now,work}]});
+   await open();await p.click("#branches button");detail=p.locator("#messages details.trace");summary=detail.locator("summary");success=detail.locator(".answer");
+ }
+ const {p,handlers,reads,posts}=f,errorText=surface==="Shared Files"?"File unavailable. Reopen to try again.":"Fictional revision read refused.";
+ const query=[];let pending=Promise.withResolvers(),started=Promise.withResolvers();
+ handlers.briefing=(_m,_b,_j,q)=>{query.push(q.get("item"));started.resolve();return pending.promise;};
+ await summary.focus();await p.keyboard.press("Enter");await started.promise;
+ const status=detail.getByRole("status");await status.waitFor();
+ const initial=await status.elementHandle();assert.match(await status.textContent(),/Loading/);
+ assert.equal(await status.count(),1);assert.ok(await summary.evaluate(e=>e===document.activeElement));
+ pending.resolve({status:503,error:"Fictional revision read refused."});
+ await detail.getByText(errorText,{exact:true}).waitFor();
+ const feedback=await detail.evaluate((e,message)=>[...e.querySelectorAll('[role=status]')].filter(n=>n.textContent===message).length,errorText);
+ const retained=await initial.evaluate(e=>e.isConnected&&e.getAttribute("role")==="status"&&e.textContent.length>0);
+ console.log("REVISION_LIVE_FEEDBACK",JSON.stringify({width,surface,feedback,retained}));
+ assert.equal(feedback,1,"the asynchronous refusal remains in a live status region");
+ assert.ok(retained,"loading and refusal use exactly the same attached live region");
+ assert.equal(await status.textContent(),errorText);assert.equal(await status.count(),1);
+ assert.ok(await summary.evaluate(e=>e===document.activeElement));
+ // The delayed slow-progress timer must not overwrite real refusal.
+ await p.clock.fastForward(2500);assert.equal(await status.textContent(),errorText);
+ await p.keyboard.press("Enter");await status.waitFor({state:"detached"});
+ pending=Promise.withResolvers();started=Promise.withResolvers();
+ await p.keyboard.press("Enter");await started.promise;await status.waitFor();
+ assert.equal(await status.count(),1);assert.match(await status.textContent(),/Loading/);
+ pending.resolve({message_id:id,work:{...work,body:"Fictional recovered revision."}});
+ await success.waitFor();assert.equal(await success.textContent(),"Fictional recovered revision.");
+ assert.equal(await status.count(),0);assert.ok(await summary.evaluate(e=>e===document.activeElement));
+ // Closing during another delayed read must not resurrect an obsolete error.
+ await p.keyboard.press("Enter");await success.waitFor({state:"detached"});
+ pending=Promise.withResolvers();started=Promise.withResolvers();
+ await p.keyboard.press("Enter");await started.promise;await status.waitFor();
+ await p.keyboard.press("Enter");await status.waitFor({state:"detached"});
+ pending.resolve({status:503,error:"Obsolete fictional refusal."});await p.clock.fastForward(2500);
+ assert.equal(await status.count(),0);assert.equal(await detail.getByText("Obsolete fictional refusal.").count(),0);
+ assert.equal(await detail.evaluate(e=>e.open),false);
+ assert.deepEqual(query,["update:"+id,"update:"+id,"update:"+id]);assert.equal(reads.filter(x=>x==="briefing").length,3);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const role of ["owner","viewer"])test("Community repeated proposal exact identity "+width+" "+role,async t=>{
+ const {p,user,open,handlers,posts,reads}=await portal(t,{role,width});user.community=true;
+ const proposal=id=>({id,ticket:null,kind:"proposal",state:"pending",body:"Fictional same proposal",reply:"",source:"",created:now-30});
+ const question={id:100,ticket:51,kind:"question",state:"pending",body:"Fictional separate question",reply:"",source:"",created:now-40};
+ const member={id:8,revision:3,state:"active",credit:"Fictional reader",first_action:now-120,returned:0,posts:[proposal(101),question]};
+ const project={id:"proposal-cohort",label:"Fictional project",kind:"general",brief:"Fictional notes",start:now-200,initial_end:now+604600,end:now+1209400,members:[member],evidence:[]};
+ handlers.community=()=>({owner:role==="owner",can_invite:false,now,projects:[project]});
+ await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const box=p.locator('[data-project="proposal-cohort"]');if(role==="owner")await box.locator(":scope > summary").click();
+ const rows=box.locator("article > div.initiative"),headings=()=>rows.locator(":scope > strong").allTextContents();assert.equal(await rows.count(),2);
+ assert.deepEqual(await headings(),["Proposal","Question · #51"]);
+ if(role==="owner"){
+   const original=rows.nth(0);assert.equal(await original.getByRole("button",{name:"Share reply",exact:true}).count(),1);
+   await original.getByRole("textbox",{name:"Reply visible to this contributor",exact:true}).fill("Fictional distinct first reply draft");
+ }
+ const before=reads.filter(x=>x==="community").length;
+ member.posts.unshift({...proposal(102),created:now-1});member.revision++;
+ await passiveCommunityPulse(p);await p.waitForFunction(()=>document.querySelectorAll('#community-panel [data-project="proposal-cohort"] article > div.initiative').length===3);
+ assert.deepEqual(await headings(),["Proposal · #102","Proposal · #101","Question · #51"]);
+ const exact=await rows.evaluateAll(es=>es.map(row=>({text:row.innerText,key:row.querySelector("form")?.dataset.key,label:row.querySelector("strong")?.textContent})));
+ assert.ok(exact[1].text.includes("Fictional same proposal")&&exact[0].text.includes("Fictional same proposal"));
+ const ax=await Promise.all([rows.nth(1).ariaSnapshot(),rows.nth(0).ariaSnapshot()]);
+ assert.notEqual(ax[0],ax[1]);assert.match(ax[0],/Proposal · #101/);assert.match(ax[1],/Proposal · #102/);
+ if(role==="owner"){
+   assert.deepEqual(exact.map(x=>x.key),["reply-102-pending","reply-101-pending","reply-100-pending"]);
+   assert.equal(await rows.nth(2).getByRole("button",{name:"Share reply",exact:true}).count(),1);
+   const first=box.getByRole("textbox",{name:"Reply visible to this contributor · Proposal · #101",exact:true}),second=box.getByRole("textbox",{name:"Reply visible to this contributor · Proposal · #102",exact:true});
+   assert.equal(await first.inputValue(),"Fictional distinct first reply draft");
+   await second.fill("Fictional independent second reply draft");
+   const submit=box.getByRole("button",{name:"Share reply · Proposal · #102",exact:true});
+   assert.equal(await submit.evaluate(el=>el.form.dataset.key),"reply-102-pending");
+   const dialog=Promise.withResolvers();p.once("dialog",async d=>{dialog.resolve(d.message());await d.dismiss();});
+   await submit.click();assert.match(await dialog.promise,/only with this contributor/);
+   assert.equal(await first.inputValue(),"Fictional distinct first reply draft");assert.equal(await second.inputValue(),"Fictional independent second reply draft");
+   assert.match(ax[0],/button "Share reply · Proposal · #101"/);assert.match(ax[1],/button "Share reply · Proposal · #102"/);
+ }else{assert.equal(await rows.getByRole("button",{name:/Share reply/}).count(),0);}
+ assert.equal(reads.filter(x=>x==="community").length,before+1);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["membership","day","post"])test("Chat passive metadata selection identity · "+mode+" at "+width,async t=>{
+ const {p,state,enter,posts}=await channelFixture(t,width);
+ state.group.changes=[{revision:2,after_event:4,created_at:now-40,actor:"eng",action:"added",members:["dev-1"]}];
+ await enter();
+ const target=p.locator(mode==="membership"?"#messages .membership":mode==="day"?"#messages .message-day":"#messages [data-message='4'] .bubble .answer").first();
+ await target.waitFor();await target.scrollIntoViewIfNeeded();
+ const points=await target.evaluate(el=>{
+   const text=el.firstChild,r=document.createRange(),n=text.data.length;
+   r.setStart(text,0);r.setEnd(text,1);const first=r.getBoundingClientRect();
+   r.setStart(text,n-1);r.setEnd(text,n);const last=r.getBoundingClientRect();
+   return {x1:first.left+.2,y1:first.y+first.height/2,x2:last.right-.2,y2:last.y+last.height/2};
+ });
+ await p.mouse.move(points.x1,points.y1);await p.mouse.down();await p.mouse.move(points.x2,points.y2,{steps:15});await p.mouse.up();
+ const before=await target.evaluate(el=>{
+   const s=getSelection();window.selectionMarker=el;window.selectionNode=s.anchorNode;
+   return {text:s.toString(),owned:el.contains(s.anchorNode)&&el.contains(s.focusNode)};
+ });
+ assert.ok(before.owned&&before.text.length>2,JSON.stringify(before));
+ state.roots.push({id:13,member_id:"dev-1",body:"Another unrelated update.",created_at:now});
+ await p.clock.fastForward(4100);
+ await p.waitForSelector("#messages [data-message='13']");
+ const after=await target.evaluate(el=>{const s=getSelection();return {text:s.toString(),same:selectionMarker===el&&selectionMarker.isConnected,owned:el.contains(s.anchorNode)&&el.contains(s.focusNode),sameNode:s.anchorNode===selectionNode};});
+ assert.ok(after.same&&after.owned&&after.sameNode,JSON.stringify({before,after}));
+ assert.equal(after.text,before.text);assert.deepEqual(posts,[]);
+});
+
+async function selectChatMetadata(p,target){
+ await target.waitFor();await target.scrollIntoViewIfNeeded();
+ const points=await target.evaluate(el=>{
+   const text=el.firstChild,r=document.createRange(),n=text.data.length;
+   r.setStart(text,0);r.setEnd(text,1);const first=r.getBoundingClientRect();
+   r.setStart(text,n-1);r.setEnd(text,n);const last=r.getBoundingClientRect();
+   return [first.left+.2,first.y+first.height/2,last.right-.2,last.y+last.height/2];
+ });
+ await p.mouse.move(points[0],points[1]);await p.mouse.down();await p.mouse.move(points[2],points[3],{steps:15});await p.mouse.up();
+ const before=await target.evaluate(el=>{const s=getSelection();window.selectedMetadata=el;window.selectedMetadataText=s.anchorNode;return {text:s.toString(),owned:el.contains(s.anchorNode)&&el.contains(s.focusNode)};});
+ assert.ok(before.owned&&before.text.length>2,JSON.stringify(before));return before.text;
+}
+async function chatMetadataSelection(target,text){
+ assert.ok(await target.evaluate((el,text)=>{const s=getSelection();return el===selectedMetadata&&el.isConnected&&selectedMetadataText===s.anchorNode&&el.contains(s.focusNode)&&s.toString()===text;},text));
+}
+for(const width of [320,1180])test("Chat passive metadata duplicate occurrences and newer reader at "+width,async t=>{
+ const {p,state,enter,posts}=await channelFixture(t,width);
+ const change={revision:2,after_event:4,created_at:now-40,actor:"eng",action:"added",members:["dev-1"]};
+ state.group.changes=[change,{...change}];await enter();
+ const markers=p.locator("#messages .membership");assert.equal(await markers.count(),2);
+ const picked=await selectChatMetadata(p,markers.nth(1));
+ await p.evaluate(()=>window.originalMarkers=[...document.querySelectorAll("#messages .membership")]);
+ state.group.changes.push({...change,revision:3,after_event:5});
+ state.roots.push({id:13,member_id:"dev-1",body:"Another unrelated update.",created_at:now});
+ await p.clock.fastForward(4100);await p.waitForSelector("#messages [data-message='13']");
+ assert.equal(await markers.count(),3);
+ assert.ok(await p.evaluate(()=>originalMarkers.every((el,i)=>el===document.querySelectorAll("#messages .membership")[i]&&el.isConnected)));
+ await chatMetadataSelection(markers.nth(1),picked);
+ const body=p.locator("#messages [data-message='4'] .bubble .answer"),newer=await selectChatMetadata(p,body);
+ state.group.changes=[];state.roots.push({id:14,member_id:"eng",body:"Another later update.",created_at:now+1});
+ await p.clock.fastForward(4100);await p.waitForSelector("#messages [data-message='14']");
+ assert.equal(await markers.count(),0);assert.ok(await p.evaluate(()=>originalMarkers.every(el=>!el.isConnected)));
+ await chatMetadataSelection(body,newer);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Chat passive metadata changed identity and current timezone at "+width,async t=>{
+ if(browser.browserType().name()!=="chromium"){t.skip("Changing the native time zone requires Chromium CDP");return;}
+ const {p,state,enter,posts,handlers}=await channelFixture(t,width);
+ const cdp=await p.context().newCDPSession(p);
+ const zone=async value=>{await cdp.send("Emulation.setTimezoneOverride",{timezoneId:""});await cdp.send("Emulation.setTimezoneOverride",{timezoneId:value});};
+ await zone("UTC");
+ state.group.changes=[{revision:2,after_event:4,created_at:now-40,actor:"eng",action:"added",members:["dev-1"]}];
+ await enter();
+ const marker=p.locator("#messages .membership"),day=p.locator("#messages .message-day").first();
+ const selected=await selectChatMetadata(p,marker),oldTitle=await marker.getAttribute("title"),oldDay=await day.innerText();
+ await zone("America/Los_Angeles");await p.clock.fastForward(4100);
+ await p.waitForFunction(old=>document.querySelector("#messages .membership").title!==old,oldTitle);
+ const expected=await p.evaluate(stamp=>new Date(stamp*1000).toLocaleString(),now-40);
+ assert.equal(await marker.getAttribute("title"),expected);assert.notEqual(await day.innerText(),oldDay);
+ await chatMetadataSelection(marker,selected);
+ // Chat and the authoritative roster read run in parallel. Wait for the
+ // successful snapshot to be adopted before testing the next transcript draw.
+ const synced=await p.textContent("#sync");
+ handlers.snapshot().members.find(m=>m.id==="eng").name="Samuel";
+ await p.clock.fastForward(5200);
+ await p.waitForFunction(before=>document.getElementById("sync").textContent!==before,synced);
+ state.roots.push({id:13,member_id:"dev-1",body:"Another unrelated update.",created_at:now});
+ await p.clock.fastForward(4100);await p.waitForSelector("#messages .membership:has-text('Samuel added Alex Reed')");
+ assert.ok(await p.evaluate(()=>!selectedMetadata.isConnected));assert.equal(await marker.innerText(),"Samuel added Alex Reed");
+ assert.equal(await marker.getAttribute("title"),expected);assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale] of [[320,340,2],[1180,340,2],[1180,240,3]])for(const mode of ["stationary","wheel","wheel return","wheel refocus","newer"])test("Learning timed observation reader expiry · "+mode+" at "+[width,height,scale].join(" "),async t=>{
+ const {p,inspect,posts,reads}=await learningPage(t,width,"activity",board=>{board.studies[0].end=now+45;},{wheel:mode.startsWith("wheel")});
+ await p.setViewportSize({width,height});await inspect("Faster first transfer");await inspect("Add observation");
+ const form=p.locator("#experiments form:has([name=numerator])"),report=form.locator("[name=source_ref]"),submit=form.getByRole("button",{name:"Record observation",exact:true});
+ await form.locator("[name=numerator]").fill("1");await form.locator("[name=denominator]").fill("4");await report.fill("study-A");
+ assert.ok(await submit.isEnabled());
+ await form.evaluate((e,scale)=>{const nodes=[e,...e.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ await report.focus();for(let i=0;i<12&&!await submit.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ assert.ok(await submit.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ await submit.evaluate(e=>e.scrollIntoView({block:"end",behavior:"instant"}));await p.clock.runFor(150);
+ const geometry=loc=>loc.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect();return {focus:e===document.activeElement,full:g?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY,top:r.top,bottom:r.bottom};});
+ const before=await geometry(submit);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ if(mode.startsWith("wheel")){
+   const delta=scale===3?4:12;
+   await p.evaluate(()=>{window.expiryWheel=[];window.expiryEnd=[];window.addEventListener("wheel",e=>expiryWheel.push([e.isTrusted,e.deltaY]),{capture:true,passive:true});document.addEventListener("scrollend",e=>expiryEnd.push([e.isTrusted,scrollY,expiryWheel.length]));});
+   const move=async(delta,index)=>{
+     const y=(await geometry(submit)).y+delta;
+     await p.mouse.move(5,Math.floor(height/2));await p.mouse.wheel(0,delta);
+     await p.waitForFunction(({y,index})=>scrollY===y&&expiryEnd.some(([trusted,at,seen])=>trusted&&at===y&&seen===index),{y,index});
+   };
+   await move(delta,1);
+   if(mode==="wheel return"){await move(-delta,2);assert.equal((await geometry(submit)).y,before.y);}
+   if(mode==="wheel refocus"){await report.focus();for(let i=0;i<12&&!await submit.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");await submit.evaluate(e=>e.scrollIntoView({block:"end",behavior:"instant"}));await p.clock.runFor(150);}
+   assert.deepEqual(await p.evaluate(()=>expiryWheel),mode==="wheel return"?[[true,delta],[true,-delta]]:[[true,delta]]);
+ }
+ const chosen=await geometry(submit);assert.ok(chosen.focus&&chosen.full&&chosen.hit,JSON.stringify(chosen));
+ if(mode==="newer"){await report.focus();assert.ok((await geometry(report)).focus);}
+ const count=reads.filter(x=>x==="learning").length;
+ await p.clock.fastForward(46000);
+ const status=form.getByText(/Outside the observation window/);assert.ok(await status.isVisible()&&await submit.isDisabled());
+ const after=await geometry(mode==="newer"?report:status);
+ console.log("OBS_EXPIRY_READER",JSON.stringify({width,height,scale,mode,before,chosen,after}));assert.ok(after.focus,JSON.stringify(after));
+ if(["wheel","wheel return"].includes(mode))assert.equal(after.y,chosen.y,JSON.stringify({chosen,after}));else if(mode!=="newer")assert.ok(after.full&&after.hit,JSON.stringify(after));
+ assert.equal(await report.inputValue(),"study-A");assert.equal(reads.filter(x=>x==="learning").length,count);assert.deepEqual(posts,[]);
+});

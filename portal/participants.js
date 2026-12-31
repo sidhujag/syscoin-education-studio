@@ -356,6 +356,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     main?.appChanged?.();detail?.appChanged?.();
   }
   let open;
+  const previewReaders=new WeakMap(),parkedPreviewFocus=new WeakSet();
   // One requested JPEG across both panes. It lives only in this view,
   // never in the draft, message cache or storage.
   function closePreview(message=""){
@@ -391,7 +392,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
   // On short screens the feed and its surrounding page can both scroll.
   // Follow the focused preview through reflow until the reader moves away.
-  function followPreview(toggle,feed,frame){
+  function followPreview(toggle,feed,frame,parked=false){
     const ports=[feed,feed.parentElement,document.scrollingElement];
     const reader=watchReaderScroll({events:root,scrollEvents:window,focused:()=>document.activeElement===toggle?toggle:null,
       position:()=>ports.reduce((n,p)=>n+p.scrollTop,0),
@@ -401,13 +402,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     function stop(){closed=true;resize.disconnect();reader.close();}
     function fit(){
       if(document.activeElement!==toggle)return stop();
-      if(closed||reader.snapshot())return;
+      if(closed||parked||reader.snapshot())return;
       const target=picture?.isConnected?picture:toggle;
       if(!elementPlacement(target)?.full)target.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
     }
     for(const el of [feed,toggle,frame])resize.observe(el);
     toggle.addEventListener("blur",stop,{once:true});
-    return {reset:reader.reset,moved:reader.snapshot,show(image){picture=image;fit();}};
+    return {reset(){parked=false;reader.reset();},moved:()=>parked||reader.snapshot(),show(image){picture=image;fit();}};
   }
   async function showPreview(view){
     const hide=open?.toggle===view.toggle;
@@ -457,8 +458,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           box,frame,note,alt,toggle,metadata,reader,controller:new AbortController()});
       },video?"still":"picture");
       const idle=[...toggle.childNodes];
+      // A revised reply count can replace the message row without changing
+      // this exact preview. The slot alone does not identify a new digest.
+      toggle.dataset.postAction=JSON.stringify(["preview",slot,preview,mime]);
       toggle.onfocus=()=>{
-        reader=followPreview(toggle,feed,frame);
+        reader=followPreview(toggle,feed,frame,parkedPreviewFocus.delete(toggle));
+        previewReaders.set(toggle,reader);
         if(open?.toggle===toggle)open.reader=reader;
       };
       toggle.setAttribute("aria-label",alt);toggle.setAttribute("aria-expanded","false");strip.append(toggle);
@@ -558,7 +563,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(!same){
       if(apps()?.leave(side)===false)return;
       if(detail)stack.push(detail);
-      else if(!compact.matches&&event?.detail===0&&list.contains(event.currentTarget))
+      else if(event?.detail===0&&list.contains(event.currentTarget))
         next.directoryReturn=event.currentTarget.dataset.anchor;
       detail=next;
     }
@@ -1140,13 +1145,19 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const active=document.activeElement;
       const row=feed.contains(active)&&active.closest("article[data-message]");
       if(!row)return;
-      const key=active.dataset.postAction,reveal=key&&elementPlacement(active)?.full;
+      const key=active.dataset.postAction,parked=previewReaders.get(active)?.moved();
+      const reveal=key&&!parked&&elementPlacement(active)?.full;
       return ()=>{
-        if(active.isConnected||document.activeElement!==document.body)return;
+        if(document.activeElement!==document.body)return;
         const post=key&&Array.from(feed.children).find(el=>el.dataset.message===row.dataset.message);
         const next=post&&Array.from(post.querySelectorAll("[data-post-action]")).find(el=>el.dataset.postAction===key);
-        if(next)restoreRowFocus(next,reveal,feed);
-        else feed.focus({preventScroll:true});
+        if(next){
+          // Moving a retained preview can blur it even though it is connected
+          // again. Continue only the same exact action's keyboard visit.
+          if(parked)parkedPreviewFocus.add(next);
+          restoreRowFocus(next,reveal,feed);
+          parkedPreviewFocus.delete(next);
+        }else if(!active.isConnected)feed.focus({preventScroll:true});
       };
     }
     function postRow(item,original,shortTime){

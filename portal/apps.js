@@ -1210,6 +1210,14 @@ export function createApps(host){
         // Pin and Follow can finish independently. Keep a live private
         // answer and an open confirmation in place only under the same grant.
         if(sameAccess&&main.childElementCount&&!(v.fromCard&&!app.enabled)){
+          // A transient lookup failure may still own the neutral overview
+          // notice. A successful current read makes that explanation stale,
+          // but does not reopen the app or restore any previous controls.
+          const recovered=v.kind==="app"&&main.querySelector('[data-app-lookup-failed="pending"]');
+          if(recovered){
+            recovered.dataset.appLookupFailed="recovered";
+            recovered.textContent="App lookup is available again. Browse apps to reopen it.";
+          }
           syncPreferences(app);
           if(v.kind==="app"||v.kind==="tool"||v.viewStamp)return;
         }
@@ -1235,6 +1243,8 @@ export function createApps(host){
         const request=app.native&&(submission||v.kind==="result");
         const notice=status(request&&!definite(e)?
           "Couldn’t check this request. Open My receipts in the app before trying it again.":message(e));
+        if(v.kind==="app"&&!v.fromCard&&!definite(e)&&
+           main.querySelector(".ap-list,[data-app-lookup-failed]"))notice.dataset.appLookupFailed="pending";
         if(submission?.refusal)notice.textContent=declined;
         if(submission?.pending)submission.resume=error=>{
           if(error&&live(token))notice.textContent=declined;
@@ -1656,7 +1666,7 @@ export function createApps(host){
     const out=div("list"),notice=status(),more=button("Show more",event=>retryRead(true,event),"ap-more");
     const search=node("form","ap-search"),input=node("input");
     input.type="search";input.placeholder=input.ariaLabel=name;input.value=v.query||"";
-    input.autocomplete="off";input.maxLength=160;input.dataset.returnKey="search";
+    input.autocomplete="off";if(local)input.maxLength=160;input.dataset.returnKey="search";
     search.append(icon("search"),input);
     const filter=filters&&node("select");
     if(filter){
@@ -1899,7 +1909,8 @@ export function createApps(host){
       filter.value=v.filter;
       filter.ariaLabel=discovery?"Filter results":"Filter apps";
       input.placeholder=input.ariaLabel=v.author?"Search published references":discovery?"Find in Studio":"Search apps";
-      if(discovery)input.removeAttribute("maxlength");else input.maxLength=160;
+      // Catalog and discovery both validate Unicode code points in load().
+      input.removeAttribute("maxlength");
     }
     // Returning to discovery can skip the catalog read that grants Manage.
     if(host.owner&&discovery&&(v.query||findKinds[v.filter]))catalog().catch(()=>{});

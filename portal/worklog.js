@@ -1926,7 +1926,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     // Retry action while the same read is pending, not after it settles.
     retrySource||=background?standing.querySelector(":scope > button[data-standing-retry]"):null;
     const owned=retrySource&&document.activeElement===retrySource;
-    if(!background||standing.hidden||retrySource)showStanding(showProgress(node("small"),"Checking…","Still checking…"));
+    if(!background||standing.hidden||retrySource)showStanding(showProgress(node("small"),"Checking…","Still checking…",{announce:false}));
     standing.hidden=false;
     // The explicit retry owns its temporary heading only until focus leaves.
     let retryAnchor=owned&&document.activeElement===standing.firstElementChild?standing.firstElementChild:null;

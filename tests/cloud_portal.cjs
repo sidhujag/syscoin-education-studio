@@ -59364,3 +59364,31 @@ for(const [width,height,scale] of [[320,340,2],[1180,340,2],[1180,240,3]])for(co
  if(["wheel","wheel return"].includes(mode))assert.equal(after.y,chosen.y,JSON.stringify({chosen,after}));else if(mode!=="newer")assert.ok(after.full&&after.hit,JSON.stringify(after));
  assert.equal(await report.inputValue(),"study-A");assert.equal(reads.filter(x=>x==="learning").length,count);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["failure","newer draft","success"])
+test("Profile review read explicit keyboard retry · "+width+" "+mode,async t=>{
+ const {p,user,handlers,start,reads,posts}=await chatDesk(t,width,{wheel:true});user.standing=true;
+ const rejected={status:503,error:"Fictional unavailable reviews"},held=Promise.withResolvers(),entered=Promise.withResolvers();
+ t.after(()=>held.resolve(rejected));
+ let count=0;
+ handlers["member-standing"]=member=>{if(++count===1)return rejected;entered.resolve(member);return held.promise;};
+ await start();await p.click("#rail-dms [data-thread='dm:eng']");
+ const draft=p.locator("#draft");await draft.fill("Keep this fictional draft");
+ await p.locator("#profile-toggle").press("Enter");
+ const panel=p.locator("#profile-standing"),retry=panel.getByRole("button",{name:"Retry reviews"}),heading=panel.locator("h3");
+ const focus=target=>target.evaluate(async e=>{const g=(await import("/ui.js")).elementPlacement(e),r=e.getBoundingClientRect();return {active:document.activeElement?.id||document.activeElement?.textContent,focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:g?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ await retry.waitFor();await retry.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ const before=await focus(retry);assert.ok(before.focus&&before.keyboard&&before.full&&before.hit,JSON.stringify(before));
+ await p.keyboard.press("Enter");assert.equal(await entered.promise,"eng");
+ await panel.getByText("Checking…",{exact:true}).waitFor();
+ const pending=await focus(heading);assert.ok(pending.focus,JSON.stringify(pending));
+ if(mode==="newer draft"){await draft.focus();await draft.evaluate(e=>e.setSelectionRange(2,6));}
+ held.resolve(mode==="success"?{member:"eng",as_of:now,work:{awaiting:1}}:rejected);
+ const target=mode==="success"?heading:mode==="newer draft"?draft:retry;
+ if(mode==="success")await panel.getByText("1 awaiting review",{exact:true}).waitFor();else await retry.waitFor();
+ const after=await focus(target);console.log("PROFILE_RETRY_FOCUS",JSON.stringify({width,mode,before,pending,after}));
+ assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));
+ assert.equal(await draft.inputValue(),"Keep this fictional draft");
+ if(mode==="newer draft")assert.deepEqual(await draft.evaluate(e=>[e.selectionStart,e.selectionEnd]),[2,6]);
+ assert.equal(reads.filter(op=>op==="member-standing").length,2);assert.deepEqual(posts,[]);
+});

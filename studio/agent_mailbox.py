@@ -152,7 +152,8 @@ def _observe_sent(db,p,key,receipt,to,subject,text,at):
     # for a permission that had already ended when acceptance was observed.
     active=db.execute("SELECT policy FROM personal_mailbox").fetchone()
     payload=(store.encode(dict(body,observed=agent_local.now())) if active
-             and json.loads(active[0])["permission"]==p["permission"] else None)
+             and json.loads(active[0])["permission"]==p["permission"]
+             and not permission_retired(db,p["permission"]) else None)
     db.execute("""INSERT OR IGNORE INTO personal_mail_observations
         (mailbox,source,generation,payload,stamp,pending) VALUES(?,?,?,?,?,0)""",
         (_mailbox(p),source,_history(p),payload,store.digest(body)))

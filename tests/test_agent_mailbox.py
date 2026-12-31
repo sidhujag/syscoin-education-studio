@@ -775,6 +775,65 @@ class Mailbox(TestCase):
         self.assertEqual(len(self.sent),1)
         self.assertFalse(self.agent.history(CONTACT)["personal"]["items"])
 
+    def test_receipt_after_credential_retirement_does_not_create_outgoing_memory(self):
+        self.configure(daily=2)
+        self.assertEqual(self.send("earlier",subject="Earlier accepted",text="An earlier synthetic send.")["state"],"accepted")
+        with self.agent.store() as db:
+            old=local._policy(db)["permission"]
+            earlier=db.execute("SELECT id,payload FROM personal_mail_observations").fetchone()
+            earlier=tuple(earlier)
+            self.assertIsNotNone(earlier[1])
+        text="A later synthetic outgoing message about larch."
+        def provider(host,key,path,**kw):
+            result=self.provider(host,key,path,**kw)
+            if path.endswith("/send"):
+                self.assertTrue(agent_cloud.forget_secret(self.agent,"mail","agentmail"))
+            return result
+        with patch.object(org_mail,"_request",side_effect=provider):
+            self.assertEqual(self.send("late",subject="Late acceptance",text=text)["state"],"accepted")
+        with self.agent.store() as db:
+            self.assertEqual(local._policy(db)["permission"],old)
+            self.assertTrue(local.permission_retired(db,old))
+            self.assertEqual(tuple(db.execute("SELECT state,remote FROM personal_mail_receipts ORDER BY rowid DESC LIMIT 1").fetchone()),
+                             ("accepted","sent-2"))
+            self.assertEqual(tuple(db.execute("SELECT id,payload FROM personal_mail_observations WHERE id=?",
+                                              (earlier[0],)).fetchone()),earlier)
+            late=db.execute("SELECT id,generation,payload,pending FROM personal_mail_observations WHERE id!=?",
+                            (earlier[0],)).fetchone()
+            late=tuple(late)
+        self.configure(replace=True,daily=2)
+        with self.agent.store() as db:
+            renewed=local._policy(db)
+            self.assertNotEqual(renewed["permission"],old)
+            self.assertEqual(local._history(renewed),old)
+        history=[row for row in self.agent.history(CONTACT)["personal"]["items"]
+                 if row["source"]=="personal_mail" and row.get("direction")=="outgoing"]
+        self.assertEqual(self.send("late",subject="Late acceptance",text=text)["state"],"accepted")
+        self.assertEqual(len(self.sent),2)
+        self.assertTrue(any("Earlier accepted" in row["text"] for row in history))
+        self.assertEqual((late[1],late[2],late[3],len(history),"Late acceptance" in str(history)),
+                         (old,None,0,1,False),history)
+
+    def test_receipt_after_ordinary_pause_retains_admitted_outgoing_memory(self):
+        self.configure()
+        def provider(host,key,path,**kw):
+            result=self.provider(host,key,path,**kw)
+            if path.endswith("/send"):
+                self.agent.pause()
+            return result
+        with patch.object(org_mail,"_request",side_effect=provider):
+            self.assertEqual(self.send()["state"],"accepted")
+        with self.agent.store() as db:
+            old=local._policy(db)["permission"]
+            self.assertFalse(local.permission_retired(db,old))
+            self.assertIsNotNone(db.execute("SELECT payload FROM personal_mail_observations").fetchone()[0])
+        self.agent.resume()
+        history=[row for row in self.agent.history(CONTACT)["personal"]["items"]
+                 if row["source"]=="personal_mail" and row.get("direction")=="outgoing"]
+        self.assertEqual(len(history),1)
+        self.assertEqual(self.send()["state"],"accepted")
+        self.assertEqual(len(self.sent),1)
+
     def test_reconfiguration_stopped_during_verification_cannot_restore_mailbox(self):
         self.configure()
         self.requests.clear()

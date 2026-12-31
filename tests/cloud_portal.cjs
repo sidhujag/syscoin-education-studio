@@ -62662,10 +62662,17 @@ for(const width of [320,1180])test("Provider credential invalid typed draft is r
  await field.evaluate(el=>el.setCustomValidity(""));await save.evaluate(button=>button.form.dispatchEvent(new SubmitEvent("submit",{bubbles:true,cancelable:true,submitter:button})));
  await p.waitForTimeout(100);assert.deepEqual(posts,[]);assert.equal(await field.inputValue()===raw,true);
  await field.fill(core+"A");assert.equal(await field.inputValue().then(v=>v.length),1001);assert.ok(await field.evaluate(el=>!el.validity.valid));
- // The previous native validity prompt can cover Save while the field is invalid.
- // A second native Enter attempts submission without dismissing or bypassing it.
+ // Repeat with the keyboard and the pointer. Feedback must not obscure Save.
  await field.press("Enter");await p.waitForTimeout(100);assert.deepEqual(posts,[]);
+ const hint=p.locator("#compute-key-hint");
+ assert.equal(await field.getAttribute("aria-describedby"),"compute-key-hint");
+ assert.ok(await hint.isVisible());assert.equal(await hint.innerText(),before.message);
+ await save.scrollIntoViewIfNeeded();
+ assert.ok(await save.evaluate(e=>{const r=e.getBoundingClientRect();return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+ await save.click();assert.ok(await field.evaluate(e=>e===document.activeElement&&!e.validity.valid));
+ assert.deepEqual(posts,[]);assert.ok(await field.inputValue()===core+"A");
  await field.fill(raw);await field.focus();await p.keyboard.press("End");await p.keyboard.press("Backspace");
+ assert.equal(await hint.textContent(),"");
  assert.equal(await field.inputValue()===value,true);assert.ok(await field.evaluate(el=>el.validity.valid));assert.equal(await field.getAttribute("aria-invalid"),null);
  // Existing typed edge whitespace normalization stays unchanged.
  await field.fill(" "+value+" ");assert.equal(await field.inputValue().then(v=>v.length),1004);
@@ -63706,6 +63713,63 @@ test("Work direct Ask · native held current action "+width+" "+press+" "+mode,a
    }
  }
  assert.deepEqual(posts,[]);
+});
+
+for(const [width,count] of [[320,100],[1180,300]])test("Resources · exact native server options survive unchanged reports "+width+" "+count,async t=>{
+ const {p,open,handlers,posts,reads}=await portal(t,{width});
+ const ids=Array.from({length:count},(_,i)=>"server-"+i.toString(16).padStart(16,"0")),selected=ids[Math.floor(count/2)];
+ const servers=Object.fromEntries(ids.map((id,i)=>[id,{revision:1,configured:true,mode:"reporter",label:"Fictional build "+(i<2?"shared":i),online:true,last_seen:now,metrics:{cores:4}}]));
+ const info={revision:0,configured:false},inventory={servers,providers:{clore:{...info},runpod:{...info}}};
+ handlers.resources=()=>inventory;handlers.resource=()=>{throw Error("Resource option fixture must never mutate");};
+ await open("/#settings");await p.click("#resources summary");await p.waitForSelector("#resource-body");await p.selectOption("#server",selected);
+ const control=p.locator("#server"),options=()=>control.locator("option").evaluateAll(es=>es.map(e=>[e.value,e.textContent,e.disabled,e.defaultSelected]));
+ const original=await options();assert.equal(original.length,count+1);assert.deepEqual(original.slice(0,-1).map(r=>r[0]),ids);
+ assert.equal(original[0][1],"Fictional build shared · "+ids[0]);assert.equal(original[1][1],"Fictional build shared · "+ids[1]);
+ assert.deepEqual(original.at(-1),["new","+ Add a server",false,false]);assert.ok(original.every(x=>!x[2]&&!x[3]));
+ await control.evaluate(e=>{e.scrollIntoView({block:"center",behavior:"instant"});e.focus({preventScroll:true});});
+ const before=await control.evaluate(e=>({active:e===document.activeElement,value:e.value,y:scrollY}));
+ await control.evaluate(e=>{
+   const old=[...e.options],counts={added:0,removed:0};
+   const watch=new MutationObserver(records=>{for(const r of records){counts.added+=r.addedNodes.length;counts.removed+=r.removedNodes.length;}});
+   watch.observe(e,{childList:true});
+   window.resourceOptionFixture={old,counts,finish(){watch.disconnect();return {...counts,retained:old.filter((o,i)=>o===e.options[i]&&o.isConnected).length};}};
+ });
+ const initialReads=reads.filter(op=>op==="resources").length;
+ async function pulse(){
+  const prior=reads.filter(op=>op==="resources").length;
+  await p.clock.fastForward(31000);await p.waitForSelector("#resource-refresh:enabled");
+  assert.equal(reads.filter(op=>op==="resources").length,prior+1);
+ }
+ for(let i=0;i<3;i++){
+  servers[selected].metrics={cores:5+i};await pulse();
+  await p.waitForFunction(cores=>document.getElementById("server-state").textContent.includes(cores+" CPUs"),5+i);
+  assert.equal(await control.inputValue(),selected);assert.deepEqual(await options(),original);
+ }
+ const measured=await control.evaluate(()=>resourceOptionFixture.finish()),after=await control.evaluate(e=>({active:e===document.activeElement,value:e.value,y:scrollY}));
+ console.log("RESOURCE_EXACT_OPTIONS",JSON.stringify({width,count,measured,before,after}));
+ assert.deepEqual(measured,{added:0,removed:0,retained:count+1});assert.deepEqual(after,before);
+ // Fresh authored labels may change another choice's collision marker.
+ // The full exact current projection, not the previous raw label, wins.
+ const selectedBefore=await control.locator('option:checked').elementHandle();
+ servers[selected].label="Fictional build shared";servers[selected].metrics={cores:9};await pulse();
+ assert.equal(await control.inputValue(),selected);assert.match(await p.textContent("#server-state"),new RegExp("Fictional build shared · "+selected));
+ assert.ok(!await selectedBefore.evaluate(el=>el.isConnected));
+ const renamed=await options();assert.deepEqual(renamed.map(r=>r[0]),original.map(r=>r[0]));
+ assert.equal(renamed.find(r=>r[0]===selected)[1],"Fictional build shared · "+selected);
+ for(const row of renamed)if(row[0]!==selected)assert.deepEqual(row,original.find(r=>r[0]===row[0]));
+ // A different supplied order must be reflected without losing the current
+ // selected exact server, including reserved add sentinel at the end.
+ const oldFirst=await control.locator("option").first().elementHandle();
+ inventory.servers=Object.fromEntries(Object.entries(inventory.servers).reverse());await pulse();
+ const reordered=await options();assert.deepEqual(reordered,[...renamed.slice(0,-1).reverse(),renamed.at(-1)]);
+ assert.equal(await control.inputValue(),selected);assert.ok(!await oldFirst.evaluate(el=>el.isConnected));
+ // A retired selected slot falls to the new first enabled option, as in
+ // an ordinary native rebuild. An empty inventory retains only Add.
+ delete inventory.servers[selected];await pulse();assert.equal(await control.inputValue(),ids.at(-1));
+ assert.deepEqual(await options(),reordered.filter(r=>r[0]!==selected));assert.match(await p.textContent("#server-state"),new RegExp("Fictional build "+(count-1)));
+ inventory.servers={};await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
+ assert.deepEqual(await options(),[["new","+ Add a server",false,false]]);assert.equal(await control.inputValue(),"new");assert.ok(await p.isHidden("#ssh"));
+ assert.equal(reads.filter(op=>op==="resources").length,initialReads+7);assert.deepEqual(posts,[]);
 });
 
 // Returning from a linked task reloads the saved reference. A current

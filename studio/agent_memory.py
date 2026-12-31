@@ -129,7 +129,7 @@ def orientation(db, reply):
 
 def _seed(db, key):
     row = db.execute("""SELECT text FROM memories m WHERE id=? AND
-        (provenance='personal' OR provenance LIKE 'personal-note:%') AND NOT EXISTS
+        provenance='personal' AND NOT EXISTS
         (SELECT 1 FROM selected WHERE kind='memory' AND ref=m.id
          AND state IN ('withdrawing','withdrawn'))""", (identifier(key),)).fetchone()
     if row and agent_recall._safe(key, row["text"]):

@@ -1,5 +1,6 @@
 // Detached current member directory presentation, fictional names/roles only.
 // Exact display helper and CSS; no mounted workspace, requests or activation.
+const withReaderClientLeft=require("./support/reader_client_left.cjs");
 const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict");
 const {before,after,test}=require("node:test"),{chromium,webkit}=require("playwright-core");
 const read=name=>fs.readFileSync(path.resolve(__dirname,"../portal",name),"utf8");
@@ -11,7 +12,7 @@ const declaration=name=>{const m=new RegExp("^export const "+name+"=[\\s\\S]*?;\
 const fields=[
  declaration("visibleName"),declaration("memberDisplayName"),declaration("line"),
  extract(ui,"const displaySegmenter=","// Roster labels are display text.").replaceAll("export ",""),
- fn(ui,"node"),fn(ui,"setMemberName"),fn(ui,"identitySuffixes"),fn(ui,"elementPlacement"),
+ fn(ui,"node"),fn(ui,"setMemberName"),fn(ui,"identitySuffixes"),withReaderClientLeft(ui,fn(ui,"elementPlacement")),
  fn(ui,"button").replace("function button(","function baseButton("),
  fn(source,"button"),fn(source,"face"),fn(portraits,"paintPortrait"),
  extract(source,"  function memberLabels(","  // The default directory labels"),

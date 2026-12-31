@@ -1,11 +1,12 @@
 // Isolate the actual passive presentation function and native fictional rows.
 // No participant app, channel/member/contact operation, read or authority.
+const withReaderClientLeft=require("./support/reader_client_left.cjs");
 const {before,after,test}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
 const {chromium}=require("playwright-core");
 const dir=path.resolve(__dirname,"../portal"),source=fs.readFileSync(path.join(dir,"participants.js"),"utf8"),ui=fs.readFileSync(path.join(dir,"ui.js"),"utf8"),css=["style","participants"].map(f=>fs.readFileSync(path.join(dir,f+".css"),"utf8")).join("\n");
 function extract(src,name){const m=new RegExp("^function "+name+"\\(","m").exec(src),a=m?.index,b=src.indexOf("\n}",a);assert.ok(a>=0&&b>a,name);return src.slice(a,b+2);}
 assert.match(source,/readerBounds as visibleBounds,fullyInReader as fullyVisible/);
-const visibility=["readerBounds","fullyInReader"].map(n=>extract(ui.replaceAll("export function","function"),n)).join("\n")+"\nconst visibleBounds=readerBounds,fullyVisible=fullyInReader;\n";
+const visibility=withReaderClientLeft(ui,["readerBounds","fullyInReader"].map(n=>extract(ui.replaceAll("export function","function"),n)).join("\n"))+"\nconst visibleBounds=readerBounds,fullyVisible=fullyInReader;\n";
 const presentation=visibility+["restoreRowFocus","replaceDirectory",...(source.includes("function watchDirectoryReader(")?["watchDirectoryReader"]:[])].map(n=>extract(source,n)).join("\n");
 const reader=extract(ui.replace("export function watchReaderScroll(","function watchReaderScroll("),"watchReaderScroll");
 assert.ok(reader.startsWith("function watchReaderScroll(")&&!reader.includes("\nexport "));

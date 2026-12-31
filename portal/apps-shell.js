@@ -1,4 +1,4 @@
-import { $, node, rememberPosition, showProgress, button, pathIcon, elementPlacement, watchReaderScroll, ownedReader, displayMark, focusChatReader, closeDialog, identitySuffixes, authoredDisplayName, line, trimUnicodeWhitespace } from "./ui.js";
+import { $, node, rememberPosition, showProgress, button, pathIcon, elementPlacement, watchReaderScroll, ownedReader, displayMark, focusChatReader, closeDialog, identitySuffixes, authoredDisplayName, line, trimUnicodeWhitespace, buttonAction, setButtonDestination } from "./ui.js";
 import { appQueryError, appSource, createApps } from "./apps.js";
 
 // Loaded only for an authenticated session with Apps. The generic panel
@@ -127,21 +127,36 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     const visit=readingPin,follow=visit?.pin===focused&&!pinMotion.focused()&&visit===readingPin;
     const moved=movedPin===focused;
     const prior=elementPlacement(focused);
+    let held;
     for(const {id,app} of current){
       const b=previous.get(id)||button("",null,"apps-pin");
       b.dataset.app=id;
       // Keep the same button (also the return target of an open panel),
       // but never keep an outdated catalog item in its click handler.
+      const title=line(authoredDisplayName(app.name),marks.get(id)),mark=JSON.stringify([app,title]);
+      const priorAction=buttonAction(b);
+      setButtonDestination(b,mark);
+      // Hold only the same current shortcut through an unrelated reorder.
+      if(b===focused&&b.matches(":active")&&priorAction===buttonAction(b))held=b;
       b.onclick=()=>launch(app,b);
-      const title=line(authoredDisplayName(app.name),marks.get(id));
       if(!b.firstChild)b.append(glyph("pin"),node("span","",title));
       else if(b.lastElementChild.textContent!==title)b.lastElementChild.textContent=title;
       b.title=app.name+" · "+appSource(app);
       shortcuts.push(b);
     }
     for(const [id,pin] of previous)if(!seen.has(id))pin.remove();
-    let before=directory.nextElementSibling;
-    for(const pin of shortcuts){
+    // Re-inserting the held node cancels its native Space/pointer press.
+    // Instead order the siblings around that exact unchanged shortcut.
+    const pivot=shortcuts.indexOf(held);
+    let next=held;
+    for(let i=pivot-1;i>=0;i--){
+      const pin=shortcuts[i];
+      if(pin.nextElementSibling!==next)nav.insertBefore(pin,next);
+      next=pin;
+    }
+    let before=pivot<0?directory.nextElementSibling:held.nextElementSibling;
+    for(let i=pivot+1;i<shortcuts.length;i++){
+      const pin=shortcuts[i];
       if(pin!==before)nav.insertBefore(pin,before);
       before=pin.nextElementSibling;
     }

@@ -308,6 +308,7 @@
 }
 .ap-table-wrap{min-width:0}
 .ap-table{min-width:0;max-width:100%;overflow-x:auto;scrollbar-width:thin;scrollbar-color:#406757 transparent;border:1px solid var(--ap-line);border-radius:10px}
+@media not (forced-colors:active){.ap-table{scrollbar-color:#668478 transparent}}
 .ap-table-hint{display:block;color:var(--ap-note);font-size:12px;padding-top:4px}
 .ap-table table{width:100%;border-collapse:collapse;font-size:13px;line-height:1.4}
 /* Keep the existing cap at ordinary text sizes. Enlarged comparison

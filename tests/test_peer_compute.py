@@ -340,6 +340,28 @@ class Queue(TestCase):
             with self.assertRaises(store.Conflict):
                 self.pull(db,NOW+2)
 
+    def test_summary_projects_preserve_exact_signed_purpose(self):
+        self.grant(limit=4)
+        purposes=['Review "café" 漢字','Line one\nLine two',
+                  'NFD E\u0301, emoji 🧪, quote \\ "','Tab\tvalue']
+        with self.write() as db:
+            receipts=[self.submit(db,key=f"summary-{i}",now=NOW+i,purpose=purpose)
+                      for i,purpose in enumerate(purposes)]
+            status=self.member.call(db,NOW+4,action="status")
+            self.assertEqual(status["jobs"],list(reversed(receipts)))
+            for report in (cpu.owner(db,NOW+4,deployment="fixture"),
+                           cpu.overview(db,"protocol",NOW+4,deployment="fixture")):
+                self.assertEqual([j["purpose"] for j in report["jobs"]],list(reversed(purposes)))
+                self.assertEqual([j["id"] for j in report["jobs"]],
+                                 [r["id"] for r in reversed(receipts)])
+                for job in report["jobs"]:
+                    self.assertFalse({"request","program","proof","output","deadline"} & job.keys())
+            self.assertFalse(cpu.overview(db,"marketing",NOW+4,deployment="fixture")["jobs"])
+            for receipt,purpose in zip(receipts,purposes):
+                detail=cpu.inspect(db,NOW+4,receipt["id"],actor="protocol",deployment="fixture")
+                self.assertEqual(detail["request"]["data"]["purpose"],purpose)
+                self.assertEqual(detail["program"],PROGRAM)
+
     def test_supervisor_history_limit_counts_only_current_visible_grants(self):
         with self.write() as db:
             manager = Applicant(db,NOW,"protocol")

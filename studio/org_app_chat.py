@@ -168,7 +168,7 @@ def signed_visible(db, now, actor, thread, ids, placed=None, *, names=None, comm
                   exclude=0, ids=store.compact(ids),replay=committed)
     if committed:
         params["placed_after"] = org_agent_history._placement_record(db,actor)["placed_after"]
-    names = org_agent_history._names(db) if names is None else names
+    names = org_agent_history._names(db,actor=actor,ids=ids) if names is None else names
     return set(ids) == {m["id"] for m in org_agent_history._items(db, now, params, names, (),annotate=False)}
 
 

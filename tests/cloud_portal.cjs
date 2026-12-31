@@ -10353,6 +10353,65 @@ for(const width of [320,1180]){
 }
 
 
+for(const width of [320,1180])for(const state of ["active","paused"])for(const newer of [false,true])
+test("Standing permission · exact server expiry "+state+" "+(newer?"newer draft":"owned action")+" at "+width,async t=>{
+ const {p,data,handlers,reads,posts}=await learningPage(t,width,"settings",board=>{
+  const target=board.targets[0].target;
+  const grant={id:3,action:"service_read",actor:"eng",team:false,members:["eng"],target,status:state,revision:1,
+   expires_at:now+8,day_limit:4,limit_micros:2000000,max_micros:500000,spent_micros:0,held_micros:5000,evidence:"Two checks",remedy:"Review the grant",available:true};
+  board.grants=[grant,{...grant,id:4,status:"active",expires_at:now+120}];
+ });
+ const row=p.locator('#permissions [data-standing-permission-id="3"]'),other=p.locator('#permissions [data-standing-permission-id="4"]');
+ const opener=row.locator(":scope > summary");await opener.press("Enter");
+ if(!newer){
+  // A retained focused summary receives fresh children and their expiry metadata.
+  const exact=await opener.elementHandle(),held=Promise.withResolvers(),started=Promise.withResolvers();
+  t.after(()=>held.resolve(data));handlers.learning=()=>{started.resolve();return held.promise;};
+  const refresh=p.locator('#permissions button:text-is("Refresh")');await refresh.press("Enter");await started.promise;
+  await opener.focus();held.resolve(data);await p.waitForFunction(()=>!document.querySelector('#permissions button').disabled);
+  assert.ok(await exact.evaluate(el=>el===document.activeElement&&el.isConnected));handlers.learning=()=>data;
+ }
+ const control=row.getByRole("button",{name:/^Revoke permission #3/});await control.focus();
+ if(newer){
+  await p.locator('#service-permission > summary').press("Enter");
+  await p.locator('#service-permission input[name=evidence]').fill("Keep my unsaved direction");
+ }
+ const form=p.locator('#service-permission input[name=evidence]');
+ const summary=row.locator(":scope > summary > small"),total=reads.filter(op=>op==="learning").length;
+ assert.match(await summary.textContent(),new RegExp("^"+state));assert.ok(await control.isEnabled());
+ await p.clock.runFor(7999);assert.match(await summary.textContent(),new RegExp("^"+state));assert.ok(await control.isEnabled());
+ await p.clock.runFor(1);
+ const visible=await p.evaluate(()=>({status:document.querySelector('[data-standing-permission-id="3"] summary small').textContent,
+   focus:document.activeElement.name||document.activeElement.parentElement?.dataset.standingPermissionId}));
+ console.log("GRANT_DEADLINE",JSON.stringify({width,state,newer,visible}));
+ assert.match(visible.status,/^expired/);assert.equal(await row.locator("button.learn-change").count(),0);
+ assert.doesNotMatch(await row.innerText(),/To re-enable access, revoke this permission/);
+ assert.match(await other.locator("summary small").textContent(),/^active/);assert.equal(await other.locator("button.learn-change").count(),2);
+ assert.equal(visible.focus,newer?"evidence":"3");if(newer)assert.equal(await form.inputValue(),"Keep my unsaved direction");
+ assert.equal(reads.filter(op=>op==="learning").length,total);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Standing permission · expired original mutation keeps exact receipt retry at "+width,async t=>{
+ const {p,data,handlers,posts}=await learningPage(t,width,"settings",board=>{
+  board.grants=[{id:3,action:"service_read",actor:"eng",team:false,members:["eng"],target:board.targets[0].target,
+   status:"active",revision:1,expires_at:now+8,day_limit:4,limit_micros:2000000,max_micros:500000,spent_micros:0,
+   held_micros:5000,evidence:"Two checks",remedy:"Review the grant",available:true}];
+ });
+ const row=p.locator('#permissions [data-standing-permission-id="3"]');await row.locator(":scope > summary").press("Enter");
+ const requests=[];p.on("dialog",dialog=>dialog.accept());
+ handlers.learning_action=body=>{
+  requests.push(body);
+  if(requests.length===1){data.grants[0]={...data.grants[0],status:"revoked",revision:2};return {status:503,error:"Response lost"};}
+  assert.deepEqual(body,requests[0]);return {...data,now:now+8,result:{id:3,revision:2},request_id:body.request_id};
+ };
+ await row.getByRole("button",{name:/^Revoke permission #3/}).press("Enter");
+ const retry=p.locator('#permissions button:text-is("Retry same request")');await retry.waitFor();
+ assert.equal(requests.length,1);await p.clock.runFor(8000);assert.equal(await row.locator("button.learn-change").count(),0);
+ assert.match(await row.locator("summary small").textContent(),/^expired/);assert.ok(await retry.isEnabled());
+ await retry.press("Enter");await p.waitForSelector('#permissions .learn-message:has-text("Permission revoked")');
+ assert.equal(requests.length,2);assert.deepEqual(requests[1],requests[0]);assert.equal(posts.length,2);
+});
+
 for(const width of [320,1180])test("Learning · exact threshold misses explain rounded change at "+width,async t=>{
   // These are the same exact rounded API values as the backend's
   // test_threshold_uses_exact_counts_even_when_display_rounds_up.
@@ -64998,4 +65057,57 @@ test("Chats Inbox · current conversation return after rail collapse "+width+" "
  assert.equal(context.draft,"Fictional unchanged local draft");assert.equal(context.hash,hash);assert.ok(context.chat&&!context.rail);
  assert.ok(!context.newReads.some(op=>["conversation","messages","briefing"].includes(op)));
  assert.deepEqual(posts,[]);
+});
+
+// A structured rate-limit response is not a validation refusal. These
+// synthetic transport outcomes exercise the UI and existing immutable
+// receipt replay; neither assumes a real server emits 429 after committing.
+for(const width of [320,1180])for(const mode of ["study","grant receipt","changed scope"])
+test("Learning · rate limited exact owner request "+width+" "+mode,async t=>{
+ const study=mode==="study",page=await learningPage(t,width,study?"activity":"settings");
+ const {p,handlers,posts,data,inspect,response}=page,section=p.locator(study?"#experiments":"#permissions");
+ let submit;
+ if(study){
+   await inspect("Faster first transfer");await inspect("Add observation");
+   await p.fill('[name=numerator]',"9");await p.fill('[name=denominator]',"10");await p.fill('[name=source_ref]',"fictional-aggregate");
+   await p.fill('[name=cost]',"0.001021");submit=section.getByRole("button",{name:"Record observation",exact:true});
+ }else{await chooseGrant(page);submit=p.locator(grantForm+"button");}
+ let attempts=0,original,prompt;
+ handlers.learning_action=body=>{
+   if(++attempts===1){
+     original=structuredClone(body);
+     if(mode==="grant receipt"){
+       // The existing exact grant and changed approval scope model a
+       // committed receipt whose structured response was not confirmed.
+       data.grants=[grantReceipt(body,[body.actor])];data.scope="scope after fictional grant";
+     }
+     return {status:429,error:"Fictional rate limit"};
+   }
+   assert.deepEqual(body,original);
+   return response(body);
+ };
+ p.once("dialog",d=>{prompt=d.message();return d.accept();});await submit.press("Enter");
+ const notice=section.locator(".learn-message"),retry=section.getByRole("button",{name:"Retry same request",exact:true});
+ await p.waitForFunction(()=>[...document.querySelectorAll(".learn-message")].some(n=>/Rate limited|Could not save/.test(n.textContent)));
+ const initial={notice:await notice.textContent(),retry:await retry.isVisible(),disabled:await submit.isDisabled()};
+ console.log("LEARNING_RATE_LIMIT",JSON.stringify({width,mode,initial}));
+ assert.deepEqual(posts.map(x=>x.body),[original]);await p.clock.fastForward(10100);assert.equal(posts.length,1);
+ assert.ok(initial.retry&&initial.disabled&&/Rate limited.*Wait before retrying the same request/.test(initial.notice));
+ if(!study){
+   if(mode==="changed scope"){
+     data.targets=[{...data.targets[0],target:"different:service_read:"+"b".repeat(64),label:"Different read connection"}];data.scope="changed target scope";
+   }
+   await section.getByRole("button",{name:"Refresh",exact:true}).press("Enter");
+   if(mode==="changed scope"){
+     await notice.filter({hasText:"The team or target changed"}).waitFor();
+     assert.ok(await retry.isDisabled());assert.equal(posts.length,1);return;
+   }
+   await notice.filter({hasText:"Still awaiting confirmation"}).waitFor();
+   assert.ok(await retry.isEnabled());
+ }
+ let retryPrompt;
+ p.once("dialog",d=>{retryPrompt=d.message();return d.accept();});await retry.press("Enter");
+ await notice.filter({hasText:study?"Observation recorded":"Permission granted"}).waitFor();
+ assert.equal(retryPrompt,prompt);assert.deepEqual(posts.map(x=>x.body),[original,original]);assert.ok(await retry.isHidden());
+ if(!study)assert.equal(data.grants.length,1);
 });

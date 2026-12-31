@@ -6141,7 +6141,7 @@ async function liveCall(t,width=390,pending=false,independent=false,configuratio
   Object.assign(fixture.config,callConfig);
   if(independent){
     handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",private_transcript:configuration.privateTranscript===true,items:[{id:7,member_id:"owner",created_at:now,
-      subject:"Voice follow-up",body:"Send me a summary of the last test."}]});
+      kind:"message",body:"Send me a summary of the last test."}]});
   }else{
     const prior=handlers.messages;
     handlers.messages=async (...args)=>({...await prior(...args),voice:true,voice_transport:"worker_relay",private_transcript:true});
@@ -6763,7 +6763,7 @@ for(const width of [320,1180])test("Independent voice · a live call survives a 
   await p.click("#profile-toggle");
   assert.match(await p.innerText("#member-voice-note"),/Studio does not save call transcripts/);
   assert.match(await p.innerText("#sector"),/Studio voice/);
-  assert.match(await p.innerText("#messages"),/Voice follow-up/);
+  assert.equal(await p.locator("#messages [data-message=\"7\"]").getByText("Send me a summary of the last test.",{exact:true}).count(),1);
   assert.ok(await p.locator("#sector").evaluate(el=>el.scrollWidth<=el.clientWidth));
   for(const id of ["#attach","#member-calendar","#member-meet","#member-preferences","#direct-mode"])
     assert.ok(await p.isHidden(id),id);
@@ -7778,10 +7778,11 @@ test("Private updates open only the attached work revision on "+kind+" at "+widt
   const delayed=p.waitForResponse(reply=>reply.url().includes("item=update:15"));
   await link.click();
   await p.waitForSelector("#messages details small:has-text('Loading')");
-  item.held=true;delete item.work;item.body="This message is awaiting source review.";
+  delete item.work;item.work_unavailable=true;
   await p.clock.fastForward(3600);await link.waitFor({state:"detached"});
   release();await delayed;
   await p.clock.fastForward(3600);
+  assert.equal(await p.locator("#messages").getByText("Attachment no longer available.").count(),2);
   assert.equal(await p.locator("#messages").getByText("Use 0.0025 SYS.",{exact:false}).count(),0);
   assert.equal(await p.inputValue("#draft"),"Keep this draft");
   assert.deepEqual(posts,[]);
@@ -63901,18 +63902,16 @@ test(`Chats rail · committed IME event order ${width} ${order}`,async t=>{
  await p.clock.fastForward(160);assert.equal(queries.length,prior+1);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
 });
 
-// A held correction or its held predecessor removes the link under current
-// source ACL. Only its actual focused control owns the neutral return.
+// Losing either end retires the correction link. A surviving original
+// stays amended even when the replacement is no longer visible.
 for(const width of [320,1180])for(const direction of ["forward","backward"])for(const mode of ["retire","parked","newer focus","unchanged"])test("Correction navigation focus ownership · "+direction+" "+mode+" at "+width,async t=>{
  const {p,handlers,open,posts}=await portal(t,{width,wheel:mode==="parked"});
- let held=false,extra=false;
+ let retired=false,extra=false;
  const rows=()=>[
-   {id:8,member_id:"eng",body:held&&direction==="backward"?"This message is awaiting source review.":"First fictional evidence",created_at:now-100,
-    ...(held?(direction==="backward"?{held:true}:{superseded:true}):{superseded_by:9})},
-   {id:9,member_id:"eng",body:held&&direction==="forward"?"This message is awaiting source review.":"Corrected fictional evidence",created_at:now-99,
-    ...(held?(direction==="forward"?{held:true}:{}):{supersedes:8})},
+   {id:8,member_id:"eng",body:"First fictional evidence",created_at:now-100,...(retired?{superseded:true}:{superseded_by:9})},
+   {id:9,member_id:"eng",body:"Corrected fictional evidence",created_at:now-99,...(retired?{}:{supersedes:8})},
    ...Array.from({length:30},(_,i)=>({id:10+i,member_id:"eng",body:"Unrelated earlier post "+i+" "+"Read this fictional evidence. ".repeat(4),created_at:now-90+i})),
-   ...(extra?[{id:40,member_id:"eng",body:"An unrelated new post",created_at:now}]:[])];
+   ...(extra?[{id:40,member_id:"eng",body:"An unrelated new post",created_at:now}]:[])].filter(row=>!retired||row.id!==(direction==="forward"?9:8));
  handlers.messages=member=>({member,items:rows()});
  await p.setViewportSize({width,height:420});await open();await p.click("#branches button");
  const scope=p.locator("#messages"),row=p.locator('#messages [data-message="'+(direction==="forward"?8:9)+'"]'),correction=row.locator('.correction-reference'),draft=p.locator('#draft');
@@ -63944,9 +63943,9 @@ for(const width of [320,1180])for(const direction of ["forward","backward"])for(
    assert.ok(await correction.evaluate(async el=>el===document.activeElement&&!(await import("/ui.js")).elementPlacement(el).visible));
    parked=await marker();assert.ok(parked&&Number(parked.id)>10&&parked.scroll>500,JSON.stringify(parked));
  }else if(mode==="newer focus")await draft.focus();
- held=mode!=="unchanged";extra=true;await p.clock.fastForward(5200);
+ retired=mode!=="unchanged";extra=true;await p.clock.fastForward(5200);
  await p.getByText("An unrelated new post",{exact:true}).waitFor();
- if(held){
+ if(retired){
    assert.equal(await correction.count(),0);assert.ok(!await prior.evaluate(el=>el.isConnected));
    if(direction==="forward")assert.match(await row.innerText(),/Amended/);
    else assert.doesNotMatch(await row.innerText(),/Correction/);
@@ -64483,8 +64482,9 @@ for(const width of [320,1180])for(const mode of ["changed","unchanged","newer","
  }
  if(mode==="unchanged")items.push({id:12,member_id:"eng",body:"Unrelated incoming message",created_at:now+3});
  else if(mode==="retired"){
-   // org_chat._quotes omits held sources from current authorized projection.
-   const source=items.find(i=>i.id===8);source.held=true;source.body="This message is awaiting source review.";
+   // The refreshed conversation no longer includes the quoted source.
+   const source=items.findIndex(i=>i.id===8);assert.ok(source>=0);
+   items.splice(source,1);
    delete original.reply;
    delete items.find(i=>i.id===11).reply;
  }

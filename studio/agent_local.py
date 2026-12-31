@@ -279,6 +279,17 @@ class _Wait(Exception):
         self.details = details
 
 
+def _failed_step(db, row, reason, receipt):
+    # An observed failure keeps its current step key until an explicit replan.
+    key = (row["id"], row["step"])
+    outcome = ("failed", encode(reason), encode(receipt))
+    db.execute("""INSERT INTO checkpoints VALUES(?,?,?,?,?,?)
+        ON CONFLICT(goal,step) DO NOTHING""", (*key, *outcome, now()))
+    saved = db.execute("SELECT phase,value,receipt FROM checkpoints WHERE goal=? AND step=?", key).fetchone()
+    if tuple(saved) != outcome:
+        raise ValueError("The failed step checkpoint changed.")
+
+
 def _planned_input(db, row, step, agent):
     """Check saved lines and argument plans before execution and before delivery."""
     saved = db.execute("SELECT value,receipt FROM checkpoints WHERE goal=? AND step=?", (row["id"], step)).fetchone()
@@ -432,7 +443,8 @@ class Personal:
             if result not in source:
                 matches = {line for line in source if result in line}
                 if len(matches) != 1:
-                    raise _Wait("help", "No unique source line matched. Replan with an explicit tool input.")
+                    raise _Wait("help", "No unique source line matched. Replan with an explicit tool input.",
+                                failed_receipt={"usage_ref":receipt["usage_ref"]})
                 result = matches.pop()
             if self.candidate.get("reader") and result != row["brief"]:
                 try:
@@ -468,16 +480,7 @@ class Personal:
             if field:
                 usage["input_ref"] = field
             if not record["ok"]:
-                # The attempted local tool has an actual observation even
-                # though this goal cannot advance. Keep its same retry key.
-                value,receipt=encode(record["error"]),encode(dict(tool_receipt=usage))
-                db.execute("""INSERT INTO checkpoints VALUES(?,?,?,?,?,?)
-                    ON CONFLICT(goal,step) DO NOTHING""",
-                    (self.goal,row["step"],"failed",value,receipt,now()))
-                saved=db.execute("SELECT phase,value,receipt FROM checkpoints WHERE goal=? AND step=?",
-                                 (self.goal,row["step"])).fetchone()
-                if tuple(saved)!=("failed",value,receipt):
-                    raise ValueError("The failed tool checkpoint changed.")
+                _failed_step(db, row, record["error"], dict(tool_receipt=usage))
         if not record["ok"]:
             raise _Wait("failed", record["error"], tool_receipt=usage)
         return record["value"], usage
@@ -713,6 +716,8 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
             if wait.state in ("help", "failed") and (options := agent_discovery.questions(db, agent, row["id"])):
                 wait.details["contacts"] = {peer: role for peer, (_, role, _) in options.items()}
             current=db.execute("SELECT * FROM goals WHERE id=?",(row["id"],)).fetchone()
+            if (failed := wait.details.pop("failed_receipt", None)) and current["lease"] == lease:
+                _failed_step(db, current, wait.reason, failed)
             return question_result(db,agent,current,dict(state=wait.state, goal=row["id"],
                 reason=wait.reason, request_id=turn.key, **wait.details))
     finally:

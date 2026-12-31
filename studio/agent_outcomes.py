@@ -253,23 +253,17 @@ class Attempt:
     shared: str = "not_required"
 
 
-def _failed(db, actor, goal, root, state):
-    # retry() checkpoints the failed request (possibly a continuation) before
-    # clearing the goal state. A later failure belongs only to its own root.
-    if db.execute("""SELECT 1 FROM checkpoints c JOIN agent_model_steps s
-            ON s.goal=c.goal AND s.usage_ref=json_extract(c.receipt,'$.usage_ref')
-            WHERE c.goal=? AND c.phase='failed' AND s.actor=? AND s.root=?""",
-            (goal, actor, root)).fetchone():
+def _failed(db, actor, goal, root, charges):
+    # The goal can still describe an earlier attempt. Require this chain's
+    # own failed model receipt, failed checkpoint or decision requesting help.
+    if any(c["state"] == "failed" for c in charges):
         return True
-    if state not in ("failed", "help"):
-        return False
-    # A new call can share a step with a failed decision. Require its own
-    # failure (including a tool or summary), or completed work needing help.
-    latest = db.execute("""SELECT s.root,u.state FROM agent_model_steps s
-        JOIN org_cost_usage u USING(actor,usage_ref)
-        WHERE s.actor=? AND s.goal=? ORDER BY s.rowid DESC LIMIT 1""", (actor, goal)).fetchone()
-    return bool(latest and latest[0] == root and
-                (latest[1] == "failed" or state == "help" and latest[1] == "completed"))
+    return bool(db.execute("""SELECT 1 FROM checkpoints c JOIN agent_model_steps s
+        ON s.goal=c.goal AND s.usage_ref=coalesce(json_extract(c.receipt,'$.usage_ref'),
+                                                json_extract(c.receipt,'$.tool_receipt.usage_ref'))
+        WHERE c.goal=? AND s.actor=? AND s.root=? AND (c.phase='failed' OR
+            c.phase='decision' AND json_extract(c.value,'$.state')='help')""",
+        (goal, actor, root)).fetchone())
 
 
 def _worker(db, actor, row, now):
@@ -278,7 +272,7 @@ def _worker(db, actor, row, now):
     from .agent_store import digest
     goal, root = row["goal"], row["usage_ref"]
     charges = list(db.execute("""SELECT p.cost_micros,coalesce(p.cost_micros,m.estimate,m.reserve),
-        m.elapsed_ms,m.reason
+        m.elapsed_ms,m.reason,m.state
         FROM agent_model_steps s JOIN org_cost_usage u ON u.usage_ref=s.usage_ref AND u.actor=s.actor
         LEFT JOIN org_cost_receipts p ON p.charge_ref=u.charge_ref
         LEFT JOIN agent_model_runs m ON m.usage_ref=s.usage_ref
@@ -320,8 +314,7 @@ def _worker(db, actor, row, now):
     if discarded:
         attempt.personal = "inactive"
         return attempt
-    if question or not (attempt.delivered or row["state"] == "failed" or
-                        _failed(db, actor, goal, root, result["state"])):
+    if question or not (attempt.delivered or _failed(db, actor, goal, root, charges)):
         attempt.personal = "pending"
         return attempt
     attempt.personal = "inactive"

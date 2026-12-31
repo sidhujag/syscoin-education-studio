@@ -422,8 +422,8 @@ class Agent:
                 source_ref.resolve(row["brief"], json.loads(arguments), selection)
                 evidence["selection"] = selection
             step=row["step"]
-            if row["phase"]=="tool" and db.execute("""SELECT 1 FROM checkpoints WHERE goal=? AND step=?
-                    AND phase='failed' AND json_type(receipt,'$.tool_receipt')='object'""",(goal,step)).fetchone():
+            if db.execute("""SELECT 1 FROM checkpoints WHERE goal=? AND step=?
+                    AND phase='failed'""",(goal,step)).fetchone():
                 step+=1  # Preserve the actual failed observation before the explicit replan.
             db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
                 (goal, step, "replan", encode(row["reason"]), encode(evidence), agent_local.now()))
@@ -592,11 +592,20 @@ class Agent:
                     # A named ordinary run can follow a failed decision at
                     # the same step. Its receipt then owns recovery.
                     retry = failed_receipts.get((goal["id"], goal["step"] - 1), {}).get("decision") if goal["step"] else None
-                    if ((retry or goal["state"] != "ready" and agent_local.initial_plan(db, goal))
-                            and not agent_inference.receipt(db, self.actor, goal["request_id"])):
+                    decision = retry or goal["state"] != "ready" and agent_local.initial_plan(db, goal)
+                    answer = goal["phase"] == "answer" and goal["state"] in ("failed", "help", "unknown")
+                    ordinary = agent_inference.receipt(db, self.actor, goal["request_id"]) if decision or answer else None
+                    if decision and not ordinary:
                         key = agent_local.decision_key(self.identity, goal["id"], goal["step"])
                         if retry or goal["state"] == "deciding" or agent_inference.receipt(db, self.actor, key):
                             goal["request_id"] = key
+                    elif answer and ordinary and ordinary["state"] != "unknown":
+                        # Only a failed goal can retry immediately. Otherwise
+                        # run by ID to checkpoint the current receipt first.
+                        if ordinary["state"] == goal["state"] == "failed":
+                            goal["reason"] = ordinary["reason"]
+                        else:
+                            goal.update(state="held", reason="Run this goal by ID to apply the saved model receipt.")
                     if goal["state"] == "decision_retry":
                         goal["state"] = "ready"
                 if key:=agent_local.question_id(db,self,goal):

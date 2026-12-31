@@ -95,20 +95,32 @@ class RetryCosts(TestCase):
         with patch.object(agent_models, "complete", side_effect=refuse):
             decision = self.a.run(goal=goal, route=paid.CHEAP, decide=True)
         self.assertEqual(decision["reason"], agent_outcomes.AUTHORIZATION_CHANGED)
+        prior, = Agent(self.a.path).inspect()["goals"]
+        self.assertEqual((prior["request_id"], prior["reason"]), (decision["request_id"], decision["reason"]))
         self.f.grant(paid.CHEAP, 1, budget_micros=10000)
         self.a.prefer(paid.CHEAP)
         # A separate ordinary run can stop before updating the same goal step.
-        with patch.object(agent_models, "complete", side_effect=KeyboardInterrupt):
+        def interrupt(*args, **kwargs):
+            active, = Agent(self.a.path).inspect()["goals"]
+            self.assertEqual(active["state"], "running")
+            self.assertNotEqual(active["request_id"], decision["request_id"])
+            raise KeyboardInterrupt
+
+        with patch.object(agent_models, "complete", side_effect=interrupt):
             with self.assertRaises(KeyboardInterrupt):
                 self.a.run(goal=goal)
         active, = Agent(self.a.path).inspect()["goals"]
         self.assertEqual(active["state"], "unknown")
+        self.assertNotEqual(active["reason"], decision["reason"])
         return goal, active["request_id"]
 
     def test_retry_checkpoints_the_ordinary_receipt_after_a_refused_decision(self):
         goal, request = self.interrupted_after_refusal()
         self.settle(0, 40)
         worker = Agent(self.a.path)
+        status, = worker.inspect()["goals"]
+        self.assertEqual((status["request_id"], status["state"], status["reason"]),
+                         (request, "failed", agent_outcomes.NO_ANSWER))
         self.assertEqual(self.score(worker)[:5], (1, 0, 1, 40, 40))
         worker.retry(goal)
         checkpoint, = worker.inspect()["checkpoints"]
@@ -147,6 +159,11 @@ class RetryCosts(TestCase):
                                  evidence="bill-" + request, spent_micros=40, text="stdio")
             with self.subTest(stage=stage):
                 status, = worker.inspect()["goals"]
+                self.assertEqual(status["request_id"], request)
+                self.assertEqual(status["state"], "unknown" if stage == "interrupted" else "held")
+                if stage == "receipt":
+                    self.assertIn("Run this goal", status["reason"])
+                    self.assertEqual(status["result"], "")
                 self.assertEqual(status["evaluation"]["personal_check"], "pending")
                 self.assertEqual(self.score(worker)[:5], (0, 0, 0, 0, 0))
 
@@ -159,6 +176,41 @@ class RetryCosts(TestCase):
             self.assertEqual(worker.run(goal=goal)["state"], "completed")
             send.assert_not_called()
         self.assertEqual(self.score(worker)[:5], (1, 1, 1, 40, 40))
+
+    def test_local_help_does_not_grade_a_recovered_answer_before_delivery(self):
+        question = "Which C header declares printf? Give its name without the extension."
+        goal = self.a.goal(question, evaluation=paid.CHECK)
+        self.assertEqual(self.a.run(goal=goal)["state"], "help")
+        self.a.prefer(paid.CHEAP)
+        with patch.object(agent_models, "complete", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.a.run(goal=goal)
+        worker = Agent(self.a.path)
+        request = worker.inspect()["goals"][0]["request_id"]
+        with worker.store(write=True) as db:
+            ai.reconcile(db, worker.actor, request, now=agent_local.now(),
+                         evidence="bill-" + request, spent_micros=40, text="stdio")
+        attempt = self.f.delivery(goal)
+        self.assertEqual((attempt["personal_check"], attempt["eligible"]), ("pending", False))
+
+        self.call(self.a.goal(question, evaluation=paid.CHECK), ms=200, route=paid.DEEP)
+        self.settle(40, 60)
+        worker.prefer(paid.CHEAP, policy="measured")
+        with worker.store() as db:
+            choice = ai.choose(db, worker.actor, objective=client_expenses.objective_id(question))
+        self.assertEqual(choice["route"], paid.CHEAP)
+        with patch.object(agent_models, "complete") as send:
+            self.assertEqual(worker.run(goal=goal)["text"], "stdio")
+            send.assert_not_called()
+        self.assertTrue(self.f.delivery(goal)["passed"])
+
+    def test_decision_requiring_help_is_a_checked_miss(self):
+        goal = self.goal()
+        self.f.f.reply("clarify", "Which build?")
+        result = self.a.run(goal=goal, route=paid.decisions.LLAMA, decide=True)
+        self.assertEqual(result["state"], "help")
+        attempt = self.f.delivery(goal)
+        self.assertEqual((attempt["personal_check"], attempt["eligible"]), ("failed", True))
 
     def test_withdrawn_private_input_keeps_its_charge_without_a_ranking_sample(self):
         def withdrawn(*args, **kwargs):

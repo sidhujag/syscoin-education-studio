@@ -60142,3 +60142,28 @@ test("Member inspection · fresh read retains current expanded sections "+width+
  assert.ok(actor);assert.equal(reads.filter(op=>op==="member-inspection").length,mode==="failure"?4:3);
  assert.equal(await p.inputValue("#draft"),"Keep this fictional private draft");assert.deepEqual(posts,[]);
 });
+
+// Explicit Work history Back after natural modal resize, synthetic briefing only.
+for(const [fromWidth,width,height,scale] of [[1180,320,180,1],[1180,320,180,2],[1180,568,118,1],[1180,568,118,2],[320,320,180,2],[1180,1180,760,1],[320,320,760,1]])for(const dir of ["ltr","rtl"])
+test(`Work History explicit Back launcher aperture ${fromWidth} ${width} ${height} ${scale} ${dir}`,async t=>{
+ const {p,open,handlers,user,posts}=await portal(t,{width:fromWidth});user.briefing=true;user.conversations=false;
+ handlers.briefing=()=>({retired:[],items:[],threads:[{thread:"group:7",title:"Fictional notes",preview:"Read-only summary",created_at:now}]});
+ await open("/#activity");await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ const launcher=p.locator("#work-history"),dialog=p.locator("#chat-history"),close=p.locator("#history-close");await launcher.waitFor();
+ const sample=()=>launcher.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),a=elementPlacement(e),r=a.rect;
+  return {focus:e===document.activeElement,full:a.full,visible:a.visible,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r.toJSON(),clip:a.clip,scroll:scrollY,keyboard:e.matches(":focus-visible")};});
+ await launcher.focus();const before=await sample();assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ await launcher.press("Enter");await dialog.waitFor();await p.locator('#conversations [data-thread="group:7"]').waitFor();
+ if(scale!==1)await p.evaluate(scale=>{const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/style.css"));
+  sheet.insertRule(`#work-history,#history-close{font-size:${14*scale}px!important}`,sheet.cssRules.length);
+  sheet.insertRule(`#work-tools-heading,#work-history-title{font-size:${30*scale}px!important}`,sheet.cssRules.length);
+ },scale);
+ if(scale!==1)assert.equal(await launcher.evaluate(e=>parseFloat(getComputedStyle(e).fontSize)),14*scale);
+ await p.setViewportSize({width,height});await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ const underlying=await sample();await close.scrollIntoViewIfNeeded();await close.press("Enter");await dialog.waitFor({state:"hidden"});
+ const immediate=await sample();await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));const settled=await sample();
+ console.log("HISTORY_RETURN_APERTURE",JSON.stringify({fromWidth,width,height,scale,dir,before,underlying,immediate,settled}));
+ assert.ok(immediate.focus&&settled.focus&&immediate.rect.height<=immediate.clip.bottom-immediate.clip.top,JSON.stringify({immediate,settled}));
+ assert.ok(immediate.full&&immediate.hit&&settled.full&&settled.hit,JSON.stringify({before,underlying,immediate,settled}));
+ if(height===760)assert.equal(settled.scroll,before.scroll);assert.deepEqual(posts,[]);
+});

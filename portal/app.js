@@ -2649,6 +2649,8 @@ function closeHistory(refocus=true){
     }else{
       const target=$("detail").open?$("rail-history"):view==="activity"?$("work-history"):$("team-threads");
       target.focus({preventScroll:true});
+      if(document.activeElement===target&&!elementPlacement(target)?.full)
+        target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     }
   }
 }

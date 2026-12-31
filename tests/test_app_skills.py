@@ -4,7 +4,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_apps, agent_peer_tools, agent_release, agent_skill, agent_wasm
-from studio import app_knowledge as app, app_mcp, org_apps, org_peers
+from studio import app_knowledge as app, app_mcp, org_apps, org_peer_resources, org_peers
 from studio.agent_store import digest
 from tests import peer_reviews, test_agent_export
 from tests.borrowed_fixture import setup_fixture
@@ -120,6 +120,10 @@ class SignedSkills(TestCase):
             row, = f.invoke(1, "search", query=key)["data"]["tools"]
             self.assertEqual(row["key"], key)
             self.assertNotIn(artifact["instructions"], str(row))
+            with f.w.db() as db:
+                events = org_peer_resources.overview(db, None, f.w.now)["events"]
+            self.assertEqual([e["summary"] for e in events if e["resource"] == "tools"],
+                             ["Read 1 description in Tools & skills.", "Read 0 descriptions in Tools & skills."])
             release = row["release"]
             self.assertEqual(release, f"peer:{target}:1")
             result = f.invoke(1, "acquire_tool", grant=f.grants[1], target=release, purpose="Check this label.")

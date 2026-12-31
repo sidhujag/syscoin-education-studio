@@ -248,6 +248,26 @@ class OwnStatus(TestCase):
                     self.assertIn("Work objective\n"+objective,exact["text"])
                     self.assertEqual(agent_recall.record_pin(db,key,cold),row["body_stamp"].stamp)
 
+    def test_active_and_saved_objectives_share_a_bounded_source_label(self):
+        from studio import agent_recall
+        for value in ("a"*512,"b"*513,"棚卸記録"*43,"🔭"*151,"Check the invoice. "*50):
+            with self.subTest(size=len(value.encode())):
+                with self.agent.store(write=True) as db:
+                    db.execute("UPDATE goals SET objective=? WHERE id=?",(value,self.current))
+                active,=self.view()["active_objectives"]
+                saved=agent_recall.work_text((value,value,"Continue later."),dict(goal=self.current,source_kind="proposal"))
+                label=saved["objective"]
+                self.assertEqual(active["text"],label)
+                self.assertLessEqual(len(label.encode()),512)
+                self.assertEqual(saved["text"],"Continue later.")
+                for record in (active,saved):
+                    self.assertEqual(record.get("excerpt",False),len(value.encode())>512)
+                if len(value.encode())>512:
+                    start,end=label.split(" … ")
+                    self.assertTrue(start and end and value.startswith(start) and value.endswith(end))
+                else:
+                    self.assertEqual(label,value)
+
     def test_own_route_allowance_uses_actual_window_peer_reserve_and_no_private_payer_data(self):
         from studio import agent_inference as ai
         route="openai:synthetic-allowance"

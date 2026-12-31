@@ -47,10 +47,8 @@ def self_status(db,actor,now,goal="",*,starting=False):
         for index,row in enumerate(rows[:3]):
             value=row["objective"]
             if _safe("observation",value):
-                if len(value.encode())<=512:
-                    entries.append((index,dict(text=value)))
-                elif excerpt:=_excerpt(value):
-                    entries.append((index,dict(text=excerpt,excerpt=True)))
+                label=objective_text(value)
+                entries.append((index,dict(text=label) if label==value else dict(text=label,excerpt=True)))
         packed,_=pack(entries,budget=1200)
         if packed:
             status["active_objectives"]=[body for _,body in packed]
@@ -261,6 +259,22 @@ def _excerpt(text):
     end=edge(raw[-256:].decode(errors="ignore"),False)
     if start and end:
         return start+" … "+end
+
+
+def objective_text(value):
+    """Use the same source label for active work and saved checkpoints."""
+    budget=512
+    raw=value.encode()
+    if len(raw)<=budget:
+        return value
+    excerpt=_excerpt(value)
+    if excerpt and len(excerpt.encode())<=budget:
+        return excerpt
+    # Labels need not have word boundaries. Keep both ends, dropping only
+    # incomplete UTF-8 characters at the visible gap.
+    gap=" … "
+    edge=(budget-len(gap.encode()))//2
+    return raw[:edge].decode(errors="ignore").rstrip()+gap+raw[-edge:].decode(errors="ignore").lstrip()
 
 
 _CHAT_HISTORY_FIELDS={"_chat_event","_chat_source","_chat_complete"}

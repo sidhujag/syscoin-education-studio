@@ -1307,14 +1307,11 @@ def work_text(fields, meta):
         reduced|=private!=fields[1]
     if not answer and not result.get("own_private_text"):
         return {}
-    # The objective is source metadata. It stays with the checkpoint
-    # independently of the prose and any later shortening of that prose.
+    # An objective is source metadata, independent of any authored prose.
     if meta.get("goal") and fields[0]:
-        from .agent_context import _excerpt
-        objective=fields[0] if len(fields[0].encode())<=512 else _excerpt(fields[0])
-        if objective:
-            result["objective"]=objective
-        reduced|=objective!=fields[0]
+        from .agent_context import objective_text
+        result["objective"]=objective_text(fields[0])
+        reduced|=result["objective"]!=fields[0]
     if reduced:
         result["excerpt"]=True
     return result

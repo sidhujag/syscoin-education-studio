@@ -6,7 +6,7 @@ const source=name=>fs.readFileSync(path.resolve(__dirname,"../portal",name),"utf
 const markup=source("index.html").match(/<dialog id="group-picker"[\s\S]*?<\/dialog>/)[0];
 const local=groups.slice(groups.indexOf("function boundedName("),groups.indexOf("export function groups("))+
  groups.slice(groups.indexOf('  const dialog=$("group-picker")'),groups.indexOf("  function namedPeople()"))+
- groups.slice(groups.indexOf("  function count()"),groups.indexOf('  $("new-group").onclick='));
+ groups.slice(groups.indexOf("  function count("),groups.indexOf('  $("new-group").onclick='));
 assert.ok(local.includes("function open(current,section)")&&local.includes("function setMode(value)")&&!local.includes("await api("));
 const pureUi="data:text/javascript;base64,"+Buffer.from(source("ui.js")).toString("base64");
 let browser;

@@ -293,7 +293,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       // A receipt can change the count or remove another same-name head.
       // Keep the held action while reading anchors track the full label.
       const action=JSON.stringify(fields),mark=JSON.stringify([...fields,row.count,directMarks.get(row.thread)]);
-      const previous=list.children[i],saved=readingMarks.get(previous);
+      const previous=owned&&readingMarks.get(prior)?.action===action?prior:list.children[i],saved=readingMarks.get(previous);
       if(previous&&saved?.action===action){
         if(saved.reading!==mark){
           if(row.kind==="dm")directLabel(previous.querySelector(".copy small"),row);
@@ -334,12 +334,29 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     // A held Inbox action belongs to its exact head. Keep unchanged rows
     // attached while another conversation changes; a new head or decision
     // revision still retires the old button and requires a fresh press.
-    for(const [i,row] of next.entries()){
-      const old=list.children[i];
-      if(old&&readingMarks.get(old)?.reading===readingMarks.get(row)?.reading&&old.isEqualNode(row))next[i]=old;
-      else if(old)old.replaceWith(row);else list.append(row);
+    const retained=owned?next.indexOf(prior):-1;
+    if(retained>=0&&list.children[retained]!==prior){
+      // Move only the surrounding heads. Reparenting the unchanged focused
+      // button itself would cancel its native held keyboard activation.
+      for(const old of [...list.children])if(!next.includes(old))old.remove();
+      for(let i=retained-1,after=prior;i>=0;i--){
+        const row=next[i];
+        if(row.nextElementSibling!==after)after.before(row);
+        after=row;
+      }
+      for(let i=retained+1,before=prior;i<next.length;i++){
+        const row=next[i];
+        if(row.previousElementSibling!==before)before.after(row);
+        before=row;
+      }
+    }else{
+      for(const [i,row] of next.entries()){
+        const old=list.children[i];
+        if(old&&readingMarks.get(old)?.reading===readingMarks.get(row)?.reading&&old.isEqualNode(row))next[i]=old;
+        else if(old)old.replaceWith(row);else list.append(row);
+      }
+      while(list.children.length>next.length)list.lastElementChild.remove();
     }
-    while(list.children.length>next.length)list.lastElementChild.remove();
     if(dialog.open){
       list.scrollTop=scroll;dialog.scrollTop=outer;
     }

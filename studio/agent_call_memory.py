@@ -316,19 +316,16 @@ def _own_replies(db,items):
          and i["body"].get("kind") in ("progress","group")}
     if not own:
         return {}
-    columns={r[1] for r in db.execute("PRAGMA table_info(arrival_observation_receipts)")}
     receipts={}
-    if {"parent","checksum"}<=columns:
-        receipts.update({r[0]:tuple(r)[1:] for r in db.execute("""SELECT event,parent,checksum
-            FROM arrival_observation_receipts WHERE workspace=? AND reference=? AND member=?
-            AND parent IS NOT NULL AND checksum IS NOT NULL
-            AND event IN (SELECT value FROM json_each(?))""",(*scope,encode(list(own))))})
-    if "operation" in columns:
-        receipts.update({r["event"]:("chat-post",r["operation"]) for r in db.execute("""
-            SELECT event,operation FROM arrival_observation_receipts WHERE workspace=? AND reference=? AND member=?
-            AND operation IS NOT NULL AND event IN (SELECT value FROM json_each(?))""",
-            (*scope,encode(list(own))))})
-    # Previously confirmed automatic replies already have the exact digest.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observation_receipts'").fetchone():
+        for event,parent,checksum,operation in db.execute("""SELECT event,parent,checksum,operation
+                FROM arrival_observation_receipts WHERE workspace=? AND reference=? AND member=?
+                AND event IN (SELECT value FROM json_each(?))""",(*scope,encode(list(own)))):
+            if operation is not None:
+                receipts[event]=("chat-post",operation)
+            elif parent is not None and checksum is not None:
+                receipts[event]=(parent,checksum)
+    # A signed automatic reply can settle without a returned observation.
     missing=own.keys()-receipts.keys()
     if missing and db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_outgoing'").fetchone():
         receipts.update({r[0]:tuple(r)[1:] for r in db.execute("""SELECT reply,event,checksum
@@ -518,6 +515,9 @@ def live_context(grant,query="",seen=None):
                 # the original direct input is still in the conversation.
                 withdrawn.extend(key for key in seen.presented if seen.get(key)=="withdrawn")
             rows.update({key:item for key,item in prior_current.items() if key not in rows and seen[key]!="withdrawn"})
+            from . import agent_live,agent_live_sdk
+            from .client_json import contains_key
+            keys=agent_live._private_keys(db,agent,grant._cfg,agent_live_sdk._keys(grant))
         # Use the same signed snapshot as explicit recall and dispatch. Its
         # exact event IDs stay valid across unrelated traffic and pagination.
         # No transport reservation, send or receipt affects this selection.
@@ -540,7 +540,11 @@ def live_context(grant,query="",seen=None):
             if (already and (not isinstance(seen,dict) or seen[item["id"]] in (None,item["body_stamp"]))
                     and not (renderer and item["id"] in seen.presented and item["id"] in candidates)):
                 continue
-            eligible.append((item,agent_context.payload(item)))
+            payload=agent_context.payload(item)
+            if contains_key(payload,keys):
+                omitted=True
+                continue
+            eligible.append((item,payload))
         selected,reduced=agent_context.pack(eligible,limit=8)
         started=resuming and any(seen.get(k)==stamp for k,stamp in seen.resuming.items())
         # Shortened rows carry their own hint at admission. Only a missing
@@ -575,20 +579,23 @@ def live_context(grant,query="",seen=None):
             current={i["id"]:i for i in agent_context.open_ids(db,agent,approved,[i["id"] for i,_ in selected])}
             def pin(item):
                 return item["body_stamp"] if item["source"] in agent_context.PRIVATE else attention.pin_item(item)
+            from . import agent_live,agent_live_sdk
+            from .client_json import contains_key
+            keys=agent_live._private_keys(db,agent,grant._cfg,agent_live_sdk._keys(grant))
             accepted=[(item,body) for item,body in selected if item["id"] in current
                       and pin(current[item["id"]])==pin(item)]
+            screened=[(item,body) for item,body in accepted if not contains_key(body,keys)]
+            omitted|=len(screened)<len(accepted)
+            accepted=screened
             accepted.sort(key=lambda entry:attention._chronological(entry[0]))
             bodies=[body for item,body in accepted]
             if withdrawn:
                 bodies.insert(0,dict(source="local context update",unavailable=withdrawn,
                     note="A previously supplied source was corrected or withdrawn. Do not rely on its earlier contents."))
-            from . import agent_live
-            _,keys=agent_live._source(db,agent,grant._cfg)
         if bodies and (shared or grant.observer_current()):
-            from . import agent_live_sdk
-            encoded=encode(bodies)
-            if any(key in encoded for key in (*keys,*agent_live_sdk._keys(grant))):
+            if contains_key(bodies,keys):
                 return ""
+            encoded=encode(bodies)
             if seen is not None:
                 # A lost provider acknowledgment must not resend the same input.
                 if isinstance(seen,dict):

@@ -79,19 +79,3 @@ def measured(db, *, work=None, sql=None, relation_work=None, plans=None):
 def assert_read_only(sql):
     assert not any(re.match(r"\s*(?:INSERT|UPDATE|DELETE|MERGE|CREATE|DROP|ALTER|TRUNCATE)\b",q,re.I)
                    for q in sql),sql
-
-
-def drop_discussion_triggers(db):
-    """Remove generated discussion triggers and their native fixture functions."""
-    rows=db.execute("""SELECT t.tgname,c.relname FROM pg_trigger t
-        JOIN pg_class c ON t.tgrelid=c.oid JOIN pg_namespace n ON c.relnamespace=n.oid
-        WHERE n.nspname=current_schema() AND NOT t.tgisinternal
-        AND t.tgname LIKE 'org_discussion_%'""").fetchall()
-    for trigger,table in rows:
-        db.execute('DROP TRIGGER "'+trigger.replace('"','""')+'" ON "'+table.replace('"','""')+'"')
-
-    # PostgreSQL function objects outlive their dropped triggers/tables. This
-    # fixture deliberately removes the complete derived projection so explicit
-    # reconstruction starts with the same objects as a fresh native installer.
-    for name in ("add","link","move","remove","edit","simulate","restore"):
-        db.execute(f"DROP FUNCTION IF EXISTS org_discussion_{name}_row()")

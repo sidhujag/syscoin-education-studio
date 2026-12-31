@@ -80,12 +80,11 @@ def _project(db, now, key, before):
 
 
 def _work(db, now, key, before):
-    from . import org_storyboard
     row = db.execute("""SELECT id,title,member_id,kind,created_at,body,ok FROM org_work w
         WHERE id=%s AND NOT EXISTS (SELECT 1 FROM org_work n WHERE n.root=w.root AND n.version>w.version)
         AND id NOT IN (SELECT id FROM org_simulated_work)
         AND member_id NOT IN (SELECT member_id FROM org_reading)""", (key,)).fetchone()
-    if (not row or row["kind"] == "storyboard" and org_storyboard.review_flags(db, key).get("media_review") == "held"):
+    if not row:
         return
     # Saving to the author's gallery by itself isn't a submission.
     submitted = any(org_projects.confirmed(db, p[0], key) and _project(db, now, p[0], None)

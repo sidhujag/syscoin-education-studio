@@ -1601,7 +1601,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     return article;
   }
   function threadTime(stamp,date,day,shortTime){
-    const when=date.toDateString()===day?shortTime(date):date.toLocaleDateString([],{month:"short",day:"numeric"});
+    const when=date.toDateString()===day?shortTime(date):shortTime.day(date);
     statusText(stamp,(stamp.dataset.threadEdited?"· Updated ":"· Last reply ")+when);
     const link=stamp.parentElement;
     if(link?.classList.contains("thread-summary")){

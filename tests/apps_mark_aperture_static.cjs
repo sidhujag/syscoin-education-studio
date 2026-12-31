@@ -69,8 +69,16 @@ for(const [width,scale] of [[240,1],[240,3],[280,1],[280,3],[320,1],[320,2],[320
      assert.equal(g.mark,mark(giant));assert.equal(g.title,"Example title");assert.ok(g.titleLines.length&&g.titleLines.every(r=>r.left>=g.titleBox.left-.6&&r.right<=g.titleBox.right+.6&&r.top>=g.titleBox.top-2&&r.bottom<=g.titleBox.bottom+2));assert.ok(g.scroll>g.client&&g.copy.width>=80&&g.overflow<=width+1&&g.box.width<=width*.45+1,JSON.stringify(g));
      const clip={x:0,y:Math.max(0,Math.floor(g.box.top-64)),width,height:Math.ceil(g.box.bottom+64)-Math.max(0,Math.floor(g.box.top-64))};
      const region={left:Math.floor(g.box.left),right:Math.ceil(g.box.right),top:Math.floor(g.box.top)-clip.y,bottom:Math.ceil(g.box.bottom)-clip.y};
-     const shot=async()=>{await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));return p.screenshot({clip,animations:"disabled",scale:"css"});},before=await shot();await glyph.evaluate(e=>e.style.visibility="hidden");const hidden=await shot();await glyph.evaluate(e=>e.style.removeProperty("visibility"));
-     const change=await rasterChange(p,before,hidden,region);assert.ok(painted(change),JSON.stringify({kind,change}));assert.deepEqual((await geometry(p))[0],g);const restored=await rasterChange(p,await shot(),hidden,region);assert.ok(painted(restored),JSON.stringify({kind,restored}));
+     const shot=async()=>{await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));return p.screenshot({clip,animations:"disabled",scale:"css"});};
+     // Hide only foreground ink; the colored mark background is not evidence of a visible glyph.
+     const foreground=async()=>{const before=await shot(),prior=await glyph.evaluate(e=>{const style=e.style.cssText;e.style.setProperty("-webkit-text-fill-color","transparent","important");return style;});
+       try{return {before,hidden:await shot()};}finally{await glyph.evaluate((e,style)=>e.style.cssText=style,prior);}};
+     const {before,hidden}=await foreground(),change=await rasterChange(p,before,hidden,region);assert.ok(painted(change),JSON.stringify({kind,change}));assert.deepEqual((await geometry(p))[0],g);const restored=await rasterChange(p,await shot(),hidden,region);assert.ok(painted(restored),JSON.stringify({kind,restored}));
+     // A background-only mark with still-present exact text must fail the same paint oracle.
+     const prior=await glyph.evaluate(e=>{const style=e.style.cssText;e.style.setProperty("-webkit-text-fill-color","transparent","important");return style;});
+     try{assert.deepEqual((await geometry(p))[0],g);const blank=await foreground(),absent=await rasterChange(p,blank.before,blank.hidden,region);assert.ok(!painted(absent),JSON.stringify({kind,absent}));}
+     finally{await glyph.evaluate((e,style)=>e.style.cssText=style,prior);}
+     assert.deepEqual((await geometry(p))[0],g);const recovered=await rasterChange(p,await shot(),hidden,region);assert.ok(painted(recovered),JSON.stringify({kind,recovered}));
    }
  }
 });

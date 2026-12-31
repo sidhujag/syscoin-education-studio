@@ -19,15 +19,7 @@ def separate(pin):
     return pin.startswith(_ACCOUNTS)
 
 
-def counted(db):
-    return any(c[1] == "dispatches" for c in db.execute("PRAGMA table_info(agent_model_runs)"))
-
-
 def install(db):
-    """Upgrade an existing slot only when the operator grants an account group."""
-    if not counted(db):
-        db.execute("""ALTER TABLE agent_model_runs ADD COLUMN dispatches INTEGER NOT NULL
-                      DEFAULT 1 CHECK(dispatches IN (1,2))""")
     # Only opaque pool references and positions. The private record never travels
     # with an exported agent. The rolling count does, on the logical request.
     db.execute("""CREATE TABLE IF NOT EXISTS agent_account_sends(

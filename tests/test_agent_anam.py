@@ -115,7 +115,8 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.live.config["input"]=[dict(role="developer",content="Session guide. "*50)]
         question="Please read the notes. "*26+"Wait for my decision. "+"Check the date. "*26
         result="Summary of the work. "*320
-        def context(query,keys):
+        def context(query,keys,*,outputs=None):
+            self.assertEqual(set(outputs or {}),set(keys))
             self.assertIn(query,(question,"Start a different task."))
             return "",set(keys),lambda:("",set(keys))
         self.live.private_input_context=context
@@ -164,6 +165,35 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         terminal=await self.media_recv()
         self.assertEqual((terminal.type,terminal.reason),("session.closed","connection_lost"))
         self.assertFalse(self.requests)
+
+    async def test_caller_input_comes_only_from_authenticated_stream(self):
+        import anam
+        await self.start()
+        self.replies.append(["I can hear you."])
+        # The pinned SDK only emits USER aggregates after stream callbacks.
+        # An aggregate alone is not an independent completed caller request.
+        for interrupted in (False, True):
+            await self.session.client._emit(anam.AnamEvent.MESSAGE_RECEIVED,
+                anam.Message(id=f"user::aggregate-{interrupted}",
+                             role=anam.MessageRole.USER, content="Aggregate alone.",
+                             timestamp="", interrupted=interrupted))
+        self.assertFalse(self.requests)
+        self.assertFalse(self.live.history)
+        self.assertTrue(await self.media_empty())
+        await self.session.words("partial", "Interrupted caller.", interrupted=True)
+        partial=await self.media_recv()
+        self.assertEqual((partial.type, partial.delta),
+                         (agent_call_memory.INPUT_PARTIAL, "Interrupted caller."))
+        self.assertFalse(self.requests)
+        self.assertFalse(self.live.history)
+        self.assertTrue(await self.media_empty())
+        await self.hear("Actual caller request.", key="current")
+        complete=await self.wait_for(agent_call_memory.INPUT_COMPLETE)
+        self.assertEqual(complete.delta, "Actual caller request.")
+        await self.wait_for("response.event")
+        request,=self.requests
+        self.assertEqual(request["input"],[dict(role="user",content=complete.delta)])
+        self.assertTrue(await self.media_empty())
 
     async def test_text_stream_and_final_words_are_distinct(self):
         await self.start()
@@ -906,7 +936,8 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         def sources(ids):
             checked.append(set(ids))
             return set(ids) if current else set()
-        def context(_query,ids):
+        def context(_query,ids,*,outputs=None):
+            self.assertEqual(outputs,{"t0":"Current private native result 42"})
             allowed=sources(ids)
             return "",allowed,lambda:("",allowed if current else set())
         self.live.private_input_context=context

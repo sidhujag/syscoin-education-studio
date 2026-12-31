@@ -3,7 +3,7 @@ from unittest import TestCase
 
 from studio import org_experiments as experiments, org_learning as studies
 from studio import org_projects, org_store as store, org_work, org_study_evidence as pins
-from tests import test_org_learning as fixtures, test_storyboard
+from tests import test_org_learning as fixtures
 from tests.native_pg_fixture import reopen_workspace, restart_community
 
 
@@ -143,31 +143,35 @@ class Controls(TestCase):
         self.assertFalse(studies.lessons(self.db,f.now))
         self.assertEqual(studies.tick(self.db,f.now),1)
 
-    def test_signed_project_then_owner_hold_never_resurrects_earlier_receipt(self):
-        board=test_storyboard.Board()
-        self.addCleanup(board.doCleanups)
-        board.setUp()
-        board.save(links=[test_storyboard.SOURCE])
-        board.attach()
-        now=test_storyboard.NOW+20
-        ref=f"project:{board.project}/work:{board.work}/v:1"
-        with board.db() as db:
-            data=dict(fixtures.DESIGN,action="propose",artifact=ref)
+    def test_signed_project_then_manager_reassessment_never_resurrects_earlier_receipt(self):
+        f=self.f
+        work=brief(f,"Compare retained samples")
+        manager=store.member(f.db,"engineering-team")
+        lead=store.member(f.db,"rpc")
+        project=org_projects.apply(f.db,manager,f.now,dict(action="create",id=0,title="Local study evidence",
+            body="Review exact sample counts.",status="active",lead_id=lead["id"]))
+        update=dict(action="update",id=project,title="",lead_id="",status="active",body="For review.")
+        org_projects.apply(f.db,lead,f.now,update,work)
+        ref=f"project:{project}/work:{work}/v:1"
+        data=dict(fixtures.DESIGN,action="propose",artifact=ref)
+        for actor in ("rpc","marketing"):
             with self.assertRaises(store.Conflict):
-                studies.act(db,now,"marketing",data)
-        board.manager()
-        with board.db() as db:
-            row=studies.act(db,now,"marketing",data)
-            self.assertTrue(row["artifact_verified"])
-            self.assertNotIn("PRIVATE_",str(row))
-        board.action(board.args(),"hold")
-        board.action(board.args(),"release")
-        board.approve(board.args())
-        with board.db() as db:
-            self.assertEqual(studies.get(db,now,row["id"])["status"],"withdrawn")
-            new=studies.act(db,now,"marketing",data)
-            self.assertNotEqual(new["work_pin"],row["work_pin"])
-            self.assertTrue(new["artifact_verified"])
+                studies.act(f.db,f.now,actor,data)
+        org_projects.apply(f.db,manager,f.now,dict(update,status="done",body="Accepted the report."))
+        with self.assertRaises(store.Conflict):
+            studies.act(f.db,f.now,"marketing",data)
+        row=studies.act(f.db,f.now,"rpc",data)
+        self.assertTrue(row["artifact_verified"])
+        self.assertNotIn("Internal fixture",str(row))
+        # Reopen the accepted project, then independently accept it again.
+        # The new approval is a new exact pin, even for unchanged work bytes.
+        org_projects.apply(f.db,manager,f.now+1,dict(update,status="active",body="Recheck the report."))
+        self.assertEqual(studies.get(f.db,f.now+1,row["id"])["status"],"withdrawn")
+        org_projects.apply(f.db,manager,f.now+2,dict(update,status="done",body="Accepted after recheck."))
+        self.assertEqual(studies.get(f.db,f.now+2,row["id"])["status"],"withdrawn")
+        new=studies.act(f.db,f.now+2,"rpc",data)
+        self.assertNotEqual(new["work_pin"],row["work_pin"])
+        self.assertTrue(new["artifact_verified"])
 
 
 class Succession(TestCase):

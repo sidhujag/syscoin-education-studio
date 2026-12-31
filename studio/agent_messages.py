@@ -397,15 +397,15 @@ def corrected_sources(item):
 
 
 def _observation_schema(db):
-    """Inspect optional tables and the recent index once for this read."""
+    """Inspect the observation tables present for this read."""
     names={row[0] for row in db.execute("""SELECT name FROM sqlite_master WHERE name IN
-        ('arrival_observations','arrival_observations_recent','arrival_observation_receipts',
+        ('arrival_observations','arrival_observation_receipts',
          'arrival_observation_amendments')""")}
     return names if "arrival_observations" in names else None
 
 
-def _answer_correction(db,schema):
-    """One indexed parent check inside the observation query, including old stores."""
+def _answer_correction(schema):
+    """One indexed parent check inside the observation query."""
     # A retained parent is authoritative even if unmarked. Only a missing
     # or discarded parent can fall back to the immutable amendment receipt.
     fallback="0"
@@ -414,10 +414,9 @@ def _answer_correction(db,schema):
             FROM arrival_observation_amendments a WHERE a.workspace=o.workspace AND a.reference=o.reference
             AND a.member=o.member AND a.target=json_extract(o.payload,'$.reply_to')
             AND a.thread=json_extract(o.payload,'$.thread'))"""
-    # A room quote alone does not prove a reply. Older receipts may have no parent.
+    # A room quote alone does not prove a reply.
     reply="0"
-    if "arrival_observation_receipts" in schema and any(
-            r[1]=="parent" for r in db.execute("PRAGMA table_info(arrival_observation_receipts)")):
+    if "arrival_observation_receipts" in schema:
         reply="""EXISTS (SELECT 1 FROM arrival_observation_receipts r
             WHERE r.workspace=o.workspace AND r.reference=o.reference AND r.member=o.member
             AND r.event=o.event AND r.parent=json_extract(o.payload,'$.reply_to'))"""
@@ -432,7 +431,7 @@ def _answer_correction(db,schema):
 
 
 def _observation_rows(db,scope,schema,clause,args):
-    sql=f"SELECT event,payload,observed,pending,{_answer_correction(db,schema)} AS corrected"
+    sql=f"SELECT event,payload,observed,pending,{_answer_correction(schema)} AS corrected"
     for row in db.execute(sql+clause,args):
         yield row,_observation(db,scope,row["payload"],corrected=row["corrected"])
 
@@ -441,7 +440,7 @@ def _observation(db,scope,payload,*,corrected=None):
     """Project a retained answer against this placement's exact amendment receipts.
 
     A later page may contain just the correction. Resolve its link on read so
-    an older answer arriving last and a store from before this check agree.
+    the result is independent of the order in which pages arrive.
     Never add the replacement's identifier to the answer.
     """
     item=json.loads(payload)
@@ -451,7 +450,7 @@ def _observation(db,scope,payload,*,corrected=None):
         return item
     if corrected is None:
         # An exact reopen uses the same projection as a ranked history page.
-        corrected=db.execute(f"""SELECT {_answer_correction(db,_observation_schema(db))}
+        corrected=db.execute(f"""SELECT {_answer_correction(_observation_schema(db))}
             FROM (SELECT ? workspace,? reference,? member,? event,? payload) o""",
             (*scope,item["id"],payload)).fetchone()[0]
     if corrected:
@@ -583,20 +582,21 @@ def message_origins(agent,db,msg):
 def _store_observations(db,scope,items,*,replay=False):
     if not items:
         return
-    db.execute("""CREATE TABLE IF NOT EXISTS arrival_observations(
-        workspace TEXT NOT NULL, reference TEXT NOT NULL, member TEXT NOT NULL, event INTEGER NOT NULL,
-        payload TEXT, observed INTEGER NOT NULL, pending INTEGER NOT NULL,
-        PRIMARY KEY(workspace,reference,member,event))""")
-    db.execute("""CREATE INDEX IF NOT EXISTS arrival_observations_pending ON arrival_observations
-        (workspace,reference,member,pending,event)""")
-    db.execute(f"""CREATE INDEX IF NOT EXISTS arrival_observations_recent ON arrival_observations
-        (workspace,reference,member,({OBSERVATION_CARD}),({OBSERVATION_TIME}),observed,event)
-        WHERE payload IS NOT NULL""")
-    # The scheduler reads the oldest bounded body page repeatedly. Index
-    # only unprocessed local copies so each approved source can stream it.
-    db.execute(f"""CREATE INDEX IF NOT EXISTS arrival_observations_pending_order ON arrival_observations
-        (workspace,reference,member,({OBSERVATION_CARD}),({OBSERVATION_TIME}),observed,event)
-        WHERE payload IS NOT NULL AND pending=1""")
+    if not _has_observations(db):
+        db.execute("""CREATE TABLE arrival_observations(
+            workspace TEXT NOT NULL, reference TEXT NOT NULL, member TEXT NOT NULL, event INTEGER NOT NULL,
+            payload TEXT, observed INTEGER NOT NULL, pending INTEGER NOT NULL,
+            PRIMARY KEY(workspace,reference,member,event))""")
+        db.execute("""CREATE INDEX arrival_observations_pending ON arrival_observations
+            (workspace,reference,member,pending,event)""")
+        db.execute(f"""CREATE INDEX arrival_observations_recent ON arrival_observations
+            (workspace,reference,member,({OBSERVATION_CARD}),({OBSERVATION_TIME}),observed,event)
+            WHERE payload IS NOT NULL""")
+        # The scheduler reads the oldest bounded body page repeatedly. Index
+        # only unprocessed local copies so each approved source can stream it.
+        db.execute(f"""CREATE INDEX arrival_observations_pending_order ON arrival_observations
+            (workspace,reference,member,({OBSERVATION_CARD}),({OBSERVATION_TIME}),observed,event)
+            WHERE payload IS NOT NULL AND pending=1""")
     now=int(time.time())
     for item in items:
         key=item["id"]
@@ -813,11 +813,6 @@ def _reply_receipt(db,scope,reply,*,parent=None,checksum=None,operation=None):
         # retains only its request digest, never a second body.
         if not agent_arrival._hex(checksum,64):
             raise ValueError("Check the original authored reply receipt.")
-        columns={r[1] for r in db.execute("PRAGMA table_info(arrival_observation_receipts)")}
-        if "parent" not in columns:
-            db.execute("ALTER TABLE arrival_observation_receipts ADD COLUMN parent INTEGER")
-        if "checksum" not in columns:
-            db.execute("ALTER TABLE arrival_observation_receipts ADD COLUMN checksum TEXT")
         if not db.execute("""UPDATE arrival_observation_receipts SET parent=?,checksum=?
             WHERE workspace=? AND reference=? AND member=? AND event=?
             AND parent IS NULL AND checksum IS NULL""",(parent,checksum,*scope,reply)).rowcount:
@@ -827,8 +822,6 @@ def _reply_receipt(db,scope,reply,*,parent=None,checksum=None,operation=None):
                 raise ValueError("Check the original authored reply receipt.")
     if operation is not None:
         agent_store.identifier(operation)
-        if not any(r[1]=="operation" for r in db.execute("PRAGMA table_info(arrival_observation_receipts)")):
-            db.execute("ALTER TABLE arrival_observation_receipts ADD COLUMN operation TEXT")
         db.execute("""UPDATE arrival_observation_receipts SET operation=?
             WHERE workspace=? AND reference=? AND member=? AND event=? AND operation IS NULL""",
                    (operation,*scope,reply))

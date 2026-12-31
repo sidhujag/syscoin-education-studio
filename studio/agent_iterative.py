@@ -43,10 +43,8 @@ def has_history(db):
 
 
 def install(db):
-    # A new loop's private authority is not understood by older workers. The
-    # stored ready state keeps them from scheduling it; the database also
-    # refuses a named lease claim which did not arm this exact, one-use token.
-    # Consume the token in the same SQL statement, not in a later transaction.
+    # Claims are local and single-use. Consume the token in the same
+    # statement that leases the goal, including after a transfer.
     db.execute("""CREATE TABLE IF NOT EXISTS agent_goal_loops(
         goal TEXT PRIMARY KEY REFERENCES goals(id), config TEXT NOT NULL,
         route TEXT NOT NULL, effort TEXT NOT NULL, offer TEXT NOT NULL DEFAULT '',
@@ -148,12 +146,14 @@ def standing_settings(db, actor, spec=None):
                             USING(actor,usage_ref) WHERE r.state='unknown') AND id IN (
                             SELECT goal FROM agent_goal_loops WHERE json_extract(config,'$.standing')=?)""",
                                (prior["generation"],))
-                db.execute("""UPDATE goals SET lease='',deadline=0,
+                from . import agent_assignment
+                released=db.execute("""UPDATE goals SET lease='',deadline=0,
                     state=CASE WHEN state='unknown' THEN state ELSE 'held' END,
                     reason=CASE WHEN state='unknown' THEN reason ELSE 'The standing continuation approval changed.' END
                     WHERE phase IN (?,?) AND state NOT IN ('completed','help','failed') AND id IN (
-                        SELECT goal FROM agent_goal_loops WHERE json_extract(config,'$.standing')=?)""",
-                           (*PHASES,prior["generation"]))
+                        SELECT goal FROM agent_goal_loops WHERE json_extract(config,'$.standing')=?)
+                    RETURNING id,state""",(*PHASES,prior["generation"]))
+                agent_assignment.recover_released(db,actor,released)
     saved = _standing(db)
     if not saved or saved["config"]=="null":
         return {"enabled":False}

@@ -128,12 +128,6 @@ def work_pin(db, now, artifact, *, actor=None):
             or approval["member_id"]==work["member_id"]):
         raise store.Conflict("The manager must sign off on the submitted revision.")
     proof.append(approval["id"])
-    if work["kind"]=="storyboard":
-        from . import org_storyboard
-        info=org_storyboard._load(db,now,project,ident)[3]
-        if info["issues"] or info["review"] not in ("manager","owner"):
-            raise store.Conflict("A storyboard needs a current, cleared media review.")
-        proof.extend([info["pin"],info["review_id"]])
     return _digest(proof)
 
 

@@ -129,30 +129,25 @@ class PassReceipts(TestCase):
                 mature=measure(study,{first})
                 self.assertLess(mature,small+20)
 
-                # Restored indexless image remains readable without schema
-                # changes or new acknowledgements. A new actual publication
-                # intent, not a read, installs the sparse index again.
-                with agent.store(write=True) as db:
-                    db.execute("DROP INDEX "+agent_peers._PASS_INDEX)
-                    db.execute("ANALYZE")
-                old=measure(study,{first})
-                self.assertGreater(old,mature*20)
                 with agent.store() as db:
-                    self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(agent_peers._PASS_INDEX,)).fetchone())
                     self.assertEqual(tuple(db.execute("SELECT * FROM peer_outbox WHERE operation=?",(original[2],)).fetchone()),original)
                 self.assertEqual(study.consider(study.public[second],0),"ready")
                 pending=current()
-                install=agent_peers._index_passes
-                def interrupted(db):
-                    install(db)
-                    raise RuntimeError("Local writer interrupted")
+                store=agent.store
+                @contextmanager
+                def interrupted(*args,**kwargs):
+                    with store(*args,**kwargs) as db:
+                        yield db
+                        if kwargs.get("write") and db.execute("SELECT 1 FROM peer_outbox WHERE operation=?",
+                                (pending.progress["pending"]["operation"],)).fetchone():
+                            raise RuntimeError("Local writer interrupted")
                 packets.clear()
-                with patch.object(agent_peers,"_index_passes",side_effect=interrupted):
+                with patch.object(agent,"store",interrupted):
                     with self.assertRaisesRegex(RuntimeError,"Local writer interrupted"):
                         pending.send()
                 self.assertEqual(packets,[])
                 with agent.store() as db:
-                    self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(agent_peers._PASS_INDEX,)).fetchone())
+                    self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(agent_peers._PASS_INDEX,)).fetchone())
                     self.assertFalse(db.execute("SELECT 1 FROM peer_outbox WHERE operation=?",
                                                 (pending.progress["pending"]["operation"],)).fetchone())
                 self.assertEqual(current().send(),"ready")
@@ -174,7 +169,7 @@ class PassReceipts(TestCase):
                 with patch.object(agent,"store",traced):
                     self.assertEqual(current().send(),"ready")
                 self.assertTrue(any("INSERT INTO peer_outbox" in query for query in trace))
-                self.assertFalse(any("CREATE INDEX" in query and agent_peers._PASS_INDEX in query for query in trace))
+                self.assertFalse(any("CREATE" in query and "peer_outbox" in query for query in trace))
                 study=current()
                 self.assertEqual(study.checked(),{first,second,third})
                 self.assertEqual(runner.call_count,3)
@@ -202,7 +197,25 @@ class PassReceipts(TestCase):
                 measure(current("new-grant"),set())
                 self.assertEqual(runner.call_count,3)
             team.service.swarm.org_api_request.assert_not_called()
-            print("Study current pass SQL VM ticks:",small,mature,old)
+            print("Study current pass SQL VM ticks:",small,mature)
+
+    def test_outbox_creation_is_atomic_before_any_publication(self):
+        with peer_workspace() as team:
+            agent=team.reopen(1)
+            with self.assertRaisesRegex(RuntimeError,"interrupted"):
+                with agent.store(write=True) as db:
+                    agent_peers._outbox(db)
+                    self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name=?",
+                                               (agent_peers._PASS_INDEX,)).fetchone())
+                    raise RuntimeError("interrupted")
+            with agent.store() as db:
+                self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE tbl_name='peer_outbox'").fetchone())
+            with agent.store(write=True) as db:
+                agent_peers._outbox(db)
+            with agent.store() as db:
+                names={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE tbl_name='peer_outbox'")}
+                self.assertTrue({"peer_outbox","peer_outbox_operation",agent_peers._PASS_INDEX} <= names)
+                self.assertFalse(db.execute("SELECT 1 FROM peer_outbox").fetchone())
 
     def test_current_pass_receipts_seek_exact_pairs(self):
         self.exercise()
@@ -329,17 +342,6 @@ class PassHistory(TestCase):
                 with patch.object(agent,"store",counted):
                     self.assertEqual(agent_store.encode(study._passes()),agent_store.encode(expected))
                 self.assertEqual(counts["visited"],6001)
-                self.assertLessEqual(counts["peak"],3)
-                self.assertEqual(packets,[])
-
-                # The indexless restored image still uses the streaming
-                # filter: all original archive rows are visited, but not held.
-                with agent.store(write=True) as db:
-                    db.execute("DROP INDEX "+agent_peers._PASS_INDEX)
-                counts.update(live=0,peak=0,visited=0)
-                with patch.object(agent,"store",counted):
-                    self.assertEqual(agent_store.encode(study._passes()),agent_store.encode(expected))
-                self.assertEqual(counts["visited"],12002)
                 self.assertLessEqual(counts["peak"],3)
                 self.assertEqual(packets,[])
 

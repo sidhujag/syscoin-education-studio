@@ -5,12 +5,16 @@ import { displayPosts, messageAt, revision } from "./message-edits.js";
 import { mediaViewer } from "./media.js";
 import { sizeChat } from "./chat-size.js";
 
-const types={peer:"Shared task",project:"Project",session:"Assignment",work:"Submission",case:"Support",research:"Research"};
+const types={peer:"Shared task",project:"Project",work:"Submission",case:"Support"};
+// Keep an exact readable heading without changing the task key or authored title.
+function visibleTaskTitle(card){
+  const key=/^(project|case):([1-9]\d*)$/.exec(card.key);
+  return key?authoredDisplayName(card.title)||(key[1]==="project"?"Project":"Case")+" #"+key[2]:card.title;
+}
 // The assignment receipt calls acceptance "working". Only a current Work
 // projection distinguishes that from progress, a blocker or pending help.
 const workLabels={working:"In progress",offered:"Awaiting acceptance",submitted:"Submitted for review",
   approved:"Contribution approved · Task open",contested:"Evidence disputed"};
-const projectLabels={owner:"Your review",check_engineering:"Engineering review",check_marketing:"Marketing review"};
 const caseLabels={waiting_release:"Waiting for release",uncertain:"Needs confirmation"};
 const attention=new Set(["blocked","help_requested","changes","contested","question","revise","paused","needs_decision","needs_assignment","waiting_release","uncertain"]);
 const workState=card=>!card.closed&&!card.historical&&typeof card.work_state==="string"&&card.work_state;
@@ -457,7 +461,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
   }
   function status(card){
     const state=workState(card)||card.state;
-    const labels=card.key.startsWith("project:")?projectLabels:card.key.startsWith("case:")?caseLabels:workState(card)?workLabels:{};
+    const labels=card.key.startsWith("case:")?caseLabels:workState(card)?workLabels:{};
     const badge=node("span","task-state",Object.hasOwn(labels,state)?labels[state]:label(state));
     badge.classList.toggle("closed",card.closed);
     badge.classList.toggle("attention",!card.historical&&!card.closed&&attention.has(state));
@@ -585,7 +589,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       const item=button(null,()=>selection?link(card,selection,true,anchor(item),item):
         load({item:card.key,parent:page,anchor:anchor(item)}),"task-card");
       item.dataset.key=card.key;
-      item.append(title(card,data.now,!!page.search),node("strong","",card.title));
+      item.append(title(card,data.now,!!page.search),node("strong","",visibleTaskTitle(card)));
       const sub=node("div","task-byline");
       const people=responsibleMembers(card).map(id=>display(data.names,id));
       sub.append(status(card),node("span","task-team",people.join(", ")||"No assignee"));
@@ -777,7 +781,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     const {card,names,now,links}=data;
     if(card.key!==page.item)throw Error();
     const nav=heading(box);
-    const headingText=node(team?"h2":"h4","task-title",card.title);
+    const headingText=node(team?"h2":"h4","task-title",visibleTaskTitle(card));
     headingText.tabIndex=-1;headingText.dataset.workControl="detail:title:"+card.key;
     if(team){
       const meta=title(card,now,true);

@@ -246,6 +246,9 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 .consent{align-items:flex-start;color:var(--muted);font-size:14px;margin-bottom:20px}
 .pill{padding:5px 10px;border:1px solid #375244;border-radius:24px;white-space:nowrap;font-size:10px}
 .alert,#alert{background:#2c392a;color:#e5edce;padding:16px;border-radius:10px;margin-bottom:20px}
+/* Use the shell gutter as the last bit of room for enlarged notice actions. */
+.row.alert{--inset:calc(50% - 5ch);padding-inline:clamp(6px,var(--inset),16px);margin-inline:clamp(-3vw,var(--inset),0px)}
+#reauth{flex-wrap:wrap}
 /* Leave the full line available to the warning, even if the text alone
    is enlarged. Keep its retry in the same panel through a rotation. */
 main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,4dvh,40px)}
@@ -512,7 +515,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #cleanup-results button{display:block;margin-top:12px;white-space:normal}
 #cleanup-results small{display:block;margin-top:8px}
 #chat-filter{gap:3px;margin:15px 0}
-#chat-filter button,#conversations button{scroll-margin-block:8px}
+#chat-filter button,#conversations [data-thread]{scroll-margin-block:8px}
 #chat-filter button,#new-group,#manage-group,#pages button{font-size:13px;padding:7px 10px}
 /* Use the spare margin for an enlarged heading and one full editing
    line before the dialog reaches its viewport limit. */
@@ -1214,17 +1217,6 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #ssh .consent{display:flex;gap:9px}
 @media(any-pointer:coarse){#ssh-options>label.consent:has(>#ssh-jobs){min-height:45px;align-items:center}}
 #server-state{overflow-wrap:anywhere}
-.storyboard{display:grid;gap:.75rem;padding:.9rem 0;border-block:1px solid var(--hair);margin:1rem 0}
-.storyboard ol{margin:0;padding-inline-start:1.4rem}
-.storyboard li::marker{color:var(--mint);font-size:13px}
-.storyboard :is(small,p){margin:0}
-.storyboard li>p{unicode-bidi:plaintext}
-.storyboard img{display:block;width:100%;max-width:48rem;aspect-ratio:16/9;border-radius:9px}
-.storyboard .buttons select{width:auto;max-width:100%;font-size:14px;padding:7px 10px;min-height:36px}
-.storyboard .caption-language{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;max-width:100%;overflow-wrap:anywhere}
-.storyboard .caption-language small{flex:none;max-width:100%}
-.storyboard .citation{font-size:14px}
-.storyboard>div:empty,.storyboard>small:empty{display:none}
 #attachments .analyze{display:flex;align-items:center;gap:7px;font-size:13px;cursor:pointer}
 .audio-file{display:grid;place-content:center;min-height:44px;font-size:13px;padding:6px 14px}
 .preview.audio-file span{position:static}
@@ -1503,14 +1495,18 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-refresh{margin-left:auto;outline-offset:-2px}
 .task-back,.task-open{color:var(--mint);outline-offset:-2px}
 .task-search{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
-.task-search input{flex:1 1 max(10rem,6.5em);min-width:0;width:auto}
+/* Yield the insets to enlarged text before clipping an empty field. */
+.task-search input{flex:1 1 max(10rem,6.5em);min-width:0;width:auto;padding-inline:clamp(6px,calc(50% - 3em),15px)}
+/* Empty search fields do not need native clear-button space. Keep the
+   ordinary native clear control once the reader types. */
+.task-search input:placeholder-shown::-webkit-search-cancel-button{display:none}
 .task-search input::placeholder{color:var(--muted);opacity:1}
 .task-search :is(input,button){min-height:44px}
 .task-filter{margin:2px 0 14px}
 .task-filter button{border:1px solid var(--hair);color:var(--muted);border-radius:24px;padding:6px 12px}
 .task-filter [aria-pressed=true]{color:var(--fg);background:#28503f;border-color:#42755f}
 .task-byline{justify-content:space-between;font-size:12px;color:var(--muted)}
-.task-byline time{flex:none;max-width:100%;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.task-byline time{flex:none;max-width:100%;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;unicode-bidi:plaintext}
 .task-byline strong{color:var(--fg);font-size:14px;font-weight:550}
 .task-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(275px,100%),1fr));gap:10px;margin-bottom:14px}
 .task-card{display:flex;text-align:left;flex-direction:column;align-items:stretch;gap:8px;padding:13px;
@@ -1538,7 +1534,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-past-report{display:block;margin-top:8px}
 .task-report{margin:8px 0 16px;padding:12px 16px;background:var(--surface);border-radius:10px}
 .task-reporter{font-size:13px;font-weight:550;color:var(--mint)}
-.task-reporter time{color:var(--muted);font-weight:400}
+.task-reporter time{color:var(--muted);font-weight:400;unicode-bidi:plaintext}
 .task-next{margin:0 0 8px;white-space:pre-wrap}
 .task-next dd{unicode-bidi:plaintext}
 .task-report-text{display:block;white-space:pre-wrap;unicode-bidi:plaintext;text-align:start}
@@ -2919,6 +2915,9 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 /* Conversation age is secondary; give the current title and preview room
    when the History list is narrow relative to the reader's text size. */
 #chat-history #conversations{container:history-rows / inline-size}
+#chat-history .lineitem{cursor:pointer;font-size:14px;line-height:1.4}
+#chat-history .lineitem:hover{border-color:#85bd9e;background:#233f34}
+#chat-history .lineitem .copy>small{cursor:text}
 #chat-history .lineitem .copy{min-width:0;text-align:start}
 #chat-history .lineitem .copy>small{unicode-bidi:plaintext;text-align:start}
 @container history-rows (max-width:14em){

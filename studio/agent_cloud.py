@@ -24,8 +24,7 @@ def _cursor_snapshot(db):
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_poll'").fetchone():
         row = db.execute("SELECT * FROM agent_poll").fetchone()
         if row:
-            return (row["replies"], row["first"], row["peer_due"],
-                    row["generation"] if "generation" in row.keys() else 0)
+            return row["replies"], row["first"], row["peer_due"], row["generation"]
     return 0, 0, False, 0
 
 
@@ -37,8 +36,6 @@ def _install_cursor(db):
     db.execute("""CREATE TABLE IF NOT EXISTS agent_poll(
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), replies INTEGER, first INTEGER,
         peer_due INTEGER NOT NULL CHECK(peer_due IN (0,1)), generation INTEGER NOT NULL DEFAULT 0)""")
-    if not any(row[1] == "generation" for row in db.execute("PRAGMA table_info(agent_poll)")):
-        db.execute("ALTER TABLE agent_poll ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
 
 
 def _count_mail(db):
@@ -117,7 +114,7 @@ def _between_turns(agent, transport=None, *, mail=False):
     return "idle"
 
 
-def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation):
+def _studio_turn(agent, cursor, transport, mail, *, area="poll", advance_attention=False, attention_steps=None, **participation):
     """Choose the order of existing checks. Only an unused turn can pass to another lane."""
     from . import agent_peer_work, agent_placement, agent_initiative, agent_observation_turn, agent_mail_outbox
     with agent.store() as db:
@@ -204,7 +201,7 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
                         standby = "waiting"
                     continue
             elif lane == "attention":
-                state=agent_observation_turn.wake(agent)
+                state=agent_observation_turn.wake(agent,advance=True,steps=attention_steps) if advance_attention else agent_observation_turn.wake(agent)
             else:
                 state = agent_initiative.idle(agent, transport=transport, distinguish_wait=True, **participation)
                 if state == "confirmed_wait":  # No new board decision was reserved.
@@ -223,7 +220,7 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
         # attention even when the shared board and ordinary inbox are quiet.
         # It does not send, infer or count as a board decision on this turn.
         if observe and area=="chat" and standby!="held":
-            state=agent_observation_turn.wake(agent)
+            state=agent_observation_turn.wake(agent,advance=True,steps=attention_steps) if advance_attention else agent_observation_turn.wake(agent)
             if state!="idle":
                 return state
         return standby

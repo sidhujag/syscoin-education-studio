@@ -41,7 +41,7 @@ def _rooms(db, before, *, limit=None):
         heads = """SELECT g.id,g.title,g.revision,coalesce(d.last,0) AS last,
                 coalesce(d.stamp,g.created_at) AS updated_at
             FROM org_chat_groups g LEFT JOIN org_discussion_rooms d ON d.thread='group:'||g.id"""
-    elif db.table_exists("org_discussion_rooms"):
+    else:
         # Trash, restore or a correction can dirty discussion ancestry.
         # The two exact chat-log indexes remain current in the same write.
         heads = """SELECT g.id,g.title,g.revision,
@@ -51,13 +51,6 @@ def _rooms(db, before, *, limit=None):
                     WHERE thread='group:'||g.id AND nav_stamp IS NOT NULL),g.created_at)
                     ELSE coalesce(d.stamp,g.created_at) END AS updated_at
             FROM org_chat_groups g LEFT JOIN org_discussion_rooms d ON d.thread='group:'||g.id"""
-    else:
-        # Without indexed room history, aggregate the log once rather than
-        # repeating its scan for each dirty room.
-        heads = """SELECT g.id,g.title,g.revision,coalesce(max(l.event_id),0) AS last,
-                coalesce(max(e.created_at),g.created_at) AS updated_at
-            FROM org_chat_groups g LEFT JOIN org_chat_log l ON l.thread='group:'||g.id
-            LEFT JOIN org_events e ON e.id=l.event_id GROUP BY g.id"""
     where = []
     if org_groups._installed(db):
         from . import org_peer_access

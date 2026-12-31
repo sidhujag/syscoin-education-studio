@@ -84,26 +84,22 @@ def _placement(view, plan, operation):
     return request
 
 
-def _outbox(db):
-    db.execute("""CREATE TABLE IF NOT EXISTS peer_outbox(
-        workspace TEXT, reference TEXT, operation TEXT, epoch INTEGER NOT NULL,
-        checksum TEXT NOT NULL, payload TEXT NOT NULL, result TEXT,
-        PRIMARY KEY(workspace,reference,operation))""")
-    db.execute("CREATE INDEX IF NOT EXISTS peer_outbox_operation ON peer_outbox(operation)")
-
-
 _PASS_INDEX = "peer_outbox_current_pass"
 
 
-def _index_passes(db):
-    # Install only with a new local publication intent. A read-only replay
-    # from an older store can keep using the original receipt query.
-    if not db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
-        AND name=? AND tbl_name='peer_outbox'""",(_PASS_INDEX,)).fetchone():
-        db.execute(f"""CREATE INDEX IF NOT EXISTS {_PASS_INDEX} ON peer_outbox(
-            workspace,reference,json_extract(payload,'$.grant'),
-            json_extract(payload,'$.item.target'),json_extract(payload,'$.item.receipt'))
-            WHERE json_extract(payload,'$.item.result')='pass'""")
+def _outbox(db):
+    # Create the optional outbox and both lookup paths in one writer transaction.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='peer_outbox'").fetchone():
+        return
+    db.execute("""CREATE TABLE peer_outbox(
+        workspace TEXT, reference TEXT, operation TEXT, epoch INTEGER NOT NULL,
+        checksum TEXT NOT NULL, payload TEXT NOT NULL, result TEXT,
+        PRIMARY KEY(workspace,reference,operation))""")
+    db.execute("CREATE INDEX peer_outbox_operation ON peer_outbox(operation)")
+    db.execute(f"""CREATE INDEX {_PASS_INDEX} ON peer_outbox(
+        workspace,reference,json_extract(payload,'$.grant'),
+        json_extract(payload,'$.item.target'),json_extract(payload,'$.item.receipt'))
+        WHERE json_extract(payload,'$.item.result')='pass'""")
 
 
 class Client(arrival.Connection):
@@ -377,9 +373,6 @@ class Client(arrival.Connection):
                 arrival._check_terminal_request(seat, "board", request)
                 db.execute("INSERT INTO peer_outbox VALUES(?,?,?,?,?,?,NULL)",
                            (*self._key(operation),self.epoch,checksum,payload.decode()))
-                item=request.get("item")
-                if request["action"]=="publish" and isinstance(item,dict) and item.get("result")=="pass":
-                    _index_passes(db)
         if saved:
             return self.resume(operation)
         return self._finish(operation,self._send(request))

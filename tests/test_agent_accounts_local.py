@@ -35,7 +35,10 @@ class PersonalAccounts(TestCase):
     def test_cold_process_and_private_credentials(self):
         # A distinct process, empty working directory, same deployment, no
         # inherited in-memory Agent, mock adapter or team credentials.
-        env = dict(self.env,PYTHONPATH=os.pathsep.join(str(Path(p).resolve()) for p in sys.path if p))
+        # A -c runner represents the checkout as ''. The child starts elsewhere.
+        root = Path(__file__).resolve().parents[1]
+        paths = [str(root), *(str(Path(p).resolve()) for p in sys.path if p)]
+        env = dict(self.env, PYTHONPATH=os.pathsep.join(paths))
         with TemporaryDirectory() as tmp:
             result = subprocess.run([sys.executable,"-B","-s","-c", """
 from unittest.mock import patch

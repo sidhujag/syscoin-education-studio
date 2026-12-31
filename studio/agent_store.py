@@ -12,8 +12,7 @@ from . import text_rules
 
 # No raw database backups or SQL dumps. Keep the transfer list independent of
 # the tables installed by deployments and optional adapters.
-_FORMAT = "studio.agent/1"
-_LOOP_FORMAT = "studio.agent/2"
+_FORMAT = "studio.agent/2"
 _LOCAL_MODELS = ("local:extractive", "bm25:passages")
 _SCHEMA = (
     """CREATE TABLE person (
@@ -28,6 +27,8 @@ _SCHEMA = (
        tool TEXT NOT NULL, arguments TEXT NOT NULL, step INTEGER NOT NULL, phase TEXT NOT NULL,
        state TEXT NOT NULL, reason TEXT NOT NULL, result TEXT NOT NULL, created INTEGER NOT NULL,
        lease TEXT NOT NULL DEFAULT '', deadline INTEGER NOT NULL DEFAULT 0)""",
+    """CREATE INDEX agent_assignment_leases ON goals(deadline,id)
+       WHERE state IN ('loop_ready','unknown') AND lease!=''""",
     """CREATE TABLE checkpoints (
        goal TEXT REFERENCES goals(id), step INTEGER, phase TEXT NOT NULL, value TEXT NOT NULL,
        receipt TEXT NOT NULL, recorded INTEGER NOT NULL, PRIMARY KEY(goal,step))""",
@@ -38,10 +39,6 @@ _SCHEMA = (
     # A point lookup must not scan the sharing history for every private source.
     """CREATE INDEX selected_withdrawals ON selected(kind,ref)
        WHERE state IN ('withdrawing','withdrawn')""",
-    # The device's association, permission to call an external route and
-    # any return-to-Studio receipt are intentionally absent from the archive.
-    """CREATE TABLE device (
-       singleton INTEGER PRIMARY KEY CHECK(singleton=1), migration TEXT NOT NULL DEFAULT '')""",
     """CREATE TABLE originated (goal TEXT PRIMARY KEY REFERENCES goals(id))""",
 )
 _COLUMNS = {
@@ -156,25 +153,21 @@ def install_attention_indexes(db):
           AND json_extract(config,'$.attention_page') IS NOT NULL""")
 
 
-def install_queue(db):
+def _create_queue(db):
     # Exact private history and work receipts check withdrawals by source,
     # independent of the operation or workspace that selected that source.
-    db.execute("CREATE INDEX IF NOT EXISTS agent_selected_ref ON selected(ref,kind,state)")
+    db.execute("CREATE INDEX agent_selected_ref ON selected(ref,kind,state)")
     # SQLite appends the rowid, breaking ties between same-second completions.
-    db.execute("CREATE INDEX IF NOT EXISTS agent_checkpoint_time ON checkpoints(recorded)")
-    # Existing workers can wake indefinitely without creating another loop.
-    # Upgrade on the normal write path and leave unused loop tables absent.
-    if db.execute("PRAGMA table_info(agent_goal_loops)").fetchone():
-        install_attention_indexes(db)
+    db.execute("CREATE INDEX agent_checkpoint_time ON checkpoints(recorded)")
     states = _queue_states()
-    db.execute(f"""CREATE INDEX IF NOT EXISTS agent_goal_queue ON goals(state)
+    db.execute(f"""CREATE INDEX agent_goal_queue ON goals(state)
         WHERE {_queue_predicate(states)}""")
     # Keep the per-state index for parallel answer discovery. Each FIFO
     # index has the same true key across its eligible states, followed by
     # SQLite's implicit rowid. Ordinary polls exclude decision-only backlog.
     for index, eligible in (("agent_goal_fifo", states), ("agent_goal_fifo_normal", states[:3])):
         predicate = _queue_predicate(eligible)
-        db.execute(f"""CREATE INDEX IF NOT EXISTS {index} ON goals(({predicate}))
+        db.execute(f"""CREATE INDEX {index} ON goals(({predicate}))
             WHERE {predicate}""")
 
 
@@ -189,19 +182,13 @@ def next_goal(db, now, *, decide=False):
     if not decide:
         states = states[:3]
     free = _unreserved(db)
-    if db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?", (index,)).fetchone():
-        predicate = _queue_predicate(states)
-        # SQLite needs both the partial-index predicate and equality on its
-        # single key to stream rowids directly, without sorting or scanning
-        # a later state that has no eligible work before the winner.
-        return db.execute(f"""SELECT * FROM goals INDEXED BY {index}
-            WHERE ({predicate}) AND ({predicate})=1 AND deadline<=? {free}
-            ORDER BY rowid LIMIT 1""", (now,)).fetchone()
-    # Read-only discovery on a pre-index database still works. The next
-    # ordinary write installs the index in the same personal transaction.
-    return db.execute(f"""SELECT * FROM goals WHERE deadline<=?
-        AND state IN (SELECT value FROM json_each(?)) {free} ORDER BY rowid LIMIT 1""",
-        (now, encode(states))).fetchone()
+    predicate = _queue_predicate(states)
+    # SQLite needs both the partial-index predicate and equality on its
+    # single key to stream rowids directly, without sorting or scanning
+    # a later state that has no eligible work before the winner.
+    return db.execute(f"""SELECT * FROM goals INDEXED BY {index}
+        WHERE ({predicate}) AND ({predicate})=1 AND deadline<=? {free}
+        ORDER BY rowid LIMIT 1""", (now,)).fetchone()
 
 
 def _check(data):
@@ -398,8 +385,7 @@ def _new(path):
     with _create_store(path) as db:
         for sql in _SCHEMA:
             db.execute(sql)
-        install_queue(db)
-        db.execute("INSERT INTO device(singleton) VALUES(1)")
+        _create_queue(db)
         client_expenses.install(db)
         agent_inference.install(db)
         agent_activity.install(db)
@@ -410,13 +396,11 @@ def _new(path):
             agent_inference.grant(db, actor, route=route, payer="self")
 
 
-def create(path, name, actor, *, preferences=None, migration="", memories=()):
+def create(path, name, actor, *, preferences=None, memories=()):
     identity = uuid4().hex
     with _new(path) as db:
         db.execute("INSERT INTO person VALUES(1,?,?,?,?,0,0)",
                    (identity, identifier(actor or identity), text(name, 200), encode(preferences or {})))
-        if migration:
-            db.execute("UPDATE device SET migration=?", (encode(migration),))
         db.executemany("INSERT INTO memories VALUES(?,?,?,?)", memories)
 
 
@@ -429,12 +413,12 @@ def _expenses(db, actor):
 
 
 def export(db, path, *, include_outgoing=False):
-    from . import agent_inference, agent_tools, agent_iterative
     """Read all modules under one snapshot. Never overwrite an older checkpoint."""
+    from . import agent_inference, agent_tools
     data = {table: [list(r) for r in db.execute(f"SELECT {fields} FROM {table} ORDER BY rowid")]
             for table, fields in _COLUMNS.items()}
     actor = data["person"][0][1]
-    data.update(format=_LOOP_FORMAT if agent_iterative.has_history(db) else _FORMAT,
+    data.update(format=_FORMAT,
                 inference=agent_inference.export_state(db, actor),
                 tools=agent_tools.export_state(db, actor), expenses=_expenses(db, actor))
     from . import agent_discovery, agent_relay
@@ -473,7 +457,7 @@ def restore(path, archive):
         raise ValueError("Agent archive exceeds 64 MiB.")
     record = json.loads(raw)
     data = record["data"]
-    if (record["sha256"] != digest(data) or data["format"] not in (_FORMAT, _LOOP_FORMAT)
+    if (record["sha256"] != digest(data) or data["format"] != _FORMAT
             or set(data) - {"relay", "exact_goals", "reserved_goals", "local_goals"}
                 != set(_COLUMNS) | {"format", "tools", "inference", "expenses"}
             or len(data["person"]) != 1):
@@ -484,18 +468,12 @@ def restore(path, archive):
             marks = ",".join("?" for _ in fields.split(","))
             db.executemany(f"INSERT INTO {table}({fields}) VALUES({marks})", data[table])
         if agent_iterative.has_history(db):
-            if data["format"] != _LOOP_FORMAT:
-                raise ValueError("An iterative archive requires the compatible transfer format.")
-            # A new runtime can read the history, but cannot resume it with
-            # the old device's allowance. Even an old reader of this restored
-            # database cannot claim the unfinished goal.
+            # A transfer carries history but no allowance to resume the loop.
             agent_iterative.install(db)
             db.execute("""UPDATE goals SET state='held',reason=?
                 WHERE phase IN (?,?) AND state=?""",
                 ("The original device's loop authorization is unavailable.",
                  *agent_iterative.PHASES, agent_iterative.READY))
-        elif data["format"] != _FORMAT:
-            raise ValueError("The iterative transfer format requires loop history.")
         from . import agent_discovery, agent_relay
         agent_discovery.restore(db, data.get("exact_goals", []))
         for name, apply in (("reserved_goals", reserve_goal), ("local_goals", restrict_inference)):

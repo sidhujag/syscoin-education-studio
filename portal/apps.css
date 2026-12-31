@@ -289,11 +289,13 @@
 .ap-values dt{color:var(--ap-note)}
 .ap-values dt.ap-exact-key{white-space:pre-wrap}
 .ap-values dd,.ap-items li{margin:0;white-space:pre-wrap;font-variant-numeric:tabular-nums}
-.ap-result :is(.ap-values dd,ul.ap-items li,.ap-table td):not(:has(>*)){unicode-bidi:plaintext}
-/* Keep authored scalar order without shifting a table cell to the other
+.ap-result :is(.ap-values dt,.ap-values dd,ul.ap-items li,.ap-table td):not(:has(>*)){unicode-bidi:plaintext}
+/* Keep the native header alignment separate from authored label direction. */
+.ap-result .ap-table th>.ap-label-text{unicode-bidi:plaintext}
+/* Keep authored label and scalar order without shifting a table cell to the other
    physical edge of its original column. */
-.ap-result .ap-table tr:dir(ltr)>td{text-align:left}
-.ap-result .ap-table tr:dir(rtl)>td{text-align:right}
+.ap-result .ap-table tr:dir(ltr)>:is(th,td){text-align:left}
+.ap-result .ap-table tr:dir(rtl)>:is(th,td){text-align:right}
 .ap-result .ap-table td>bdi{display:inline-block;width:100%;vertical-align:top;unicode-bidi:plaintext}
 .ap-values dd:has(>.ap-values,>.ap-records,>.ap-series,>.ap-table-wrap){grid-column:1/-1;margin-bottom:5px}
 .ap-values dt:has(+dd>.ap-values,+dd>.ap-records,+dd>.ap-series,+dd>.ap-table-wrap){grid-column:1/-1;font-weight:600;color:var(--ap-ink)}

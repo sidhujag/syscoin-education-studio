@@ -1,4 +1,5 @@
 // Detached message menu geometry and paint only. Fictional labels, no action handlers.
+const withReaderClientLeft=require("./support/reader_client_left.cjs");
 const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict");
 const {before,after,test}=require("node:test"),{chromium,webkit}=require("playwright-core");
 const read=name=>fs.readFileSync(path.join(__dirname,"../portal",name),"utf8");
@@ -10,7 +11,7 @@ function extract(source,start,end){
 }
 const menuSource=[
   extract(chat,"function messageMenu(article){","export function checkChannelButton"),
-  extract(ui,"export function elementPlacement(target){","// Unrounded distance"),
+  withReaderClientLeft(ui,extract(ui,"export function elementPlacement(target){","// Unrounded distance")),
   extract(ui,"export function node(tag, cls, value) {","// Presentation only"),
   extract(ui,"export function pathIcon(d){","export const line=")
 ].join("\n");

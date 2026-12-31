@@ -1,4 +1,4 @@
-"""Exact payer windows seek current/unknown receipts, including cold older stores."""
+"""Exact payer windows seek current and unresolved receipts across restarts."""
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -35,7 +35,7 @@ class WindowChecks:
 
     def expected(self, db, payer, now, *, paid_peers=False):
         peer = " AND peer_reply=1" if paid_peers else ""
-        return tuple(db.execute(f"""SELECT {ai._dispatches(db)},coalesce(sum(coalesce(cost,reserve)),0),
+        return tuple(db.execute(f"""SELECT coalesce(sum(dispatches),0),coalesce(sum(coalesce(cost,reserve)),0),
             count(*) FILTER (WHERE state='unknown' AND reserve>0) FROM agent_model_runs
             WHERE payer=? AND (max(started,coalesce(ended,started))>? OR state='unknown'){peer}""",
             (payer, now-86400)).fetchone())
@@ -96,57 +96,53 @@ class WindowChecks:
             (actor,"other-payer","retired",NOW,None,"unknown",100,None,1),
         ))
 
-    def test_current_payer_window_and_expiry_migrate_on_existing_writes(self):
+    def scan(self):
+        # Keep the independent unindexed comparison in this fixture. Run
+        # the same choice, expiry and totals against its reference queries.
+        with patch.object(ai,"_window",self.expected),patch.object(ai,"_expiry",self.expiry):
+            return self.read()
+
+    def test_current_payer_window_and_expiry_across_grants_and_receipts(self):
         small=self.read()
-        with self.agent.store(write=True) as db:
-            db.execute("DROP INDEX agent_model_window")
-        small_old=self.read()
-        self.assertEqual(small[0],small_old[0])
-        self.assertLessEqual(small[1],small_old[1]+5)
+        small_scan=self.scan()
+        self.assertEqual(small[0],small_scan[0])
+        self.assertLessEqual(small[1],small_scan[1]+5)
         with self.agent.store(write=True) as db:
             self.mixed(db)
             self.archive(db,12000)
             self.grant(db,10)
             self.assertTrue(self.indexed(db))
             db.execute("ANALYZE")
-            db.execute("DROP INDEX agent_model_window")
-        legacy=self.read()
-        self.assertEqual(legacy[0][0],(10,29,1))
-        self.assertFalse(legacy[0][1]["available"])
-        self.assertEqual(legacy[0][1]["retry_at"],NOW+5)
-        self.assertEqual(legacy[0][-1],BOUNDARY+5)
-        self.assertGreater(legacy[1],small[1]+500)
-        with self.agent.store() as db:
-            self.assertFalse(self.indexed(db))
-        # A held read-only preview or actual denied request cannot rewrite
-        # the indexless image or reserve another call.
+        reference=self.scan()
+        self.assertEqual(reference[0][0],(10,29,1))
+        self.assertFalse(reference[0][1]["available"])
+        self.assertEqual(reference[0][1]["retry_at"],NOW+5)
+        self.assertEqual(reference[0][-1],BOUNDARY+5)
+        self.assertGreater(reference[1],small[1]+500)
+        # A denied request cannot reserve another call.
         with patch.object(agent_models,"complete",side_effect=AssertionError("No dispatch")):
             self.assertEqual(self.invoke("held")["state"],"held")
         with self.agent.store() as db:
-            self.assertFalse(self.indexed(db))
+            self.assertTrue(self.indexed(db))
             self.assertIsNone(ai.receipt(db,self.agent.actor,"held"))
-        # An ordinary grant transaction installs the index atomically. A
-        # rollback cannot persist either the index or its changed allowance.
+        # A rollback cannot persist a changed allowance.
         with self.assertRaises(RuntimeError):
             with self.agent.store(write=True) as db:
                 self.grant(db,11)
                 self.assertTrue(self.indexed(db))
                 raise RuntimeError("Abort grant")
         with self.agent.store() as db:
-            self.assertFalse(self.indexed(db))
-            self.assertEqual(self.choose(db),legacy[0][1])
+            self.assertTrue(self.indexed(db))
+            self.assertEqual(self.choose(db),reference[0][1])
         with self.agent.store(write=True) as db:
             self.grant(db,10)
             self.assertTrue(self.indexed(db))
             db.execute("ANALYZE")
         current=self.read()
-        self.assertEqual(current[0],legacy[0])
+        self.assertEqual(current[0],reference[0])
         self.assertLessEqual(current[1],small[1]+30)
         with self.agent.store(write=True) as db:
             self.grant(db,11)
-            db.execute("DROP INDEX agent_model_window")
-        # An ordinary actual new receipt is the other migration entry,
-        # not the readonly selection or an idle poll.
         with patch.object(agent_models,"complete",wraps=agent_models.complete) as complete:
             result=self.invoke("next")
             self.assertEqual(result["state"],"completed")
@@ -160,26 +156,24 @@ class WindowChecks:
             self.exact(db)
         with self.agent.store(write=True) as db:
             self.archive(db,1000,current=True)
-            db.execute("DROP INDEX agent_model_window")
-        dense_old=self.read()
+        dense_scan=self.scan()
         with self.agent.store(write=True) as db:
             self.grant(db,11)
         dense_new=self.read()
-        self.assertEqual(dense_new[0],dense_old[0])
-        self.assertLessEqual(dense_new[1],dense_old[1]+40)
+        self.assertEqual(dense_new[0],dense_scan[0])
+        self.assertLessEqual(dense_new[1],dense_scan[1]+40)
         with self.agent.store(write=True) as db:
             # Remove only this test's unrelated synthetic archive to compare
             # a dense all-current ledger separately from the archive benefit.
             db.execute("DELETE FROM agent_model_runs WHERE request_id LIKE 'older-%'")
-            db.execute("DROP INDEX agent_model_window")
             db.execute("ANALYZE")
-        recent_old=self.read()
+        recent_scan=self.scan()
         with self.agent.store(write=True) as db:
             self.grant(db,11)
             db.execute("ANALYZE")
         recent_new=self.read()
-        self.assertEqual(recent_new[0],recent_old[0])
-        self.assertLessEqual(recent_new[1],recent_old[1]+40)
+        self.assertEqual(recent_new[0],recent_scan[0])
+        self.assertLessEqual(recent_new[1],recent_scan[1]+40)
 
     def test_settled_only_payer_windows_remain_bounded_after_analyze(self):
         with self.agent.store(write=True) as db:
@@ -194,10 +188,9 @@ class WindowChecks:
                     for peer in (False, True):
                         with self.subTest(payer=payer, peer=peer, sparse=sparse):
                             actual, work = self.sample(db, lambda: tuple(ai._window(db,payer,NOW,paid_peers=peer)))
-                            fallback, dense_work = self.sample(db, lambda:
-                                tuple(ai._window(db,payer,NOW,indexed=False,paid_peers=peer)))
-                            self.assertEqual(actual, self.expected(db,payer,NOW,paid_peers=peer))
-                            self.assertEqual(actual, fallback)
+                            expected, dense_work = self.sample(db, lambda:
+                                self.expected(db,payer,NOW,paid_peers=peer))
+                            self.assertEqual(actual, expected)
                             self.assertLessEqual(work, 40 if sparse else dense_work+40)
                 self.assertEqual(db.total_changes, before)
 
@@ -232,10 +225,8 @@ class WindowChecks:
             self.assertEqual(lost["state"],"unknown")
             self.assertEqual(self.invoke("lost",BOUNDARY-5),lost)
             attempt.assert_called_once()
-        with self.agent.store(write=True) as db:
-            db.execute("DROP INDEX agent_model_window")
         with self.agent.store() as db:
-            self.assertFalse(self.indexed(db))
+            self.assertTrue(self.indexed(db))
             self.assertEqual(tuple(ai._window(db,"self",NOW+86400)),(1,0,0))
         def reconcile(db):
             return ai.reconcile(db,self.agent.actor,"lost",now=NOW,evidence="local-receipt",
@@ -246,7 +237,7 @@ class WindowChecks:
                 self.assertTrue(self.indexed(db))
                 raise RuntimeError("Abort local receipt")
         with self.agent.store() as db:
-            self.assertFalse(self.indexed(db))
+            self.assertTrue(self.indexed(db))
             self.assertEqual(ai.receipt(db,self.agent.actor,"lost"),lost)
             self.assertEqual(tuple(ai._window(db,"self",NOW+86400)),(1,0,0))
         with self.agent.store(write=True) as db:
@@ -259,15 +250,13 @@ class WindowChecks:
             self.assertEqual(tuple(ai._window(db,"self",NOW+86400)),(0,0,0))
             self.exact(db)
 
-    def test_pre_account_dispatch_count_and_indexless_read(self):
+    def test_dispatches_survive_regrant_and_reopen(self):
         with self.agent.store(write=True) as db:
             self.mixed(db)
-            db.execute("DROP INDEX agent_model_window")
-            db.execute("ALTER TABLE agent_model_runs DROP COLUMN dispatches")
         old=self.read()
-        self.assertEqual(old[0][0],(8,29,1))
+        self.assertEqual(old[0][0],(10,29,1))
         with self.agent.store() as db:
-            self.assertFalse(self.indexed(db))
+            self.assertTrue(self.indexed(db))
         with self.agent.store(write=True) as db:
             self.grant(db,1000)
         self.assertEqual(self.read()[0],old[0])

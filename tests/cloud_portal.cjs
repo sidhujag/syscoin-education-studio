@@ -60452,6 +60452,52 @@ for(const width of [320,1180])test("Community owner singleton reply keeps its or
  assert.match(question,/only with this contributor/);assert.equal(await field.inputValue(),"Fictional unsent reply");assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["retry original","separate project"])
+test("Community uncertain new invitation · "+mode+" at "+width,async t=>{
+ const {p,open,user,handlers,posts}=await portal(t,{role:"owner",width});user.community=true;
+ const projects=[],receipts=new Map(),questions=[],answers=[];
+ const fresh=()=>({owner:true,can_invite:true,now,projects});handlers.community=fresh;
+ handlers.contribute=body=>{
+  if(receipts.has(body.request_id)){assert.deepEqual(body,receipts.get(body.request_id));return fresh();}
+  assert.equal(body.action,"invite");assert.equal(body.project,"");receipts.set(body.request_id,body);
+  const id=String(projects.length+1).padStart(32,"0");projects.push({id,label:body.label,brief:body.brief,kind:"general",start:now,
+    initial_end:now+604800,end:now+1209600,evidence:[],members:[{id:projects.length,revision:1,state:"invited",credit:"",posts:[]}]});
+  return projects.length===1?{status:503,error:"Response lost after synthetic commit"}:fresh();
+ };
+ p.on("dialog",d=>{questions.push(d.message());return answers.shift()?d.accept():d.dismiss();});
+ await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),form=panel.locator('[data-key="new"] form'),label=form.locator('[name="label"]'),brief=form.locator('[name="brief"]'),email=form.locator('[name="email"]'),submit=form.getByRole("button",{name:"Invite in Studio",exact:true});
+ await panel.locator('[data-key="new"] > summary').press("Enter");
+ await label.fill("Original fictional cohort");await brief.fill("First reviewed brief");await email.fill("reader@example.invalid");
+ answers.push(true);await submit.press("Enter");
+ const warning=panel.getByText("Could not confirm the update. Try again or refresh.",{exact:true});await warning.waitFor();
+ assert.equal(projects.length,1);assert.equal(posts.length,1);const original=posts[0].body;
+ assert.equal(questions[0],"Share this brief with reader@example.invalid in Studio? No email will be sent.");
+ // A readback can show the first committed project but is not its receipt.
+ await panel.getByRole("button",{name:"Refresh projects",exact:true}).press("Enter");
+ await panel.locator('[data-project="'+projects[0].id+'"]').waitFor();assert.ok(await warning.isVisible());
+ assert.equal(await label.inputValue(),original.label);
+ await label.fill("Edited fictional cohort");await brief.fill("New unsent brief");
+ answers.push(mode==="separate project");await submit.press("Enter");
+ if(mode==="separate project")await panel.locator('[data-project="00000000000000000000000000000002"]').waitFor();
+ const confirmation=questions.at(-1);console.log("COMMUNITY_UNCERTAIN",JSON.stringify({width,mode,confirmation,projects:projects.length,requests:posts.length}));
+ assert.match(confirmation,/earlier invitation may already have created a project/);assert.match(confirmation,/separate project and invitation/);
+ if(mode==="separate project"){
+  assert.equal(projects.length,2);assert.equal(posts.length,2);assert.notEqual(posts[1].body.request_id,original.request_id);
+  assert.equal(posts[1].body.label,"Edited fictional cohort");return;
+ }
+ assert.equal(projects.length,1);assert.equal(posts.length,1);assert.equal(await label.inputValue(),"Edited fictional cohort");
+ const retry=panel.getByRole("button",{name:"Retry original update",exact:true});
+ assert.equal(await retry.getAttribute("aria-description"),"Original fictional cohort · reader@example.invalid");
+ assert.ok(await panel.getByText(/Original invitation.*Original fictional cohort.*reader@example.invalid/).isVisible());
+ await retry.press("Enter");
+ await panel.getByText("Invitation saved in Studio.",{exact:true}).waitFor();assert.equal(questions.length,2);
+ assert.equal(posts.length,2);assert.deepEqual(posts[1].body,original);assert.equal(projects.length,1);
+ assert.equal(await label.inputValue(),"Edited fictional cohort");assert.equal(await brief.inputValue(),"New unsent brief");
+ assert.equal(await email.inputValue(),"reader@example.invalid");assert.equal(await retry.count(),0);
+ assert.ok(await panel.getByRole("button",{name:"Refresh projects",exact:true}).evaluate(el=>el===document.activeElement));
+});
+
 for(const width of [320,1180])for(const mode of ["new","existing"])test("Community invite email preserves oversize raw address "+width+" "+mode,async t=>{
  const {p,user,open,handlers,posts,reads}=await portal(t,{role:"owner",width});user.community=true;
  const id="00000000000040008000000000000001";

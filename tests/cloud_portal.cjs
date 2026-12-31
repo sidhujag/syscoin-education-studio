@@ -64821,3 +64821,43 @@ test("Work pager after initial History · "+width+" "+mode,async t=>{
  if(mode!=="initial failure")assert.equal(outcome.oldExtra,0);
  assert.equal(requests.length,count);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const route of ["older","filter"])for(const failed of [false,true])
+test("Work pager after a second History read · "+width+" "+route+" "+(failed?"retry":"pending"),async t=>{
+ const {p,items,data,handlers,reads,posts}=await passiveCurrentBriefing(t,width);
+ const page=base=>({...data,more_threads:true,items:Array.from({length:8},(_,i)=>({
+  ...items[0],id:base+i,title:"Project "+(base+i),updated_at:now-i}))});
+ const gate=Promise.withResolvers(),started=Promise.withResolvers(),obsolete=page(700);
+ t.after(()=>gate.resolve(obsolete));
+ let accepted=page(100),reject=failed,held=false;
+ const requests=[];
+ handlers.briefing=(_,before,job,q)=>{
+  const target=q.get("kind")||q.get("page")||"first";requests.push(target);
+  if(target==="first")return accepted;
+  if(reject){reject=false;return {status:503,error:"History unavailable"};}
+  held=true;started.resolve();return gate.promise;
+ };
+ await passiveBriefingTick(p);requests.length=0;
+ accepted=page(200);
+ await p.locator("#work-history").click();
+ await p.locator("#conversations button").first().waitFor();
+ await p.locator('#initiatives [data-key="Project-200"]').waitFor({state:"attached"});
+ await p.locator(route==="older"?"#chat-more":'#chat-filter [data-kind="dm"]').click();
+ if(failed)await p.locator("#history-retry").click();
+ await started.promise;assert.ok(held);
+ await p.locator("#history-close").press("Enter");
+ await p.locator("#chat-history").waitFor({state:"hidden"});
+ const more=p.locator("#show-more"),extra=p.locator('#initiatives [data-key="Project-206"]');
+ assert.ok(await more.isVisible()&&await more.isEnabled());
+ assert.equal(await extra.count(),0);
+ await more.click();await p.clock.runFor(120);
+ const expanded=await extra.count();
+ const read=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="briefing");
+ gate.resolve(obsolete);await (await read).finished();await p.clock.runFor(150);
+ const target=route==="older"?"2":"dm";
+ assert.deepEqual(requests,failed?["first",target,target]:["first",target]);
+ assert.equal(await p.locator('#initiatives [data-key="Project-700"]').count(),0);
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+ assert.equal(expanded,1,JSON.stringify({width,route,failed,requests}));
+ assert.equal(await extra.count(),1);
+});

@@ -181,6 +181,19 @@ _THREADS = """WITH RECURSIVE threads(thread) AS (
     FROM threads t WHERE t.thread IS NOT NULL
 ) """
 
+# Owner attention only includes DM and group threads. Each bytewise prefix
+# interval uses the existing C-collated history index, skipping pair/Trash keys.
+_OWNER_THREADS = """WITH RECURSIVE bounds(lo,hi) AS (
+    VALUES ('dm:'::text COLLATE "C",'dm;'::text COLLATE "C"),
+           ('group:'::text COLLATE "C",'group;'::text COLLATE "C")
+), threads(thread,hi) AS (
+    SELECT (SELECT min(thread) FROM org_chat_log WHERE thread>=b.lo AND thread<b.hi),b.hi
+    FROM bounds b
+    UNION ALL
+    SELECT (SELECT min(l.thread) FROM org_chat_log l WHERE l.thread>t.thread AND l.thread<t.hi),t.hi
+    FROM threads t WHERE t.thread IS NOT NULL
+) """
+
 # Join every thread at the owner's cursor before projecting any message bodies.
 _UNREAD = """ FROM threads t LEFT JOIN org_chat_seen s ON s.thread=t.thread
     CROSS JOIN LATERAL (SELECT * FROM org_chat_log
@@ -190,7 +203,7 @@ _UNREAD = """ FROM threads t LEFT JOIN org_chat_seen s ON s.thread=t.thread
 
 def _owner_unread(db, columns):
     if db.execute("SELECT 1 FROM org_chat_seen LIMIT 1").fetchone():
-        return _THREADS+"SELECT "+columns+_UNREAD+" AND (starts_with(t.thread,'dm:') OR starts_with(t.thread,'group:')) "
+        return _OWNER_THREADS+"SELECT "+columns+_UNREAD+" AND (starts_with(t.thread,'dm:') OR starts_with(t.thread,'group:')) "
     # Before the owner has opened any thread, every message is a candidate.
     # Reading in message order avoids revisiting pages for each room.
     return "SELECT "+columns+""" FROM org_chat_log l JOIN org_events e ON e.id=l.event_id

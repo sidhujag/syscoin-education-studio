@@ -65296,3 +65296,31 @@ test("Unconfirmed photo draft · removal consent names exact current attachment 
  }
  assert.ok(posts.every(row=>["upload","message"].includes(row.op)));
 });
+
+// A compact landscape reader needs space for complete fact headings
+// before the signed record's long values. Inspect only synthetic data.
+for(const [width,scale,dir] of [[568,3,"ltr"],[568,3,"rtl"],[1180,3,"ltr"],[568,1,"ltr"],[320,3,"ltr"]])test("CPU receipt fact aperture "+[width,scale,dir].join(" "),async t=>{
+ const f=await independentCPU(t,{width,existing:true}),{p,box,team,inspection,posts}=f;
+ f.submit=()=>({...team,inspection});
+ await p.evaluate(d=>document.documentElement.dir=d,dir);
+ await box.getByText("Inspect #41",{exact:true}).press("Enter");
+ const detail=p.locator("#peer-inspection");
+ await detail.getByText("Signed request",{exact:true}).waitFor();
+ await p.setViewportSize({width,height:240});
+ await detail.evaluate((root,scale)=>{const es=[root,...root.querySelectorAll("*")],sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));es.forEach((e,i)=>e.style.fontSize=sizes[i]*scale+"px");},scale);
+ const geometry=await detail.evaluate(e=>{
+  const dl=e.querySelector("dl"),dt=[...dl.querySelectorAll("dt")];
+  const word=d=>{let max=0;for(const w of d.textContent.matchAll(/[\p{L}\p{N}]+/gu)){const ys=new Set;for(let i=w.index;i<w.index+w[0].length;i++){const n=d.firstChild,r=new Range;r.setStart(n,i);r.setEnd(n,i+1);ys.add(Math.round(r.getBoundingClientRect().top));}max=Math.max(max,ys.size);}return max;};
+  return {width:dl.clientWidth,display:getComputedStyle(dl).display,heading:dt.map(d=>({text:d.textContent,wordLines:word(d),w:d.clientWidth,h:d.clientHeight})),bodyWidth:document.documentElement.scrollWidth,viewport:innerWidth};
+ });
+ console.log("CPU_FACT_APERTURE",JSON.stringify({width,scale,dir,geometry}));
+ assert.ok(geometry.bodyWidth<=width);
+ assert.ok(geometry.heading.every(h=>h.wordLines===1),JSON.stringify(geometry));
+ // Keyboard traversal reaches both signed disclosures and exact close,
+ // without requesting an additional receipt or changing a permission.
+ const request=detail.getByText("Signed request",{exact:true}),receipt=detail.getByText("Signed receipt",{exact:true}),close=detail.getByRole("button",{name:"Hide details"});
+ await detail.focus();await p.keyboard.press("Tab");assert.ok(await request.evaluate(e=>document.activeElement===e));await p.keyboard.press("Enter");await p.keyboard.press("Tab");assert.ok(await receipt.evaluate(e=>document.activeElement===e));await p.keyboard.press("Enter");await p.keyboard.press("Tab");assert.ok(await close.evaluate(e=>document.activeElement===e));
+ await p.keyboard.press("Enter");assert.ok(await box.getByText("Inspect #41",{exact:true}).evaluate(e=>document.activeElement===e));
+ assert.equal(await detail.textContent(),"");
+ assert.deepEqual(posts,[{op:"assembly",body:{action:"compute_inspect",id:41,batch:team.batch}}]);
+});

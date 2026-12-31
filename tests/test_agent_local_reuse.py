@@ -8,7 +8,7 @@ from unittest import TestCase
 from unittest.mock import patch
 import re
 
-from studio import agent_cloud, agent_discovery, agent_hiring, agent_online, agent_synthesis
+from studio import agent_arrival, agent_cloud, agent_discovery, agent_hiring, agent_online, agent_synthesis
 from studio.agent import Agent
 
 
@@ -19,6 +19,7 @@ class ManagedAudience(TestCase):
         parent=Agent.create(fleet.slot("parent"),"Synthetic coordinator")
         origin="https://synthetic.invalid"
         with parent.store(write=True) as db:
+            agent_arrival.seed(db)
             db.execute("""UPDATE arrival_link SET workspace=?,reference=?,serial=10,id=1,
                 state='placed',origin=?,member='parent'""",("a"*64,"b"*32,origin))
         cfg=agent_hiring.Settings(parent="parent",origin=origin,max_agents=99,

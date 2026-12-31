@@ -2096,7 +2096,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
   function updateSide(list){
     discussion.update(list);
     if(panel==="work")work.refresh();
-    if(panel==="shared"&&Date.now()-mediaRefresh>12000){mediaRefresh=Date.now();gallery.refresh();}
+    if(panel==="shared"&&Date.now()-mediaRefresh>12000&&gallery.refresh(true))mediaRefresh=Date.now();
   }
   function hide(temporary=false){
     clearStanding();

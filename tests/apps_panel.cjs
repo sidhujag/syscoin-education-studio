@@ -3234,6 +3234,39 @@ for(const [width,dir] of [[320,"rtl"],[1180,"ltr"]])test("Inline live polls pres
 
 // Independent private runs may finish with the same tool, summary and minute.
 // Retain the exact chosen receipt while using compact unique references.
+for(const width of [320,1180])test("Private results · selected receipt stays visible after a lost read and during retry "+width,async t=>{
+ const p=await mount(t,width,680);
+ const ids=["11111111-1111-4111-8111-111111111111","22222222-2222-4222-8222-222211111111"];
+ await p.evaluate(keys=>{
+   for(const [i,key] of keys.entries())fx.records.set(key,{app:fx.app.id,revision:fx.app.revision,tool:fx.tool.name,
+     version:fx.tool.version,request_id:key,state:"succeeded",summary:"Saved result",updated:1800000000,
+     present:true,data:{observation:"Saved detail "+i}});
+   fx.lost="receipt";fx.open();
+ },ids);
+ await click(p,"My results");
+ const selected=p.locator('.ap-row[data-return-key="'+ids[1]+'"]'),label="Receipt #"+ids[1];
+ await selected.press("Enter");
+ const detail=p.locator(".ap-scroll"),retry=byName(p,"Try again");
+ await retry.waitFor();
+ const marker=detail.locator(".ap-receipt-key");
+ assert.deepEqual(await marker.allTextContents(),[label]);
+ assert.equal(await detail.getByText(/Saved detail/).count(),0);
+ await p.evaluate(()=>{
+   fx.hook=d=>d.action==="receipt"?new Promise(resolve=>{
+     fx.resume=()=>resolve({item:fx.records.get(d.request_id)});
+   }):null;
+ });
+ await retry.press("Enter");await p.waitForFunction(()=>!!fx.resume);
+ assert.deepEqual(await marker.allTextContents(),[label]);
+ await p.evaluate(()=>fx.resume());
+ await detail.getByText("Saved detail 1",{exact:true}).waitFor();
+ assert.deepEqual(await marker.allTextContents(),[label]);
+ await byName(p,"Back").press("Enter");await selected.waitFor();
+ assert.ok(await selected.evaluate(el=>el===document.activeElement));
+ assert.deepEqual((await calls(p,"receipt")).map(d=>d.request_id),[ids[1],ids[1]]);
+ assert.deepEqual(await calls(p,"call"),[]);
+});
+
 for(const width of [320,1180])test("Private results · exact matching receipt identities "+width,async t=>{
  const p=await mount(t,width,680),ids=["11111111-1111-4111-8111-111111111111","22222222-2222-4222-8222-222211111111","33333333-3333-4333-8333-333333333333","44444444-4444-4444-8444-444444444444"];
  await p.evaluate(ids=>{

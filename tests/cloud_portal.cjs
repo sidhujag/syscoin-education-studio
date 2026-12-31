@@ -59364,3 +59364,174 @@ for(const [width,height,scale] of [[320,340,2],[1180,340,2],[1180,240,3]])for(co
  if(["wheel","wheel return"].includes(mode))assert.equal(after.y,chosen.y,JSON.stringify({chosen,after}));else if(mode!=="newer")assert.ok(after.full&&after.hit,JSON.stringify(after));
  assert.equal(await report.inputValue(),"study-A");assert.equal(reads.filter(x=>x==="learning").length,count);assert.deepEqual(posts,[]);
 });
+
+// Recent confirmation can expire while an unsaved Learning or permission
+// field owns the keyboard. Keep its exact draft and retire only that visible
+// reader; a new focus or deliberately parked old field keeps its position.
+for(const view of ["settings","activity"])for(const [width,mode] of [[320,"owned"],[1180,"owned"],[320,"newer"],[320,"offscreen"],[1180,"wheel"]])
+test("Learning recent confirmation · "+view+" "+mode+" at "+width,async t=>{
+ const {p,inspect,posts,reads}=await learningPage(t,width,view,()=>{},{wheel:mode==="wheel"});await p.setViewportSize({width,height:340});
+ const box=view==="settings"?"permissions":"experiments";
+ if(view==="settings"){await inspect("New permission");await selectGrantMember(p,"eng");}
+ else{await inspect("Faster first transfer");await inspect("Stop experiment");}
+ const field=view==="settings"?p.locator('#service-permission [name="evidence"]'):p.locator('#experiments [data-study-id="7"]').getByRole("textbox",{name:"Reason for stopping",exact:true}),link=p.locator("#"+box+' a:has-text("Confirm with Google")');
+ await field.fill("Keep this unsaved exact draft");await field.focus();
+ await field.evaluate(el=>{el.setSelectionRange(3,10,"backward");el.scrollIntoView({block:"center",behavior:"instant"});});
+ const sample=()=>p.evaluate(async id=>{const {elementPlacement}=await import("/ui.js"),active=document.activeElement,link=document.querySelector("#"+id+' a[href*="confirm=1"]'),r=active.getBoundingClientRect();
+  // A wrapped inline link's union midpoint can land between its lines.
+  // Require each actual positive fragment to hit the same focused link.
+  const rects=active===link?[...active.getClientRects()]:[r];
+  const hit=rects.length>0&&rects.every(b=>b.width>0&&b.height>0&&active.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)));
+  return {tag:active.tagName,name:active.name||active.textContent.slice(0,60),full:elementPlacement(active)?.full,hit,y:scrollY,linkFull:elementPlacement(link)?.full,linkFocus:link===active};},box);
+ const before=await sample();assert.ok(before.tag==="INPUT"&&before.full&&before.hit,JSON.stringify(before));
+ const neutral=p.locator("#"+box+">summary");
+ if(mode==="newer")await neutral.focus();
+ if(mode==="offscreen"){
+  await p.evaluate(()=>scrollTo({top:0,behavior:"instant"}));assert.ok(await field.evaluate(el=>el===document.activeElement));
+  assert.equal((await sample()).full,false);
+ }
+ if(mode==="wheel"){
+  await p.mouse.move(5,170);await p.mouse.wheel(0,-12);
+  await p.waitForFunction(y=>scrollY===y-12,before.y);await p.waitForTimeout(160);
+  const moved=await sample();assert.ok(moved.tag==="INPUT"&&moved.full&&moved.hit,JSON.stringify(moved));
+ }
+ const chosen=await sample(),count=reads.filter(x=>x==="learning").length;
+ await p.clock.fastForward(302000);await link.waitFor();await p.waitForFunction(id=>document.querySelector("#"+id+" form>fieldset").disabled,box);
+ const after=await sample();console.log("LEARNING_EXPIRY_FOCUS",JSON.stringify({view,width,mode,before,chosen,after}));
+ assert.equal(await field.inputValue(),"Keep this unsaved exact draft");assert.deepEqual(await field.evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection]),[3,10,"backward"]);
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(x=>x==="learning").length,count);
+ if(mode==="owned")assert.ok(after.linkFocus&&after.linkFull&&after.hit,JSON.stringify(after));
+ else if(mode==="newer")assert.ok(await neutral.evaluate(el=>el===document.activeElement),JSON.stringify(after));
+ else {
+  assert.equal(after.linkFocus,false);
+  assert.equal(after.linkFull,false,"Do not yank a deliberately parked reader to confirmation");
+ }
+});
+
+// Fieldsets disable editing controls, not their nested readable disclosures.
+// A current invoice reader must not be mistaken for a retired draft control.
+for(const [width,height,scale] of [[320,340,1],[1180,340,1],[320,340,2],[1180,240,3]])
+test("Learning recent confirmation · readable invoice disclosure at "+[width,height,scale].join(" "),async t=>{
+ const {p,inspect,posts,reads}=await learningPage(t,width,"activity");await p.setViewportSize({width,height});
+ await inspect("Faster first transfer");await inspect("Add observation");
+ const form=p.locator('#experiments [data-study-id="7"] form:has([name=numerator])'),reader=form.locator("summary").filter({hasText:"Shared invoice or allocation"}),
+   field=form.locator("[name=source_ref]"),link=p.locator('#experiments a:has-text("Confirm with Google")');
+ await field.fill("Keep this synthetic reference");await field.focus();
+ await reader.evaluate((el,scale)=>{const base=parseFloat(getComputedStyle(el).fontSize);el.style.setProperty("font-size",base*scale+"px","important");el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});},scale);
+ const state=()=>reader.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();return {focus:el===document.activeElement,full:elementPlacement(el)?.full,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),disabled:el.matches(":disabled"),open:el.parentElement.open,y:scrollY};});
+ const before=await state();assert.ok(before.focus&&before.full&&before.hit&&!before.disabled,JSON.stringify(before));
+ const count=reads.filter(x=>x==="learning").length;
+ await p.clock.fastForward(302000);await link.waitFor();assert.ok(await field.isDisabled());
+ const after=await state();console.log("LEARNING_EXPIRY_STILL_READABLE",JSON.stringify({width,height,scale,before,after}));
+ assert.ok(after.focus&&!after.disabled&&after.open===before.open,JSON.stringify(after));
+ assert.equal(await field.inputValue(),"Keep this synthetic reference");
+ // Native disclosure activation still works while editing remains retired.
+ await p.keyboard.press("Enter");assert.equal((await state()).open,!before.open);
+ assert.ok((await state()).focus);assert.ok(await field.isDisabled());
+ assert.equal(reads.filter(x=>x==="learning").length,count);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["stationary","parked","parked without native anchoring","parked recovery","parked repeated","newer"])test("Pass59 Community · passive form field reading "+width+" "+mode,async t=>{
+ const {p,open,user,handlers,posts,reads}=await portal(t,{role:"viewer",width,wheel:true});user.community=true;
+ const id=i=>"00000000000040008000"+i.toString(16).padStart(12,"0");
+ const project=(i,member=false)=>{
+   const start=now-(i<100?1000+i*10:100+(i-100)*10);
+   return {id:id(i),label:"Generic feedback project "+i,brief:"Review ordinary workflow feedback.",kind:"general",start,initial_end:start+604800,end:start+1209600,
+     members:[{id:i+5,revision:1,state:member?"active":"invited",credit:"",first_action:null,returned:null,posts:[]}]};
+ };
+ let projects=Array.from({length:16},(_,i)=>project(i,i===4));
+ const fresh=()=>({owner:false,can_invite:false,now,projects});handlers.community=fresh;
+ await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),summary=panel.locator('[data-project="'+id(4)+'"] > summary'),field=panel.locator('[data-project="'+id(4)+'"] [data-key="post-9"] [name="body"]'),outside=p.locator("#logout");
+ await summary.press("Enter");await field.fill("Keep this private draft");await field.focus();
+ await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ await field.evaluate(e=>{e.setSelectionRange(2,8,"backward");e.scrollIntoView({block:"center",behavior:"instant"});});
+ const state=locator=>locator.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),x=elementPlacement(e),r=e.getBoundingClientRect();return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:x?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,y:scrollY};});
+ const initial=await state(field);assert.ok(initial.focus&&initial.keyboard&&initial.full&&initial.hit,JSON.stringify(initial));
+ if(mode.startsWith("parked")){
+  if(mode.endsWith("native anchoring")||mode.startsWith("parked re"))await p.evaluate(()=>{document.documentElement.style.overflowAnchor="none";});
+  await p.evaluate(()=>{window.fieldWheel=false;window.fieldEnd=false;document.addEventListener("wheel",e=>{if(e.isTrusted)window.fieldWheel=true;},{once:true,passive:true});function end(){if(window.fieldWheel){window.fieldEnd=true;document.removeEventListener("scrollend",end);}}document.addEventListener("scrollend",end);});
+  await p.mouse.move(6,160);await p.mouse.wheel(0,500);await p.waitForFunction(()=>window.fieldEnd);
+  const parked=await state(field);assert.ok(parked.focus&&!parked.full&&!parked.hit&&parked.y>initial.y,JSON.stringify(parked));
+ }
+ if(mode==="newer"){await outside.focus();assert.ok((await state(outside)).focus);}
+ const before=await state(mode==="newer"?outside:field),count=reads.filter(op=>op==="community").length;
+ let marker=mode.startsWith("parked")?await panel.evaluate((el,focusedProject)=>{
+   for(const s of el.querySelectorAll(":scope > [data-project] > summary")){
+    if(s.parentElement.dataset.project===focusedProject)continue;
+    const r=s.getBoundingClientRect();if(r.top>=0&&r.bottom<=innerHeight&&s.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))return {id:s.parentElement.dataset.project,top:r.top,text:s.textContent};
+   }
+ },id(4)):null;
+ if(mode.startsWith("parked"))assert.ok(marker,JSON.stringify(before));
+ if(mode==="parked repeated"){
+  const baseProjects=projects,extra=Array.from({length:8},(_,i)=>project(100+i));
+  const markerState=()=>panel.locator('[data-project="'+marker.id+'"] > summary').evaluate(el=>{const r=el.getBoundingClientRect();return {id:el.parentElement.dataset.project,top:r.top,text:el.textContent,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  const verify=async(phase,cycle)=>{
+   await p.clock.runFor(60);
+   const current=await state(field),landmark=await markerState();
+   console.log("COMMUNITY_FIELD_REPEAT",JSON.stringify({width,phase,cycle,marker,landmark,current}));
+   assert.ok(current.focus&&!current.full&&!current.hit&&landmark.hit&&landmark.text===marker.text&&Math.abs(landmark.top-marker.top)<=1,JSON.stringify({phase,cycle,current,marker,landmark}));
+   assert.equal(await field.inputValue(),"Keep this private draft");
+   assert.deepEqual(await field.evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection]),[2,8,"backward"]);
+  };
+  const wheel=async(delta)=>{
+   const previous=await p.evaluate(()=>scrollY);
+   await p.evaluate(()=>{window.fieldWheel=false;window.fieldEnd=false;document.addEventListener("wheel",e=>{if(e.isTrusted)window.fieldWheel=true;},{once:true,passive:true});function end(){if(window.fieldWheel){window.fieldEnd=true;document.removeEventListener("scrollend",end);}}document.addEventListener("scrollend",end);});
+   await p.mouse.move(6,160);await p.mouse.wheel(0,delta);await p.waitForFunction(()=>window.fieldEnd);
+   const current=await p.evaluate(()=>scrollY);assert.ok(Math.sign(current-previous)===Math.sign(delta),JSON.stringify({previous,current,delta}));
+   return current;
+  };
+  for(let cycle=0;cycle<8;cycle++){
+   if(cycle===4){
+    // A genuine away-and-return movement starts a new reading sample even
+    // when the final integral scroll offset equals the previous one.
+    const origin=await p.evaluate(()=>scrollY);await wheel(12);const returned=await wheel(-12);
+    assert.equal(returned,origin);marker=await markerState();assert.ok(marker.hit);await verify("rebound",cycle);
+   }
+   const started=Promise.withResolvers(),response=Promise.withResolvers();
+   handlers.community=()=>{started.resolve();return response.promise;};
+   const failure=p.clock.fastForward(23000);await started.promise;
+   response.resolve({status:503,error:"Synthetic project refresh unavailable."});await failure;
+   await panel.getByText("Could not refresh projects. Try again.",{exact:true}).waitFor();await verify("failure",cycle);
+   projects=cycle%2?baseProjects:[...extra,...baseProjects];handlers.community=fresh;
+   await p.clock.fastForward(23000);
+   await panel.locator('[data-project="'+id(100)+'"] > summary').waitFor({state:cycle%2?"detached":"visible"});
+   await panel.getByText("Could not refresh projects. Try again.",{exact:true}).waitFor({state:"detached"});
+   await verify("recovery",cycle);
+  }
+  // A deliberate return to the editor followed by actual typing ends the
+  // parked visit. A later passive read can again reveal its exact field.
+  await wheel(-500);const returned=await state(field);assert.ok(returned.focus&&returned.full&&returned.hit,JSON.stringify(returned));
+  await field.press("End");await p.keyboard.insertText("!");
+  const edited=await field.inputValue();assert.ok(edited.includes("!"));
+  projects=[...extra,...baseProjects];await p.clock.fastForward(23000);await panel.locator('[data-project="'+id(100)+'"] > summary').waitFor();
+  const editing=await state(field);assert.ok(editing.focus&&editing.full&&editing.hit,JSON.stringify(editing));assert.equal(await field.inputValue(),edited);
+  assert.equal(reads.filter(op=>op==="community").length,count+17);assert.deepEqual(posts,[]);return;
+ }
+ if(mode==="parked recovery"){
+  const started=Promise.withResolvers(),response=Promise.withResolvers();
+  handlers.community=()=>{started.resolve();return response.promise;};
+  const failure=p.clock.fastForward(23000);await started.promise;
+  assert.ok((await state(field)).focus);
+  response.resolve({status:503,error:"Synthetic project refresh unavailable."});await failure;
+  await panel.getByText("Could not refresh projects. Try again.",{exact:true}).waitFor();
+  const failed=await state(field),failedMarker=await panel.locator('[data-project="'+marker.id+'"] > summary').evaluate(el=>{const r=el.getBoundingClientRect();return {top:r.top,text:el.textContent,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  console.log("COMMUNITY_FORM_PASSIVE_FAILURE",JSON.stringify({width,before,failed,marker,failedMarker}));
+  assert.ok(failed.focus&&!failed.full&&!failed.hit&&failedMarker.hit&&failedMarker.text===marker.text&&Math.abs(failedMarker.top-marker.top)<=1,JSON.stringify({failed,marker,failedMarker}));
+  assert.deepEqual(await field.evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection]),[2,8,"backward"]);
+  handlers.community=fresh;
+ }
+ projects=[...Array.from({length:8},(_,i)=>project(100+i)),...projects];
+ await p.clock.fastForward(23000);await panel.locator('[data-project="'+id(100)+'"] > summary').waitFor();
+ await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+ assert.equal(await panel.getByText("Could not refresh projects. Try again.",{exact:true}).count(),0);
+ const after=await state(mode==="newer"?outside:field);
+ const afterMarker=marker?await panel.locator('[data-project="'+marker.id+'"] > summary').evaluate(el=>{const r=el.getBoundingClientRect();return {top:r.top,text:el.textContent,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};}):null;
+ console.log("COMMUNITY_FORM_PASSIVE_FIELD",JSON.stringify({width,mode,initial,before,after,marker,afterMarker}));
+ assert.equal(await field.inputValue(),"Keep this private draft");
+ if(mode!=="newer")assert.deepEqual(await field.evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection]),[2,8,"backward"]);
+ assert.ok(after.focus,JSON.stringify(after));
+ if(mode==="stationary"||mode==="newer")assert.ok(after.full&&after.hit,JSON.stringify(after));
+ else assert.ok(!after.full&&!after.hit&&afterMarker.hit&&afterMarker.text===marker.text&&Math.abs(afterMarker.top-marker.top)<=1,JSON.stringify({before,after,marker,afterMarker}));
+ assert.equal(reads.filter(op=>op==="community").length,count+(mode==="parked recovery"?2:1));assert.deepEqual(posts,[]);
+});

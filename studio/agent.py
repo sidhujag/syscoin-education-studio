@@ -403,6 +403,7 @@ class Agent:
                 raise ValueError("Run this goal to recover the receipt before replanning.")
             arguments = (encode(json.loads(row["arguments"])["input"])
                          if row["phase"] == "learn" else row["arguments"])
+            tool = plain(tool, 300)
             from . import agent_discovery
             if typed:
                 choices = agent_discovery.ranked(db, self.actor, dict(row, phase="plan", tool=tool),
@@ -430,7 +431,7 @@ class Agent:
             # summary selection. Its exact observation/receipt checks above
             # still apply, and a timed lease remains ineligible.
             db.execute("""UPDATE goals SET tool=?,arguments=?,step=?,state='ready',phase='plan',
-                          reason='',lease='' WHERE id=?""", (plain(tool, 300), arguments, step+1, goal))
+                          reason='',lease='' WHERE id=?""", (tool, arguments, step+1, goal))
             agent_discovery.reselect(db, self, goal, contacts=contacts)
             from . import agent_relay
             agent_relay.clear_policy(db, goal)

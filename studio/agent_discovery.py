@@ -385,7 +385,11 @@ def bind_input(row, card, record, scope):
 def ranked(db, actor, row, value, *, choosing=False, scope=None):
     """Show compatible methods from the agent's own inventory."""
     learning = row["phase"] == "learn"
-    local = agent_tools.discover(db, actor, row["objective"] if learning else "")
+    selector = None if row["tool"] in ("", "auto") else row["tool"]
+    # The existing compatibility filter still checks each selected card.
+    # Unrelated active versions cannot affect own-method ranking.
+    local = agent_tools.discover(db, actor, row["objective"] if learning else "",
+                                 own_only=True,selector=selector)
     cards = [card for card in local if card["author"] == actor]
     return rank(cards, row, value, db=db, choosing=choosing, scope=scope)
 

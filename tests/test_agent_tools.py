@@ -134,6 +134,99 @@ class Registry(TestCase):
         tools.approve(self.db, "checker", key, version, now=NOW, reason="Unseen outputs matched.")
         return key, version
 
+    def test_own_ranked_exact_selector_verifies_only_eligible_current_methods(self):
+        from studio import agent_discovery as discovery
+        db=self.db
+        sample=dict(input="sample",output="sample")
+        extra=dict(input="additional",output="additional")
+        def author(actor,name,operation,tests=None):
+            proposal=dict(copy_tool(),name=name,purpose="Copy the sample.",
+                          tests=[sample] if tests is None else tests)
+            receipt=tools.author(db,actor,proposal,objective="inspection",request_id=operation,now=NOW)
+            self.assertTrue(receipt["ok"],receipt)
+            return receipt
+        target=author("maker","echo","exact-own")
+        # An author's tool name can be another current tool's opaque ID.
+        collision=author("maker",target["id"],"exact-collision")
+        foreign=author("peer","echo","exact-foreign")
+        tools.submit(db,"peer",foreign["id"],foreign["version"],reviewer="checker",now=NOW)
+        review=tools.evaluate(db,"checker",foreign["id"],foreign["version"],
+            [dict(input="fresh one",output="fresh one"),dict(input="fresh two",output="fresh two")],
+            **self.request("exact-review"))
+        self.assertTrue(review["ok"],review)
+        tools.approve(db,"checker",foreign["id"],foreign["version"],now=NOW,reason="Unseen input matched.")
+        for i in range(6):
+            author("maker",f"unrelated-{i}",f"exact-unrelated-{i}")
+        damaged=author("maker","damaged","exact-damaged")
+        retired=author("maker","retired","exact-retired")
+        tools.withdraw(db,"maker",retired["id"],retired["version"],now=NOW,reason="Withdrawn.")
+        db.execute("UPDATE agent_tool_versions SET digest='damaged' WHERE tool=?",(damaged["id"],))
+        public=tools.discover(db,"maker",shared_only=True)
+        self.assertEqual([c["id"] for c in public],[foreign["id"]])
+
+        def row(tool,phase="plan",goal="echo"):
+            return dict(id="exact-goal",objective=goal,tool=tool,phase=phase,step=0,brief="sample")
+        def broad(r,*,choosing=False,value="sample"):
+            query=r["objective"] if r["phase"]=="learn" else ""
+            cards=[c for c in tools.discover(db,"maker",query) if c["author"]=="maker"]
+            return discovery.rank(cards,r,value,db=db,choosing=choosing)
+        def actual(r,*,choosing=False,value="sample"):
+            return discovery.ranked(db,"maker",r,value,choosing=choosing)
+
+        with patch.object(wasm,"run",side_effect=AssertionError("Discovery cannot execute a guest.")):
+            expected=broad(row("echo"))
+            with patch.object(tools,"_checked_version",wraps=tools._checked_version) as verification:
+                found=actual(row("echo"))
+            self.assertEqual(found,expected)
+            self.assertEqual([card["id"] for _,card in found],[target["id"]])
+            old_pin=discovery.pin(found[0][1])
+            self.assertEqual(verification.call_count,1,"Exact own selector verified unrelated active methods")
+            for selector,ids,count in ((target["id"],{target["id"],collision["id"]},2),
+                    (collision["id"],{collision["id"]},1),
+                    ("unknown",set(),0),("ECHO",set(),0),
+                    (foreign["id"],set(),0),("damaged",set(),1),("retired",set(),0)):
+                r=row(selector)
+                expected=broad(r)
+                with patch.object(tools,"_checked_version",wraps=tools._checked_version) as verification:
+                    found=actual(r)
+                self.assertEqual(found,expected)
+                self.assertEqual({c["id"] for _,c in found},ids)
+                self.assertEqual(verification.call_count,count)
+            for selector in ("","auto","echo",target["id"]):
+                for choosing in (True,False):
+                    for phase,goal in (("plan","echo"),("learn","sample")):
+                        r=row(selector,phase,goal)
+                        self.assertEqual(actual(r,choosing=choosing),broad(r,choosing=choosing))
+            self.assertEqual(tools.discover(db,"maker",shared_only=True),public)
+
+        replacement=author("maker","echo","exact-revision",[sample,extra])
+        self.assertEqual(replacement["id"],target["id"])
+        self.assertGreater(replacement["version"],target["version"])
+        current=actual(row("echo"))
+        self.assertEqual(current,broad(row("echo")))
+        self.assertEqual(current[0][1]["version"],replacement["version"])
+        self.assertFalse(discovery.same_operation(current[0][1],old_pin))
+        failed=tools.author(db,"maker",dict(copy_tool(),tests=[dict(input="sample",output="wrong")]),
+                           **self.request("exact-failed-replacement"))
+        self.assertFalse(failed["ok"])
+        self.assertEqual(actual(row("echo")),current)
+
+        approved,v1=self.approved("exact-own-approved")
+        revised=[dict(t,input="static:"+t["input"].replace("one|","").replace("two!","")) for t in TRAIN]
+        _,v2=self.candidate("exact-rejected",revised)
+        tools.submit(db,"maker",approved,v2,reviewer="checker",now=NOW)
+        reject=tools.evaluate(db,"checker",approved,v2,
+            [dict(t,input="live:"+t["input"]) for t in BLIND],**self.request("exact-rejected-review"))
+        self.assertFalse(reject["ok"])
+        check=row("fixture",goal="fixture")
+        got=actual(check,choosing=True,value=TRAIN[0]["input"])
+        self.assertEqual(got,broad(check,choosing=True,value=TRAIN[0]["input"]))
+        self.assertEqual([(c["id"],c["version"]) for _,c in got],[(approved,v1)])
+        self.assertIn(foreign["id"],{c["id"] for c in tools.discover(db,"maker",shared_only=True)})
+        db.execute("DELETE FROM agent_tool_runs WHERE tool=? AND phase='review'",(foreign["id"],))
+        self.assertNotIn(foreign["id"],{c["id"] for c in tools.discover(db,"maker",shared_only=True)})
+        self.assertEqual(actual(row("echo")),current)
+
     def test_personal_inventory_reuses_the_selected_version_rows(self):
         ids = []
         for i in range(6):

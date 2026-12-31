@@ -71,6 +71,15 @@ class TypedReplan:
         self.assertEqual(self.cold().run()["state"], "idle")
         self.finish(goal, good, saved)
 
+    def test_invalid_selector_keeps_the_failed_typed_value_available_for_replan(self):
+        goal, good, _, saved = self.failed()
+        for selector in (["missing"], {"name": "missing"}, 1, None, b"missing"):
+            with self.subTest(selector=selector), self.assertRaises(ValueError):
+                self.cold().replan(goal, tool=selector)
+            self.assertEqual(self.proof(goal), saved)
+        self.http.request.assert_called_once()
+        self.finish(goal, good, saved)
+
     def test_failed_revision_can_replan_the_still_active_parent(self):
         goal, good, _, saved = self.failed(revise=True)
         self.finish(goal, good, saved)

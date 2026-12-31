@@ -246,6 +246,32 @@ class EndedObserver(IsolatedAsyncioTestCase):
                     self.assertLessEqual(current_ops,rows[0][1]+500)
                     self.assertLessEqual(expired_ops,rows[0][2]+500)
 
+    async def test_base_package_can_reopen_store_with_open_and_settled_live_receipts(self):
+        from tests.test_agent_base_context import base_actor_run
+        # A previous SDK-enabled actor can keep the local receipt while its
+        # ordinary base package is opened without the optional signing SDK.
+        self.grant.settle({"seconds":1},final=True)
+        self.grant.end_observer("s1",closed=True)
+        self.agent.memory(enabled=False)
+        cfg=self.grant._cfg
+        record=dict(self.grant._record,ticket="n"*32,nonce="b"*64,
+                    expires=int(time.time())+300)
+        with patch.object(agent_hiring,"_parent"):
+            call=agent_live.reserve(SimpleNamespace(slot=lambda name:self.agent.path),cfg,record,
+                                    binding=(cfg.parent,client_stream.snapshot(self.agent)))
+        call.dispatch()
+        call.settle({"session_id":"s2"},final=False)
+        self.assertTrue(call.current())
+        for state in ("open","ended"):
+            with self.agent.store() as db:
+                self.assertEqual(db.execute("SELECT state FROM agent_live_calls WHERE ticket=?",(call.ticket,)).fetchone()[0],state)
+            result=base_actor_run(self.agent.path)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertIn("BASE_ONLY_STATUS",result.stdout)
+            if state=="open":
+                self.assertTrue(call.current())
+                call.settle({"seconds":1},final=True)
+
     async def test_ordinary(self):
         await self.finish(lambda reply:None,[10],closed=True)
 

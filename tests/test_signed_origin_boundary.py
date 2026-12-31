@@ -77,7 +77,7 @@ class OriginBoundary(TestCase):
             if self.states[ref]!="placed":
                 raise ValueError("Current placement refused.")
             if action=="poll":
-                result=dict(enabled=True,busy=False,contacts=[],messages=[
+                result=dict(enabled=True,contacts=[],messages=[
                     dict(id=10,source=self.mail_source,kind="message",sender="owner",subject="Review",
                          body=BODY,can_reply=True),
                     dict(id=11,source="b"*64,kind="group",sender="owner",subject="Release",

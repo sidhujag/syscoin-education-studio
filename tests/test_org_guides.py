@@ -47,7 +47,7 @@ class Guides(TestCase):
             self.assertFalse(self.search(db,"unrelated topic").get("guides"))
             self.assertFalse(self.search(db,"@team").get("guides"))
             self.assertFalse(db.table_exists("org_skills"))
-            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)
+            self.assertFalse(db.table_exists("org_turns"))
 
     def test_coordinator_guide_needs_explicit_sharing_for_other_teams(self):
         with store.database(self.f.path,write=True) as db:

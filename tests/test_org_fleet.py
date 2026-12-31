@@ -184,7 +184,7 @@ class Incidents(TestCase):
         with store.database(self.path) as db:
             self.assertEqual(db.execute("SELECT resolved_at FROM org_events WHERE id=%s",
                                         (original["id"],)).fetchone()[0],NOW+32)
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE body='Still down.'").fetchone())
 
     def test_partial_metrics_and_prior_revision_cannot_clear(self):

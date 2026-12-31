@@ -97,7 +97,7 @@ class CalendarGuests(TestCase):
             self.assertFalse(org_invited.mailboxes(db))
             self.assertFalse(org_invited.offers(db, OWNER, t.now))
             self.assertFalse(db.execute("SELECT * FROM org_accounts").fetchall())
-            self.assertFalse(db.execute("SELECT * FROM org_turns").fetchall())
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertFalse(store.settings(db)["enabled"])
             shared=stored_text(db).encode()
             for value in (mail.ADDRESS,code):

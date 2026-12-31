@@ -142,13 +142,6 @@ class Semantic(TestCase):
         self.assertRaises(ValueError, self.f.read, self.bob, owner, lookup)
         self.index.query.assert_not_called()
 
-    def test_busy_member_never_encodes(self):
-        with self.p.db() as db:
-            db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-                VALUES(%s,0,%s,%s,'local','preparing')""", (self.f.b, self.p.now, self.p.now+60))
-        self.assertRaises(ValueError, self.page)
-        self.index.query.assert_not_called()
-
     def test_access_changed_while_encoding_is_rechecked_before_the_result(self):
         def pause(query):
             self.p.share(False)

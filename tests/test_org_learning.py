@@ -343,7 +343,7 @@ class Learning(TestCase):
         kept=self.call(verified,"decide",**LEARN)
         self.assertEqual((kept["status"],kept["shared"]),("kept",True))
         self.assertEqual(studies.lessons(self.db,self.now)[0]["lesson"],LEARN["lesson"])
-        for table in ("org_notes","org_milestones","org_events","org_turns"):
+        for table in ("org_notes","org_milestones","org_events"):
             self.assertEqual(self.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0],0)
 
     def test_all_42_members_can_initiate_and_only_authorized_role_can_start(self):

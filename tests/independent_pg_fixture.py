@@ -51,7 +51,7 @@ class IndependentService(TestCase):
         self.members={k:a.status()["member"] for k,a in self.agents.items()}
         self.assertEqual(self.members["coordinator"],"coordinator")
         with org_store.database(self.owner.swarm.db_path) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
 
     def transport(self,packet):
         return cloud_assembly.exchange(self.owner,packet)

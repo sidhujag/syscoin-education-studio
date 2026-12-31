@@ -63,7 +63,7 @@ class IndependentMail(TestCase):
 
     def history(self, thread=None):
         with self.p.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             return org_chat.history(db,self.p.now,thread or "dm:"+self.member)["items"]
 
     def runs(self):

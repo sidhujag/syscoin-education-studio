@@ -115,8 +115,8 @@ class SharedWork(TestCase):
 
     def no_hosted(self):
         with self.db() as db:
-            self.assertFalse(store.settings(db)["enabled"] or store.settings(db)["budget"])
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(store.settings(db)["enabled"])
+            self.assertFalse(db.table_exists("org_turns"))
 
     def test_free_opening_preserves_existing_roster_history_and_work(self):
         self.placed()
@@ -131,8 +131,7 @@ class SharedWork(TestCase):
             with self.db() as db:
                 statements=("SELECT * FROM org_members ORDER BY ordinal",
                             "SELECT id,focus,outlook,review_at,last_at,turns,last_change,tool FROM org_minds ORDER BY id",
-                            "SELECT * FROM org_work ORDER BY id",
-                            "SELECT * FROM org_turns ORDER BY id")
+                            "SELECT * FROM org_work ORDER BY id")
                 return [list(map(tuple,db.execute(sql))) for sql in statements]
         before=retained()
         original=self.api()["batch"]
@@ -340,7 +339,7 @@ class SharedWork(TestCase):
             self.assertEqual(still_saved["goal"], goal)
             with team.db() as db:
                 self.assertEqual(store.settings(db)["goal"], goal)
-                self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+                self.assertFalse(db.table_exists("org_turns"))
             ascii_goal = "A" * 1200
             self.assertEqual(team.share(True, ascii_goal)["access"]["goal"], ascii_goal)
 
@@ -369,7 +368,7 @@ class SharedWork(TestCase):
             self.assertEqual(paused["goal"], feff)
             with team.db() as db:
                 self.assertEqual(store.settings(db)["goal"].encode("utf-8"), feff.encode("utf-8"))
-                self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+                self.assertFalse(db.table_exists("org_turns"))
 
     def test_owner_switches_goals_without_reusing_peer_permissions(self):
         self.placed()

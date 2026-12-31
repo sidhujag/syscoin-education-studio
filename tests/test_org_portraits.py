@@ -45,7 +45,7 @@ class Portraits(TestCase):
         with store.database(self.path) as db:
             self.assertEqual(portraits._agents(db), {**original, second:"p13"})
             self.assertEqual(store.settings(db)["version"], 1)
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
 
     def test_pending_coordinator_is_not_a_person(self):
         pending=self.enterContext(native_workspace())
@@ -127,7 +127,11 @@ class Portal(TestCase):
         after = self.read("snapshot")
         self.assertEqual(after["owner_portrait"], "p10")
         self.assertEqual(after["members"][0]["portrait"], "p16")
-        for field in ("version", "usage", "activity", "enabled"):
+        self.assertNotIn("usage", initial)
+        self.assertNotIn("usage", after)
+        with store.database(self.web.path) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_cost_usage").fetchone())
+        for field in ("version", "activity", "enabled"):
             self.assertEqual(after[field], initial[field])
         self.save("owner", "", "p10")
         self.assertFalse(self.read("snapshot")["owner_portrait"])
@@ -224,7 +228,7 @@ class Signed(TestCase):
         picture(self.staff, team.exchange, choice="p05", previous="p04")
         with team.db() as db:
             self.assertEqual(portraits.current(db, self.member), "p05")
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
 
     def test_signed_lost_response_reopen_and_retired_seat(self):
         from studio.agent import Agent

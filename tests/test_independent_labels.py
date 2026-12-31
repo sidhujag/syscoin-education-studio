@@ -75,7 +75,7 @@ class Coordinator(TestCase):
         self.assertFalse(mail.poll(p.agent,p.send)["result"]["messages"])
         with p.db() as db:
             self.assertFalse(org_store.settings(db)["enabled"])
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         p.service.swarm.org_api_request.assert_not_called()
 
     def team(self):

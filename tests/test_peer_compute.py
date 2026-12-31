@@ -253,7 +253,7 @@ class Queue(TestCase):
             self.assertEqual(result["output"],"[10,4]")
             self.assertEqual(cpu.owner(db,NOW+6)["grants"][0]["used"],1)
             self.assertFalse(db.table_exists("org_compute"))
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
 
     def test_two_signed_operations_compete_for_one_slot_then_reopen_and_replay(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -591,7 +591,7 @@ class Queue(TestCase):
             self.assertEqual(summary["grants"][0]["alert"]["issue"],"Low available memory")
             self.assertFalse(summary["grants"][0]["available"])
             self.assertEqual(cpu.overview(db,"marketing",NOW+26)["grants"],[])
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             sample(db,NOW+27)
             self.assertNotIn("alert",cpu.overview(db,"protocol",NOW+27)["grants"][0])
 

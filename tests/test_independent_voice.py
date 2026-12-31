@@ -327,7 +327,7 @@ class IndependentVoice(TestCase):
         with t.db() as db:
             self.assertEqual(db.execute("SELECT sector FROM org_calls").fetchone()[0],store.member(db,actor)["sector"])
             self.assertFalse(store.settings(db)["enabled"])
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         # The retired hosted admission cannot be reached through the current
         # owner action boundary. Voice's paired route grants no model work.
         self.assertEqual(cloud.Service.owner_action(self.service,"sessions",{},actor).status_code,404)
@@ -358,7 +358,7 @@ class IndependentVoice(TestCase):
         with self.team.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE body='Save it.'").fetchone())
             self.assertFalse(store.settings(db)["enabled"])
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
 
     def test_early_and_late_withdrawal_cannot_revive_a_ticket(self):
         self.consent(True,worker=True,meet=True)
@@ -406,7 +406,7 @@ class IndependentVoice(TestCase):
         self.assertEqual(self.browser()["events"],[])
         self.assertIn(answer,str(self.messages()["items"]))
         with t.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertFalse(db.table_exists("org_spoken"))
 
     def test_withdrawing_during_a_late_transcript_cancels_the_pending_followup(self):

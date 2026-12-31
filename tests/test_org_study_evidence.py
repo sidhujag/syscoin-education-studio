@@ -38,7 +38,7 @@ class Controls(TestCase):
         self.addCleanup(f.doCleanups)
         f.setUp()
         self.db=f.db
-        self.db.execute("UPDATE org_control SET enabled=1,budget=96")
+        self.db.execute("UPDATE org_control SET enabled=1")
 
     def test_disputed_pilot_invalidates_every_later_comparison_before_tick(self):
         from studio import org_study_evidence as pins
@@ -181,7 +181,7 @@ class Succession(TestCase):
         trial.setUp()
         self.f=f=trial.f
         with store.database(f.path,write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1,budget=96")
+            db.execute("UPDATE org_control SET enabled=1")
         control,self.treatment=f.viewers[:6],f.viewers[6:]
         self.control=f.invite(control[0])
         trial.period(control,self.control,resolved=2,returns=1)

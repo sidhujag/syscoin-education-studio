@@ -11,7 +11,7 @@ class ResumeStudy(TestCase):
         self.addCleanup(h.doCleanups)
         h.setUp()
         with store.database(h.path,write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1,budget=96")  # archived state
+            db.execute("UPDATE org_control SET enabled=1")  # archived state
             for table in ("org_study_offers","org_study_turns"):
                 self.assertFalse(db.table_exists(table))
             proposal=learning.with_control(db,h.now,dict(agents.DESIGN,artifact="activity"))
@@ -32,12 +32,12 @@ class ResumeStudy(TestCase):
 
     def test_old_resume_route_cannot_initiate_new_central_work(self):
         h=self.host
-        before=h.rows("SELECT * FROM org_turns")
+        self.assertFalse(h.rows("SELECT 1 WHERE to_regclass('org_turns') IS NOT NULL"))
         version=h.one("SELECT version FROM org_control")[0]
         request=dict(action="resume_turn",request_id="old-resume",turn_id=1,version=version,confirm_spend=True)
         with self.assertRaises(ValueError):
             organization.act(h.swarm,request,now=h.now)
-        self.assertEqual(h.rows("SELECT * FROM org_turns"),before)
+        self.assertFalse(h.rows("SELECT 1 WHERE to_regclass('org_turns') IS NOT NULL"))
         self.assertFalse(h.rows("SELECT 1 FROM org_receipts WHERE request_id='old-resume'"))
 
     def test_exact_historical_review_is_current_after_restart_and_settles_once(self):
@@ -54,7 +54,7 @@ class ResumeStudy(TestCase):
             self.assertEqual([r["actor"] for r in row["reviewers"]],["operations"])
             self.assertEqual((row["status"],row["lead_id"],row["assigned_reviewers"]),("review","rpc",["operations"]))
             self.assertTrue(row["review_complete"])
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
 
     def test_closed_study_never_accepts_old_revision(self):
         h=self.host

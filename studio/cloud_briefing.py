@@ -5,24 +5,6 @@ from itertools import islice
 from . import org_chat, org_decisions, org_operations, org_store
 
 
-def _writing_limits(db,now):
-    """One unresolved length rejection per member, with no model-written text."""
-    if not db.table_exists("org_work_lengths"):
-        return
-    for row in db.execute("""SELECT t.id,t.member_id,t.finished_at,w.field,w.measured,w.maximum
-          FROM org_work_lengths w JOIN org_turns t ON t.id=w.turn
-          JOIN org_members m ON m.id=t.member_id AND m.active=1
-          WHERE t.finished_at>%s AND NOT EXISTS (SELECT 1 FROM org_turns r WHERE r.member_id=t.member_id
-          AND r.id>t.id AND (r.status='completed' OR (r.status='failed' AND r.charged=1)))
-          ORDER BY t.id DESC LIMIT 8""",(now-org_store.DAY,)):
-        excess=row["measured"]-row["maximum"]
-        unit="character" if excess==1 else "characters"
-        title=(f"The {row['field']} exceeds {row['maximum']} characters. "
-               f"Received {row['measured']} characters. Remove {excess} {unit}.")
-        yield dict(id=row["id"],title=title,lead_id=row["member_id"],status="blocked",
-                   category="Turn",updated_at=row["finished_at"])
-
-
 def _projects(db, now, page):
     """Read one exact ordered project page plus its lookahead."""
     size = 60
@@ -39,8 +21,7 @@ def _projects(db, now, page):
 def read(swarm, now=None, *, kind="", page=1, project_page=None):
     now=int(time.time()) if now is None else now
     with org_store.database(swarm.db_path) as db:
-        cards=list(_writing_limits(db,now))
-        cards.extend(org_operations.owner_notices(db))
+        cards=list(org_operations.owner_notices(db))
         decisions,owner_wait=org_decisions.owner_board(db,now)
         cards.extend(decisions)
         projects,more_projects = _projects(db,now,project_page or page)

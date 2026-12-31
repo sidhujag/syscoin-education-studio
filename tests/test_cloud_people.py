@@ -527,7 +527,7 @@ class Channels(TestCase):
                                      (EMAIL.lower(),EMAIL.lower().encode().hex())).fetchone()
                     self.assertFalse(found,table)
             self.assertFalse(db.execute("SELECT 1 FROM org_members WHERE id=%s", (actor,)).fetchone())
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
 
     def test_owner_http_typed_mention_reaches_only_selected_signed_inbox(self):
         self.add()

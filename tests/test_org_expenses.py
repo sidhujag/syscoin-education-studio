@@ -14,7 +14,7 @@ from studio import org_store as store
 from tests import test_cloud_learning as desk
 from tests import test_org_grants as grants, test_org_learning as studies
 from tests.native_pg_fixture import reopen_workspace
-from tests.test_expense_migration import voice_usage
+from tests.test_voice_receipts import voice_usage
 
 NOW=studies.NOW
 

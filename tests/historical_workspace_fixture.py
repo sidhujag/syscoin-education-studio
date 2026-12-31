@@ -23,27 +23,12 @@ def mail(to, body="Please check this example."):
     return {"to": to, "subject": "Example for review", "body": body}
 
 
-def seed_influence(db, actor, turn, at, origin, step, lesson=None, work=None):
-    """Archived explicit attribution, not a runnable hosted decision."""
-    db.execute("""CREATE TABLE IF NOT EXISTS org_influences(
-        turn_id BIGINT PRIMARY KEY REFERENCES org_turns(id),
-        member_id TEXT NOT NULL REFERENCES org_members(id), at BIGINT NOT NULL,
-        origin BIGINT NOT NULL REFERENCES org_notes(id), step TEXT NOT NULL,
-        lesson BIGINT REFERENCES org_notes(id), work BIGINT REFERENCES org_work(id))""")
-    db.execute("CREATE INDEX IF NOT EXISTS org_influence_origin ON org_influences(origin,turn_id DESC)")
-    db.execute("CREATE INDEX IF NOT EXISTS org_influence_member ON org_influences(member_id,turn_id DESC)")
-    db.execute("INSERT INTO org_influences VALUES(%s,%s,%s,%s,%s,%s,%s)",
-               (turn,actor,at,origin,step,lesson,work))
-
-
-
 class History(TestCase):
     def setUp(self):
         self.now = NOW
         self.path = seeded_roster.init(self, now=self.now)
         self.sent = []
         self.request = Mock(side_effect=AssertionError("Historical readers may not dispatch a provider"))
-        self.update("UPDATE org_control SET enabled=0,budget=96")
         self.restart(cold=False)
 
     def restart(self, *, cold=True):
@@ -70,15 +55,7 @@ class History(TestCase):
 
     def stop(self):
         with store.database(self.path, write=True) as db:
-            db.execute("UPDATE org_control SET enabled=0,epoch=epoch+1,stopped_at=%s", (self.now,))
-            store.interrupt(db, self.now)
-
-    def usage(self):
-        with store.database(self.path) as db:
-            # Only the archived receipt count is used by these fixtures.
-            calls,=db.execute("SELECT count(*) FROM org_turns WHERE charged=1 AND sent_at>%s",
-                              (self.now-store.DAY,)).fetchone()
-            return {"calls":calls}
+            db.execute("UPDATE org_control SET enabled=0,epoch=epoch+1")
 
     def owner_action(self, action, **values):
         version = self.one("SELECT version FROM org_control")[0]

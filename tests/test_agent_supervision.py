@@ -115,7 +115,7 @@ class Supervision(TestCase):
         self.assertEqual(self.wake(),"idle")
         self.assertEqual(self.model.call_count,self.status()["calls"])
         with self.p.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertEqual(db.execute("SELECT count(*) FROM org_peer_rulings").fetchone()[0],1)
 
     def test_fresh_incident_once_without_paying_on_every_heartbeat(self):

@@ -1315,5 +1315,5 @@ class IndependentService(TestCase):
         self.assertEqual((receipt["response"], receipt["spent_micros"]), ({"state":"ready"}, 12))
         with f.db() as db:
             self.assertFalse(org_store.settings(db)["enabled"])
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         f.service.swarm.org_api_request.assert_not_called()

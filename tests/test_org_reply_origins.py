@@ -37,7 +37,7 @@ class ReplyOrigins(TestCase):
             with self.assertRaises(ValueError):
                 self.client.reply(event,"Different build.",source=message["source"])
         with self.team.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
 
     def test_peer_check_and_unrelated_owner_question_are_separate(self):
         question=self.lead.post(self.member,"Which build are we testing?",operation="check-1",
@@ -53,4 +53,4 @@ class ReplyOrigins(TestCase):
         self.client.reply(owner,"Release reviewer.",source=messages[owner]["source"])
         with self.team.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_chat_routes WHERE event=%s AND answer IS NOT NULL",(question,)).fetchone()[0],1)
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))

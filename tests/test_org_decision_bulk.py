@@ -64,7 +64,7 @@ class StableOwnerQuestions(TestCase):
         self.assertLessEqual(max(bulk_counts)-min(bulk_counts),2)
         self.assertLessEqual(max(bulk_counts),scalar_counts[0]+2)
         with store.database(self.path) as db:
-            self.assertEqual(db.execute('SELECT count(*) FROM org_turns').fetchone()[0],0)
+            self.assertFalse(db.table_exists("org_turns"))
 
     def test_member_attention_only_projects_that_members_owner_questions(self):
         from studio import cloud_inspection, org_roster

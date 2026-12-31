@@ -140,7 +140,7 @@ class CalendarTags(TestCase):
         self.assertIn("no longer listed",str(changed))
         with t.db() as db:
             self.assertFalse(org_attendance.allowed(db,invite.ticket,t.now))
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         t.service.swarm.org_api_request.assert_not_called()
         t.smtp.assert_not_called()
 
@@ -340,7 +340,7 @@ class CalendarTags(TestCase):
         self.assertEqual(account["recent_changes"][0]["change"],"cancelled")
         self.assertNotIn(tag,str(receipt))
         with self.team.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         self.team.service.swarm.org_api_request.assert_not_called()
 
     def test_signed_revocation_during_calendar_read_withholds_old_snapshot(self):

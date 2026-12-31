@@ -141,7 +141,7 @@ class ChannelStateUpdates(TestCase):
         self.assertEqual(set(f.bob.event_stamps(sorted(events))),events)
         self.assertEqual(f.dan.event_stamps(sorted(events)),{})
         with p.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertFalse(db.execute("""SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema()
                  AND table_name='org_minds' AND column_name='next_at'""").fetchone())
 
@@ -246,7 +246,7 @@ class ChannelStateUpdates(TestCase):
             self.assertFalse(f.bob.chat.get(room)["archived"])
             check(False)
             with store.database(p.path) as db:
-                self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+                self.assertFalse(db.table_exists("org_turns"))
 
 
 class Updates(TestCase):
@@ -346,19 +346,19 @@ class Updates(TestCase):
             db.execute("ROLLBACK TO skip")
             db.execute("RELEASE skip")
             self.message(db,self.b)
-            db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-                VALUES(%s,1,1,2,'offline','working')""",(self.b,))
+            db.execute("""INSERT INTO org_peer_limits(actor,resource,blocked,revision,event)
+                VALUES(%s,'fixture',0,1,1)""",(self.b,))
         self.check("all", {self.b:"all"})
         with store.database(self.ws) as db:
             self.assertFalse(db.table_exists("studio_changes"))
             self.assertFalse(db.table_exists("studio_block"))
             self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE peer_id=%s", (self.c,)).fetchone()[0],0)
         with self.p.db() as db:
-            db.execute("UPDATE org_turns SET deadline=99")
-            db.execute("UPDATE org_turns SET status=status")
+            db.execute("UPDATE org_peer_limits SET revision=revision+1")
+            db.execute("UPDATE org_peer_limits SET blocked=blocked")
         self.check()
         with self.p.db() as db:
-            db.execute("UPDATE org_turns SET status='completed'")
+            db.execute("UPDATE org_peer_limits SET blocked=1")
         self.check("work", {self.b:"work"})
 
     def test_no_hints_when_a_write_or_native_constraint_fails_or_nothing_changed(self):
@@ -1537,7 +1537,7 @@ class PausedContactUpdates(TestCase):
             self.assertIn("poll",[packet["action"] for packet in p.sent])
             self.assertTrue(all(packet["action"] in ("poll","events","presence") for packet in p.sent))
             with store.database(p.path) as db:
-                self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+                self.assertFalse(db.table_exists("org_turns"))
 
     def test_paused_contact_departure_refreshes_chat_without_work(self):
         self._check()

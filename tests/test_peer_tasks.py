@@ -407,7 +407,7 @@ class Tasks(TestCase):
             self.assertIsNone(oracle(dan["actor"]))
         with self.p.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_peer_writes WHERE operation='claim-recovery'").fetchone()[0],1)
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
 
 
     def test_unattributed_cross_team_reports_are_not_claimed_as_one_operator(self):
@@ -428,7 +428,7 @@ class Tasks(TestCase):
         def baseline():
             with self.p.db() as db:
                 return [[tuple(r) for r in db.execute("SELECT * FROM "+table)]
-                        for table in ("org_members","org_control","org_turns","org_milestones")]
+                        for table in ("org_members","org_control","org_milestones")]
         original = baseline()
         self.act(self.ada,"question",body="Which architecture failed?")
         offer = self.act(self.aster,"offer",self.dan,body="Would you cross-check the guide?")
@@ -739,7 +739,7 @@ class Tasks(TestCase):
         self.assertNotIn("expired_reservation",records(self.cam.sync())[self.key])
         with self.p.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_coord_events").fetchone()[0],count)
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         self.cam.claim(self.key,grant=self.cam.sync()["grant"],operation="replace")
         self.assertFalse(hints(self.dan))
         replacement,=hints(self.bob)

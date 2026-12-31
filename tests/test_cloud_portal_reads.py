@@ -25,7 +25,7 @@ class PortalReads(TestCase):
         self.revocations=pg_store.Pool(self.pool.fixture_dsn,schema=schema,shared=True)
         self.addCleanup(self.revocations.close)
         self.session(web.user)
-        self.budget(0)
+        self.version(0)
         self.checkouts=[]
         self.modes=[]
         self.read_modes=[]
@@ -89,9 +89,9 @@ class PortalReads(TestCase):
                     VALUES(%s,%s,%s,%s,%s)""",(cloud_identity._key(portal.TOKEN),self.auth._scope,address,
                     user.expires_at,user.fresh_until))
 
-    def budget(self,value):
+    def version(self,value):
         with org_store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_control SET budget=%s",(value,))
+            db.execute("UPDATE org_control SET version=%s",(value,))
 
     def get(self,op,**query):
         return self.web.client.get("/api/studio",params=dict(op=op,**query),headers=self.web.http)
@@ -99,7 +99,7 @@ class PortalReads(TestCase):
     def snapshot(self):
         result=self.service.handle("snapshot",{},portal.TOKEN,None,"")
         self.assertEqual(result.status_code,200)
-        return json.loads(result.body)["usage"]["budget"]
+        return json.loads(result.body)["version"]
 
     def test_warm_projections_use_one_current_native_snapshot_and_optional_voice_separately(self):
         self.assertFalse(cloud._PROJECTIONS & cloud.WRITES)
@@ -122,14 +122,14 @@ class PortalReads(TestCase):
         self.assertEqual(self.snapshot(),0)
         revision=self.path.revision()
         for value in (13,28):
-            self.budget(value)
+            self.version(value)
             self.assertEqual(self.path.revision(),revision+1)
             revision+=1
             self.assertEqual(self.snapshot(),value)
             self.assertEqual(self.snapshot(),value)
             cold=reopen_workspace(self,self.path)
             with org_store.database(cold) as db:
-                self.assertEqual(db.execute("SELECT budget FROM org_control").fetchone()[0],value)
+                self.assertEqual(db.execute("SELECT version FROM org_control").fetchone()[0],value)
                 self.assertFalse(db.table_exists("studio_block"))
 
     def test_enclosing_edit_rollback_cannot_publish_an_uncommitted_revision(self):
@@ -137,13 +137,13 @@ class PortalReads(TestCase):
         revision=self.path.revision()
         with self.assertRaisesRegex(RuntimeError,"rollback"):
             with self.pool.connection():
-                self.budget(83)
+                self.version(83)
                 self.assertEqual(self.snapshot(),83)
                 self.assertEqual(self.path.revision(),revision)
                 raise RuntimeError("rollback")
         self.assertEqual(self.snapshot(),0)
         self.assertEqual(self.path.revision(),revision)
-        self.budget(14)
+        self.version(14)
         self.assertEqual(self.snapshot(),14)
         self.assertEqual(self.path.revision(),revision+1)
 

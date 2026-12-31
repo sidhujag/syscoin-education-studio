@@ -1451,6 +1451,9 @@ function selectDepartment(group){
   }
   directory();
 }
+function sharedRowMember(key,p){
+  return p?.name?rosterContact(p,true):!p&&key.startsWith("event:")?"Member not listed":"Unassigned";
+}
 function listRow(key,p,title,when){
   const row=node(p?"button":"div","lineitem");
   row.dataset.sharedRow=key;
@@ -1459,7 +1462,7 @@ function listRow(key,p,title,when){
     row.onclick=()=>inspect(p.id);row.dataset.sector=p.sector;row.append(avatar(p));
   }
   const copy=node("span","copy");
-  copy.append(node("strong","",title),setMemberName(node("small"),p?.name?rosterContact(p,true):"Unassigned"));
+  copy.append(node("strong","",title),setMemberName(node("small"),sharedRowMember(key,p)));
   row.append(copy,node("small","",elapsed(when)));
   return row;
 }
@@ -1468,7 +1471,7 @@ function listRow(key,p,title,when){
 // its index in the newly sorted list.
 const sharedRowsRendered=new Map(),viewerSharedMarks=new WeakMap(),ownerSharedMarks=new WeakMap();
 const sharedRowMark=([key,person,title])=>JSON.stringify([
-  key,person?.id,person?.name,person?.name?rosterContact(person,true):"Unassigned",person?.sector,person?.portrait,title]);
+  key,person?.id,person?.name,sharedRowMember(key,person),person?.sector,person?.portrait,title]);
 function sharedAge(row,at){
   // Keep the same text node when it is the reader's scroll anchor.
   const age=row.lastElementChild.firstChild,label=elapsed(at);

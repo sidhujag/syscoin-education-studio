@@ -21,9 +21,14 @@ def _members(fleet, args, slots, host):
             parent = Agent(fleet.slot(host.parent))
             team._parent(parent, host)
             with parent.store() as db:
+                terms = None
                 for row in team._slots(db):
-                    if (row["state"] == "placed" and row["slot"] not in slots
-                            and row["terms"] == team._terms(host) and host.grants):
+                    if row["state"] != "placed" or row["slot"] in slots:
+                        continue
+                    recorded = row["terms"]
+                    if terms is None:
+                        terms = team._terms(host)
+                    if recorded == terms and host.grants:
                         children[row["slot"]] = row
         except Exception:
             # A failed host cannot authorize its children or voice socket.

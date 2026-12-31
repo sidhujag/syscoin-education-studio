@@ -881,7 +881,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       for(const out of data.outputs){
         const post=node("article","task-update");
         if(Number.isSafeInteger(out.id)&&Number.isSafeInteger(out.version))outputKeys.set(post,JSON.stringify([out.id,out.version]));
-        post.append(node("strong","",out.title),node("small","",out.name+" · v"+out.version),node("p","task-copy",out.body));
+        const byline=node("small","",out.name+" · v"+out.version);
+        post.append(node("strong","",out.title),byline,node("p","task-copy",out.body));
         const assessment=out.contested?"Contested":out.recommended?"Used by a peer":"Reported";
         post.append(node("small","",assessment+" · "+operatorGroupEvidence(out.checks,out.uses)));
         if(out.source){
@@ -889,7 +890,13 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
           // Same text or URL on a different output isn't the same source.
           if(sourceLink){
             sourceLink.dataset.workControl="detail:source:"+JSON.stringify([out.id,out.version,out.source]);
-            if(outputKeys.has(post)&&out.id>0&&out.version>0)sourceLink.ariaLabel="Submission #"+out.id+" · v"+out.version+" · "+sourceLink.textContent;
+            if(outputKeys.has(post)&&out.id>0&&out.version>0){
+              const exact="Submission #"+out.id+" · v"+out.version;
+              sourceLink.ariaLabel=exact+" · "+sourceLink.textContent;
+              // A sibling arriving or leaving must not change a selected row.
+              const marker=node("bdi","",exact);marker.dir="ltr";
+              byline.replaceChildren(out.name+" · ",marker);
+            }
           }
           post.append(sourceLink||node("small","","Source · "+out.source));
         }
@@ -931,7 +938,9 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       warning.textContent=message||"";
       warning.hidden=!message;
     },"open:"+m.thread+":"+m.id,"task-open");
-    if(team)row.append(node("strong","task-kicker","Linked message #"+m.id));
+    const linked="Linked message #"+m.id;
+    row.append(node("strong","task-kicker",linked));
+    if(!team)open.ariaDescription=linked;
     row.append(open);
     box.append(row);
     box.append(warning);

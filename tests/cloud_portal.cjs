@@ -58843,7 +58843,7 @@ test("Knowledge disputes · alternate exact reader "+width+" "+mode,async t=>{
  const first={key:"method:201",kind:"method",title:"First fictional reference",byline:"Fictional author",timestamp:now-40,
   summary:"First reading context",scope:"Studio",status:"contested",revision:1,citation:"method:201 · First fictional reference",checks:0,uses:0,
   body:Array.from({length:80},(_,i)=>"First reading line "+String(i).padStart(2,"0")+".").join("\n"),evidence:[]};
- const second={...first,key:"method:202",title:"Another fictional reference",summary:"Another reading context",citation:"method:202 · Another fictional reference",
+ const second={...first,key:"method:202",title:"Another fictional reference",summary:"Another reading context",citation:"method:202 · Another fictional reference",local_checks:1,local_uses:0,
   body:"Read the other report.",evidence:[{title:"Other report",body:"Other fictional evidence.",result:"pass",byline:"Reviewer",timestamp:now-10,independent:false}]};
  const A=Promise.withResolvers(),B=Promise.withResolvers(),aStarted=Promise.withResolvers(),bStarted=Promise.withResolvers(),calls=[];
  handlers.knowledge=(_a,_b,_c,q)=>{
@@ -58867,6 +58867,17 @@ test("Knowledge disputes · alternate exact reader "+width+" "+mode,async t=>{
  if(mode!=="pending"){
    const r=await detail.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,450);
    await p.waitForFunction(()=>document.getElementById("knowledge-detail").scrollTop>=449);
+   // WebKit can still advance one pixel after crossing the wheel threshold.
+   // Compare exact positions only after the user scroll has settled.
+   assert.ok(await detail.evaluate(async el=>{
+     let y=el.scrollTop,stable=0;
+     for(let i=0;i<120&&stable<5;i++){
+       await new Promise(requestAnimationFrame);
+       stable=el.scrollTop===y?stable+1:0;
+       y=el.scrollTop;
+     }
+     return stable===5&&y>=449;
+   }));
  }
  const action=row.getByRole("button",{name:"Evidence",exact:true});await action.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
  assert.ok(await action.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();return e===document.activeElement&&e.matches(":focus-visible")&&elementPlacement(e)?.full&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
@@ -58879,7 +58890,7 @@ test("Knowledge disputes · alternate exact reader "+width+" "+mode,async t=>{
  }
  const before=await detail.evaluate(e=>({y:e.scrollTop,active:document.activeElement.id||document.activeElement.textContent,title:e.querySelector("h3")?.textContent||"",selected:e.closest("dialog").classList.contains("kb-selected")}));
  assert.ok(before.selected&&(mode==="pending"?before.y===0:before.y>=400),JSON.stringify(before));
- B.resolve({item:{...second,status:mode==="unchanged"?"contested":"proven"}});
+ B.resolve({item:{...second,status:mode==="unchanged"?"contested":"local"}});
  if(mode==="unchanged")await row.getByText("Other fictional evidence.",{exact:true}).waitFor();
  else await box.locator("#knowledge-status").getByText("This entry is no longer disputed.",{exact:true}).waitFor({state:"attached"});
  const after=await detail.evaluate(e=>({y:e.scrollTop,active:document.activeElement.id||document.activeElement.textContent,title:e.querySelector("h3")?.textContent||"",selected:e.closest("dialog").classList.contains("kb-selected")}));
@@ -63131,8 +63142,17 @@ for(const width of [320,1180])for(const mode of ["matching captions","ordinary s
    for(let i=1;i<ids.length;i++){await p.keyboard.press("Tab");assert.ok(await links.nth(i).evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));}
    await p.keyboard.press("Shift+Tab");assert.ok(await links.nth(ids.length-2).evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
  }else assert.ok(await links.first().evaluate(el=>el===document.activeElement));
- const context=await links.evaluateAll(es=>es.map(el=>({article:el.closest("article").innerText,articleName:el.closest("article").getAttribute("aria-label"),desc:el.getAttribute("aria-describedby"),title:el.title})));
- assert.ok(context.every(x=>x.article===context[0].article&&!x.articleName&&!x.desc&&!x.title));
+ const context=await links.evaluateAll(es=>es.map(el=>{
+   const article=el.closest("article"),byline=article.querySelector("small");
+   return {article:article.innerText,byline:byline.innerText,other:[...article.children].filter(n=>n!==byline).map(n=>n.innerText),
+     articleName:article.getAttribute("aria-label"),desc:el.getAttribute("aria-describedby"),title:el.title};
+ }));
+ assert.equal(new Set(context.map(x=>x.article)).size,ids.length);
+ for(const [i,x] of context.entries()){
+   assert.equal(x.byline,"Sam · Submission #"+ids[i]+" · v2");
+   assert.deepEqual(x.other,context[0].other);
+   assert.ok(!x.articleName&&!x.desc&&!x.title);
+ }
  const native=[];
  if(p.context().browser().browserType().name()==="chromium"){
    const cdp=await p.context().newCDPSession(p);const {root:doc}=await cdp.send("DOM.getDocument");
@@ -65739,6 +65759,111 @@ test("Shared settings unavailable status aperture · "+[width,height,scale,dir].
  assert.ok(await p.isDisabled("#shared-save"));
  assert.deepEqual(posts,[]);
 });
+
+// Two active submissions can have the same visible title, version,
+// author, body, assessment and source host but distinct exact citations.
+for(const width of [320,1180])test("Work submissions · exact visible source identities "+width,async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,width),base=handlers.worklog;
+ const sample={id:61,actor:"eng",name:"Sam",created:now-61,title:"Fictional identical result",version:1,body:"Fictional identical summary",
+   source:"https://example.invalid/first",checks:0,uses:0,contested:false,recommended:false};
+ const outputs=[{...sample,id:63,title:"Fictional distinct result",source:"https://example.invalid/third"},
+   {...sample,id:62,source:"https://example.invalid/second"},sample];
+ handlers.worklog=(...args)=>{const page=base(...args);return page.card?{...page,outputs,outputs_before:0}:page;};
+ await open();await p.click("#workspace-work");
+ const root=p.locator("#directory-work"),card=root.locator(".task-card");await card.waitFor();await card.focus();await p.keyboard.press("Enter");
+ const links=root.locator("article.task-update a.citation");await links.nth(2).waitFor();
+ const actual=await links.evaluateAll(rows=>rows.map(el=>({text:el.textContent,name:el.ariaLabel,href:el.href,marker:el.closest("article").querySelector("small bdi")?.textContent??null,key:el.dataset.workControl})));
+ console.log("WORK_SUBMISSION_EXACT_SOURCE",JSON.stringify({width,actual}));
+ assert.deepEqual(actual,outputs.map(out=>{
+   const exact="Submission #"+out.id+" · v"+out.version,label="Open source · example.invalid";
+   return {text:label,name:exact+" · "+label,href:out.source,marker:exact,key:"detail:source:"+JSON.stringify([out.id,out.version,out.source])};
+ }));
+ for(const [i,out] of outputs.entries()){
+   const link=links.nth(i);await link.focus();assert.ok(await link.evaluate(e=>e===document.activeElement));
+   assert.equal(await link.getAttribute("href"),out.source);
+   const marker=link.locator("..").locator("small bdi");assert.ok(await marker.isVisible());assert.equal(await marker.getAttribute("dir"),"ltr");
+   await marker.scrollIntoViewIfNeeded();
+   assert.ok(await marker.evaluate(e=>{
+     const n=e.firstChild,range=new Range();
+     for(let i=0;i<n.length;i++){
+       if(/\s/.test(n.data[i]))continue;
+       range.setStart(n,i);range.setEnd(n,i+1);const r=range.getBoundingClientRect();
+       if(!(r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))))return false;
+     }
+     return true;
+   }));
+ }
+ assert.deepEqual(posts,[]);
+});
+
+// A second submission can match all displayed content except its number.
+for(const width of [320,1180])test("Work submissions · stable selection and focus through sibling changes "+width,async t=>{
+ const {p,outputs,link,root,reads,posts}=await passiveCurrentWorklog(t,width,{evidence:true});
+ const initial=outputs[0],sibling={...initial,id:73,source:"https://example.invalid/other-evidence"};
+ const body=link.locator("..").locator(".task-copy"),original=await body.elementHandle();
+ const before=reads.filter(op=>op==="worklog").length;
+ await body.evaluate(e=>{
+   const s=getSelection(),n=e.firstChild;
+   s.setBaseAndExtent(n,n.length,n,0);
+ });
+ const change=async add=>{
+   if(add)outputs.unshift(sibling);else outputs.shift();
+   await currentWorklogTick(p);
+   assert.equal(await root.locator("article.task-update a.citation").count(),outputs.length);
+   assert.equal(await link.getAttribute("href"),initial.source);
+   assert.equal(await link.getAttribute("aria-label"),"Submission #61 · v2 · Open source · example.invalid");
+ };
+ for(const add of [true,false]){
+   await change(add);
+   assert.ok(await original.evaluate(e=>{
+     const s=getSelection(),n=e.firstChild;
+     return e.isConnected&&s.anchorNode===n&&s.focusNode===n&&s.anchorOffset===n.length&&s.focusOffset===0&&s.toString()===n.data;
+   }));
+ }
+ await p.evaluate(()=>getSelection().removeAllRanges());await link.focus();
+ for(const add of [true,false]){
+   await change(add);
+   assert.ok(await link.evaluate(e=>e===document.activeElement));
+ }
+ assert.equal(reads.filter(op=>op==="worklog").length,before+4);
+ assert.deepEqual(posts,[]);
+});
+
+// The linked list distinguishes equal captions by exact message ID.
+// The ordinary Work detail must retain that chosen identity too.
+for(const width of [320,1180])test("Work linked discussion detail · exact selected message "+width,async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,width),base=handlers.worklog,conversation=handlers.conversation;
+ const room=conversation("group:7").group;
+ const links=[{...conversation("group:7").items[0],body:"Fictional same reply",title:"Fictional same channel"},
+   {...conversation("group:7").items[0],id:45,thread:"group:8",body:"Fictional same reply",title:"Fictional same channel"}];
+ handlers.worklog=(...args)=>{const page=base(...args);return page.card?{...page,links:{items:links}}:page;};
+ handlers.conversation=thread=>{
+   const source=links.find(x=>x.thread===thread);
+   return source?{thread,group:{...room,id:Number(thread.split(":")[1]),title:source.title},items:[source]}:conversation(thread);
+ };
+ await open();await p.click("#workspace-work");const root=p.locator("#directory-work"),card=root.locator(".task-card");
+ await card.waitFor();await card.focus();await p.keyboard.press("Enter");
+ const observed=[];
+ for(const source of links){
+   const chosen=root.locator('.task-conversation[data-source="'+source.thread+':'+source.id+'"]');
+   await chosen.waitFor();assert.equal(await chosen.locator(".task-source-id").textContent(),"Message #"+source.id);
+   await chosen.focus();await p.keyboard.press("Enter");
+   const action=root.locator(".task-open");await action.waitFor();await root.locator(".task-target").waitFor();
+   const marker=root.locator(".task-nav .task-kicker");
+   const text=await root.locator(".task-page").innerText(),description=await action.getAttribute("aria-description");
+   observed.push({id:source.id,text,description,key:await action.getAttribute("data-work-control"),mark:await marker.count()?await marker.textContent():null});
+   assert.equal(await root.locator(".task-target .task-copy").textContent(),"Fictional same reply");
+   await root.locator(".task-back").press("Enter");await chosen.waitFor();assert.ok(await chosen.evaluate(el=>el===document.activeElement));
+ }
+ console.log("WORK_LINKED_DETAIL_EXACT_MESSAGE",JSON.stringify({width,observed}));
+ assert.notEqual(observed[0].text,observed[1].text);
+ for(const row of observed){
+   const exact="Linked message #"+row.id;
+   assert.equal(row.mark,exact);assert.equal(row.description,exact);
+   assert.ok(row.text.includes(exact));assert.ok(row.key.endsWith(":"+row.id));
+ }
+ assert.deepEqual(posts,[]);
+});
 for(const width of [320,1180])for(const kind of ["audio","video"])
 test("Shared Media · native player retains exact file identity "+kind+" "+width,async t=>{
  const {p,handlers,posts,kept}=await taskChat(t,width);await pauseAfterSetup(p);
@@ -66055,6 +66180,50 @@ test("Owner composer · identical independent draft and original retry "+surface
   await p.waitForFunction(()=>!document.querySelector("#draft").value);
   assert.deepEqual(sends(),[original,newer,original]);
   assert.equal(receipts.size,2,"Restoring the earlier draft must replay, not create a third message.");
+});
+
+// A selected disputed result may resolve while a distinct inline reader is
+// already active. Retire the resolved result without clearing that reader.
+for(const width of [1180,1320])for(const mode of ["rendered","pending"])
+test("Knowledge disputes · selected resolve retains alternate evidence "+width+" "+mode,async t=>{
+ const {p,open,handlers,user,posts}=await portal(t,{width});
+ await p.setViewportSize({width,height:700});Object.assign(user,{conversations:true,briefing:true});
+ handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const first={key:"method:301",kind:"method",title:"First fictional disputed note",byline:"Fictional author",timestamp:now-40,
+  summary:"First reading context",scope:"Studio",status:"contested",revision:1,citation:"method:301 · First fictional note",
+  checks:0,uses:0,body:"First fictional body",evidence:[]};
+ const second={...first,key:"method:302",title:"Independent fictional report",summary:"Separate context",
+  citation:"method:302 · Independent fictional report",local_checks:1,local_uses:0,evidence:[{title:"Other report",body:"Keep this independent evidence.",result:"pass",byline:"Reviewer",timestamp:now-10,independent:false}]};
+ const A=Promise.withResolvers(),B=Promise.withResolvers(),aStarted=Promise.withResolvers(),bStarted=Promise.withResolvers(),calls=[];
+ t.after(()=>{A.resolve({item:first});B.resolve({item:second});});
+ handlers.knowledge=(_a,_b,_c,q)=>{
+  const id=q.get("item");calls.push(id||q.get("kind")||"list");
+  if(id===first.key){aStarted.resolve();return A.promise;}
+  if(id===second.key){bStarted.resolve();return B.promise;}
+  return {items:[first,second],before:"",total:2,disputed:2};
+ };
+ await open("/#activity");await pauseAfterSetup(p);await p.locator("#open-knowledge").press("Enter");
+ const box=p.locator("#knowledge"),a=box.locator('[data-item="'+first.key+'"]'),b=box.locator('[data-item="'+second.key+'"]'),
+       issues=box.locator("#knowledge-issues"),detail=box.locator("#knowledge-detail"),status=box.locator("#knowledge-status");
+ await a.waitFor();await issues.press("Enter");await a.waitFor();
+ await a.press("Enter");await aStarted.promise;await detail.getByText("Opening…",{exact:true}).waitFor();
+ const evidence=b.locator("..").getByRole("button",{name:"Evidence",exact:true});
+ await evidence.press("Enter");await bStarted.promise;
+ const passage=b.locator("..").getByText("Keep this independent evidence.",{exact:true});
+ let retained;
+ if(mode==="rendered"){B.resolve({item:second});await passage.waitFor();retained=await passage.elementHandle();}
+ assert.equal(await evidence.getAttribute("aria-expanded"),"true");
+ assert.ok(await evidence.evaluate(e=>e===document.activeElement));
+ A.resolve({item:{...first,status:"untested"}});
+ await status.getByText("This entry is no longer disputed.",{exact:true}).waitFor();
+ assert.equal(await a.count(),0);assert.equal(await b.count(),1);
+ assert.equal(await detail.locator("h3").count(),0);assert.match(await box.locator("#knowledge-summary").textContent(),/^1 result/);
+ assert.ok(await evidence.evaluate(e=>e===document.activeElement));
+ assert.equal(await evidence.getAttribute("aria-expanded"),"true","A distinct inline reader must not be retired.");
+ if(mode==="pending"){B.resolve({item:second});await passage.waitFor();}
+ else assert.ok(await retained.evaluate(el=>el.isConnected));
+ assert.equal(await passage.count(),1);
+ assert.deepEqual(calls,["list","contested",first.key,second.key]);assert.deepEqual(posts,[]);
 });
 
 // Remote channel search and local person search share the rail field, but

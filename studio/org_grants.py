@@ -28,13 +28,6 @@ def managed(db):
     return {r[0] for r in db.execute("SELECT grant_id FROM org_managed_grants")}
 
 
-def install_current_index(db):
-    """Seek current target approvals without scanning retained authority history."""
-    name="org_grant_current_target"
-    if db.relation_kinds(name).get(name)!="i":
-        db.execute("""CREATE INDEX IF NOT EXISTS org_grant_current_target
-            ON org_grants(action,target,expires_at,id) WHERE status='active'""")
-
 def install(db):
     for ddl in (
         """CREATE TABLE IF NOT EXISTS org_grants(
@@ -63,7 +56,8 @@ def install(db):
         "CREATE INDEX IF NOT EXISTS org_grant_usage ON org_grant_claims(grant_id,started)",
         "CREATE TABLE IF NOT EXISTS org_managed_grants(grant_id BIGINT PRIMARY KEY REFERENCES org_grants(id))"):
         db.execute(ddl)
-    install_current_index(db)
+    db.execute("""CREATE INDEX org_grant_current_target
+        ON org_grants(action,target,expires_at,id) WHERE status='active'""")
 
 
 def _path(db, actor, *, members=None):

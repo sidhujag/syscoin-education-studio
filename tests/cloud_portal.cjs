@@ -3524,6 +3524,28 @@ test("Viewer profile retires a selection spanning a renamed manager and keeps an
   assert.deepEqual(posts,[]);
 });
 
+test("Profile keeps a selected task title when only its age changes",async t=>{
+  const {p,open,handlers,posts}=await portal(t);
+  const snapshot=handlers.snapshot(),task={key:"peer:71",title:"Review release notes",active:true,at:now-58};
+  snapshot.members.find(m=>m.id==="eng").assignment=task;
+  handlers.snapshot=()=>snapshot;
+  await open();await p.locator("#team-people").press("Enter");
+  await p.locator('#people [data-member="eng"]').press("Enter");
+  await p.waitForSelector("#messages article");await p.locator("#profile-toggle").press("Enter");
+  const line=p.locator("#profile-assignment");
+  await line.filter({hasText:"Just now"}).waitFor();await p.locator("#side-close").focus();
+  await line.evaluate((el,title)=>{
+    const text=el.lastChild;
+    getSelection().setBaseAndExtent(text,text.length,text,text.length-title.length);
+  },task.title);
+  snapshot.now+=5;await p.clock.fastForward(5300);await line.filter({hasText:"1m ago"}).waitFor();
+  assert.equal(await p.evaluate(()=>getSelection().toString()),task.title);
+  await p.evaluate(()=>getSelection().extend(document.querySelector(".profile-activity").firstChild,0));
+  task.title="Check delivery";await p.clock.fastForward(5300);await line.filter({hasText:task.title}).waitFor();
+  assert.ok(await p.evaluate(()=>getSelection().isCollapsed));
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"side-close");assert.deepEqual(posts,[]);
+});
+
 for(const [role,width] of [["owner",1180],["viewer",320]])for(const backward of [false,true])
 test("Profile selection across fields on manager rename and withdrawal · "+role+" "+(backward?"backward":"forward"),async t=>{
   const {p,open,handlers,reads,posts}=await portal(t,{role,width});

@@ -3467,11 +3467,22 @@ function fitProfileWork(){
   followChannelAction();
 }
 function profileAssignment(task){
-  const summary=task?(task.active?"Assigned":"Last task")+" · "+elapsed(task.at)+"\n"+task.title:"";
+  // The age can tick while the reader is copying an unchanged title.
+  const line=$("profile-assignment");
+  const parts=task?[(task.active?"Assigned":"Last task")+" · "+elapsed(task.at)+"\n",task.title]:[];
+  if(task&&!line.firstChild)line.append(...parts);
+  else if(line.firstChild){
+    for(const [i,text] of line.childNodes.entries()){
+      if(text.data===parts[i])continue;
+      const selection=profileSelection(line);
+      if(selection?.getRangeAt(0).intersectsNode(text))selection.removeAllRanges();
+      if(task)text.data=parts[i];
+    }
+    if(!task)line.replaceChildren();
+  }
   profileLabels=!task?["View tasks","Tasks"]:task.active?
     ["View assigned task","Assigned task","Task"]:["View last task","Last task","Task"];
   const [label]=profileLabels;
-  statusText($("profile-assignment"),summary);
   setButtonDestination(profileWork,JSON.stringify([selected,task?.key,label]));
   if(profileWork.ariaLabel!==label){
     profileWork.ariaLabel=label;

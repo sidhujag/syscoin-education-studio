@@ -18,6 +18,19 @@ class Corrections(TestCase):
         with self.p.db() as db:
             return {i["id"]:i for i in org_agent_history.page(db,self.p.now,actor or self.b,"",limit=20)["items"]}
 
+    def test_current_edit_history_reads_required_sources_directly(self):
+        from studio import org_chat_sources
+        from tests.native_pg_metrics import trace_statements
+        first=self.owner("Tuesday.")
+        revised=self.owner("Wednesday.",supersedes=first)
+        with self.p.db() as db, trace_statements() as reads:
+            self.assertEqual(org_chat_sources.amendment(db,revised)[0],first)
+            self.assertEqual(org_chat_sources.replaced(db,[first,revised]),{first})
+            self.assertEqual(org_chat_sources.pending_revision(db,"dm:"+self.b,0,first,None),revised)
+            self.assertTrue(db.execute("SELECT 1 FROM org_events e WHERE e.id=%s"+org_chat.replay_filter(),
+                                       (revised,)).fetchone())
+        self.assertFalse(any("pg_catalog.pg_class" in sql for sql in reads))
+
     def test_plain_text_and_quotes_do_not_revoke_other_messages(self):
         first=self.owner("Cypress budget is 80 SYS.")
         second=self.owner("Cypress budget is 92 SYS.",reply_to=first)

@@ -44,7 +44,7 @@ def worker_private(db,who,context,now):
 
 
 def install(db):
-    db.execute("""CREATE TABLE IF NOT EXISTS org_private_exchanges(
+    db.execute("""CREATE TABLE org_private_exchanges(
         event BIGINT PRIMARY KEY REFERENCES org_events(id))""")
 
 

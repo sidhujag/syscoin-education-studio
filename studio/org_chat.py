@@ -76,11 +76,11 @@ def install_extras(db):
     """Install current suggestions and immutable membership change markers after SCHEMA."""
     db.execute("""CREATE TABLE IF NOT EXISTS org_chat_suggestions(
        report BIGINT PRIMARY KEY REFERENCES org_events(id), question TEXT NOT NULL)""")
-    db.execute("""CREATE TABLE IF NOT EXISTS org_chat_changes(
+    db.execute("""CREATE TABLE org_chat_changes(
         room BIGINT NOT NULL REFERENCES org_chat_groups(id), revision BIGINT NOT NULL,
         after_event BIGINT NOT NULL, created_at BIGINT NOT NULL, actor TEXT NOT NULL,
         action TEXT NOT NULL, members TEXT NOT NULL, PRIMARY KEY(room,revision))""")
-    db.execute("""CREATE INDEX IF NOT EXISTS org_chat_join_members ON org_chat_changes
+    db.execute("""CREATE INDEX org_chat_join_members ON org_chat_changes
         USING GIN ((members::jsonb) jsonb_path_ops) WHERE action IN ('created','added')""")
 
 
@@ -321,10 +321,8 @@ def empty_or(table, predicate):
     return f"(CASE WHEN EXISTS (SELECT 1 FROM {table}) THEN ({predicate}) ELSE TRUE END)"
 
 
-def replay_filter(db, *, guard_empty=False):
+def replay_filter(*, guard_empty=False):
     """SQL for model-facing events e, matching exact recorded sources, not message wording."""
-    if not db.table_exists("org_private_exchanges"):
-        return ""
     allowed="e.id NOT IN (SELECT event FROM org_private_exchanges)"
     return " AND "+(empty_or("org_private_exchanges",allowed) if guard_empty else allowed)
 
@@ -456,8 +454,6 @@ def membership(db,now,group,actor,action,people):
 
 
 def _changes(db,group,first,before):
-    if not db.table_exists("org_chat_changes"):
-        return []
     rows=db.execute("""SELECT revision,after_event,created_at,actor,action,members FROM org_chat_changes
         WHERE room=%s AND after_event>=%s AND after_event<%s ORDER BY revision DESC LIMIT 100""",
         (group,first,before or 2**63-1))
@@ -646,7 +642,7 @@ def prepare(db, who, context, *, now, reader=False, media=None, include_history=
                for m in context["messages"]):
             rows = db.execute(f"""SELECT e.id,e.member_id AS sender,'owner' AS recipient,e.created_at,e.body
                    FROM org_chat_log l JOIN org_events e ON e.id=l.event_id WHERE l.thread=%s
-                   AND e.member_id=%s {replay_filter(db)} ORDER BY l.event_id DESC LIMIT 3""",("dm:"+actor,actor))
+                   AND e.member_id=%s {replay_filter()} ORDER BY l.event_id DESC LIMIT 3""",("dm:"+actor,actor))
             history.extend(dict(r) for r in rows)
         for peer in dict.fromkeys(relevant):
             rows = db.execute("""SELECT e.id,e.member_id AS sender,e.peer_id AS recipient,e.created_at,

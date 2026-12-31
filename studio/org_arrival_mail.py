@@ -467,7 +467,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             except (ValueError,PermissionError):
                 return None
         return _card_audience(db,now,applicant,room,scope=card_scope)
-    extra = org_chat.replay_filter(db)
+    extra = org_chat.replay_filter()
     if _installed(db, "org_portable_relay"):
         extra += " AND NOT EXISTS (SELECT 1 FROM org_portable_relay rly WHERE rly.event=e.id)"
     # A text-only signed replay already excludes marked owner mail before

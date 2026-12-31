@@ -153,7 +153,7 @@ def _group_key(thread):
 def _candidates(db, params, names):
     # Narrow the search before resolving exact messages. Never search the
     # coordinator's oversight index or use a model-supplied conversation key.
-    common = org_chat.replay_filter(db) + source_filter(db)
+    common = org_chat.replay_filter() + source_filter(db)
     if params.get("visit"):
         common += """ AND EXISTS (SELECT 1 FROM org_meet_chat c WHERE c.message=e.id
             AND c.call=%(visit_call)s AND c.reference=%(visit_reference)s)"""

@@ -66,7 +66,7 @@ def _messages(db, now, thread, before, query, *, ids=None):
     # to its own delivery flow. Use the actual group title or its held mask.
     restrictions = " AND "+org_chat.empty_or("org_simulated_events",
         "e.id NOT IN (SELECT id FROM org_simulated_events)")
-    restrictions += org_chat.replay_filter(db,guard_empty=True)
+    restrictions += org_chat.replay_filter(guard_empty=True)
     args = dict(now=now)
     # The role confers oversight from succession onward, never the former
     # member's private history. Event IDs also fence a same-second cutover.

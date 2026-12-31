@@ -43,7 +43,7 @@ def _visible(db, now, ids, rooms, names, *, committed=False):
         JOIN org_chat_log l ON l.event_id=e.id
         WHERE e.id = ANY(%s::bigint[]) AND l.inferred=0 AND e.kind='group' AND e.work_id IS NULL AND e.peer_id IS NULL
           AND """+time_guard+"""
-          AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id=e.id)"""+org_chat.replay_filter(db),
+          AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id=e.id)"""+org_chat.replay_filter(),
         arguments))
     rows = [r for r in rows if r["thread"] in rooms and r["id"] > rooms[r["thread"]].after]
     names.update(org_people.names(db,{r["member_id"] for r in rows}-names.keys()))

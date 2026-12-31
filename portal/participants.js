@@ -2299,6 +2299,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const revealRetry=retryFocused&&elementPlacement(beforeRecovery)?.full;
     notice.replaceChildren();notice.removeAttribute("tabindex");space.hidden=false;
     overview=next;pages=path;directoryMembers=new Map(overview.members.map(p=>[p.id,p]));
+    portraits.update();
     refreshDirectoryNames();channelLabels=channelDisambiguators(overview.channels);
     // Keep exact identity across filtered directory and member-specific task
     // views, using only the current authorized page.

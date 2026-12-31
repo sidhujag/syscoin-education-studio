@@ -8860,6 +8860,48 @@ for(const width of [320,1280])test("Participant preview labels follow matching p
  assert.deepEqual(await markers(),[]);
  assert.deepEqual((await previewCalls(p)).map(({event,slot})=>[event,slot]),[[43,0]]);
 });
+
+for(const width of [320,1180])for(const role of ["participant","viewer"])
+test("Participant portrait choice passive roster sharing is current "+width+" "+role,async t=>{
+ const p=await mount(t,width,"UTC",{passiveDirectory:role==="viewer"});
+ const first=await p.evaluate(async()=>{
+   fixture.info.portrait="p01";
+   for(const member of fixture.info.members)member.portrait="p01";
+   await home.refresh();
+   return fixture.info.members[0].name;
+ });
+ await menu(p,width);
+ const opener=button(p,"Change your portrait");await opener.press("Enter");
+ const dialog=p.locator(".portrait-picker[open]"),radio=dialog.locator('input[value="p02"]'),note=dialog.locator(".portrait-note"),preview=dialog.locator(".portrait-preview");
+ await dialog.waitFor();await dialog.locator('input[value="p01"]').press("ArrowRight");
+ assert.ok(await radio.isChecked());assert.ok(await radio.evaluate(e=>e===document.activeElement));
+ assert.equal(await note.textContent(),"Portrait 2");
+ const exactRadio=await radio.elementHandle(),exactPreview=await preview.elementHandle(),exactNote=await note.elementHandle();
+ const initialStyle=await preview.getAttribute("style");
+ const refresh=async(index,portrait)=>p.evaluate(async({index,portrait})=>{
+   const before=fixture.calls.filter(c=>c.op==="channel-list").length;
+   fixture.info.members[index].portrait=portrait;
+   await home.refresh();
+   return fixture.calls.filter(c=>c.op==="channel-list").length-before;
+ },{index,portrait});
+ assert.equal(await refresh(0,"p02"),1);
+ const shared=await note.textContent();
+ await note.evaluate(e=>window.participantPortraitNote=e.firstChild);
+ assert.equal(await refresh(1,"p03"),1);
+ const unchanged=await note.evaluate(e=>e.firstChild===window.participantPortraitNote&&e.textContent);
+ assert.equal(await refresh(0,"p01"),1);
+ const unique=await note.textContent();
+ const current=await exactRadio.evaluate(e=>({connected:e.isConnected,active:e===document.activeElement,checked:e.checked}));
+ assert.equal(shared,"Portrait 2 · Also used by "+first);
+ assert.equal(unchanged,shared);assert.equal(unique,"Portrait 2");
+ assert.deepEqual(current,{connected:true,active:true,checked:true});
+ assert.ok(await exactPreview.evaluate(e=>e.isConnected&&e===document.querySelector(".portrait-picker .portrait-preview")));
+ assert.ok(await exactNote.evaluate(e=>e.isConnected&&e===document.querySelector(".portrait-picker .portrait-note")));
+ assert.equal(await preview.getAttribute("style"),initialStyle);
+ assert.ok(!await dialog.locator('input[value="p03"]').isChecked());
+ await dialog.getByRole("button",{name:"Cancel",exact:true}).press("Enter");
+ await dialog.waitFor({state:"detached"});await noParticipantWrites(p);
+});
 for(const width of [320,1280])test("Participant passive quote same-context exact thread source "+width,async t=>{
  const p=await mount(t,width);
  await p.evaluate(async()=>{

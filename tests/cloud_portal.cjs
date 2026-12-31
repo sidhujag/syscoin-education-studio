@@ -22806,7 +22806,10 @@ async function libraryDesk(t,width,previews=false,options){
     return {items:[item],before:"",total:config.paged?2:1,disputed};
   };
   handlers.message=()=>({event_id:83});
-  await start();await p.click(aster);await p.waitForSelector("#messages:has-text('Hello from coordinator')");
+  await start();
+  // A transfer fixture can isolate its deliberate chat reads from scheduled polls.
+  if(options?.pauseBeforeChat)await pauseAfterSetup(p);
+  await p.click(aster);await p.waitForSelector("#messages:has-text('Hello from coordinator')");
   assert.equal(reads.includes("knowledge"),false);
   const row=p.locator("#knowledge-list .kb-entry").filter({has:p.locator('[data-item="method:2"]')});
   return {...desk,row,item,terms,config};
@@ -34862,12 +34865,12 @@ for(const width of [320,1180])for(const mode of ["visible","clipped","newer","wh
 });
 
 // Media pagination reads attachment metadata, not the recording or photo bytes.
-async function sharedMediaPage(t,width,scale,mode,{nativeClock=false,wheel=false}={}){
+async function sharedMediaPage(t,width,scale,mode,{nativeClock=false,wheel=false,distinctSizes=false}={}){
  const f=await portal(t,{width,nativeClock,wheel}),{p,handlers,open}=f;
  const epoch=nativeClock?Math.floor(Date.now()/1000):now;
  handlers.messages=member=>({member,items:[{id:91,member_id:member,created_at:epoch-90,body:"The spoken explanation is in Shared Media."}]});
  if(!nativeClock)await pauseBeforeOpen(p,2);
- const item=id=>({id,member_id:"eng",created_at:epoch-id,media:[{id:"spoken-note-"+id,mime:"audio/wav",size:12000}]});
+ const item=id=>({id,member_id:"eng",created_at:epoch-id,media:[{id:"spoken-note-"+id,mime:"audio/wav",size:distinctSizes?12000+2048*(id%2):12000}]});
  const page=(items,before=0)=>({thread:"dm:eng",category:"media",items,before});
  const current=page([item(81),item(80)],80),older=page([item(50)]);
  const queries=[],state={held:null,fail:mode==="retry"};
@@ -35028,7 +35031,8 @@ for(const mode of ["resize only","resize and return","resize and return then scr
    const stationaryRaw=mode==="stationary outward then raw scroll"||stationaryReturn;
    const nativeClock=outward&&mode!=="outward boundary wheel blocking"||expired||stationaryRaw||mode==="programmatic then outward boundary";
    const wheel=mode.includes("wheel")||stationaryRaw||canceled||mode==="programmatic then outward boundary";
-   const {p,state,current,queries,reads,posts}=await sharedMediaPage(t,320,2,"success",{nativeClock,wheel});
+   // Distinct sizes exercise native resize clamping, not wrapping of duplicate filenames.
+   const {p,state,current,queries,reads,posts}=await sharedMediaPage(t,320,2,"success",{nativeClock,wheel,distinctSizes:true});
    // The default touch header now rounds to a whole pixel. Enlarge the
    // subtitle for the native clamp with a gap below minus half a pixel.
    if(reordered)await p.locator("#sector").evaluate(el=>el.style.fontSize="1.25rem");
@@ -36440,7 +36444,7 @@ for(const width of [320,1180])for(const mode of [
   "stationary","wheel return","raw return","wheel away","wheel small return","stationary rotate","wheel return rotate","raw return rotate",
   "newer focus","key away","touch away","failure stationary","failure wheel return","failure raw return","changed wheel return"
 ])test("Independent CPU · held inspection reader context "+width+" "+mode,async t=>{
-  const f=await independentCPU(t,{width,existing:true}),{p,box,team,inspection,server,posts,reads}=f;
+  const f=await independentCPU(t,{width,existing:true,wheel:mode.includes("wheel")}),{p,box,team,inspection,server,posts,reads}=f;
   await p.setViewportSize({width,height:340});
   const pending=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>pending.resolve({...team,inspection}));
   f.submit=()=>{started.resolve();return pending.promise;};
@@ -36457,10 +36461,32 @@ for(const width of [320,1180])for(const mode of [
   await p.keyboard.press("Enter");await started.promise;const parked=await geo();
   if(mode.includes("wheel")){
     const distance=mode.includes("small")?12:140;
-    await p.mouse.move(10,170);await p.mouse.wheel(0,-distance);
+    await p.mouse.move(10,170);
+    await p.evaluate(()=>{
+      window.cpuWheelMotion=[];
+      for(const type of ["wheel","scroll","scrollend"])window.addEventListener(type,e=>{
+        if(type!=="wheel"&&e.target!==document&&e.target!==document.documentElement)return;
+        cpuWheelMotion.push({type,trusted:e.isTrusted,y:scrollY,...(type==="wheel"?{delta:e.deltaY}:{})});
+      },{capture:true,passive:true});
+    });
+    const wheelSettled=async delta=>{
+      const start=await p.evaluate(()=>cpuWheelMotion.length);
+      try{
+        await p.mouse.wheel(0,delta);
+        await p.waitForFunction(({start,delta})=>{
+          const events=cpuWheelMotion.slice(start),wheel=events.findIndex(e=>e.type==="wheel"&&e.trusted&&Math.sign(e.delta)===Math.sign(delta));
+          if(wheel<0)return false;
+          const later=events.slice(wheel+1),moved=later.findIndex(e=>e.type==="scroll"&&e.trusted);
+          return moved>=0&&later.slice(moved+1).some(e=>e.type==="scrollend"&&e.trusted);
+        },{start,delta});
+      }finally{
+        console.log("CPU_NATIVE_WHEEL_DELIVERY",JSON.stringify({width,mode,delta,start,events:await p.evaluate(()=>cpuWheelMotion)}));
+      }
+    };
+    await wheelSettled(-distance);
     await p.waitForFunction(({y,distance})=>scrollY<y-distance/2,{y:parked.y,distance});
     if(mode.includes("return")){
-      const away=await geo();await p.mouse.wheel(0,parked.y-away.y);
+      const away=await geo();await wheelSettled(parked.y-away.y);
       await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,parked.y);
     }
   }else if(mode.includes("raw")){
@@ -36509,7 +36535,20 @@ for(const width of [320,1180])for(const mode of [
   assert.deepEqual(posts,[{op:"assembly",body:{action:"compute_inspect",id:41,batch:team.batch}}]);
   assert.equal(reads.filter(r=>r==="assembly").length,count);
   // Preserve explicit stationary reveal and existing native resize anchoring.
-  if(mode==="stationary"||mode==="stationary rotate"&&width===1180)assert.ok(reveals.includes("peer-inspection"));
+  if(mode==="failure stationary"){
+    // The original action retired. Reveal only its exact neutral Refresh
+    // fallback, never a stale private result.
+    const refresh=await p.locator("#hosting-refresh").evaluate(async el=>{
+      const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();
+      return {focus:el===document.activeElement,full:elementPlacement(el)?.full,
+        hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r.toJSON()};
+    });
+    assert.deepEqual(reveals,["hosting-refresh"]);
+    assert.ok(refresh.focus&&refresh.full&&refresh.hit,JSON.stringify(refresh));
+    assert.equal(after.inspect,null);assert.equal(after.detail,null);
+    assert.equal(await inspect.count(),0);assert.equal(await detail.count(),0);
+    assert.doesNotMatch(await p.locator("#assembly").textContent(),/worker-signature|print\(42\)/);
+  }else if(mode==="stationary"||mode==="stationary rotate"&&width===1180)assert.ok(reveals.includes("peer-inspection"));
   else{
     assert.deepEqual(reveals,[]);
     // Returning feedback removes its busy line above the selected job.
@@ -36746,7 +36785,9 @@ for(const width of [320,1180])test("Independent duplicate current channels ident
    return {thread,group:{id,title:channels.find(c=>c.id===id).title,revision:2,members:["eng","dev-1"]},
       items:[{id:44+id,member_id:"eng",title:"Release discussion",thread,body:"Exact channel "+id,created_at:now-50}]};
  };
- await start();
+ await start();await pauseAfterSetup(p);
+ // Count the two explicit thread selections separately from the ordinary
+ // selected-conversation poll. The later explicit clock advance still refreshes.
  assert.equal(await p.getByRole("button",{name:"Ordinary channel",exact:true}).count(),1);
  const rows=channels.slice(0,2).map(c=>p.locator("#rail-channels [data-thread='group:"+c.id+"']"));
  const names=[];for(const [i,r] of rows.entries()){await r.waitFor();names.push({text:await r.innerText(),ax:await r.ariaSnapshot(),title:await r.getAttribute("title")});assert.match(names[i].text,new RegExp("Channel #"+channels[i].id));assert.match(names[i].ax,new RegExp("Channel #"+channels[i].id));}
@@ -36764,10 +36805,10 @@ for(const width of [320,1180])test("Independent duplicate current channels ident
  assert.deepEqual(headers.map(h=>h.identity),["Channel #7","Channel #25"]);
  await rows[0].press("Enter");await p.waitForFunction(()=>document.querySelector("#draft").value==="Exact draft 7");
  assert.equal(await p.textContent("#chat-member-key"),"Channel #7");
- await rail();await p.fill("#rail-search","Ordinary channel");await p.getByRole("button",{name:"Ordinary channel",exact:true}).waitFor();
+ await rail();await p.fill("#rail-search","Ordinary channel");await p.clock.fastForward(150);await p.getByRole("button",{name:"Ordinary channel",exact:true}).waitFor();
  await rows[0].waitFor({state:"detached"});
  assert.equal(await p.textContent("#chat-member-key"),"Channel #7");
- await p.fill("#rail-search","");await rows[0].waitFor();
+ await p.fill("#rail-search","");await p.clock.fastForward(150);await rows[0].waitFor();
  channels[0].title="Revised release discussion";
  await p.clock.fastForward(5200);await p.waitForFunction(()=>document.getElementById("person").textContent==="Revised release discussion");
  assert.ok(await p.isHidden("#chat-member-key"));assert.equal(await p.inputValue("#draft"),"Exact draft 7");
@@ -36775,7 +36816,7 @@ for(const width of [320,1180])test("Independent duplicate current channels ident
  // authorized directory response, without another chat read or send.
  channels[1].title=channels[0].title;
  const prior=seen.length;
- await p.fill("#rail-search","Revised release discussion");
+ await p.fill("#rail-search","Revised release discussion");await p.clock.fastForward(150);
  await rows[1].getByText("Channel #25",{exact:true}).waitFor();
  assert.equal(await p.textContent("#chat-member-key"),"Channel #7");
  assert.equal(seen.length,prior);
@@ -37194,7 +37235,8 @@ for(const width of [320,1180])for(const mode of ["unrelated thread","roster rena
  let owner_wait,retired=[];
  const body="Synthetic verified reading passage retained for work review. Exact result follows.";
  handlers.briefing=(_m,_b,_j,q)=>q.has("item")?{...items.find(x=>q.get("item")==="project:"+x.id),body:items[0].held_fields?"":body,manager_id:"dev-1"}:{items,threads:[thread],retired,owner_wait};
- await open("/#activity");await p.waitForSelector("#initiatives article");
+ await open("/#activity");await p.waitForSelector("#initiatives article");await pauseAfterSetup(p);
+ // Keep the ordinary refresh separate from the setup's many local card interactions.
  for(let i=0;i<5&&await p.isVisible("#show-more");i++)await p.click("#show-more");
  assert.equal(await p.locator("#initiatives article").count(),50);
  const card=p.locator("#initiatives article").first();
@@ -37209,13 +37251,20 @@ for(const width of [320,1180])for(const mode of ["unrelated thread","roster rena
    new MutationObserver(records=>{for(const r of records){workProbe.removed+=r.removedNodes.length;workProbe.added+=r.addedNodes.length;}}).observe(document.querySelector("#initiatives"),{childList:true});
    return {text:getSelection().toString(),y:scrollY};
  });
- const count=reads.filter(x=>x==="briefing").length;
+ const count=reads.filter(x=>x==="briefing").length,stamp=await p.textContent("#sync");
  if(mode==="unrelated thread"){thread.preview="New unrelated chat";thread.created_at=now+1;}
  else if(mode==="roster rename")initialSnapshot.members.find(m=>m.id==="dev-1").name="Updated Member Label";
  else if(mode==="retired lead"){retired=[{id:"dev-1",name:"Former lead"}];initialSnapshot.members=initialSnapshot.members.filter(m=>m.id!=="dev-1");}
  else if(mode==="withdrawn result"){items[0]={...items[0],revision:2,held_fields:["body"]};}
  else owner_wait={open:1,oldest_at:now-20,answered_30d:0,history:[]};
- await p.clock.fastForward(18000);await p.waitForTimeout(80);
+ const returned=["snapshot","briefing"].map(op=>p.waitForResponse(r=>{
+   const q=new URL(r.url()).searchParams;return q.get("op")===op&&!q.has("item");
+ }));
+ await p.clock.fastForward(18000);
+ await Promise.all((await Promise.all(returned)).map(response=>response.finished()));
+ await p.waitForFunction(prior=>{
+   const current=document.getElementById("sync").textContent;return current!==prior&&current.startsWith("Updated ");
+ },stamp);
  const after=await p.evaluate(()=>({text:getSelection().toString(),y:scrollY,removed:workProbe.removed,added:workProbe.added,byline:document.querySelector("#initiatives article > small:nth-of-type(2)").textContent}));
  const same=await handle.evaluate(el=>el.isConnected);
  console.log("WORK_PROJECTION_PROBE",JSON.stringify({width,mode,before,after,same,reads:reads.filter(x=>x==="briefing").length-count}));
@@ -37668,7 +37717,7 @@ for(const width of [320,1180])for(const mode of ["stationary","return"])test("In
 
 for(const mode of ["resize","stationary desktop","stationary compact","newer","refocus","withdrawn"])test("Independent Knowledge exact Author pending internal transfer "+mode,async t=>{
  const width=mode==="stationary compact"?320:1180;
- const {p,row,item,handlers,posts,reads,terms,config}=await libraryDesk(t,width);
+ const {p,row,item,handlers,posts,reads,terms,config}=await libraryDesk(t,width,false,{pauseBeforeChat:true});
  Object.assign(item,{version:"1",author:"eng",byline:"Sam"});
  await p.fill("#draft","Keep the original coordinator draft.");await p.locator("#draft").evaluate(e=>e.setSelectionRange(6,15));
  await p.locator("#top-knowledge").press("Enter");await row.waitFor();await row.locator(".kb-card").press("Enter");
@@ -38347,7 +38396,9 @@ for(const width of [320,1180])for(const mode of ["agent replacement","human repl
  const room=handlers.conversation("group:7").group,oldHuman="human-"+"a".repeat(32),newHuman="human-"+"b".repeat(32);
  room.members=mode==="human replacement"?["coordinator"]:["eng"];
  if(mode==="human replacement")room.people=[{id:oldHuman,name:"Taylor Chen"}];
- await start();await p.click(channel);await p.waitForSelector("#messages article");
+ await start();await pauseAfterSetup(p);
+ // Count only deliberate channel reads, not a scheduled selected-chat refresh.
+ await p.click(channel);await p.waitForSelector("#messages article");
  const before=await p.textContent("#description");
  await p.fill("#draft","Keep this exact unsent note");await rail();await p.click(aster);await p.waitForSelector("#messages article");
  room.revision++;

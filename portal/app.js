@@ -905,7 +905,7 @@ async function api(op, body, query="", keepalive=false,signal){
     body:body?JSON.stringify(body):undefined,cache:"no-store",redirect:"error",
     signal:signal&&AbortSignal.any?AbortSignal.any([signal,timeout]):timeout});
   if(res.status===401){signedOut();throw Error("Session expired.");}
-  if(res.status===428){
+  if(res.status===428&&!retired){
     $("reauth").hidden=false;
     pool.reset();hosting.suspend($("reauth").querySelector("a"));learning.lock();
     notice("You’re signed in. Confirm with Google for this change.");

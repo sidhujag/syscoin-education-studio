@@ -1278,7 +1278,8 @@ export function createApps(host){
     // A refused preference follows only this exact opening through its readback.
     const refusal=v.preferenceRefusal?.token===serial?v.preferenceRefusal.info:null;
     delete v.preferenceRefusal;
-    if(v.app?.id)repaintAccess(refusal);
+    if(v.app?.id||v.kind==="match"&&!v.openNative&&
+       ["method","solution","note","guide","tool","person"].includes(v.ref?.kind))repaintAccess(refusal);
     else paint(true);
   }
   function manageControl(allowed){

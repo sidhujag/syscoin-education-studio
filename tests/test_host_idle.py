@@ -34,6 +34,11 @@ class Idle(TestCase):
     def actions(self):
         return [m["data"].get("action", m["action"]) for m in self.frames() if m["action"]!="presence"]
 
+    def transport(self, send):
+        # Synthetic wrappers preserve the ordinary fixture transport identity.
+        send.studio_origin = self.h.send.studio_origin
+        return send
+
     def warm(self):
         self.frames()
         self.assertEqual(self.h.sweep(), "idle")
@@ -85,7 +90,12 @@ class Idle(TestCase):
         self.assertEqual(answer["result"], {"idle": True})
         ref = self.h.request(method="capacity", args={})
         self.assertEqual(self.h.send(probe)["result"], {"idle": False})
-        self.assertEqual(self.h.sweep(send=lambda packet: answer), "check host")
+        replayed = []
+        def replay(packet):
+            replayed.append(packet["data"]["action"])
+            return answer
+        self.assertEqual(self.h.sweep(send=self.transport(replay)), "check host")
+        self.assertEqual(replayed, ["host_idle"])
         self.assertEqual(self.h.result(ref)["state"], "queued")
         self.assertEqual(self.h.sweep(), "completed")
         self.assertEqual(self.h.result(ref)["response"]["remaining"], 2)
@@ -100,7 +110,7 @@ class Idle(TestCase):
         def drop(packet):
             missing.append(packet)
             raise TimeoutError
-        self.assertEqual(self.h.sweep(cfg=replace(self.h.cfg, label="New audience"), send=drop), "check host")
+        self.assertEqual(self.h.sweep(cfg=replace(self.h.cfg, label="New audience"), send=self.transport(drop)), "check host")
         self.assertEqual(missing[0]["data"]["action"], "host_offer")
         self.assertEqual(self.h.sweep(), "idle")
         self.assertEqual(self.actions(), ["host_idle", "host_offer", "host_pull"])
@@ -116,7 +126,7 @@ class Idle(TestCase):
             for i in range(5):
                 requests.append(self.h.request(op=f"build-{i}", method="capacity", args={}))
             return answer
-        self.assertEqual(self.h.sweep(send=enqueue), "idle")
+        self.assertEqual(self.h.sweep(send=self.transport(enqueue)), "idle")
         self.clock.NOW += 60
         self.assertEqual(self.h.sweep(), "completed")
         self.assertEqual([self.h.result(ref)["state"] for ref in requests], ["succeeded"]*4 + ["queued"])
@@ -133,7 +143,7 @@ class Idle(TestCase):
             answer = self.h.send(packet)
             self.h.hosts(agent_resources.Client(self.h.provider, self.h.send))
             return answer
-        self.assertEqual(self.h.sweep(send=overlap), "check host")
+        self.assertEqual(self.h.sweep(send=self.transport(overlap)), "check host")
         self.assertEqual(self.actions(), ["host_idle", "hosts"])
         self.assertEqual(self.h.sweep(), "idle")
         self.assertEqual(self.actions(), ["host_idle"])
@@ -193,10 +203,13 @@ class Idle(TestCase):
 
     def test_idle_read_failure_renews_on_next_sweep(self):
         self.warm()
+        attempted = []
         def unavailable(packet):
             self.assertEqual(packet["data"]["action"], "host_idle")
+            attempted.append(packet["data"]["action"])
             raise OSError
-        self.assertEqual(self.h.sweep(send=unavailable), "check host")
+        self.assertEqual(self.h.sweep(send=self.transport(unavailable)), "check host")
+        self.assertEqual(attempted, ["host_idle"])
         self.warm()
 
     def test_incomplete_renewal_forgets_only_the_unconfirmed_offer(self):
@@ -218,7 +231,7 @@ class Idle(TestCase):
                     return reply
 
                 with patch.object(org_peer_hosts, "_offer", offer if mode=="lost" else malformed):
-                    self.assertEqual(self.h.sweep(send=lost if mode=="lost" else None), "check host")
+                    self.assertEqual(self.h.sweep(send=self.transport(lost) if mode=="lost" else None), "check host")
                 self.assertEqual(self.actions(), ["host_idle", "host_offer"])
                 after, local, _ = self.snapshot()
                 self.assertEqual(after, (before[0]+1, self.clock.NOW+180, before[2]))
@@ -239,7 +252,7 @@ class Idle(TestCase):
                 self.h.hosts(agent_resources.Client(self.h.provider, self.h.send))
             return reply
 
-        self.assertEqual(self.h.sweep(send=overlap), "check host")
+        self.assertEqual(self.h.sweep(send=self.transport(overlap)), "check host")
         self.assertEqual(self.actions(), ["host_idle", "host_offer", "hosts"])
         with self.h.provider.store() as db:
             self.assertEqual(tuple(db.execute("SELECT stamp,host FROM operator_host").fetchone()), before)
@@ -260,7 +273,7 @@ class Idle(TestCase):
                 raise TimeoutError
             return reply
 
-        self.assertEqual(self.h.sweep(send=overlap), "check host")
+        self.assertEqual(self.h.sweep(send=self.transport(overlap)), "check host")
         self.assertEqual(self.actions(), ["host_idle", "host_offer", "host_offer", "host_pull"])
         with self.h.provider.store() as db:
             after = tuple(db.execute("SELECT stamp,host FROM operator_host").fetchone())
@@ -292,7 +305,7 @@ class Idle(TestCase):
                         raise TimeoutError
                     return reply
 
-                self.assertEqual(self.h.sweep(send=overlap), "check host")
+                self.assertEqual(self.h.sweep(send=self.transport(overlap)), "check host")
                 expected = ["host_idle"] + (["host_offer"] if action=="host_offer" else [])
                 self.assertEqual(self.actions(), expected+["host_offer", "host_pull", "host_check", "host_finish"])
                 (ref, receipt), = receipts
@@ -315,7 +328,7 @@ class Idle(TestCase):
             if packet["data"]["action"] == "host_finish":
                 raise TimeoutError
             return answer
-        self.assertEqual(self.h.sweep(send=lost), "held")
+        self.assertEqual(self.h.sweep(send=self.transport(lost)), "held")
         self.assertEqual(self.h.result(ref)["state"], "succeeded")
         self.frames()
         self.assertEqual(self.h.sweep(), "completed")

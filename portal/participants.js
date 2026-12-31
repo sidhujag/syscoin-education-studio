@@ -729,7 +729,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     b.setAttribute("aria-description",memberDisplayName(person.role||"Agent"));
     const copy=node("span","ph-text");
     const detail=line(person.role||"Agent",names.get(person.id).suffix);
-    copy.append(setMemberName(node("strong"),person.name),node("small","",memberDisplayName(detail)));
+    const name=setMemberName(node("strong"),person.name);name.dir="auto";
+    copy.append(name,node("small","",memberDisplayName(detail)));
     b.append(face(person.name,person.id,person.portrait),copy);
     return b;
   }

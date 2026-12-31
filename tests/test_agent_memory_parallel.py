@@ -26,10 +26,10 @@ def answer():
              name="remember_reflection",arguments=json.dumps(lesson))]))
 
 
-def bound(packet):
-    functions=packet["tools"]
-    assert [f["name"] for f in functions]==["remember_reflection"]
-    return len(ai._json([packet["input"],packet["instructions"],functions]).encode())+512
+def bound(packet,names=("write_notepad","remember_reflection")):
+    functions=packet.get("tools")
+    assert [f["name"] for f in functions or ()]==list(names)
+    return len(ai._json([packet["input"],packet.get("instructions",""),functions]).encode())+512
 
 
 class ParallelMemory(TestCase):
@@ -199,7 +199,173 @@ class ParallelMemory(TestCase):
         packet = json.loads(self.client.request.call_args.kwargs["body"])
         self.assertEqual(packet["input"],PROMPT+"\n"+BRIEF)
         self.assertNotIn("text",packet)
+        size=bound(packet,())
+        with self.a.store() as db:
+            rates=db.execute("SELECT * FROM agent_model_grants WHERE route=?",(MODEL,)).fetchone()
+            self.assertEqual(option["reserve_micros"],ai._price(rates,size,packet["max_output_tokens"]))
         self.assertEqual(option["reserve_micros"],self.runs()[0]["reserve"])
+        if context=="private":
+            self.assertIn('"status":"working"',packet["instructions"])
+            self.assertIn('"allowance"',packet["instructions"])
+        else:
+            self.assertNotIn('Current own local activity',packet.get("instructions",""))
+
+    def test_disabled_private_quote_replans_at_the_actual_budget_edge(self):
+        self.a.memory(enabled=False)
+        self.grant()
+        _,full=self.offer()
+        price=full["reserve_micros"]
+        self.assertEqual(full["route"],MODEL)
+        self.assertGreater(price,20)  # the old plain quote was only 16
+        for cap in (16,17,20,price,price-1):
+            self.pool.grant(self.a,MODEL,private=True,input_rate=20,budget_micros=cap)
+            with self.a.store() as db:
+                row=db.execute("SELECT * FROM goals WHERE id=?",(self.goal,)).fetchone()
+                self.assertEqual(row["lease"],"")
+                offered,option=agent_parallel._offer(db,self.a,row)
+                self.assertEqual(option["route"],MODEL if cap==price else OTHER)
+                self.assertLessEqual(option["reserve_micros"],cap)
+            self.assertFalse(self.runs())
+            self.client.request.assert_not_called()
+        self.client.getresponse.return_value=accounts.success()
+        self.assertEqual(offered.run(),"completed")
+        packet=json.loads(self.client.request.call_args.kwargs["body"])
+        self.assertEqual(packet["model"],OTHER.partition(":")[2])
+        self.assertEqual(packet["input"],PROMPT+"\n"+BRIEF)
+        with self.a.store() as db:
+            rates=db.execute("SELECT * FROM agent_model_grants WHERE route=?",(OTHER,)).fetchone()
+            reserve=ai._price(rates,bound(packet,()),packet["max_output_tokens"])
+        self.assertEqual((option["reserve_micros"],self.runs()[0]["reserve"]),(reserve,reserve))
+        self.assertEqual(self.runs()[0]["dispatches"],1)
+        self.client.request.assert_called_once()
+
+    def check_selected_route_allowance(self,*,enabled,parallel,anchor_tighter=False):
+        self.a.memory(enabled=enabled)
+        self.pool.grant(self.a,MODEL,private=True,input_rate=20,budget_micros=18,
+                        calls=4 if anchor_tighter else 23)
+        self.pool.grant(self.a,OTHER,private=True,budget_micros=500 if anchor_tighter else 18,
+                        calls=23 if anchor_tighter else 6)
+        self.a.prefer(MODEL)
+        self.goal=self.a.goal(PROMPT,text=BRIEF)
+        with self.a.store() as db:
+            row=db.execute("SELECT * FROM goals WHERE id=?",(self.goal,)).fetchone()
+            offered,option=agent_parallel._offer(db,self.a,row)
+            self.assertEqual(option["route"],OTHER)
+            self.assertEqual(option["remaining_calls"],4 if anchor_tighter else 6)
+        self.client.request.assert_not_called()
+        self.client.getresponse.return_value=answer() if enabled else accounts.success()
+        result=offered.run() if parallel else self.a.run(goal=self.goal)["state"]
+        self.assertEqual(result,"completed")
+        self.client.request.assert_called_once()
+        packet=json.loads(self.client.request.call_args.kwargs["body"])
+        self.assertEqual(packet["model"],OTHER.partition(":")[2])
+        line=next(x for x in packet["instructions"].splitlines() if x.startswith("Current own local activity: "))
+        status,_=json.JSONDecoder().raw_decode(line.removeprefix("Current own local activity: "))
+        self.assertEqual(status["allowance"],{OTHER:dict(remaining_calls=4 if anchor_tighter else 6,
+                                                        remaining_micros=18,state="ready")})
+        self.assertEqual(status["status"],"working")
+        self.assertEqual(NOTE in packet["input"],enabled)
+        with self.a.store() as db:
+            rates=db.execute("SELECT * FROM agent_model_grants WHERE route=?",(OTHER,)).fetchone()
+            reserve=ai._price(rates,bound(packet,("write_notepad","remember_reflection") if enabled else ()),packet["max_output_tokens"])
+        self.assertEqual((option["reserve_micros"],self.runs()[0]["reserve"]),(reserve,reserve))
+        self.assertLessEqual(reserve,18)
+
+    def test_selected_route_allowance_ordinary_memory_enabled(self):
+        self.check_selected_route_allowance(enabled=True,parallel=False)
+
+    def test_selected_route_allowance_ordinary_memory_disabled(self):
+        self.check_selected_route_allowance(enabled=False,parallel=False)
+
+    def test_selected_route_allowance_parallel_memory_enabled(self):
+        self.check_selected_route_allowance(enabled=True,parallel=True)
+
+    def test_selected_route_allowance_parallel_memory_disabled(self):
+        self.check_selected_route_allowance(enabled=False,parallel=True)
+
+    def test_selected_route_allowance_keeps_tighter_original_anchor(self):
+        self.check_selected_route_allowance(enabled=True,parallel=True,anchor_tighter=True)
+
+    def check_personal_replan_allowance(self,*,enabled,anchor_tighter=False):
+        self.a.memory(enabled=enabled)
+        self.pool.grant(self.a,MODEL,private=True,input_rate=1000,budget_micros=150,
+                        calls=4 if anchor_tighter else 23)
+        self.pool.grant(self.a,OTHER,private=True,budget_micros=1000 if anchor_tighter else 150,
+                        calls=23 if anchor_tighter else 6)
+        self.a.prefer(MODEL)
+        self.goal=self.a.goal(PROMPT,text=BRIEF)
+        self.client.request.assert_not_called()
+        self.client.getresponse.return_value=accounts.success()
+        result=self.a.run(goal=self.goal,decide=True)
+        self.assertEqual(result["state"],"completed")
+        self.client.request.assert_called_once()
+        packet=json.loads(self.client.request.call_args.kwargs["body"])
+        self.assertEqual(packet["model"],OTHER.partition(":")[2])
+        line=next(x for x in packet["instructions"].splitlines() if x.startswith("Current own local activity: "))
+        status,_=json.JSONDecoder().raw_decode(line.removeprefix("Current own local activity: "))
+        self.assertEqual(status["allowance"],{OTHER:dict(remaining_calls=4 if anchor_tighter else 6,
+                                                        remaining_micros=150,state="ready")})
+        self.assertEqual(status["status"],"working")
+        body=json.loads(packet["input"])
+        self.assertEqual(body["affordable_now"],{MODEL:0,OTHER:1})
+        self.assertEqual(body["price_rank"],{MODEL:2,OTHER:1})
+        self.assertEqual(NOTE in packet["input"],enabled)
+        names=("prefer_next_model","request_input","stop_goal")
+        if enabled:names+=("write_notepad","remember_reflection")
+        with self.a.store() as db:
+            rates=db.execute("SELECT * FROM agent_model_grants WHERE route=?",(OTHER,)).fetchone()
+            reserve=ai._price(rates,bound(packet,names),packet["max_output_tokens"])
+        run,=self.runs()
+        self.assertEqual((run["route"],run["reserve"],run["dispatches"]),(OTHER,reserve,1))
+        self.assertLessEqual(reserve,150)
+        self.assertEqual(Agent(self.a.path).run(goal=self.goal,decide=True)["state"],"completed")
+        self.client.request.assert_called_once()
+
+    def test_personal_replan_allowance_memory_enabled(self):
+        self.check_personal_replan_allowance(enabled=True)
+
+    def test_personal_replan_allowance_memory_disabled(self):
+        self.check_personal_replan_allowance(enabled=False)
+
+    def test_personal_replan_allowance_keeps_tighter_original_anchor(self):
+        self.check_personal_replan_allowance(enabled=True,anchor_tighter=True)
+
+    def test_actual_reminder_menu_and_other_own_lease_are_priced_before_dispatch(self):
+        from studio import agent_reminders
+        self.grant(budget=500)
+        self.goal=self.a.goal(PROMPT,text=BRIEF)
+        other=self.a.goal("Unrelated active verification",text="Fictional evidence")
+        now=agent_local.now()
+        with patch.object(agent_local,"now",return_value=now):
+            self.a.continuation(dict(route=MODEL,effort="low",steps=4,budget_micros=500))
+            with self.a.store(write=True) as db:
+                db.execute("UPDATE goals SET lease='other-local-lease',deadline=? WHERE id=?",(now+300,other))
+                generation,_=agent_reminders.approval(db,self.a.actor)
+                timer=agent_reminders.schedule(db,self.a.actor,generation,"quote-fixture",dict(at=now+60,reason="Revisit this source"),now=now)
+            with self.a.store() as db:
+                row=db.execute("SELECT * FROM goals WHERE id=?",(self.goal,)).fetchone()
+                self.assertEqual(row["lease"],"")
+                before=db.total_changes
+                offered,option=agent_parallel._offer(db,self.a,row)
+                self.assertEqual(db.total_changes,before)
+            self.client.request.assert_not_called()
+            self.client.getresponse.return_value=answer()
+            self.assertEqual(offered.run(),"completed")
+        packet=json.loads(self.client.request.call_args.kwargs["body"])
+        size=bound(packet,("schedule_reminder","cancel_reminder","write_notepad","remember_reflection"))
+        cancellation=next(f for f in packet["tools"] if f["name"]=="cancel_reminder")
+        self.assertIn(timer,cancellation["description"])
+        self.assertIn('"active_objectives":[{"text":"Unrelated active verification"}]',packet["instructions"])
+        self.assertIn('"status":"working"',packet["instructions"])
+        self.assertIn('"allowance"',packet["instructions"])
+        self.assertIn(NOTE,packet["input"])
+        with self.a.store() as db:
+            rates=db.execute("SELECT * FROM agent_model_grants WHERE route=?",(MODEL,)).fetchone()
+            self.assertEqual(db.execute("SELECT lease FROM goals WHERE id=?",(other,)).fetchone()[0],"other-local-lease")
+            self.assertEqual([r["id"] for r in agent_reminders.pending(db)],[timer])
+            reserve=ai._price(rates,size,packet["max_output_tokens"])
+        self.assertEqual((option["reserve_micros"],self.runs()[0]["reserve"]),(reserve,reserve))
+        self.client.request.assert_called_once()
 
     def test_grant_turnover_or_pause_before_lease_never_inherits_an_offer(self):
         self.grant()

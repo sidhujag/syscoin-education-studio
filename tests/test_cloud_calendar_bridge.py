@@ -114,6 +114,17 @@ class CalendarBridge(TestCase):
     def poll(self):
         return cloud_meet._poll(self.worker, self.watch_calendar, None, int(time.time()), {})
 
+    def accept_poll(self):
+        # Calendar verification presents an offer; this fixture chooses the
+        # exact actor's visit before testing connector admission/withdrawal.
+        self.assertFalse(self.poll())
+        with store.database(self.path,write=True) as db:
+            now=int(time.time())
+            current=org_attendance.view(db,self.actor,now)
+            self.assertIsNotNone(current)
+            self.assertTrue(org_attendance.request(db,self.actor,now,current["reference"],"join")["accepted"])
+        return self.poll()
+
     def offers(self):
         with store.database(self.path) as db:
             return org_invited.offers(db, self.actor, int(time.time()))
@@ -146,7 +157,7 @@ class CalendarBridge(TestCase):
 
     def test_approved_meet_round_trip_and_reply_then_cancel(self):
         self.watch()
-        actual = self.poll()
+        actual = self.accept_poll()
         expected = cloud_calendar.invitations([self.event], self.f.config.owner,
             {self.actor:"engineering@example.org"}, self.f.now)
         self.assertEqual(actual, expected)
@@ -161,7 +172,7 @@ class CalendarBridge(TestCase):
         self.page["items"] = [dict(self.event, status="cancelled")]
         self.assertEqual(self.poll(), {})
         self.assertEqual(self.offers(), [])
-        self.assertEqual(self.actions, ["meet"]*3)
+        self.assertEqual(self.actions, ["meet"]*4)
         self.assertIsNone(self.api.calendar_reader.session)
 
     def test_existing_call_and_verified_host_follow_the_owner_across_the_calendar_bridge(self):
@@ -170,7 +181,7 @@ class CalendarBridge(TestCase):
         now = int(time.time())
         self.event.update(start=dict(dateTime=datetime.fromtimestamp(now-1900, timezone.utc).isoformat()),
                           end=dict(dateTime=datetime.fromtimestamp(now+40, timezone.utc).isoformat()))
-        original = self.poll()[self.actor]
+        original = self.accept_poll()[self.actor]
         ticket = original.ticket
         with patch.object(self.worker.vault,"metadata",return_value=dict(configured=True,revision=1)):
             cloud_voice.reserve(self.worker, original.actor, ticket, room=original.room,
@@ -281,7 +292,7 @@ class CalendarBridge(TestCase):
     def test_organizer_email_and_unverified_or_ambiguous_occurrences_withheld(self):
         self.watch()
         self.event["organizer"]["displayName"] = self.f.config.owner
-        item = self.poll()[self.actor]
+        item = self.accept_poll()[self.actor]
         self.assertEqual(item.organizer, "")
         self.page["items"].append(dict(id=self.event["id"], status="cancelled"))
         self.assertEqual(self.poll(), {})
@@ -329,7 +340,7 @@ class CalendarBridge(TestCase):
 
     def test_older_success_cannot_revive_overlapping_cancellation(self):
         self.watch()
-        self.assertTrue(self.poll())
+        self.assertTrue(self.accept_poll())
         def newer_poll():
             self.after = None
             self.page["items"] = []

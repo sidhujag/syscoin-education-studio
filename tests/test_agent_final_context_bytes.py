@@ -227,11 +227,20 @@ class FinalContextBytes(TestCase):
             self.assertIn(agent_context.HISTORY_HINT, guide)
 
     def test_actual_last_call_forecast_fits_after_optional_context(self):
+        self.last_call_forecast(implicit=False)
+
+    def test_actual_replanned_last_call_forecast_fits_after_optional_context(self):
+        self.last_call_forecast(implicit=True)
+
+    def last_call_forecast(self,*,implicit):
         from studio import agent_reflection
         other = Agent.create(Path(self.enterContext(TemporaryDirectory())) / "agent", "Reader")
         other.memory(enabled=True, profile="Private working profile. " * 44)
         with other.store(write=True) as db:
             agent_inference.grant(db, other.actor, route=practice.ROUTE, payer="own", calls=1, private=True)
+        if implicit:
+            other.prefer(practice.ROUTE)
+        route="" if implicit else practice.ROUTE
         practice.seed_messages(other)
         objective = ("Detail. " * 488)[:3900]
         brief = ("Brief. " * 9000)[:58500]
@@ -247,7 +256,7 @@ class FinalContextBytes(TestCase):
         with patch.object(agent_reflection, "augment", side_effect=capture), \
              patch.object(agent_models, "complete", new_callable=NativeMemoryFixture,
                           return_value=practice.response("answer", "Checked.")) as model:
-            result = other.run(goal=goal, route=practice.ROUTE, decide=True)
+            result = other.run(goal=goal, route=route, decide=True)
             self.assertEqual(result["state"], "completed")
             model.assert_called_once()
         actual = model.call_args.args[1]
@@ -266,7 +275,7 @@ class FinalContextBytes(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0], 1)
         with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture,
                           side_effect=AssertionError("No duplicate reservation.")):
-            self.assertEqual(Agent(other.path).run(goal=goal, route=practice.ROUTE, decide=True), result)
+            self.assertEqual(Agent(other.path).run(goal=goal, route=route, decide=True), result)
 
     def test_raw_exact_page_never_offers_unshown_numbered_reflection_references(self):
         from types import SimpleNamespace

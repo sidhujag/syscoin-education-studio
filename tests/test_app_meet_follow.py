@@ -32,6 +32,8 @@ class DepartureFollow(TestCase):
             def unresolved(visit):
                 # A named participant was admitted, but its departure was not
                 # confirmed before the Calendar authorization ended.
+                from tests.meet_fixtures import choose_join
+                choose_join(service,visit)
                 cloud_voice.reserve(service, actor, visit.ticket, room=visit.room, expiry=visit.end, invitation=visit)
                 cloud_meet._name(service, visit)
                 cloud_meet._bot(service, visit.ticket, "local_fixture_bot")
@@ -68,7 +70,10 @@ class DepartureFollow(TestCase):
                     return owner(action="changes")["items"]
 
             before, = page()
-            self.assertEqual((before["state"], before["actions"]), ("prior departure unconfirmed", ["leave"]))
+            self.assertEqual(before["state"],"prior departure unconfirmed")
+            self.assertNotIn("actions",before)
+            with w.db() as db:
+                self.assertEqual(org_voice_access.meet_view(db,actor,w.now,service.config.deployment,own=True)["actions"],["leave"])
             owner(action="preferences", **app, subscribed=True)
             self.assertEqual(changes(), [])
             with w.db(write=True) as db:
@@ -84,7 +89,10 @@ class DepartureFollow(TestCase):
                 self.assertEqual(dict(db.execute("SELECT * FROM org_attendance WHERE ticket=%s", (current.ticket,)).fetchone()), prior)
             after, = page()
             self.assertEqual(after["reference"], before["reference"])
-            self.assertEqual((after["state"], after["actions"]), ("ready", ["leave", "join"]))
+            self.assertEqual(after["state"],"offered")
+            self.assertNotIn("actions",after)
+            with w.db() as db:
+                self.assertEqual(org_voice_access.meet_view(db,actor,w.now,service.config.deployment,own=True)["actions"],["leave","join"])
             update, = changes()
             owner(action="acknowledge", **app, stamp=update["stamp"])
             self.assertEqual(changes(), [])

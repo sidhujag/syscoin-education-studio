@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 import os
 
-from studio import agent_arrival, app_meet, cloud_apps, cloud_meet, cloud_operator_live, cloud_voice
+from studio import agent_apps, agent_arrival, app_meet, cloud_apps, cloud_meet, cloud_operator_live, cloud_voice
 from studio import org_apps, org_attendance, org_voice_access
 from studio.app_native import Context
 from tests.native_signed_checks import measured
@@ -39,6 +39,8 @@ class ConsentFollow(TestCase):
                 # A preceding participant's departure remains unconfirmed.
                 # Renewed consent must not restore entry until that changes.
                 prior = invite
+                from tests.meet_fixtures import choose_join
+                choose_join(service,prior)
                 cloud_voice.reserve(service, actor, prior.ticket, room=prior.room, expiry=prior.end, invitation=prior)
                 cloud_meet._name(service, prior)
                 cloud_meet._bot(service, prior.ticket, "local_fixture_bot")
@@ -49,7 +51,7 @@ class ConsentFollow(TestCase):
                 invite = replace(prior, room="replacement", start=w.now-3)
             with w.db(write=True) as db:
                 current = org_attendance.sync(db, {actor: invite}, w.now)
-                self.assertEqual(actor in current, not blocked)
+                self.assertNotIn(actor,current)
             user = SimpleNamespace(role="owner", expires_at=w.now+3600)
             service.identity = SimpleNamespace(validate=lambda token, **kw: user)
             service.apps = org_apps.Hub(owner="owner@example.org", native=(app_meet.APP,))
@@ -80,8 +82,13 @@ class ConsentFollow(TestCase):
                 owner(action="acknowledge", **app, stamp=update["stamp"])
                 self.assertEqual(changes(), [])
 
+            def own_actions():
+                with w.db() as db:
+                    view=org_voice_access.meet_view(db,actor,w.now,service.config.deployment,own=True)
+                    return view["actions"] if view else []
             before, = page()
-            self.assertEqual(before["actions"], ["leave"] if blocked else ["leave", "join"])
+            self.assertNotIn("actions",before)
+            self.assertEqual(own_actions(),["leave"] if blocked else ["leave","join"])
             owner(action="preferences", **app, subscribed=True)
             self.assertEqual(changes(), [])
             if scale:
@@ -120,9 +127,12 @@ class ConsentFollow(TestCase):
                                                         operation="new-role")["changed"], 1)
                 else:
                     route.return_value = "different-synthetic-paired"
-                self.assertEqual(page(), [dict(before, actions=["leave"])])
+                self.assertEqual(page(), [before])
+                self.assertNotIn("join",own_actions())
                 self.assertEqual(state(), initial)
-                acknowledge()
+                # Owner has only observation, so grant-only changes that
+                # leave visible data identical do not change its subscription.
+                self.assertEqual(changes(),[])
                 if invalidation == "role":
                     # Returning to the former label is not renewed consent.
                     chart = w.founder.work.placements()
@@ -130,19 +140,33 @@ class ConsentFollow(TestCase):
                     roles[w.names[0]].update(role="Build verification")
                     self.assertEqual(w.founder.work.place(chart, dict(placements=list(roles.values())),
                                                         operation="restore-role-label")["changed"], 1)
-                    self.assertEqual(page(), [dict(before, actions=["leave"])])
+                    self.assertEqual(page(), [before])
+                    self.assertNotIn("join",own_actions())
                     self.assertEqual(changes(), [])
                 else:
                     route.return_value = "synthetic-paired"
                     self.assertEqual(page(), [before])
-                    acknowledge()
+                    self.assertEqual(own_actions(),["leave","join"])
+                    self.assertEqual(changes(),[])
                 service.vault.read.assert_not_called()
                 service.swarm.org_api_request.assert_not_called()
                 return
+            # The owner projection is status only. Inspect the actual signed
+            # actor catalog too, not just its local domain action projection.
+            client=agent_apps.Client(agent,w.transport)
+            native,=client.catalog()["items"]
+            def signed_tools():
+                return {tool["name"]:tool for tool in client.tools(native)["items"]}
+            self.assertIn("attend",signed_tools())
             self.assertFalse(consent(False)["enabled"])
+            self.assertNotIn("attend",signed_tools())
             paused, = page()
-            held = "prior departure unconfirmed" if blocked else "staying out"
-            self.assertEqual((paused["state"], paused["actions"]), (held, []))
+            # Revoking consent does not fabricate a voluntary stay-out.
+            # The unanswered current offer still has no entry authority.
+            offered = "prior departure unconfirmed" if blocked else "offered"
+            self.assertEqual(paused["state"],offered)
+            self.assertNotIn("actions",paused)
+            self.assertEqual(own_actions(),["leave"])
             acknowledge()
             old = state()
             # Another current signed member without a visit is not a witness.
@@ -151,27 +175,41 @@ class ConsentFollow(TestCase):
             self.assertEqual(page(), [paused])
             # Strictly private voice is not Meet consent.
             self.assertTrue(consent(True, worker=True, meet=False)["enabled"])
+            self.assertNotIn("attend",signed_tools())
             self.assertEqual((page(), state()), ([paused], old))
             self.assertEqual(changes(), [])
             self.assertFalse(consent(False)["enabled"])
+            self.assertNotIn("attend",signed_tools())
             paused, = page()
-            self.assertEqual((paused["state"], paused["actions"]), (held, []))
+            self.assertEqual(paused["state"],offered)
+            self.assertNotIn("actions",paused)
+            self.assertEqual(own_actions(),["leave"])
             acknowledge()
             old = state()
             self.assertTrue(consent(True)["enabled"])
+            self.assertIn("attend",signed_tools())
             self.assertEqual(state(), old)
             if blocked:
                 self.assertEqual(page(), [paused])
                 self.assertEqual(changes(), [])
                 with w.db(write=True) as db:
                     org_attendance.cleared(db, prior.ticket, w.now)
-            allowed = dict(paused, state="staying out", actions=["join"])
+            allowed = dict(paused, state="offered")
             self.assertEqual(page(), [allowed])
+            self.assertEqual(own_actions(),["leave","join"])
+            current=client.call(native,signed_tools()["my_visit"],{},request_id=uuid4().hex)
+            self.assertEqual(current["data"]["meet"]["reference"],allowed["reference"])
+            self.assertEqual({a["arguments"]["intent"] for a in current["actions"]},{"leave","join"})
             self.assertEqual(state(), old)
-            acknowledge()
+            if blocked:
+                acknowledge()  # The actual unresolved departure disappeared.
+            else:
+                self.assertEqual(changes(),[])  # Owner status did not change.
             w.now += 1
             with w.db(write=True) as db:
-                org_attendance.sync(db, {actor: invite}, w.now)
+                self.assertFalse(org_attendance.sync(db, {actor: invite}, w.now))
+                self.assertFalse(db.execute("SELECT 1 FROM org_calls WHERE actor=%s AND status IN ('opening','live')",
+                                            (actor,)).fetchone())
             self.assertEqual(page(), [allowed])
             self.assertEqual(changes(), [])
             service.vault.read.assert_not_called()

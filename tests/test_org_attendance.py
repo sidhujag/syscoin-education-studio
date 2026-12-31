@@ -41,12 +41,25 @@ class Attendance(TestCase):
 
     def action(self,action,actor=None,reference=None):
         actor=actor or self.actor
-        return cloud_voice.route(self.service,dict(action="meet",member=actor,intent=action,
-            reference=reference or self.view(actor)["reference"]))["meet"]
+        # This fixture exercises the actor's attendance domain after an exact
+        # choice; signed Apps admission is independently covered end to end.
+        with self.db(True) as db:
+            current=attendance.view(db,actor,self.f.now)
+            result=attendance.request(db,actor,self.f.now,reference or current["reference"],action)
+            if not result["accepted"]:
+                raise store.Conflict(result["status"])
+            return attendance.view(db,actor,self.f.now)
 
     def join(self,actor=None):
         actor=actor or self.actor
-        i=self.sync()[actor]
+        eligible=self.sync()
+        if actor not in eligible:
+            row=self.view(actor)
+            self.assertIsNotNone(row)
+            self.assertIn("join",row["actions"])
+            self.action("join",actor)
+            eligible=self.sync()
+        i=eligible[actor]
         cloud_voice.reserve(self.service,actor,i.ticket,room=i.room,expiry=i.end,invitation=i)
         cloud_voice.mark_live(self.service,i.ticket,"test")
         return i.ticket
@@ -71,14 +84,14 @@ class Attendance(TestCase):
         self.assertEqual(self.f.one("SELECT expires FROM org_calls WHERE ticket=%s",ticket)[0],self.f.now-1)
 
 
-    def test_repeated_poll_and_owner_action_leave_the_current_schema_alone(self):
+    def test_repeated_poll_and_actor_action_leave_the_current_schema_alone(self):
         visit = self.view()
         self.f.restart()
         with self.db(True) as db:
             statements = []
             with measured(db,sql=statements):
-                self.assertIn(self.actor, attendance.sync(db, self.events, self.f.now))
-                result = attendance.request(db, self.actor, self.f.now, visit["reference"], "leave", owner=True)
+                self.assertNotIn(self.actor, attendance.sync(db, self.events, self.f.now))
+                result = attendance.request(db, self.actor, self.f.now, visit["reference"], "leave")
         self.assertTrue(result["accepted"])
         self.assertEqual(self.view()["state"], "staying out")
         self.assertFalse(any(sql.startswith(("CREATE", "ALTER", "INSERT INTO org_attendance"))
@@ -99,6 +112,8 @@ class Attendance(TestCase):
 
     def test_unsent_creation_expires_but_an_uncertain_visit_blocks_new_event_id(self):
         from studio import cloud_meet
+        for actor in self.events:
+            self.action("join",actor)
         pending=self.sync()
         for i in pending.values():
             cloud_voice.reserve(self.service,i.actor,i.ticket,room=i.room,expiry=i.end,invitation=i)
@@ -135,11 +150,15 @@ class Attendance(TestCase):
         self.action("leave")
         self.f.now=original.end+1
         self.events[self.actor]=replace(original,room="tomorrow",start=original.end,end=original.end+300)
+        self.assertNotIn(self.actor,self.sync())
+        self.assertIn("join",self.view()["actions"])
+        self.action("join")
         self.assertIn(self.actor,self.sync())
 
 
     def test_shortened_authorization_does_not_confirm_departure(self):
         from studio import cloud_meet
+        self.action("join")
         i=self.sync()[self.actor]
         cloud_voice.reserve(self.service,self.actor,i.ticket,room=i.room,expiry=i.end,invitation=i)
         cloud_meet._name(self.service,i)
@@ -153,11 +172,15 @@ class Attendance(TestCase):
         self.assertEqual(self.view()["state"],"prior departure unconfirmed")
         self.f.now=i.end+1
         self.events[self.actor]=replace(i,room="tomorrow",start=i.end,end=i.end+600)
+        self.assertNotIn(self.actor,self.sync())
+        self.assertIn("join",self.view()["actions"])
+        self.action("join")
         self.assertIn(self.actor,self.sync())
 
 
     def test_unknown_admission_blocks_changed_start_and_renamed_invitee_in_same_meeting(self):
         from studio import cloud_meet
+        self.action("join")
         i=self.sync()[self.actor]
         cloud_voice.reserve(self.service,i.actor,i.ticket,room=i.room,expiry=i.end,invitation=i)
         cloud_meet._name(self.service,i)
@@ -170,6 +193,8 @@ class Attendance(TestCase):
         with self.db(True) as db, self.assertRaises(store.Conflict):
             attendance.claim(db,new,self.f.now)
         self.events[self.actor]=replace(new,room="elsewhere",link="https://meet.google.com/qrs-tuvw-xyz")
+        self.assertNotIn(self.actor,self.sync())
+        self.action("join")
         self.assertIn(self.actor,self.sync())
 
 
@@ -263,14 +288,18 @@ class Attendance(TestCase):
             self.assertNotIn(self.actor,self.sync())
         self.events[self.actor]=original
         self.assertNotIn(self.actor,self.sync())
-        self.assertEqual(self.view()["state"],"staying out")
+        self.assertEqual(self.view()["state"],"offered")
+        self.assertIn("join",self.view()["actions"])
         self.events[self.actor]=replace(original,room="next-occurrence")
+        self.assertNotIn(self.actor,self.sync())
+        self.action("join")
         self.assertIn(self.actor,self.sync())
 
 
     def test_legacy_ticket_never_opens_again_and_private_call_blocks_admission(self):
         t="t"*32
         cloud_voice.reserve(self.service,self.actor,t)
+        self.action("join")
         self.assertNotIn(self.actor,self.sync())
         cloud_voice.end(self.service,t)
         first=self.join()

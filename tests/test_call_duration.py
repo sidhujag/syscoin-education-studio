@@ -109,6 +109,8 @@ class QuietVisit(IsolatedAsyncioTestCase):
 
     def join(self):
         f=self.f
+        from tests.meet_fixtures import choose_join
+        choose_join(f.service,self.invite)
         cloud_voice.reserve(f.service,f.actor,self.ticket,room=self.invite.room,
                             invitation=self.invite,expiry=self.invite.start+cloud_voice.LENGTH)
         cloud_voice.mark_live(f.service,self.ticket,"one")
@@ -255,6 +257,17 @@ class QuietVisit(IsolatedAsyncioTestCase):
         api.supports_roster=True
         # The actor-side mock starts only after the real signed Meet preflight.
         self.enterContext(patch.object(cloud_operator_live,"meeting",side_effect=f.connect))
+        # First verify the actual Calendar invitation, then let the actor
+        # choose before starting the transport watcher. Its normal 20-second
+        # scan can otherwise be longer than this test's 14-second purpose:
+        # actual host departure after an already admitted quiet meeting.
+        self.assertFalse(await asyncio.to_thread(meet._poll,f.service,f.calendar,api,int(time.time()),{}))
+        with store.database(self.path,write=True) as db:
+            offered=attendance.view(db,f.actor,int(time.time()))
+            self.assertEqual(offered["state"],"offered")
+            self.assertFalse(db.execute("SELECT 1 FROM org_calls").fetchone())
+            self.assertTrue(attendance.request(db,f.actor,int(time.time()),
+                                               offered["reference"],"join")["accepted"])
         watching=asyncio.create_task(meet.watch(f.service,f.calendar,api,f,f.stop))
         try:
             async with asyncio.timeout(14):

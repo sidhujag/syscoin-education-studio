@@ -104,19 +104,9 @@ class Tool:
         return not (self.write or self.fresh or self.operation)
 
     def describe(self):
-        schema = dict(type="object", properties=self.inputs, required=list(self.required),
-                      additionalProperties=False)
-        row = dict(name=self.name, title=self.title, description=self.description, inputSchema=schema,
-                   native=True, present=False, fresh=self.fresh, effect="change" if self.write else "read")
-        if self.channel:
-            row["protocol"] = dict(channel=self.channel, command=self.command, operation=self.operation)
-        # Presentation-only member picker hints must not invalidate a saved
-        # native operation receipt. Everything else remains version-bound.
-        semantic = dict(row, inputSchema=dict(schema, properties={
-            name: {key: value for key, value in field.items() if key != "x-studio-picker"}
-            for name, field in self.inputs.items()
-        }))
-        return dict(row, version=digest([semantic, self.revision, self.scope]))
+        return agent_apps.native_tool_profile(self.name,self.title,self.description,inputs=self.inputs,
+            required=self.required,write=self.write,fresh=self.fresh,channel=self.channel,
+            command=self.command,operation=self.operation,revision=self.revision,scope=self.scope)
 
 
 @dataclass(frozen=True)
@@ -131,8 +121,7 @@ class App:
     off_notice: object = field(default=None, kw_only=True)
 
     def profile(self, ctx=None):
-        item = dict(id=self.id, name=self.name, provider="Studio", description=self.description,
-                    native=True, revision=digest([self.id, self.revision]))
+        item = agent_apps.native_app_profile(self.id,self.name,self.description,self.revision)
         if ctx and self.off_notice and (notice := self.off_notice(ctx)):
             item["off_label"], item["off_notice"] = notice
         return item

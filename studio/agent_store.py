@@ -401,12 +401,11 @@ def _new(path):
             agent_inference.grant(db, actor, route=route, payer="self")
 
 
-def create(path, name, actor, *, preferences=None, memories=()):
+def create(path, name, actor):
     identity = uuid4().hex
     with _new(path) as db:
         db.execute("INSERT INTO person VALUES(1,?,?,?,?,0,0)",
-                   (identity, identifier(actor or identity), text(name, 200), encode(preferences or {})))
-        db.executemany("INSERT INTO memories VALUES(?,?,?,?)", memories)
+                   (identity, identifier(actor or identity), text(name, 200), encode({})))
 
 
 def _expenses(db, actor):

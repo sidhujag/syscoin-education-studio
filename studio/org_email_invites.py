@@ -24,7 +24,6 @@ def _installed(db):
 
 
 def install(db):
-    arrivals.install(db)
     db.execute("""CREATE TABLE IF NOT EXISTS org_email_invites(
         ref TEXT PRIMARY KEY, batch TEXT NOT NULL, revision BIGINT NOT NULL, reference TEXT UNIQUE NOT NULL,
         tag BYTEA NOT NULL, address BYTEA NOT NULL, masked TEXT NOT NULL, state TEXT NOT NULL,

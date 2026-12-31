@@ -17066,6 +17066,9 @@ test("Shared work · lost pause keeps the reviewed coordinator scope "+width+" "
  if(hidden){await sharedTabVisibility(p,false);await p.locator("#hosting > summary").press("Enter");}
  else await p.locator("#hosting-refresh").press("Enter");
  await p.locator("#shared-state").filter({hasText:"Paused"}).waitFor();
+ // Settings can refresh the summary while the reopened editor is still hidden.
+ // Wait for the team read to restore the form before inspecting its contents.
+ await goal.waitFor({state:"visible"});
  await p.waitForFunction(()=>!document.getElementById("hosting-refresh").disabled);
  const observation={notice:await notice.innerText(),draft:await goal.inputValue(),enabled:await save.isEnabled(),
    saved:await p.locator("#shared-overview").innerText(),founder:team.founder_revision};

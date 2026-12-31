@@ -17044,6 +17044,46 @@ test("Shared work · a tab switch reconciles a pending pause without repeating i
   assert.equal(posts.length,1);
 });
 
+for(const width of [320,1180])for(const hidden of [false,true])for(const successor of [false,true])
+test("Shared work · lost pause keeps the reviewed coordinator scope "+width+" "+(hidden?"hidden":"visible")+" "+(successor?"successor":"same"),async t=>{
+ const access={...accessView,enabled:true,explicit:true,goal:"Track releases",revision:3,preview:"shared-3"};
+ const f=await assemblyPage(t,{width,status:{...activeAssembly,independent:true,founder_pending:false,founder_revision:7,placed:2,access},
+    configuration:{independent:true,founder_pending:false,shared_work:access}});
+ const {p,team,config,posts}=f;
+ const draft="New direction for the old coordinator";
+ const goal=p.locator("#shared-goal"),save=p.locator("#shared-save"),notice=p.locator("#shared-notice");
+ f.submit=body=>{if(!successor)commitAccess(team,body);return "drop";};
+ await goal.fill(draft);await p.locator("#shared-pause").press("Enter");
+ await notice.filter({hasText:"No confirmation"}).waitFor();
+ if(hidden)await sharedTabVisibility(p,true);
+ if(successor){
+   // The earlier pause may not have committed. Starting and placing a
+   // successor independently pause sharing at two new state revisions.
+   team.founder_revision+=2;
+   team.access={...access,enabled:false,revision:5,preview:"shared-5"};
+ }
+ config.shared_work=team.access;
+ if(hidden){await sharedTabVisibility(p,false);await p.locator("#hosting > summary").press("Enter");}
+ else await p.locator("#hosting-refresh").press("Enter");
+ await p.locator("#shared-state").filter({hasText:"Paused"}).waitFor();
+ await p.waitForFunction(()=>!document.getElementById("hosting-refresh").disabled);
+ const observation={notice:await notice.innerText(),draft:await goal.inputValue(),enabled:await save.isEnabled(),
+   saved:await p.locator("#shared-overview").innerText(),founder:team.founder_revision};
+ console.log("SHARED_AUTHORITY_RECEIPT",JSON.stringify({width,hidden,successor,observation,posts}));
+ assert.equal(observation.draft,draft);assert.equal(observation.saved,access.goal);assert.equal(posts.length,1);
+ if(successor){
+   assert.match(observation.notice,/Change unconfirmed.*Team authorization changed/i);
+   assert.equal(observation.enabled,false);
+   assert.match(await p.locator("#shared-hint").innerText(),/Check the saved goal/);
+   await p.locator("#shared-reset").press("Enter");
+   assert.equal(await goal.inputValue(),access.goal);assert.equal(await save.isEnabled(),true);
+ }else{
+   assert.match(observation.notice,/Shared work is paused.*unsaved/i);
+   assert.equal(observation.enabled,true);
+ }
+ assert.equal(posts.length,1);
+});
+
 test("Shared work · reopening in another client retires an earlier pause receipt",async t=>{
   const access={...accessView,enabled:true,explicit:true,goal:"Track tests"};
   const f=await assemblyPage(t,{status:{...activeAssembly,access}}),{p,team,config,posts}=f;

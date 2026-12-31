@@ -5964,6 +5964,31 @@ test("Meet DM · an older failed chat poll cannot override a newer reply and blo
   assert.ok(!JSON.stringify(next.body).includes("Updated timeline"));
 });
 
+test("Meet DM · the exact draft quote survives paging independently of Live guidance",async t=>{
+  const {p,rows,current,handlers,send}=await meetChat(t);
+  const draft=p.locator("#draft"),quote=p.locator("#quote");
+  const descriptions=()=>draft.evaluate(e=>e.getAttribute("aria-describedby").split(" ").map(id=>document.getElementById(id).textContent));
+  const guidance=await p.textContent("#meet-guidance");
+  await chooseMessageAction(p,7,"Quote in chat");
+  await draft.fill("Keep this reply.");
+  assert.deepEqual(await descriptions(),[guidance,"Message #7"]);
+  await p.click("#older");await p.waitForSelector('#messages [data-message="4"]');
+  assert.deepEqual(await descriptions(),["Message #7"]);
+  assert.match(await quote.innerText(),/Original words/);
+  await p.click("#latest");await p.waitForSelector('#messages [data-message="7"]');
+  assert.deepEqual(await descriptions(),[guidance,"Message #7"]);
+  handlers.message=body=>{
+    rows.push({id:8,member_id:"owner",body:body.body,created_at:now,reply:rows[0]});
+    return {event_id:8};
+  };
+  const {body}=await send();
+  assert.equal(body.reply_to,7);assert.equal(body.meet_reference,current.reference);
+  const back=p.locator('#messages [data-message="8"] button.quote');await back.waitFor();
+  assert.ok(await quote.isHidden());assert.deepEqual(await descriptions(),[guidance]);
+  assert.deepEqual((await back.getAttribute("aria-label")).match(/Message #\d+/g),["Message #7"]);
+  await back.press("Enter");assert.ok(await p.locator('#messages [data-message="7"]:focus').isVisible());
+});
+
 test("Meet DM · an ordinary quoted draft follows refreshed reads of the same visit",async t=>{
   const {p,rows,current,send,posts}=await meetChat(t);
   await chooseMessageAction(p,7,"Quote in chat");

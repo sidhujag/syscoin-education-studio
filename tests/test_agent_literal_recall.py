@@ -58,6 +58,41 @@ class LiteralRecall(TestCase):
                 self.assertEqual(page["items"][0]["text"],short)
                 self.assertEqual(agent_recall.restore_page(db,a,selector,pin),page)
 
+    def test_long_excerpt_uses_the_first_whole_match_across_accent_spellings(self):
+        a=self.agent
+        query=dict(query="décision forecast",cursor="",open=[])
+        for spelling in ("décision","de\u0301cision"):
+            body=spelling+" approved in April "+("background detail "*90)+"forecast for May"
+            key=a.remember(body)
+            with self.subTest(spelling=spelling),a.store() as db:
+                page,pin=agent_recall.capture_page(db,a,query)
+                row=next(item for item in page["items"] if item["id"]==key)
+                self.assertTrue(row["excerpt"])
+                self.assertTrue(row["text"].startswith(spelling+" approved in April"))
+                self.assertIn(row["text"],body)
+                self.assertLessEqual(len(row["text"].encode()),agent_recall._FIELD)
+                self.assertEqual(agent_recall.restore_page(db,a,query,pin),page)
+        self.assertFalse(a.history("cision")["personal"]["items"])
+
+    def test_literal_window_reserves_a_whole_word_or_uses_the_next_match(self):
+        a=self.agent
+        query=dict(query="resume forecast",cursor="",open=[])
+        for size,tail in ((330,""),(331,""),(497,""),(498,""),(600,""),
+                          (495,"\u0301"),(496,"\u0301"),(497,"\u0301")):
+            token="re"+"\u0301"*size+"sume"+tail
+            body="Straße "*80+token+" extra context "*90+"forecast confirmed"
+            key=a.remember(body)
+            with self.subTest(size=size,tail=tail),a.store() as db:
+                page,pin=agent_recall.capture_page(db,a,query)
+                rows={item["id"]:item for item in page["items"]}
+                self.assertIn(key,rows)
+                row=rows[key]
+                expected=token if len(token.encode())<=agent_recall._FIELD else "forecast confirmed"
+                self.assertIn(expected,row["text"])
+                self.assertIn(row["text"],body)
+                self.assertLessEqual(len(row["text"].encode()),agent_recall._FIELD)
+                self.assertEqual(agent_recall.restore_page(db,a,query,pin),page)
+
     def test_pagination_and_exact_current_source_receipts(self):
         a=self.agent
         key=a.remember("IT budget line. "+"Neutral background sentence. "*70+"Budget later line.")

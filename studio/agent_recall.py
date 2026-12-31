@@ -937,29 +937,41 @@ def _snippets(source, fields, terms, identifiers=(), *, soft=()):
     return tuple(_snippet(field, terms, identifiers=identifiers, soft=soft, direct_note=direct) for field in fields)
 
 
-def _literal_window(text,terms,*,normalized=True):
+def _literal_window(text,terms):
     # An indivisible long sentence is still a memory. When sentence selection
     # cannot return usable evidence, keep a bounded literal window, labelled
     # as an excerpt; exact source continuation can recover the rest.
     if not terms:
         return text[:_FIELD].encode()[:_FIELD].decode(errors="ignore")
-    words=client_terms._normalized(text) if normalized else text
-    for match in client_terms._WORD.finditer(words):
-        tokens=(match.group(),) if normalized else client_terms._words(match.group())
-        if not terms.intersection(tokens):
+    # Ranking folds whole words. Walk the original only once, even when
+    # expansion or combining marks give a match different source offsets.
+    source=enumerate(text)
+    position=folded=0
+    def original(index):
+        nonlocal position,folded
+        if text.isascii():
+            return index
+        while folded<=index:
+            position,char=next(source)
+            folded+=len(client_terms._normalized(char))
+        return position
+
+    for match in client_terms._WORD.finditer(client_terms._normalized(text)):
+        if match.group() not in terms:
             continue
-        start=match.start()
-        if normalized and not text.isascii():
-            # Folding can expand a character or remove a combining mark.
-            # Count the same projection to locate the original source span.
-            offset=0
-            for i,char in enumerate(text):
-                offset+=len(client_terms._normalized(char))
-                if offset>start:
-                    start=i
-                    break
-        left=text[:start].encode()[-_FIELD//3:].decode(errors="ignore")
-        return (left+text[start:]).encode()[:_FIELD].decode(errors="ignore")
+        start=original(match.start())
+        end=original(match.end()-1)+1
+        # A trailing mark can belong to the word without producing any
+        # folded characters. Include it in both the budget and the excerpt.
+        while end<len(text) and not client_terms._normalized(text[end]):
+            end+=1
+        size=len(text[start:end].encode())
+        if size>_FIELD:
+            continue
+        # Fit the whole source word before spending space on nearby text.
+        lead=min((_FIELD+2)//3,_FIELD-size)
+        left=text[max(0,start-lead):start].encode()[-lead:].decode(errors="ignore")
+        return (left+text[start:start+_FIELD]).encode()[:_FIELD].decode(errors="ignore")
     return ""
 
 
@@ -968,15 +980,11 @@ def _ranked_parts(source,fields,terms,identifiers,soft,meta):
     attribution=_attribution(meta) if terms else ""
     if any(parts) and (not terms or _score(parts,terms,identifiers,soft=soft,attribution=attribution)):
         return parts,False
-    return _literal_parts(fields,terms,identifiers,soft,attribution=attribution),True
+    return _literal_parts(fields,terms,attribution=attribution),True
 
 
-def _literal_parts(fields,terms,identifiers=(),soft=(),*,attribution=""):
-    # Preserve version 6 receipts when another word already yielded a
-    # readable window. Recover a missing match using the scorer's tokens.
-    windows=tuple(_literal_window(field,terms,normalized=False) for field in fields)
-    if terms and (not any(windows) or not _score(windows,terms,identifiers,soft=soft,attribution=attribution)):
-        windows=tuple(_literal_window(field,terms) for field in fields)
+def _literal_parts(fields,terms,*,attribution=""):
+    windows=tuple(_literal_window(field,terms) for field in fields)
     # The visible attribution can be the only match. Pair it with a bounded
     # excerpt without inserting the address into the author's own words.
     if terms and attribution and not any(windows) and _score((attribution,),terms):

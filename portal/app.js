@@ -1331,7 +1331,7 @@ document.addEventListener("scrollend",event=>{
 narrowRoster.addEventListener("change",()=>{
   if(!teamEnabled||!state){filterBreakpoint=narrowRoster.matches;parkedFilter=null;return;}
   const anchor=teamDirectoryFocus();
-  if(anchor?.group!=null&&!anchor.moved&&anchor.focused!==parkedFilter)anchor.visible=true;
+  if(anchor?.group!=null)anchor.visible=!anchor.moved&&anchor.focused!==parkedFilter;
   departmentControls();
   if(anchor)restoreTeamDirectoryFocus(anchor);
   filterBreakpoint=narrowRoster.matches;

@@ -493,7 +493,9 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #chat-inbox .row{flex-wrap:wrap}
 #organize{border-top:1px solid var(--hair);margin-top:20px;padding-top:14px}
 #organize summary{cursor:pointer;font-size:14px}
-@media(any-pointer:coarse){#organize>summary,#owner-wait>summary{min-height:44px;align-content:center}}
+@media(any-pointer:coarse){#organize>summary,#owner-wait>summary{min-height:44px;align-content:center}
+ /* Reserve a pixel for fractional native summary hit edges. */
+ #cleanup-results>details>summary{min-height:45px;align-content:center}}
 #cleanup-results .trash-row{display:flex;align-items:baseline;gap:10px;padding-block:7px}
 #cleanup-results input{width:auto;flex:none}
 #cleanup-results details,#cleanup-results button{min-width:0;max-width:100%;overflow-wrap:anywhere}
@@ -1149,7 +1151,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
  #photo-view{padding:0 var(--photo-tools) 0 0;border-radius:0 16px 16px 0}
  #photo-full{max-width:calc(96vw - var(--photo-tools));max-height:88dvh}
 }
-#group-picker h2{margin:0;font-size:28px}
+#group-picker h2{margin:0;font-size:28px;unicode-bidi:plaintext}
 #group-close{min-width:.625em;min-height:.625em;grid-template:minmax(0,1fr)/minmax(0,1fr)}
 #group-form{display:flex;flex-direction:column;gap:12px;max-height:77dvh}
 #group-picker:not(:has(#people-form:not([hidden]))) #group-form{max-height:none}
@@ -1213,6 +1215,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #ssh-key{max-width:100%;min-width:0;padding:9px}
 #ssh .buttons,#report-mode,#report-help{margin-top:12px}
 #ssh .consent{display:flex;gap:9px}
+@media(any-pointer:coarse){#ssh-options>label.consent:has(>#ssh-jobs){min-height:45px;align-items:center}}
 #server-state{overflow-wrap:anywhere}
 .storyboard{display:grid;gap:.75rem;padding:.9rem 0;border-block:1px solid var(--hair);margin:1rem 0}
 .storyboard ol{margin:0;padding-inline-start:1.4rem}

@@ -88,12 +88,17 @@ def adjustment(db, study):
     """
     delta=0
     unsettled=False
-    for charge,old,split in db.execute("""SELECT e.charge_ref,e.cost_micros,count(e.allocation_micros)
+    rows=db.execute("""SELECT e.charge_ref,e.cost_micros,count(e.allocation_micros)
             FROM org_study_expenses e JOIN org_cost_usage u ON u.usage_ref='study:'||e.study::text
                 AND u.state='native' AND u.charge_ref=u.usage_ref WHERE e.study=%s
             AND e.charge_ref LIKE 'operation:%%'
-            GROUP BY e.charge_ref,e.cost_micros""",(study,)):
-        live=org_cost_sources.cumulative(db,charge)
+            GROUP BY e.charge_ref,e.cost_micros""",(study,))
+    prices=None
+    if db.repeatable_snapshot:
+        rows=list(rows)
+        prices=org_cost_sources.cumulatives(db,{r[0] for r in rows})
+    for charge,old,split in rows:
+        live=prices.get(charge) if prices is not None else org_cost_sources.cumulative(db,charge)
         if live is None:
             continue
         amount,unknown=live
@@ -120,9 +125,10 @@ def prices(db):
             line[0]=price if line[0] in (None,price) else inconsistent
         allocations=line[1]
         allocations[study] = None if share is None else allocations.get(study,0) + share
+    settled=org_cost_sources.cumulatives(db,bills) if db.repeatable_snapshot else None
     for charge,(price,allocations) in bills.items():
         total=None if price is inconsistent else price
-        live=org_cost_sources.cumulative(db,charge)
+        live=settled.get(charge) if settled is not None else org_cost_sources.cumulative(db,charge)
         total,unknown=live if live is not None else (total,total is None)
         yield charge, total, allocations, unknown
 

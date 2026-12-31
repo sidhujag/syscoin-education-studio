@@ -59536,6 +59536,170 @@ for(const width of [320,1180])for(const mode of ["stationary","parked","parked w
  assert.equal(reads.filter(op=>op==="community").length,count+(mode==="parked recovery"?2:1));assert.deepEqual(posts,[]);
 });
 
+for(const [width,height,scale,dir] of [[320,180,2,"rtl"],[1180,241,3,"ltr"],[320,640,1,"ltr"],[1180,820,1,"rtl"]])
+test("Embedded Work task · initial visible exact title "+[width,height,scale,dir].join(" "),async t=>{
+ const f=await chatDesk(t,width,{wheel:true}),{p,handlers,posts}=f;
+ const base=handlers.worklog,queries=[];
+ handlers.worklog=(...args)=>{const data=base(...args),q=args[3];if(q.has("item")){queries.push(q.get("item"));return {...data,summary:"Review the educational evidence and note the verified result. ".repeat(25)};}return data;};
+ await f.open();await p.click("#workspace-work");
+ const root=p.locator("#directory-work"),card=root.locator(".task-card").first();await card.waitFor();
+ await p.evaluate(({scale,dir})=>{document.documentElement.dir=dir;
+  if(scale===1)return;const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/style.css"));
+  for(const [selector,size] of [[".task-page",14],[".task-page .task-title",20],[".task-page .task-nav button",14],[".task-page .task-byline",12],[".task-card > strong",15]]){
+   sheet.insertRule(`#directory-work ${selector}{font-size:${size*scale}px!important}`,sheet.cssRules.length);
+  }
+ },{scale,dir});
+ await p.setViewportSize({width,height});await card.focus();await card.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ const geometry=target=>target.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect();return {focus:e===document.activeElement,full:g?.full,visible:g?.visible,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,width:r.width,height:r.height,y:scrollY,active:document.activeElement.tagName,text:e.textContent};});
+ const before=await geometry(card),key=await card.getAttribute("data-key");assert.ok(before.focus&&before.visible&&before.hit,JSON.stringify(before));
+ await p.keyboard.press("Enter");
+ const title=root.locator(".task-title");await title.waitFor();await p.waitForFunction(()=>!document.querySelector("#directory-work").hasAttribute("aria-busy"));
+ const immediate=await geometry(title);await p.waitForTimeout(240);const settled=await geometry(title);
+ console.log("WORK_OPEN_TITLE",JSON.stringify({width,height,scale,dir,before,immediate,settled,queries}));
+ assert.deepEqual(queries,[key]);assert.equal(await title.getAttribute("data-work-control"),"detail:title:"+key);
+ assert.ok(settled.focus&&settled.full&&settled.hit,JSON.stringify({before,settled}));
+ // A new wheel gesture owns the reading position, including across a
+ // later viewport change. The explicit title reveal must not replay.
+ if(scale>1){
+  await p.evaluate(()=>{window.workTitleWheel=[];window.workTitleWheelEnd=[];window.workTitleReveals=[];
+   window.addEventListener("wheel",e=>{if(e.isTrusted)workTitleWheel.push(e.deltaY);},{capture:true,passive:true});
+   document.addEventListener("scrollend",e=>{if(e.isTrusted)workTitleWheelEnd.push(scrollY);});
+   const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){
+    if(this.matches("#directory-work .task-title"))workTitleReveals.push(this.dataset.workControl);return original.apply(this,args);};});
+  await p.mouse.move(10,height/2);await p.mouse.wheel(0,500);
+  await p.waitForFunction(y=>workTitleWheel.includes(500)&&workTitleWheelEnd.some(n=>n>y+100),settled.y);
+  const parked=await geometry(title);
+  assert.ok(parked.focus&&!parked.visible&&parked.y>settled.y,JSON.stringify({settled,parked}));
+  await p.setViewportSize({width,height:height+40});await p.waitForTimeout(240);
+  const after=await geometry(title);assert.ok(after.focus,JSON.stringify(after));
+  assert.deepEqual(await p.evaluate(()=>workTitleReveals),[]);
+ }
+ await root.locator(".task-back").press("Enter");await card.waitFor();
+ assert.ok(await card.evaluate(e=>e===document.activeElement&&e.dataset.key==="peer:31"));
+ assert.deepEqual(queries,[key]);assert.deepEqual(posts,[]);
+});
+
+// A real forward/backward selection can cross multiple consecutive
+// submissions. Preserve the same native endpoints only for the entire
+// unchanged ordered range, not for a mutated or ambiguous member of it.
+for(const width of [320,1180])for(const mode of ["sibling","prepend backward","middle changed","removed","reordered","duplicate","inserted"])
+test("Work passive · exact cross-output native selection "+width+" "+mode,async t=>{
+ const {p,root,outputs,posts,reads}=await passiveCurrentWorklog(t,width,{evidence:true,extras:2,height:760});
+ const bodies=["First fictional outcome.","Second fictional outcome.","Third fictional outcome.","Other fictional outcome."];
+ for(let i=0;i<outputs.length;i++){outputs[i].body=bodies[i];delete outputs[i].source;}
+ await currentWorklogTick(p);
+ const texts=bodies.map(body=>root.locator("article.task-update .task-copy").getByText(body,{exact:true}));
+ const last=mode==="middle changed"||mode==="prepend backward"?2:1,selected=texts.slice(0,last+1),first=selected[0],end=selected.at(-1);
+ await selected[Math.floor(last/2)].evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ const point=(locator,at)=>locator.evaluate((el,at)=>{
+   const n=el.firstChild,r=new Range();r.setStart(n,at);r.setEnd(n,at+1);const b=r.getBoundingClientRect();
+   return {x:b.left+b.width/2,y:b.top+b.height/2,hit:b.width>0&&b.height>0&&el.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2))};
+ },at);
+ const start=await point(first,1),finish=await point(end,6);
+ assert.ok(start.hit&&finish.hit&&finish.y>start.y,JSON.stringify({start,finish}));
+ const backward=mode==="prepend backward",from=backward?finish:start,to=backward?start:finish;
+ await p.mouse.click(from.x,from.y);await p.keyboard.down("Shift");
+ try{await p.mouse.click(to.x,to.y);}finally{await p.keyboard.up("Shift");}
+ const before=await p.evaluate(({last,backward})=>{
+   const s=getSelection(),anchor=s.anchorNode,focus=s.focusNode,rows=[...document.querySelectorAll("#directory-work article.task-update .task-copy")].slice(0,last+1);
+   window.outputSelection={anchor,focus,first:rows[0],last:rows.at(-1),a:s.anchorOffset,f:s.focusOffset};
+   return {text:s.toString(),range:s.rangeCount,anchors:rows.map(e=>[e.contains(anchor),e.contains(focus)]),
+      anchor:s.anchorOffset,focus:s.focusOffset,backward:backward?rows.at(-1).contains(anchor):rows[0].contains(anchor)};
+ },{last,backward});
+ assert.equal(before.range,1);assert.ok(before.backward&&before.text.includes("fictional")&&before.anchors[backward?last:0][0]&&before.anchors[backward?0:last][1],JSON.stringify(before));
+ const old=await Promise.all(selected.map(el=>el.elementHandle()));
+ const count=reads.filter(op=>op==="worklog").length;
+ if(mode==="sibling")outputs[3].body="Changed unrelated fictional result.";
+ else if(mode==="prepend backward")outputs.unshift({id:99,version:1,title:"New fictional output",name:"Reviewer",body:"Separate fictional evidence.",checks:0,uses:0});
+ else if(mode==="middle changed")outputs[1].body="Changed middle selected result.";
+ else if(mode==="removed")outputs.splice(1,1);
+ else if(mode==="reordered")[outputs[0],outputs[1]]=[outputs[1],outputs[0]];
+ else if(mode==="duplicate")outputs.unshift({...outputs[1]});
+ else outputs.splice(1,0,{id:100,version:1,title:"New fictional intervening output",name:"Reviewer",body:"Inserted between selected reports.",checks:0,uses:0});
+ await currentWorklogTick(p);
+ const after=await p.evaluate(()=>{
+   const s=getSelection(),x=outputSelection;
+   return {text:s.toString(),range:s.rangeCount,sameAnchor:s.anchorNode===x.anchor,sameFocus:s.focusNode===x.focus,
+     anchor:s.anchorOffset,focus:s.focusOffset,first:x.first.isConnected,last:x.last.isConnected};
+ });
+ const connected=await Promise.all(old.map(el=>el.evaluate(e=>e.isConnected)));
+ console.log("WORK_CROSS_OUTPUT_SELECTION",JSON.stringify({width,mode,before,after,connected}));
+ if(mode==="sibling"||mode==="prepend backward"){
+   assert.ok(after.sameAnchor&&after.sameFocus&&after.range===1&&after.text===before.text&&after.anchor===before.anchor&&after.focus===before.focus&&connected.every(Boolean),JSON.stringify({before,after,connected}));
+ }else{
+   assert.equal(after.text,"");assert.ok(connected.every(v=>!v),JSON.stringify({after,connected}));
+ }
+ assert.equal(reads.filter(op=>op==="worklog").length,count+1);assert.deepEqual(posts,[]);
+});
+
+// In the wide Knowledge reader, checking an alternate disputed result can
+// retire that row without retiring the separate selected reference.
+for(const width of [1180,1320])for(const mode of ["rendered","newer","pending","unchanged"])
+test("Knowledge disputes · alternate exact reader "+width+" "+mode,async t=>{
+ const {p,open,handlers,user,posts}=await portal(t,{width,wheel:true});
+ await p.setViewportSize({width,height:700});
+ Object.assign(user,{conversations:true,briefing:true});
+ handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const first={key:"method:201",kind:"method",title:"First fictional reference",byline:"Fictional author",timestamp:now-40,
+  summary:"First reading context",scope:"Studio",status:"contested",revision:1,citation:"method:201 · First fictional reference",checks:0,uses:0,
+  body:Array.from({length:80},(_,i)=>"First reading line "+String(i).padStart(2,"0")+".").join("\n"),evidence:[]};
+ const second={...first,key:"method:202",title:"Another fictional reference",summary:"Another reading context",citation:"method:202 · Another fictional reference",
+  body:"Read the other report.",evidence:[{title:"Other report",body:"Other fictional evidence.",result:"pass",byline:"Reviewer",timestamp:now-10,independent:false}]};
+ const A=Promise.withResolvers(),B=Promise.withResolvers(),aStarted=Promise.withResolvers(),bStarted=Promise.withResolvers(),calls=[];
+ handlers.knowledge=(_a,_b,_c,q)=>{
+   const id=q.get("item");calls.push(id||q.get("kind")||"list");
+   if(id===first.key&&mode==="pending"){aStarted.resolve();return A.promise;}
+   if(id===second.key){bStarted.resolve();return B.promise;}
+   if(id===first.key)return {item:first};
+   return {items:[first,second],before:"",total:2,disputed:2};
+ };
+ t.after(()=>{A.resolve({item:first});B.resolve({item:second});});
+ await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+ const box=p.locator("#knowledge"),a=box.locator('[data-item="'+first.key+'"]'),b=box.locator('[data-item="'+second.key+'"]'),
+       row=b.locator(".."),issues=box.locator("#knowledge-issues"),detail=box.locator("#knowledge-detail"),back=box.locator("#knowledge-back");
+ await a.waitFor();await issues.press("Enter");await a.waitFor();
+ await a.press("Enter");
+ if(mode==="pending"){
+   await aStarted.promise;await detail.getByText("Opening…",{exact:true}).waitFor();
+ }else await detail.locator("h3").getByText(first.title,{exact:true}).waitFor();
+ assert.equal(await a.getAttribute("aria-current"),"true");assert.ok(await b.isVisible());
+ const old=await (mode==="pending"?detail.locator(".kb-info"):detail.locator(".kb-text")).elementHandle();
+ if(mode!=="pending"){
+   const r=await detail.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,450);
+   await p.waitForFunction(()=>document.getElementById("knowledge-detail").scrollTop>=449);
+ }
+ const action=row.getByRole("button",{name:"Evidence",exact:true});await action.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ assert.ok(await action.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();return e===document.activeElement&&e.matches(":focus-visible")&&elementPlacement(e)?.full&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+ await p.keyboard.press("Enter");await bStarted.promise;
+ if(mode==="newer"){
+   // Reach another selected reader's Back command using native navigation
+   // without opening either source or taking a new data action.
+   for(let i=0;i<35&&!await back.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
+   assert.ok(await back.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ }
+ const before=await detail.evaluate(e=>({y:e.scrollTop,active:document.activeElement.id||document.activeElement.textContent,title:e.querySelector("h3")?.textContent||"",selected:e.closest("dialog").classList.contains("kb-selected")}));
+ assert.ok(before.selected&&(mode==="pending"?before.y===0:before.y>=400),JSON.stringify(before));
+ B.resolve({item:{...second,status:mode==="unchanged"?"contested":"proven"}});
+ if(mode==="unchanged")await row.getByText("Other fictional evidence.",{exact:true}).waitFor();
+ else await box.locator("#knowledge-status").getByText("This entry is no longer disputed.",{exact:true}).waitFor({state:"attached"});
+ const after=await detail.evaluate(e=>({y:e.scrollTop,active:document.activeElement.id||document.activeElement.textContent,title:e.querySelector("h3")?.textContent||"",selected:e.closest("dialog").classList.contains("kb-selected")}));
+ const connected=await old.evaluate(e=>e.isConnected);
+ console.log("KNOWLEDGE_ALTERNATE_DISPUTE",JSON.stringify({width,mode,before,after,connected,calls}));
+ assert.ok(after.selected&&connected,JSON.stringify({before,after,connected}));
+ assert.equal(await a.getAttribute("aria-current"),"true");assert.equal(after.y,before.y);
+ if(mode==="pending"){
+   assert.equal(after.title,"");A.resolve({item:first});await detail.locator("h3").getByText(first.title,{exact:true}).waitFor();
+ }else assert.equal(after.title,first.title);
+ if(mode==="unchanged"){
+   assert.equal(await b.count(),1);assert.ok(await action.evaluate(e=>e===document.activeElement));
+   assert.match(await box.locator("#knowledge-summary").textContent(),/^2 results/);
+ }else{
+   assert.equal(await b.count(),0);assert.match(await box.locator("#knowledge-summary").textContent(),/^1 result/);
+   assert.ok(await (mode==="newer"?back:issues).evaluate(e=>e===document.activeElement));
+ }
+ assert.deepEqual(calls,["list","contested",first.key,second.key]);assert.deepEqual(posts,[]);
+});
+
 for(const [width,height,scale,dir] of [[320,180,2,"rtl"],[1180,241,3,"ltr"]])
 test("Team directory · native Clear refocus "+[width,height,scale,dir].join(" "),async t=>{
   const {p,ready,posts}=await boardDesk(t,width,{wheel:true});
@@ -59712,7 +59876,7 @@ test("Team filters · exact focus after short rotation "+[start,width,height,sca
  assert.deepEqual(posts.filter(c=>!(c.op==="apps"&&c.body?.action==="catalog")),[]);
 });
 
-for(const mode of ["immediate","raw","raw return","raw passive","away and back","newer","fresh pointer"])
+for(const mode of ["immediate","raw","raw return","raw passive","away and back","newer","fresh pointer","raw reflow"])
 test("Team filters · breakpoint handoff ownership "+mode,async t=>{
  const {p,ready,posts,members}=await boardDesk(t,1180,{wheel:true});
  if(mode.startsWith("raw")||mode==="away and back")for(let i=0;i<24;i++)members.push({...members[2],id:"filter-reader-"+i,name:"Reader "+i,portrait:null,assignment:undefined});
@@ -59723,7 +59887,7 @@ test("Team filters · breakpoint handoff ownership "+mode,async t=>{
   sheet.insertRule("#directory.team-operating #filters button{font-size:28px!important}",sheet.cssRules.length);
   sheet.insertRule("#directory.team-operating #filters select{font-size:32px!important}",sheet.cssRules.length);
  });
- await p.setViewportSize({width:1180,height:241});
+ await p.setViewportSize({width:1180,height:mode==="raw reflow"?340:241});
  const chip=group=>p.locator('#filters button[data-group="'+group+'"]'),search=p.locator("#find");
  let group="engineering",chosen=chip(group);await chosen.press("Enter");
  if(mode==="fresh pointer"){
@@ -59764,14 +59928,35 @@ test("Team filters · breakpoint handoff ownership "+mode,async t=>{
  }
  if(mode==="newer"){await search.focus();assert.ok(await search.evaluate(e=>e===document.activeElement));}
  const before=await geo(chosen),count=await p.locator("#directory-count").innerText(),records=await p.locator("#people [data-member]").evaluateAll(els=>els.map(n=>n.dataset.member));
- await p.evaluate(()=>{window.handoffReveals=[];const original=Element.prototype.scrollIntoView;
-  Element.prototype.scrollIntoView=function(...args){if(this.closest("#filters"))handoffReveals.push(this.dataset.group);return original.apply(this,args);};});
+ await p.evaluate(mode=>{window.handoffReveals=[];window.handoffOld=[];const original=Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView=function(...args){if(this.closest("#filters"))handoffReveals.push(this.dataset.group);return original.apply(this,args);};
+  if(mode==="raw reflow"){
+   // The actual old focused chip may briefly fit in the new viewport before
+   // it is replaced. Observe that geometry at the real replacement boundary.
+   const replace=Element.prototype.replaceChildren;
+   Element.prototype.replaceChildren=function(...nodes){
+    if(this.id==="filters"&&nodes.some(n=>n.tagName==="SELECT")){
+     const el=document.activeElement,r=el.getBoundingClientRect(),strip=this.getBoundingClientRect();
+     handoffOld.push({group:el.dataset.group,chip:el.matches("#filters>button"),top:r.top,bottom:r.bottom,y:scrollY,width:innerWidth,
+      full:r.height>0&&r.width>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=Math.max(0,strip.left)&&r.right<=Math.min(innerWidth,strip.right)});
+    }
+    return replace.apply(this,nodes);
+   };
+  }
+ },mode);
  await p.setViewportSize({width:320,height:180});const select=p.locator("#filters select");await select.waitFor();await p.waitForTimeout(240);
- const after=await geo(select),reveals=await p.evaluate(()=>handoffReveals);
+ const after=await geo(select),reveals=await p.evaluate(()=>handoffReveals),old=await p.evaluate(()=>handoffOld);
  const current=async()=>{assert.equal(await p.locator("#directory-count").innerText(),count);assert.deepEqual(await p.locator("#people [data-member]").evaluateAll(els=>els.map(n=>n.dataset.member)),records);};
  assert.equal(await select.inputValue(),group);await current();
  if(mode==="newer"){assert.ok(await search.evaluate(e=>e===document.activeElement));assert.deepEqual(reveals,[]);}
- else if(mode==="raw"||mode==="raw passive"||mode==="away and back"){assert.ok(after.focus);assert.deepEqual(reveals,[]);}
+ else if(mode==="raw"||mode==="raw passive"||mode==="away and back"||mode==="raw reflow"){
+  assert.ok(after.focus);
+  if(mode==="raw reflow"){
+   console.log("TEAM_FILTER_RAW_REFLOW",JSON.stringify({before,after,old,reveals}));
+   assert.ok(old.length===1&&old[0].group===group&&old[0].chip&&old[0].full&&old[0].width===320,JSON.stringify(old));
+  }
+  assert.deepEqual(reveals,[]);
+ }
  else if(before.focus)assert.ok(after.focus&&after.full&&after.hit,JSON.stringify({before,after}));
  else{assert.equal(after.focus,false);assert.deepEqual(reveals,[]);}
  if(mode==="immediate"||mode==="raw return")assert.ok(before.focus&&after.focus&&after.full&&after.hit,JSON.stringify({before,after}));

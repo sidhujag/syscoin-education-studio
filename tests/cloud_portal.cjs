@@ -59197,3 +59197,34 @@ test("Knowledge disputes · alternate exact reader "+width+" "+mode,async t=>{
  }
  assert.deepEqual(calls,["list","contested",first.key,second.key]);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Meet observation · unchanged status retains native selection "+width,async t=>{
+ const {p,user,handlers,posts,reads,open}=await portal(t,{width});
+ user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
+ let meet={reference:"c".repeat(20),state:"connected",ends:now+600},observed=0;
+ handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[{id:21,member_id:member,created_at:now,body:"Fictional conversation update "+observed}],meet});
+ await open();await p.click('[data-member="coordinator"]');
+ const status=p.locator("#meet-status");await p.waitForSelector('#meet-status:text-is("Meet · connected")');
+ await status.evaluate(e=>{
+  e.scrollIntoView({block:"center",behavior:"instant"});const n=e.firstChild;
+  window.statusTextNode=n;window.statusMutations=[];
+  getSelection().setBaseAndExtent(n,n.length,n,0);
+  const observer=new MutationObserver(entries=>statusMutations.push(...entries.map(m=>m.type)));
+  observer.observe(e,{childList:true,characterData:true,subtree:true});
+ });
+ const state=()=>status.evaluate(e=>{const s=getSelection(),n=e.firstChild,r=e.getBoundingClientRect();return {text:e.textContent,same:n===statusTextNode,
+  copy:s.toString(),backward:s.anchorNode===n&&s.anchorOffset===n.length&&s.focusNode===n&&s.focusOffset===0,
+  visible:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight,mutations:[...statusMutations]};});
+ const selected=await state();assert.ok(selected.same&&selected.backward&&selected.visible,JSON.stringify(selected));assert.equal(selected.copy,"Meet · connected");
+ const n=reads.filter(op=>op==="messages").length;
+ observed=1;await p.clock.fastForward(5100);await p.getByText("Fictional conversation update 1",{exact:true}).waitFor();
+ const later=await state();assert.ok(reads.filter(op=>op==="messages").length>n);
+ console.log("MEET_STATUS_IDENTICAL",JSON.stringify({width,selected,later}));
+ assert.ok(later.same&&later.backward&&later.visible,JSON.stringify(later));assert.equal(later.copy,selected.copy);assert.deepEqual(later.mutations,[]);
+ observed=2;await p.clock.fastForward(5100);await p.getByText("Fictional conversation update 2",{exact:true}).waitFor();const repeated=await state();
+ assert.ok(repeated.same&&repeated.backward);assert.equal(repeated.copy,selected.copy);assert.deepEqual(repeated.mutations,[]);
+ meet={...meet,state:"out"};observed=3;
+ await p.clock.fastForward(5100);await p.waitForSelector('#meet-status:text-is("Meet · out of call")');
+ const changed=await state();assert.equal(changed.text,"Meet · out of call");assert.ok(changed.mutations.length>0);
+ assert.deepEqual(posts,[]);
+});

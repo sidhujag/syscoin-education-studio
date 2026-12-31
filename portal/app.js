@@ -3452,7 +3452,7 @@ function drawMeet(meet,stale=false){
   const waiting=voice.active()&&["ready","return"].includes(meet?.state);
   const label=waiting?"waiting for your call to end":{offered:"invited",ready:"waiting to join",active:"connecting",return:"rejoining",decide:"disconnected",
     dropped:"checking connection",out:"out of call"}[meet?.state]||meet?.state;
-  text("meet-status",!meet?"":meetStale?"Meet · status unconfirmed. Checking again.":"Meet · "+label);
+  statusText($("meet-status"),!meet?"":meetStale?"Meet · status unconfirmed. Checking again.":"Meet · "+label);
 }
 function stoppedReceipt(ids){
   workReceipt(workKind(ids));

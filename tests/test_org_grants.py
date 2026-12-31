@@ -39,6 +39,55 @@ class StandingPermissions(TestCase):
     def write(self):
         return store.database(self.path, write=True)
 
+    def test_owner_snapshot_batches_exact_current_grant_paths(self):
+        from tests.native_pg_metrics import trace_statements
+
+        with self.write() as db:
+            keys=[]
+            for i in range(128):
+                target=f"example/fixture-{i}"
+                actor=("rpc","operations","marketing","protocol")[i%4]
+                item=grants.manage(db,NOW,payload(actor=actor,team=False,target=target),
+                                   [dict(action="draft_pr",target=target)])
+                keys.append(item["id"])
+            for i,action in ((0,"pause"),(1,"revoke")):
+                grants.manage(db,NOW,dict(action=action,id=keys[i],revision=1),[])
+            db.execute("UPDATE org_grant_members SET path='[]' WHERE grant_id=%s",(keys[2],))
+            db.execute("UPDATE org_grants SET expires_at=%s WHERE id=%s",(NOW,keys[3]))
+            db.execute("UPDATE org_grants SET created_at=%s WHERE id=%s",(NOW+1,keys[4]))
+            # Supported approval refuses this overlap. A malformed retained
+            # conflict must keep each permission's original lookup.
+            duplicate=db.execute("""INSERT INTO org_grants(actor,team,action,target,created_at,expires_at,day_limit,
+                limit_micros,max_micros,evidence,remedy,status)
+                SELECT actor,team,action,target,created_at,expires_at,day_limit,limit_micros,max_micros,evidence,remedy,status
+                FROM org_grants WHERE id=%s RETURNING id""",(keys[5],)).fetchone()[0]
+            db.execute("INSERT INTO org_grant_members SELECT %s,member,path FROM org_grant_members WHERE grant_id=%s",
+                       (duplicate,keys[5]))
+            db.execute("ANALYZE org_grants")
+            db.execute("ANALYZE org_grant_members")
+            expected=grants.view(db,NOW)
+        with store.database(self.path) as db:
+            self.assertTrue(db.repeatable_snapshot)
+            with trace_statements() as sql:
+                actual=grants.view(db,NOW)
+            self.assertEqual(len(actual),129)
+            self.assertLessEqual(len(sql),12)
+            self.assertEqual(sum("FROM unnest(" in q and "org_grant_members" in q for q in sql),1)
+            self.assertEqual(sum("SELECT g.* FROM org_grant_members" in q for q in sql),2)
+            self.assertEqual(actual,expected)
+            by_id={row["id"]:row for row in actual}
+            self.assertEqual([by_id[k]["status"] for k in keys[:5]],["paused","revoked","paused","expired","paused"])
+            self.assertEqual(sum(by_id[k]["status"]=="active" for k in (keys[5],duplicate)),1)
+            self.assertTrue(all(by_id[k]["status"]=="active" for k in keys[6:]))
+        # No cached eligibility crosses a native view, even when a member's
+        # exact path has changed while the grant remains nominally active.
+        with self.write() as db:
+            db.execute("UPDATE org_grant_members SET path='[]' WHERE grant_id=%s",(keys[-1],))
+            fresh=grants.view(db,NOW)
+        with store.database(self.path) as db:
+            self.assertEqual(grants.view(db,NOW),fresh)
+            self.assertEqual(next(row["status"] for row in fresh if row["id"]==keys[-1]),"paused")
+
     def test_empty_workspace_query_only_and_rollback(self):
         with store.database(self.path) as db:
             self.assertEqual(grants.view(db, NOW), [])

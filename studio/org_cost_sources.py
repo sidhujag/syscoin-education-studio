@@ -51,7 +51,7 @@ def operation_price(row):
     return row["spent_micros"],pending or row["spent_micros"] is None,pending
 
 
-def _native_prices(db, family, key=None):
+def _native_prices(db, family, key=None, *, keys=None):
     """Read only original native accounting identities and fields."""
     if not _has(db,"org_grant_claims"):
         return
@@ -59,19 +59,38 @@ def _native_prices(db, family, key=None):
         WHERE (g.action!='draft_pr' OR g.target NOT LIKE 'private-patch:%%')
           AND EXISTS(SELECT 1 FROM org_cost_usage u
             WHERE u.usage_ref='operation:'||g.id::text AND u.charge_ref=u.usage_ref AND u.state='native')"""
-    rows=db.execute(query) if key is None else db.execute(query+" AND g.id=%s",(key,))
+    if keys is not None:
+        rows=db.execute(query+" AND g.id=ANY(%s::bigint[])",(keys,))
+    else:
+        rows=db.execute(query) if key is None else db.execute(query+" AND g.id=%s",(key,))
     for row in rows:
         yield f"{family}:{row['id']}",operation_price(row)
 
 
-def cumulative(db, charge):
-    """Native cumulative settlement. A missing original pin leaves price unresolved."""
+def _operation_key(charge):
     family,_,key=charge.partition(":")
     if (family=="operation" and key.isascii() and key.isdecimal()
             and len(key)<=19 and 0<int(key)<2**63 and str(int(key))==key):
-        for _,values in _native_prices(db,family,int(key)):
+        return int(key)
+
+
+def cumulative(db, charge):
+    """Native cumulative settlement. A missing original pin leaves price unresolved."""
+    key=_operation_key(charge)
+    if key is not None:
+        for _,values in _native_prices(db,"operation",key):
             return values[:2]
         return None,True
+
+
+def cumulatives(db, charges):
+    """Resolve exact canonical receipts in bounded batches within one read snapshot."""
+    keys=sorted({key for charge in charges if (key:=_operation_key(charge)) is not None})
+    found={f"operation:{key}":(None,True) for key in keys}
+    for start in range(0,len(keys),256):
+        for ref,values in _native_prices(db,"operation",keys=keys[start:start+256]):
+            found[ref]=values[:2]
+    return found
 
 
 def usage_prices(db, kinds):

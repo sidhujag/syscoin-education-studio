@@ -6884,7 +6884,16 @@ for(const [width,height] of [[320,240],[320,260],[568,180],[568,240]])for(const 
  const before=await sample();
  console.log("FONT_FOOTER_BEFORE",JSON.stringify({width,height,dir,before}));
  assert.ok(before.focus&&before.keyboard&&before.full&&before.hit&&!before.flow&&before.glyphs===before.count&&before.count>0,JSON.stringify(before));
- await p.evaluate(()=>{const els=[...document.querySelectorAll(".ap-panel,.ap-panel *")],sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));});
+ // Observe actual browser layout before driving the synthetic page clock.
+ // A clock tick is not a native ResizeObserver delivery in WebKit.
+ await p.evaluate(()=>{const frame=document.querySelector(".ap-panel"),bar=frame.querySelector(".ap-bar"),top=frame.querySelector(".ap-top"),main=frame.querySelector(".ap-content");
+  const size=()=>[top.offsetHeight,bar.clientHeight,bar.scrollHeight,main.offsetHeight].join("/"),prior=size();
+  window.fontFooterNativeResize=false;
+  const observed=new ResizeObserver(()=>{if(size()!==prior){window.fontFooterNativeResize=true;observed.disconnect();}});
+  for(const el of [top,main,bar])observed.observe(el);
+  const els=[frame,...frame.querySelectorAll("*")],sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));
+ });
+ await p.waitForFunction(()=>window.fontFooterNativeResize===true,null,{timeout:1000});
  await p.clock.runFor(240);
  const initial=await sample();
  console.log("FONT_FOOTER_INITIAL",JSON.stringify({width,height,dir,initial}));

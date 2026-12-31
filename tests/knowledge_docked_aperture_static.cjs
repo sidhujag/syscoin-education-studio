@@ -116,10 +116,9 @@ test("Knowledge dock Browse field "+scale+" "+dir,async t=>{
   chat.querySelector("#chat").hidden=false;chat.querySelector("#person").textContent="Casey";chat.showModal();
   // Native Tab can clip Search on the way back from a filter. Run the actual
   // local handlers and controls, with a single in-memory read and no transport.
-  const moduleURL=text=>URL.createObjectURL(new Blob([text],{type:"text/javascript"}));
+  const moduleURL=text=>"data:text/javascript;charset=utf-8,"+encodeURIComponent(text);
   const helpers=moduleURL(ui),reader=moduleURL(source.replace('"./ui.js"',JSON.stringify(helpers)));
   const {knowledge}=await import(reader);
-  URL.revokeObjectURL(reader);URL.revokeObjectURL(helpers);
   window.reads=[];
   const item={key:"note:7",kind:"note",title:"Reference notes",byline:"Reader",timestamp:1800000000,summary:"Compare the report.",scope:"Studio",revision:1,evidence:[]};
   knowledge({allowed:()=>true,thread:()=>1,dock:()=>true,api:async(op,body)=>{

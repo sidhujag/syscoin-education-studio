@@ -15,8 +15,9 @@ from tests.native_pg_fixture import native_workspace
 
 def stats(samples):
     ordered = sorted(samples)
+    # Match the nearest-rank p95 used by the signed and board benchmarks.
     return dict(n=len(ordered), median_ms=round(statistics.median(ordered)*1000, 2),
-                p95_ms=round(ordered[min(len(ordered)-1, int(len(ordered)*.95))]*1000, 2))
+                p95_ms=round(ordered[(95*len(ordered)-1)//100]*1000, 2))
 
 
 def seed(workspace, count):

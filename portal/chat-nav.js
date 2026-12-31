@@ -11,7 +11,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
   inbox.hidden=true;
   const exit=$("rail-close"),listHead=$("rail-title").parentElement,boardHead=$("rail-back").parentElement;
   let request,timer,loaded=0,limit=40,stack=[],page,signature="",counts=new Map(),failed=null,retryRequest=null;
-  let hidden=false,showList=false,restore,expanded=false,attention,composing=false;
+  let hidden=false,showList=false,restore,sharedReturn,expanded=false,attention,composing=false;
   const sections=rail.querySelectorAll(".rail-label h3 button"),more=$("rail-expand"),retry=$("rail-retry");
   const searchTooLong="Use up to 128 characters for chat search.";
   const searchText=()=>trimUnicodeWhitespace(query.value);
@@ -130,6 +130,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
       target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
   }
   function toggleList(value,keyboard=false){
+    if(value&&phone.matches)sharedReturn=tools.rememberSharedReader();
     const log=$("messages"),pane=$("side-discussion");
     if(log.clientHeight)restore=rememberPosition(log);
     // A phone thread replaces the main log. Preserve the outer
@@ -141,6 +142,10 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     showList=value;hidden=!value;
     layout();draw();
     if((log.clientHeight||pane.clientHeight)&&restore){restore();restore=null;}
+    if(!value){
+      const resume=sharedReturn;sharedReturn=null;
+      if(phone.matches)resume?.();
+    }
     if(value)focusList(keyboard);
     else if(thread()){
       toggle.focus({preventScroll:true});
@@ -597,6 +602,9 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
   modal.addEventListener("focusin",preferPane);
   modal.addEventListener("pointerdown",preferPane);
   phone.addEventListener("change",()=>{
+    // A resize can reveal the pane before an explicit Resume. Its newer
+    // visible reader must not inherit the old hidden-list anchor.
+    sharedReturn=null;
     if(!current())return;
     const railWasHidden=rail.hidden;
     const keepRail=phone.matches&&!railWasHidden&&rail.contains(document.activeElement);
@@ -623,7 +631,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     library.clear();
     if(!thread()&&modal.open&&!start.hidden)modal.close();
     composing=false;resetSearch();
-    restore=null;showList=hidden=false;
+    restore=sharedReturn=null;showList=hidden=false;
     query.value="";searchState("");statusText(searchStatus,"");
     tools.clearBoard();text("rail-board-title","Inbox");
     summary.replaceChildren();priority.replaceChildren();text("rail-outcome","");
@@ -643,7 +651,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
       labelExit($("close"));
       if(!allowed())return clear();
       library.chatChanged();
-      showList=false;restore=null;
+      showList=false;restore=sharedReturn=null;
       tools.clearBoard();text("rail-board-title","Inbox");blocked(null);
       summary.replaceChildren();priority.replaceChildren();text("rail-outcome","");
       if(fresh||!page)resetSearch();

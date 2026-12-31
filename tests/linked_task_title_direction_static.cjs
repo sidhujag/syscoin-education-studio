@@ -72,3 +72,22 @@ for(const [width,height,scale,dir,surface] of configs)for(const mode of ["opposi
   }
  });
 }
+
+for(const dir of ["ltr","rtl"])test("Linked task direction on a focused two-to-one transition "+dir,async t=>{
+ const authored=dir==="ltr"?"rtl":"ltr",refs=refsOf(short[authored]);
+ const p=await pageFor(t,320,640,2,dir,"chat",refs.slice(0,2));
+ const b=p.locator("button.linked-task").first();
+ await b.focus();
+ const readings=await b.evaluate((button,{refs,authored})=>{
+  const article=button.parentElement,renamed={...refs[0],title:refs[1].title};
+  return [[refs[0]],[renamed],[renamed,refs[1]]].map(tasks=>{
+   drawTitles({id:410,tasks},article);
+   const title=button.querySelector(".linked-task-title")||button;
+   const label=tasks.length===1?tasks[0].title:tasks[0].title+" · "+tasks[0].key;
+   return button===document.activeElement&&button.dataset.workTrigger==="410:"+tasks[0].key&&
+     title.textContent===tasks[0].title&&button.title==="Open task · "+label&&
+     getComputedStyle(title).direction===authored&&(!button.firstElementChild||!button.hasAttribute("dir"));
+  });
+ },{refs,authored});
+ a.deepEqual(readings,[true,true,true]);
+});

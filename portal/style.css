@@ -1465,7 +1465,8 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  color:var(--mint);background:#17362b;margin-top:5px;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :is(#messages,.discussion-list) .linked-task-identity{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:baseline;text-align:start;white-space:normal}
 .linked-task-identity::before{grid-column:1;grid-row:1}
-.linked-task-title{grid-column:2;grid-row:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Leave room for the first glyph's ink at the clipped inline edge. */
+.linked-task-title{grid-column:2;grid-row:1;min-width:0;padding-inline-start:.125em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .linked-task-key{grid-column:2;grid-row:2;white-space:normal;overflow-wrap:anywhere;color:inherit;font:inherit;text-align:end}
 :is(#messages,.discussion-list) .linked-task::before{content:"↗ ";margin-right:3px}
 :is(#messages,.discussion-list) .mine .linked-task{margin-left:auto}

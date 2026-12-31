@@ -3535,14 +3535,14 @@ test("Profile selection across fields on manager rename and withdrawal · "+role
   if(owner){await p.waitForSelector("#messages article");await p.locator("#profile-toggle").press("Enter");}
   const contact=p.locator('#description [data-manager="coordinator"]');
   await contact.waitFor();await p.locator(end).waitFor();await p.locator("#"+exit).focus();
-  const select=cross=>p.evaluate(({end,backward,cross})=>{
-    const last=document.querySelector(end).firstChild,first=cross?document.querySelector("#description").firstChild:last;
+  const select=(from,to=end)=>p.evaluate(({to,backward,from})=>{
+    const last=document.querySelector(to).firstChild,first=from?document.querySelector(from).firstChild:last;
     const s=getSelection();
     if(backward)s.setBaseAndExtent(last,last.length,first,0);
     else s.setBaseAndExtent(first,0,last,last.length);
     window.passage=[s.anchorNode,s.anchorOffset,s.focusNode,s.focusOffset,s.toString()];
     return s.getRangeAt(0).intersectsNode(document.querySelector("#description [data-manager]"));
-  },{end,backward,cross});
+  },{to,backward,from});
   const same=()=>p.evaluate(()=>{
     const s=getSelection();
     return [s.anchorNode,s.anchorOffset,s.focusNode,s.focusOffset,s.toString()].every((v,i)=>v===window.passage[i]);
@@ -3551,20 +3551,37 @@ test("Profile selection across fields on manager rename and withdrawal · "+role
     const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot"&&r.ok());
     await p.clock.fastForward(5300);await (await response).finished();await p.clock.runFor(50);
   };
-  assert.equal(await select(true),true);await refresh();assert.ok(await same());
+  assert.equal(await select("#description"),true);await refresh();assert.ok(await same());
   manager.name="New reviewer";await refresh();await contact.filter({hasText:manager.name}).waitFor();
   assert.ok(await p.evaluate(()=>getSelection().isCollapsed));
-  assert.equal(await select(false),false);
+  assert.equal(await select(),false);
   manager.name="Updated reviewer";await refresh();await contact.filter({hasText:manager.name}).waitFor();
   assert.ok(await same());assert.equal(await p.evaluate(()=>document.activeElement.id),exit);
-  const old=await contact.elementHandle();assert.equal(await select(true),true);
-  members.splice(members.indexOf(manager),1);await refresh();await contact.waitFor({state:"detached"});
-  assert.ok(await p.evaluate(()=>getSelection().isCollapsed));
-  const count=reads.length;await old.evaluate(el=>el.click());
-  assert.equal(await p.evaluate(()=>document.activeElement.id),exit);
-  assert.equal(await p.textContent("#person"),"Sam");assert.equal(reads.length,count);
-  members.push(manager);await refresh();await contact.waitFor();
-  assert.equal(await select(true),true);
+  for(const [from,to] of [["#description"],["#description [data-manager]"],[".profile-activity"],
+      ["#description","#description"],[".profile-activity",".profile-activity"]]){
+    const old=await contact.elementHandle(),crosses=await select(from,to);
+    assert.equal(crosses,!to&&from!==".profile-activity");
+    members.splice(members.indexOf(manager),1);await refresh();await contact.waitFor({state:"detached"});
+    if(crosses)assert.ok(await p.evaluate(()=>getSelection().isCollapsed));
+    else assert.ok(await same());
+    const inert=async()=>{
+      const count=reads.length;await old.evaluate(el=>el.click());
+      assert.equal(await p.evaluate(()=>document.activeElement.id),exit);
+      assert.equal(await p.textContent("#person"),"Sam");assert.equal(reads.length,count);
+    };
+    await inert();
+    members.push(manager);await refresh();await contact.waitFor();
+    if(!crosses)assert.ok(await same());
+    await inert();
+  }
+  const person=members.find(m=>m.id==="eng");
+  members.push({...manager,id:"next-lead",name:"Current reviewer"});
+  for(const [field,id] of [["#description","next-lead"],[".profile-activity",manager.id]]){
+    assert.equal(await select(field,field),false);
+    person.manager_id=id;await refresh();await p.locator('#description [data-manager="'+id+'"]').waitFor();
+    assert.ok(await same());
+  }
+  assert.equal(await select("#description"),true);
   members.splice(members.findIndex(m=>m.id==="eng"),1);await refresh();
   assert.ok(await p.evaluate(()=>getSelection().isCollapsed));
   assert.equal(await p.evaluate(()=>document.activeElement.id),exit);assert.deepEqual(posts,[]);

@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,releaseUsage,reviewProgress,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,displayMark,memberDisplayName,setMemberName,setButtonDestination,trimUnicodeWhitespace,decimalKey} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,releaseUsage,reviewProgress,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,exactKeyLabels,displayMark,memberDisplayName,setMemberName,setButtonDestination,trimUnicodeWhitespace,decimalKey} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -366,12 +366,20 @@ function resultBody(result,choose,restoreDetails=false){
         const wrap=div("table-wrap",scroll,tip);
         // Column count is not a measure of overflow. The panel can resize,
         // use larger text, or be docked inside a narrower conversation.
+        // Showing the hint resizes the enclosing message. Let its own
+        // resize observer finish before changing that layout.
+        let hintFrame;
         const observer=new ResizeObserver(()=>{
-          if(!wrap.isConnected){observer.disconnect();return;}
-          const clipped=scroll.clientWidth>0&&scroll.scrollWidth>scroll.clientWidth+1;
-          tip.hidden=!clipped;
-          if(clipped)scroll.setAttribute("aria-describedby",tip.id);
-          else scroll.removeAttribute("aria-describedby");
+          if(hintFrame!==undefined)return;
+          hintFrame=requestAnimationFrame(()=>{
+            hintFrame=undefined;
+            if(!wrap.isConnected){observer.disconnect();return;}
+            const clipped=scroll.clientWidth>0&&scroll.scrollWidth>scroll.clientWidth+1;
+            if(tip.hidden===!clipped)return;
+            tip.hidden=!clipped;
+            if(clipped)scroll.setAttribute("aria-describedby",tip.id);
+            else scroll.removeAttribute("aria-describedby");
+          });
         });
         observer.observe(scroll);observer.observe(table);
         return wrap;
@@ -630,11 +638,8 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
   // Retain the authored title unless a visible collision requires the
   // exact schema key in both the rendered label and AX name.
   {
-    // External JSON schemas can use empty or nonprintable property names.
-    // A literal ASCII escape keeps even those distinct keys readable.
-    const fieldKey=({id})=>/^[A-Za-z0-9_-]+$/.test(id)?id:
-      JSON.stringify(id).replace(/[^\x20-\x7e]/gu,c=>"\\u{"+c.codePointAt(0).toString(16)+"}");
-    const marks=identitySuffixes(controls,field=>field.title,fieldKey);
+    const keys=exactKeyLabels(controls.map(field=>field.id));
+    const marks=identitySuffixes(controls,field=>field.title,field=>keys.get(field.id));
     for(const {id,entry,caption,title} of controls){
       const mark=marks.get(id);
       if(!mark)continue;
@@ -767,7 +772,14 @@ export function createApps(host){
     // At an exact fit an integral scroll offset can clip either edge.
     const footerClips=reading&&Array.from(bar.querySelectorAll("button")).some(el=>
       Math.ceil(el.getBoundingClientRect().height)>bar.clientHeight);
-    const pane=box?.open||footerClips||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
+    // A newly resolved form can add its footer below a previously readable
+    // refusal while the reader is deliberately at the top. The refusal
+    // may fit alone but its position below the installation identity does
+    // not. Keep the actions in the existing body reader in that case.
+    const refusal=main.querySelector(":scope>.ap-preference-refusal");
+    const refusalClips=refusal&&Math.ceil(refusal.getBoundingClientRect().bottom-
+      body.getBoundingClientRect().top+body.scrollTop)>room;
+    const pane=box?.open||footerClips||refusalClips||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
     const active=document.activeElement,focused=bar.contains(active);
     // Do not reparent controls on a normal press or while reading the
     // footer. A previously fully visible keyboard action that is clipped
@@ -3715,14 +3727,16 @@ export function createApps(host){
     slot.dataset.appFull=String(full);
     if(c.mode==="interactive")return interactiveCard(slot,c,full,entry,view);
     const livePoll=c.mode==="live",blank=c.mode==="form";
-    const source=appSource(c);
+    const source=appSource(c),reference=livePoll?sharedEventReference(c):"";
     const header=div("card-head",logo(c.name),div("copy",node("strong","",c.name),node("small","",source)),
       node("span",livePoll?"ap-live":"ap-snapshot",livePoll?"Live poll":blank?"Form":"Snapshot"));
     const box=div("card",header,full&&!blank?resultBody(c):node("p","ap-summary",c.summary));
     box.setAttribute("role","group");
-    box.ariaLabel=line(c.name,source,"Shared by "+c.author,c.audience);
+    box.ariaLabel=line(c.name,source,"Shared by "+c.author,c.audience,reference);
     if(!full){
-      box.append(hint(c.destination?.thread.startsWith("owner:")?c.audience:line(c.author,c.audience)));
+      const provenance=hint(c.destination?.thread.startsWith("owner:")?c.audience:line(c.author,c.audience));
+      if(reference){const marker=node("bdi","",reference);marker.dir="ltr";provenance.append(" · ",marker);}
+      box.append(provenance);
     }
     const notice=status(),options=[],time=node("small","",when(c.updated));
     const pollChoices=(livePoll&&c.choices||[]).map((label,id)=>({id,label}));
@@ -3747,7 +3761,7 @@ export function createApps(host){
     }else if(livePoll)notice.textContent="Only the shared summary is available.";
     if(!full){
       const open=button("Open",e=>{if(session===entry)openCard(c,false,e.currentTarget);},"ap-open");
-      open.dataset.returnKey="open-card";open.ariaDescription=source;
+      open.dataset.returnKey="open-card";open.ariaDescription=line(source,reference);
       if(blank&&c.can_fill)box.append(div("foot",formButton(c,box,notice,open),open));
       else box.append(div("foot",time,open));
     }
@@ -3768,7 +3782,7 @@ export function createApps(host){
     function showCounts(){
       for(const [index,b] of options.entries()){
         b.lastChild.textContent=c.counts[index];
-        b.ariaLabel=line(pollLabel(index),String(c.counts[index])+" votes",c.choice===index?"Withdraw vote":"Vote",source);
+        b.ariaLabel=line(pollLabel(index),String(c.counts[index])+" votes",c.choice===index?"Withdraw vote":"Vote",source,reference);
       }
     }
     function renderVote(attempt,item,error){
@@ -3803,7 +3817,7 @@ export function createApps(host){
       else if(changed)notice.textContent="Poll changed. "+(c.choice==null?"No vote is selected.":"Your current choice is "+pollLabel(c.choice)+".");
       else if(job){
         const retry=button("Retry same vote",e=>vote(job.body.choice,job,e.currentTarget),"ap-link");
-        retry.ariaDescription=source;
+        retry.ariaDescription=line(source,reference);
         retry.dataset.returnKey="retry-vote:"+c.event;
         notice.append("Vote unconfirmed. ",retry);
       }else if(same&&error)notice.textContent=error;

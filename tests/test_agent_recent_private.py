@@ -132,7 +132,12 @@ class Standalone(PrivateTurn):
         self.assertEqual(ask("Ferry timetables",set())[0],ordinary)
         self.model.assert_called_once()
         self.agent.memory(enabled=False)
-        self.assertEqual(admit()[0],"")
+        # Current authorized activity is independent of the memory opt-out.
+        # All recalled work and reflection must still retire from this turn.
+        status=agent_context.activity_change(grant.self_status())
+        self.assertEqual(admit(),(status,set()))
+        self.assertNotIn(ANSWER,status)
+        self.assertNotIn(THOUGHT,status)
         self.assertNotIn(THOUGHT,ask("Seedlings",set())[0])
 
     def test_query_before_first_refresh_needs_no_new_turn_or_publication(self):

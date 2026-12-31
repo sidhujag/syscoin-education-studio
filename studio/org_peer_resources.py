@@ -215,13 +215,13 @@ def _knowledge(db, scope, signed, data, *, vector=None):
     return dict(use=event,notes=notes)
 
 
-def _can_review(db, scope, row, *, members=None):
+def _can_review(db, scope, row, *, members=None, verified_lineages=None):
     # Historical access never transfers to a new manager. Recheck both ends.
     if scope is None or scope.owner:
         return bool(scope and scope.owner)
     return (scope.seat(scope.actor).key==json.loads(row["supervisors"]).get(scope.actor)
-            and scope.seat(row["actor"]) and scope.actor in {m["id"] for m in
-                org_roster._lineage(db,row["actor"],members=members)[1:]})
+            and scope.seat(row["actor"]) and (row["actor"] in verified_lineages if verified_lineages is not None else
+                scope.actor in {m["id"] for m in org_roster._lineage(db,row["actor"],members=members)[1:]}))
 
 
 def _reviewer(db, now, actor, *, scope=None):
@@ -327,7 +327,9 @@ def _current_overview(db, view, members, *, maximum=None):
     # Current pairs already bind exactly one eligible category, its current
     # grant and the time window. Authorize and order before opening service
     # receipts; a supervisor's three-card prompt never needs older details.
-    rows=sorted((r for r in candidates if _can_review(db,view,r,members=view._members)),
+    verified_lineages=set(members)
+    rows=sorted((r for r in candidates if _can_review(db,view,r,members=view._members,
+                                                     verified_lineages=verified_lineages)),
                 key=lambda r:r["id"],reverse=True)
     return dict(events=[_summary(view,r,active) for r in rows[:maximum]],before=0)
 

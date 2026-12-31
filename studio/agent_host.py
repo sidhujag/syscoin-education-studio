@@ -251,8 +251,7 @@ class _Job:
     def _execute(self, completed):
         method, args = self.job["method"], self.job["arguments"]
         if method == "capacity" and args == {}:
-            status = hiring.summary(self.agent, self.cfg)
-            return {k: status[k] for k in ("mode", "max_agents", "used", "remaining")}
+            return hiring.capacity(self.agent, self.cfg)
         if method != "launch_workers" or not isinstance(args, dict):
             return None
         try:
@@ -266,7 +265,7 @@ class _Job:
             progress = dict(completed=len(completed)) if completed else {}
             if self.cfg.mode == "private":
                 with self.agent.store() as db:
-                    prior = next((r for r in hiring._slots(db) if r["operation"] == work[0][0]), None)
+                    prior = hiring._slot(db, work[0][0])
                     if prior and prior["state"] in ("ready", "expired"):
                         progress["recover"] = digest([prior["identity"], prior["public_key"]])
             check = self._invite("eligible", mode=self.cfg.mode, **progress)

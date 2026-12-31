@@ -2,9 +2,14 @@ const {test}=require("node:test");
 const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
 const read=name=>fs.readFileSync(path.join(__dirname,"../portal",name+".js"),"utf8");
 const source=read("groups"),ui=import("data:text/javascript;base64,"+Buffer.from(read("ui")).toString("base64"));
-const list=source.slice(source.indexOf("  function list(){"),source.indexOf("  function setMode("));
-const open=source.slice(source.indexOf("  function open(current,section)"),source.indexOf("  search.oninput=list"));
-const close=source.slice(source.indexOf("  function close(){"),source.indexOf("  function open(current,section)"));
+function section(from,to){
+  const start=source.indexOf(from),end=source.indexOf(to,start);
+  assert.ok(start>=0&&end>start,from);
+  return source.slice(start,end);
+}
+const list=section("  function list(","  function setMode(");
+const open=section("  function open(","  search.oninput=");
+const close=section("  function close(","  function open(");
 assert.ok(list.includes("peopleShown.slice(0,100)")&&list.includes("memberMatcher(term)"));
 const resetOpen=open.match(/people=state\(\)\.members;(?:labelProjection=undefined;)?/)[0];
 const resetClose=close.match(/people=\[\];(?:labelProjection=undefined;)?/)[0];
@@ -24,7 +29,7 @@ function fixture(helpers,rows,group,reports){
     identitySuffixes:helpers.identitySuffixes,line:helpers.line,
     memberDisambiguators(people){projections++;return helpers.memberDisambiguators(people);},
     projectMemberLabels(people,previous){const next=helpers.projectMemberLabels(people,previous);if(next!==previous)projections++;return next;}};
-  const create=Function(...Object.keys(deps),"let people=rows, mode='add',labelProjection,teamLabels;const selected=new Set(),expanded=new Set();"+
+  const create=Function(...Object.keys(deps),"let people=rows, mode='add',labelProjection,teamLabels,listProjection;const selected=new Set(),expanded=new Set();"+
     "const state=()=>({members:rows});"+list+"\nreturn {draw(term,next){search.value=term;mode=next;list();},"+
     "reopen(next){"+resetClose+"rows=next;"+resetOpen+"}};")(...Object.values(deps));
   return {draw(term,mode){create.draw(term,mode);return root.rows.map(row=>row.dataset.member?[

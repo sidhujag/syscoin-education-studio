@@ -161,15 +161,13 @@ def _matches(events, owner, roster, now, *, track=False):
         for recipient in (*accepted,*tagged):
             title="Google Meet" if recipient in tagged else email_title
             key=addresses[recipient]
-            found[key].append([start,end,title])
+            # Two invitations can share the same UTC interval. Keep the
+            # provider's offsets with the occurrence that actually supplied them.
+            found[key].append([start,end,title,local.copy() if local else {}])
             if track:
                 # Cancelled occurrences can lose their attendee lists.
                 token=_token(key,ident)
                 found.setdefault("_watch",{}).setdefault(key,{})[token]=[start,end,title]
-            # Keep existing triples readable during a rolling deployment.
-            # Metadata is separate from counts and bound to the same mailbox.
-            if local:
-                found.setdefault("_local",{}).setdefault(key,{})[f"{start}/{end}"]=local.copy()
     return found
 
 
@@ -354,7 +352,6 @@ class Reader:
             row=pg.execute(f"""SELECT floor(extract(epoch FROM seen))::bigint,state,
                 CASE WHEN mailbox IS NULL THEN matches
                      WHEN matches ? mailbox THEN jsonb_build_object(mailbox,matches->mailbox,
-                        '_local',jsonb_build_object(mailbox,coalesce(matches->'_local'->mailbox,'{{}}'::jsonb)),
                         '_changes',jsonb_build_object(mailbox,coalesce(matches->'_changes'->mailbox,'{{}}'::jsonb)),
                         '_changes_limited',jsonb_build_object(mailbox,coalesce(matches->'_changes_limited'->mailbox,'0'::jsonb)))
                      ELSE '{{}}'::jsonb END,
@@ -377,7 +374,7 @@ class Reader:
         status,matches=self._read(now)
         if status["state"]=="checked":
             status["matched"]=sum(end>now for _,key in _roster(db,self.config).values()
-                                  for _,end,_ in matches.get(key,()))
+                                  for _,end,_,_ in matches.get(key,()))
         return status
 
     def member(self,db,actor,now,*,following=False):
@@ -400,8 +397,10 @@ class Reader:
     def _member(account,now,status,matches,*,following=False):
         if status["state"]!="checked" or account[1] not in matches:
             return {"state":"unavailable"}
-        rows=sorted(item for item in matches.get(account[1],()) if item[1]>now)
-        local=matches.get("_local",{}).get(account[1],{})
+        def order(row):
+            start,end,title,local=row
+            return start,end,title,local.get("local_start",""),local.get("local_end","")
+        rows=sorted((row for row in matches[account[1]] if row[1]>now),key=order)
         changes=[item for item in matches.get("_changes",{}).get(account[1],{}).values()
                  if now<cloud_calendar._time(item["observed"])+_CHANGE_WINDOW]
         # Both subscriptions fingerprint the whole authorized projection, without
@@ -411,9 +410,8 @@ class Reader:
             more["recent_changes_truncated"]=True
         if following and len(rows)>6:
             from .agent_store import digest
-            more["remaining"]=digest([(start,end,title,local.get(f"{start}/{end}"))
-                                      for start,end,title in rows[6:]])
+            more["remaining"]=digest(rows[6:])
         return dict(state="checked",**more,**({"recent_changes":sorted(changes,key=lambda c:c["start"])} if changes else {}),
                     **({"meet_connector":status.get("meet_connector","unknown")} if rows else {}),invitations=[
-            dict(title=title,start=_stamp(start),end=_stamp(end),**local.get(f"{start}/{end}",{}))
-            for start,end,title in rows[:6]])
+            dict(title=title,start=_stamp(start),end=_stamp(end),**local)
+            for start,end,title,local in rows[:6]])

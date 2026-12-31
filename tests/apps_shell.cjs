@@ -4929,7 +4929,12 @@ test("An enabled app conflict retains only the current newer control · "+role+"
     follow=button(p,"Follow updates"),refusal="App access changed. Refresh Apps before changing this setting.";
   await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
   await panel.locator(".ap-settings summary").press("Enter");await follow.waitFor();
-  await pin.waitFor();assert.equal(await pin.getAttribute("aria-pressed"),"false");
+  await pin.waitFor();
+  assert.ok(!app.pinned);
+  assert.equal(await pin.getAttribute("data-panel-control"),"pin");
+  assert.equal(await pin.getAttribute("title"),"Pin app");
+  assert.equal(await pin.getAttribute("aria-pressed"),null);
+  assert.equal(await button(p,"Unpin app").count(),0);
   const saves=[],held=Promise.withResolvers(),checking=Promise.withResolvers();
   t.after(()=>held.resolve());
   await p.route("**/api/studio?op=apps",async route=>{
@@ -7331,4 +7336,158 @@ test("App pin refusal · native header status reader "+[width,height,scale,dir].
  assert.ok(await p.evaluate(()=>pinWheels.every(e=>e.trusted)));
  assert.deepEqual(saves,[{action:"preferences",app:app.id,revision:app.revision,preference_stamp:"reviewed",pinned:true}]);
  assert.equal(app.pinned,false);assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","vote","respond"].includes(d.action)));
+});
+
+// A short phone or tablet may not fit the whole refusal beside the
+// installation header. A deliberate native wheel return to the top is a
+// reading choice, not an instruction to re-reveal the old error.
+for(const [width,height,scale,dir="ltr"] of [[280,160,1],[280,180,2],[320,160,1],[568,180,1],[568,220,2],[568,240,1],[568,180,1,"rtl"]])
+test("App late body refusal · preserve trusted short reader and keyboard recovery "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,app,requests,writes}=await mount(t,{width,height});p.setDefaultTimeout(10000);await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ app.enabled=true;app.preference_stamp="old";
+ const panel=p.locator(".apps-host"),pane=panel.locator(".ap-scroll"),region=panel.getByRole("region",{name:"Save error"});
+ const text="App access changed. Refresh Apps before changing this setting. Check the current sharing permissions.";
+ const saves=[],catalogHeld=Promise.withResolvers(),catalogEntered=Promise.withResolvers(),toolsHeld=Promise.withResolvers(),toolsEntered=Promise.withResolvers();
+ t.after(()=>{catalogHeld.resolve();toolsHeld.resolve()});
+ await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");await panel.locator(".ap-settings summary").press("Enter");
+ await p.route("**/api/studio?op=apps",async route=>{
+  const b=route.request().postDataJSON();
+  if(b.action==="preferences"){
+   saves.push(b);app.preference_stamp="current";app.permissions.present=false;
+   return route.fulfill({status:409,json:{error:text}});
+  }
+  if(b.action==="catalog"&&b.query===app.id&&saves.length){catalogEntered.resolve();await catalogHeld.promise;}
+  if(b.action==="tools"&&saves.length){toolsEntered.resolve();await toolsHeld.promise;}
+  return route.fallback();
+ });
+ await button(panel,"Follow updates").press("Enter");await catalogEntered.promise;await region.waitFor();
+ catalogHeld.resolve();await toolsEntered.promise;
+ const heading=panel.locator(".ap-heading");await heading.waitFor();
+ const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+ await paint();
+ if(scale>1)await enlargeComposerText(p,scale,".apps-host .ap-preference-refusal");
+ const currentHeading=await heading.elementHandle();
+ assert.ok(await currentHeading.evaluate(e=>e===document.activeElement));
+ const before=await pane.evaluate(e=>({top:e.scrollTop,max:e.scrollHeight-e.clientHeight,height:e.clientHeight}));
+ assert.ok(before.max>0,JSON.stringify(before));assert.equal(before.top,0);
+ const wheel=async delta=>{
+  const box=await pane.boundingBox();await p.mouse.move(box.x+5,box.y+box.height/2);
+  const y=await pane.evaluate(e=>{window.pass122Wheel=[];window.pass122End=false;e.addEventListener("wheel",ev=>pass122Wheel.push([ev.isTrusted,ev.deltaY]),{once:true,passive:true});e.addEventListener("scrollend",ev=>{if(ev.isTrusted)pass122End=true;},{once:true});return e.scrollTop;});
+  await p.mouse.wheel(0,delta);
+  await p.waitForFunction(y=>window.pass122End&&document.querySelector(".apps-host .ap-scroll").scrollTop!==y,y);
+  assert.deepEqual(await p.evaluate(()=>pass122Wheel),[[true,delta]]);
+  return pane.evaluate(e=>e.scrollTop);
+ };
+ assert.ok(await wheel(500)>0);assert.equal(await wheel(-500),0);
+ const visibleRefusal=()=>region.evaluate(async e=>{const g=(await import("/ui.js")).elementPlacement(e),r=e.getBoundingClientRect(),c=g?.clip;
+   return {full:g?.full,rect:r.toJSON(),clip:c,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+ });
+ const beforeRead=await visibleRefusal();
+ assert.ok(beforeRead.full&&beforeRead.hit,"Refusal readable before the late footer: "+JSON.stringify(beforeRead));
+ toolsHeld.resolve();await panel.locator(".ap-form input").first().waitFor();await paint();
+ const after=await pane.evaluate(e=>({top:e.scrollTop,max:e.scrollHeight-e.clientHeight,height:e.clientHeight,footer:e.closest(".ap-panel").querySelector(".ap-bar").parentElement.className}));
+ const afterRead=await visibleRefusal();
+ assert.equal(after.top,0,"Late form must not override the deliberate return to top");
+ assert.ok(await currentHeading.evaluate(e=>e===document.activeElement),"Exact same heading kept");
+ const reach=async()=>region.evaluate(e=>e===document.activeElement);
+ for(let i=0;i<12&&!await reach();i++)await nextAction(p);
+ assert.ok(await reach(),"Native Tab reaches the exact refusal reader");await paint();
+ const focused=await region.evaluate(async e=>{const b=e.getBoundingClientRect(),g=(await import("/ui.js")).elementPlacement(e),c=g?.clip;
+  const x=(Math.max(b.left,c?.left??0)+Math.min(b.right,c?.right??innerWidth))/2,y=(Math.max(b.top,c?.top??0)+Math.min(b.bottom,c?.bottom??innerHeight))/2;
+  return {rect:b.toJSON(),clip:c,hit:e.contains(document.elementFromPoint(x,y)),keyboard:e.matches(":focus-visible"),height:e.clientHeight,scroll:e.scrollHeight};
+ });
+ assert.ok(focused.hit&&focused.keyboard&&focused.height>0,JSON.stringify(focused));
+ if(focused.scroll>focused.height){await p.keyboard.press("End");await p.waitForFunction(()=>{const e=document.activeElement;return e.scrollTop+e.clientHeight>=e.scrollHeight-1;});}
+ const end=await region.evaluate(e=>{const range=new Range();range.selectNodeContents(e);const glyphs=[...range.getClientRects()],last=glyphs.at(-1),b=e.getBoundingClientRect(),port=e.closest(".ap-scroll").getBoundingClientRect();return {last:last?.toJSON(),region:b.toJSON(),port:port.toJSON(),hit:last&&e.contains(document.elementFromPoint(last.x+last.width/2,last.y+last.height/2)),text:e.textContent,scroll:e.scrollTop};});
+ console.log("PASS122_LATE_REFUSAL",JSON.stringify({width,height,scale,dir,before,beforeRead,after,afterRead,focused,end}));
+ assert.ok(afterRead.full&&afterRead.hit,"Keep the previously readable refusal at the reader top after the form arrives: "+JSON.stringify({beforeRead,afterRead}));
+ if(width===568&&height===240)assert.equal(after.footer,"ap-panel","An ordinary fitting footer stays pinned");
+ assert.equal(end.text,text);assert.ok(end.last&&end.hit&&end.last.top>=Math.max(end.region.top,end.port.top)-1&&end.last.bottom<=Math.min(end.region.bottom,end.port.bottom)+1,JSON.stringify(end));
+ // The refusal row does not conceal Settings or the actual operation.
+ for(const target of [panel.locator(".ap-settings summary"),panel.locator(".ap-form input").first()]){
+   for(let i=0;i<10&&!await target.evaluate(e=>e===document.activeElement);i++)await nextAction(p);
+   assert.ok(await target.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+   await paint();
+   assert.ok(await target.evaluate(async e=>{const g=(await import("/ui.js")).elementPlacement(e),r=e.getBoundingClientRect(),c=g?.clip;if(!c)return false;const left=Math.max(r.left,c.left),right=Math.min(r.right,c.right),top=Math.max(r.top,c.top),bottom=Math.min(r.bottom,c.bottom);return right>left&&bottom>top&&e.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2));}));
+ }
+ assert.deepEqual(saves.map(b=>b.preference_stamp),["old"]);assert.equal(app.subscribed,false);
+ assert.deepEqual(writes,[]);assert.ok(!requests.some(b=>["call","share","vote","respond"].includes(b.action)));
+});
+
+// The ordinary wider form has no refusal row. Its exact geometry is a
+// negative control for the short tablet grid exception.
+test("App late body refusal · ordinary tablet untouched geometry",async t=>{
+ const {p,writes,requests}=await mount(t,{width:568,height:240});
+ const panel=p.locator(".apps-host");await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
+ const field=panel.locator(".ap-form input").first();await field.waitFor();
+ await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+ const initial=await panel.evaluate(root=>{const rect=n=>{const r=n.getBoundingClientRect();return [r.x,r.y,r.width,r.height]};return {
+  footer:root.querySelector(".ap-bar").parentElement.className,form:rect(root.querySelector(".ap-form")),field:rect(root.querySelector(".ap-form input")),
+  settings:rect(root.querySelector(".ap-settings summary")),reader:rect(root.querySelector(".ap-scroll")),scroll:root.querySelector(".ap-scroll").scrollTop
+ };});
+ console.log("PASS122_ORDINARY_TABLET",JSON.stringify(initial));assert.equal(initial.footer,"ap-panel");assert.ok(initial.field[2]>0&&initial.field[3]>=44&&initial.settings[3]>=44);
+ for(let i=0;i<12&&!await field.evaluate(e=>e===document.activeElement);i++)await nextAction(p);
+ assert.ok(await field.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ assert.deepEqual(writes,[]);assert.ok(!requests.some(b=>["call","share","vote","respond","preferences"].includes(b.action)));
+});
+
+// Exact private form controls on both owner and participant cards. No
+// response is submitted; the native keyboard reaches Send and Cancel.
+for(const role of ["owner","participant"])for(const [width,height,scale] of [[240,640,3],[320,640,3],[390,640,1],[1180,640,1]])for(const dir of ["ltr","rtl"])
+test("Private response · compressed action aperture "+[role,width,height,scale,dir].join(" "),async t=>{
+ const starting=role==="participant"?Math.max(390,width):Math.max(320,width);
+ const {p,dm,card,history,channel,requests,writes}=await mount(t,{role,width:starting,height:640});
+ if(role==="participant"){
+  await p.locator('.ph-main [data-message="39"] .ap-card').waitFor();signedPrivateCard(card,history);card.audience="#Infrastructure · 3 people";
+  channel.app_revision++;await p.clock.fastForward(6100);
+ }else{signedPrivateCard(card,history);await dm();}
+ const row=p.locator((role==="owner"?"#messages":".ph-main")+' [data-message="39"]'),box=row.locator(".ap-card");
+ const choose=button(row,"Choose build"),field=row.getByLabel("Build",{exact:true}),send=button(row,"Send privately"),cancel=button(row,"Cancel");
+ await choose.press("Enter");await field.selectOption({label:"B"});await p.setViewportSize({width,height});
+ await box.evaluate((e,{scale,dir})=>{
+  document.documentElement.dir=dir;const els=[e,...e.querySelectorAll("*")].filter(n=>n instanceof HTMLElement),sizes=els.map(n=>parseFloat(getComputedStyle(n).fontSize));
+  if(scale!==1)els.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },{scale,dir});
+ const settle=()=>p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ await settle();await field.focus();await p.keyboard.press("Tab");
+ const measure=async target=>{await target.scrollIntoViewIfNeeded();await settle();return target.evaluate(e=>{
+  const reader=e.closest("#messages,.ph-feed"),editor=e.closest(".ap-inline"),card=e.closest(".ap-card"),r=e.getBoundingClientRect(),b=reader.getBoundingClientRect(),q=editor.getBoundingClientRect(),a=card.getBoundingClientRect();
+  const clip={left:Math.max(0,b.left+reader.clientLeft,a.left),right:Math.min(innerWidth,b.left+reader.clientLeft+reader.clientWidth,a.right),top:Math.max(0,b.top+reader.clientTop),bottom:Math.min(innerHeight,b.top+reader.clientTop+reader.clientHeight)};
+  const n=e.firstChild;let total=0,ink=0;
+  for(const m of n.data.matchAll(/\S/gu)){const range=new Range();range.setStart(n,m.index);range.setEnd(n,m.index+m[0].length);const g=range.getBoundingClientRect();total++;
+   ink+=Number(g.width>0&&g.height>0&&g.left>=Math.max(clip.left,r.left)-.5&&g.right<=Math.min(clip.right,r.right)+.5&&g.top>=Math.max(clip.top,r.top)-.5&&g.bottom<=Math.min(clip.bottom,r.bottom)+.5&&e.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)));
+  }
+  return {text:e.textContent,total,ink,focus:e===document.activeElement,focusVisible:e.matches(":focus-visible"),hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),width:r.width,height:r.height,rect:r.toJSON(),editor:q.toJSON(),card:a.toJSON(),clip,spill:editor.scrollWidth-editor.clientWidth};
+ });};
+ const first=await measure(send);await p.keyboard.press("Tab");const second=await measure(cancel);
+ console.log("PRIVATE_RESPONSE_APERTURE",JSON.stringify({role,width,height,scale,dir,first,second}));
+ assert.deepEqual([first.text,second.text],["Send privately","Cancel"]);
+ assert.ok([first,second].every(x=>x.ink===x.total&&x.total>0&&x.width>=44&&x.height>=44&&x.hit&&x.focus&&x.focusVisible&&x.spill<=1),JSON.stringify({first,second}));
+ assert.equal(await field.inputValue(),"1");assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["respond","call","vote","share"].includes(d.action)));
+});
+
+for(const role of ["owner","participant"])for(const dir of ["ltr","rtl"])
+test("Private result table overflow hint follows actual resize "+role+" "+dir,async t=>{
+ const {p,dm,card,history,channel,requests,writes}=await mount(t,{role,width:role==="owner"?320:390,height:640});
+ if(role==="participant"){
+   await p.locator('.ph-main [data-message="39"] .ap-card').waitFor();signedPrivateCard(card,history);card.audience="#Infrastructure · 3 people";
+   channel.app_revision++;await p.clock.fastForward(6100);
+ }else{signedPrivateCard(card,history);await dm();}
+ const row=p.locator((role==="owner"?"#messages":".ph-main")+' [data-message="39"]'),box=row.locator(".ap-card");
+ const table=box.locator(".ap-table");
+ await table.waitFor();await p.setViewportSize({width:320,height:640});
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ const settle=()=>p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ const sample=()=>table.evaluate(e=>{
+   const hint=e.nextElementSibling,clipped=e.clientWidth>0&&e.scrollWidth>e.clientWidth+1;
+   return {clipped,width:e.clientWidth,total:e.scrollWidth,hidden:hint.hidden,id:hint.id,described:e.getAttribute("aria-describedby")};
+ });
+ const match=()=>p.waitForFunction(()=>{const e=document.querySelector(".ap-card .ap-table");if(!e)return false;const hint=e.nextElementSibling,clipped=e.clientWidth>0&&e.scrollWidth>e.clientWidth+1;return hint.hidden===!clipped&&e.getAttribute("aria-describedby")===(clipped?hint.id:null);});
+ await match();await settle();const initial=await sample();assert.ok(!initial.clipped,JSON.stringify(initial));
+ await box.evaluate(e=>{const els=[e,...e.querySelectorAll("*")].filter(n=>n instanceof HTMLElement),sizes=els.map(n=>parseFloat(getComputedStyle(n).fontSize));window.tableSizes=els.map(n=>[n,n.style.getPropertyValue("font-size"),n.style.getPropertyPriority("font-size")]);els.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*3+"px","important"));});
+ await match();await settle();const enlarged=await sample();assert.ok(enlarged.clipped&&!enlarged.hidden&&enlarged.described===initial.id,JSON.stringify(enlarged));
+ await p.evaluate(()=>{for(const [n,value,priority] of tableSizes){if(value)n.style.setProperty("font-size",value,priority);else n.style.removeProperty("font-size");}});
+ await match();await settle();const restored=await sample();assert.ok(!restored.clipped&&restored.hidden&&restored.described===null&&restored.id===initial.id,JSON.stringify(restored));
+ console.log("PRIVATE_TABLE_OVERFLOW_HINT",JSON.stringify({role,dir,initial,enlarged,restored}));
+ assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","vote","respond","preferences"].includes(d.action)));
 });

@@ -1313,24 +1313,27 @@ def work_text(fields, meta):
     return result
 
 
-def recent_work(db, agent=None, *, limit=4, authored=False, skipped=None):
+def recent_work(db, agent=None, *, limit=4, authored=False, skipped=None, exclude=()):
     """Return readable work. Keep only IDs and stamps for any skipped previews."""
     from . import agent_history
     db=_recall_read(db)
     if type(limit) is not int or not 1 <= limit <= agent_history.MAX_REFERENCES:
         raise ValueError("Choose a bounded recent work count.")
-    keys = _work_candidates(db, agent, limit=min(agent_history.MAX_REFERENCES, 2*limit), authored=authored)
+    from .agent_context import source as context_source
+    exclude=set(exclude)
+    depth=min(agent_history.MAX_REFERENCES, 2*limit+sum(context_source(key)=="work" for key in exclude))
+    keys = _work_candidates(db, agent, limit=depth, authored=authored)
     found = []
     # Use the same authorized source and whole-record stamp as record_pin.
     # Only the answer goes into context. Never split the formatted record
     # on a label that might also occur in an objective, brief or answer.
     from itertools import chain
     completed=_sources(db,"",limit,agent,include_observations=False,include_reflections=False,only=keys,current_work=True) if keys else ()
-    observations=_work_observations(db,agent,recent=min(agent_history.MAX_REFERENCES,2*limit))
-    model_text=_model_observations(db,agent,recent=min(agent_history.MAX_REFERENCES,2*limit))
-    local_effects=_local_effect_observations(db,agent,recent=min(agent_history.MAX_REFERENCES,2*limit))
+    observations=_work_observations(db,agent,recent=depth)
+    model_text=_model_observations(db,agent,recent=depth)
+    local_effects=_local_effect_observations(db,agent,recent=depth)
     for key,source,at,order,fields,meta in chain(completed,observations,model_text,local_effects):
-        if source != "work":
+        if source != "work" or key in exclude:
             continue
         record = _record(key, source, at, fields, meta)
         pin = _record_stamp(record)

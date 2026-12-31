@@ -261,6 +261,16 @@ class Independent(TestCase):
         self.assertEqual(self.api()["founder_manual_expires"], 0)
         self.assertEqual(self.join(self.invite())["member"], "coordinator")
 
+    def test_first_invitation_uses_the_same_exact_fields_as_direct_email(self):
+        before=self.api()
+        for field in ("proposal","other"):
+            self.api(self.payload("email_invite",team=before,email=relay.ADDRESS,**{field:1}), expected=400)
+        after=self.api()
+        self.assertEqual(after["founder_revision"],before["founder_revision"])
+        self.assertEqual(after["email"]["invites"],[])
+        invited=self.api(self.payload("email_invite",team=before,email=relay.ADDRESS))
+        self.assertEqual(len(invited["email"]["invites"]),1)
+
     def test_emailed_founder_requires_the_matching_private_key(self):
         team = self.api(self.payload("email_invite", email=relay.ADDRESS))
         self.assertTrue(team["founder_pending"])

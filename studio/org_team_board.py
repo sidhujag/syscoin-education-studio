@@ -80,12 +80,19 @@ class _Page:
 
 
 _PREVIEW = ("update", "blocker", "next_action", "help_when")
+_PREVIEW_CHARS = 300
 
 
 def _short(text):
     if not text:
         return ""
-    return text if len(text) <= 300 else text[:299] + "…"
+    return text if len(text) <= _PREVIEW_CHARS else text[:_PREVIEW_CHARS - 1] + "…"
+
+
+def _preview_column(column, ref):
+    # Lists already shorten every report. One extra character preserves
+    # the existing ellipsis rule; exact Work detail keeps the whole text.
+    return column if ref is not None else f"left({column},{_PREVIEW_CHARS + 1})"
 
 
 def _card(card, *, update="", blocker="", next_action="", reviewer="", help_request=None):
@@ -258,8 +265,9 @@ def _projects(db, now, start, end, requested, *, ref=None):
     # A reassignment of an old completion cannot move it into today.
     states = [state for state, lane in _PROJECT_LANE.items() if lane == requested] if requested else None
     exact = " AND p.id=%s" if ref is not None else ""
-    with db.stream("""SELECT p.id,p.title,p.status,p.updated_at,p.proposer_id,p.manager_id,
-            p.lead_id,p.work_id,p.blocker,CASE WHEN u.kind='update' THEN u.body END AS latest,
+    with db.stream(f"""SELECT p.id,p.title,p.status,p.updated_at,p.proposer_id,p.manager_id,
+            p.lead_id,p.work_id,{_preview_column("p.blocker",ref)} AS blocker,
+            CASE WHEN u.kind='update' THEN {_preview_column("u.body",ref)} END AS latest,
             u.member_id AS latest_by,u.created_at AS latest_at,
             blocked.member_id AS blocked_by,blocked.created_at AS blocked_at,
             coalesce(done.created_at,p.updated_at) AS completed
@@ -308,8 +316,9 @@ def _cases(db, start, end, requested, *, ref=None):
     if requested == "working":
         return
     exact = " AND c.id=%s" if ref is not None else ""
-    with db.stream(f"""SELECT c.id,c.title,c.status,c.updated_at,c.lead_id,c.next_action,c.answered_at,
-            h.note,c.decision,m.active,
+    with db.stream(f"""SELECT c.id,c.title,c.status,c.updated_at,c.lead_id,
+            {_preview_column("c.next_action",ref)} AS next_action,c.answered_at,
+            {_preview_column("h.note",ref)} AS note,{_preview_column("c.decision",ref)} AS decision,m.active,
             CASE WHEN c.decision!='' THEN (SELECT at FROM org_case_history
                 WHERE case_id=c.id AND revision<=c.revision AND operation='decision' AND note=c.decision
                 ORDER BY revision DESC LIMIT 1) END AS decision_at

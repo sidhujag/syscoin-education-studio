@@ -579,6 +579,94 @@ class Assignments(TestCase):
     def setUp(self):
         self.p = setup_fixture(self, projects.OrganizationProjects())
 
+    def test_board_reports_transfer_only_existing_preview_and_keep_exact_detail(self):
+        from contextlib import contextmanager, closing
+        p=self.p
+        def value(size,unit="α界😀e\u0301"):
+            return (unit*((size+len(unit)-1)//len(unit)))[:size]
+        refs=[]
+        for i,size in enumerate([299,300,301,1200]*3):
+            blocker=value(size)
+            update=value(size,"β語🙂a\u0301")
+            pid=p.decide("protocol",title=f"Projection fixture {i}",lead="auxpow",status="blocked",body=blocker)
+            p.decide("auxpow",pid,body=update)
+            refs.append(("project",pid,blocker,update))
+            decision=value(min(size,800),"γ字😀b\u0301")
+            next_action=value(min(size,500),"δ文🙂c\u0301")
+            case=org_cases.act(p.db,p.now,dict(cases.BRIEF,action="case_create",url=f"{cases.ISSUE}{i+100}",
+                                               due_at=p.now+store.DAY,next_action=next_action))
+            cid=case["case_id"]
+            case=org_cases.act(p.db,p.now+1,dict(case,action="case_update",operation="decision",note=decision))
+            org_cases.act(p.db,p.now+2,dict(case,action="case_update",operation="evidence",
+                                          note=value(min(size,800),"ε界😀d\u0301"),evidence=cases.EVIDENCE))
+            refs.append(("case",cid,decision,next_action))
+            p.now+=2
+        p.checkpoint(write=False)
+        with store.database(p.path) as db:
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            original=db.stream
+            metadata={"project":("blocker","latest"),"case":("note","decision","next_action")}
+            measured=[]
+            @contextmanager
+            def stream(query,params=None):
+                query_text=query if isinstance(query,str) else ""
+                kind="project" if "FROM org_projects p" in query_text else "case" if "FROM org_cases c" in query_text else None
+                with original(query,params) as rows:
+                    if not kind:
+                        yield rows
+                        return
+                    fields=metadata[kind]
+                    def record(row):
+                        strings=[row[key] or "" for key in fields]
+                        measured.append((kind,sum(len(s.encode("utf-8")) for s in strings),
+                                         max(map(len,strings))))
+                        return row
+                    class Observed:
+                        def fetchmany(self,size):
+                            return [record(row) for row in rows.fetchmany(size)]
+                        def __iter__(self):
+                            return (record(row) for row in rows)
+                    yield Observed()
+            with patch.object(db,"stream",side_effect=stream):
+                overview=board(db,p.now)
+            list_rows=list(measured)
+            measured.clear()
+            exact={}
+            with patch.object(db,"stream",side_effect=stream):
+                for kind,ref,blocker,other in refs:
+                    source=org_team_board._projects(db,p.now,0,0,"",ref=ref) if kind=="project" else org_team_board._cases(db,0,0,"",ref=ref)
+                    with closing(source):
+                        lane_name,item=next(source)
+                    self.assertEqual(lane_name,"attention")
+                    self.assertEqual(item["blocker"],blocker)
+                    self.assertEqual(item["update" if kind=="project" else "next_action"],other)
+                    exact[item["key"]]=dict(item,**{field:org_team_board._short(item[field]) for field in org_team_board._PREVIEW})
+            full_rows=list(measured)
+            self.assertEqual(len(list_rows),len(refs))
+            self.assertEqual(len(full_rows),len(refs))
+            self.assertGreater(max(row[2] for row in full_rows),300)
+            actual={}
+            page=overview
+            while True:
+                section=lane(page,"attention")
+                self.assertEqual(section["count"],len(refs))
+                actual.update((row["key"],row) for row in section["items"])
+                if not section["before"]:
+                    break
+                page=board(db,p.now,lane="attention",before=section["before"])
+            self.assertEqual(actual,exact)
+            for kind,ref,blocker,other in refs[-2:]:
+                detail=org_worklog.View(db,p.now,"owner").read(dict(item=f"{kind}:{ref}",before=1))["current"]
+                self.assertEqual(detail["blocker"],blocker)
+                if kind=="case":
+                    self.assertEqual(detail["next_action"],other)
+            returned=sum(row[1] for row in list_rows)
+            full=sum(row[1] for row in full_rows)
+            print("BOARD_REPORT_PROJECTED_UTF8_BYTES",returned,full,flush=True)
+            with self.subTest(projection="existing card preview only"):
+                self.assertLess(returned,full)
+                self.assertLessEqual(max(row[2] for row in list_rows),301)
+
     def test_project_progress_visibility_and_same_time_pages(self):
         p = self.p
         p.decide("protocol", title="Release guide", lead="auxpow", status="active")

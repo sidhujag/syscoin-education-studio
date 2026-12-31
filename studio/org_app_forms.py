@@ -4,21 +4,19 @@ import json
 import re
 from secrets import token_bytes
 
-from . import org_peer_access
 from .agent_store import encode
 
 
 def install(db):
     # One workspace key for captions, independent of any person or worker.
     # No write and no copy of a catalog on discovery.
-    db.execute("""CREATE TABLE IF NOT EXISTS org_app_form_key(
+    db.execute("""CREATE TABLE org_app_form_key(
         id INTEGER PRIMARY KEY CHECK(id=1), secret BYTEA NOT NULL)""")
-    if not db.execute("SELECT 1 FROM org_app_form_key").fetchone():
-        db.execute("INSERT INTO org_app_form_key VALUES(1,%s)", (token_bytes(32),))
+    db.execute("INSERT INTO org_app_form_key VALUES(1,%s)", (token_bytes(32),))
 
 
 def signer(db, access):
-    if access.permits("present") and org_peer_access.installed(db, "org_app_form_key"):
+    if access.permits("present"):
         return db.execute("SELECT secret FROM org_app_form_key").fetchone()[0]
 
 
@@ -40,7 +38,7 @@ def offer(access, key, item):
 
 
 def parse(db, access, source, published):
-    # ID-only references also work during a read-only upgrade.
+    # The SDK uses the operation name directly when there is no separate caption.
     bare = re.fullmatch(r"form:([0-9a-f]{64}):(.{1,128})", source)
     if bare:
         return (*bare.groups(), "")

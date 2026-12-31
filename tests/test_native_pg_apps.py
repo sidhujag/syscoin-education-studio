@@ -7,11 +7,12 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import (app_mcp, cloud_apps, cloud_identity, org_app_chat, org_app_forms,
+from studio import (app_mcp, cloud_apps, cloud_identity, org_app_chat, org_app_forms, org_app_results,
                     org_apps, org_store)
 from studio.agent_store import digest
 from studio.text_rules import canonical_casefold
 from tests.native_pg_fixture import native_workspace
+from tests.native_pg_metrics import trace_statements
 
 
 class NativeApps(TestCase):
@@ -72,6 +73,19 @@ class NativeApps(TestCase):
         before_read()
         self.reads.append((name,version,options))
         return self.html
+
+    def test_fresh_form_and_empty_receipts_read_workspace_rows_directly(self):
+        target=self.enable()
+        with self.workspace.org_database() as db:
+            access=self.service.apps.read().target(db,100,"owner",target)
+            with trace_statements() as reads:
+                self.assertIsInstance(org_app_forms.signer(db,access),bytes)
+                self.assertIsNone(org_app_results.saved(db,access.actor,"request_fixture_0001"))
+                self.assertEqual(org_app_results.prepare(db,access,dict(target,action="results")),
+                                 dict(items=[],next=None))
+            self.assertTrue(reads)
+            self.assertFalse(any("pg_catalog.pg_class" in sql for sql in reads))
+        self.assertFalse(self.invocations)
 
     def test_receipts_and_canonical_search_exact_private_owner_and_participant(self):
         owner=self.enable(pinned=True);guest=self.enable("guest")

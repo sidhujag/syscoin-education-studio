@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { buttonAction, $, node, text, statusText, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, channelPrefix, avatarInitials, avatarHue, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon, shortTimeFormatter } from "./ui.js";
+import { buttonAction, $, node, text, statusText, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, channelPrefix, avatarInitials, avatarHue, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon, shortTimeFormatter, trimUnicodeWhitespace } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 import { displayPosts, editable, messageAt, revision } from "./message-edits.js";
 
@@ -8,7 +8,7 @@ import { displayPosts, editable, messageAt, revision } from "./message-edits.js"
 export function roleGuidance(api,member){
   const panel=$("member-guidance"),field=$("role-brief"),save=$("role-save");
   const undo=$("role-reset"),keep=$("role-keep"),compare=$("role-conflict");
-  const note=$("role-note"),pane=$("person-more"),summary=panel.querySelector(":scope > summary");
+  const note=$("role-note"),draftHint=$("role-draft-error"),pane=$("person-more"),summary=panel.querySelector(":scope > summary");
   note.tabIndex=-1;
   let saved=null,pending=null,uncertain=null,conflict=false,parked=null;
   note.onblur=()=>{parked=null;};
@@ -22,15 +22,23 @@ export function roleGuidance(api,member){
   }
   const valid=row=>row&&row.member===member()&&row.member&&typeof row.assignment==="string"&&
     !!row.assignment&&Number.isSafeInteger(row.revision)&&row.revision>=0&&typeof row.text==="string";
-  const editing=()=>!!saved&&!!(pending||uncertain||conflict||field.value.trim()!==saved.text);
+  const draftText=()=>trimUnicodeWhitespace(field.value);
+  const draftError=body=>/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(field.value)?
+    "Use plain text for role guidance.":[...body].length>800?"Use up to 800 characters for role guidance.":"";
+  const editing=()=>!!saved&&!!(pending||uncertain||conflict||draftText()!==saved.text);
   function controls(message=""){
     const focused=document.activeElement,onSave=focused===save,park=!!pending&&onSave;
     const enter=(onSave||focused===undo||focused===keep)&&visible(focused);
     const returnFocus=!pending&&parked&&focused===note;
     // Compare before changing the layout, not after the browser anchors it.
     const reveal=returnFocus&&parked.reveal&&Math.abs(pane.scrollTop-parked.scroll)<2;
-    save.disabled=!!pending||conflict||!editing();
-    save.textContent=saved?.text&&!field.value.trim()?"Clear guidance":"Save guidance";
+    const body=draftText(),error=draftError(body);
+    field.setCustomValidity(error);
+    if(error)field.setAttribute("aria-invalid","true");else field.removeAttribute("aria-invalid");
+    field.setAttribute("aria-describedby",error?"role-hint role-draft-error":"role-hint");
+    statusText(draftHint,error);draftHint.hidden=!error;
+    save.disabled=!!pending||conflict||!editing()||!!error;
+    save.textContent=saved?.text&&!body?"Clear guidance":"Save guidance";
     undo.hidden=!!pending||!editing();
     compare.hidden=!conflict;
     text("role-current",conflict?saved.text||"No saved guidance.":"");
@@ -56,7 +64,7 @@ export function roleGuidance(api,member){
     panel.hidden=true;panel.open=false;
     controls();
   }
-  function draw(row){
+  function draw(row,receipt=null){
     if(!valid(row)){
       const focused=document.activeElement,owned=saved&&saved.member===member()&&panel.contains(focused);
       reset();
@@ -75,10 +83,13 @@ export function roleGuidance(api,member){
       if(owned)focusOn(summary,reveal);
       return;
     }
-    if(row.revision===saved.revision)return;
+    // An unchanged explicit Save can be acknowledged without a revision bump.
+    // Equal-revision passive reads still cannot settle a pending write.
+    if(row.revision===saved.revision&&!(receipt&&receipt===pending&&
+      row.text===saved.text&&row.text===receipt.text))return;
     const sent=pending||uncertain;
     const confirmed=sent&&sent.text===row.text;
-    const dirty=editing()&&field.value.trim()!==row.text;
+    const dirty=editing()&&draftText()!==row.text;
     saved=row;pending=uncertain=null;
     conflict=dirty&&!confirmed;
     if(!dirty&&field.value!==row.text&&(!confirmed||document.activeElement!==field))field.value=row.text;
@@ -93,14 +104,15 @@ export function roleGuidance(api,member){
   keep.onclick=()=>{if(conflict){conflict=false;controls("Draft kept. Save to replace the current guidance.");}};
   save.onclick=async()=>{
     if(!saved||saved.member!==member()||!panel.open||panel.hidden||save.disabled)return;
-    const request=pending={...saved,text:field.value.trim()};
+    const body=draftText();if(draftError(body)){controls();return;}
+    const request=pending={...saved,text:body};
     uncertain=null;controls();
     try{
       const {role_brief:row}=await api("role-brief",request);
       if(pending!==request||member()!==request.member)return;
       if(!valid(row)||row.assignment!==saved.assignment||row.text!==request.text||
-        row.revision<=saved.revision)throw Error();
-      draw(row);
+        row.revision<saved.revision||row.revision===saved.revision&&row.text!==saved.text)throw Error();
+      draw(row,request);
     }catch(error){
       if(pending!==request||member()!==request.member)return;
       pending=null;
@@ -145,7 +157,10 @@ function attachedWork(api,item){
     const request=++serial;
     if(!detail.open){body.replaceChildren();return;}
     const current=()=>detail.isConnected&&detail.open&&serial===request;
-    body.replaceChildren(showProgress(node("small"),"Loading…","Still loading file…"));
+    // Keep the same live region for an asynchronous refusal as for
+    // loading while the disclosure retains keyboard focus.
+    const feedback=node("small");feedback.setAttribute("role","status");
+    body.replaceChildren(showProgress(feedback,"Loading…","Still loading file…",{announce:false}));
     try{
       const data=await api("briefing",null,"&item=update:"+item.id);
       if(!current())return;
@@ -154,7 +169,7 @@ function attachedWork(api,item){
         throw Error("This attachment changed. Refresh the conversation.");
       body.replaceChildren(node("p","answer",data.work.body));
     }catch(error){
-      if(current())body.replaceChildren(node("small","",error.message||"Reopen the attachment to retry."));
+      if(current())feedback.textContent=error.message||"Reopen the attachment to retry.";
     }
   };
   return detail;
@@ -171,6 +186,22 @@ const taskDelivery={queued:"Queued",sending:"Sending",accepted:"Received by sess
 
 function deliveryLabel(receipt) {
   return receipt?" · Task #"+receipt.task+" · "+(taskDelivery[receipt.status]||"Checking delivery"):"";
+}
+
+function describePostTime(stamp,time,direction){
+  const title=time.toLocaleString(),label=title+deliveryLabel(direction);
+  if(stamp.title!==title)stamp.title=title;
+  if(stamp.ariaLabel!==label)stamp.ariaLabel=label;
+}
+
+// Keep the original instant, media and message controls when only the
+// reader's local clock changes. A routed message keeps its delivery label.
+export function refreshPostTime(article,item,list,shortTime){
+  const stamp=article.querySelector(".message-byline > time");
+  if(!stamp?.dateTime)return;
+  const time=new Date(stamp.dateTime),direction=item.direction||list.directions?.[item.id];
+  statusText(stamp,shortTime(time)+deliveryLabel(direction));
+  describePostTime(stamp,time,direction);
 }
 
 // Native textarea lines aren't exposed to Range. Lay out the text at the
@@ -499,11 +530,13 @@ export function trackDraft(input,pane,send,review){
 // text before the writer can review it and counts some characters twice.
 export function messageSize(value){
   const limit=Number($("draft").dataset.limit);
-  const left=limit-Array.from(value.trim()).length;
-  return {over:left<0,hint:left<0?"Shorten your message to "+limit.toLocaleString("en")+" characters.":
+  const trimmed=trimUnicodeWhitespace(value),left=limit-Array.from(trimmed).length;
+  const invalid=/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(value);
+  return {empty:!trimmed,invalid,over:left<0,hint:invalid?"Use plain text for the message.":
+    left<0?"Shorten your message to "+limit.toLocaleString("en")+" characters.":
     left<100?left+(left===1?" character left":" characters left"):""};
 }
-const mentionName=value=>memberSearchText(value).replace(/\s+/gu," ");
+const mentionName=value=>memberSearchText(value).replace(/\p{White_Space}+/gu," ");
 const continuesName=text=>/^[\p{L}\p{M}\p{N}_'‘’‛ʼʻ-]/u.test(text);
 // Equivalent spellings can occupy different numbers of code units. Measure
 // the span in the draft and replace only a complete matching name.
@@ -514,7 +547,7 @@ function mentionSuffix(typed,rest,name){
   for(const ch of rest){
     if(ch==="\n")break;
     end+=ch.length;
-    if(/\s/u.test(ch)||continuesName(rest.slice(end)))continue;
+    if(/\p{White_Space}/u.test(ch)||continuesName(rest.slice(end)))continue;
     const candidate=mentionName(typed+rest.slice(0,end));
     if(candidate===full)return end;
     if(!full.startsWith(candidate))break;
@@ -561,7 +594,7 @@ export function mentionDraft(input,members,author){
   function target(){
     const end=input.selectionStart;
     if(input.disabled||end!==input.selectionEnd)return;
-    const typed=input.value.slice(0,end).match(/(?:^|[\s(,¿¡«“])@([\p{L}\p{N}\p{M}'‘’‛ʼʻ._-]*(?: [\p{L}\p{M}'‘’‛ʼʻ.-]+)?)$/u)?.[1];
+    const typed=input.value.slice(0,end).match(/(?:^|[\p{White_Space}(,¿¡«“])@([\p{L}\p{N}\p{M}'‘’‛ʼʻ._-]*(?: [\p{L}\p{M}'‘’‛ʼʻ.-]+)?)$/u)?.[1];
     return {end,typed,start:typed===undefined?end:end-typed.length-1,query:mentionName(typed||"")};
   }
   // Typed suggestions own their original token. An explicit picker follows
@@ -577,9 +610,9 @@ export function mentionDraft(input,members,author){
     if(!current||!ownsCaret(origin,current)||!matches(mentionName(name),current.query)||
        !members().includes(id)||author(id)!==name)return false;
     const {start,end,typed}=current,rest=input.value.slice(end);
-    const prefix=start===end&&end&&!/\s/.test(input.value[end-1])?" ":"";
+    const prefix=start===end&&end&&!/\p{White_Space}/u.test(input.value[end-1])?" ":"";
     const suffix=mentionSuffix(typed,rest,name);
-    const space=/^[\s,.:;!?)]/u.test(rest.slice(suffix))?"":" ";
+    const space=/^[\p{White_Space},.:;!?)]/u.test(rest.slice(suffix))?"":" ";
     replace(prefix+"@"+name+space,start,end+suffix);
     const offset=start+prefix.length;
     slots.push({id,start:offset,end:offset+1+name.length,text:"@"+name});clean();
@@ -587,14 +620,14 @@ export function mentionDraft(input,members,author){
   }
   function selected(report){
     sync();
-    slots=slots.filter(t=>(!t.start||/[\s(,¿¡«“]/u.test(input.value[t.start-1]))&&
+    slots=slots.filter(t=>(!t.start||/[\p{White_Space}(,¿¡«“]/u.test(input.value[t.start-1]))&&
       !continuesName(input.value.slice(t.end)));
     if(!slots.length)return [];
     if(slots.some(t=>!members().includes(t.id)||"@"+author(t.id)!==t.text)){
       report("A selected mention is no longer current. Edit or select it again.");return null;
     }
     // Explicit and raw name addressing must never silently mix.
-    for(const match of input.value.matchAll(/(?:^|[\s(,¿¡«“])@(?=[\p{L}\p{N}_])/gu)){
+    for(const match of input.value.matchAll(/(?:^|[\p{White_Space}(,¿¡«“])@(?=[\p{L}\p{N}_])/gu)){
       const start=match.index+match[0].length-1;
       if(!slots.some(t=>t.start===start)){
         report("Select each @mention when using selected recipients.");return null;
@@ -985,7 +1018,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     }
   }
   const author=id=>id==="owner"?"You":people.get(id)||name(id);
-  let target=null,signature="",active=null,speaking=null,draftVisit;
+  let target=null,signature="",active=null,speaking=null,draftVisit,threadDay,displayFormat;
   const unsent=new Map();
   let unsentMediaSerial=0;
   const clearFirst=prompt();
@@ -1036,7 +1069,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   const menu=$("mentions");
   let members=[];
   function validTags(raw,report){
-    for(const match of raw.matchAll(/(?:^|[\s(,¿¡«“])@(?=[\p{L}\p{N}_])/gu)){
+    for(const match of raw.matchAll(/(?:^|[\p{White_Space}(,¿¡«“])@(?=[\p{L}\p{N}_])/gu)){
       const tail=mentionName(raw.slice(match.index+match[0].length));
       const exact=label=>tail.startsWith(label)&&!/^[\p{L}\p{N}_'-]/u.test(tail.slice(label.length));
       const names=members.map(id=>mentionName(author(id)));
@@ -1140,7 +1173,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     $("draft-size").hidden=!size.hint;
     text("draft-size",size.hint);
     // A draft started outside Meet stays private even if the member joins.
-    if(!input.value.trim())draftVisit=undefined;
+    if(size.empty)draftVisit=undefined;
     else if(draftVisit===undefined)draftVisit=meetReference();
     showQuestion();
     fitDraft();
@@ -1242,7 +1275,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   function plainDraft(){
     if(!active?.owner||!input.value||input.readOnly||target||media.list().length||unsent.size||sending||
        cited.size||draftVisit||mentions.snapshot().length||
-       (active.group&&/(?:^|[\s(,¿¡«“])@(?=[\p{L}\p{N}_])/u.test(input.value)))return null;
+       (active.group&&/(?:^|[\p{White_Space}(,¿¡«“])@(?=[\p{L}\p{N}_])/u.test(input.value)))return null;
     return {body:input.value,start:input.selectionStart,end:input.selectionEnd,
       direction:input.selectionDirection,restore:editor.park()};
   }
@@ -1462,9 +1495,8 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     const head=node("div","message-head");
     const time=new Date(item.created_at*1000);
     const stamp=node("time",direction?"routed":"",shortTime(time)+deliveryLabel(direction));
-    stamp.title=time.toLocaleString();
     if(Number.isFinite(time.getTime()))stamp.dateTime=time.toISOString();
-    stamp.ariaLabel=stamp.title+deliveryLabel(direction);
+    describePostTime(stamp,time,direction);
     const who=display(item.member_id);
     if(container===box)sender(article,item.member_id,who);
     const byline=node("span","message-byline");
@@ -1543,7 +1575,11 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       article.append(node("small","meet-delivery",delivery));
     return article;
   }
-  function threadLink(article,id,info,shortTime){
+  function threadTime(stamp,date,day,shortTime){
+    const when=date.toDateString()===day?shortTime(date):date.toLocaleDateString([],{month:"short",day:"numeric"});
+    statusText(stamp,(stamp.dataset.threadEdited?"· Updated ":"· Last reply ")+when);
+  }
+  function threadLink(article,id,info,day,shortTime){
     const link=article.querySelector(".thread-open, .thread-summary")||node("button");
     link.type="button";link.setAttribute("aria-controls","side-discussion");link.dataset.root=id;
     link.onclick=()=>openDiscussion(id);
@@ -1565,10 +1601,10 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
         const face=node("span","thread-face",avatarInitials(author(who),{compact:true}));
         face.dataset.author=who;face.title=author(who);faces.append(face);
       }
-      const when=date.toDateString()===new Date().toDateString()?
-        shortTime(date):date.toLocaleDateString([],{month:"short",day:"numeric"});
-      const stamp=node("time","",(info.edited?"· Updated ":"· Last reply ")+when);
+      const stamp=node("time");
+      if(info.edited)stamp.dataset.threadEdited="1";
       stamp.title=date.toLocaleString();stamp.dateTime=date.toISOString();
+      threadTime(stamp,date,day,shortTime);
       link.className="thread-summary";
       link.replaceChildren(faces,node("strong","",info.count+(info.count===1?" reply":" replies")),stamp);
     }
@@ -1602,7 +1638,23 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     const shell=apps();
     shell?.updateQuestion(list);
     const key=JSON.stringify([list.items,list.directions,allowReply,changes,list.names,Array.from(names,author),!!shell,list.group?.revision]);
-    if(key===signature)return repaintFaces();
+    const today=new Date().toDateString(),shortTime=shortTimeFormatter(),format=shortTime.key();
+    const same=key===signature,formatChanged=format!==displayFormat;
+    if(same){
+      if(today!==threadDay||formatChanged){
+        for(const stamp of box.querySelectorAll(".thread-summary > time")){
+          const date=new Date(stamp.dateTime);
+          if(formatChanged){
+            const title=date.toLocaleString();
+            if(stamp.title!==title)stamp.title=title;
+          }
+          threadTime(stamp,date,today,shortTime);
+        }
+        threadDay=today;
+      }
+      // Changing zones can split or join days, even with identical posts.
+      if(!formatChanged)return repaintFaces();
+    }
     const restore=rememberPosition(box);
     const answers=shell?.rememberResponses(box);
     const action=document.activeElement;
@@ -1622,7 +1674,17 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     }):posts;
     // A changing reply count should never interrupt playback on the root.
     const previous=new Map(Array.from(box.children,n=>[n.key,n]));
-    const shortTime=shortTimeFormatter();
+    const occurrences=new Map();
+    // Passive readouts have no message action, but their selected text also
+    // belongs to the reader. Retain only the same exact caption/occurrence.
+    function passiveMarker(kind,identity,caption,title=""){
+      const signature=JSON.stringify([kind,identity,caption]),number=occurrences.get(signature)||0;
+      occurrences.set(signature,number+1);
+      const key=signature+":"+number,marker=previous.get(key)||node("p",kind,caption);
+      marker.key=key;
+      if(marker.title!==title)marker.title=title;
+      return marker;
+    }
     const lines=rows.map((item,i)=>{
       const {discussion,app_card,tasks,...content}=item;
       const original=revision(item)?.original||item.id;
@@ -1638,16 +1700,17 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
           head.append(setMemberName(node("strong"),name));
           excerpt.append(head,node("p","thread-excerpt",discussion.body));
         }
-        threadLink(excerpt,discussion.root,discussion,shortTime);
+        if(!same)threadLink(excerpt,discussion.root,discussion,today,shortTime);
         return excerpt;
       }
       const id=JSON.stringify([item.id||i,content,shell?!!app_card:app_card?.summary,list.directions?.[item.id],author(item.member_id),
         item.reply&&author(item.reply.member_id),allowReply,!!list.group?.status?.restore_required,app_card&&list.group?.revision]);
       const article=previous.get(id)||renderPost(item,list,box,viewer,allowReply,shortTime);
-      if(app_card&&previous.has(id))shell?.updateCard(article,app_card);
+      if(formatChanged&&previous.has(id))refreshPostTime(article,item,list,shortTime);
+      if(!same&&app_card&&previous.has(id))shell?.updateCard(article,app_card);
       article.key=id;
-      if(group&&item.id&&!item.held&&!item.inferred&&!item.simulated&&(!item.kind||item.kind==="group"))
-        threadLink(article,original,discussion,shortTime);
+      if(!same&&group&&item.id&&!item.held&&!item.inferred&&!item.simulated&&(!item.kind||item.kind==="group"))
+        threadLink(article,original,discussion,today,shortTime);
       return article;
     });
     // A marker is ordered after the last post visible when membership changed.
@@ -1658,10 +1721,11 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       const verb=change.action==="created"?"created the channel"+(names?" with "+names:""):
         change.action==="left"?"left the channel":change.action==="removed"?
         (names?"removed "+names:"left the channel"):(names?"added "+names:"joined the channel");
-      const marker=node("p","membership",change.action==="concluded"?
+      const caption=change.action==="concluded"?
         (change.actor?"Concluded · Everyone agreed":"Concluded · Everyone left"):
-        change.action==="checked"?who+" asked "+names+" for an update":who+" "+verb);
-      marker.title=new Date(change.created_at*1000).toLocaleString();
+        change.action==="checked"?who+" asked "+names+" for an update":who+" "+verb;
+      const marker=passiveMarker("membership",[change.revision,change.after_event,change.created_at,change.actor,change.action,change.members],
+        caption,new Date(change.created_at*1000).toLocaleString());
       const position=rows.findIndex(item=>item.id>change.after_event);
       lines.splice(position<0?rows.length:position,0,marker);
     }
@@ -1672,7 +1736,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
         const date=new Date(rows[index++].created_at*1000);
         if(Number.isFinite(date.getTime())&&date.toDateString()!==day){
           day=date.toDateString();
-          entries.push(node("p","message-day",date.toLocaleDateString([],{month:"short",day:"numeric",year:"numeric"})));
+          entries.push(passiveMarker("message-day",day,date.toLocaleDateString([],{month:"short",day:"numeric",year:"numeric"})));
         }
       }
       entries.push(line);
@@ -1708,7 +1772,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       if(reveal&&next!==box)next.scrollIntoView({block:"nearest",behavior:"instant"});
       next.focus({preventScroll:true});
     }
-    signature=key;
+    signature=key;threadDay=today;displayFormat=format;
     // A hold also withdraws the quote from a draft waiting for its
     // receipt or parked for later restoration.
     const held=item=>item&&list.items.some(i=>i.id===item.id&&i.held);
@@ -1731,12 +1795,13 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       $("remove-failed").focus();
       return;
     }
-    if(messageSize(raw).over){resize();input.focus();return;}
+    const size=messageSize(raw);
+    if(size.over||size.invalid){resize();input.focus();return;}
     if(files.length&&!media.available()){
       hint("Preview access changed. Remove the attachments or wait for access to return.");
       return;
     }
-    const body=raw.trim()?raw:files.length>1?files.length+" attachments":
+    const body=!size.empty?raw:files.length>1?files.length+" attachments":
         files[0]?.file.type.startsWith("audio/")?"Audio":
         files[0]?.file.type.startsWith("video/")?"Video":files.length?"Photo":"";
     if(!body||active?.group&&!validTags(body))return;

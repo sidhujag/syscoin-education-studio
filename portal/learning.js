@@ -37,6 +37,12 @@ function detail(title,subtitle){
   box.append(top);
   return box;
 }
+// Keep authored punctuation in its own direction, separate from a fixed ID.
+function authoredDetail(prefix,title,subtitle){
+  const box=detail(prefix,subtitle);
+  box.querySelector("summary > strong").append(node("bdi","",title));
+  return box;
+}
 function quantityFormatter(){
   let format;
   return data=>{
@@ -80,8 +86,8 @@ function editor(title,save,commit,build,period){
   const box=detail(title),form=node("form"),area=node("fieldset"),submit=node("button","primary",save);
   form.autocomplete="off";
   const collect=build(area,submit);
-  function valid(){
-    const request=collect();
+  function valid(parked=false){
+    const request=collect(parked===true);
     submit.disabled=!request;
     return request;
   }
@@ -103,7 +109,7 @@ function editor(title,save,commit,build,period){
     const request=valid();
     if(request)commit(request[0],request[1],request[2],form);
   };
-  if(period)timedEditors.set(form,{start:period.start,end:period.end,valid});
+  if(period)timedEditors.set(form,{start:period.start,end:period.end,submit,valid});
   area.append(submit);form.append(area);box.append(form);valid();
   return box;
 }
@@ -111,6 +117,7 @@ function editor(title,save,commit,build,period){
 // counts Unicode code points; native maxlength counts UTF-16 units and
 // can silently truncate a valid reference into a different one.
 const validReference=value=>/^[\p{L}\p{N}_][\p{L}\p{N}_ .:/#-]{1,99}$/u.test(value)&&!value.includes("://");
+const invalidPlainText=/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u;
 let hintId=0;
 function fieldFeedback(area,input){
   const hint=note("");
@@ -125,13 +132,13 @@ function fieldFeedback(area,input){
 }
 // These owner instructions use the backend's clean() codepoint limit.
 // Do not let native UTF-16 maxlength silently drop an authored condition.
-function plainField(area,name,title,limit){
+function plainField(area,name,title,limit,{required=true,validate=()=>""}={}){
   const input=field(area,name,title),explain=fieldFeedback(area,input);
-  input.removeAttribute("maxlength");
+  input.required=required;input.removeAttribute("maxlength");
   return ()=>{
     const raw=input.value,value=trimUnicodeWhitespace(raw);
-    const error=/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(raw)?"Use plain text.":
-      [...value].length>limit?"Use up to "+limit+" characters.":"";
+    const error=invalidPlainText.test(raw)?"Use plain text.":
+      [...value].length>limit?"Use up to "+limit+" characters.":validate(value);
     explain(error);
     return error?null:value;
   };
@@ -140,12 +147,12 @@ function aggregateField(area,name,title,required=true){
   const input=field(area,name,title),explain=fieldFeedback(area,input);
   input.required=required;input.removeAttribute("maxlength");
   function value(missing=""){
-    const raw=input.value,value=raw.trim(),valid=validReference(value);
-    const error=!value&&missing?missing:valid||(!value&&(!required||!raw))?"":value.includes("://")?
+    const raw=input.value,value=trimUnicodeWhitespace(raw),plain=!invalidPlainText.test(raw),valid=plain&&validReference(value);
+    const error=!plain?"Use plain text.":!value&&missing?missing:valid||(!value&&(!required||!raw))?"":value.includes("://")?
       "Use an aggregate reference, not a link.":!/^.{2,100}$/u.test(value)?"Use 2–100 characters.":
       "Start with a letter, number or underscore. Use letters, numbers, spaces or _ . : / # -.";
     explain(error);
-    return valid?value:value?null:"";
+    return !plain?null:valid?value:value?null:"";
   }
   return {input,value};
 }
@@ -208,13 +215,13 @@ function observe(item,commit,now){
     const cost=field(area,"cost","Cost in USD (optional)","usd");cost.required=false;cost.placeholder="Unknown";
     const invoice=expenseFields(area);
     const warning=note("");warning.setAttribute("role","status");warning.tabIndex=-1;area.append(warning);
-    return ()=>{
+    return parked=>{
       const numerator=n.valueAsNumber,denominator=d.valueAsNumber,source_ref=reference(),cost_micros=micros(cost);
       n.setCustomValidity(numerator>denominator?"Outcomes cannot exceed the total.":"");
       const fields=invoice(cost_micros),time=now();
       if(time<item.start||time>=item.end){
         if(!warning.textContent){
-          const owned=document.activeElement===submit,reveal=owned&&elementPlacement(submit)?.full;
+          const owned=document.activeElement===submit,reveal=owned&&!parked&&elementPlacement(submit)?.full;
           warning.textContent="Outside the observation window. Refresh to check this experiment.";
           if(owned)warning.focus({preventScroll:!reveal});
         }
@@ -234,7 +241,7 @@ function study(item,people,ask,commit,now,quantity,coordinator){
   const needsCost=!item.simulated&&item.source==="community"&&item.status==="review"&&now()>=item.end&&
     item.budget_micros!=null&&item.spend_micros===null;
   const state=(item.simulated?"Simulation · ":"")+label(item.status);
-  const box=detail("#"+item.id+" · "+item.title,state+" · "+item.subject+
+  const box=authoredDetail("#"+item.id+" · ",String(item.title),state+" · "+item.subject+
     (needsCost?" · Cost unconfirmed":"")+
     (active&&includes.length?" · Overlap needs review":""));
   if(Number.isSafeInteger(item.id))box.dataset.studyId=String(item.id);
@@ -378,14 +385,15 @@ function objectiveView(data,people,commit){
     const usage=field(area,"usage_ref","Usage reference","select");
     for(const row of data.unpriced)
       usage.add(new Option(row.usage_ref+" · "+receiptMember(people,row)+" · "+label(row.kind),row.usage_ref));
-    const earlier=data.unpriced.length===50?field(area,"earlier_usage","Other usage reference (optional)"):null;
-    if(earlier){earlier.required=false;usage.required=false;}
+    const earlier=data.unpriced.length===50?plainField(area,"earlier_usage","Other usage reference (optional)",180,{
+      required:false,validate:value=>value&&!/^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$/.test(value)?"Enter the exact usage reference.":""}):null;
+    if(earlier)usage.required=false;
     const cost=field(area,"receipt_cost","Confirmed cost in USD","usd");
     area.append(note("Showing up to 50 recent unpriced uses. Enter only the final price for this usage. "+
       "Use zero for confirmed free work. Recording a receipt cannot authorize spending or rerun work."));
     return ()=>{
-      const usage_ref=earlier?.value.trim()||usage.value,cost_micros=micros(cost);
-      if(!usage_ref||!Number.isSafeInteger(cost_micros))return;
+      const entered=earlier?earlier():"",usage_ref=entered||usage.value,cost_micros=micros(cost);
+      if(entered===null||!usage_ref||!Number.isSafeInteger(cost_micros))return;
       return [{action:"cost_receipt",usage_ref,cost_micros},
         "Record "+dollars(cost_micros)+" for "+usage_ref+"? This receipt is final."];
     };
@@ -563,7 +571,7 @@ function studies(body,data,people,commit,now,ask,plan){
     for(const outcome of data.outcomes){
       let row=previousRows[index++];
       if(!row){
-        row=detail(outcome.title,[label(outcome.status),label(outcome.source)].filter(Boolean).join(" · "));
+        row=authoredDetail("",outcome.title,[label(outcome.status),label(outcome.source)].filter(Boolean).join(" · "));
         if(outcome.detail)row.append(node("p","",outcome.detail));
         reportKeys.set(row,outcomeKey(outcome));
       }
@@ -667,7 +675,7 @@ function serviceReviews(body,rows,people,commit){
           evidence=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,"0")).join("");
           status.textContent="SHA-256 · "+evidence;
           file.dispatchEvent(new Event("input",{bubbles:true}));
-        }catch{status.textContent="Could not read the record. Choose the file again.";}
+        }catch{if(file.files[0]===selected)status.textContent="Could not read the record. Choose the file again.";}
       };
       return ()=>{
         if(!observation.value||!confirmed.checked||!evidence||checked!==file.files[0])return;
@@ -793,7 +801,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
   pages.hidden=true;pages.append(latest,older);
   toolbar.append(asOf,refresh);box.append(toolbar,auth,body,pages,message,actions);
   let serial=0,loading=false,saving=false,pending=null,stale=false,dirty=false,blocked=false,keyboardRead=null;
-  let team="",timer,offset=0,board,refreshOnReturn=false,sharing=false,sharingReader,studyPage="",olderStudies="";
+  let team="",timer,offset=0,board,refreshOnReturn=false,sharing=false,draftReader,studyPage="",olderStudies="";
   const studyRead=before=>api("learning",null,before?"&study_before="+encodeURIComponent(before):"");
   const now=()=>Math.floor((Date.now()+offset)/1000);
   const here=()=>owner()&&!box.hidden&&box.open&&!document.hidden;
@@ -890,16 +898,30 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       }
     };
   }
+  const draftControl=target=>!target.matches(":disabled")&&(target===retry||
+    body.contains(target)&&!!target.closest("form>fieldset,.learn-change"));
+  function watchDraft(){
+    return draftReader??=watchReaderScroll({events:document,scrollEvents:window,focused:()=>{
+      const target=document.activeElement;
+      return here()&&(draftControl(target)||body.querySelector(".sharing-needed button")===target)?target:null;
+    },position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+  }
   function controls(){
     clearTimeout(timer);
     if(!here())return;
-    const time=Date.now(),remaining=expires()-time;
+    const time=Date.now(),remaining=expires()-time,active=document.activeElement,reader=watchDraft();
+    // A recent confirmation can expire without a new Learning read. Retire
+    // only the visible draft control that still owns its reading position.
+    const expiredFocus=remaining<=0&&auth.hidden&&draftControl(active)&&
+      elementPlacement(active)?.full&&!reader.snapshot()?active:null;
     // One section timer for confirmation expiry and observation windows.
-    let next=remaining>0?remaining:Infinity;
+    let next=remaining>0?remaining:Infinity,parked;
     for(const form of body.querySelectorAll("form")){
       const period=timedEditors.get(form);
       if(!period)continue;
-      period.valid();
+      // The same draft reader also tracks the current timed editor's submit.
+      if(parked===undefined)parked=reader.focused();
+      period.valid(parked===period.submit);
       for(const at of [period.start,period.end]){
         const delay=at*1000-offset-time;
         if(delay>0)next=Math.min(next,delay);
@@ -932,6 +954,10 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     latest.disabled=older.disabled=loading||saving||!!pending;
     for(const item of body.querySelectorAll("form>fieldset,.learn-change"))item.disabled=!available()||!!pending;
     if(access)sharingControls();
+    if(expiredFocus?.matches(":disabled")&&[expiredFocus,document.body].includes(document.activeElement)){
+      signIn.focus({preventScroll:true});
+      if(document.activeElement===signIn)revealControl(signIn);
+    }
     // A visible field just lost its authority. Keep the existing recovery
     // action and the actual reason together; never refresh or retarget a draft.
     if(retiring&&!refresh.disabled&&[retiring,document.body].includes(document.activeElement)){
@@ -947,9 +973,12 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
   function sharingControls(state=sharingState()){
     if(!here())return;
     const needed=body.querySelector(".sharing-needed");if(!needed)return;
-    const form=body.querySelector("#service-permission fieldset"),prior=needed.querySelector("button");
-    const retiring=prior&&document.activeElement===prior&&(sharing||state==="unavailable");
-    const reveal=retiring&&elementPlacement(prior)?.full&&!sharingReader?.snapshot();
+    const form=body.querySelector("#service-permission fieldset"),prior=needed.querySelector("button"),active=document.activeElement;
+    // The same passive shared-work reader can own either its review
+    // launcher or a current draft field before that fieldset is disabled.
+    const fieldRetires=!sharing&&form?.contains(active)&&!active.matches(":disabled");
+    const retiring=fieldRetires?active:prior===active&&(sharing||state==="unavailable")?prior:null;
+    const reveal=retiring&&elementPlacement(retiring)?.full&&!watchDraft().snapshot();
     needed.hidden=sharing&&!!form;
     const copy=sharing?"No eligible agents. Refresh to check again.":"Open shared work, then refresh to grant access.";
     if(sharing){if(needed.textContent!==copy)needed.textContent=copy;}
@@ -957,13 +986,10 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       if(!prior)needed.replaceChildren(copy+" ",button("Review shared work",reviewSharing));
       const review=needed.querySelector("button");review.hidden=state==="unavailable";
       if(state==="waiting")review.setAttribute("aria-disabled","true");else review.removeAttribute("aria-disabled");
-      sharingReader??=watchReaderScroll({events:document,scrollEvents:window,
-        focused:()=>here()&&body.querySelector(".sharing-needed button")===document.activeElement?document.activeElement:null,
-        position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
     }
     if(form&&!sharing)form.disabled=true;
-    if(retiring&&[prior,document.body].includes(document.activeElement)){
-      const target=sharing&&form?body.querySelector("#service-permission > summary"):box.querySelector(":scope > summary");
+    if(retiring&&[retiring,document.body].includes(document.activeElement)){
+      const target=form&&(fieldRetires||sharing)?body.querySelector("#service-permission > summary"):box.querySelector(":scope > summary");
       target.focus({preventScroll:true});if(reveal&&document.activeElement===target)revealControl(target);
     }
   }
@@ -1001,7 +1027,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       if(reportKeys.has(row))return active;
     return null;
   }
-  function show(data,saved=null,scrollOwner=null,nestedReveal=false){
+  function show(data,saved=null,scrollOwner=null,nestedReveal=false,partialStudyVisit=null){
     if(!valid(data))throw Error();
     // A file picker cannot be restored from text. Keep the existing editor
     // only while the server still offers exactly that independent attempt.
@@ -1090,7 +1116,8 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
           const r=target.getBoundingClientRect();
           const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
           if(r.height<=innerHeight&&delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
-        }else if(savedPassage&&studySummary&&document.activeElement===target){
+        }else if(!studySummary&&partialStudyVisit===focused&&document.activeElement===target)revealControl(target);
+        else if(savedPassage&&studySummary&&document.activeElement===target){
           const anchor=studyPassages(studySummary.parentElement)[savedPassage.index];
           if(anchor?.tagName===savedPassage.tag&&anchor.textContent===savedPassage.text&&anchor.getClientRects().length)
             scrollBy({top:anchor.getBoundingClientRect().top-savedPassage.top,behavior:"instant"});
@@ -1166,13 +1193,39 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       const active=document.activeElement,row=studyDisclosure(active);
       return here()&&seq===serial&&(active===box.querySelector(":scope > summary")||row&&active.parentElement===row)?active:null;
     },position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)}):null;
-    let scrollOwner=null,readerMotion=null,touchStart=null,nestedReader=null;
+    let scrollOwner=null,readerMotion=null,touchStart=null,nestedReader=null,studyTab=null,partialStudy=null;
+    const clearPartialStudy=()=>{partialStudy?.reader.close();partialStudy=null;};
     const scrollGuard=new AbortController(),options={capture:true,passive:true,signal:scrollGuard.signal};
     const rememberMotion=()=>{
       if(readerMotion&&reportControl()===readerMotion.control&&scrollY!==readerMotion.y)
         scrollOwner=readerMotion.control;
     };
     if(box.id==="experiments"){
+      // A genuine Tab into an oversized study is an owned keyboard visit,
+      // not a reader who subsequently chose to clip the old disclosure.
+      document.addEventListener("keydown",event=>{
+        studyTab=event.isTrusted&&event.key==="Tab"&&!event.altKey&&!event.ctrlKey&&!event.metaKey?
+          {event,y:scrollY}:null;
+      },options);
+      document.addEventListener("keyup",event=>{
+        const active=document.activeElement,start=studyTab;studyTab=null;
+        if(!event.isTrusted||event.key!=="Tab"||!start||start.event.defaultPrevented||start.event.target===active||
+           active.parentElement!==studyDisclosure(active)||!active.matches(":focus-visible"))return;
+        clearPartialStudy();
+        let place=elementPlacement(active);
+        // Native Tab can focus an oversized summary before the browser
+        // delivers its default scroll. Complete that keyboard placement
+        // now, before taking the reader's scroll baseline. Subsequent
+        // reader or raw motion must still relinquish this visit.
+        if(place&&!place.full&&scrollY===start.y&&studyReader?.focused()!==active){
+          active.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+          place=elementPlacement(active);
+        }
+        if(place?.visible&&!place.full)
+          partialStudy={control:active,reader:watchFocusedReader(active,{current:()=>here()&&seq===serial})};
+      },options);
+      document.addEventListener("focusout",clearPartialStudy,options);
+      window.addEventListener("scroll",()=>{if(partialStudy&&!partialStudy.reader.reveal())clearPartialStudy();},options);
       // A tap on nonfocusable report text can leave the temporary loading
       // status focused. Relinquish only that parked focus to the reader.
       if(movingPage)body.addEventListener("pointerdown",event=>{
@@ -1274,7 +1327,8 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       // still-owned button out of view. Capture ownership before that layout.
       revealReader=readerVisible&&keyboardRead===reader&&document.activeElement===refresh&&
         !readerScroll?.focused()&&scrollX===readerX&&scrollY===readerY&&readerFullyVisible();
-      show(data,null,studyReader?.snapshot()||scrollOwner,nestedReader?.reveal());
+      const partial=partialStudy?.reader.reveal()&&elementPlacement(partialStudy.control)?.visible?partialStudy.control:null;
+      show(data,null,studyReader?.snapshot()||scrollOwner,nestedReader?.reveal(),partial);
       // A successful read hides the empty status. Hand focus back before
       // hiding it so a disabled Refresh never loses the keyboard to BODY.
       clearMessage=!!progress&&!pending;
@@ -1287,7 +1341,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       progress?.beforeApply();stale=true;
       message.textContent="Could not refresh. Check your connection and try again.";
     }finally{
-      scrollGuard.abort();readerScroll?.close();nestedReader?.close();studyReader?.close();
+      scrollGuard.abort();readerScroll?.close();nestedReader?.close();studyReader?.close();clearPartialStudy();
       if(seq===serial){
         const reveal=!!revealReader&&keyboardRead===reader&&document.activeElement===refresh;
         loading=false;leaveReader();controls();
@@ -1381,7 +1435,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     }
   }
   function reset(){
-    serial++;clearTimeout(timer);sharingReader?.close();sharingReader=null;
+    serial++;clearTimeout(timer);draftReader?.close();draftReader=null;
     loading=stale=dirty=refreshOnReturn=false;team=studyPage=olderStudies="";board=null;asOf.textContent=message.textContent="";
     pages.hidden=true;body.replaceChildren();refresh.removeAttribute("aria-describedby");
   }

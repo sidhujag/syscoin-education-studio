@@ -1,4 +1,4 @@
-import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
+import { setAriaDisabled, setButtonDestination, buttonAction, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines, line } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { communityPanel } from "./community.js";
 import { chatPanel, roleGuidance, messageSize, checkChannelButton, draftReader } from "./chat.js";
@@ -907,7 +907,8 @@ async function api(op, body, query="", keepalive=false,signal){
     signal:signal&&AbortSignal.any?AbortSignal.any([signal,timeout]):timeout});
   if(res.status===401){signedOut();throw Error("Session expired.");}
   if(res.status===428){
-    pool.reset();hosting.suspend();learning.lock();$("reauth").hidden=false;
+    $("reauth").hidden=false;
+    pool.reset();hosting.suspend($("reauth").querySelector("a"));learning.lock();
     notice("You’re signed in. Confirm with Google for this change.");
   }
   const item=sent?res.data:["apps","messages","conversation","channel-read"].includes(op)?
@@ -2716,7 +2717,9 @@ function openHistory(key=null){
   $("new-group").hidden=hasRail();
   text("history-close",conversation()?"Back to chat":$("detail").open?"Back to Chats":view==="activity"?"Back to Work":"Back to Team");
   $("chat-history").showModal();$("chat-history").scrollTop=0;
-  $("history-close").focus({preventScroll:true});
+  const close=$("history-close");
+  close.focus({preventScroll:true});
+  if(!elementPlacement(close)?.full)close.scrollIntoView({block:"nearest",behavior:"instant"});
   focusHistory=typeof key==="string"?key:null;
   version++;refresh(undefined,false,undefined,true);
 }
@@ -2836,11 +2839,20 @@ function drawBriefing(next){
   for(const row of next.threads)if(row.thread.startsWith("group:"))
     channels.set(row.thread,{id:row.thread.slice(6),title:row.title||""});
   const labels=channelDisambiguators(channels.values());
+  // Exact direct and paired conversations can have the same readable
+  // title. Reserve the actual History captions before local filtering.
+  const privateRows=new Map(next.threads.filter(row=>!channels.has(row.thread))
+    .map(row=>[row.thread,{id:row.thread,title:threadTitle(row)}]));
+  const privateMarks=identitySuffixes(privateRows.values(),item=>item.title,item=>"Conversation "+item.id,{
+    reserved:[...channels].map(([id,c])=>[id,channelTitle(c.title,c.id,"# ",labels.get(c.id))]),
+    labels:(item,mark)=>[line((item.id.startsWith("pair:")?"↔ ":"")+item.title,mark)]
+  });
   const filtered=next.threads.filter(row=>!chatKind||row.thread.startsWith(chatKind+":")||
     ((chatKind==="stale"||chatKind==="archived")&&row[chatKind]));
   const presented=filtered.slice(0,maxChats).map(row=>{
     const channel=channels.get(row.thread),identity=channel&&labels.get(channel.id);
-    return {row,identity,title:channel?channelTitle(channel.title,channel.id,"# ",identity):threadTitle(row)};
+    return {row,identity,title:channel?channelTitle(channel.title,channel.id,"# ",identity):
+      line(privateRows.get(row.thread).title,privateMarks.get(row.thread))};
   });
   // Only the current History projection can invalidate its selectable rows.
   // An unrelated Work update must not detach a reader's native selection.
@@ -3396,7 +3408,7 @@ function setFormer(value){
     chat.closePickers();
     guidance.reset();inspection.reset();portraits.show(null);
     clearSchedule();
-    drawMeet();
+    drawMeet(undefined,false,true);
   }
 }
 function refreshComposer(){
@@ -3437,10 +3449,50 @@ function clearMeetActions(){
     button.onclick=null;
   }
 }
-function drawMeet(meet,stale=false){
+function drawMeet(meet,stale=false,passive=false){
   // A fresh server observation supersedes the operation on the old visit.
   // A late response must neither redraw it nor unlock the next operation.
-  const person=selected;
+  const person=selected,bar=$("meet-bar"),leave=$("meet-leave"),back=$("meet-return"),status=$("meet-status"),modal=$("detail");
+  const active=document.activeElement;
+  const prior=passive&&document.hasFocus()&&modal.open&&owner()&&!thread&&[leave,back,status].includes(active)?active:null;
+  const reveal=prior&&elementPlacement(prior)?.full;
+  const destination=prior&&prior!==status?buttonAction(prior):null;
+  const notice=$("meet-notice"),noticeWasHidden=notice.hidden;
+  const readerOwned=prior&&tools.readerMotion()===prior;
+  const endGap=readerOwned?Math.max(0,modal.scrollHeight-modal.clientHeight-modal.scrollTop):null;
+  const warningEnd=endGap!==null&&endGap<=1?endGap:null;
+  const warningReveal=reveal&&!readerOwned;
+  function retireMeetFocus(){
+    const changed=prior&&prior!==status&&buttonAction(prior)!==destination;
+    if(!prior||!bar.hidden&&!prior.hidden&&!prior.disabled&&!changed||
+       ![prior,document.body,modal].includes(document.activeElement))return;
+    // A passive read may retire a focused action. Do not select another
+    // meeting operation or reclaim a newer reader's keyboard position.
+    if(!bar.hidden){
+      status.tabIndex=-1;status.focus({preventScroll:true});
+      if(reveal&&document.activeElement===status&&!elementPlacement(status)?.full)
+        status.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+      return;
+    }
+    // Losing an unconfirmed visit can produce a new reader above the
+    // composer. Keep its warning as the neutral keyboard stop.
+    if(noticeWasHidden&&!notice.hidden){
+      const warning=$("meet-warning");warning.tabIndex=-1;
+      if(warningReveal)warning.focus({preventScroll:true});
+      else tools.parkReaderFocus(warning,warningEnd);
+      if(document.activeElement===warning){
+        if(warningReveal&&!elementPlacement(warning)?.full)
+          warning.scrollIntoView({block:"start",inline:"nearest",behavior:"instant"});
+        return;
+      }
+    }
+    const draft=$("draft");
+    if(!retired&&!draft.readOnly&&!draft.disabled&&draft.getClientRects().length){
+      if(reveal)chat.focusComposer();
+      else draft.focus({preventScroll:true});
+    }
+    if([prior,document.body,modal].includes(document.activeElement))$("close").focus({preventScroll:true});
+  }
   clearTimeout(meetTimer);
   if(meetRequest?.person!==person)meetRequest=null;
   if(retired||!roster.has(person))meet=null;
@@ -3457,7 +3509,7 @@ function drawMeet(meet,stale=false){
   const expired=()=>!!meet?.ends&&Date.now()>=meet.ends*1000;
   meetStale=stale||expired();
   if(meet?.ends&&!expired()){
-    meetTimer=setTimeout(()=>drawMeet(meet,true),meet.ends*1000-Date.now());
+    meetTimer=setTimeout(()=>drawMeet(meet,true,true),meet.ends*1000-Date.now());
   }
   if(meetRequest&&meetRequest.reference!==meet.reference){
     if(meetRequest.choice!=="leave"||!meet.actions.includes("leave"))meetRequest=null;
@@ -3466,12 +3518,12 @@ function drawMeet(meet,stale=false){
   const transferring=meetRequest&&!meetRequest.failed&&meetRequest.choice!=="leave";
   if(transferring||["return","connected","connecting"].includes(meet?.state))voice.prepareTransfer();
   voice.meeting(meetStale?"loading":transferring?"return":meet?.state);
-  const bar=$("meet-bar"),leave=$("meet-leave"),back=$("meet-return");
   bar.hidden=!meet;
   chat.showDelivery();
   if(!meet){
     clearMeetActions();
     text("meet-status","");
+    retireMeetFocus();
     return;
   }
   const waiting=voice.active()&&["ready","return"].includes(meet.state);
@@ -3518,6 +3570,7 @@ function drawMeet(meet,stale=false){
     setButtonDestination(button,available?JSON.stringify([person,meet.reference,choice]):null);
     button.onclick=available?()=>send(choice):null;
   }
+  retireMeetFocus();
 }
 function stoppedReceipt(ids){
   workReceipt(workKind(ids));
@@ -3557,7 +3610,7 @@ function drawMessages(list,auth=session){
       voice.select(voiceAllowed()?{...person,avatar,voiceProvider,voiceTransport:list.voice_transport}:null);
     memberStatus();
   }
-  if(!thread)drawMeet(list.meet);
+  if(!thread)drawMeet(list.meet,false,true);
   chat.previews(person?.independent&&list.media_previews);
   refreshComposer();
   chat.presence(roster,selected,thread,rosterLabels);
@@ -3664,7 +3717,7 @@ function staleMember(){
     if(voice.active())voice.meeting("loading");else voice.select(null);
     chat.presence(roster,selected,thread,rosterLabels);
   }
-  if(lastMeet)drawMeet(lastMeet,true);
+  if(lastMeet)drawMeet(lastMeet,true,true);
 }
 async function readChat(user,signal){
   if(!owner()||!selected)return;
@@ -4199,7 +4252,10 @@ $("send").onsubmit=e=>{
         text("receipt","Message not sent. "+(e.status?e.message:draft.fields.media?"Retry the attachment upload.":"Try again."));
         return;
       }
-      const refused=!request.uncertain&&e.status>=400&&e.status<500&&e.status!==408;
+      // Only this exact text-only conflict proves the receipt was absent
+      // under the server's writer lock. Generic/media conflicts do not.
+      const refused=(!request.uncertain&&e.status>=400&&e.status<500&&e.status!==408)||
+        (e.status===409&&e.code==="owner_message_version_changed"&&!request.payload.media);
       if(!valid()){
         if(retired)return;
         const name=request.channelLabel||memberDisplayName(roster.get(member)?.name||"the previous conversation");
@@ -4210,7 +4266,7 @@ $("send").onsubmit=e=>{
       }
       // A rejected draft is still editable. An earlier lost receipt, however,
       // cannot be resolved by a subsequent request being refused.
-      if(refused)pendingPost=null;
+      if(refused){pendingPost=null;request.uncertain=false;}
       else request.uncertain=true;
       failed();
       if(e.status===409&&e.code==="thread_unavailable")$("draft").focus();

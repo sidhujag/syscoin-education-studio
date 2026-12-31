@@ -438,21 +438,19 @@ def _window_index(db):
 def _window(db, payer, now, *, indexed=None, paid_peers=False):
     if indexed is None:
         indexed = _window_index(db)
+    metrics = f"""SELECT {_dispatches(db)} AS calls,coalesce(sum(coalesce(cost,reserve)),0) AS amount,
+             count(*) FILTER (WHERE state='unknown' AND reserve>0) AS pending"""
+    peer = " AND peer_reply=1" if paid_peers else ""
     if indexed:
-        # The disjoint branches let SQLite seek unresolved receipts (which
-        # never expire) and the current settlement window independently.
-        source = f"""agent_model_runs INDEXED BY agent_model_window
-            WHERE ((payer=? AND {_MODEL_UNKNOWN}=1)
-               OR (payer=? AND {_MODEL_UNKNOWN}=0 AND {_MODEL_TIME}>?))"""
-        args = payer, payer, now-86400
-    else:
-        source = f"agent_model_runs WHERE payer=? AND ({_MODEL_TIME}>? OR state='unknown')"
-        args = payer, now-86400
-    if paid_peers:
-        source += " AND peer_reply=1"
-    return db.execute(f"""SELECT {_dispatches(db)},coalesce(sum(coalesce(cost,reserve)),0),
-             count(*) FILTER (WHERE state='unknown' AND reserve>0)
-             FROM {source}""", args).fetchone()
+        # Separate aggregate branches keep both index seeks even when ANALYZE
+        # estimates no unresolved rows and would scan the entire payer.
+        base = f"FROM agent_model_runs INDEXED BY agent_model_window WHERE payer=? AND {_MODEL_UNKNOWN}"
+        return db.execute(f"""SELECT sum(calls),sum(amount),sum(pending) FROM (
+            {metrics} {base}=1 {peer}
+            UNION ALL
+            {metrics} {base}=0 AND {_MODEL_TIME}>? {peer})""", (payer, payer, now-86400)).fetchone()
+    return db.execute(f"""{metrics} FROM agent_model_runs WHERE payer=?
+        AND ({_MODEL_TIME}>? OR state='unknown'){peer}""", (payer,now-86400)).fetchone()
 
 
 def _expiry(db, payer, now, calls, *, indexed=None):

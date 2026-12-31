@@ -113,12 +113,12 @@ def _version_key(tool_id, version):
             and type(version) is int and 0 < version < 2**31)
 
 
-def _checked_version(row):
+def _checked_version(row, manifest=None):
     if not row:
         raise ValueError("Tool unavailable.")
     if not _version_key(row["id"], row["version"]):
         raise ValueError("Choose a tool version.")
-    manifest = _verified(json.loads(row["manifest"]), row["digest"])
+    manifest = _verified(json.loads(row["manifest"]) if manifest is None else manifest, row["digest"])
     if manifest["name"] != row["name"]:
         raise ValueError("Tool identity changed.")
     return row, manifest
@@ -707,11 +707,21 @@ def _discover_rows(db, actor, rows, terms, shared_only, now, *, reader_metadata=
     matches = []
     for item in rows:
         try:
-            row, manifest = _checked_version(item)
-            topic = text_rules.canonical_casefold(" ".join([row["name"], manifest["purpose"], row["id"]]))
-            score = len(terms.intersection(re.findall(r"[^\W_]+", topic)))
-            if terms and not score:
-                continue
+            manifest, score = None, 0
+            if terms:
+                if not _version_key(item["id"], item["version"]):
+                    continue
+                # Unverified labels can only exclude a nonmatching row.
+                # Every possible match still requires its full proof before
+                # availability checks or exposing any card.
+                manifest = json.loads(item["manifest"])
+                if type(manifest) is not dict or type(manifest.get("purpose")) is not str:
+                    continue
+                topic = text_rules.canonical_casefold(" ".join([item["name"], manifest["purpose"], item["id"]]))
+                score = len(terms.intersection(re.findall(r"[^\W_]+", topic)))
+                if not score:
+                    continue
+            row, manifest = _checked_version(item, manifest)
             if not (scope := _available(db, actor, row, shared_only, now)):
                 continue
         except (ValueError, KeyError, TypeError):

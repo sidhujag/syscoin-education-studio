@@ -62,7 +62,7 @@ test("Prepared terms are independent and direct call order remains exact",async(
 test("Actual high-volume list callbacks prepare once per current term",()=>{
   assert.match(read("app.js"),/const matches=memberMatcher\(term\),people=team.filter\(p=>\(.*?\)&&matches\(p\)\);/);
   assert.match(read("groups.js"),/\.filter\(memberMatcher\(term\)\)/);
-  assert.match(read("chat-nav.js"),/const term=query.value.trim\(\),matches=memberMatcher\(term\);/);
+  assert.match(read("chat-nav.js"),/const term=searchText\(\),problem=searchProblem\(term\),matches=memberMatcher\(term,\{unicodeWhitespace:true\}\);/);
   assert.match(read("participants.js"),/members=overview.members.filter\(memberMatcher\(term\)\)/);
   assert.match(source,/\(match\?\?=memberMatcher\(term\)\)\(person\)/);
 });
@@ -81,4 +81,22 @@ test("Discovery matches Unicode casefold aliases without changing raw name or ti
   assert.equal(memberMatcher("Işık")({id:"tr",name:"Işık",role:"Reader",sector:"studio"}),true);
   assert.equal(memberSearchText("Straße"),"straße");
   assert.notEqual(memberSearchText("ᲀ"),memberSearchText("в"));
+});
+
+
+test("Chats Unicode whitespace matching preserves significant markers without changing other callers",async()=>{
+  const {memberMatcher}=await ui,marker="\ufeff",nel="\u0085",people=[
+    {id:"alex",name:"Alex Reed",role:"Reader",sector:"studio"},
+    {id:"marked",name:marker+"Marked reader",role:"Reader",sector:"studio"}
+  ];
+  const matched=(term,options)=>people.filter(memberMatcher(term,options)).map(p=>p.id);
+  const chats={unicodeWhitespace:true};
+  assert.deepEqual(matched(marker,chats),["marked"]);
+  assert.deepEqual(matched(marker+"Marked",chats),["marked"]);
+  assert.deepEqual(matched("Alex"+nel+"Reed",chats),["alex"]);
+  assert.deepEqual(matched(nel,chats),["alex","marked"]);
+  assert.deepEqual(matched(nel+"alex"+nel,chats),["alex"]);
+  assert.deepEqual(matched(marker),["alex","marked"]);
+  assert.deepEqual(matched("Alex"+nel+"Reed"),[]);
+  assert.deepEqual(matched(nel),[]);
 });

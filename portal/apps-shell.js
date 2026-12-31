@@ -1,5 +1,5 @@
 import { $, node, rememberPosition, showProgress, button, pathIcon, elementPlacement, watchReaderScroll, ownedReader, displayMark, focusChatReader, closeDialog, identitySuffixes, authoredDisplayName, line } from "./ui.js";
-import { appSource, createApps } from "./apps.js";
+import { appQueryError, appSource, createApps } from "./apps.js";
 
 // Loaded only for an authenticated session with Apps. The generic panel
 // receives an audience, never a draft, attachment, quote or session token.
@@ -66,7 +66,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
   }
   // Native focus can leave a partially visible shortcut clipped. Keep a
   // pressed target still and respect the reader's scroll on catalog refresh.
-  let restoringPin=false,readingPin;
+  let restoringPin=false,readingPin,movedPin;
   const mast=owner?$("nav"):null;
   // Team scrolls the nested row; other mast views scroll the outer nav.
   // Sample the current port while the mast captures either reader's input.
@@ -80,6 +80,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     sampled:(_,motion)=>{
       // The reader may already have moved when a catalog refresh samples
       // the position, before the browser delivers the scroll event.
+      if(motion)movedPin=motion;
       if(readingPin&&(motion||readingPin.layout===pinLayout()))readingPin=null;
     }}):null;
   function revealPin(pin){
@@ -103,12 +104,16 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
   }
   nav.addEventListener("focusin",({target})=>{
     if(restoringPin)return;
+    movedPin=null;
     const pin=target.matches(".apps-pin:not(:active)")?target:null;
     if(pin)revealPin(pin);
     rememberPin(pin);
   });
-  nav.addEventListener("focusout",({target})=>{if(target===readingPin?.pin)readingPin=null;});
-  nav.addEventListener("pointerdown",e=>{if(e.isTrusted)readingPin=null;});
+  nav.addEventListener("focusout",({target})=>{
+    if(target===readingPin?.pin)readingPin=null;
+    if(target===movedPin)movedPin=null;
+  });
+  nav.addEventListener("pointerdown",e=>{if(e.isTrusted)readingPin=movedPin=null;});
   function pins(items){
     if(!alive())return;
     const key=JSON.stringify(items);
@@ -120,6 +125,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     const previous=new Map([...nav.querySelectorAll(".apps-pin")].map(b=>[b.dataset.app,b]));
     const focused=nav.contains(document.activeElement)&&document.activeElement.closest(".apps-pin");
     const visit=readingPin,follow=visit?.pin===focused&&!pinMotion.focused()&&visit===readingPin;
+    const moved=movedPin===focused;
     const prior=elementPlacement(focused);
     for(const {id,app} of current){
       const b=previous.get(id)||button("",null,"apps-pin");
@@ -148,11 +154,14 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
         }
         // A label change can move a partially visible pin without the
         // reader asking to follow it. Keep their scroll across that reflow.
-        if(prior?.visible&&(next!==focused||prior.full||follow)){
+        // A confirmed reader move owns the same focus lifetime even if
+        // the shortcut was still visible when its catalog entry retired.
+        if(prior?.visible&&(next!==focused||prior.full||follow)&&!(moved&&next!==focused)){
           const now=elementPlacement(next);
           if(now&&!now.full)revealPin(next);
         }
       }
+      if(moved&&next===focused&&document.activeElement===next)movedPin=next;
       if(follow)rememberPin(next===focused&&document.activeElement===next?next:null);
     }
   }
@@ -261,7 +270,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       file.prepend(glyph("file"));menu.append(file);
     }
     const search=node("input"),list=node("div","apps-found");
-    search.type="search";search.maxLength=160;search.autocomplete="off";
+    search.type="search";search.autocomplete="off";
     search.ariaLabel=search.placeholder="Find an app";
     list.setAttribute("aria-live","polite");
     const browse=action("Browse apps",()=>panel.open(null,plus),"apps-browse");
@@ -434,6 +443,13 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     }
     async function find(){
       const query=search.value.trim(),turn=++serial;
+      const error=appQueryError(query);
+      if(error){
+        const focused=beforeReading();
+        list.replaceChildren(node("small","",error));
+        restoreReading(focused);
+        return;
+      }
       const valid=()=>view===picker&&turn===serial&&current(scope);
       const retry=()=>{
         if(!valid())return;

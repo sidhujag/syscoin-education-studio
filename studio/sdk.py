@@ -175,6 +175,7 @@ class Event(TypedDict):
     attachment: NotRequired[InteractiveAttachment]
     card_content: NotRequired[CardContent]
     reply_to: NotRequired[int]
+    reply_checksum: NotRequired[str]  # Only on the author's exact committed reply in replay.
     supersedes: NotRequired[int]
     superseded_by: NotRequired[int]
     superseded: NotRequired[Literal[True]]

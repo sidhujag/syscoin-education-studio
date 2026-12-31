@@ -132,6 +132,7 @@ def _methods(db,now,*,adopters=False,key=None,author=None):
     if not studies.installed(db):
         return results
     evidence=None
+    coordinator=None
     # Only a current head or its retained fallback can be recommended.
     # Their reports still reopen all exact earlier evidence and ancestors.
     heads = "SELECT 'guide:'||id||'/v:'||revision FROM org_guides WHERE withdrawn=0"
@@ -165,7 +166,9 @@ def _methods(db,now,*,adopters=False,key=None,author=None):
             continue
         if evidence is None:
             evidence=studies._evidence(db,now)
-        report=studies._report(db,now,row,evidence,org_roster.coordinator(db))
+        if coordinator is None or not db.repeatable_snapshot:
+            coordinator=org_roster.coordinator(db)
+        report=studies._report(db,now,row,evidence,coordinator)
         if report["verified"] and (report["meets_threshold"] is False or report["decision"] in ("reject","revise")):
             retired.add(artifact)
             results.setdefault(artifact,None)
@@ -388,6 +391,10 @@ def _tokens(text):
 
 def _topic_matches(tokens):
     """Match each requested noun once, including ambiguous plural forms."""
+    tokens = tuple(tokens)
+    if not tokens:
+        # Symbol-only lookups have no lexical topics to match in any field.
+        return lambda field: set()
     from functools import lru_cache
     from lemminflect import getInflection, getLemma
     from pluralizer import Pluralizer

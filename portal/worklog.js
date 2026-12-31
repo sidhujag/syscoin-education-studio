@@ -1,6 +1,6 @@
-import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, readerBounds, fullyInReader, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line, trimUnicodeWhitespace } from "./ui.js";
+import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, readerBounds, fullyInReader, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line, trimUnicodeWhitespace, selectedChildRange } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
-import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton } from "./chat.js";
+import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton, refreshPostTime } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
 import { mediaViewer } from "./media.js";
 import { sizeChat } from "./chat-size.js";
@@ -127,6 +127,18 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
   let searchVersion=0;
   const clearSearchStatus=()=>{searchVersion++;searchStatus.textContent="";};
   taskQuery.addEventListener("input",()=>{clearSearchStatus();checkSearch();});
+  if(embedded){
+    // Native Tab can deliver the first edit before scrolling the document.
+    // Follow a new text-field visit or actual edit, not a passive receipt,
+    // reader motion or the release of a previously held Tab.
+    const revealSearch=({type,isTrusted,isComposing,relatedTarget})=>{
+      if(isTrusted&&!isComposing&&current()&&document.activeElement===taskQuery&&
+         (type!=="focus"||relatedTarget?.getClientRects().length&&relatedTarget!==parkedStatus))
+        revealControl(taskQuery);
+    };
+    taskQuery.addEventListener("focus",revealSearch);
+    taskQuery.addEventListener("input",revealSearch);
+  }
   searchBar.addEventListener("focusout",clearSearchStatus);
   searchBar.append(taskQuery,searchSubmit,searchStatus);
   searchBar.onsubmit=e=>{
@@ -217,23 +229,24 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     }
     return false;
   }
-  // Retain the current native selection only on a uniquely identified,
-  // completely unchanged output. Rebuild the rest from the fresh page.
+  // Retain a native selection only across consecutive, uniquely identified,
+  // completely unchanged outputs in the same order. Leave all of its
+  // original nodes attached, rebuilding only the rest of the fresh page.
   function selectedOutputPage(box){
     const old=root.childNodes.length===1&&root.firstElementChild;
-    const selection=document.getSelection();
-    if(!old||!old.matches(".task-page")||selection?.rangeCount!==1||selection.isCollapsed)return box;
-    const rows=[...old.children].filter(row=>outputKeys.has(row));
-    const prior=rows.find(row=>row.contains(selection.anchorNode)&&row.contains(selection.focusNode));
-    if(!prior)return box;
-    const key=outputKeys.get(prior);
-    const same=row=>outputKeys.get(row)===key;
-    const fresh=[...box.children].filter(same);
-    if(rows.filter(same).length!==1||fresh.length!==1||!prior.isEqualNode(fresh[0]))return box;
-    const children=[...box.children],at=children.indexOf(fresh[0]);
-    for(const row of [...old.children])if(row!==prior)row.remove();
-    prior.before(...children.slice(0,at));
-    prior.after(...children.slice(at+1));
+    if(!old||!old.matches(".task-page"))return box;
+    const selected=selectedChildRange(old,row=>outputKeys.has(row));
+    if(!selected.length)return box;
+    const prior=[...old.children],children=[...box.children];
+    const at=children.findIndex(row=>outputKeys.get(row)===outputKeys.get(selected[0]));
+    if(at<0||!selected.every((row,i)=>{
+      const key=outputKeys.get(row),same=el=>outputKeys.get(el)===key,fresh=children[at+i];
+      return prior.filter(same).length===1&&children.filter(same).length===1&&
+        fresh&&same(fresh)&&row.isEqualNode(fresh);
+    }))return box;
+    for(const row of prior)if(!selected.includes(row))row.remove();
+    selected[0].before(...children.slice(0,at));
+    selected.at(-1).after(...children.slice(at+selected.length));
     return old;
   }
   function anchor(el){
@@ -335,7 +348,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
         if(target.tagName!=="BUTTON")target.tabIndex=-1;
         // An explicit new task or Retry can focus a title below the compact
         // toolbar. Reveal that owned title, not a previous reading anchor.
-        if((team||root.id==="side-work")&&!at&&focusPage&&reveal&&target.matches(".task-title"))
+        if((team||embedded||root.id==="side-work")&&!at&&focusPage&&reveal&&target.matches(".task-title"))
           focusControl(target,true);
         else target.focus({preventScroll:true});
         if(page.search&&target.matches(".task-card:focus-visible"))followTask(target);
@@ -1151,7 +1164,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     if(target===input||target===submit)revealForm();
   });
   // Keep the same reviewed revision pin with its known recipient labels.
-  let group,root,page,cursor,request,reviewed,pending,readAt,progress,sending=false,notice="";
+  let group,root,page,cursor,request,reviewed,pending,readAt,progress,sending=false,notice="",displayFormat;
   // A linked reply belongs to a page in the current channel, not just to
   // its first network request. Only an explicit action renews reader intent.
   let requestedReply,restorePage,reload,restoreAnswers;
@@ -1271,7 +1284,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     // The read-only draft keeps Retry one Tab away if delivery is uncertain.
     if(sending&&keyboardReply&&document.activeElement===submit)input.focus({preventScroll:true});
     const size=messageSize(input.value);
-    submit.disabled=!!sending||!!checkHistory||!checking&&(input.readOnly||archived()||size.over||!input.value.trim());
+    submit.disabled=!!sending||!!checkHistory||!checking&&(input.readOnly||archived()||size.over||size.invalid||size.empty);
     const label=checking?"Retry":review?"Review":"Reply";
     if(submit.textContent!==label)submit.replaceChildren(label==="Reply"?reply:label);
     submit.title=label==="Reply"?"Reply in thread":label;
@@ -1291,7 +1304,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     }
     const message=checking?"Delivery unconfirmed. Retry checks the original reply.":
       !page?notice||(failed?"":"Loading thread…"):waiting?"Updating channel members…":
-      closed?"Replies are unavailable.":archived()?"Checking channel status…":size.over?size.hint:
+      closed?"Replies are unavailable.":archived()?"Checking channel status…":(size.over||size.invalid)?size.hint:
       review?"Membership changed. Review who will see your reply.":notice||size.hint||
       checkedChannel||"";
     if(!message&&status.firstChild===mentions.warning)return;
@@ -1424,12 +1437,14 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     apps()?.updateQuestion(next);
     const author=id=>Object.hasOwn(next.names||{},id)?next.names[id]:name(id);
     const shortTime=shortTimeFormatter();
-    const rows=displayPosts([next.root,...next.items]),entries=rows.map(item=>{
+    const rows=displayPosts([next.root,...next.items]),format=shortTime.key();
+    const entries=rows.map(item=>{
       const {discussion,app_card,tasks,...post}=item;
       const key=JSON.stringify([post,apps()?!!app_card:app_card?.summary,author(item.member_id),item.reply&&author(item.reply.member_id),
         !!next.root.held,!!next.group?.status?.restore_required]);
       if(previous.has(key)){
         const saved=previous.get(key);
+        if(format!==displayFormat)refreshPostTime(saved,item,next,shortTime);
         if(app_card)apps()?.updateCard(saved,app_card);
         return saved;
       }
@@ -1438,6 +1453,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       if(item.id===root)article.classList.add("discussion-root");
       return article;
     });
+    displayFormat=format;
     entries.splice(1,0,divider);
     for(const old of [...log.children])if(!entries.includes(old)){
       if(old.contains(document.activeElement))log.focus({preventScroll:true});
@@ -1566,6 +1582,8 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
         }
         return;
       }
+      const size=messageSize(input.value);
+      if(size.over||size.invalid||size.empty){controls();input.focus();return;}
       if(!validate(input.value,msg=>{notice=msg;controls();input.focus();}))return;
       const selected=mentions.selected(msg=>{notice=msg;controls();input.focus();});
       if(selected===null)return;
@@ -1721,7 +1739,20 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
         [...next.children].every((el,i)=>el.isEqualNode(standing.children[i])))return;
     const focus=standing.contains(document.activeElement)?document.activeElement:null;
     const reveal=focus&&elementPlacement(focus)?.full,top=targets.profile.scrollTop;
-    standing.replaceChildren(next);
+    // A current passive text row may still be selected when a neighboring
+    // receipt changes. Retain only an exact unique row, never an old action
+    // or a changed passage. Keep the actual native selection attached.
+    const selection=document.getSelection(),range=document.hasFocus()&&selection?.rangeCount===1&&!selection.isCollapsed&&
+      [targets.profile,document.body,modal].includes(document.activeElement)?selection.getRangeAt(0):null;
+    const previous=[...standing.children],fresh=[...next.children];
+    const selected=range&&previous.find(row=>row.matches("div")&&row.children.length===1&&
+      row.firstElementChild.matches("small")&&row.contains(range.startContainer)&&row.contains(range.endContainer));
+    const same=selected&&fresh.filter(row=>row.isEqualNode(selected));
+    if(same?.length===1&&previous.filter(row=>row.isEqualNode(selected)).length===1){
+      const index=fresh.indexOf(same[0]);
+      for(const row of previous)if(row!==selected)row.remove();
+      for(const [i,row] of fresh.entries())if(i!==index)standing.insertBefore(row,i<index?selected:null);
+    }else standing.replaceChildren(next);
     let restored;
     if(focus){
       const same=focus.tagName==="BUTTON"&&Array.from(standing.querySelectorAll("button"))
@@ -1759,7 +1790,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
   const gallery=threadFiles({root:targets.shared,api,name,jump:id=>openChat({id,thread:identity})});
   const discussion=discussionPanel({pane:targets.discussion,api,name,recipientLabels,rememberAudience,thread,ready,busy,version,changed,posted,settled,renderPost,edits,focusMessage,apps,
     seen,validate,decorate:decoratePosts,removed:gallery.removed,current:()=>inside()&&panel==="discussion",show:()=>setPanel("discussion"),channelActionState,channelRestricted,acceptThreadStatus});
-  const {syncSize,restoreDock}=sizeChat({resize});
+  const {syncSize,restoreDock,readerMotion,parkReaderFocus}=sizeChat({resize});
   // WebKit can focus the dialog between a press and its click. Start each
   // profile at the active pane and only switch when a pane takes focus.
   const body=$("chat-body"),main=$("chat-main");
@@ -1994,6 +2025,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       return true;
     },
     closeKnowledge(){if(panel==="knowledge")setPanel("");},
+    readerMotion,parkReaderFocus,
     workContactFocus:all.contactFocus,restoreWorkContact:all.restoreContact,watchWorkContacts:all.watchContacts,
     reset,begin,decoratePosts,updateSide,hide,openTask,hasDraft:discussion.hasDraft,busy:discussion.busy,uncertain:discussion.uncertain,
     tasks(item=""){setPanel("work",item,null,item?person:"");},

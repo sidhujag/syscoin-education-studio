@@ -18102,6 +18102,44 @@ test("Shared Links · Tab reaches the whole page button after Retry in a short w
   await p.keyboard.press("Enter");await earlier.waitFor();
   assert.ok(await earlier.evaluate(el=>document.activeElement===el));await kept();assert.deepEqual(posts,[]);
 });
+for(const width of [320,1180])for(const result of ["recovered","failed"])test("Shared Links · held passive recovery replaces the previous failure with progress "+width+" "+result,async t=>{
+  const {p,tab,state,page,current,posts,reads,kept}=await passiveLinkIndex(t,width,"failure");
+  const retry=p.locator(".shelf-retry"),status=p.locator(".shelf-status"),panel=p.locator(".shelf-panel");
+  await retry.waitFor();assert.match(await status.innerText(),/Couldn’t load links/);
+  const initial=reads.filter(op=>op==="thread_files").length;
+  const focused=result==="recovered"?retry:tab;
+  await focused.focus();assert.ok(await focused.evaluate(el=>el===document.activeElement));
+  const held=state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
+  t.after(()=>held.response.resolve(page("dm:eng",current())));
+  await p.clock.fastForward(16000);await held.started.promise;
+  assert.equal(await panel.getAttribute("aria-busy"),"true");assert.ok(await retry.isHidden());
+  assert.equal(await status.innerText(),"Checking links…");
+  await p.clock.runFor(2000);assert.equal(await status.innerText(),"Still checking links…");
+  if(result==="recovered")assert.ok(await panel.evaluate(el=>el===document.activeElement));
+  else assert.ok(await tab.evaluate(el=>el===document.activeElement));
+  state.held=null;state.mode=result==="recovered"?"ready":"failure";
+  held.response.resolve(result==="recovered"?page("dm:eng",current()):{status:503,error:"Unavailable."});
+  await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  if(result==="recovered"){
+    await p.locator(".shelf-link").waitFor();assert.equal(await status.innerText(),"");assert.ok(await retry.isHidden());
+    assert.ok(await tab.evaluate(el=>el===document.activeElement));
+    // The next healthy passive poll remains silent and keeps exact rows.
+    const row=await p.locator(".shelf-link").elementHandle();
+    const refresh=state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
+    t.after(()=>refresh.response.resolve(page("dm:eng",current())));
+    await p.clock.fastForward(16000);await refresh.started.promise;
+    assert.equal(await status.innerText(),"");assert.ok(await row.evaluate(el=>el.isConnected));
+    state.held=null;refresh.response.resolve(page("dm:eng",current()));
+    await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+    assert.ok(await row.evaluate(el=>el.isConnected));
+  }else{
+    assert.match(await status.innerText(),/Couldn’t load links/);assert.ok(await retry.isVisible());
+    assert.ok(await tab.evaluate(el=>el===document.activeElement));
+  }
+  assert.equal(reads.filter(op=>op==="thread_files").length,initial+(result==="recovered"?2:1));
+  assert.equal(await tab.getAttribute("aria-selected"),"true");assert.deepEqual(posts,[]);await kept();
+});
+
 for(const width of [320,1180])test("Shared Links · failed read Retry remains keyboard accessible at "+width,async t=>{
   const {p,tab,state,page,current,posts,kept}=await passiveLinkIndex(t,width,"failure");
   const retry=p.locator(".shelf-retry");await retry.waitFor();assert.match(await p.innerText(".shelf-status"),/Couldn’t load links/);
@@ -66287,4 +66325,39 @@ test("Standing permission · visibility check preserves existing workspace lock 
  assert.ok(await editor.isEditable()&&await review.isEnabled());
  assert.equal(await editor.inputValue(),"Keep this newer draft"+(mode==="healthy"?".":""));
  assert.ok(await original.evaluate(el=>el.isConnected));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const shared of [false,true])test("Photo viewer · exact opened attachment identity "+width+" "+(shared?"Shared":"chat"),async t=>{
+ const {p,page,handlers,data,photo,posts}=await privatePhotoFixture(t,width,640);
+ const item=page.items.find(m=>m.id===81);
+ const ids=["00000000-0000-4000-8000-000000000061","00000000-0000-4000-8000-000000000062"];
+ item.media=ids.map(id=>({id,mime:"image/png",size:Buffer.from(data.original,"base64").length}));
+ handlers.media=body=>{
+   assert.equal(body.event_id,81);
+   return {data:body.part===-1?data.preview:data.original};
+ };
+ handlers.thread_files=thread=>({thread,category:"media",items:[item],before:0});
+ if(shared)await p.locator("#open-shared").press("Enter");
+ else await p.clock.fastForward(4100);
+ const controls=p.locator(shared?"#side-shared .preview":"#messages .preview");
+ await controls.nth(1).waitFor();assert.equal(await controls.count(),2);
+ const observed=[];
+ for(let i=0;i<2;i++){
+   const launch=controls.nth(i);
+   await launch.focus();await p.keyboard.press("Enter");
+   await photo.waitFor();await p.waitForFunction(()=>document.querySelector("#photo-full").naturalWidth===8);
+   const source=shared?"attachment-81-"+(i+1)+".png":"attachment "+(i+1)+" from message #81";
+   const ax=(await photo.ariaSnapshot()).split("\n")[0],name=await photo.getAttribute("aria-label");
+   observed.push({source,ax,name,active:await p.locator("#photo-close").evaluate(e=>e===document.activeElement)});
+   assert.equal(await p.locator("#photo-full").getAttribute("alt"),"Attached image");
+   if(i===0)await p.keyboard.press("Escape");else await p.locator("#photo-close").press("Enter");
+   await photo.waitFor({state:"hidden"});
+   assert.ok(await launch.evaluate(e=>e===document.activeElement));
+   await p.waitForFunction(()=>!document.querySelector("#photo-full").hasAttribute("src"));
+ }
+ console.log("EXACT_OPENED_PHOTO",JSON.stringify({width,shared,observed}));
+ assert.deepEqual(posts.filter(r=>r.op==="media"&&r.body.part===0).map(r=>[r.body.event_id,r.body.id]),ids.map(id=>[81,id]));
+ assert.ok(posts.every(r=>r.op==="media"));
+ assert.ok(observed.every(r=>r.active&&r.name==="Attached image · "+r.source&&r.ax.includes(r.name)),JSON.stringify(observed));
+ assert.equal(await photo.getAttribute("aria-label"),"Attached image");
 });

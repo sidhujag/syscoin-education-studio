@@ -33,8 +33,10 @@ input[aria-invalid=true]{border-color:currentColor}
 #notice{color:var(--ink);font-size:14px}
 #notice:empty{display:none}
 #results h1{margin-bottom:6px}
-.rail{justify-content:space-between;margin:18px 0 5px;color:var(--muted);font-size:12px}
-#bars button{display:grid;grid-template-columns:46px 1fr auto;gap:10px;align-items:center;width:100%;text-align:left;margin-bottom:5px}
+.rail{justify-content:space-between;flex-wrap:wrap;margin:18px 0 5px;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+#results>div{min-width:0}
+#bars{container:parcel-bars / inline-size}
+#bars button{display:grid;grid-template-columns:max(46px,2.8em) minmax(0,1fr) auto;gap:10px;align-items:center;width:100%;text-align:left;margin-bottom:5px}
 progress{appearance:none;width:100%;height:9px;border:none;border-radius:4px;background:var(--line);color:var(--bar);overflow:hidden}
 progress::-webkit-progress-bar{background:var(--line)}
 progress::-webkit-progress-value{background:currentColor;border-radius:4px}
@@ -42,7 +44,11 @@ progress::-moz-progress-bar{background:currentColor}
 #bars [aria-pressed=true]{background:var(--soft);border-color:var(--accent);color:var(--accent)}
 [aria-pressed=true] progress{color:var(--accent)}
 #tip{margin:14px 0 0}
-#tip strong{font-size:16px}
+#tip strong{font-size:16px;overflow-wrap:anywhere}
+/* At enlarged text, reserve separate full rows rather than painting the divisor over the scale or weight. */
+@container parcel-bars (inline-size < 10em){
+  #bars button{grid-template-columns:minmax(0,1fr);gap:6px;overflow-wrap:anywhere}
+}
 #again{margin-top:16px;width:100%}
 @media(hover:hover){button:enabled:hover{border-color:var(--accent);background:var(--soft)}button.primary:hover{background:var(--accent);filter:brightness(1.1)}}
 @media(min-width:560px){

@@ -597,7 +597,13 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const request=pick=new AbortController(),sourceVersion=loaded?loaded.sourceVersion:contact?.version();
     target?.setAttribute("aria-current","true");
     box.classList.add("kb-selected");
-    detail.replaceChildren(showProgress(node("p","kb-info"),"Opening…","Still opening this record…"));
+    // A narrow detail hides its originating card. Keep an already-visible
+    // collision marker with that exact pending or temporarily refused read.
+    const title=from?.querySelector(":scope > strong")?.textContent,
+      mark=from?.querySelector(":scope > .kb-meta > .kb-identity")?.textContent.replace(/^ · /,"");
+    const context=title&&mark?node("p","kb-meta kb-pending-context"):null;
+    if(context){const exact=node("bdi","",mark);exact.dir="ltr";context.append(node("bdi","",title)," · ",exact);}
+    detail.replaceChildren(...(context?[context]:[]),showProgress(node("p","kb-info"),"Opening…","Still opening this record…"));
     detail.focus({preventScroll:true});
     // A fresh selection can enlarge the short dock's header. Reveal its
     // reader within that dock only, leaving an existing Retry position and
@@ -628,7 +634,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         if(target===from)returnVisible=reveal;
         return opening;
       });
-      detail.replaceChildren(node("p","kb-info",lost?"This reference is no longer available.":"Couldn’t open this reference."),retry);
+      detail.replaceChildren(...(!lost&&context?[context]:[]),node("p","kb-info",lost?"This reference is no longer available.":"Couldn’t open this reference."),retry);
     }
   }
   function card(item,page){

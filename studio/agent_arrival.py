@@ -220,6 +220,9 @@ def _request(agent, action, data, invitation, origin=None, *, observe=False, int
         # cohosted application. None is reserved for local packet construction.
         if origin is not None and (type(origin) is not str or origin != row["origin"]):
             raise ValueError("Use the original Studio HTTPS origin.")
+        # Already confirmed departure is not an uncertain receipt or pending placement.
+        if action in ("post", "deliver") and row["state"] in ("left", "declined"):
+            raise ValueError("Check the current Studio placement.")
         key = _signer(db, row)
         # Status, host readiness and separately ordered presence reports
         # reuse the serial without invalidating work already on the wire.

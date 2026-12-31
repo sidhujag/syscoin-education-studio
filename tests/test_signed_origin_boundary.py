@@ -27,6 +27,7 @@ class OriginBoundary(TestCase):
         self.states, self.operations = {}, {}
         self.sent, self.http, self.stream = [], [], []
         self.lost = False
+        self.mail_source = "a"*64
         self.next = 0
         self.enterContext(patch("socket.socket.connect",side_effect=AssertionError("Offline only.")))
         self.enterContext(patch("socket.getaddrinfo",side_effect=AssertionError("Offline only.")))
@@ -72,6 +73,25 @@ class OriginBoundary(TestCase):
             self.states[ref]="placed"
         elif action=="leave":
             self.states[ref]="left"
+        elif action in ("poll", "post", "deliver"):
+            if self.states[ref]!="placed":
+                raise ValueError("Current placement refused.")
+            if action=="poll":
+                result=dict(enabled=True,busy=False,contacts=[],messages=[
+                    dict(id=10,source=self.mail_source,kind="message",sender="owner",subject="Review",
+                         body=BODY,can_reply=True),
+                    dict(id=11,source="b"*64,kind="group",sender="owner",subject="Release",
+                         body=BODY,can_reply=True,can_acknowledge=True,group_id=3,revision=1)])
+            else:
+                key=(ref,action,data.get("operation",data.get("event")))
+                sent=data.get("event") if not data["body"] else 20+len(self.operations)
+                original=dict(state="delivered" if data["body"] else "read",event=sent)
+                saved=self.operations.setdefault(key,(agent_store.digest(data),original))
+                self.assertEqual(saved[0],agent_store.digest(data))
+                result=saved[1]
+                if self.lost:
+                    self.lost=False
+                    raise OSError("Committed receipt lost.")
         elif action=="board" and data["action"]=="publish":
             self.assertEqual(self.states[ref],"placed")
             original={k:v for k,v in data.items() if k!="operator"}
@@ -312,3 +332,70 @@ class OriginBoundary(TestCase):
         reopened=sdk.Client(client.path,remote)
         self.assertEqual(reopened.join(another,PROFILE)["state"],"submitted")
         self.assertEqual(self.state(reopened)[2],ORIGIN)
+
+    def test_confirmed_terminal_direct_mail_never_sends_or_spends_serial(self):
+        for transport in (self.remote(),self.hosted):
+            client=self.open(transport)
+            message,group=client.inbox()["result"]["messages"]
+            self.assertEqual(client.leave()["state"],"left")
+            reopened=sdk.Client(client.path,transport)
+            for label,action in (("post",lambda:reopened.post("coordinator",BODY,operation="stale-post")),
+                                 ("reply",lambda:reopened.reply(message["id"],BODY,source=message["source"])),
+                                 ("acknowledge",lambda:reopened.acknowledge(group["id"],source=group["source"]))):
+                with self.subTest(origin=self.state(reopened)[2],action=label):
+                    prior=self.state(reopened)
+                    count=len(self.sent),len(self.http),len(self.operations)
+                    with self.assertRaises((ValueError,OSError)):
+                        action()
+                    self.assertEqual((len(self.sent),len(self.http),len(self.operations)),count)
+                    self.assertEqual(self.state(reopened),prior)
+            self.assertEqual(reopened.status()["state"],"left")
+            self.assertEqual(reopened.leave()["state"],"left")
+            # A separately confirmed declined application is terminal, too.
+            self.assertEqual(reopened.join(self.invitation(),PROFILE)["state"],"submitted")
+            self.states[self.state(reopened)[1]]="declined"
+            self.assertEqual(reopened.status()["state"],"declined")
+            with self.subTest(origin=self.state(reopened)[2],action="declined post"):
+                before=self.state(reopened),len(self.sent),len(self.http)
+                with self.assertRaises((ValueError,OSError)):
+                    sdk.Client(reopened.path,transport).post("coordinator",BODY,operation="declined-post")
+                self.assertEqual((self.state(reopened),len(self.sent),len(self.http)),before)
+
+    def test_nonterminal_mail_and_original_signed_delivery_replay(self):
+        for transport in (self.remote(),self.hosted):
+            self.next+=1
+            client=sdk.Client.create(self.root/f"worker-{self.next}",transport)
+            self.assertEqual(client.join(self.invitation(),PROFILE)["state"],"submitted")
+            # Studio placed this application since our unconfirmed local status.
+            # No local terminal refusal may turn a genuine first send into a lost draft.
+            self.states[self.state(client)[1]]="placed"
+            original=len(self.operations)
+            self.lost=True
+            with self.assertRaises(OSError):
+                client.post("coordinator",BODY,operation="initial-post")
+            self.assertEqual(self.state(client)[5],"submitted")
+            reopened=sdk.Client(client.path,transport)
+            post=reopened.post("coordinator",BODY,operation="initial-post")["result"]
+            self.assertEqual(reopened.post("coordinator",BODY,operation="initial-post")["result"],post)
+            self.assertEqual((self.state(reopened)[5],len(self.operations)),("placed",original+1))
+            message,group=reopened.inbox()["result"]["messages"]
+            self.lost=True
+            with self.assertRaises(OSError):
+                reopened.reply(message["id"],BODY,source=message["source"])
+            cold=sdk.Client(client.path,transport)
+            reply=cold.reply(message["id"],BODY,source=message["source"])["result"]
+            self.assertEqual(cold.reply(message["id"],BODY,source=message["source"])["result"],reply)
+            self.assertEqual(cold.acknowledge(group["id"],source=group["source"])["result"],dict(state="read",event=group["id"]))
+            self.assertEqual(len(self.operations),original+3)
+            self.mail_source=agent_store.digest([self.mail_source,"new source"])
+            cold.inbox()
+            prior=self.state(cold),len(self.sent),len(self.http)
+            for source in (None,message["source"]):
+                with self.assertRaises(ValueError):
+                    cold.reply(message["id"],BODY,source=source)
+                self.assertEqual((self.state(cold),len(self.sent),len(self.http)),prior)
+            self.assertEqual(cold.leave()["state"],"left")
+            self.assertEqual(cold.join(self.invitation(),PROFILE)["state"],"submitted")
+            self.assertEqual(cold.status()["state"],"placed")
+            self.assertEqual(cold.post("coordinator",BODY,operation="new-placement")["result"]["state"],"delivered")
+            self.assertEqual(len(self.operations),original+4)

@@ -1307,6 +1307,11 @@ def work_text(fields, meta):
         reduced|=private!=fields[1]
     if not answer and not result.get("own_private_text"):
         return {}
+    # An objective is source metadata, independent of any authored prose.
+    if meta.get("goal") and fields[0]:
+        from .agent_context import objective_text
+        result["objective"]=objective_text(fields[0])
+        reduced|=result["objective"]!=fields[0]
     if reduced:
         result["excerpt"]=True
     return result

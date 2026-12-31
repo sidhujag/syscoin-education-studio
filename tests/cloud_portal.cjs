@@ -70460,7 +70460,19 @@ test("Pass154 Shared passive category focus and selected ink "+[width,height,sca
  await p.emulateMedia({forcedColors:"active",colorScheme:"light"});
  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
  if(scale>1)await p.locator("#side-shared").evaluate((root,scale)=>{const nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*scale+"px","important");},scale);
- const {rasterChange}=require("./support/static_raster.cjs"),records=[];
+ const {rasterChange,restoredRaster}=require("./support/static_raster.cjs"),records=[];
+ async function settledPixels(phase){
+   await p.clock.runFor(32);
+   const a=await controlPixels(p);
+   await p.clock.runFor(32);
+   const b=await controlPixels(p);
+   await p.clock.runFor(32);
+   const c=await controlPixels(p);
+   const early=await rasterChange(p,a,b),settled=await rasterChange(p,b,c);
+   console.log("SHELF_NATIVE_FRAME_SEQUENCE",JSON.stringify({phase,early,settled}));
+   restoredRaster(settled);
+   return c;
+ }
  for(const category of ["media","files","links"]){
    const key=category==="media"?(dir==="rtl"?"ArrowRight":"ArrowLeft"):(dir==="rtl"?"ArrowLeft":"ArrowRight");
    await p.keyboard.press(key);
@@ -70469,12 +70481,14 @@ test("Pass154 Shared passive category focus and selected ink "+[width,height,sca
    await p.waitForSelector('.shelf-panel[aria-busy="false"]');
    await p.clock.runFor(100);
    const state=await active.evaluate(async e=>{const {rect:r,clip}= (await import("/ui.js")).elementPlacement(e),s=getComputedStyle(e),range=document.createRange();range.selectNodeContents(e);return {label:e.textContent,focus:e.matches(":focus-visible"),full:r.left>=clip.left-.5&&r.right<=clip.right+.5&&r.top>=clip.top-.5&&r.bottom<=clip.bottom+.5,hit:e.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2)),glyphs:[...range.getClientRects()].every(q=>q.left>=Math.max(r.left,clip.left)-.5&&q.right<=Math.min(r.right,clip.right)+.5&&q.top>=Math.max(r.top,clip.top)-.5&&q.bottom<=Math.min(r.bottom,clip.bottom)+.5),outline:[s.outlineStyle,s.outlineWidth,s.outlineOffset],decoration:s.textDecorationLine,rect:r.toJSON(),clip,horizontal:document.documentElement.scrollWidth-innerWidth};});
-   const painted=await controlPixels(p);
+   const painted=await settledPixels(category+" painted");
    await active.evaluate(e=>e.style.setProperty("outline","none","important"));
-   const noRing=await controlPixels(p);
+   const noRing=await settledPixels(category+" no ring");
    await active.evaluate(e=>{e.style.removeProperty("outline");e.style.setProperty("text-decoration","none","important");});
-   const noMarker=await controlPixels(p);
+   const noMarker=await settledPixels(category+" no marker");
    await active.evaluate(e=>e.style.removeProperty("text-decoration"));
+   const restored=await settledPixels(category+" restored");
+   restoredRaster(await rasterChange(p,painted,restored));
    const region={left:Math.floor(state.rect.left)-6,top:Math.floor(state.rect.top)-6,right:Math.ceil(state.rect.right)+6,bottom:Math.ceil(state.rect.bottom)+6};
    const ring=await rasterChange(p,painted,noRing,region),marker=await rasterChange(p,painted,noMarker,region);
    const bottomRegion={left:Math.ceil(state.rect.left+8),right:Math.floor(state.rect.right-8),top:Math.floor(state.rect.bottom-5),bottom:Math.ceil(state.rect.bottom+6)};

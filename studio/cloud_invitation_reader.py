@@ -96,14 +96,16 @@ def _local(event,zone):
     return dict(time_zone=zone,local_start=start,local_end=end)
 
 
-def _roster(db,config=None):
+def _roster(db,config=None,*,tag_actor=None):
     # Bind both the current person and the verified provider account. Changing
     # either invalidates an earlier observation, even if an address is reused.
     roster={actor:(email,sha256(f"{actor}\n{mailbox}".encode()).hexdigest())
             for actor,(email,mailbox) in org_invited.mailboxes(db).items()}
     from . import cloud_calendar_guests
     roster=cloud_calendar_guests.include(db,config,roster,metadata=True)
-    return tags.include(db,config,roster,metadata=True)
+    # Mailbox and guest ambiguity still needs the complete roster. A tag
+    # belongs to one exact actor, so a single-member cache read needs just that tag.
+    return tags.include(db,config,roster,metadata=True,actor=tag_actor)
 
 
 def _token(key,ident):
@@ -379,7 +381,7 @@ class Reader:
         return status
 
     def member(self,db,actor,now,*,following=False):
-        account=_roster(db,self.config).get(actor)
+        account=_roster(db,self.config,tag_actor=actor).get(actor)
         if not account:
             return None
         return self._member(account,now,*self._read(now,account[1]),following=following)

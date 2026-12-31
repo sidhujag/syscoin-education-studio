@@ -3,7 +3,7 @@
 const fs=require("node:fs"),path=require("node:path"),a=require("node:assert/strict");
 const {before,after,test}=require("node:test"),{chromium,webkit}=require("playwright-core");
 const r=n=>fs.readFileSync(path.join(__dirname,"../portal",n),"utf8"),css=r("style.css"),source=r("community.js"),html=r("index.html").match(/<details id="community"[\s\S]*?<\/details>/)[0];
-for(const s of ['section(project?"Invite one more viewer":"Start an opt-in project")','box.dataset.key=project?.id||"new"','children.push(invitation(null,projects,now,projectNames))','box.append(invitation(p,projects,now,projectNames))'])a.ok(source.includes(s),s);
+for(const s of ['section(project?"Invite one more viewer":"Start an opt-in project")','box.dataset.key=project?.id||"new"','const box=invitation(null,projects,now,projectNames),old=forms.get(box.dataset.key)','children.push(actionRow(box,same,null))','const invite=invitation(p,projects,now,projectNames),old=forms.get(invite.dataset.key)','box.append(invite)'])a.ok(source.includes(s),s);
 const needle='\n #community-panel>details.trace[data-key="new"]>summary,#community-panel>[data-project]>details.trace[data-key]>summary{min-height:44px;align-content:center}',old=css.replace(needle,"");
 const W=process.env.STUDIO_STATIC_WEBKIT==="1";let b;
 before(async()=>b=await(W?webkit:chromium).launch(W?{}:{executablePath:process.env.CHROME_PATH}));after(()=>b?.close());

@@ -8,7 +8,7 @@ const node=ui.match(/export function node\(tag, cls, value\) \{[\s\S]*?\n}/)?.[0
 const visible=ui.match(/export const visibleName=[\s\S]*?;/)?.[0].replace(/^export /,"");
 const line=ui.match(/^export const line=.*;$/m)?.[0].replace(/^export /,"");
 const timestamp=ui.match(/^export const localTimestamp=.*;$/m)?.[0].replace(/^export const localTimestamp/,"const date");
-const suffix=ui.slice(ui.indexOf("export function identitySuffixes("),ui.indexOf("// Equivalence is not a rendering transform")).replace(/^export /,"");
+const suffix=ui.slice(ui.indexOf("export function identitySuffixes("),ui.indexOf("// Keep readable schema keys verbatim.")).replace(/^export /,"");
 const validation=ui.slice(ui.indexOf("export const emailLengthError="),ui.indexOf("// Compare the entered digits")).replace(/^export /gm,"");
 const trim=ui.slice(ui.indexOf("export function trimUnicodeWhitespace("),ui.indexOf("// Enter acts immediately.")).replace(/^export /,"");
 const field=source.slice(source.indexOf("const fieldChecks=new WeakMap();"),source.indexOf("// Titles are authored"));

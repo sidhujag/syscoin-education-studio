@@ -191,6 +191,7 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativ
         if(url.searchParams.has("kind"))expected.push("kind");
         if(url.searchParams.has("page"))expected.push("page");
         if(url.searchParams.has("project_page"))expected.push("project_page");
+        if(url.searchParams.has("thread"))expected.push("thread");
       }
       assert.deepEqual([...url.searchParams.keys()],expected);
       assert.equal(req.method(),read?"GET":"POST");

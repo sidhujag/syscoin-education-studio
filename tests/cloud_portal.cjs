@@ -17698,6 +17698,48 @@ for(const [width,height] of [[320,220],[568,240],[1180,220]])for(const mode of [
  assert.equal(reads.filter(op=>op==="worklog").length,count+(mode==="retry"?2:1));assert.deepEqual(posts,[]);await kept();
 });
 
+for(const [start,end] of [[390,390],[1180,320],[320,1180]])for(const mode of ["open","retry","newer focus"])
+test("Chat linked task · delayed handoff "+start+" to "+end+" "+mode,async t=>{
+ const {p,handlers,reads,posts,kept,card}=await taskChat(t,start);
+ const viewport=width=>({width,height:width===1180?350:width===390?240:220});
+ await p.setViewportSize(viewport(start));
+ const read=handlers.worklog,held=Promise.withResolvers(),started=Promise.withResolvers();
+ t.after(()=>held.resolve());
+ let attempts=0;
+ handlers.worklog=async(...args)=>{
+   if(args[3].get("item")!==card.key)return read(...args);
+   if(++attempts===1){
+     started.resolve();await held.promise;
+     if(mode==="retry")return {status:503,error:"Temporarily unavailable"};
+   }
+   return read(...args);
+ };
+ const count=reads.filter(op=>op==="worklog").length;
+ const trigger=p.locator("#messages .linked-task"),close=p.locator("#side-close");
+ await trigger.press("Enter");await started.promise;
+ await p.waitForSelector("#chat-side:focus");
+ if(mode==="newer focus")await close.focus();
+ if(start!==end){
+   await p.setViewportSize(viewport(end));
+   await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ }
+ held.resolve();
+ if(mode==="retry"){
+   const retry=p.locator("#side-work").getByRole("button",{name:"Retry",exact:true});
+   await retry.waitFor();assert.ok(await retry.evaluate(el=>el===document.activeElement));
+   await p.keyboard.press("Enter");
+ }
+ const heading=p.locator("#side-work .task-title");
+ await heading.waitFor();assert.equal(await heading.textContent(),card.title);
+ const target=mode==="newer focus"?close:heading;
+ assert.ok(await target.evaluate(el=>el===document.activeElement));
+ await close.press("Enter");
+ assert.ok(await trigger.evaluate(el=>el===document.activeElement));
+ await kept();
+ assert.equal(reads.filter(op=>op==="worklog").length-count,mode==="retry"?2:1);
+ assert.deepEqual(posts,[]);
+});
+
 for(const [width,height] of [[320,340],[1180,340]])for(const kind of ["unlink","add"])for(const mode of ["owned","newer focus"])test("Pass27 task linkage keyboard "+kind+" "+mode+" at "+width,async t=>{
  const {p,kept,posts,handlers}=await taskChat(t,width);await p.setViewportSize({width,height});
  await p.click(".linked-task");await p.waitForSelector("#side-work .task-unlink");

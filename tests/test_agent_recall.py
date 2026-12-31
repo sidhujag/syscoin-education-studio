@@ -510,7 +510,9 @@ class Recall(TestCase):
             db.set_authorizer(None)
         self.assertEqual({i["source"] for i in page["items"]}, {"note","work"})
         self.assertEqual(len(page["items"]), 2)
-        self.assertFalse({table for table, _ in reads} - {
+        # Only the array ordinal and result for the local effects in proposed.
+        projected = {("json_each","key"), ("json_each","value")}
+        self.assertFalse({table for table, _ in reads - projected} - {
             "person","memories","goals","originated","selected","checkpoints","agent_tools",
             "agent_tool_versions","sqlite_master","agent_model_runs"})
         # The original committed model text is a named personal source too.

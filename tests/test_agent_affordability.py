@@ -57,8 +57,15 @@ class Worker(TestCase):
         self.reply(DEEP + "/low")
         self.assertEqual(self.a.run(goal=first, route=CHEAP, decide=True)["next"]["route"], DEEP)
         packet = json.loads(self.f.remote.request.call_args.kwargs["body"])
-        for secret in ("build-team", KEY, "DECISION_MODEL", "budget_micros", "remaining_micros"):
+        for secret in ("build-team", KEY, "DECISION_MODEL", "budget_micros"):
             self.assertNotIn(secret, str(packet))
+        # Only the worker's current route has a private allowance. Other
+        # offers are affordability flags, not the other grants' balances.
+        self.assertEqual(str(packet).count("remaining_micros"), 1)
+        activity, _ = json.JSONDecoder().raw_decode(
+            packet["instructions"].split("Current own local activity: ", 1)[1])
+        self.assertEqual(activity["allowance"], {
+            CHEAP: dict(remaining_calls=1000, remaining_micros=ceiling, state="ready")})
         flags = json.loads(packet["input"])["affordable_now"]
         self.assertEqual(flags, {CHEAP: 1, DEEP: int(ceiling >= 10000)})
         self.reply()

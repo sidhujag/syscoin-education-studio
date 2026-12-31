@@ -2995,7 +2995,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 @media(min-height:501px){
  #rail-shortcuts{grid-template-columns:minmax(0,1.18fr) minmax(0,1fr);gap:4px}
  #rail-shortcuts button{gap:4px;padding:4px}
- #rail-knowledge kbd{display:block;white-space:nowrap}
+ #rail-knowledge kbd{display:block;white-space:normal}
  #rail-shortcuts button svg{display:none}
 }
 @media(min-width:860px) and (min-height:501px){

@@ -63520,3 +63520,112 @@ for(const width of [320,1180])for(const mode of ["ordinary","collision","differe
    assert.ok(current.every(r=>r.name.startsWith(r.title+" · ")&&!r.name.includes("note:")&&!r.marker&&r.action===null));
  }
 });
+
+// Returning from a linked task reloads the saved reference. A current
+// results-browser choice while that list is delayed supersedes restoration.
+for(const width of [320,1180])for(const mode of ["stationary","search","close","failed retry"])
+test("Knowledge task return · newer reader during held saved list "+width+" "+mode,async t=>{
+ const {p,item,row,handlers,posts}=await libraryDesk(t,width);
+ await p.fill("#draft","Fictional current draft");
+ await p.click("#top-knowledge");await row.waitFor();
+ await row.getByRole("button",{name:"Source",exact:true}).press("Enter");
+ await p.waitForSelector(".task-title:visible:has-text('Check the wallet upgrade')");
+ const original=handlers.knowledge,held=Promise.withResolvers(),started=Promise.withResolvers(),queries=[];
+ let first=true;
+ handlers.knowledge=(...args)=>{
+    const q=args[3];queries.push(q.get("item")||"list");
+    if(!q.has("item")&&first){first=false;started.resolve();return held.promise;}
+    return original(...args);
+ };
+ const list={items:[item],before:"",total:1,disputed:0};
+ t.after(()=>held.resolve(list));
+ await p.locator(".task-back:visible:has-text('Knowledge')").press("Enter");await started.promise;
+ await p.waitForSelector("#knowledge-status:has-text('Searching')");
+ assert.equal(await row.count(),0);assert.equal(await p.locator("#knowledge-back").isVisible(),false);
+ const focus=p.locator(mode==="close"?"#knowledge-close":"#knowledge-search");
+ if(mode!=="stationary"){await focus.focus();assert.ok(await focus.evaluate(e=>e===document.activeElement));}
+ if(mode==="failed retry"){
+   held.resolve({status:503,error:"Fictional unavailable"});
+   const retry=p.locator("#knowledge-status").getByRole("button",{name:"Try again",exact:true});
+   await retry.waitFor();assert.ok(await focus.evaluate(e=>e===document.activeElement));
+   await retry.press("Enter");
+ }else held.resolve(list);
+ await row.waitFor({state:"attached"});
+ if(mode==="stationary")await p.locator("#knowledge-detail").getByRole("heading",{name:item.title,exact:true}).waitFor();
+ else await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ const state=await p.evaluate(()=>({active:document.activeElement.id||document.activeElement.className,
+   selected:document.querySelector("#knowledge").classList.contains("kb-selected"),
+   current:document.querySelector("#knowledge-list [aria-current]")?.dataset.item||null,
+   back:!document.querySelector("#knowledge-back").hidden}));
+ console.log("KNOWLEDGE_TASK_RETURN_READER",JSON.stringify({width,mode,state,queries}));
+ if(mode==="stationary"){
+   assert.ok(state.selected&&state.current===item.key&&state.back&&state.active==="knowledge-detail",JSON.stringify(state));
+   assert.deepEqual(queries,["list",item.key]);
+ }else{
+   assert.ok(!state.selected&&!state.current&&!state.back,JSON.stringify(state));
+   if(mode==="failed retry"){
+     assert.ok(await row.locator(".kb-card").evaluate(e=>e===document.activeElement));
+     assert.deepEqual(queries,["list","list"]);
+   }else{
+     assert.ok(await focus.evaluate(e=>e===document.activeElement));
+     assert.deepEqual(queries,["list"]);
+   }
+   // The current explicit result remains reachable after abandoning the
+   // previous return intent, with its own fresh read.
+   await row.locator(".kb-card").press("Enter");
+   await p.locator("#knowledge-detail").getByRole("heading",{name:item.title,exact:true}).waitFor();
+   assert.equal(queries.at(-1),item.key);
+ }
+ assert.equal(await p.inputValue("#draft"),"Fictional current draft");assert.deepEqual(posts,[]);
+});
+
+// A settled failure keeps the saved return available for a direct Retry,
+// but a newer reader choice during the failed state abandons restoration.
+for(const width of [320,1180])for(const mode of ["settled stationary","settled newer"])
+test("Knowledge task return · settled failure before choice "+width+" "+mode,async t=>{
+ const {p,item,row,handlers,posts}=await libraryDesk(t,width);
+ await p.fill("#draft","Fictional current draft");
+ await p.click("#top-knowledge");await row.waitFor();
+ await row.getByRole("button",{name:"Source",exact:true}).press("Enter");
+ await p.waitForSelector(".task-title:visible:has-text('Check the wallet upgrade')");
+ const original=handlers.knowledge,held=Promise.withResolvers(),started=Promise.withResolvers(),queries=[];
+ let first=true;
+ handlers.knowledge=(...args)=>{
+    const q=args[3];queries.push(q.get("item")||"list");
+    if(!q.has("item")&&first){first=false;started.resolve();return held.promise;}
+    return original(...args);
+ };
+ const list={items:[item],before:"",total:1,disputed:0};
+ t.after(()=>held.resolve(list));
+ await p.locator(".task-back:visible:has-text('Knowledge')").press("Enter");await started.promise;
+ await p.waitForSelector("#knowledge-status:has-text('Searching')");
+ assert.equal(await row.count(),0);assert.equal(await p.locator("#knowledge-back").isVisible(),false);
+ const focus=p.locator("#knowledge-search");
+ held.resolve({status:503,error:"Fictional unavailable"});
+ const retry=p.locator("#knowledge-status").getByRole("button",{name:"Try again",exact:true});
+ await retry.waitFor();
+ if(mode==="settled newer"){await focus.focus();assert.ok(await focus.evaluate(e=>e===document.activeElement));}
+ await retry.press("Enter");
+ await row.waitFor({state:"attached"});
+ if(mode==="settled stationary")await p.locator("#knowledge-detail").getByRole("heading",{name:item.title,exact:true}).waitFor();
+ else await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ const state=await p.evaluate(()=>({active:document.activeElement.id||document.activeElement.className,
+   selected:document.querySelector("#knowledge").classList.contains("kb-selected"),
+   current:document.querySelector("#knowledge-list [aria-current]")?.dataset.item||null,
+   back:!document.querySelector("#knowledge-back").hidden}));
+ console.log("KNOWLEDGE_TASK_RETURN_READER",JSON.stringify({width,mode,state,queries}));
+ if(mode==="settled stationary"){
+   assert.ok(state.selected&&state.current===item.key&&state.back&&state.active==="knowledge-detail",JSON.stringify(state));
+   assert.deepEqual(queries,["list","list",item.key]);
+ }else{
+   assert.ok(!state.selected&&!state.current&&!state.back,JSON.stringify(state));
+   assert.ok(await row.locator(".kb-card").evaluate(e=>e===document.activeElement));
+   assert.deepEqual(queries,["list","list"]);
+   // The current explicit result remains reachable after abandoning the
+   // previous return intent, with its own fresh read.
+   await row.locator(".kb-card").press("Enter");
+   await p.locator("#knowledge-detail").getByRole("heading",{name:item.title,exact:true}).waitFor();
+   assert.equal(queries.at(-1),item.key);
+ }
+ assert.equal(await p.inputValue("#draft"),"Fictional current draft");assert.deepEqual(posts,[]);
+});

@@ -50376,8 +50376,35 @@ for(const width of [320,1180])for(const control of [".shelf-jump",".shelf-save",
   await tab.focus();
   for(let i=0;i<12&&!(await target.evaluate(el=>el===document.activeElement));i++)await p.keyboard.press("Tab");
   assert.ok(await target.evaluate(el=>el===document.activeElement),"trusted native Tab reaches target");
-  const before=await mediaPagerFocus(p);assert.ok(before.full&&before.hit,JSON.stringify(before));
-  const original=await target.elementHandle(),count=queries.length;
+  const original=await target.elementHandle();
+  let before=await mediaPagerFocus(p);
+  if(width===1180&&control===".shelf-jump"&&!before.full&&before.hit){
+    // Native Tab can leave the fractional bottom edge of a fully readable
+    // date button just outside this reader. Establish the full-button
+    // precondition with a genuine local wheel before the passive poll.
+    const edge=await target.evaluate(async el=>{
+      const {rect:r,clip:c}=(await import("/ui.js")).elementPlacement(el);
+      const pane=document.querySelector("#side-shared"),range=document.createRange(),glyphs=[];
+      const walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);let n;
+      while(n=walker.nextNode())for(const part of n.data.matchAll(/\S/gu)){
+        range.setStart(n,part.index);range.setEnd(n,part.index+part[0].length);
+        for(const box of range.getClientRects())glyphs.push(box.width>0&&box.height>0&&box.left>=c.left&&box.right<=c.right&&
+          box.top>=c.top&&box.bottom<=c.bottom&&el.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)));
+      }
+      return {focus:el===document.activeElement&&el.matches(":focus-visible"),miss:r.bottom-c.bottom,
+        fits:r.left>=c.left-.5&&r.right<=c.right+.5&&r.top>=c.top-.5&&r.height<=c.bottom-c.top,
+        glyphs,scroll:pane.scrollTop,max:pane.scrollHeight-pane.clientHeight,outer:[scrollX,scrollY]};
+    });
+    const delta=Math.ceil(edge.miss+2);
+    assert.ok(edge.focus&&edge.fits&&edge.miss>.5&&edge.miss<=1&&edge.glyphs.length>0&&edge.glyphs.every(Boolean)&&
+      edge.scroll+delta<=edge.max,JSON.stringify(edge));
+    await wheelReader(p,p.locator("#side-shared"),delta);
+    assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement&&el.matches(":focus-visible")));
+    assert.deepEqual(await p.evaluate(()=>[scrollX,scrollY]),edge.outer);
+    before=await mediaPagerFocus(p);assert.equal(before.scroll,edge.scroll+delta);
+  }
+  assert.ok(before.full&&before.hit,JSON.stringify(before));
+  const count=queries.length;
   const held=state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
   t.after(()=>held.response.resolve(current));
   const poll=p.clock.fastForward(16000);await held.started.promise;

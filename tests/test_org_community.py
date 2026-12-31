@@ -319,17 +319,11 @@ class Community(TestCase):
         self.assertEqual(details["lead_id"],"coordinator")
         self.assertNotIn("violet",str((briefing,details)))
         with store.database(self.path) as db:
-            context={}
-            for member_id in ("community","engineering","marketing","developers"):
-                unrelated={}
-                org_cases.attach(db,store.member(db,member_id),self.now,unrelated)
-                self.assertNotIn("daily_cases",unrelated)
-            who=store.member(db,"coordinator")
-            org_cases.attach(db,who,self.now,context)
-            case=context["daily_cases"][0]
+            case,=org_cases.board(db,self.now)["cases"]
+            self.assertEqual(case["lead_id"],"coordinator")
             self.assertEqual(case["id"],q["ticket"])
             self.assertEqual(case["title"],f"Community question #{q['id']}")
-            self.assertNotIn("violet",str(context))
+            self.assertNotIn("violet",str(case))
             self.assertEqual(case["status"],"unanswered")
             self.assertEqual(db.execute("SELECT count(*) FROM org_case_threads").fetchone()[0],0)
             self.assertFalse(db.table_exists("org_turns"))
@@ -350,7 +344,7 @@ class Community(TestCase):
         self.submit(self.b,"resolve",post=q["id"])
         self.assertEqual(self.metrics()["question_resolution"]["numerator"],1)
         with store.database(self.path) as db:
-            self.assertFalse(org_cases.current(db,context))
+            self.assertEqual(org_cases.board(db,self.now)["counts"]["open"],0)
             self.assertEqual(db.execute("SELECT status FROM org_cases").fetchone()[0],"answered")
             self.assertEqual(db.execute("SELECT count(*) FROM org_case_history").fetchone()[0],5)
         self.assertEqual(self.submit(self.b,"withdraw"),[])
@@ -474,24 +468,24 @@ class Community(TestCase):
         with self.assertRaises(PermissionError):
             self.read(self.b)
 
-    def test_withdraw_during_prepared_reply_does_not_match_next_case(self):
+    def test_withdrawn_ticket_cannot_resolve_a_new_question(self):
         project=self.invite(self.b)
         self.invite(self.c,project)
         for whom in (self.b,self.c):
             self.submit(whom,"join",consent=True)
         self.submit(self.b,"question",body="Old question")
-        prepared={}
         with store.database(self.path) as db:
-            org_cases.attach(db,store.member(db,"coordinator"),self.now,prepared)
-            self.assertTrue(org_cases.current(db,prepared))
+            original,=org_cases.board(db,self.now)["cases"]
         self.submit(self.b,"withdraw")
         self.submit(self.c,"question",body="Different question")
-        with store.database(self.path) as db:
-            self.assertFalse(org_cases.current(db,prepared))
-            fresh={}
-            org_cases.attach(db,store.member(db,"coordinator"),self.now,fresh)
-            self.assertTrue(org_cases.current(db,fresh))
-            self.assertNotEqual(prepared["daily_cases"][0]["title"],fresh["daily_cases"][0]["title"])
+        with store.database(self.path,write=True) as db:
+            fresh,=org_cases.board(db,self.now)["cases"]
+            self.assertNotEqual(original["id"],fresh["id"])
+            self.assertNotEqual(original["title"],fresh["title"])
+            with self.assertRaises((ValueError,store.Conflict)):
+                org_cases.act(db,self.now,dict(action="case_update",case_id=original["id"],
+                    revision=original["revision"],operation="decision",note="Obsolete question"))
+            self.assertEqual(org_cases.board(db,self.now)["cases"],[fresh])
 
     def test_same_person_cannot_fill_sample_and_late_confirmations_do_not_change_results(self):
         project=self.invite(self.b)

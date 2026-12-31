@@ -38,8 +38,7 @@ class Groups(TestCase):
             # Exercise the retained current group projection itself, not
             # the retired whole hosted turn/context composer.
             who=store.member(db,actor)
-            context=dict(you=dict(id=actor),contacts=[],messages=[],
-                         review_due=bool(who["rank"]!="staff" and 0<who["review_at"]<=self.f.now))
+            context=dict(you=dict(id=actor),contacts=[],messages=[],team_check=who["rank"]!="staff")
             org_chat.prepare(db,who,context,now=self.f.now)
             spec=org_brain.schema(who["rank"]!="staff",{})
             org_groups.guidance(context,spec,_object,_choice)
@@ -122,7 +121,6 @@ class Groups(TestCase):
 
     def test_pending_reply_seen_by_review_without_message_text_or_new_turn(self):
         f=self.f
-        f.update("UPDATE org_minds SET review_at=%s",f.now)
         g=f.owner_action("create_group",title="Sensitive launch",members=["spanish-examples","engineering"])["group_id"]
         first=f.owner_action("group_message",group_id=g,revision=1,body="@Kiko Can you check turquoise?")["event_id"]
         self.assertFalse(self.status(g)["stale"])

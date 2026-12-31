@@ -4,7 +4,7 @@ from unittest.mock import patch
 from psycopg import errors
 
 from studio import (org_store, org_roster, org_knowledge, org_projects, org_readers,
-                    org_lineage, org_chat, org_growth, org_agenda,
+                    org_lineage, org_chat, org_growth,
                     org_inboxes, org_decisions, org_work, org_delivery, pg_workspace)
 from tests.native_pg_fixture import native_workspace
 
@@ -16,7 +16,6 @@ class ProjectSpine(TestCase):
 
     def member(self,db,name,rank="staff",parent="coordinator"):
         key=org_roster.add(db,parent,rank,name,"Scientist","Global",101)
-        db.execute("INSERT INTO org_minds(id) VALUES(%s)",(key,))
         return org_store.member(db,key)
 
     def test_retired_education_work_kind_is_not_authorable(self):
@@ -51,7 +50,7 @@ class ProjectSpine(TestCase):
             # Explicitly attached original revision remains the exact old
             # evidence; a private newer draft cannot replace it.
             self.assertEqual(org_projects.context(db,staff,project)[0]["work_id"],work)
-            db.execute("INSERT INTO org_agenda(member_id,title,due_at,repeat_minutes) VALUES(%s,%s,108,0)",(staff["id"],"Follow up"))
+            self.assertFalse(db.table_exists("org_agenda"))
             milestone=org_growth._record(db,106,staff["id"],"inquiry",project,"Observed","Exact event",work)
             self.assertIsInstance(milestone,int)
             self.assertIsNone(org_growth._record(db,106,staff["id"],"inquiry",project,"Observed","Exact event",work))

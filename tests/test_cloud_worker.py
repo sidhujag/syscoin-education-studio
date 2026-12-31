@@ -164,7 +164,7 @@ class Pairing(TestCase):
         self.assertTrue(state["access"]["enabled"])
         with org_store.database(service.swarm.db_path) as db:
             self.assertFalse(org_founder.pending(db))
-            self.assertFalse(org_store.settings(db)["enabled"])
+            self.assertNotIn("enabled",org_store.settings(db).keys())
             self.assertFalse(db.table_exists("org_turns"))
 
     def test_nonblank_profile_model_does_not_configure_worker(self):

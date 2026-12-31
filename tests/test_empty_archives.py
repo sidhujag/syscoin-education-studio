@@ -1,8 +1,10 @@
 """Archived no-reply group removal via the same owner and Trash paths as Studio."""
+import json
 from unittest import TestCase
 
 from studio import org_chat, org_chat_cleanup as cleanup, org_groups, org_store as store
 from tests import test_org_groups as fixture
+from tests.native_signed_checks import unvalidated_fks
 
 
 class EmptyArchives(TestCase):
@@ -36,9 +38,8 @@ class EmptyArchives(TestCase):
     def test_subset_lost_receipt_restore_and_later_followup(self):
         one=self.empty()
         two=self.empty(title="Another",body="For reference only. I'll be away.")
-        self.f.stop()
         panel=self.info()["empty_archives"]
-        self.assertTrue(panel["stopped"])
+        self.assertNotIn("stopped",panel)
         self.assertEqual(panel["total"],2)
         request=dict(archives=panel["digest"],selected=[panel["rows"][0]["key"]])
         result=self.submit(**request)
@@ -70,7 +71,6 @@ class EmptyArchives(TestCase):
                     body=f"For reference only. Example {i}."),actor=actor,opening=True,passive=True)
             for record in org_groups.groups(db,self.f.now).values():
                 org_groups._record(db,self.f.now,record,"owner","archived")
-        self.f.stop()
         panel=self.info()["empty_archives"]
         self.assertEqual((panel["total"],len(panel["rows"])),(147,128))
         req=dict(archives=panel["digest"],all=True)
@@ -112,7 +112,6 @@ class EmptyArchives(TestCase):
             db.execute("INSERT INTO org_delivery VALUES(%s,0,'review')",(events[delivery],))
             store.event(db,self.f.now,"community-spanish","handoff","Shared","One thought.",
                         peer="spanish-examples",reply_to=events[related])
-        self.f.stop()
         before=self.info()["empty_archives"]
         self.assertEqual([r["group_id"] for r in before["rows"]],[good])
         self.submit(archives=before["digest"],all=True)
@@ -122,12 +121,11 @@ class EmptyArchives(TestCase):
     def test_archive_only_has_no_effect_on_other_cleanup_or_wakes(self):
         g=self.empty()
         self.f.now+=3601
-        self.f.stop()
         self.assertIn(f"group:{g}",self.listed("stale"))
         def facts():
             with self.db() as db:
                 return {t:[tuple(r) for r in db.execute("SELECT * FROM "+t)] for t in
-                        ("org_minds","org_notes","org_agenda","org_control","org_events")}
+                        ("org_members","org_notes","org_control","org_events")}
         before=facts()
         result=self.submit(archives=self.info()["empty_archives"]["digest"],all=True)
         self.assertFalse(self.listed("stale"))
@@ -135,14 +133,9 @@ class EmptyArchives(TestCase):
         self.submit(restore=result["deleted"])
         self.assertEqual(facts(),before)
 
-    def test_requires_stopped_exact_choices_and_an_unchanged_preview(self):
-        self.f.update("UPDATE org_control SET enabled=1") # Explicit archived active control state; no hosted executor.
+    def test_requires_exact_choices_and_an_unchanged_preview(self):
         first=self.empty()
         panel=self.info()["empty_archives"]
-        self.assertFalse(panel["stopped"])
-        with self.assertRaises(store.Conflict):
-            self.submit(archives=panel["digest"],all=True)
-        self.f.stop()
         token=panel["rows"][0]["key"]
         for values in ({"all":1},{"all":False},{"all":True,"selected":[token]},
                        {"selected":[]},{"selected":[token,token]},{"selected":[False]}):
@@ -161,7 +154,6 @@ class EmptyArchives(TestCase):
             g=org_chat.change(db,self.f.now,dict(action="create_group",title="Abandoned",
                 members=["community-spanish","spanish-examples"]),actor="community-spanish")["group_id"]
         self.archive(g)
-        self.f.stop()
         result=self.submit(archives=self.info()["empty_archives"]["digest"],all=True)
         self.assertEqual(self.info()["deleted"][0]["posts"],0)
         self.submit(restore=result["deleted"])
@@ -169,7 +161,6 @@ class EmptyArchives(TestCase):
 
     def test_prior_restore_contract_keeps_the_original_post_and_archive_decision(self):
         group=self.empty()
-        self.f.stop()
         panel=self.info()["empty_archives"]
         reply=self.submit(archives=panel["digest"],all=True)
         self.f.restart()
@@ -187,26 +178,54 @@ class EmptyArchives(TestCase):
             current=org_groups.groups(db,self.f.now)[group]
             self.assertEqual((current["last"],current["count"],current["archived"]),(event,1,True))
 
-    def test_empty_archive_cleanup_never_claims_an_unrelated_poll_or_reminder(self):
-        self.empty()
+    def test_current_trash_rolls_back_and_restores_only_the_reviewed_conversation(self):
+        group=self.empty()
         title="How many people have a connected inbox?"
         actor="community-spanish"
-        with self.db(True) as db:
-            db.execute("""INSERT INTO org_agenda(member_id,title,due_at,repeat_minutes)
-                VALUES(%s,%s,%s,0)""",(actor,title,self.f.now+5400))
         self.f.now+=13
         active=self.rooms.room(title="Check",body=title)
-        self.f.stop()
+        with self.db(True) as db:
+            who=store.member(db,actor)
+            note=store.remember(db,self.f.now,actor,"personal",who,"lesson","Channel review",title,"Personal reflection")
+            db.execute("UPDATE org_notes SET withdrawn_at=%s WHERE id=%s",(self.f.now,note))
+            direct=store.event(db,self.f.now,actor,"handoff","Review",title,peer="community",notify=True)
+            event=db.execute("SELECT event_id FROM org_chat_log WHERE thread=%s",("group:"+str(group),)).fetchone()[0]
+            members=list(map(tuple,db.execute("""SELECT member_id,joined_after FROM org_chat_members
+                WHERE group_id=%s ORDER BY member_id""",(group,))))
         preview=self.info()
         self.assertFalse({"items","reminders","digest"}&preview.keys())
-        self.submit(archives=preview["empty_archives"]["digest"],all=True)
+        batch=self.submit(archives=preview["empty_archives"]["digest"],all=True)["deleted"]
+        with self.db() as db:
+            receipt=json.loads(db.execute("SELECT originals FROM org_chat_trash WHERE id=%s",(batch,)).fetchone()[0])
+            self.assertEqual(set(receipt),{"archives","messages","members"})
+            self.assertEqual((receipt["archives"],receipt["messages"]),([group],[event]))
+            self.assertEqual(sorted((r[1],r[2]) for r in receipt["members"]),members)
+            self.assertFalse(db.table_exists("org_agenda"))
+        with self.assertRaises(InterruptedError),self.db(True) as db:
+            self.assertEqual(cleanup.move(db,self.f.now,dict(restore=batch)),{"restored":True})
+            raise InterruptedError
         self.f.restart()
         second=self.info()
         self.assertFalse({"items","reminders","digest"}&second.keys())
+        self.assertEqual([(r["id"],r["first_message"]) for r in second["deleted"]],[(batch,event)])
         with self.assertRaises(ValueError):
             self.submit(digest="reviewed",selected=["group:"+str(active)])
         with self.db() as db:
-            self.assertEqual(db.execute("SELECT title FROM org_agenda").fetchone()[0],title)
+            before=list(map(tuple,db.execute("SELECT id,unread FROM org_events ORDER BY id")))
+        self.assertEqual(self.submit(restore=batch),{"restored":True})
+        self.f.restart()
+        self.assertTrue(self.rooms.status(group)["archived"])
+        self.assertFalse(self.info()["deleted"])
+        self.assertEqual(len(self.rooms.page(active)["items"]),1)
+        with self.db() as db:
+            self.assertEqual(list(map(tuple,db.execute("""SELECT member_id,joined_after FROM org_chat_members
+                WHERE group_id=%s ORDER BY member_id""",(group,)))),members)
+            self.assertEqual(db.execute("SELECT withdrawn_at FROM org_notes WHERE id=%s",(note,)).fetchone()[0],self.f.now)
+            self.assertEqual(list(map(tuple,db.execute("SELECT id,unread FROM org_events ORDER BY id"))),before)
+            self.assertEqual(db.execute("SELECT unread FROM org_events WHERE id=%s",(direct,)).fetchone()[0],1)
+            self.assertFalse(db.execute("SELECT 1 FROM org_delivery WHERE event_id=%s",(event,)).fetchone())
+            self.assertFalse(db.table_exists("org_agenda"))
+            self.assertFalse(unvalidated_fks(db))
 
 
 class SignedLinkedArchives(TestCase):
@@ -252,7 +271,7 @@ class SignedLinkedArchives(TestCase):
                         links.keys(db,f.team.now,"owner",thread,[event]))
 
         first=panel()
-        self.assertTrue(first["stopped"])
+        self.assertNotIn("stopped",first)
         self.assertEqual({row["group_id"] for row in first["rows"]},{linked,other})
         old_key=next(row["key"] for row in first["rows"] if row["group_id"]==linked)
         self.assertTrue(change(True,"archive-link-current")["linked"])

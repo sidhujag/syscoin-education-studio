@@ -63,7 +63,7 @@ class Departments(TestCase):
             db.execute("CREATE VIEW sector_view AS SELECT id,sector FROM org_members")
             db.execute("""CREATE FUNCTION inspect_member() RETURNS trigger LANGUAGE plpgsql AS $$
                 BEGIN PERFORM id FROM org_members WHERE id=NEW.id; RETURN NEW; END $$""")
-            db.execute("CREATE TRIGGER inspect_member AFTER UPDATE OF turns ON org_minds FOR EACH ROW EXECUTE FUNCTION inspect_member()")
+            db.execute("CREATE TRIGGER inspect_member AFTER UPDATE OF sector ON org_members FOR EACH ROW EXECUTE FUNCTION inspect_member()")
             db.execute("CREATE INDEX note_size ON org_notes(length(body)) WHERE shared=0")
             who=store.member(db,"auxpow")
             first=store.remember(db,NOW,"owner","personal",who,"note","Review","Original details","Owner")
@@ -80,7 +80,6 @@ class Departments(TestCase):
             db.execute("UPDATE org_notes SET sector=%s WHERE id=%s",("雪"*60,last))
             self.assertEqual(db.execute("SELECT sector FROM sector_view WHERE id='auxpow'").fetchone()[0],"雪"*60)
             self.assertEqual(db.execute("SELECT revision FROM org_peer_positions WHERE actor='auxpow'").fetchone()[0],prior+1)
-            db.execute("UPDATE org_minds SET turns=turns+1 WHERE id='auxpow'")
             for table,key in (("org_members","auxpow"),("org_notes",first)):
                 for invalid in ("","a"*61):
                     with self.assertRaises(IntegrityError),db.transaction():

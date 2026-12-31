@@ -285,7 +285,6 @@ def _join(db, now, profile, row, parent):
     region = roster._label(profile["region"], "audience focus", 80)
     db.execute(roster._INSERT, (ident, parent, row["sector"], row["rank"], alias, row["role"], region,
                                 "", "", now))
-    db.execute("INSERT INTO org_minds(id) VALUES(%s)", (ident,))
     return ident
 
 

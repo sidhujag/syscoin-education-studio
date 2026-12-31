@@ -14,7 +14,6 @@ from .agent_store import digest, encode, fresh, identifier, text
 
 
 _ROOT = ("message", "question", "task")
-_HOST = "hosted"
 _OFFLINE = "unconfirmed"
 
 
@@ -184,8 +183,7 @@ def review(agent, operation):
         row = db.execute("SELECT * FROM relay_out WHERE operation=?", (operation,)).fetchone()
         target = json.loads(book["contacts"]).get(row["peer"]) if row else None
         if (not target or row["state"] != "held" or row["workspace"] != book["workspace"]
-                or row["actor"] != book["actor"] or not row["body"] or row["parent"] or row["reserved"]
-                or (target == _HOST) != (row["target"] == _HOST)):
+                or row["actor"] != book["actor"] or not row["body"] or row["parent"] or row["reserved"]):
             raise ValueError("Choose one held original message for the same destination.")
         db.execute("UPDATE relay_out SET revision=?,target=?,state='queued',reason='',reserved=0 WHERE operation=?",
                    (book["revision"], target, operation))

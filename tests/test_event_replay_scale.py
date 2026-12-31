@@ -102,7 +102,7 @@ class ReplayScaleCases:
         closed=f.act("create_group",title="Closed workshop",members=["coordinator",f.member])["group_id"]
         prior=f.post(closed,"Earlier closed packaging group.")
         with f.team.db() as db:
-            org_chat_cleanup._trash(db,f.team.now,"closed-room-fixture",[closed],[prior],dict(archives=[closed]))
+            org_chat_cleanup._trash(db,f.team.now,"closed-room-fixture",[closed],[prior])
 
         def sample():
             with org_store.database(f.team.path) as db:
@@ -162,7 +162,7 @@ class ReplayScaleCases:
         ordinary=dense("First active workshop")
         old=f.act("create_group",title="Earlier closed",members=["coordinator",f.member])["group_id"]
         with f.team.db() as db:
-            org_chat_cleanup._trash(db,f.team.now,"early-empty-trash",[old],[],dict(archives=[old]))
+            org_chat_cleanup._trash(db,f.team.now,"early-empty-trash",[old],[])
             self.seed_rooms(db,f,12000,closed=True)
             self.seed_rooms(db,f,12000,closed=False)
         # A newer room's title is not at the front of the historical table.

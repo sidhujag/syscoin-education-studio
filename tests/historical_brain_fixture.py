@@ -10,18 +10,8 @@ import json
 
 from studio import org_roster as roster
 from studio import org_chat
-from studio.org_store import DAY, settings
+from studio.org_store import settings
 from studio.org_brain import _object, _choice, _contacts
-
-
-# Archived hosted packet vocabulary only, not an offered runtime capability.
-READS = {
-    "activity": "My team's internal workload. data.items has name, turns, pending, last_at. Never user adoption.",
-}
-
-
-def _last_read(db, who, now):
-    return json.loads(who["tool"] or "{}")
 
 
 def _perspective_schema():
@@ -33,20 +23,6 @@ def _perspective_schema():
         confidence=_choice("tentative","likely","confident"),evidence=text,replaces={"type":"integer"})]}
 
 
-def _agenda_schema():
-    # Archived packet field only; no current central agenda capability.
-    fields = dict(action=_choice("new","move","clear","complete"),
-                  id={"type":"integer"},title={"type":"string"},
-                  minutes={"type":"integer"},repeat_minutes={"type":"integer"})
-    return {"anyOf":[{"type":"integer"},_object(**fields)]}
-
-
-def historical_agenda(db, actor, now):
-    return [dict(id=key,title=title,due_at=due,repeat_minutes=repeat,due=due<=now)
-            for key,title,due,repeat in db.execute("""SELECT id,title,due_at,repeat_minutes
-                FROM org_agenda WHERE member_id=%s ORDER BY due_at,id""",(actor,))]
-
-
 def schema(manager, reads):
     from studio import client_dialogue
     text = {"type":"string"}
@@ -54,7 +30,7 @@ def schema(manager, reads):
     focus={"anyOf":[text,_object(**fields),_object(**fields,performance=client_dialogue.performance_schema())]}
     spec = _object(title=text, report=text, focus=focus, outlook=text,
         memory=_perspective_schema(),
-        signal=_choice("progress","waiting","blocked","owner"), revisit_minutes=_agenda_schema(),
+        signal=_choice("progress","waiting","blocked","owner"),
         messages={"type":"array","items":_object(to=text, subject=text, body=text)},
         read=_choice("", *reads), reference=text,
         deliverable=_object(kind=_choice("", "brief", "proposal", "design", "program", "chart", "funding"), title=text, body=text, code=text, fixture=text,
@@ -126,18 +102,6 @@ def revision_choices(db, actor, context, spec):
             item["properties"]["attach_work"] = field
 
 
-def _personal(db, who, context, now, index, trace, *, browse=False, include_history=True):
-    context["agenda"] = historical_agenda(db,who["id"],now)
-
-
-def _overview(db, now):
-    return [dict(r) for r in db.execute("""SELECT m.sector,count(*) AS members,
-            sum(CASE WHEN b.last_at>=%s THEN 1 ELSE 0 END) AS contributed_today,
-            (SELECT count(*) FROM org_events e JOIN org_members p ON p.id=e.member_id
-             WHERE p.sector=m.sector AND e.attention=1 AND e.resolved_at IS NULL) AS unresolved
-            FROM org_members m JOIN org_minds b ON b.id=m.id WHERE m.active=1 GROUP BY m.sector""", (now-DAY,))]
-
-
 def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse=False,
             include_history=True, staff_direction=False):
     ctl = settings(db)
@@ -148,13 +112,12 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
     incoming, attachments, projects = historical_delivery.packet(
         db, who["id"], now=now, media=media, reading=who["reading_project"] or None)
     contacts = _contacts(db, who, incoming)
-    reads = READS.copy()
+    reads = {}
     context = {
         "at":datetime.fromtimestamp(now,timezone.utc).isoformat(), "purpose":ctl["goal"],
-        "you":_fields(who,"id name role rank region personality interests outlook focus turns last_at"),
+        "you":_fields(who,"id name role rank region personality interests"),
         "messages":incoming, "contacts":list(contacts.values()), "memory":[],
         "my_work":attachments,
-        "last_read":_last_read(db,who,now), "available_readings":reads,
     }
     if include_history:
         context["earlier_owner_messages"] = [dict(m) for m in db.execute("""SELECT id,kind,title,body,created_at
@@ -168,11 +131,9 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
     context["practice"] = [dict(m) for m in db.execute(f"""SELECT id,title,detail,work_id FROM org_milestones
         WHERE member_id=%s AND {org_growth.current(db)} ORDER BY id DESC LIMIT 4""",(who["id"],))]
     if manager:
-        context.update(direction=ctl["goal"], review_due=0<who["review_at"]<=now,
+        context.update(direction=ctl["goal"],
             staffing={"permitted":bool(ctl["staffing"]), "can_add_manager":roster.capacity(db,who["id"],"manager"),
                       "can_add_staff":roster.capacity(db,who["id"],"staff")})
-        if who["rank"]=="coordinator":
-            context["project"] = _overview(db,now)
     if not manager and who["reading_project"] is not None:
         from studio import org_readers
         key=who["reading_project"]
@@ -190,7 +151,6 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
             return context,spec,""
         _group_replies(db,who,context,spec,now=now,reader=True,media=media,
                                       include_history=include_history)
-        _personal(db,who,context,now,index,trace,include_history=include_history)
         return context,spec,""
     if staff_direction and not manager:
         # Hosted staff already receive this goal. Include it before choosing
@@ -203,12 +163,8 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
     context["projects"] = projects
     from studio import org_decisions
     org_decisions.attach(db,who,context,spec,now)
-    from studio import org_cases
-    org_cases.attach(db, who, now, context)
     text = {"type":"string"}
     spec["properties"]["project"] = _object(action=_choice("","update","create","invite") if manager else _choice("","update"),
         id={"type":"integer"},title=text,body=text,status=_choice("",*org_projects.STATUSES),lead_id=text)
     spec["required"].append("project")
-    _personal(db,who,context,now,index,trace,browse=browse and not context.get("decision_request"),
-                         include_history=include_history)
     return context,spec,""

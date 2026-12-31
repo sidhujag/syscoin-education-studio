@@ -1,7 +1,4 @@
 """Internal staffing, review and succession on an isolated organization database."""
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -11,10 +8,6 @@ from tests import seeded_roster
 from tests.native_pg_fixture import reopen_workspace
 
 NOW = 1_800_000_000
-
-
-
-
 
 
 def visible(db, actor):
@@ -27,16 +20,6 @@ class ManagementTests(TestCase):
         self.path=seeded_roster.init(self,NOW-30)
         for target in ("socket.socket.connect","socket.getaddrinfo","subprocess.Popen"):
             self.enterContext(patch(target,side_effect=AssertionError("offline test")))
-        self.swarm = SimpleNamespace(db_path=self.path, model_provider="api",
-                                     models={"worker": "local-a", "analyst": "local-b", "lead": "local-c"})
-        with store.database(self.path, write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1")
-
-
-
-
-
-
 
     def test_successor_gets_only_current_group_memories_and_no_personal_history(self):
         with store.database(self.path, write=True) as db:
@@ -52,10 +35,10 @@ class ManagementTests(TestCase):
             knowledge.withdraw(db, retired, now=NOW + 4)
             successor = store.retire(db, NOW + 5, manager, "Change team leadership.", True, owner=True)
         self.path=reopen_workspace(self,self.path)
-        self.swarm.db_path=self.path
         with store.database(self.path) as db:
             new = store.member(db, successor)
-            self.assertEqual((new["focus"], new["outlook"], new["turns"], new["last_at"]), ("", "", 0, None))
+            self.assertEqual((new["id"],new["active"],new["created_at"]),(successor,1,NOW+5))
+            self.assertFalse(knowledge.search(db,"",sector=new["sector"],member_id=successor,member_only=True))
             self.assertEqual(store.member(db, "auxpow")["parent_id"], successor)
             expected = {"Protocol scope": "owner", "Current method": "protocol"}
             for actor in (successor, "auxpow"):
@@ -83,7 +66,6 @@ class ManagementTests(TestCase):
             self.assertIsNone(store.retire(db, NOW + 1, manager, "Merge teams.", False, owner=True))
             new_peer = store.hire(db, NOW + 2, store.member(db, "engineering"), "staff")
         self.path=reopen_workspace(self,self.path)
-        self.swarm.db_path=self.path
         with store.database(self.path, write=True) as db:
             readers = ("engineering", "auxpow", branch, child)
             outsiders = ("engineering-team", "rpc", new_peer, "marketing", "coordinator")

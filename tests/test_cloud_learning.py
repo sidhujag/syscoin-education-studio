@@ -77,7 +77,7 @@ class Permissions(Fixture):
             self.assertEqual(db.execute("SELECT count(*) FROM org_grants").fetchone()[0],0)
             self.assertEqual(db.execute("SELECT count(*) FROM org_studies").fetchone()[0],0)
             self.assertEqual(db.execute("SELECT count(*) FROM org_receipts").fetchone()[0],0)
-            self.assertFalse(store.settings(db)["enabled"])
+            self.assertNotIn("enabled",store.settings(db).keys())
 
     def test_retired_central_draft_registration_never_offers_new_authority(self):
         registration(REPO,"example/research","EXAMPLE/STUDIO")
@@ -102,7 +102,7 @@ class Permissions(Fixture):
         approved=self.post(dict(decision,team=False,actor="rpc",limit_micros=80,max_micros=80))
         self.assertEqual(approved["grants"][0]["members"],["rpc"])
         with self.write() as db:
-            self.assertFalse(store.settings(db)["enabled"])
+            self.assertNotIn("enabled",store.settings(db).keys())
             self.assertFalse(org_grants.find(db,NOW,"engineering",decision["operation"],decision["target"]))
             self.assertFalse(org_grants.claim(db,NOW,"rpc",decision["operation"],decision["target"],"paid",evidence="sha",max_micros=81))
             self.assertFalse(db.table_exists("org_turns"))
@@ -198,7 +198,7 @@ class Integrations(Fixture):
             self.assertFalse(db.table_exists("org_mail_outbox"))
             self.assertFalse(db.table_exists("org_public_posts"))
             self.assertFalse(db.table_exists("org_operations"))
-            self.assertFalse(store.settings(db)["enabled"])
+            self.assertNotIn("enabled",store.settings(db).keys())
 
     def test_registered_healthy_servers_do_not_offer_old_rollout_but_real_service_targets_remain(self):
         slots=["server-"+c*16 for c in "ab"]

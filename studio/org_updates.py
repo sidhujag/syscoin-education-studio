@@ -35,7 +35,7 @@ _WATCH = {
     # Managed installation journal commits change the owner's Apps catalog.
     "app_installations": ("id", ""),
     "members": ("id", "active parent_id sector role rank name"),
-    "control": ("id", "enabled goal staffing"),
+    "control": ("id", "goal staffing"),
     "shared_work": ("id", "enabled"),
     # A signed plan changes the owner's department overview, not worker authority.
     "team_plan": ("name", ""),
@@ -79,9 +79,7 @@ def install(db):
             if name == "control" and event == "UPDATE":
                 ref = "CASE WHEN OLD.staffing IS DISTINCT FROM NEW.staffing THEN 'staffing'::text END"
             elif name == "members" and event == "UPDATE":
-                # Preserve the original roster descriptor and integer flags.
-                prior = """json_build_array(OLD.parent_id,OLD.active,OLD.name,OLD.role,OLD.rank,OLD.sector,
-                    (EXISTS(SELECT 1 FROM org_minds WHERE id=OLD.id))::int)::text"""
+                prior = "json_build_array(OLD.parent_id,OLD.active,OLD.name,OLD.role,OLD.rank,OLD.sector)::text"
             elif name == "arrivals" and event == "UPDATE":
                 prior = "json_build_array(OLD.member,OLD.state,OLD.sponsor,OLD.batch,OLD.identity)::text"
             elif name == "peer_entries" and event == "UPDATE":
@@ -319,9 +317,9 @@ def _contact_changes(db, changed, placed, arrivals):
             continue
         seen.add(actor)
         if prior:
-            parent,active,name,role,rank,sector,mind=json.loads(prior)
+            parent,active,name,role,rank,sector=json.loads(prior)
             if active:
-                old[actor]=dict(id=actor,parent_id=parent,name=name,role=role,rank=rank,sector=sector,mind=mind)
+                old[actor]=dict(id=actor,parent_id=parent,name=name,role=role,rank=rank,sector=sector)
     old_head=next((key for key,row in old.items() if row["rank"]=="coordinator"),None)
     if old_head is None:
         return

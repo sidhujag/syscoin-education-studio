@@ -1299,7 +1299,7 @@ class Scenarios:
         expected_replay=self.bob.events(after=0,limit=20)
         old=self.ada.chat.create("Former empty channel",operation="archive-scope-old")["group_id"]
         with self.team.db() as db:
-            org_chat_cleanup._trash(db,self.team.now,"history",[old],[],{})
+            org_chat_cleanup._trash(db,self.team.now,"history",[old],[])
             start=db.execute("SELECT max(id) FROM org_chat_groups").fetchone()[0]
             count=12000
             db.executemany("INSERT INTO org_chat_groups(id,title,creator,created_at,revision) VALUES(%s,'Old archive','owner',%s,2)",

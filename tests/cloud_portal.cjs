@@ -9204,10 +9204,16 @@ test("Restoring the last group on an older page returns to the groups that remai
   assert.equal(await p.isVisible("#chat-back"),false);
 });
 
-function emptyArchivePage(total,stopped=true,digest="a".repeat(64)){
-  return {total,stopped,digest,rows:Array.from({length:Math.min(total,128)},(_,i)=>({
+function emptyArchivePage(total,digest="a".repeat(64)){
+  return {total,digest,rows:Array.from({length:Math.min(total,128)},(_,i)=>({
     key:(i+1).toString(16).padStart(32,"0"),group_id:i+1,title:"Same title",
     sender:i?"dev-1":"eng",preview:i?"Same post":"One post "+"a".repeat(200)}))};
+}
+
+async function checkCurrentArchiveChoices(p,page){
+  const choices=p.locator("#empty-archives input[type=checkbox]");
+  assert.deepEqual(await choices.evaluateAll(items=>items.map(el=>[el.value,el.checked,el.disabled])),
+    page.rows.map(row=>[row.key,false,false]));
 }
 
 async function openEmptyArchives(p,open){
@@ -9220,7 +9226,7 @@ async function openEmptyArchives(p,open){
 for(const width of [320,1180]){
   test("Empty archives delete only the confirmed selection and restore its batch at "+width,async t=>{
     const {p,open,handlers,posts}=await inboxFixture(t,width);
-    const original=emptyArchivePage(3),remaining=emptyArchivePage(1,true,"b".repeat(64));
+    const original=emptyArchivePage(3),remaining=emptyArchivePage(1,"b".repeat(64));
     let deleted=false;
     handlers.inbox=()=>({unread:0,latest:[]});
     handlers.cleanup=data=>{
@@ -9283,19 +9289,26 @@ for(const width of [320,1180]){
   });
 }
 
-test("Empty archives changed while open are rechecked and locked while work runs",async t=>{
+test("Empty archives changed while open are rechecked and stay locked without a fresh digest",async t=>{
   const {p,open,handlers,posts}=await inboxFixture(t,320);
   handlers.inbox=()=>({unread:0,latest:[]});
-  const page=emptyArchivePage(3);
+  const page=emptyArchivePage(3),current=emptyArchivePage(2,"b".repeat(64));
+  let ready=false;
   handlers.cleanup=data=>data?{error:"The archive list changed.",status:409}:
-    {items:[],deleted:[],empty_archives:posts.length?emptyArchivePage(2,false,"d".repeat(64)):page};
+    {items:[],deleted:[],empty_archives:ready?current:posts.length?emptyArchivePage(2,null):page};
   const panel=await openEmptyArchives(p,open);
   await panel.getByRole("checkbox").first().check();
   p.once("dialog",d=>d.accept());await panel.getByRole("button",{name:/Delete selected/}).click();
   await p.getByText("The archive list changed.").waitFor();
   await p.getByText("Empty archives (2)",{exact:true}).click();
-  await panel.getByText(/Stop the team/).waitFor();
-  assert.equal(await panel.locator("input:enabled,button:enabled,input:checked").count(),0);
+  await panel.getByText(/Refresh the archive list/).waitFor();
+  assert.equal(await panel.locator("input:enabled,input:checked").count(),0);
+  assert.deepEqual(await panel.locator("button:enabled").allTextContents(),["Refresh list"]);
+  ready=true;
+  await panel.getByRole("button",{name:"Refresh list",exact:true}).click();
+  await panel.getByText(/Refresh the archive list/).waitFor({state:"detached"});
+  await panel.locator("input:enabled").first().waitFor({state:"attached"});
+  await checkCurrentArchiveChoices(p,current);
   assert.deepEqual(posts,[{op:"cleanup",body:{archives:page.digest,selected:[page.rows[0].key]}}]);
 });
 
@@ -51634,7 +51647,7 @@ test("Agent2 cleanup actual keyboard restore "+mode+" "+width,async t=>{
  handlers.cleanup=async data=>{
    if(!data){listReads++;return {deleted:structuredClone(rows),quiet:[]};}
    assert.deepEqual(data,{restore:"batch-15"});started.resolve();await held.promise;
-   if(mode==="refused")return {status:409,error:"Stop work and let current turns finish first."};
+   if(mode==="refused")return {status:409,error:"Refresh the deleted conversations."};
    rows=rows.filter(row=>row.id!=="batch-15");
    return {restored:true};
  };
@@ -51674,7 +51687,7 @@ test("Agent2 cleanup actual keyboard restore "+mode+" "+width,async t=>{
    assert.equal(during.role,"status","Accepted keyboard activation parks a real busy status.");
    assert.equal(during.text,"Restoring this batch…");assert.ok(during.full&&during.hit,JSON.stringify(during));
    assert.equal(after.role,"status");
-   assert.equal(after.text,mode==="refused"?"Stop work and let current turns finish first.":"Restored this batch.");
+   assert.equal(after.text,mode==="refused"?"Refresh the deleted conversations.":"Restored this batch.");
    if(mode==="reader scroll"){assert.ok(Math.abs(after.scroll-reader.scroll)<=1,JSON.stringify({reader,after}));}
    else assert.ok(after.full&&after.hit,JSON.stringify(after));
    if(mode==="refused")assert.equal(next.text,"Refresh list");
@@ -51684,7 +51697,7 @@ test("Agent2 cleanup actual keyboard restore "+mode+" "+width,async t=>{
 for(const width of [320,1180])test("Agent2 independent cleanup newer archive summary during held refresh "+width,async t=>{
  const {p,open,handlers,posts}=await inboxFixture(t,width);
  await p.setViewportSize({width,height:300});
- const first=emptyArchivePage(3),current=emptyArchivePage(2,true,"b".repeat(64));
+ const first=emptyArchivePage(3),current=emptyArchivePage(2,"b".repeat(64));
  const request=Promise.withResolvers(),finish=Promise.withResolvers();let gets=0;
  t.after(()=>finish.resolve());
  handlers.inbox=()=>({unread:0,latest:[]});
@@ -51714,6 +51727,7 @@ for(const width of [320,1180])test("Agent2 independent cleanup newer archive sum
      visible:r.bottom<=Math.min(innerHeight,b.bottom-d.clientTop)+1&&r.top>=Math.max(0,b.top+d.clientTop)-1};});
  console.log("CLEANUP_NEWER_SUMMARY",JSON.stringify({width,before,after,gets,posts:posts.map(x=>x.op)}));
  assert.equal(gets,2);assert.deepEqual(posts,[{op:"cleanup",body:{archives:first.digest,selected:[first.rows[0].key]}}]);
+ await checkCurrentArchiveChoices(p,current);
  assert.ok(after.activeInside,"Newer deliberate current reader must remain in open Inbox when its retained summary refreshes.");
  assert.ok(after.text.includes("Empty archives (2)")||after.text==="Moved 1 empty archive to Trash."||after.text==="Clean up conversations",JSON.stringify(after));
 });
@@ -51723,7 +51737,7 @@ test("Agent2 cleanup newer disclosure "+mode+" "+width,async t=>{
  const {p,open,handlers,posts}=await inboxFixture(t,width);
  await p.setViewportSize({width,height:300});
  const quiet=mode==="quiet",first=emptyArchivePage(mode==="removed"?1:3),
-   current=emptyArchivePage(2,true,"b".repeat(64));
+   current=emptyArchivePage(2,"b".repeat(64));
  const quietRows=Array.from({length:3},(_,i)=>({title:"Quiet room "+i,group_id:40+i,sender:"eng",preview:"Quiet synthetic post",key:"room-"+i}));
  const trash=Array.from({length:16},(_,i)=>({id:"batch-"+i,rooms:1,posts:1,first_message:100+i}));
  const request=Promise.withResolvers(),finish=Promise.withResolvers();let gets=0;
@@ -51775,6 +51789,7 @@ test("Agent2 cleanup newer disclosure "+mode+" "+width,async t=>{
  if(mode==="removed"||mode==="read refusal"){
    assert.equal(after.role,"status");assert.equal(after.text,mode==="removed"?"Moved 1 empty archive to Trash.":"Current archive read unavailable.");
  }else{
+   if(!quiet)await checkCurrentArchiveChoices(p,current);
    assert.equal(after.tag,"SUMMARY");assert.equal(after.text,quiet?"Quiet channels (2)":"Empty archives (2)");
    assert.equal(after.open,before.open);
  }

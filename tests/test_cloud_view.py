@@ -45,8 +45,9 @@ class CloudView(TestCase):
 
         with patch.object(Database,"execute",guarded):
             data = self.read()
-        self.assertEqual(set(data), {"now","enabled","version","members","projects","cases","activity"})
-        self.assertEqual((data["now"],data["enabled"],data["version"]), (NOW,False,1))
+        self.assertEqual(set(data), {"now","version","members","projects","cases","activity"})
+        self.assertEqual((data["now"],data["version"]), (NOW,1))
+        self.assertNotIn("enabled",data)
         self.assertNotIn("usage",data)
         self.assertEqual((data["projects"], data["cases"], data["activity"]), ([], [], []))
         self.assertIsNone(data["members"][0]["manager_id"])
@@ -109,7 +110,8 @@ class CloudView(TestCase):
             reply = org_store.event(db,NOW,"engineering","progress",PRIVATE,PRIVATE,work_id=work)
             db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,'dm:engineering')",(reply,))
             org_store.event(db,NOW,"engineering","work",PRIVATE,PRIVATE,peer="marketing")
-            db.execute("UPDATE org_minds SET last_at=%s,focus=%s,outlook=%s", (NOW,PRIVATE,PRIVATE))
+            org_store.remember(db,NOW,"owner","personal",org_store.member(db,"engineering"),
+                               "note","Separate note",PRIVATE,"Owner")
             db.execute("UPDATE org_members SET active=0,retired_at=%s,name=%s WHERE id='auxpow'",(NOW,PRIVATE))
         data = self.read()
         self.assertEqual(data["activity"], [

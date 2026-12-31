@@ -1,7 +1,7 @@
 """Durable incidents using a real local workspace, without network or worker processes."""
 from unittest import TestCase
 
-from studio import org_delivery, org_fleet as fleet, org_roster, org_store as store
+from studio import org_fleet as fleet, org_roster, org_store as store
 from tests import seeded_roster
 from tests.native_pg_fixture import reopen_workspace
 from tests.native_pg_metrics import trace_statements
@@ -12,8 +12,10 @@ NOW = 1_800_000_000
 class Incidents(TestCase):
     def setUp(self):
         self.path=seeded_roster.init(self,NOW)
-        with store.database(self.path, write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1")
+
+    def tearDown(self):
+        with store.database(self.path) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE kind='infrastructure'").fetchone())
 
     def restart(self):
         previous=self.path
@@ -28,7 +30,6 @@ class Incidents(TestCase):
         db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id=%s",(now,old))
         db.execute(org_roster._INSERT,(new,None,"studio","coordinator","New lead",
                                      "Coordinator","Global","","",now))
-        db.execute("INSERT INTO org_minds(id) VALUES(%s)",(new,))
         db.execute("UPDATE org_members SET parent_id=%s WHERE parent_id=%s AND active=1",(new,old))
         self.assertEqual(org_roster.coordinator(db),new)
         return new
@@ -41,149 +42,102 @@ class Incidents(TestCase):
         with store.database(self.path, write=True) as db:
             fleet.watch(db, NOW+seconds)
 
-    def events(self, *, unread=False):
+    def status(self, seconds):
         with store.database(self.path) as db:
-            return db.execute("""SELECT * FROM org_events WHERE kind='infrastructure'
-                                  AND (unread=1 OR NOT %s::boolean) ORDER BY id""", (unread,)).fetchall()
+            server, = fleet.inventory(db, NOW+seconds)
+            return server
 
     def test_alternating_never_restarts_timer(self):
         for index in range(20):
             symptom = ("failed", "activating")[index % 2]
             self.sample(index*30, symptom)
             self.watch(index*30+1)
-            events = self.events(unread=True)
-            self.assertEqual(len(events), int(index != 0))
-            if index:
-                self.assertIn(symptom, events[0]["title"])
-                self.assertEqual(events[0]["created_at"], NOW+30)
-        self.sample(600, "activating")
-        self.assertEqual(len(self.events()), 1)
-        with store.database(self.path) as db:
-            self.assertEqual(db.execute("SELECT since FROM org_servers").fetchone()[0], NOW)
-            self.assertIn("Testnet RPC",str(db.execute("SELECT title FROM org_events WHERE kind='infrastructure' AND peer_id=%s AND unread=1",("coordinator",)).fetchone()[0]))
+            status = self.status(index*30+1)
+            self.assertIn(symptom, status["issue"])
+            self.assertEqual(status["unhealthy_since"], NOW)
 
-    def test_acknowledged_incident_follows_replacement_and_restart(self):
+    def test_monitoring_survives_replacement_and_restart(self):
         self.sample(0, "failed")
-        self.sample(24, "activating")
-        self.assertFalse(self.events())
+        self.watch(30)
+        with store.database(self.path,write=True) as db:
+            self.replace_coordinator(db,NOW+31)
         self.restart()
-        self.watch(25)
-        original, = self.events(unread=True)
-        with store.database(self.path, write=True) as db:
-            packet=dict(original)
-            self.assertEqual(packet["peer_id"],"coordinator")
-            org_delivery.acknowledge(db,"coordinator",packet,NOW+25)
-        self.sample(30, "failed")
-        self.assertFalse(self.events(unread=True))
-        with store.database(self.path, write=True) as db:
-            # Replacing a department does not move the incident or wake someone else.
-            store.retire(db, NOW+31, store.member(db,"engineering"), "New manager", True, owner=True)
-        self.watch(31)
-        same, = self.events()
-        self.assertEqual((same["peer_id"],same["id"],same["unread"]),("coordinator",original["id"],0))
-        with store.database(self.path, write=True) as db:
-            new = self.replace_coordinator(db,NOW+31)
-        self.restart()
-        self.watch(32)
-        self.watch(33)
-        transferred, = self.events()
-        self.assertEqual((transferred["peer_id"],transferred["id"],transferred["unread"]),
-                         (new,original["id"],1))
-        with store.database(self.path) as db:
-            self.assertIn("Testnet RPC",db.execute("SELECT title FROM org_events WHERE id=%s AND peer_id=%s AND unread=1",(original["id"],new)).fetchone()[0])
+        self.watch(100)
+        stale=self.status(100)
+        self.assertEqual(stale["last_problem"],"Monitored service failed")
+        self.assertEqual(stale["unhealthy_since"],NOW)
+        self.sample(101,"active")
+        self.assertFalse(self.status(101)["issue"])
 
     def test_missing_is_independent_until_verified_health(self):
         self.sample(0, "failed")
         self.watch(25)
         self.watch(89)
-        first, = self.events()
+        self.assertIn("failed",self.status(89)["issue"])
         self.watch(90)
         self.watch(135)
-        health, stale = self.events(unread=True)
-        self.assertEqual(first["id"],health["id"])
-        self.assertIn("overdue",stale["title"])
+        self.assertIn("overdue",self.status(135)["issue"])
+        self.assertIn("failed",self.status(135)["last_problem"])
         self.sample(140, "activating")
-        self.assertEqual([r["id"] for r in self.events(unread=True)], [first["id"]])
+        self.assertEqual(self.status(140)["issue"],"Monitored service activating")
         self.sample(138, "active")  # out-of-order sample
+        self.assertIn("activating",self.status(140)["issue"])
         self.sample(141, "")        # no service confirmation
-        self.assertEqual([r["id"] for r in self.events(unread=True)], [first["id"]])
-        self.assertFalse(any("recovered" in r["title"] for r in self.events()))
+        self.assertIn("unknown",self.status(141)["issue"])
+        self.assertEqual(self.status(141)["unhealthy_since"],NOW)
         self.sample(150, "active")
         self.watch(151)
-        self.assertFalse(self.events(unread=True))
-        self.assertEqual(self.events()[0]["resolved_at"], NOW+150)
-        self.assertEqual(sum("recovered" in r["title"] for r in self.events()),1)
+        self.assertFalse(self.status(151)["issue"])
+        self.assertNotIn("unhealthy_since",self.status(151))
         self.sample(160, "failed")
-        self.watch(184)
-        self.assertFalse(self.events(unread=True))
-        self.watch(185)
-        second, = self.events(unread=True)
-        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(self.status(160)["unhealthy_since"],NOW+160)
 
     def test_monitor_only_gap_and_removal(self):
         with store.database(self.path,write=True) as db:
             fleet.configure(db,"rpc",1,"Testnet RPC",NOW)
         self.watch(89)
-        self.assertFalse(self.events())
+        self.assertFalse(self.status(89)["issue"])
         self.watch(90)
         self.watch(180)
-        row, = self.events(unread=True)
-        self.assertIn("overdue", row["title"])
+        self.assertIn("overdue", self.status(180)["issue"])
         self.sample(200, "active")
-        self.assertFalse(self.events(unread=True))
-        self.assertFalse(any("recovered" in r["title"] for r in self.events()))
+        self.assertFalse(self.status(200)["issue"])
         self.sample(201, "failed")
-        self.watch(226)
         self.watch(291)
-        self.assertEqual(len(self.events(unread=True)),2)
+        self.assertIn("failed",self.status(291)["last_problem"])
         with store.database(self.path,write=True) as db:
             fleet.configure(db,"rpc",2,"",NOW+292)
-        self.assertFalse(self.events(unread=True))
-
-    def test_stopped_and_mixed_symptoms(self):
-        with store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_control SET enabled=0")
-        self.sample(0, "failed")
-        self.sample(29, "active", {"ram_available_mib": 512})
-        self.assertFalse(self.events())
-        with store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1")
-        self.watch(30)
-        first, = self.events(unread=True)
-        self.assertIn("memory", first["title"])
-        self.sample(40, "active", {"ram_available_mib": 2048})
-        self.assertFalse(self.events(unread=True))
+            self.assertFalse(fleet.inventory(db,NOW+292))
 
     def test_multiple_symptoms_require_positive_evidence_for_each_recovery(self):
         self.sample(0,"failed", {"ram_available_mib":500})
         self.watch(26)
-        first, = self.events(unread=True)
-        self.assertIn("memory",first["title"])
-        self.assertIn("failed",first["title"])
+        first = self.status(26)
+        self.assertIn("memory",first["issue"])
+        self.assertIn("failed",first["issue"])
         self.sample(30,"active", {"cores":1,"load100":200})
+        self.assertIn("CPU",self.status(30)["issue"])
         self.restart()
         self.sample(50,"active", {"cores":1,"load100":5})
-        remaining, = self.events(unread=True)
-        self.assertEqual(remaining["id"],first["id"])
-        self.assertIn("memory",remaining["title"])
-        self.assertNotIn("CPU",remaining["title"])
-        self.assertNotIn("failed",remaining["title"])
+        remaining = self.status(50)
+        self.assertEqual(remaining["unhealthy_since"],first["unhealthy_since"])
+        self.assertIn("memory",remaining["issue"])
+        self.assertNotIn("CPU",remaining["issue"])
+        self.assertNotIn("failed",remaining["issue"])
         self.sample(60,"active", {"ram_available_mib":2048})
-        self.assertFalse(self.events(unread=True))
-        self.assertEqual(len([r for r in self.events() if "recovered" in r["title"]]), 1)
+        self.assertFalse(self.status(60)["issue"])
 
     def test_recovered_incident_does_not_dispatch_a_hosted_reply_or_lesson(self):
         self.sample(0,"failed")
         self.watch(30)
-        original,=self.events(unread=True)
         with store.database(self.path,write=True) as db:
-            store.event(db,NOW+31,"owner","message","Question","Is Testnet RPC still down?",
+            question=store.event(db,NOW+31,"owner","message","Question","Is Testnet RPC still down?",
                         peer="coordinator",notify=True)
         self.sample(32,"active")
-        self.assertFalse(self.events(unread=True))
+        self.assertFalse(self.status(32)["issue"])
         with store.database(self.path) as db:
-            self.assertEqual(db.execute("SELECT resolved_at FROM org_events WHERE id=%s",
-                                        (original["id"],)).fetchone()[0],NOW+32)
+            self.assertEqual(db.execute("SELECT unread FROM org_events WHERE id=%s",
+                                        (question,)).fetchone()[0],1)
             self.assertFalse(db.table_exists("org_turns"))
             self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE body='Still down.'").fetchone())
 
@@ -193,10 +147,9 @@ class Incidents(TestCase):
         self.sample(30, "", {"cores":1}, revision=2)
         self.sample(35, "", {"cores":1,"load100":4}, revision=1)
         self.watch(45)
-        row, = self.events(unread=True)
-        self.assertIn("CPU", row["title"])
+        self.assertIn("CPU", self.status(45)["issue"])
         self.sample(50, "", {"cores":1,"load100":4}, revision=2)
-        self.assertFalse(self.events(unread=True))
+        self.assertFalse(self.status(50)["issue"])
 
     def test_reopen_keeps_observations_and_distinguishes_a_later_pending_check(self):
         self.sample(0,"active")
@@ -215,14 +168,14 @@ class Incidents(TestCase):
         self.sample(0, "failed")
         self.watch(25)
         self.watch(150)
-        initial = [row["id"] for row in self.events(unread=True)]
-        self.assertEqual(len(initial), 2)
+        initial = self.status(150)
+        self.assertIn("failed",initial["last_problem"])
         self.restart()
         self.sample(40, "active")
         self.watch(41)
-        self.assertEqual([row["id"] for row in self.events(unread=True)],initial)
+        self.assertEqual(self.status(150),initial)
         self.sample(151, "active")
-        self.assertFalse(self.events(unread=True))
+        self.assertFalse(self.status(151)["issue"])
         with store.database(self.path,write=True) as db:
             fleet.configure(db,"rpc",2,"",NOW+152)
         self.restart()
@@ -238,15 +191,14 @@ class Incidents(TestCase):
     def test_reopen_retains_overdue_and_last_failure(self):
         self.sample(0, "failed")
         self.watch(90)
-        service, overdue = self.events(unread=True)
-        self.assertIn("overdue",overdue["title"])
+        initial = self.status(90)
+        self.assertIn("overdue",initial["issue"])
         with store.database(self.path,write=True) as db:
             db.execute("UPDATE org_servers SET attempted=%s", (NOW+100,))
         self.restart()
         self.watch(120)
         self.watch(121)
-        self.assertEqual([r["id"] for r in self.events(unread=True)], [service["id"], overdue["id"]])
-        self.assertIn("failed",service["title"])
+        self.assertEqual(self.status(121),initial)
         with store.database(self.path) as db:
             server, = fleet.inventory(db,NOW+121)
             self.assertEqual(server["unhealthy_since"],NOW)
@@ -254,27 +206,5 @@ class Incidents(TestCase):
             self.assertEqual(server["last_problem"],"Monitored service failed")
             self.assertEqual(db.execute("SELECT attempted FROM org_servers").fetchone()[0], NOW+100)
         self.sample(130,"activating")
-        self.assertEqual([row["id"] for row in self.events(unread=True)], [service["id"]])
-
-    def test_both_open_alerts_follow_new_lead_after_stopped_restart(self):
-        self.sample(0, "failed")
-        self.watch(25)
-        self.watch(90)
-        initial = [row["id"] for row in self.events(unread=True)]
-        self.assertEqual(len(initial),2)
-        with store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_control SET enabled=0")
-            new = self.replace_coordinator(db,NOW+95)
-        self.restart()
-        self.watch(110)
-        # A paused workspace keeps the old incident records without waking the successor.
-        self.assertEqual([(row["id"],row["peer_id"]) for row in self.events(unread=True)],
-                         [(key,"coordinator") for key in initial])
-        with store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1")
-        self.watch(111)
-        self.watch(112)
-        alerts = self.events(unread=True)
-        self.assertEqual([(row["id"],row["peer_id"]) for row in alerts],[(key,new) for key in initial])
-        self.sample(113,"active")
-        self.assertFalse(self.events(unread=True))
+        self.assertIn("activating",self.status(130)["issue"])
+        self.assertEqual(self.status(130)["unhealthy_since"],NOW)

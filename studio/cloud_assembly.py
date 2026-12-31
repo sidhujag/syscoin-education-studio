@@ -34,7 +34,7 @@ def _sharing(service,db,row):
     data=store.compact(["access",namespace,
                         row["batch"] if row else "",ctl["version"],state])
     preview=hmac.new(cloud_vault._material(service.config.encryption),data.encode(),sha256).hexdigest()
-    return dict(state,can_change=available,can_edit_goal=bool(available and not ctl["enabled"]),
+    return dict(state,can_change=available,can_edit_goal=available,
                 preview=preview if available else "")
 
 

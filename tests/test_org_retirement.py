@@ -24,7 +24,9 @@ class Retirement(TestCase):
             new=store.member(db,successor)
             self.assertNotEqual(old["id"],new["id"])
             self.assertNotEqual(old["name"],new["name"])
-            self.assertEqual((new["role"],new["turns"],new["focus"]),(old["role"],0,""))
+            self.assertEqual((new["role"],new["parent_id"],new["sector"]),
+                             (old["role"],old["parent_id"],old["sector"]))
+            self.assertFalse(db.table_exists("org_minds"))
             self.assertFalse(store.member(db,"rpc",active=False)["active"])
             items=org_chat.history(db,f.now,"dm:rpc")["items"]
             self.assertEqual({item["body"] for item in items},{dm,answer})

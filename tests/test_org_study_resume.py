@@ -11,7 +11,6 @@ class ResumeStudy(TestCase):
         self.addCleanup(h.doCleanups)
         h.setUp()
         with store.database(h.path,write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1")  # archived state
             for table in ("org_study_offers","org_study_turns"):
                 self.assertFalse(db.table_exists(table))
             proposal=learning.with_control(db,h.now,dict(agents.DESIGN,artifact="activity"))

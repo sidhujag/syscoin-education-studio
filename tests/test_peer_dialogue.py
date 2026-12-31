@@ -16,7 +16,6 @@ class Workspace(TestCase):
         f = self.f = fixture.History()
         self.addCleanup(f.doCleanups)
         f.setUp()
-        f.update("UPDATE org_minds SET review_at=0")
         with store.database(f.path,write=True) as db:
             self.msg = store.event(db,f.now,"rpc","handoff","Release notes",PRIVATE,peer="engineering")
             self.room = org_chat.change(db,f.now,dict(action="create_group",title="Package review",
@@ -32,7 +31,7 @@ class Workspace(TestCase):
 
     def trash(self):
         with store.database(self.f.path,write=True) as db:
-            org_chat_cleanup._trash(db,self.f.now,"gone",[self.room],[self.post],{})
+            org_chat_cleanup._trash(db,self.f.now,"gone",[self.room],[self.post])
 
 
 class CoordinatorRead(Workspace):

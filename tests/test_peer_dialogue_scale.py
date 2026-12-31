@@ -74,7 +74,7 @@ class Scale(TestCase):
         f.bob.leave()
         self.assertTrue(any(r["id"]==pair_id and r["name"]=="Bob" for r in self.read(thread=pair)[0]["items"]))
         with f.team.db() as db:
-            org_chat_cleanup._trash(db,f.team.now,"selected-archive",[room],[group_id],{})
+            org_chat_cleanup._trash(db,f.team.now,"selected-archive",[room],[group_id])
         self.assertEqual(self.read(thread=group)[0]["items"],[])
         self.assertEqual(f.lead.work.conversations(thread=group)["items"],[])
         self.assertEqual(self.read(thread="group:9999999999999999999")[0]["items"],[])
@@ -112,7 +112,7 @@ class Scale(TestCase):
         with f.team.db() as db:
             closed = org_chat.change(db,f.team.now,dict(action="create_group",
                     title="Unrelated closed room",members=[a,b]))["group_id"]
-            org_chat_cleanup._trash(db,f.team.now,"unrelated-room", [closed],[],{})
+            org_chat_cleanup._trash(db,f.team.now,"unrelated-room", [closed],[])
             self.assertTrue(db.execute("SELECT 1 FROM org_agent_channels WHERE room=%s",(untouched,)).fetchone())
             self.assertTrue(db.execute("SELECT 1 FROM org_closed_chats WHERE id=%s",(closed,)).fetchone())
         after_nonempty,work = self.read()
@@ -314,7 +314,7 @@ class Scale(TestCase):
             self.assertFalse(index_exists(db,"org_chat_thread_keys"))
             db.execute("ROLLBACK TO legacy")
             db.execute("RELEASE legacy")
-            org_chat_cleanup._trash(db,f.team.now,"native-cutoff-archive",[room],[fresh],{})
+            org_chat_cleanup._trash(db,f.team.now,"native-cutoff-archive",[room],[fresh])
         for q in options:
             result,work=self.read(**q)
             self.assertEqual(result["items"],[])

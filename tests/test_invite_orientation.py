@@ -186,7 +186,7 @@ class Orientation(TestCase):
         self.assertEqual(self.status(other)["result"]["orientation"], dict(note=second))
         self.assertNotIn("direction", self.status(other)["result"])
         with t.db() as db:
-            self.assertFalse(store.settings(db)["enabled"])
+            self.assertNotIn("enabled",store.settings(db).keys())
             self.assertFalse(db.table_exists("org_turns"))
         t.service.swarm.org_api_request.assert_not_called()
 

@@ -916,7 +916,10 @@ class Decisions(TestCase):
         self.grant(delegate=delegate)
         self.workspace=seeded_roster.init(self,1800000000)
         self.studio = Studio(self.workspace, "engineering", clock=lambda: 1800000000)
-        self.studio.authorize(self.a, kinds=["relay"], hosted_peers=["coordinator"], expires=1800000060)
+        peer = Agent.create(self.root / "relay-coordinator", "Coordinator")
+        Studio(self.workspace,"coordinator",clock=lambda:1800000000).authorize(
+            peer,kinds=["relay"],peers=["engineering"],expires=1800000060)
+        self.studio.authorize(self.a, kinds=["relay"], peers=["coordinator"], expires=1800000060)
         self.a.connect(self.studio, reconcile=False)
         return {"coordinator": "Which example may I share?", "marketing": "Alternate contact."}
 

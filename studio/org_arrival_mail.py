@@ -118,8 +118,7 @@ def _contact_roster(db, *, actor=None, ids=None):
             AND id=ANY(%s::text[])""",(list(keys),)) if parent)
         source, where, args = ("org_members m"," AND m.id=ANY(%s::text[])",
                                (list(keys),))
-    roster={r["id"]:dict(r) for r in db.execute(f"""SELECT m.id,m.name,m.role,m.rank,m.sector,m.parent_id,
-        EXISTS(SELECT 1 FROM org_minds b WHERE b.id=m.id) AS mind
+    roster={r["id"]:dict(r) for r in db.execute(f"""SELECT m.id,m.name,m.role,m.rank,m.sector,m.parent_id
         FROM {source} WHERE m.active=1{where} ORDER BY m.ordinal""",args)}
     args=(list(roster),)
     readers={r[0] for r in db.execute("SELECT member_id FROM org_reading WHERE member_id=ANY(%s::text[])",args)}
@@ -149,7 +148,7 @@ def _contact_view(snapshot, actor):
             if row["parent_id"]==head and row["sector"]!="studio" and key not in (actor,parent):
                 contacts[key]="sector lead"
         for key,row in roster.items():
-            if row["parent_id"]==actor and row["mind"]:
+            if row["parent_id"]==actor:
                 contacts[key]="direct report"
     if parent:
         for key,row in roster.items():

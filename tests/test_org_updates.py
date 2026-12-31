@@ -107,7 +107,7 @@ class ChannelStateUpdates(TestCase):
             self.assertEqual(set(coord.recipients(db,p.now,event,placed)),remaining)
             self.assertEqual(set(coord.recipients(db,p.now,event,prior)),remaining)
 
-    def test_signed_dm_and_mention_do_not_lock_retired_scheduler_row(self):
+    def test_signed_dm_and_mention_do_not_rewrite_the_recipient_record(self):
         from concurrent.futures import ThreadPoolExecutor
         from tests.test_agent_chat import Channels
         f=Channels()
@@ -129,10 +129,10 @@ class ChannelStateUpdates(TestCase):
 
         with patch.object(cloud_updates,"publish") as publish, ThreadPoolExecutor(max_workers=1) as worker:
             with pool.connection() as held:
-                original=held.execute("SELECT xmin::text FROM org_minds WHERE id=%s FOR UPDATE",(bob,)).fetchone()[0]
+                original=held.execute("SELECT xmin::text FROM org_members WHERE id=%s FOR NO KEY UPDATE",(bob,)).fetchone()[0]
                 dm=worker.submit(committed,lambda:f.ada.post(bob,"Current signed DM.",operation="scheduler-free-dm",needs_reply=True)).result(timeout=10)
                 note=worker.submit(committed,lambda:f.ada.chat.post(view,"Current signed mention.",operation="scheduler-free-group",mentions=[bob])).result(timeout=10)
-                self.assertEqual(held.execute("SELECT xmin::text FROM org_minds WHERE id=%s",(bob,)).fetchone()[0],original)
+                self.assertEqual(held.execute("SELECT xmin::text FROM org_members WHERE id=%s",(bob,)).fetchone()[0],original)
             hints=[call.args[3] for call in publish.call_args_list]
             self.assertEqual(len(hints),2)
             self.assertTrue(all(h.get(bob)=="chat" and f.ids["Dan"] not in h for h in hints))
@@ -142,8 +142,7 @@ class ChannelStateUpdates(TestCase):
         self.assertEqual(f.dan.event_stamps(sorted(events)),{})
         with p.db() as db:
             self.assertFalse(db.table_exists("org_turns"))
-            self.assertFalse(db.execute("""SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema()
-                 AND table_name='org_minds' AND column_name='next_at'""").fetchone())
+            self.assertFalse(db.table_exists("org_minds"))
 
     def test_group_state_changes_refresh_only_current_members(self):
         self._state()
@@ -629,20 +628,21 @@ class Updates(TestCase):
         # sponsored, reading-only and retired members remain excluded.
         self.check("all", {self.c:"all","coordinator":"work"})
 
-    def test_explicit_sharing_is_independent_of_hosted_start_and_stop(self):
+    def test_explicit_sharing_notifies_for_messages_and_staffing_changes(self):
         with self.p.db() as db:
-            db.execute("UPDATE org_control SET enabled=1")
-        self.check("work")
-        with self.p.db() as db:
-            db.execute("UPDATE org_control SET enabled=0")
             self.message(db,self.b)
-        self.check("all", {self.b:"chat"})
+        self.check("chat", {self.b:"chat"})
         with self.p.db() as db:
             db.execute("UPDATE org_control SET staffing=0")
         self.check("work", {"coordinator":"work"})
         with self.p.db() as db:
-            db.execute("DELETE FROM org_shared_work")
-            db.execute("UPDATE org_control SET enabled=1")
+            db.execute("UPDATE org_control SET staffing=1")
+            self.message(db,self.b)
+        self.check("all", {self.b:"chat","coordinator":"work"})
+        self.p.share(False)
+        self.check("work")
+        with self.p.db() as db:
+            db.execute("UPDATE org_control SET staffing=0")
         self.check("work")
 
     def test_team_board_creation_task_and_role_change_preserve_the_circle(self):

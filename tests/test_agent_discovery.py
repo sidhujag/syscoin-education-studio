@@ -28,11 +28,14 @@ class Connected(TestCase):
         self.team=seeded_roster.init(self,NOW)
         self.now = NOW
         self.reader = Studio(self.team, "engineering", clock=lambda: self.now)
+        peer = Agent.create(self.h.root / "relay-coordinator", "Coordinator")
+        Studio(self.team, "coordinator", clock=lambda: self.now).authorize(
+            peer, kinds=["relay"], peers=["engineering"], expires=NOW+60)
         self.link()
 
     def link(self, kinds=("read", "relay")):
         self.reader.authorize(self.agent, kinds=kinds, expires=NOW + 60,
-                              hosted_peers=["coordinator"] if "relay" in kinds else [])
+                              peers=["coordinator"] if "relay" in kinds else [])
         self.agent.connect(self.reader, reconcile=False)
 
     def reopen(self):

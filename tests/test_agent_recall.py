@@ -573,7 +573,11 @@ class Recall(TestCase):
         f = test_agent_connector.Connector()
         self.addCleanup(f.doCleanups)
         f.setUp()
-        f.host.authorize(f.a, kinds=["relay"], hosted_peers=["protocol"], expires=f.now + 3600)
+        from studio.agent_connector import Studio
+        peer=Agent.create(f.root/"relay-protocol","Protocol")
+        Studio(f.workspace,"protocol",clock=lambda:f.now).authorize(
+            peer,kinds=["relay"],peers=["auxpow"],expires=f.now+3600)
+        f.host.authorize(f.a, kinds=["relay"], peers=["protocol"], expires=f.now + 3600)
         f.a.connect(f.host)
         self.complete("Saffron connected task.", agent=f.a, contacts={"protocol":"Any update?"})
         own = self.complete("Saffron private task.", agent=f.a, operation="operator-case")

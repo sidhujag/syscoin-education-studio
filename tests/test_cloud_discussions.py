@@ -170,7 +170,7 @@ class Discussion(TestCase):
             keys=["engineering","protocol","community"]
         def roster_versions():
             with store.database(self.path) as db:
-                return dict(db.execute("SELECT id,xmin::text FROM org_minds WHERE id=ANY(%s)",(keys,)))
+                return dict(db.execute("SELECT id,xmin::text FROM org_members WHERE id=ANY(%s)",(keys,)))
         original=roster_versions()
         fixed=self.owner_post("@Sam May I see the Sunday drafts?",long)
         self.assertEqual(pending(),[(short,"engineering")])
@@ -472,7 +472,7 @@ class Discussion(TestCase):
         reply=self.post("community","Second.",root)
         original=self.read(root=root)
         with store.database(self.path,write=True) as db:
-            org_chat_cleanup._trash(db,self.now,"receipt",[self.room],[root,reply],{})
+            org_chat_cleanup._trash(db,self.now,"receipt",[self.room],[root,reply])
             self.assertFalse(org_discussions.indexed(db,self.thread))
             self.assertFalse(Discussions(db,self.thread).visible([root,reply]))
             db.execute("SET CONSTRAINTS ALL IMMEDIATE")

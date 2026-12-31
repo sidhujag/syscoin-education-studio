@@ -35,7 +35,7 @@ def snapshot(swarm, now=None, *, owner=False):
     now = int(time.time() if now is None else now)
     app_revision = None
     with org_store.database(swarm.db_path) as db:
-        control = db.execute("SELECT enabled,version FROM org_control WHERE id=1").fetchone()
+        control = db.execute("SELECT version FROM org_control WHERE id=1").fetchone()
         pending = org_founder.pending(db)
         shared_event = _SHARED_EVENT
         members = _members(db, shared_event) if owner or not pending else []
@@ -94,7 +94,7 @@ def snapshot(swarm, now=None, *, owner=False):
                 FROM org_events e JOIN org_members m ON m.id=e.member_id
                 WHERE m.active=1 AND {shared_event}
                 ORDER BY e.id DESC LIMIT 24""")]
-    return dict(now=now, enabled=bool(control["enabled"]), version=control["version"],
+    return dict(now=now, version=control["version"],
                 **({"inbox":inbox, "owner_portrait":owner_portrait} if owner else {}),
                 **({"app_revision":app_revision} if app_revision is not None else {}),
                 **({"shared_work":sharing} if owner and has_outside else {}),

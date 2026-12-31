@@ -1,4 +1,4 @@
-"""Independent stores, real Studio transactions and a scripted ordinary hosted peer."""
+"""Independent stores and real Studio transactions under reciprocal grants."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -235,8 +235,14 @@ class Relay(TestCase):
     def test_contact_scope_expiry_and_no_implicit_hosted_fallback(self):
         with self.assertRaises(Unavailable):
             self.a.message("coordinator", "Not approved.")
-        with self.assertRaises(ValueError):
-            self.writer.authorize(self.a, kinds=["relay"], hosted_peers=["auxpow"], expires=NOW+600)
+        # The removed one-sided hosted route cannot be configured.
+        with self.assertRaises(TypeError):
+            self.writer.authorize(self.a, kinds=["relay"], hosted_peers=["coordinator"], expires=NOW+600)
+        self.writer.authorize(self.a, kinds=["relay"], peers=["auxpow","coordinator"], expires=NOW+100)
+        self.a.connect(self.writer)
+        self.assertEqual(set(self.a.contacts()), {"auxpow"})
+        with self.assertRaises(Unavailable):
+            self.a.message("coordinator", "No reciprocal agent.")
         self.a.message("auxpow", BRIEF, kind="task")
         self.now += 100
         self.assertEqual(self.a.sync()[0]["state"], "held")
@@ -389,8 +395,14 @@ class ContactProjectionScale(TestCase):
         self.manager_studio=Studio(self.path,"engineering",clock=lambda:NOW)
         self.staff_studio=Studio(self.path,"auxpow",clock=lambda:NOW)
         self.manager_peers=("coordinator","engineering-team","protocol")
-        self.manager_studio.authorize(self.manager,kinds=["relay"],hosted_peers=self.manager_peers,expires=NOW+1000)
-        self.staff_studio.authorize(self.staff,kinds=["relay"],hosted_peers=["protocol"],expires=NOW+1000)
+        self.manager_studio.authorize(self.manager,kinds=["relay"],peers=self.manager_peers,expires=NOW+1000)
+        self.staff_studio.authorize(self.staff,kinds=["relay"],peers=["protocol"],expires=NOW+1000)
+        self.peer_studios={}
+        for peer in self.manager_peers:
+            agent=Agent.create(self.root/peer,peer)
+            studio=Studio(self.path,peer,clock=lambda:NOW)
+            studio.authorize(agent,kinds=["relay"],peers=["engineering","auxpow"] if peer=="protocol" else ["engineering"],expires=NOW+1000)
+            self.peer_studios[peer]=(studio,agent)
         self.manager.connect(self.manager_studio,reconcile=False)
         self.staff.connect(self.staff_studio,reconcile=False)
 
@@ -464,23 +476,15 @@ class ContactProjectionScale(TestCase):
 
     def test_current_relay_contact_projection_scale(self):
         import json,os
-        from studio import org_brain,org_agent_relay
-        from studio.agent_relay import _HOST
+        from studio import org_agent_relay
 
-        # Compare all role/member relations before measuring the real reads.
-        # The old optional activity projection must not determine inclusion.
-        with org_store.database(self.path) as db:
-            for actor in ("coordinator","engineering","auxpow"):
-                who=org_store.member(db,actor)
-                full=org_brain._contacts(db,who)
-                light=org_brain._contacts(db,who,activity=False)
-                self.assertEqual({k:v["relation"] for k,v in full.items()},
-                                 {k:v["relation"] for k,v in light.items()})
-                for peer in full:
-                    self.assertTrue(org_agent_relay._contact(db,actor,peer))
-                self.assertFalse(org_agent_relay._contact(db,actor,"absent-manager"))
-        expected_manager={k:_HOST for k in self.manager_peers}
-        expected_staff={"protocol":_HOST}
+        # Only reciprocal peer grants authorize relay. Signed orientation
+        # separately checks reporting relationships against the active roster.
+        expected_manager={}
+        for peer,(studio,agent) in self.peer_studios.items():
+            binding=studio.session(agent.identity)
+            expected_manager[peer]=org_agent_relay._stamp(peer,binding.identity,binding.revision)
+        expected_staff={"protocol":expected_manager["protocol"]}
         samples=[]
         for n,added in [(0,0),(120,120),(1200,1080)]:
             if added:self.add_history(added)
@@ -494,10 +498,9 @@ class ContactProjectionScale(TestCase):
                 self.assertEqual([manager,staff],samples[0]["identity"])
             samples.append(dict(n=n,manager=m,staff=s,identity=[manager,staff]))
         print("RELAY_CONTACT_SCALE",json.dumps([{k:v for k,v in row.items() if k!="identity"} for row in samples]),flush=True)
-        # Explicit role ACL is unchanged. A staff member cannot use another
-        # sector's lead as a hosted destination, even when histories grow.
-        with self.assertRaises(ValueError):
-            self.staff_studio.authorize(self.staff,kinds=["relay"],hosted_peers=["marketing"],expires=NOW+1000)
+        # A one-sided selection cannot create another live contact, even
+        # when histories grow. Existing reciprocal permission stays usable.
+        self.staff_studio.authorize(self.staff,kinds=["relay"],peers=["protocol","marketing"],expires=NOW+1000)
         self.assertEqual(dict(self.staff_studio.session(self.staff.identity).peers),expected_staff)
         mode=os.environ.get("LANE","corrected")
         if mode=="baseline":

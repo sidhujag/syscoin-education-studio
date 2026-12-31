@@ -14,7 +14,6 @@ class ProjectVisibility(TestCase):
         self.f = f = historical.History()
         self.addCleanup(f.doCleanups)
         f.setUp()
-        f.update("UPDATE org_minds SET review_at=0")
 
     def assign(self, db, i, work=None):
         turn = dict(action="create", id=0, title=f"Course {i}", body=f"Check release {i}.",

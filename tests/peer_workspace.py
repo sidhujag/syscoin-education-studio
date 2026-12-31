@@ -145,7 +145,7 @@ class PeerWorkspace:
             ctl=org_store.settings(db)
             shared=org_shared_work.access(db)
             self.goal,self.epoch=shared["goal"],ctl["epoch"]
-            if self.goal!=goal or not shared["enabled"] or ctl["enabled"]:
+            if self.goal!=goal or not shared["enabled"]:
                 raise AssertionError("Use only the current independent shared-work approval.")
             if db.table_exists("org_turns"):
                 raise AssertionError("An independent fixture never uses a Studio model turn.")

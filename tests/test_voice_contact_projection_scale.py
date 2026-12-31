@@ -99,28 +99,24 @@ class ContactOrientation(TestCase):
             self.assertLessEqual(work,small+60)
             self.assertEqual([self.setup(shared) for shared in (True,False)],configurations)
 
-        # Keep the full contact packet for callers that actually consume activity.
-        # A roster-only legacy entry without a mind remains outside contacts.
+        # Membership and retirement are roster facts. No activity row is required.
         with self.p.db() as db:
-            for key,name,mind in (("orientation-current","Extra report",True),
-                                  ("orientation-legacy","Missing mind",False)):
+            for key,name in (("orientation-current","Extra report"),("orientation-retired","Former report")):
                 db.execute(org_roster._INSERT,(key,self.actor,"engineering","staff",name,
                     "Review","Global","Helpful","Build",self.p.now))
-                if mind:
-                    db.execute("INSERT INTO org_minds(id) VALUES(%s)",(key,))
+            db.execute("""UPDATE org_members SET active=0, retired_at=%s
+                WHERE id='orientation-retired'""",(self.p.now,))
+            self.assertFalse(db.table_exists("org_minds"))
             db.execute("DROP INDEX org_member_children")
         for private in (False,True):
             with store.database(self.p.path) as db:
                 who = store.member(db,self.actor)
                 contacts = org_brain._contacts(db,who)
-                full = contacts[self.report]
-                self.assertEqual(full["coached_at"],self.p.now-5000)
-                self.assertEqual(full["signal"],"progress")
-                self.assertEqual(full["relation"],"direct report")
-                self.assertIn("artifacts",full)
-                self.assertIn("pending",full)
-                self.assertIn("orientation-current",contacts)
-                self.assertNotIn("orientation-legacy",contacts)
+                self.assertEqual(contacts[self.report]["relation"],"direct report")
+                self.assertTrue({"pending","signal","artifacts","turns","coached_at","last_at"}
+                                .isdisjoint(contacts[self.report]))
+                self.assertEqual(contacts["orientation-current"]["relation"],"direct report")
+                self.assertNotIn("orientation-retired",contacts)
                 person = {}
                 org_directory.orient(db,who,person,private=private)
                 self.assertEqual(person["contacts"],[r["name"] for r in contacts.values()])

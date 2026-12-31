@@ -1,7 +1,7 @@
 """Signed supervision of shared resources by the current manager."""
 import json
 
-from . import org_fleet, org_peer_access, org_roster, org_store as store
+from . import org_peer_access, org_roster, org_store as store
 from .agent_store import digest, encode, identifier
 from .peer_participation import REVIEW_REASONS as _REASONS
 
@@ -10,7 +10,7 @@ def _fields(row, fields):
     return {k:row[k] for k in fields.split() if k in row}
 
 
-def _usage(compute,hosted):
+def _usage(compute):
     latest = {}
     for job in sorted(compute["jobs"], key=lambda r:r["id"], reverse=True):
         latest.setdefault((job["actor"],job["grant_id"]),job)
@@ -23,8 +23,6 @@ def _usage(compute,hosted):
             item["job"] = _fields(job,"id purpose state created started finished program_sha256")
         if alert:=grant.get("alert"):
             item["alert"] = _fields(alert,"issue since checked")
-        elif hosted and (pressure:=org_fleet._reading(item,"","")):
-            item["pressure"] = pressure
         yield item
 
 
@@ -53,10 +51,10 @@ def _view(db, actor, now, *, standing=False, deployment=None):
     grants = ()
     if (deployment is None or deployment) and org_peer_compute.installed(db):
         compute = org_peer_compute.overview(db,actor,now,deployment=_build(db,deployment))
-        grants = _usage(compute,store.settings(db)["enabled"])
+        grants = _usage(compute)
     recent = (_fields(r,"id actor name resource purpose summary at state allowed reference")
               for r in events if r["allowed"] and 0<=now-r["at"]<86400)
-    priority = sorted(grants,key=lambda r:bool(r.get("alert") or r.get("pressure")),reverse=True)
+    priority = sorted(grants,key=lambda r:bool(r.get("alert")),reverse=True)
     page, offered = {}, {}
     for kind, rows in (("event",recent),("grant",priority)):
         selected, seen = [], set()
@@ -78,7 +76,7 @@ def _view(db, actor, now, *, standing=False, deployment=None):
                     row.pop(key,None)
                 if "alert" in row:
                     row["alert"].pop("checked",None)
-                if not (row.get("job") or row.get("alert") or row.get("pressure")):
+                if not (row.get("job") or row.get("alert")):
                     continue
             selected.append(row)
             offered[f"{kind}:{row['id']}"] = digest([scope.grant,seat.grant,row])

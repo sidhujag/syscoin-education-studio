@@ -1885,26 +1885,20 @@ export function createApps(host){
           if(park.end){const limit=paneLimit();if(body.scrollTop!==limit)body.scrollTop=limit;}
           else revealInPane(notice,body);
         }
-        park.pending=body.scrollTop;park.layout=paneLayout();park.limit=paneLimit();park.reader.reset();
+        park.pending=body.scrollTop;park.layout=paneLayout();park.reader.reset();
       };
       const rememberScroll=()=>{
         if(!park)return;
-        // A boundary gesture is not a reading move, but an actual trip
-        // away and back still is. A responsive pane may also natively
-        // clamp or retain its exact end without any reader input.
-        let scroll=body.scrollTop;
-        const layout=paneLayout(),limit=paneLimit(),moved=park.reader.snapshot()===notice;
-        // Preserve the same owned boundary when the pane reflows. Native
-        // focus relocation may otherwise leave the held notice above its end.
-        if(layout!==park.layout&&scroll!==limit&&Math.abs(park.pending-park.limit)<=1&&park.reveal&&!park.moved&&!moved&&
-           document.activeElement===notice){
-          body.scrollTop=limit;scroll=body.scrollTop;park.reader.reset();
+        // Reflow can move the focused loading line even before the resize
+        // event. A reader who has not moved still owns that same line.
+        const scroll=body.scrollTop,layout=paneLayout(),moved=park.reader.snapshot()===notice;
+        if(layout!==park.layout&&park.reveal&&!park.moved&&!moved&&document.activeElement===notice){
+          placeProgress();
+          return;
         }
-        const boundary=layout!==park.layout&&Math.abs(scroll-limit)<=1&&
-          (park.pending>limit&&scroll<park.pending||Math.abs(park.pending-park.limit)<=1);
-        if(moved||scroll!==park.pending&&!boundary)park.reveal=false;
+        if(moved||scroll!==park.pending)park.reveal=false;
         if(!park.reveal&&(moved||scroll!==park.pending))park.scroll=scroll;
-        park.pending=scroll;park.layout=layout;park.limit=limit;
+        park.pending=scroll;park.layout=layout;
       };
       const restoreLoading=preservePending();
       progressInStatus(notice,"Loading…","Still loading results…",update=>{

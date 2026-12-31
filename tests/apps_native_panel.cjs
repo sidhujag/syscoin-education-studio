@@ -1619,9 +1619,11 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["clipped",
 });
 
 
-for(const [width,height,nextWidth,nextHeight,mode="stationary"] of [[1180,340,1180,500],
+for(const [width,height,nextWidth,nextHeight,mode="stationary",offset=0] of [[1180,340,1180,500],
+ [1180,340,1180,500,"stationary",32],[1152,352,1152,520,"stationary",44],
+ ...["raw before","wheel after","newer focus"].map(mode=>[1180,340,1180,500,mode,32]),
  ...[320,1180].flatMap(width=>["stationary","resize return","wheel before","wheel after","boundary after","raw before","raw after","raw after return","wheel after return","newer focus"].map(mode=>[width,340,568,300,mode]))])
-test("Pass28 Updates keyboard rotation "+mode+" at "+width+"x"+height+"→"+nextWidth+"x"+nextHeight,async t=>{
+test("Pass28 Updates keyboard rotation "+mode+(offset?" from above the end":"")+" at "+width+"x"+height+"→"+nextWidth+"x"+nextHeight,async t=>{
  const p=await mount(t,width,height);await p.evaluate(()=>{
    const card=(event,summary)=>({event,summary,name:"Planning",mode:"snapshot",author:"Finn",audience:"Studio"});
    fx.phase="failure";
@@ -1639,6 +1641,13 @@ test("Pass28 Updates keyboard rotation "+mode+" at "+width+"x"+height+"→"+next
  const filter=p.getByLabel("Filter shared updates"),pane=p.locator(".ap-scroll");await filter.fill("release");await retry.focus();
  await retry.evaluate(el=>el.scrollIntoView({block:"end",behavior:"instant"}));await pane.evaluate(el=>el.scrollTop=el.scrollHeight);
  const geometry=()=>pane.evaluate(updateMotionGeometry);
+ if(offset){
+   const box=await pane.boundingBox();
+   await p.mouse.move(box.x+box.width/2,box.y+box.height/2);
+   await p.mouse.wheel(0,-offset);
+   await p.waitForFunction(()=>{const el=document.querySelector(".ap-scroll");return el.scrollTop<el.scrollHeight-el.clientHeight-5;});
+   await settledUpdateVisible(retry);
+ }
  const before=await geometry();assert.ok(before.active.includes("ap-btn")&&before.hit&&before.top>=before.paneTop&&before.bottom<=before.paneBottom,JSON.stringify(before));
  await p.evaluate(()=>fx.phase="pending");await p.keyboard.press("Enter");await p.waitForFunction(()=>typeof fx.finish==="function");
  const pending=await geometry();assert.equal(pending.role,"status");
@@ -1671,7 +1680,7 @@ test("Pass28 Updates keyboard rotation "+mode+" at "+width+"x"+height+"→"+next
    assert.ok(await current.evaluate(el=>el===document.activeElement));
    if(["stationary","resize return","boundary after"].includes(mode)){
      assert.ok(after.visible,JSON.stringify(after));
-     if(mode==="boundary after")await settledUpdateVisible(current);
+     if(offset||mode==="boundary after")await settledUpdateVisible(current);
    }else{
      assert.equal(after.y,Math.min(chosen.y,after.max),JSON.stringify({chosen,after}));assert.deepEqual(reveals,[]);
    }

@@ -2275,3 +2275,132 @@ for(const width of [320,1180])for(const mode of ["same","changed","stamp","newer
  if(mode==="stamp"){assert.equal(after.focus,"ap-heading");assert.equal(after.scroll,0);assert.equal(after.audience,"To "+audience);}
  if(mode.startsWith("newer"))assert.equal(after.focus,"Expand app");
 });
+
+// A transient read failure remains a safe exit screen. After a new exact
+// catalog read succeeds, that screen must explain the current recovery;
+// it must never reopen the app or restore old controls by itself.
+for(const width of [320,1180])for(const mode of ["stationary","newer","repeated-failure","definite"])
+test("Apps overview recovery · actual accepted lookup "+width+" "+mode,async t=>{
+ const p=await mount(t,width,640);
+ await p.evaluate(()=>{
+   fx.app.view_stamp="fixture-view";
+   fx.hook=d=>d.action==="tools"?{items:[fx.tool,{...fx.tool,name:"build_checks",title:"Inspect other checks"}],next:null}:null;
+   fx.open();
+ });
+ await byName(p,"Check build status Inspect checks and available release windows.").waitFor();
+ const overview=await p.locator(".ap-description").elementHandle(),beforeCalls=await calls(p,"tools");
+ assert.equal(beforeCalls.length,1);
+ await p.evaluate(mode=>{
+   fx.hook=d=>{if(d.action==="catalog")throw Object.assign(Error(mode==="definite"?"This app is unavailable.":"Fictional transient failure"),{status:mode==="definite"?403:503});};
+   return fx.panel.refresh("temporary-failure");
+ },mode);
+ const browse=byName(p,"Browse apps"),notice=p.locator(".ap-content [role=status]");
+ await browse.waitFor();const oldBrowse=await browse.elementHandle(),oldNotice=await notice.elementHandle();
+ const failureText=mode==="definite"?"This app is unavailable.":"Couldn’t load this right now. Check your connection and try again.";
+ assert.equal(await notice.textContent(),failureText);assert.equal(await overview.evaluate(e=>e.isConnected),false);
+ await browse.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ assert.ok(await browse.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ if(mode==="newer")await byName(p,"Expand app").focus();
+ const before=await p.evaluate(()=>document.activeElement.getAttribute("aria-label")||document.activeElement.textContent);
+ const readsBefore=(await calls(p,"catalog")).length;
+ await p.evaluate(mode=>{
+   fx.hook=mode==="repeated-failure"?d=>{if(d.action==="catalog")throw Object.assign(Error("Still unavailable"),{status:503});}:null;
+   return fx.panel.refresh("second-current-read");
+ },mode);
+ assert.equal((await calls(p,"catalog")).length,readsBefore+1);
+ const actual=await p.evaluate(()=>({text:document.querySelector(".ap-content [role=status]")?.textContent,
+   focus:document.activeElement.getAttribute("aria-label")||document.activeElement.textContent,body:document.querySelector(".ap-content")?.innerText}));
+ console.log("APP_OVERVIEW_RECOVERY",JSON.stringify({width,mode,before,actual}));
+ const success=mode==="stationary"||mode==="newer";
+ assert.equal(actual.text,success?"App lookup is available again. Browse apps to reopen it.":failureText);
+ assert.equal(await overview.evaluate(e=>e.isConnected),false);
+ assert.equal(await p.locator(".ap-description").count(),0);
+ if(mode!=="repeated-failure"){
+   assert.ok(await oldBrowse.evaluate(e=>e.isConnected));assert.ok(await oldNotice.evaluate(e=>e.isConnected));
+   assert.equal(actual.focus,before);
+ }
+ if(mode==="newer")assert.equal(actual.focus,"Expand app");
+ assert.ok(await browse.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();
+   return elementPlacement(e)?.full&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+ }));
+ if(mode==="stationary"){
+   // Another successful check must not churn the settled status, and a
+   // later outage must still be represented truthfully on this exit view.
+   const settled=await notice.elementHandle();
+   await p.evaluate(()=>fx.panel.refresh("still-current"));
+   assert.ok(await settled.evaluate(e=>e.isConnected));
+   assert.equal(await notice.textContent(),"App lookup is available again. Browse apps to reopen it.");
+   await p.evaluate(()=>{
+     fx.hook=d=>{if(d.action==="catalog")throw Object.assign(Error("Next outage"),{status:503});};
+     return fx.panel.refresh("another-failure");
+   });
+   assert.equal(await notice.textContent(),failureText);
+   await p.evaluate(()=>{fx.hook=null;return fx.panel.refresh("another-recovery");});
+   assert.equal(await notice.textContent(),"App lookup is available again. Browse apps to reopen it.");
+   assert.equal((await calls(p,"catalog")).length,readsBefore+4);
+ }
+ assert.equal((await calls(p,"tools")).length,1);
+ for(const op of ["call","describe","preferences","share","vote","acknowledge"])assert.deepEqual(await calls(p,op),[]);
+});
+
+for(const [width,mode,dir,scale] of [[320,"same page","ltr",1],[1180,"later page","ltr",1],[320,"later page","rtl",2],[1180,"same page","rtl",2]])
+test("App operation picker retains selected exact identity in opened form · "+width+" "+mode+" "+dir+" "+scale+"x",async t=>{
+ const p=await mount(t,width,760);
+ await p.evaluate(({mode,dir})=>{
+   document.documentElement.dir=dir;
+   const first={...fx.tool,name:"status_a",title:"Check current status",description:"Read the current result.",
+     inputSchema:{type:"object",properties:{scope:{type:"string",title:"Scope"}}}};
+   const second={...first,name:"status_b"},ordinary={...first,name:"ordinary",title:"Ordinary view",description:"Read a separate result."};
+   const tools=[first,second,ordinary];
+   fx.hook=data=>{
+     if(data.action==="tools"){
+       if(data.query==="status_a")return {items:[first],next:null};
+       return mode==="later page"?(data.cursor?{items:[second],next:null}:{items:[first,ordinary],next:1}):{items:tools,next:null};
+     }
+     if(data.action==="describe")return {item:tools.find(tool=>tool.name===data.tool&&tool.version===data.version)};
+   };
+   fx.open();
+ },{mode,dir});
+ const panel=p.locator(".apps-host"),rows=panel.locator(".ap-list .ap-row"),form=panel.locator(".ap-form"),search=panel.getByLabel("Find an operation");
+ const ordinary=panel.getByRole("button",{name:"Ordinary view Read a separate result.",exact:true});
+ await ordinary.waitFor();
+ if(mode==="later page")await byName(p,"Show more").press("Enter");
+ await p.waitForFunction(()=>document.querySelectorAll(".ap-list .ap-row").length===3);
+ const keyRow=key=>panel.getByRole("button",{name:"Check current status Read the current result. "+key,exact:true});
+ const records=[];
+ for(const key of ["status_a","status_b"]){
+   const row=keyRow(key);await row.waitFor();await row.focus();await p.keyboard.press("Enter");
+   await panel.getByLabel("Scope",{exact:true}).waitFor();await form.waitFor();
+   if(scale===2)await form.evaluate((el,scale)=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+   const mark=form.locator(".ap-operation-key");
+   let glyphs=null;
+   if(await mark.count()){
+     await mark.scrollIntoViewIfNeeded();
+     glyphs=await mark.evaluate(async el=>{
+       const {elementPlacement}=await import("/ui.js"),clip=elementPlacement(el)?.clip,n=el.firstChild,range=new Range(),out=[];
+       for(let i=0;i<n.length;i++){
+         range.setStart(n,i);range.setEnd(n,i+1);const r=range.getBoundingClientRect();
+         out.push({c:n.data[i],positive:r.width>0&&r.height>0,full:r.left>=clip.left-.5&&r.right<=clip.right+.5&&r.top>=clip.top-.5&&r.bottom<=clip.bottom+.5,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))});
+       }
+       return out;
+     });
+   }
+   records.push({key,text:await form.innerText(),ax:await form.ariaSnapshot(),marker:await mark.count()?await mark.textContent():null,glyphs});
+   const field=panel.getByLabel("Scope",{exact:true});await field.focus();await field.scrollIntoViewIfNeeded();assert.ok(await field.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();return e===document.activeElement&&elementPlacement(e)?.full&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+   await byName(p,"Back").press("Enter");await row.waitFor();
+   assert.ok(await row.evaluate(e=>e===document.activeElement));
+ }
+ console.log("OPENED_OPERATION_IDENTITY",JSON.stringify({width,mode,dir,scale,records}));
+ assert.deepEqual(records.map(r=>r.marker),["status_a","status_b"]);
+ for(const r of records){assert.ok(r.ax.includes(r.key)&&r.glyphs?.length===r.key.length&&r.glyphs.every(g=>g.positive&&g.full&&g.hit),JSON.stringify(r));}
+ for(const row of [ordinary]){
+   await row.press("Enter");await panel.getByLabel("Scope",{exact:true}).waitFor();assert.equal(await form.locator(".ap-operation-key").count(),0);
+   await byName(p,"Back").press("Enter");await row.waitFor();assert.ok(await row.evaluate(e=>e===document.activeElement));
+ }
+ await search.fill("status_a");await search.press("Enter");
+ const only=panel.getByRole("button",{name:"Check current status Read the current result.",exact:true});await only.waitFor();assert.equal(await rows.count(),1);
+ await only.press("Enter");await panel.getByLabel("Scope",{exact:true}).waitFor();assert.equal(await form.locator(".ap-operation-key").count(),0);
+ assert.deepEqual((await calls(p,"describe")).map(d=>d.tool),["status_a","status_b","ordinary","status_a"]);
+ assert.equal((await calls(p,"call")).length,0);assert.equal((await calls(p,"preferences")).length,0);
+});

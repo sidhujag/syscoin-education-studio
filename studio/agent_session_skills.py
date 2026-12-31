@@ -5,8 +5,9 @@ This adapter never looks up Studio, hands a sandbox code, or runs its program.
 Only a pinned, tested private tool in the worker's own slot can run here.
 """
 import re
+from contextlib import closing
 
-from . import agent_tools as registry, agent_wasm as wasm
+from . import agent_tools as registry, agent_wasm as wasm, text_rules
 from .agent_store import digest, encode, text
 
 TOOL = "managed_skills"
@@ -39,7 +40,7 @@ def _inventory(db, actor, *, ids=None):
 
 
 def _topics(value):
-    return {t for t in re.findall(r"[^\W_]+", value.casefold()) if 2<=len(t)<=40}
+    return {t for t in re.findall(r"[^\W_]+", text_rules.canonical_casefold(value)) if 2<=len(t)<=40}
 
 
 def _entry(card, words):
@@ -120,29 +121,45 @@ def _caller(action, programmatic):
 
 def execute(db, actor, skills, action, *, request, objective, public=False, programmatic=False, secrets=()):
     """One callback, in the caller's write transaction. Return only a typed result."""
-    args = getattr(action,"arguments",None)
-    call = getattr(action,"call_id",None)
-    turn = getattr(action,"turn_id",None)
-    if (getattr(action,"type",None)!="function_call" or getattr(action,"status","completed")!="completed"
-            or getattr(action,"subagent_id",None) is not None
-            or getattr(action,"namespace",None) is not None or not _caller(action,programmatic)
-            or not all(type(value) is str and _ID.fullmatch(value) for value in (turn,call))
-            or type(args) is not dict or set(args)!={"value"} or not request
-            or not current(db,actor,skills,public=public)):
-        raise ValueError(_HELD)
-    item = next((s for s in skills if s["name"]==getattr(action,"name",None)),None)
-    if not item or not _safe(encode(item),secrets):
-        raise ValueError(_HELD)
-    value = args["value"]
-    raw = wasm.encode(value,item["contract"]["input"])
-    if not _safe(raw,secrets):
-        raise ValueError(_HELD)
-    from .agent_local import now
-    receipt = registry.execute(db,actor,item["id"],item["version"],value,objective=objective,
-                               request_id="session-tool:"+digest([request,call]),now=now())
-    if receipt["digest"]!=item["digest"]:
-        raise ValueError(_HELD)
-    answer = encode(dict(ok=receipt["ok"],value=receipt.get("value")))
-    if not _safe(answer,secrets):
-        raise ValueError(_HELD)
-    return text(answer,16384)
+    with closing(_execute_batch(db,actor,skills,(action,),request=request,objective=objective,
+                                public=public,programmatic=programmatic,secrets=secrets)) as results:
+        return next(results)
+
+
+def _execute_batch(db, actor, skills, actions, *, request, objective, public=False, programmatic=False, secrets=()):
+    """Private ordered callback batch, wholly consumed in the same writer."""
+    # The managed writer changes only immutable tool/cost receipts and
+    # callback outputs between these checks. Detached callers always
+    # revalidate, even if a receipt starts an implicit transaction.
+    repeatable=db.in_transaction is True
+    checked=False
+    for action in actions:
+        args = getattr(action,"arguments",None)
+        call = getattr(action,"call_id",None)
+        turn = getattr(action,"turn_id",None)
+        if (getattr(action,"type",None)!="function_call" or getattr(action,"status","completed")!="completed"
+                or getattr(action,"subagent_id",None) is not None
+                or getattr(action,"namespace",None) is not None or not _caller(action,programmatic)
+                or not all(type(value) is str and _ID.fullmatch(value) for value in (turn,call))
+                or type(args) is not dict or set(args)!={"value"} or not request):
+            raise ValueError(_HELD)
+        if not (checked and db.in_transaction is True):
+            if not current(db,actor,skills,public=public):
+                raise ValueError(_HELD)
+            checked=repeatable and db.in_transaction is True
+        item = next((s for s in skills if s["name"]==getattr(action,"name",None)),None)
+        if not item or not _safe(encode(item),secrets):
+            raise ValueError(_HELD)
+        value = args["value"]
+        raw = wasm.encode(value,item["contract"]["input"])
+        if not _safe(raw,secrets):
+            raise ValueError(_HELD)
+        from .agent_local import now
+        receipt = registry.execute(db,actor,item["id"],item["version"],value,objective=objective,
+                                   request_id="session-tool:"+digest([request,call]),now=now())
+        if receipt["digest"]!=item["digest"]:
+            raise ValueError(_HELD)
+        answer = encode(dict(ok=receipt["ok"],value=receipt.get("value")))
+        if not _safe(answer,secrets):
+            raise ValueError(_HELD)
+        yield text(answer,16384)

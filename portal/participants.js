@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft,guardChatActions} from "./chat.js";
-import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,memberMatcher,memberSearchText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace} from "./ui.js";
+import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,memberMatcher,memberSearchText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace,selectedChildRange} from "./ui.js";
 
 const paths={
   mention:"M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8",
@@ -149,7 +149,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   // gesture, pane, control or destination supersedes it.
   let wheel,landing,scrolling;
   const coast=()=>AbortSignal.timeout(500);
-  function scrollEnded(){scrolling=null;}
+  function scrollEnded(event){scrolling=null;mainHandoffScrollEnd(event);}
   // A page scroll can start over the masthead or directory as well as
   // the conversation, and move the page before resize and scroll arrive.
   function trackWheel(event){
@@ -236,6 +236,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
   let activeBox,boxScroll;
   function trackBox(event){
+    if(event?.type==="focusin")mainHandoffParked=null;
     boxScroll=scrollY;
     const field=document.activeElement;
     followsDraft(field);
@@ -271,7 +272,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   const sidebar=node("aside","ph-sidebar"),identity=node("div","ph-identity");
   const notice=status(),filter=node("label","ph-search"),input=node("input");
   const list=node("div","ph-list"),base=node("div","ph-main"),side=node("div","ph-side");
-  const space=node("div","ph-space"),directoryReader=watchDirectoryReader(list);
+  const space=node("div","ph-space");
+  let directoryReader;
   // A text-only public detail can itself overflow inside the outer panel.
   // WebKit needs an explicit keyboard stop for that otherwise inert reader.
   const infoReaders=new Map(),infoSize=new ResizeObserver(entries=>{
@@ -356,6 +358,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     main?.appChanged?.();detail?.appChanged?.();
   }
   let open;
+  const previewReaders=new WeakMap(),parkedPreviewFocus=new WeakSet();
   // One requested JPEG across both panes. It lives only in this view,
   // never in the draft, message cache or storage.
   function closePreview(message=""){
@@ -391,7 +394,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
   // On short screens the feed and its surrounding page can both scroll.
   // Follow the focused preview through reflow until the reader moves away.
-  function followPreview(toggle,feed,frame){
+  function followPreview(toggle,feed,frame,parked=false){
     const ports=[feed,feed.parentElement,document.scrollingElement];
     const reader=watchReaderScroll({events:root,scrollEvents:window,focused:()=>document.activeElement===toggle?toggle:null,
       position:()=>ports.reduce((n,p)=>n+p.scrollTop,0),
@@ -401,13 +404,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     function stop(){closed=true;resize.disconnect();reader.close();}
     function fit(){
       if(document.activeElement!==toggle)return stop();
-      if(closed||reader.snapshot())return;
+      if(closed||parked||reader.snapshot())return;
       const target=picture?.isConnected?picture:toggle;
       if(!elementPlacement(target)?.full)target.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
     }
     for(const el of [feed,toggle,frame])resize.observe(el);
     toggle.addEventListener("blur",stop,{once:true});
-    return {reset:reader.reset,moved:reader.snapshot,show(image){picture=image;fit();}};
+    return {reset(){parked=false;reader.reset();},moved:()=>parked||reader.snapshot(),show(image){picture=image;fit();}};
   }
   async function showPreview(view){
     const hide=open?.toggle===view.toggle;
@@ -457,8 +460,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           box,frame,note,alt,toggle,metadata,reader,controller:new AbortController()});
       },video?"still":"picture");
       const idle=[...toggle.childNodes];
+      // A revised reply count can replace the message row without changing
+      // this exact preview. The slot alone does not identify a new digest.
+      toggle.dataset.postAction=JSON.stringify(["preview",slot,preview,mime]);
       toggle.onfocus=()=>{
-        reader=followPreview(toggle,feed,frame);
+        reader=followPreview(toggle,feed,frame,parkedPreviewFocus.delete(toggle));
+        previewReaders.set(toggle,reader);
         if(open?.toggle===toggle)open.reader=reader;
       };
       toggle.setAttribute("aria-label",alt);toggle.setAttribute("aria-expanded","false");strip.append(toggle);
@@ -500,6 +507,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     compact.removeEventListener("change",layout);
     detailOnly.removeEventListener("change",handoffDetailFocus);
     root.removeEventListener("focusin",trackBox);
+    root.removeEventListener("scrollend",mainHandoffScrollEnd,true);mainHandoffParked=null;
+    mainHandoffMotion?.close();mainHandoffMotion=null;
     root.removeEventListener("scroll",taskAnchorMotion,true);
     root.removeEventListener("focusout",taskAnchorMotion,true);
     window.removeEventListener("scroll",trackBox);
@@ -508,7 +517,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     window.removeEventListener("resize",fitWorkspace);
     window.visualViewport?.removeEventListener("resize",fitField);
     activeBox=null;
-    watchComposers();mast.disconnect();directoryReader.close();infoSize.disconnect();infoReaders.clear();
+    watchComposers();mast.disconnect();directoryReader?.close();directoryReader=null;infoSize.disconnect();infoReaders.clear();
   }
   // On short screens the page can scroll independently of each pane.
   // Reveal a new destination, even when its opener was below the fold.
@@ -521,12 +530,36 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(reveal&&anchor&&document.activeElement===target&&!elementPlacement(anchor)?.full)
       anchor.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
   }
+  // A breakpoint can reflow the still-focused main pane before the media
+  // query callback. Only settled reading motion in the old wide layout
+  // releases the exact focus visit; a layout-clipped target has not opted out.
+  let mainHandoffParked=null,mainHandoffMotion=null;
+  function watchMainHandoff(){
+    const pane=()=>base.querySelector(":scope > .ph-panel > :is(.ph-feed,.ph-content)");
+    // Page and the current main reading pane share one vertical intent.
+    // Both may move in a chained native gesture; compare their sum.
+    return watchReaderScroll({events:document,scrollEvents:window,focused:()=>{
+      const active=document.activeElement;
+      return detail&&!side.hidden&&!base.hidden&&base.contains(active)?active:null;
+    },position:()=>scrollY+(pane()?.scrollTop||0),limit:()=>{
+      const port=pane();
+      return Math.max(0,document.scrollingElement.scrollHeight-innerHeight)+
+        (port?Math.max(0,port.scrollHeight-port.clientHeight):0);
+    }});
+  }
+  function mainHandoffScrollEnd(event){
+    if(!event.isTrusted||innerWidth<=1030||!detail||side.hidden||
+       event.target!==document&&!base.contains(event.target))return;
+    const active=document.activeElement;
+    mainHandoffParked=base.contains(active)&&!elementPlacement(active)?.full?active:null;
+  }
+  const revealMainHandoff=active=>mainHandoffMotion?.snapshot()!==active&&mainHandoffParked!==active;
   // The CSS-only detail breakpoint is separate from the compact drawer.
   // Hand over only focus in the exact main pane before that pane retires.
   function handoffDetailFocus(){
     const active=document.activeElement;
     if(detailOnly.matches&&!side.hidden&&detail&&base.contains(active))
-      focusNavigation(side.querySelector(".ph-heading h2"),!!elementPlacement(active)?.full);
+      focusNavigation(side.querySelector(".ph-heading h2"),revealMainHandoff(active));
   }
   function showMenu(open){
     menu=open;layout();
@@ -558,7 +591,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(!same){
       if(apps()?.leave(side)===false)return;
       if(detail)stack.push(detail);
-      else if(!compact.matches&&event?.detail===0&&list.contains(event.currentTarget))
+      else if(event?.detail===0&&list.contains(event.currentTarget))
         next.directoryReturn=event.currentTarget.dataset.anchor;
       detail=next;
     }
@@ -628,7 +661,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // an HTML hidden flag before the separate detail breakpoint callback.
     const priorMainFocus=document.activeElement;
     const retiringMain=compact.matches&&!menu&&!!detail&&base.contains(priorMainFocus);
-    const mainReveal=retiringMain&&elementPlacement(priorMainFocus)?.full;
+    const mainReveal=retiringMain&&revealMainHandoff(priorMainFocus);
     sidebar.hidden=compact.matches&&!menu;
     base.hidden=compact.matches&&(menu||!!detail);
     side.hidden=!detail||menu;
@@ -1006,8 +1039,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       restoreHeading();watchInfoReaders();
       return;
     }
-    const anchors=captureTaskAnchor(previousContent,type==="task"&&focusedRow&&activeBefore.matches(".ph-member")?activeBefore:null,
-      [...content.children],offset,revealRow);
+    const anchors=captureTaskAnchor(previousContent,focusedRow&&(type==="task"&&activeBefore.matches(".ph-member")||
+      type==="person"&&activeBefore.matches(".ph-task"))?activeBefore:null,[...content.children],offset,revealRow);
     el.replaceChildren(head,content);
     if(nextPager)el.append(nextPager);
     content.scrollTop=offset||0;
@@ -1081,7 +1114,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const entry={el,id,thread,type:"chat",update,sync,stopResume,appChanged(){snapshot=appRevision=null;update();}};
     const write=composer(entry);
     entry.watch=fields=>{write.watch(fields);fields.set(note,fitPendingFeed);};
-    let snapshot,appRevision,retryEarlier=false,headerVersion,position,serial=0,items=[],before,loading,people={},labels,displayFormat,drawn=new Map();
+    let snapshot,appRevision,retryEarlier=false,headerVersion,position,serial=0,items=[],before,loading,people={},labels,displayFormat,drawn=new Map(),memberScope;
     feed.tabIndex=0;feed.setAttribute("aria-label",thread?"Thread messages":"Channel messages");
     const memberCount=()=>1+entry.room.members.length+entry.room.people.length;
     function identifyHeading(header){
@@ -1140,13 +1173,19 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const active=document.activeElement;
       const row=feed.contains(active)&&active.closest("article[data-message]");
       if(!row)return;
-      const key=active.dataset.postAction,reveal=key&&elementPlacement(active)?.full;
+      const key=active.dataset.postAction,parked=previewReaders.get(active)?.moved();
+      const reveal=key&&!parked&&elementPlacement(active)?.full;
       return ()=>{
-        if(active.isConnected||document.activeElement!==document.body)return;
+        if(document.activeElement!==document.body)return;
         const post=key&&Array.from(feed.children).find(el=>el.dataset.message===row.dataset.message);
         const next=post&&Array.from(post.querySelectorAll("[data-post-action]")).find(el=>el.dataset.postAction===key);
-        if(next)restoreRowFocus(next,reveal,feed);
-        else feed.focus({preventScroll:true});
+        if(next){
+          // Moving a retained preview can blur it even though it is connected
+          // again. Continue only the same exact action's keyboard visit.
+          if(parked)parkedPreviewFocus.add(next);
+          restoreRowFocus(next,reveal,feed);
+          parkedPreviewFocus.delete(next);
+        }else if(!active.isConnected)feed.focus({preventScroll:true});
       };
     }
     function postRow(item,original,shortTime){
@@ -1176,7 +1215,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         const n=item.discussion?.count||0;
         const caption=target!==item.id?"View thread":n?(n===1?"1 reply":n+" replies"):"";
         const action=postButton("ph-reply",caption,open,target,"reply");
-        action.title=n?"View thread · "+caption:"Reply to "+label;
+        // The exact thread root distinguishes otherwise identical
+        // controls, without exposing additional message content.
+        action.title=(n?target===item.id?"View thread · "+caption:"View thread":"Reply to "+label)+" · Message #"+target;
         action.setAttribute("aria-label",action.title);
         (caption?text:meta).append(action);
       }
@@ -1202,6 +1243,21 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }
       if(header===prior)return;
       const active=document.activeElement,owned=prior.contains(active),reveal=owned&&elementPlacement(active)?.full;
+      // A current reader can select the exact channel title while the
+      // surrounding roster changes. Keep only that connected text; controls
+      // still come from the new authorized header.
+      const title=prior.querySelector("h2"),nextTitle=header.querySelector("h2");
+      const selection=document.getSelection();
+      if(room&&document.hasFocus()&&[base,title,document.body].includes(active)&&selection?.rangeCount===1&&!selection.isCollapsed&&
+         title.contains(selection.anchorNode)&&title.contains(selection.focusNode)&&title.textContent===nextTitle.textContent&&
+         title.getAttribute("aria-label")===nextTitle.getAttribute("aria-label")){
+        identifyHeading(prior);
+        prior.firstElementChild.replaceWith(header.firstElementChild);
+        prior.querySelector(".ph-people")?.remove();
+        prior.append(header.querySelector(".ph-people"));
+        if(active===title&&reveal)focusNavigation(title);
+        return;
+      }
       prior.replaceWith(header);
       if(owned&&document.activeElement===document.body){
         const selector=active.matches(".ph-mobile")?".ph-mobile":room&&active.matches(".ph-people")?".ph-people":"h2";
@@ -1309,6 +1365,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const dayLabel=new Intl.DateTimeFormat([], {weekday:"short",month:"short",day:"numeric",year:"numeric"});
       const format=shortTime.key(),formatChanged=displayFormat!==format;
       displayFormat=format;
+      const [selected]=selectedChildRange(feed,row=>row.matches("article[data-message]"));
+      const selectedBody=selected?.querySelector(":scope > .ph-message > .ph-body");
+      const selection=document.getSelection();
+      const reading=selectedBody&&selectedBody.contains(selection.anchorNode)&&selectedBody.contains(selection.focusNode)?selectedBody:null;
       function keep(key,version,create){
         const prior=drawn.get(key);
         const cell=prior?.version===version?prior:{version,row:create()};
@@ -1329,7 +1389,22 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         const {app_card,...message}=post;
         const version=JSON.stringify([message,apps()?!!app_card:app_card?.summary,original,name(post.member_id),!!member(post.member_id),
           post.reply&&name(post.reply.member_id)]);
-        keep(post.id,version,()=>postRow(post,original,shortTime));
+        keep(post.id,version,()=>{
+          const fresh=postRow(post,original,shortTime);
+          if(reading&&selected===drawn.get(post.id)?.row&&selected.className===fresh.className&&
+             !post.held&&!app_card&&!previews(post).length){
+            const body=fresh.querySelector(":scope > .ph-message > .ph-body");
+            // Keep the selected plain text connected; all surrounding author,
+            // quote and discussion actions belong to the current projection.
+            if(body?.isEqualNode(reading)){
+              const text=reading.parentElement;
+              updateRows(text,[...body.parentElement.children].map(child=>child===body?reading:child));
+              updateRows(selected,[fresh.firstChild,text]);
+              return selected;
+            }
+          }
+          return fresh;
+        });
         const row=next.get(post.id).row;
         if(formatChanged&&drawn.get(post.id)?.row===row)time(post.created_at,shortTime,row.querySelector(".ph-meta>time"));
         paintPortrait(row.firstChild,portrait(post.member_id,entry.room));
@@ -1372,15 +1447,31 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
     function readError(unavailable,...content){
       const interrupted=position,reveal=followPendingFeed(feed);
+      const pager=unavailable&&drawn.get("older")?.row;
+      const owned=pager&&document.activeElement===pager&&el.getClientRects().length;
       if(unavailable)reset();
       note.replaceChildren(...content);
       interrupted?.reveal(note);
+      // A refused earlier page retires its actual pager. Keep that keyboard
+      // stop in the empty named message reader, without revealing a new
+      // position or taking focus from a later workspace choice.
+      if(owned&&!pager.isConnected&&[pager,document.body].includes(document.activeElement))
+        focusNavigation(feed,false);
       if(reveal&&document.activeElement===feed)fitPendingFeed();
     }
     function update(){
       const current=channel(id);
       apps()?.composer(write.box,appTarget);
-      if((loading&&loading.revision!==current.revision)||
+      // A former channel member can still author eligible history while
+      // globally active. A roster withdrawal can hide their older posts
+      // and descendants without changing this room's membership revision.
+      const lost=memberScope&&memberScope!==directoryMembers&&[...memberScope.keys()].some(m=>!member(m));
+      const recheck=lost&&(loading||entry.room&&(thread||items.some(post=>
+        memberScope.has(post.member_id)&&!member(post.member_id)||post.reply||post.discussion)));
+      memberScope=directoryMembers;
+      // A branch's unpaged ancestry and counts cannot be safely pruned by
+      // its current author alone. Reauthorize the latest page before reuse.
+      if(recheck||(loading&&loading.revision!==current.revision)||
          (entry.room&&(entry.room.revision!==current.revision||entry.room.members.some(m=>!member(m)))))reset(true);
       // People depends on the main room even while a nested member
       // hides it. Recheck only a missing roster, never hidden history.
@@ -1925,6 +2016,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(!session()){clear();return;}
     const serial=++readNumber,visit=epoch;
     if(!space.isConnected){
+      // Clear ends the old directory reader lifetime. Re-arm the same
+      // passive list only for this new mounted workspace.
+      directoryReader=watchDirectoryReader(list);
       // A retry may already own the neutral status. Do not detach it.
       if(!notice.isConnected)root.append(notice);
       root.append(space,viewport);
@@ -1932,6 +2026,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       compact.addEventListener("change",layout);
       detailOnly.addEventListener("change",handoffDetailFocus);
       root.addEventListener("focusin",trackBox);
+      root.addEventListener("scrollend",mainHandoffScrollEnd,{capture:true,passive:true});
+      mainHandoffMotion=watchMainHandoff();
       root.addEventListener("scroll",taskAnchorMotion,{capture:true,passive:true});
       root.addEventListener("focusout",taskAnchorMotion,true);
       window.addEventListener("scroll",trackBox);
@@ -1964,7 +2060,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         // space from the panes and can clip a previously visible control.
         const active=document.activeElement;
         retryPane=[sidebar,side,base].find(pane=>pane.contains(active));
-        const reveal=retryPane&&elementPlacement(active)?.full;
+        const reveal=retryPane&&elementPlacement(active)?.full&&
+          !(list.contains(active)&&directoryReader.moved(active));
         notice.replaceChildren("Couldn’t update your workspace. ",button("ph-inline","Try again",()=>refresh()));
         if(reveal&&!elementPlacement(active)?.full)active.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
       }

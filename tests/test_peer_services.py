@@ -981,6 +981,91 @@ class CurrentServiceScope(TestCase):
         self.assertEqual(f.menu(1)["services"],[])
         f.transport.assert_not_called()
 
+    def test_owner_service_approval_reuses_limits_for_current_placements(self):
+        from studio import org_arrivals, sdk
+        from tests.independent_fixtures import place
+        from tests.native_pg_metrics import trace_statements
+        from tests.native_signed_checks import assert_read_only
+        from tests.test_peer_placement import PROFILE
+
+        f=self.case()
+        w=f.w
+        names=[f"Fictional service reader {i:02d}" for i in range(30)]
+        clients=[]
+        for name in names:
+            with w.db(write=True) as db:
+                token=org_arrivals.invite(db,w.now,batch=w.batch)
+            client=sdk.Client.create(w.root/name,w.transport)
+            self.assertEqual(client.join(token,dict(PROFILE,name=name,role="Review release notes"))["state"],"submitted")
+            clients.append(client)
+        review=w.founder.work.placements()
+        refs={p["name"]:p["application"] for p in review["packet"]["applications"]}
+        plan=current(review["packet"])
+        sectors=("engineering","marketing","community")
+        for i,name in enumerate(names):
+            sector=sectors[i%3]
+            plan[name]=place(refs[name],refs[sector.title()+" lead"],sector,role="Review release notes")
+        receipt=w.founder.work.place(review,dict(placements=list(plan.values())),operation="approval-scale")
+        self.assertEqual(receipt["placed"],len(names))
+        ids=[c.status()["member"] for c in clients]
+
+        # Keep real service settlement/hold authority and an unrelated category.
+        f.call(f.request)
+        with w.db(write=True) as db:
+            event,=org_peer_resources.overview(db,f.parent,w.now)["events"]
+            org_peer_resources.restrict(db,f.parent,w.now,event["id"],"approval-scale-hold","Check the original receipt.")
+            db.execute("INSERT INTO org_peer_limits VALUES(%s,'knowledge',1,4,0)",(ids[0],))
+            db.execute("INSERT INTO org_reading(member_id) VALUES(%s)",(ids[1],))
+        self.assertEqual(clients[-1].leave()["state"],"left")
+
+        def check(placed,limit_reads,*,whole=False):
+            # The direct writer path remains the exact original read oracle.
+            def approval(db):
+                return org_peer_services.approval(db,w.now,f.deployment)
+            with w.db(write=True) as db:
+                self.assertFalse(db.repeatable_snapshot)
+                with trace_statements() as direct:
+                    expected=approval(db)
+                assert_read_only(direct)
+                self.assertEqual(sum("WHERE actor=%s AND resource=%s" in q for q in direct),placed)
+                if whole:
+                    board=cloud_learning.view(db,w.now,deployment=f.deployment)
+            with w.db() as db:
+                self.assertTrue(db.repeatable_snapshot)
+                with trace_statements() as sql:
+                    actual=approval(db)
+                assert_read_only(sql)
+                self.assertEqual(actual,expected)
+                self.assertEqual(sum("SELECT * FROM org_peer_limits" in q for q in sql),limit_reads)
+                if whole:
+                    self.assertEqual(cloud_learning.view(db,w.now,deployment=f.deployment),board)
+                    self.assertEqual(board["service_members"],[member for member,seat in actual[1] if seat])
+                    grant,=board["grants"]
+                    self.assertEqual(grant["status"],"paused")
+                return actual
+
+        approval=check(35,1,whole=True)
+        seats=dict(approval[1])
+        self.assertEqual(len(seats),35)
+        self.assertIsNone(seats[f.actor])
+        self.assertIsNone(seats[ids[1]])
+        self.assertNotIn(ids[-1],seats)
+        self.assertTrue(seats[ids[0]])
+        with w.db(write=True) as db:
+            org_peer_resources.restrict(db,None,w.now,event["id"],"approval-scale-restore","Approved again.",restore=True)
+        self.assertTrue(dict(check(35,1)[1])[f.actor])
+        f.share(False)
+        self.assertIsNone(check(0,0))
+        f.share(True)
+        # Retain the previous optional-table default, without schema repair.
+        with w.db(write=True) as db:
+            db.execute("DROP TABLE org_peer_limits")
+        missing=dict(check(0,0)[1])
+        self.assertTrue(missing[f.actor])
+        self.assertIsNone(missing[ids[1]])
+        self.assertNotIn(ids[-1],missing)
+        f.transport.assert_not_called()
+
     def test_current_authority_is_bounded_without_changing_the_full_placement_stamp(self):
         self._scope()
 

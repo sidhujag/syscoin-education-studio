@@ -123,8 +123,10 @@ class Standing(TestCase):
         def model(route,prompt,**kw):
             self.assertEqual(route,B)
             self.assertIsNone(kw["schema"])
-            # The last step offers neither another operation nor a route change.
-            self.assertEqual({t["name"] for t in kw["functions"]}, {"request_input", "stop_goal"})
+            # The last step offers no further operation on this goal or route change.
+            # A separate local reminder uses the existing standing approval.
+            self.assertEqual({t["name"] for t in kw["functions"]},
+                             {"request_input", "stop_goal", "schedule_reminder"})
             return self.response("answer","Within the allowance.")
         self.provider.side_effect=model
         self.assertEqual(self.a.run(goal=smaller)["text"],"Within the allowance.")

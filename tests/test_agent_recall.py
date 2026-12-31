@@ -512,7 +512,10 @@ class Recall(TestCase):
         self.assertEqual(len(page["items"]), 2)
         self.assertFalse({table for table, _ in reads} - {
             "person","memories","goals","originated","selected","checkpoints","agent_tools",
-            "agent_tool_versions","sqlite_master","agent_model_runs"})
+            "agent_tool_versions","sqlite_master","agent_model_runs","json_each"})
+        # The only virtual-table fields used to expand actual committed local
+        # effects from the already permitted own-context JSON.
+        self.assertEqual({column.lower() for table,column in reads if table=="json_each"},{"key","value"})
         # The original committed model text is a named personal source too.
         # Only its identity, ownership/eligibility, text and own-context JSON
         # projection may be read, never grants, cost, diagnostics or receipt data.

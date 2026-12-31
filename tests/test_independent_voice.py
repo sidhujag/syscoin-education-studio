@@ -159,6 +159,8 @@ class IndependentVoice(TestCase):
     def admitted(self):
         self.consent(True)
         visit=self.account()
+        from tests.meet_fixtures import choose_join
+        choose_join(self.service, visit)
         voice.reserve(self.service,ACTOR,visit.ticket,room=visit.room,expiry=visit.end,invitation=visit)
         cloud_meet._name(self.service,visit)
         cloud_meet._bot(self.service,visit.ticket,"bot_synthetic")
@@ -443,6 +445,9 @@ class IndependentVoice(TestCase):
         self.consent(True)
         changed=replace(visit,address="other@example.invalid")
         self.assertFalse(poll(changed))
+        self.assertFalse(poll(visit))
+        from tests.meet_fixtures import choose_join
+        choose_join(self.service,visit)
         self.assertEqual(poll(visit),{ACTOR:visit})
         with self.assertRaises(store.Conflict):
             voice.reserve(self.service,ACTOR,visit.ticket,room=visit.room,invitation=changed)

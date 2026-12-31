@@ -99,9 +99,11 @@ class Calendar(TestCase):
         first = f.messages()
         with t.db(write=True) as db:
             ctx = owner(t.service, db, t.now)
-            change = tools(ctx)["attend"]
-            args = dict(member=tags.ACTOR, reference=first["meet"]["reference"], intent="leave")
-            visit = change.handler(ctx, args).data["meet"]
+            self.assertNotIn("attend", tools(ctx))
+            result = org_attendance.request(db, tags.ACTOR, t.now, first["meet"]["reference"], "leave")
+            self.assertTrue(result["accepted"])
+            visit = tools(ctx)["attendance"].handler(ctx, {"member": tags.ACTOR}).data["items"][0]
+            visit = {k:v for k,v in visit.items() if k not in ("member","name")}
         self.assertEqual(visit["state"], "staying out")
         with patch.object(t.service.swarm, "org_calendar", side_effect=AssertionError("Older page")):
             past = f.messages(page="&before=42")
@@ -135,97 +137,97 @@ class Attendance(TestCase):
         f.setUp()
         return f
 
-    def test_portal_and_app_take_the_same_steps_in_separate_workspaces(self):
-        runs = []
-        for direct in (True, False):
-            f = self.fixture()
-            f.join()
-            receipts = []
-            for action in ("rejoin", "leave", "join"):
-                current = f.view()
-                if direct:
-                    receipt = f.action(action)
-                else:
-                    with f.db(True) as db:
-                        c = owner(f.service, db, f.f.now)
-                        offered = tools(c)
-                        view, = offered["attendance"].handler(c, {"member": f.actor}).data["items"]
-                        self.assertEqual(view["reference"], current["reference"])
-                        self.assertIn(action, view["actions"])
-                        request = dict(member=view["member"], reference=view["reference"], intent=action)
-                        self.assertTrue(offered["attend"].write)
-                        receipt = offered["attend"].handler(c, request).data["meet"]
-                f.f.restart()
-                self.assertEqual(receipt, f.view())
-                receipts.append(receipt)
-            self.assertEqual(len(f.f.rows("SELECT ticket FROM org_calls")), 1)
-            runs.append([{k:v for k,v in receipt.items() if k != 'reference'} for receipt in receipts])
-        self.assertEqual(*runs)
+    def actor(self,f,db,now=None):
+        row=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",(f.actor,)).fetchone()
+        return replace(owner(f.service,db,f.f.now if now is None else now),actor=f.actor,row=row)
+
+    def test_owner_reads_actor_decisions_after_restart_but_cannot_change_them(self):
+        f=self.fixture()
+        f.join()
+        for action in ("rejoin","leave","join"):
+            current=f.view()
+            with f.db(True) as db:
+                c=self.actor(f,db)
+                owner_c=owner(f.service,db,f.f.now)
+                self.assertNotIn("attend",tools(owner_c))
+                self.assertTrue(tools(c)["attend"].write)
+                result=tools(c)["attend"].handler(c,dict(reference=current["reference"],intent=action))
+                self.assertTrue(result.data["accepted"])
+            expected=f.view()
+            f.f.restart()
+            self.assertEqual(f.view(),expected)
+            with f.db() as db:
+                c=owner(f.service,db,f.f.now)
+                item,=tools(c)["attendance"].handler(c,{"member":f.actor}).data["items"]
+                self.assertNotIn("actions",item)
+                self.assertEqual(item["reference"],expected["reference"])
+        self.assertEqual(len(f.f.rows("SELECT ticket FROM org_calls")),1)
 
     def test_old_visit_wrong_member_and_guest_cannot_act(self):
-        f = self.fixture()
-        ref = f.view()["reference"]
-        request = dict(member=f.actor, reference=ref, intent="leave")
+        f=self.fixture()
+        ref=f.view()["reference"]
         with f.db(True) as db:
-            c = owner(f.service, db, f.f.now)
-            action = tools(c)["attend"].handler
-            guest = replace(c, actor="human-guest")
+            c=self.actor(f,db)
+            action=tools(c)["attend"].handler
+            self.assertNotIn("attend",tools(owner(f.service,db,f.f.now)))
             with self.assertRaises(PermissionError):
-                action(guest, request)
+                action(replace(c,actor="human-guest"),dict(reference=ref,intent="leave"))
             with self.assertRaises(store.Conflict):
-                action(c, dict(request, member=f.peer))
-            action(c, request)
+                action(c,dict(reference=org_attendance.view(db,f.peer,f.f.now)["reference"],intent="leave"))
+            self.assertTrue(action(c,dict(reference=ref,intent="leave")).data["accepted"])
         f.f.restart()
         with f.db(True) as db:
-            c = owner(f.service, db, f.f.now)
-            for intent in ("leave", "join"):
+            c=self.actor(f,db)
+            for intent in ("leave","join"):
                 with self.assertRaises(store.Conflict):
-                    action(c, dict(request, intent=intent))
-        self.assertEqual(f.view()["state"], "staying out")
+                    tools(c)["attend"].handler(c,dict(reference=ref,intent=intent))
+        self.assertEqual(f.view()["state"],"staying out")
 
     def test_stale_invitation_can_leave_but_never_enter_or_outlive_its_expiry(self):
-        f = self.fixture()
-        request = dict(member=f.actor, reference=f.view()["reference"])
+        f=self.fixture()
+        ref=f.view()["reference"]
         with f.db(True) as db:
-            c = owner(f.service, db, f.f.now + org_attendance.FRESH)
-            action = tools(c)["attend"].handler
+            c=self.actor(f,db,f.f.now+org_attendance.FRESH)
+            action=tools(c)["attend"].handler
             with self.assertRaises(store.Conflict):
-                action(c, dict(request, intent="join"))
-            self.assertIsNone(action(c, dict(request, intent="leave")).data["meet"])
-            current = org_attendance.view(db, f.actor, f.f.now)
-            expired = replace(c, now=current["ends"])
+                action(c,dict(reference=ref,intent="join"))
+            self.assertTrue(action(c,dict(reference=ref,intent="leave")).data["accepted"])
+            current=org_attendance.view(db,f.actor,f.f.now)
             with self.assertRaises(store.Conflict):
-                action(expired, dict(request, reference=current["reference"], intent="leave"))
+                action(replace(c,now=current["ends"]),dict(reference=current["reference"],intent="leave"))
 
-    def test_common_dispatch_accepts_private_owner_arguments_only(self):
+    def test_common_dispatch_accepts_only_actors_exact_own_arguments(self):
         from studio import app_mcp
-        f = self.fixture()
-        before = f.view()
+        f=self.fixture()
+        before=f.view()
         with f.db(True) as db:
-            c = owner(f.service, db, f.f.now)
-            offered = Offered.current(app_meet.APP, c)
-            version = offered.tools["attend"].describe()["version"]
-            args = dict(member=f.actor, reference=before["reference"], intent="leave")
-            request = dict(request_id=c.request_id, tool="attend", arguments=args, version=version)
-            with self.assertRaises(app_mcp.Rejected):
-                offered.execute(dict(request, arguments=dict(args, owner=True)), None)
-            self.assertEqual(Offered.current(app_meet.APP, replace(c, actor="human-guest")), None)
-            actual = offered.execute(request, None)
-            self.assertEqual(actual.data["meet"]["state"], "staying out")
+            c=self.actor(f,db)
+            offered=Offered.current(app_meet.APP,c)
+            version=offered.tools["attend"].describe()["version"]
+            args=dict(reference=before["reference"],intent="leave")
+            request=dict(request_id=c.request_id,tool="attend",arguments=args,version=version)
+            for extra in (dict(owner=True),dict(member=f.peer)):
+                with self.assertRaises(app_mcp.Rejected):
+                    offered.execute(dict(request,arguments=dict(args,**extra)),None)
+            self.assertEqual(Offered.current(app_meet.APP,replace(c,actor="human-guest")),None)
+            self.assertNotIn("attend",Offered.current(app_meet.APP,owner(f.service,db,f.f.now)).tools)
+            self.assertTrue(offered.execute(request,None).data["accepted"])
+            self.assertEqual(org_attendance.view(db,f.actor,f.f.now)["state"],"staying out")
 
     def test_reject_partial_name_and_rollback_uncommitted_intent(self):
-        f = self.fixture()
-        before = f.view()
-        with self.assertRaisesRegex(RuntimeError, "rollback"), f.db(True) as db:
-            c = owner(f.service, db, f.f.now)
-            partial = store.member(db, f.actor)["name"][:-1]
+        f=self.fixture()
+        before=f.view()
+        with self.assertRaisesRegex(RuntimeError,"rollback"), f.db(True) as db:
+            c=owner(f.service,db,f.f.now)
+            partial=store.member(db,f.actor)["name"][:-1]
             with self.assertRaises(ValueError):
-                tools(c)["attendance"].handler(c, {"member": partial})
-            stamp = app_meet.changes(c)
-            tools(c)["attend"].handler(c, dict(member=f.actor, reference=before["reference"], intent="leave"))
-            self.assertNotEqual(stamp, app_meet.changes(c))
+                tools(c)["attendance"].handler(c,{"member":partial})
+            stamp=app_meet.changes(c)
+            own=self.actor(f,db)
+            self.assertTrue(tools(own)["attend"].handler(own,dict(reference=before["reference"],intent="leave")).data["accepted"])
+            self.assertNotEqual(stamp,app_meet.changes(c))
             raise RuntimeError("rollback")
-        self.assertEqual(f.view(), before)
+        self.assertEqual(f.view(),before)
 
 
 class Voice(TestCase):
@@ -241,15 +243,15 @@ class Voice(TestCase):
             with t.db() as db:
                 row = db.execute("SELECT * FROM org_arrivals WHERE state='placed'").fetchone()
                 c = replace(owner(f.service, db, t.now), actor=row["member"], row=row)
-                self.assertEqual(list(tools(c)), ["voice_status"])
+                self.assertEqual("attend" in tools(c), expected[1])
+                self.assertIn("voice_status",tools(c))
                 self.assertFalse(tools(replace(c, row=dict(row, sponsor="hosted"))))
                 self.assertFalse(tools(replace(c, row=dict(row, state="left"))))
                 read = tools(c)["voice_status"]
                 self.assertEqual(read.handler(c, {}).data, dict(enabled=expected[0], meet=expected[1]))
                 with self.assertRaises(PermissionError):
                     read.handler(replace(c, actor="another"), {})
-                with self.assertRaises(PermissionError):
-                    tools(owner(f.service, db, t.now))["attend"].handler(c, {})
+                self.assertNotIn("attend",tools(owner(f.service,db,t.now)))
 
     def test_withdrawal_removes_join_without_impairing_departure(self):
         f = independent.IndependentVoice()
@@ -262,9 +264,9 @@ class Voice(TestCase):
             c = owner(f.service, db, t.now)
             offered = tools(c)
             item, = offered["attendance"].handler(c, {}).data["items"]
-            self.assertNotIn("join", item["actions"])
-            request = dict(member=visit.actor, reference=item["reference"], intent="join")
-            with self.assertRaises(ValueError):
-                offered["attend"].handler(c, request)
-            reply = offered["attend"].handler(c, dict(request, intent="leave"))
-            self.assertNotIn("join", reply.data["meet"]["actions"])
+            self.assertNotIn("actions",item)
+            self.assertNotIn("attend",offered)
+            row=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",(visit.actor,)).fetchone()
+            own=replace(c,actor=visit.actor,row=row)
+            self.assertNotIn("attend",tools(own))
+            self.assertFalse(org_attendance.allowed(db,visit.ticket,t.now))

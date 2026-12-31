@@ -39,13 +39,15 @@ class Calendar(TestCase):
         f=t.f
         actor=t.actor
         f.swarm.org_calendar=self.linked_calendar
+        t.sync()
+        t.action("join",actor)
         invite=t.sync()[actor]
         ticket=invite.ticket
         cloud_voice.reserve(t.service,actor,ticket,room=invite.room,expiry=invite.end,invitation=invite)
         cloud_voice.preflight(t.service,ticket,address=invite.address,admitted=not opening)
         if not opening:
             cloud_voice.mark_live(t.service,ticket,"test")
-        # Owner explicitly withdraws attendance; no auto model interpretation.
+        # The actor explicitly withdraws attendance; no owner override.
         t.action("leave")
         if reversal:
             t.action("join")
@@ -83,7 +85,7 @@ class Calendar(TestCase):
     def test_opening_leave_survives_mail_rotation_and_reverification(self):
         self.active_mail_change("rotate",opening=True)
 
-    def test_mail_rotation_cannot_undo_a_newer_owner_rejoin(self):
+    def test_mail_rotation_cannot_undo_a_newer_actor_rejoin(self):
         self.active_mail_change("rotate",reversal=True)
 
     def test_private_call_and_status_use_same_member_and_fresh_snapshot(self):

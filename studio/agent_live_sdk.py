@@ -1764,7 +1764,8 @@ class _Relay:
             await asyncio.sleep(1)
             if not await self._local_current():
                 return
-            if refresh is not None and self._direct_tail:
+            if refresh is not None and (self._direct_tail or (
+                    not getattr(self.grant,"media",None) and getattr(self.grant,"self_status",None))):
                 refresh.set()
 
     def _current(self,check=None,*args):
@@ -1813,7 +1814,7 @@ class _Relay:
             # The ordinary visit check can finish a direct input without
             # polling for history or opening the optional memory channel.
             watchdogs=[asyncio.create_task(self._watch(self._local_authority,deadline,refresh))]
-            updates=self._context_updates(refresh,self._resume_direct)
+            updates=self._context_updates(refresh,self._refresh_local)
         else:
             watchdogs=[asyncio.create_task(self._watch(self._local_authority,deadline)),
                        asyncio.create_task(self._watch(self._remote_authority,deadline,refresh))]
@@ -1932,10 +1933,13 @@ class _Relay:
                 return
             raw=raw[len(part.encode()):]
 
-    async def refresh_context(self):
+    async def _refresh_local(self):
         await self._resume_direct()
         with contextlib.suppress(ValueError,OSError,TypeError,KeyError):
             await self._refresh_self()
+
+    async def refresh_context(self):
+        await self._refresh_local()
         tail,self._context_tail=self._context_tail,None
         if not self._can_deliver() or not hasattr(self.grant,"live_context"):
             return

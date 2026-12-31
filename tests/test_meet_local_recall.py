@@ -105,6 +105,58 @@ class Recall(TestCase):
             agent_inference.revoke(db,self.agent.actor,ROUTE)
         self.assertFalse(self.grant.local_recall_allowed())
 
+    def test_meet_without_memory_refreshes_own_current_work(self):
+        import time
+        self.agent.memory(enabled=False)
+        _,names=agent_live_sdk._profile(self.grant,packet(),True)
+        self.assertNotIn("local_recall",names)
+        frames=[]
+        async def run():
+            changed=asyncio.Event()
+            async def send(event):
+                frames.append(event)
+                changed.set()
+            relay=agent_live_sdk._Relay(self.grant,NS(send=send),None,names,"fixture")
+            await relay._refresh_self()
+            first=len(frames)
+            task=asyncio.create_task(relay.authorized())
+            async def expect_status(expected,prior):
+                try:
+                    async with asyncio.timeout(3):
+                        while len("".join(item["content"] for item in frames[prior:]).encode())<len(expected.encode()):
+                            changed.clear()
+                            await changed.wait()
+                except TimeoutError:
+                    self.fail("Current own activity did not refresh without private memory.")
+                actual=frames[prior:]
+                self.assertTrue(actual)
+                self.assertEqual({item["type"] for item in actual},{"session.thinking.append"})
+                self.assertTrue(all(0<len(item["content"].encode())<=client_live.HINT_BYTES for item in actual))
+                self.assertEqual("".join(item["content"] for item in actual),expected)
+                return len(frames)
+            try:
+                goal=self.agent.goal("Finish the separate current workshop task.")
+                with self.agent.store(write=True) as db:
+                    db.execute("UPDATE goals SET lease='other-process',deadline=? WHERE id=?",
+                               (int(time.time())+300,goal))
+                working=self.grant.self_status()
+                self.assertIn('"status":"working"',working)
+                self.assertIn("Finish the separate current workshop task.",working)
+                second=await expect_status(working,first)
+                with self.agent.store(write=True) as db:
+                    db.execute("UPDATE goals SET state='completed',lease='',deadline=0 WHERE id=?",(goal,))
+                idle=self.grant.self_status()
+                self.assertIn('"status":"idle"',idle)
+                self.assertNotIn("Finish the separate current workshop task.",idle)
+                await expect_status(idle,second)
+            finally:
+                task.cancel()
+                await asyncio.gather(task,return_exceptions=True)
+        asyncio.run(run())
+        self.assertNotIn(NOTE,str(frames))
+        self.assertFalse(self.proofs)
+        self.grant.observer_current.assert_not_called()
+
     def exercise(self):
         provider,room=[],[]
         async def run():

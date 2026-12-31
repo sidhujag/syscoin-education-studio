@@ -7654,7 +7654,8 @@ test("Private call activity · a lost start reply clears on receipt and permits 
   Object.assign(member,{working:true,live:[{label:"On a call",call_ref:(await admitted.promise).call_ref}]});
   Object.assign(peer,{working:true,live:[{label:"In Meet"}]});
   await p.clock.fastForward(5200);await row.filter({hasText:"On a call"}).waitFor({state:"attached"});
-  release.resolve();await p.waitForSelector("#call:enabled",{state:"attached"});
+  release.resolve();await p.waitForSelector("#call:not([hidden]):enabled",{state:"attached"});
+  assert.equal(posts.filter(r=>r.op==="voice"&&r.body.action==="end").length,1);
   assert.equal(await row.textContent(),"Activity unknown");
   assert.equal(await p.textContent("#working"),"1");
   await p.locator("#call").press("Enter");await p.waitForFunction(()=>audioTrace.requests===2);

@@ -1114,7 +1114,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const entry={el,id,thread,type:"chat",update,sync,stopResume,appChanged(){snapshot=appRevision=null;update();}};
     const write=composer(entry);
     entry.watch=fields=>{write.watch(fields);fields.set(note,fitPendingFeed);};
-    let snapshot,appRevision,retryEarlier=false,headerVersion,position,serial=0,items=[],before,loading,people={},labels,displayFormat,drawn=new Map();
+    let snapshot,appRevision,retryEarlier=false,headerVersion,position,serial=0,items=[],before,loading,people={},labels,displayFormat,drawn=new Map(),memberScope;
     feed.tabIndex=0;feed.setAttribute("aria-label",thread?"Thread messages":"Channel messages");
     const memberCount=()=>1+entry.room.members.length+entry.room.people.length;
     function identifyHeading(header){
@@ -1462,7 +1462,16 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     function update(){
       const current=channel(id);
       apps()?.composer(write.box,appTarget);
-      if((loading&&loading.revision!==current.revision)||
+      // A former channel member can still author eligible history while
+      // globally active. A roster withdrawal can hide their older posts
+      // and descendants without changing this room's membership revision.
+      const lost=memberScope&&memberScope!==directoryMembers&&[...memberScope.keys()].some(m=>!member(m));
+      const recheck=lost&&(loading||entry.room&&(thread||items.some(post=>
+        memberScope.has(post.member_id)&&!member(post.member_id)||post.reply||post.discussion)));
+      memberScope=directoryMembers;
+      // A branch's unpaged ancestry and counts cannot be safely pruned by
+      // its current author alone. Reauthorize the latest page before reuse.
+      if(recheck||(loading&&loading.revision!==current.revision)||
          (entry.room&&(entry.room.revision!==current.revision||entry.room.members.some(m=>!member(m)))))reset(true);
       // People depends on the main room even while a nested member
       // hides it. Recheck only a missing roster, never hidden history.

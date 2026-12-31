@@ -11,7 +11,7 @@ test("Shared tabs readable "+[width,scale,dir].join(" "),async t=>{
   const shelf=threadFiles({root,api:async(op,body,q)=>{const category=new URLSearchParams(q).get("category");reads.push([op,body,category]);return {items:[],before:0,thread:"dm:eng",category};},name:()=>"Fictional reader",jump:()=>{throw Error("Unexpected jump");}});await shelf.open("dm:eng");
   const es=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));es.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
  },{scale,dir});
- const tabs=p.getByRole("tablist",{name:"Conversation attachments"}),names=["Media","Files","Links"];assert.deepEqual(await tabs.getByRole("tab").allTextContents(),names);
+ const tabs=p.getByRole("tablist",{name:"Conversation attachments"}),names=["Media","Links"];assert.deepEqual(await tabs.getByRole("tab").allTextContents(),names);
  for(let i=0;i<names.length;i++){
   const tab=tabs.getByRole("tab",{name:names[i],exact:true});if(!i)await tab.focus();else await p.keyboard.press(dir==="rtl"?"ArrowLeft":"ArrowRight");
   assert.equal(await tab.getAttribute("aria-selected"),"true");assert.ok(await tab.evaluate(e=>e===document.activeElement));await p.getByRole("tabpanel").getByText("No "+names[i].toLowerCase()+" yet.").waitFor();
@@ -23,7 +23,7 @@ test("Shared tabs readable "+[width,scale,dir].join(" "),async t=>{
     out.push({label:b.textContent,natural,width:r.width,lines:lines.size,positive:rs.length,full:rs.every(g=>g.left>=r.left-.5&&g.right<=r.right+.5&&g.top>=r.top-.5&&g.bottom<=r.bottom+.5&&g.left>=0&&g.right<=innerWidth&&b.contains(document.elementFromPoint(g.left+g.width/2,g.top+g.height/2)))});
    }return {width:box.width,buttons:out};
   });assert.ok(geometry.buttons.every(b=>b.positive>0&&b.full&&(b.natural>geometry.width+.5||b.lines===1)),JSON.stringify(geometry));
-  if(scale===1)assert.ok(geometry.buttons.every(b=>Math.abs(b.width-geometry.width/3)<.5),JSON.stringify(geometry));
+  if(scale===1)assert.ok(geometry.buttons.every(b=>Math.abs(b.width-geometry.width/names.length)<.5),JSON.stringify(geometry));
  }
  assert.deepEqual(await p.evaluate(()=>reads),names.map(n=>["thread_files",null,n.toLowerCase()]));assert.deepEqual(unexpected,[]);
 });

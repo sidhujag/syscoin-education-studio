@@ -108,7 +108,6 @@ async function fixture(t){
   f.api=async(op,body,query,_,signal)=>{
     calls.push({op,body,query,signal});
     if(op==="thread_files")return f.read(query,signal);
-    if(op==="briefing")return f.work(query);
     if(op==="media")return f.media?f.media(body):{data:"YWJj"};
     throw Error("Unexpected action "+op);
   };
@@ -128,7 +127,7 @@ async function fixture(t){
 test("Explicit filter reads, sparse cursor pages, original message and keyboard navigation",async t=>{
   const f=await fixture(t),thread="pair:red:blue";
   const pages=[page([],"media",75,thread),page([item(55,{media:[file("a")]})],"media",0,thread),
-    page([],"media",75,thread),page([],"files",0,thread)];
+    page([],"media",75,thread),page([],"links",0,thread)];
   f.read=()=>pages.shift();
   assert.equal(f.calls.length,0);
   await f.shelf.open(thread);await f.shelf.open(thread);
@@ -141,7 +140,7 @@ test("Explicit filter reads, sparse cursor pages, original message and keyboard 
   await tick();
   assert.equal(f.all(".shelf-tab")[1]["aria-selected"],"true");
   assert(f.all(".shelf-tab")[1].focused);
-  assert.deepEqual(f.calls.map(x=>x.query),["media","media&before=75","media","files"]
+  assert.deepEqual(f.calls.map(x=>x.query),["media","media&before=75","media","links"]
     .map(s=>"&member=pair%3Ared%3Ablue&category="+s));
 });
 
@@ -211,33 +210,20 @@ test("Replaced chat fences old metadata and cancels remaining media chunks",asyn
   assert.equal(f.saved.length+f.blobs.size,0);
 });
 
-test("Work opens only by explicit request, verifies message and revision before download",async t=>{
-  const f=await fixture(t),work={id:3,title:"Notes <img>",version:2};
-  f.read=()=>page([]);await f.open();
-  f.read=()=>page([item(42,{work})],"files");await f.tab("files");
-  const details=f.find(".shelf-work");
-  assert.equal(f.calls.length,2);assert.equal(f.find("img"),undefined);
-  for(const mismatch of [{message_id:41},{work:{...work,id:4}},{work:{...work,version:1}},{work:{...work,title:"old"}}]){
-    f.work=()=>({message_id:mismatch.message_id||42,work:{...(mismatch.work||work),body:"withheld body"}});
-    await details.toggle(true);assert.doesNotMatch(details.textContent,/withheld/);
-    assert(!f.find(".shelf-save"));await details.toggle(false);
+test("Shared provides only the two categories with retrievable chat content",async t=>{
+  const f=await fixture(t);
+  f.read=q=>page([],new URLSearchParams(q).get("category"));
+  await f.open();
+  const tabs=f.all(".shelf-tab");
+  assert.deepEqual(tabs.map(el=>[el.dataset.category,el.textContent]),[["media","Media"],["links","Links"]]);
+  for(const [index,key,next] of [[0,"End",1],[1,"Home",0],[0,"ArrowLeft",1],[1,"ArrowRight",0]]){
+    let prevented=false;
+    tabs[index].onkeydown({key,preventDefault(){prevented=true;}});await tick();
+    assert(prevented);assert.equal(document.activeElement,tabs[next]);
+    assert.equal(tabs[next]["aria-selected"],"true");assert.equal(tabs[index]["aria-selected"],"false");
   }
-  f.work=query=>{assert.equal(query,"&item=update:42");return {message_id:42,work:{...work,body:"Approved <i>\nText"}};};
-  await details.toggle(true);assert.equal(f.find("i"),undefined);await f.find(".shelf-save").click();
-  assert.ok(f.measured.has(f.find(".shelf-document")));
-  const reader=f.find(".shelf-document");
-  for(const key of ["Home","End"]){
-    for(const flags of [{keyCode:229},{isComposing:true},{altKey:true},{ctrlKey:true},{metaKey:true},{shiftKey:true},{defaultPrevented:true}]){
-      reader.onkeydown({key,...flags,preventDefault(){assert.fail(`Reader intercepted ${key} ${JSON.stringify(flags)}`);}});
-    }
-  }
-  assert.equal(f.saved[0][0],"work-3-v2.txt");assert.equal(await f.saved[0][1].text(),"Approved <i>\nText");
-  await details.toggle(false);assert.equal(f.blobs.size,0);assert.equal(f.measured.size,0);
-  const pending=Promise.withResolvers();
-  f.work=()=>pending.promise;
-  const read=details.toggle(true);await details.toggle(false);
-  pending.resolve({message_id:42,work:{...work,body:"late text"}});await read;
-  assert.doesNotMatch(details.textContent,/late text/);
+  assert.deepEqual(f.calls.map(x=>new URLSearchParams(x.query).get("category")),["media","links","media","links","media"]);
+  assert(f.calls.every(x=>x.op==="thread_files"));
 });
 
 test("Only HTTP links without credentials, never load external previews",async t=>{
@@ -256,7 +242,7 @@ test("Only HTTP links without credentials, never load external previews",async t
 test("Wrong receipts, loops, unavailable items and unsupported media stay out",async t=>{
   const f=await fixture(t),photo=item(64,{media:[file("photo")]});
   f.read=()=>page([photo]);await f.open();
-  for(const invalid of [page([photo],"media",0,"dm:wrong"),page([photo],"files"),page([photo],"media",66),page([photo,photo])]){
+  for(const invalid of [page([photo],"media",0,"dm:wrong"),page([photo],"links"),page([photo],"media",66),page([photo,photo])]){
     f.read=()=>invalid;await f.shelf.refresh();
     assert(!f.find("article"));assert(!f.find(".shelf-retry").hidden);
   }

@@ -70002,3 +70002,254 @@ test("Inbox · newer sibling clears above a held message · "+driver,async t=>{
   }
   assert.ok(!reads.includes("messages"));
 });
+
+for(const [width,height,scale,dir] of [[320,480,1,"ltr"],[1180,600,1,"rtl"],[320,240,3,"rtl"],[568,220,3,"ltr"]])
+test("Pass154 Shared passive category focus and selected ink "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,posts,reads,tab}=await passiveHandoutIndex(t,width,"empty",{height,rasterScreenshot:true});
+ const tabs=p.locator("#side-shared .shelf-tabs [role=tab]");
+ await p.emulateMedia({forcedColors:"active",colorScheme:"light"});
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ if(scale>1)await p.locator("#side-shared").evaluate((root,scale)=>{const nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*scale+"px","important");},scale);
+ const {rasterChange}=require("./support/static_raster.cjs"),records=[];
+ for(const category of ["media","files","links"]){
+   const key=category==="media"?(dir==="rtl"?"ArrowRight":"ArrowLeft"):(dir==="rtl"?"ArrowLeft":"ArrowRight");
+   await p.keyboard.press(key);
+   const active=p.locator("#side-shared [role=tab][data-category='"+category+"']");
+   await p.waitForFunction(c=>document.activeElement?.dataset.category===c&&document.activeElement.getAttribute("aria-selected")==="true",category);
+   await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+   await p.clock.runFor(100);
+   const state=await active.evaluate(async e=>{const {rect:r,clip}= (await import("/ui.js")).elementPlacement(e),s=getComputedStyle(e),range=document.createRange();range.selectNodeContents(e);return {label:e.textContent,focus:e.matches(":focus-visible"),full:r.left>=clip.left-.5&&r.right<=clip.right+.5&&r.top>=clip.top-.5&&r.bottom<=clip.bottom+.5,hit:e.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2)),glyphs:[...range.getClientRects()].every(q=>q.left>=Math.max(r.left,clip.left)-.5&&q.right<=Math.min(r.right,clip.right)+.5&&q.top>=Math.max(r.top,clip.top)-.5&&q.bottom<=Math.min(r.bottom,clip.bottom)+.5),outline:[s.outlineStyle,s.outlineWidth,s.outlineOffset],decoration:s.textDecorationLine,rect:r.toJSON(),clip,horizontal:document.documentElement.scrollWidth-innerWidth};});
+   const painted=await controlPixels(p);
+   await active.evaluate(e=>e.style.setProperty("outline","none","important"));
+   const noRing=await controlPixels(p);
+   await active.evaluate(e=>{e.style.removeProperty("outline");e.style.setProperty("text-decoration","none","important");});
+   const noMarker=await controlPixels(p);
+   await active.evaluate(e=>e.style.removeProperty("text-decoration"));
+   const region={left:Math.floor(state.rect.left)-6,top:Math.floor(state.rect.top)-6,right:Math.ceil(state.rect.right)+6,bottom:Math.ceil(state.rect.bottom)+6};
+   const ring=await rasterChange(p,painted,noRing,region),marker=await rasterChange(p,painted,noMarker,region);
+   const bottomRegion={left:Math.ceil(state.rect.left+8),right:Math.floor(state.rect.right-8),top:Math.floor(state.rect.bottom-5),bottom:Math.ceil(state.rect.bottom+6)};
+   const bottomRing=await rasterChange(p,painted,noRing,bottomRegion);
+   records.push({category,state,ring,marker,bottomRing});
+ }
+ console.log("PASS154_SHELF_INK",JSON.stringify({width,height,scale,dir,records}));
+ assert.ok(records.every(({state:s,ring,marker,bottomRing})=>bottomRing.insideChanged>3&&bottomRing.insideMaxRGB>2&&s.focus&&s.full&&s.hit&&s.glyphs&&s.horizontal===0&&s.decoration.includes("underline")&&ring.sameSize&&ring.insideChanged>3&&ring.insideMaxRGB>2&&marker.sameSize&&marker.insideChanged>3&&marker.insideMaxRGB>2),JSON.stringify(records));
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);
+});
+
+for(const width of [320,1180])test("Knowledge pending and temporary refusal keep exact hidden selected reference "+width,async t=>{
+ const {p,item,handlers,posts}=await libraryDesk(t,width);await p.setViewportSize({width,height:640});
+ const title="Matching fictional reference",first={...item,key:"note:71",kind:"note",title,summary:"Identical summary.",scope:"Studio",task_key:"",source:"",body:"First fictional body."},second={...first,key:"note:72",body:"Second fictional body."};
+ const rows=[first,second],requests=[],a=Promise.withResolvers(),b=Promise.withResolvers(),startedA=Promise.withResolvers(),startedB=Promise.withResolvers();
+ t.after(()=>{a.resolve({status:503,error:"Fixture closed"});b.resolve({status:503,error:"Fixture closed"});});
+ handlers.knowledge=(_m,_b,_j,q)=>{
+  if(!q.has("item"))return {items:rows,before:"",total:2,disputed:0};
+  const key=q.get("item");requests.push(key);
+  if(requests.length===1){startedA.resolve();return a.promise;}
+  if(requests.length===2){startedB.resolve();return b.promise;}
+  if(requests.length===3)return {item:second};
+  return {status:404,error:"Fictional record no longer available"};
+ };
+ await p.click("#top-knowledge");const firstCard=p.locator('[data-item="note:71"]'),secondCard=p.locator('[data-item="note:72"]'),back=p.locator("#knowledge-back"),detail=p.locator("#knowledge-detail");
+ await secondCard.waitFor();assert.ok((await firstCard.innerText()).includes(first.key));assert.ok((await secondCard.innerText()).includes(second.key));
+ async function observe(phase){
+  const sourceVisible=await p.locator("#knowledge .kb-browser").isVisible(),context=detail.locator(".kb-pending-context"),visible=await context.isVisible();
+  const text=await detail.innerText(),marker=visible?await context.textContent():"",ax=visible?await context.ariaSnapshot():"";
+  const glyphs=visible?await context.evaluate(e=>{const r=new Range(),w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n;const glyph=[];while(n=w.nextNode())for(const m of n.data.matchAll(/\S/gu)){r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);const q=r.getBoundingClientRect();glyph.push(q.width>0&&q.height>0&&e.contains(document.elementFromPoint(q.x+q.width/2,q.y+q.height/2)));}return glyph.length>0&&glyph.every(Boolean);}):null;
+  return {phase,sourceVisible,visible,text,marker,ax,glyphs};
+ }
+ await firstCard.press("Enter");await startedA.promise;const pendingA=await observe("pending first");
+ await back.press("Enter");assert.ok(await firstCard.evaluate(e=>e===document.activeElement));await secondCard.press("Enter");await startedB.promise;const pendingB=await observe("pending second");
+ a.resolve({status:503,error:"Fictional old refused read"});await p.clock.runFor(32);
+ const afterOld=await observe("obsolete refusal");assert.doesNotMatch(afterOld.text,/old refused|note:71/);
+ b.resolve({status:503,error:"Fictional temporary refusal"});const retry=detail.getByRole("button",{name:"Try again",exact:true});await retry.waitFor();const refused=await observe("temporary refusal");
+ await retry.press("Enter");await detail.getByText(second.body,{exact:true}).waitFor();assert.equal(await detail.locator(".kb-pending-context").count(),0);assert.ok((await detail.innerText()).includes(second.key));
+ await back.press("Enter");assert.ok(await secondCard.evaluate(e=>e===document.activeElement));await firstCard.press("Enter");await detail.getByText("This reference is no longer available.",{exact:true}).waitFor();
+ assert.equal(await detail.locator(".kb-pending-context").count(),0);assert.doesNotMatch(await detail.innerText(),/note:71|Matching fictional reference/);assert.equal(await detail.getByRole("button",{name:"Refresh results",exact:true}).count(),1);
+ console.log("KNOWLEDGE_PENDING_REFERENCE_IDENTITY",JSON.stringify({width,pendingA,pendingB,afterOld,refused,requests}));
+ assert.deepEqual(requests,[first.key,second.key,second.key,first.key]);assert.deepEqual(posts,[]);
+ for(const [sample,key] of [[pendingA,first.key],[pendingB,second.key],[afterOld,second.key],[refused,second.key]]){
+  if(sample.sourceVisible)assert.equal(sample.visible,false);
+  else{assert.ok(sample.visible&&sample.glyphs&&sample.marker===title+" · "+key&&sample.text.includes(key)&&sample.ax.includes(key),JSON.stringify(sample));}
+ }
+});
+
+for(const phase of ["opening","refused"])test("Knowledge · delayed page identifies the selected skill while "+phase,async t=>{
+ const {p,handlers,posts}=await libraryDesk(t,320);
+ const first={key:"tool:71",release:"peer:71:1",kind:"tool",skill:true,title:"Check a build",byline:"Avery",timestamp:now-40,
+   summary:"Check before shipping",scope:"Studio",state:"approved",published:true,status:"untested",source:"",task_key:"peer:3",revision:1,version:"1",checks:0,uses:0};
+ const second={...first,key:"tool:72",release:"peer:72:1"},page=Promise.withResolvers(),open=Promise.withResolvers(),requests=[];
+ const pageStarted=Promise.withResolvers(),detailStarted=Promise.withResolvers();
+ t.after(()=>{page.resolve({items:[],before:"",total:0,disputed:0});open.resolve({status:503,error:"Fixture closed"});});
+ handlers.knowledge=(_m,_b,_j,q)=>{
+  if(q.has("item")){
+   requests.push(q.get("item"));
+   if(requests.length===1){detailStarted.resolve();return open.promise;}
+   return {item:{...first,body:"First instructions",evidence:[]}};
+  }
+  if(q.has("before")){pageStarted.resolve();return page.promise;}
+  const items=q.get("kind")==="tool"?[first]:[];
+  return {items,before:items.length?"next:tool:71":"",total:items.length*2,disputed:0};
+ };
+ await p.locator("#top-knowledge").tap();
+ await p.locator("#knowledge-filters").getByRole("button",{name:"Tools & skills",exact:true}).tap();
+ const card=p.locator('[data-item="tool:71"]'),reader=p.locator("#knowledge-detail"),retry=reader.getByRole("button",{name:"Try again",exact:true});
+ await card.waitFor();await p.locator("#knowledge-more").tap();await pageStarted.promise;
+ await card.tap();await detailStarted.promise;assert.equal(await reader.locator(".kb-pending-context").count(),0);
+ const refuse=async()=>{open.resolve({status:503,error:"Temporary refusal"});await retry.waitFor();};
+ if(phase==="refused"){await refuse();await p.keyboard.press("Tab");assert.ok(await retry.evaluate(e=>e===document.activeElement));}
+ page.resolve({items:[second],before:"",total:2,disputed:0});
+ await card.locator(".kb-identity").waitFor({state:"attached"});
+ const marker=reader.locator(".kb-pending-context");
+ assert.equal(await marker.count(),1);assert.equal(await marker.innerText(),first.title+" · "+first.key);
+ if(phase==="opening"){await refuse();await p.keyboard.press("Tab");}
+ assert.ok(await retry.evaluate(e=>e===document.activeElement));assert.equal(await marker.innerText(),first.title+" · "+first.key);
+ await p.keyboard.press("Enter");await reader.getByText("First instructions",{exact:true}).waitFor();
+ assert.equal(await marker.count(),0);assert.deepEqual(requests,[first.key,first.key]);assert.deepEqual(posts,[]);
+});
+// Inspect the actual native AX live-root topology, not synthesized speech.
+async function exactPassiveLiveRoots(p,selector){
+ const roots=await p.locator(selector).evaluateAll(els=>els.map(e=>({text:e.innerText,role:e.getAttribute("role")})));
+ const browser=p.context().browser();
+ if(browser.browserType().name()==="chromium"){
+   const cdp=await p.context().newCDPSession(p),{root:doc}=await cdp.send("DOM.getDocument");
+   const {nodeIds}=await cdp.send("DOM.querySelectorAll",{nodeId:doc.nodeId,selector});
+   for(let i=0;i<nodeIds.length;i++){
+     const {nodes}=await cdp.send("Accessibility.getPartialAXTree",{nodeId:nodeIds[i],fetchRelatives:false});
+     roots[i].native={role:nodes[0].role?.value,live:nodes[0].properties?.find(v=>v.name==="live")?.value?.value};
+   }
+   await cdp.detach();
+ }
+ return roots;
+}
+for(const width of [320,1180])test("Shared passive metadata Retry has one exact native live status at "+width,async t=>{
+ const {p,state,posts,reads}=await passiveHandoutIndex(t,width,"failure");
+ const status=p.locator(".shelf-status"),retry=p.locator(".shelf-retry"),selector=".shelf-status[role=status], .shelf-status [role=status]";
+ const first={started:Promise.withResolvers(),response:Promise.withResolvers()};state.held=first;
+ t.after(()=>first.response.resolve({status:503,error:"Synthetic refusal."}));
+ await retry.press("Enter");await first.started.promise;
+ const pending=await exactPassiveLiveRoots(p,selector);
+ await p.clock.fastForward(2200);
+ const slow=await exactPassiveLiveRoots(p,selector);
+ state.held=null;first.response.resolve({status:503,error:"Synthetic refusal."});
+ await p.waitForSelector('.shelf-panel[aria-busy="false"]');assert.ok(await retry.evaluate(e=>e===document.activeElement));
+ const refused=await exactPassiveLiveRoots(p,selector);
+ const second={started:Promise.withResolvers(),response:Promise.withResolvers()};state.held=second;
+ t.after(()=>second.response.resolve({status:503,error:"Old refused metadata."}));
+ await retry.press("Enter");await second.started.promise;
+ await p.locator('.shelf-tab[data-category="links"]').press("Enter");
+ await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ state.held=null;second.response.resolve({status:503,error:"Old refused metadata."});
+ await p.clock.fastForward(100);
+ const current=await exactPassiveLiveRoots(p,selector);
+ console.log("SHARED_LIVE_ROOTS",JSON.stringify({width,pending,slow,refused,current}));
+ assert.deepEqual([pending,slow,refused,current].map(x=>x.length),[1,1,1,1]);
+ assert.match(pending[0].text,/Loading/);assert.match(slow[0].text,/Still loading files/);
+ assert.equal(refused[0].text,"Couldn’t load files.");assert.equal(current[0].text,"No links yet.");
+ assert.ok([pending,slow,refused,current].flat().every(x=>!x.native||x.native.role==="status"&&x.native.live==="polite"));
+ assert.ok(await p.locator('.shelf-tab[data-category="links"]').evaluate(e=>e===document.activeElement));
+ assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Knowledge passive search and inline evidence have one exact native live status at "+width,async t=>{
+ const {p,row,item,handlers,posts}=await libraryDesk(t,width);
+ const original=handlers.knowledge,old=Promise.withResolvers(),oldEntered=Promise.withResolvers(),inline=Promise.withResolvers(),inlineEntered=Promise.withResolvers();
+ t.after(()=>{old.resolve({items:[],total:0,before:"",disputed:0});inline.resolve({item});});
+ handlers.knowledge=(...args)=>{
+   const q=args[3];
+   if(q.get("search")==="old"){oldEntered.resolve();return old.promise;}
+   if(q.has("item")){inlineEntered.resolve();return inline.promise;}
+   return original(...args);
+ };
+ await p.click("#top-knowledge");await row.waitFor();await pauseAfterSetup(p);
+ const box=p.locator("#knowledge"),field=box.locator("#knowledge-search"),status=box.locator("#knowledge-status");
+ const searchSelector="#knowledge-status[role=status], #knowledge-status [role=status]";
+ const inlineSelector="#knowledge-list .kb-inline[role=status], #knowledge-list .kb-inline [role=status]";
+ await field.fill("old");await p.clock.fastForward(200);await oldEntered.promise;
+ const pending=await exactPassiveLiveRoots(p,searchSelector);
+ await p.clock.fastForward(2200);const slow=await exactPassiveLiveRoots(p,searchSelector);
+ await field.fill("new");await p.clock.fastForward(200);await row.waitFor();
+ const current=await status.innerText();old.resolve({items:[],total:0,before:"",disputed:0});await p.clock.fastForward(100);
+ assert.equal(await status.innerText(),current);assert.ok(await field.evaluate(e=>e===document.activeElement));
+ await row.getByRole("button",{name:"Evidence",exact:true}).press("Enter");await inlineEntered.promise;
+ const evidence=await exactPassiveLiveRoots(p,inlineSelector);
+ await p.clock.fastForward(2200);const evidenceSlow=await exactPassiveLiveRoots(p,inlineSelector);
+ await box.locator("#knowledge-close").press("Enter");await box.waitFor({state:"hidden"});
+ inline.resolve({item});await p.clock.fastForward(100);
+ assert.equal(await box.locator(".kb-inline [role=status]").count(),0);
+ console.log("KNOWLEDGE_LIVE_ROOTS",JSON.stringify({width,pending,slow,evidence,evidenceSlow,current}));
+ assert.deepEqual([pending,slow,evidence,evidenceSlow].map(x=>x.length),[1,1,1,1]);
+ assert.match(pending[0].text,/Searching/);assert.match(slow[0].text,/Still searching/);
+ assert.match(evidence[0].text,/Opening/);assert.match(evidenceSlow[0].text,/Still opening/);
+ assert.ok([pending,slow,evidence,evidenceSlow].flat().every(x=>!x.native||x.native.role==="status"&&x.native.live==="polite"));
+ assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Shared passive metadata recovery has one exact native live status at "+width,async t=>{
+ const {p,state,posts,reads}=await passiveHandoutIndex(t,width,"failure");
+ const retry=p.locator(".shelf-retry"),panel=p.locator(".shelf-panel"),selector=".shelf-status[role=status], .shelf-status [role=status]";
+ await retry.focus();
+ const held=state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
+ t.after(()=>held.response.resolve({status:503,error:"Synthetic refusal."}));
+ await p.clock.fastForward(16000);await held.started.promise;
+ assert.ok(await retry.isHidden());assert.equal(await panel.getAttribute("aria-busy"),"true");
+ const pending=await exactPassiveLiveRoots(p,selector);
+ await p.clock.runFor(2000);const slow=await exactPassiveLiveRoots(p,selector);
+ state.held=null;held.response.resolve({status:503,error:"Synthetic refusal."});
+ await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ const finish=await exactPassiveLiveRoots(p,selector);
+ assert.ok(await retry.evaluate(e=>e===document.activeElement));
+ console.log("SHARED_RECOVERY_LIVE_ROOTS",JSON.stringify({width,pending,slow,finish}));
+ assert.deepEqual([pending,slow,finish].map(x=>x.length),[1,1,1]);
+ assert.equal(pending[0].text,"Checking files…");assert.equal(slow[0].text,"Still checking files…");
+ assert.equal(finish[0].text,"Couldn’t load files.");
+ assert.ok([pending,slow,finish].flat().every(x=>!x.native||x.native.role==="status"&&x.native.live==="polite"));
+ assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);assert.deepEqual(posts,[]);
+});
+for(const mode of ["rotated Close","rotated Escape","unchanged desktop","newer composer"])test("Knowledge exact owner top opener return "+mode,async t=>{
+ const {p,row,posts,reads}=await libraryDesk(t,1180);
+ const box=p.locator("#knowledge"),top=p.locator("#top-knowledge"),more=p.locator("#chat-tools"),draft=p.locator("#draft");
+ await draft.fill("Fictional unsent independent draft");
+ await draft.evaluate(e=>e.setSelectionRange(4,12,"backward"));
+ await top.focus();assert.ok(await top.evaluate(e=>e===document.activeElement));
+ await top.press("Enter");await row.waitFor();assert.ok(await box.evaluate(e=>!e.matches(":modal")&&e.parentElement.id==="side-knowledge"));
+ const close=box.locator("#knowledge-close");
+ if(mode==="newer composer"){
+   await draft.focus();await draft.press("Escape");
+ }else{
+   await close.focus();
+   if(mode.startsWith("rotated")){
+     await p.setViewportSize({width:320,height:280});
+     await p.waitForFunction(()=>document.querySelector("#knowledge").matches(":modal"));
+     await more.waitFor({state:"visible"});assert.ok(await top.isHidden());
+     assert.ok(await close.evaluate(e=>e===document.activeElement));
+   }
+   await close.press(mode.endsWith("Escape")?"Escape":"Enter");
+ }
+ await box.waitFor({state:"hidden"});
+ const observed=await p.evaluate(()=>{
+   const a=document.activeElement,r=a.getBoundingClientRect(),hit=r.width>0&&r.height>0&&a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+   return {focus:a.id||a.tagName,hit,rect:[r.x,r.y,r.width,r.height],detail:document.querySelector("#detail").open};
+ });
+ console.log("KNOWLEDGE_OWNER_RETURN",JSON.stringify({mode,observed}));
+ const expected=mode.startsWith("rotated")?"chat-tools":mode==="newer composer"?"draft":"top-knowledge";
+ assert.equal(observed.focus,expected);assert.ok(observed.hit&&observed.detail);
+ assert.deepEqual(await draft.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),["Fictional unsent independent draft",4,12,"backward"]);
+ assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);
+});
+for(const from of ["menu","rail"])for(const key of ["Enter","Escape"])
+test("Knowledge return after rotation from "+from+" via "+key,async t=>{
+ const {p,row,posts,reads}=await libraryDesk(t,1180);
+ const menu=from==="menu",tools=p.locator("#chat-tools"),top=p.locator("#top-knowledge"),rail=p.locator("#rail-knowledge");
+ const narrow={width:320,height:280},wide={width:1180,height:800};
+ if(menu){await p.setViewportSize(narrow);await tools.waitFor();await tools.press("Enter");await top.waitFor();}
+ else if(await rail.isHidden())await p.locator("#rail-toggle").press("Enter");
+ await (menu?top:rail).press("Enter");await row.waitFor();
+ const close=p.locator("#knowledge-close");await close.focus();
+ await p.setViewportSize(menu?wide:narrow);
+ await p.waitForFunction(()=>document.querySelector("#knowledge").matches(":modal"));
+ await (menu?tools:rail).waitFor({state:"hidden"});
+ assert.ok(await close.evaluate(e=>e===document.activeElement));
+ await close.press(key);await p.locator("#knowledge").waitFor({state:"hidden"});
+ const target=menu?top:p.locator("#rail-toggle");
+ assert.ok(await target.evaluate(e=>{const r=e.getBoundingClientRect();
+   return e===document.activeElement&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+ assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);
+});

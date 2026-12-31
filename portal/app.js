@@ -2732,7 +2732,7 @@ function closeHistory(refocus=true){
   const dialog=$("chat-history");
   if(!dialog.open)return;
   dialog.close();$("history-stale").hidden=true;$("conversations").replaceChildren();focusHistory=null;
-  // An unfinished first History read does not retire the accepted Work page.
+  // A pending History read does not retire the accepted Work page.
   if(refocus&&historyAllowed()&&view==="activity"&&!briefing&&historyWork?.page===projectPage&&
      !$("briefing").hidden&&!$("briefing").inert)briefing=historyWork.briefing;
   historyWork=null;
@@ -2783,6 +2783,12 @@ function historyStale(value){
   }
 }
 function historyLoading(){
+  // Opening, paging and filtering History all replace the same read.
+  // Retain the last visible Work page across repeated requests and retries.
+  if(briefing){
+    historyWork=view==="activity"&&!$("briefing").hidden&&!$("briefing").inert?{briefing,page:projectPage}:null;
+    briefing=null;
+  }
   $("history-stale").hidden=true;
   historyProjection=undefined;
   const focused=document.activeElement;
@@ -2822,8 +2828,7 @@ function historyFailed(){
 function openHistory(key=null){
   if(!historyAllowed()||historyOpen())return;
   focusHistory=null;
-  historyWork=view==="activity"&&briefing&&!$("briefing").hidden&&!$("briefing").inert?{briefing,page:projectPage}:null;
-  revealChats=true;briefing=null;
+  revealChats=true;
   historyNotice("");
   for(const item of $("chat-filter").children)item.setAttribute("aria-pressed",String(chatKind===item.dataset.kind));
   historyLoading();
@@ -3153,7 +3158,6 @@ $("show-more").onclick=e=>{
 };
 function changePage(next){
   chatPage=next;maxChats=12;version++;revealChats=true;
-  briefing=null;
   historyLoading();
   refresh(undefined,false,undefined,true);
 }

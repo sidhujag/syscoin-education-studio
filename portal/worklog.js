@@ -5,7 +5,7 @@ import { displayPosts, messageAt, revision } from "./message-edits.js";
 import { mediaViewer } from "./media.js";
 import { sizeChat } from "./chat-size.js";
 
-const types={peer:"Shared task",project:"Project",session:"Assignment",work:"Submission",case:"Support",research:"Research"};
+const types={peer:"Shared task",project:"Project",work:"Submission",case:"Support"};
 // The assignment receipt calls acceptance "working". Only a current Work
 // projection distinguishes that from progress, a blocker or pending help.
 const workLabels={working:"In progress",offered:"Awaiting acceptance",submitted:"Submitted for review",

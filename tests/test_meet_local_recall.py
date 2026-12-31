@@ -185,6 +185,45 @@ class Recall(TestCase):
         self.assertIn(self.key,result)
         self.assertNotIn(SECRET,result)
 
+    def test_queued_core_working_pad_rechecks_current_selection(self):
+        from dataclasses import replace
+        from studio import agent_notepad
+        original="Fictional AmberPad selected working note."
+        changed="Fictional CopperPad changed working note."
+        for context in ("private","meet"):
+            for case in ("same-recreated","changed","deleted","selected","withdrawn"):
+                with self.subTest(context=context,case=case):
+                    with self.agent.store(write=True) as db:
+                        agent_notepad.write(db,self.agent.actor,dict(text=""),now=100)
+                        agent_notepad.write(db,self.agent.actor,dict(text=original),now=101)
+                    self.agent.memory(core=[self.key,agent_notepad.ID])
+                    grant=replace(self.grant,context=context)
+                    relay=agent_live_sdk._Relay(grant,NS(),None,set(),"fixture")
+                    text,_,admit=relay._renderer_context("AmberPad",set())
+                    self.assertIn(original,text)
+                    if case in ("same-recreated","changed","deleted"):
+                        with self.agent.store(write=True) as db:
+                            if case=="changed":
+                                agent_notepad.write(db,self.agent.actor,dict(text=changed),now=102)
+                            else:
+                                agent_notepad.write(db,self.agent.actor,dict(text=""),now=102)
+                                if case=="same-recreated":
+                                    agent_notepad.write(db,self.agent.actor,dict(text=original),now=103)
+                    elif case=="withdrawn":
+                        self.agent.memory(core=[self.key])
+                    fresh,_,_=relay._renderer_context("AmberPad",set())
+                    late,_=admit()
+                    self.assertEqual(original in fresh,case=="selected")
+                    self.assertEqual(original in late,case=="selected")
+                    if case=="changed":
+                        self.assertIn(changed,fresh)
+                        self.assertNotIn(changed,late)
+                    if case=="same-recreated":
+                        # Explicit current local recall may still select the
+                        # new body even though it is no longer a core card.
+                        recalled=grant.local_recall(json.dumps(dict(query="",cursor="",open=[agent_notepad.ID])))
+                        self.assertIn(original,str(recalled["result"]))
+
     def test_renderer_meet_note_is_rechecked_on_each_reasoning_request(self):
         from collections import deque
         from dataclasses import replace

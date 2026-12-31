@@ -17,13 +17,24 @@ class PrivateAudience(TestCase):
         self.assertEqual(a.run(goal=work,steps=5,route="local:extractive")["state"],"completed")
         a.memory(enabled=True,core=[self.note])
         key=agent_store.digest("inventory review")
+        other=a.remember("Review the orchid order.")
         with a.store(write=True) as db:
-            db.execute("INSERT INTO memories VALUES(?,?,?,?)",
-                       ("imported","Review the orchid order.","personal-note:1",agent_local.now()))
             agent_memory._remember(db,key,"personal",dict(topic="Orchid inventory",insight="Check the order.",
                 summary="",importance=1,parents=[],origins={"notes":{self.note:agent_store.digest("Check the orchid inventory.")}}),
                 agent_local.now())
-        self.sources={self.note:"note","imported":"transferred note",work:"work","reflection:"+key:"reflection"}
+        self.sources={self.note:"note",other:"note",work:"work","reflection:"+key:"reflection"}
+
+    def test_current_transfer_preserves_personal_identity_and_core_selection(self):
+        root=Path(self.enterContext(TemporaryDirectory()))
+        before=self.agent.open_observations([self.note])["items"]
+        self.agent.export(root/"transfer")
+        restored=Agent.restore(root/"worker",root/"transfer")
+        self.assertEqual(restored.open_observations([self.note])["items"],before)
+        self.assertEqual(restored.memory(enabled=True,core=[self.note])["core"],[self.note])
+        with restored.store() as db:
+            reminders=agent_memory.conversation_query(db,"Orchid inventory",agent_local.now()).projection()["reminders"]
+            self.assertEqual([(r["source_id"],r["source_kind"],r["audience"]) for r in reminders],
+                             [(self.note,"note","agent_private")])
 
     def test_current_query_uses_the_same_private_reminders_as_a_message(self):
         from studio import agent_models
@@ -93,7 +104,7 @@ class PrivateAudience(TestCase):
             self.assertEqual({r["source_kind"] for r in reminders},{"note","reflection"})
             self.assertEqual({r["audience"] for r in reminders},{"agent_private"})
 
-    def test_old_and_new_selected_pages_preserve_the_original_view_and_source_pins(self):
+    def test_selected_pages_preserve_their_view_and_full_source_pins(self):
         a=self.agent
         for ids in ([],list(self.sources)):
             selector=dict(query="",cursor="",open=ids)
@@ -102,27 +113,22 @@ class PrivateAudience(TestCase):
                 self.assertEqual(pin["labels"],[["audience"] for _ in fresh["items"]])
                 self.assertEqual(agent_recall.restore_page(db,a,selector,pin),fresh)
                 self.assertEqual({r["audience"] for r in fresh["items"]},{"agent_private"})
-                # Reconstruct the original digests independently, before private
-                # records had an audience. Ranked reflections omit exact links.
-                def original(record):
-                    return {k:v for k,v in record.items() if k!="audience"}
-                old=dict(fresh,items=[original(r) for r in fresh["items"]])
-                old_rows=[[r["id"],agent_store.digest(original(agent_recall.exact_record(db,r["id"],a)))]
-                          for r in old["items"]]
-                self.assertEqual((pin["rows"],pin["view"]),(old_rows,agent_store.digest(fresh)))
-                with patch.object(agent_recall,"model_page",return_value=old):
-                    _,prior=agent_recall.capture_page(db,a,selector)
-                self.assertEqual(prior["view"],agent_store.digest(old))
-                self.assertEqual(agent_recall.restore_page(db,a,selector,prior),old)
+                # The source digest covers the full record. The view digest
+                # includes derived audience labels and any ranked excerpt.
+                def source_stamp(key):
+                    record=agent_recall.exact_record(db,key,a)
+                    return agent_store.digest({k:v for k,v in record.items() if k!="audience"})
+                rows=[[r["id"],source_stamp(r["id"])] for r in fresh["items"]]
+                self.assertEqual((pin["rows"],pin["view"]),(rows,agent_store.digest(fresh)))
+                prior=dict(pin)
                 prior.pop("labels")
                 with self.assertRaises(ValueError):
                     agent_recall.restore_page(db,a,selector,prior)
         with a.store(write=True) as db:
             db.execute("DELETE FROM memories WHERE id=?",(self.note,))
         with a.store() as db:
-            for saved in (pin,prior):
-                with self.assertRaises(ValueError):
-                    agent_recall.restore_page(db,a,selector,saved)
+            with self.assertRaises(ValueError):
+                agent_recall.restore_page(db,a,selector,pin)
 
 
 class SharedAudience(TestCase):

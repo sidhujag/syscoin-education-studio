@@ -1,4 +1,5 @@
 // Detached actual notice presentation and keyboard handoff; no application requests.
+const withReaderClientLeft=require("./support/reader_client_left.cjs");
 const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict");
 const {before,after,test}=require("node:test"),{chromium,webkit}=require("playwright-core");
 const read=name=>fs.readFileSync(path.join(__dirname,"../portal",name),"utf8");
@@ -7,7 +8,7 @@ const notice=source.match(/function updateNotices\(\)\{[\s\S]*?\n}\nlet signOutR
 const helper=source.match(/function revealNoticeFocus\(\)\{[\s\S]*?window.addEventListener\("resize",revealNoticeFocus\);/)?.[0];
 const delivery=source.match(/function deliveryNotice\(message\)\{[\s\S]*?\n}/)?.[0];
 const reader=ui.match(/export function watchReaderScroll\([\s\S]*?\n}/)?.[0]?.replace(/^export /,"");
-const placement=ui.match(/export function elementPlacement\(target\)\{[\s\S]*?\n}/)?.[0]?.replace(/^export /,"");
+const placement=withReaderClientLeft(ui,ui.match(/export function elementPlacement\(target\)\{[\s\S]*?\n}/)?.[0]?.replace(/^export /,""));
 const node=ui.match(/export function node\(tag, cls, value\) \{[\s\S]*?\n}/)?.[0]?.replace(/^export /,"");
 assert.ok(notice&&helper&&delivery&&reader&&node&&placement,"exact actual neutral notice presentation and focus");
 const useWebKit=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;

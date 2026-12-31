@@ -1,7 +1,8 @@
 // Detached fictional reader geometry, no actual history or actions.
+const withReaderClientLeft=require("./support/reader_client_left.cjs");
 const {before,after,test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),{chromium,webkit}=require('playwright-core');
 const ui=fs.readFileSync(path.join(__dirname,'../portal/ui.js'),'utf8'),fn=n=>ui.match(new RegExp('(?:export )?function '+n+'\\([\\s\\S]*?\\n}'))[0].replace('export ','');
-const source=fn('elementPlacement')+'\n'+fn('focusedPostControl')+'\n'+fn('rememberPosition');let browser;
+const source=withReaderClientLeft(ui,fn('elementPlacement')+'\n'+fn('focusedPostControl')+'\n'+fn('rememberPosition'));let browser;
 const useW=process.env.STUDIO_STATIC_WEBKIT==='1';
 before(async()=>browser=await(useW?webkit:chromium).launch(useW?{}:{executablePath:process.env.CHROME_PATH}));after(()=>browser?.close());
 for(const width of [320,1180])for(const dir of ['ltr','rtl'])for(const mode of ['page-clipped','page-clipped-focus','nested-clipped','nested-focus-visible','ordinary','removed'])test(`Visible reader anchor ${width} ${dir} ${mode}`,async t=>{

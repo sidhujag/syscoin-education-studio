@@ -51,7 +51,7 @@ def _action(db, now, hub, actor, data, session=None):
     action = data.get("action")
     if action=="respond":
         return org_app_chat.dispatch(db,now,hub,actor,data,
-            on_change=session.mark_local_change if session and actor!="owner" else None)
+            on_change=session.mark_local_change if session else None)
     if hub.unavailable and not hub.native and action!="shared":
         raise store.Conflict("Check the Apps connection.")
     if action in ("view", "view_check"):
@@ -311,7 +311,7 @@ def portal(service, token, user, data):
         "preferences", "share", "vote", "respond", "acknowledge", "install_change", "cancel_pending")
     session.controls = bool(call and call.controls and actor == "owner")
     owner_install = actor == "owner" and data.get("action") == "install_change"
-    owner_publication = actor == "owner" and data.get("action") in ("share", "vote")
+    owner_publication = actor == "owner" and data.get("action") in ("share", "vote", "respond")
     lock = controls(service.pool) if session.controls or owner_install or owner_publication else nullcontext()
     with lock as pg, store.database(service.swarm.db_path, write=write) as db:
         if not active():

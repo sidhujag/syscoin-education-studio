@@ -1821,13 +1821,28 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       // A native Range can otherwise migrate onto different replacement
       // facts. Retire only the invalid passage wholly owned by this report.
       if(start>=0&&end>=start)selection.removeAllRanges();
-      standing.replaceChildren(next);
+      // The single reviewed task opens only its exact key in the same
+      // current profile. An unrelated count must not cancel its held press.
+      // Keep it connected only for the exact same receipt.
+      const reviewRows=previous.filter(row=>row.matches("button[data-key]")),nextReviewRows=fresh.filter(row=>row.matches("button[data-key]"));
+      const review=reviewRows[0],currentReview=nextReviewRows[0];
+      const comparable=review?.cloneNode(true),clock=comparable?.querySelector("time"),currentClock=currentReview?.querySelector("time");
+      // The same absolute receipt time can age between polls. Compare
+      // every attribute and other visible field, with only that label current.
+      if(clock&&currentClock)clock.textContent=currentClock.textContent;
+      if(reviewRows.length===1&&nextReviewRows.length===1&&review.dataset.key&&clock&&currentClock&&comparable.isEqualNode(currentReview)){
+        const index=fresh.indexOf(currentReview),retainedClock=review.querySelector("time");
+        if(retainedClock.textContent!==currentClock.textContent)retainedClock.textContent=currentClock.textContent;
+        for(const row of previous)if(row!==review)row.remove();
+        for(const [i,row] of fresh.entries())if(i!==index)standing.insertBefore(row,i<index?review:null);
+      }else standing.replaceChildren(next);
     }
     let restored;
     if(focus){
       const same=focus.tagName==="BUTTON"&&Array.from(standing.querySelectorAll("button"))
         .find(action=>action.dataset.key===focus.dataset.key);
-      restored=focus===retryAnchor?report:same||title;restored.focus({preventScroll:true});
+      restored=focus===retryAnchor?report:same||title;
+      if(document.activeElement!==restored)restored.focus({preventScroll:true});
     }
     targets.profile.scrollTop=top;
     if(reveal&&restored===document.activeElement&&!elementPlacement(restored)?.full)

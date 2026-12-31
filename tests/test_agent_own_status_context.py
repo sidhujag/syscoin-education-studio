@@ -111,7 +111,7 @@ class OwnStatus(TestCase):
             self.assertEqual([r["objective"] for r in views if r.get("objective")==second],[second])
             self.assertEqual({r["text"] for r in views},{"I will continue after the interruption.",
                 "Resume the separate check later.","I have preserved the progress.",duplicate})
-            self.assertFalse(any(r.get("objective")==duplicate for r in views))
+            self.assertEqual([r.get("objective") for r in views if r["text"]==duplicate],[duplicate])
             selected,_=agent_context.pack([(i,agent_context.payload(i)) for i in items])
             self.assertLessEqual(len(json.dumps([r for _,r in selected],separators=(",",":"),ensure_ascii=False).encode()),3600)
             self.assertEqual(agent_recall.record_pin(db,key,cold),original)
@@ -167,6 +167,16 @@ class OwnStatus(TestCase):
                 self.assertIn(record["text"],exact["text"])
 
 
+    def test_work_objective_is_independent_of_response_and_private_text(self):
+        from studio import agent_recall
+        meta=dict(goal="work-id",source_kind="clarification")
+        for objective,private,answer in (("sync","Keep this note","Continue asynchronously."),
+                                          ("art","Restart after lunch.","Is the draft ready?"),
+                                          ("Measure latency","Measure latency","Measure latency")):
+            with self.subTest(objective=objective):
+                view=agent_recall.work_text((objective,private,answer),meta)
+                self.assertEqual(view,dict(objective=objective,own_private_text=private,text=answer))
+
     def test_work_objective_survives_a_later_excerpt_of_authored_prose(self):
         from studio import agent_inference, agent_models, agent_recall
         route="llama:objective-middle"
@@ -205,7 +215,7 @@ class OwnStatus(TestCase):
                     self.assertEqual(agent_recall.record_pin(db,key,self.agent),row["body_stamp"].stamp)
 
 
-    def test_short_objective_is_not_deduplicated_by_a_substring_of_own_words(self):
+    def test_short_objective_remains_labelled_independent_of_own_words(self):
         from studio import agent_inference, agent_models, agent_recall
         route="llama:objective-whole"
         with self.agent.store(write=True) as db:
@@ -214,7 +224,7 @@ class OwnStatus(TestCase):
         self.agent.memory(enabled=True)
         self.agent.continuation(dict(route=route,effort="low",steps=4,budget_micros=0))
         for objective,prose,expected in (("art","Restart after lunch.","art"),
-                ("sync","Continue asynchronously.","sync"),("Exact next step","Exact next step",None)):
+                ("sync","Continue asynchronously.","sync"),("Exact next step","Exact next step","Exact next step")):
             with self.subTest(objective=objective):
                 goal=self.agent.goal(objective)
                 reply=agent_models.NativeTurn(prose,dict(id="pause",name="work_tool",

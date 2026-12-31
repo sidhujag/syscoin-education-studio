@@ -1553,9 +1553,14 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     if(item.subject&&!human)bubble.append(node("strong","",item.subject),node("br"));
     if(item.reply&&(!list.root||item.reply.id!==list.root.id)){
       const back=node("button","quote");
-      const excerpt=quote(item.reply,display);
-      back.append(excerpt);back.title="View quoted message";
-      if(Number.isSafeInteger(item.reply.id)&&item.reply.id>0)back.ariaLabel=excerpt.firstElementChild.textContent+" "+excerpt.lastElementChild.textContent+" · Message #"+item.reply.id;
+      const quoted=quote(item.reply,display);
+      back.append(quoted);back.title="View quoted message";
+      if(Number.isSafeInteger(item.reply.id+1)&&item.reply.id>0){
+        // The authored preview is not the identity of the quoted destination.
+        // Distinguish the actual reference before any authored text.
+        back.title+=" · Message #"+item.reply.id;
+        back.ariaLabel=[back.title,quoted.firstElementChild.textContent,quoted.lastElementChild.textContent].join(" · ");
+      }
       back.onclick=()=>{
         if(container===box)return openQuote(item.reply.id,article);
         const origin=messageAt(container,item.reply.id);
@@ -1772,7 +1777,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       // If a refresh retires the active command, keep keyboard focus in
       // the reader. A replacement row may have different permissions.
       const focused=document.activeElement;
-      if(old.contains(focused)&&focused.closest(".message-actions,.apps-inline")){
+      if(old.contains(focused)&&focused.closest(".message-actions,.apps-inline,.correction-reference:not(.edit-history)")){
         box.tabIndex=-1;box.focus({preventScroll:true});
       }
       old.remove();

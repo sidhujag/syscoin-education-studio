@@ -1307,19 +1307,14 @@ def work_text(fields, meta):
         reduced|=private!=fields[1]
     if not answer and not result.get("own_private_text"):
         return {}
-    # A checkpoint's exact work source also names the objective. Its own
-    # answer may only mention pausing or continuing; retain that source label
-    # without changing the authored words or adding any new task status.
+    # The objective is source metadata. It stays with the checkpoint
+    # independently of the prose and any later shortening of that prose.
     if meta.get("goal") and fields[0]:
-        # Only an identical whole field that the later pack cannot shorten
-        # makes the source label redundant. A substring is not the objective.
-        if (fields[0]!=result.get("own_private_text") and
-                not (fields[0]==answer and len(answer.encode())<=512)):
-            from .agent_context import _excerpt
-            objective=fields[0] if len(fields[0].encode())<=512 else _excerpt(fields[0])
-            if objective:
-                result["objective"]=objective
-            reduced|=objective!=fields[0]
+        from .agent_context import _excerpt
+        objective=fields[0] if len(fields[0].encode())<=512 else _excerpt(fields[0])
+        if objective:
+            result["objective"]=objective
+        reduced|=objective!=fields[0]
     if reduced:
         result["excerpt"]=True
     return result

@@ -68,7 +68,7 @@ nav button[aria-current],#workspace-work[aria-current],.segments button[aria-pre
 }
 
 .stats{gap:clamp(16px,3.8vw,64px);padding-bottom:4px}
-.stats div{border-left:1px solid var(--hair);padding-left:clamp(16px,1.6vw,26px);display:grid;gap:3px}
+.stats div{border-inline-start:1px solid var(--hair);padding-inline-start:clamp(16px,1.6vw,26px);display:grid;gap:3px}
 .stats span{color:var(--muted);font-size:14px}
 .stats strong{font:400 clamp(24px,2.7vw,38px)/1.1 var(--serif);font-variant-numeric:lining-nums tabular-nums;letter-spacing:-.035em}
 .map,.panel,.gate{border-radius:18px;border:1px solid var(--hair);background:var(--surface)}
@@ -421,7 +421,7 @@ article p{white-space:pre-wrap;color:var(--fg)}
 @media(max-width:1040px){.map{padding:22px}.mast{flex-wrap:wrap}#profile:not([hidden]){display:contents}#account{order:4;flex-basis:100%;max-width:100%;font-size:12px;text-align:right;padding-bottom:6px}}
 @media(max-width:750px){
 .shell{width:91vw}.mast{flex-wrap:wrap;gap:4px;padding:12px 0}.brand{font-size:18px}nav{order:3;flex-basis:100%;justify-content:space-between;gap:0}nav button{flex:1}
-.intro{align-items:start;flex-direction:column;gap:24px;margin-bottom:24px}.stats{justify-content:space-between;width:100%;gap:2px}.stats div{padding-left:10px}.stats span{font-size:12px}
+.intro{align-items:start;flex-direction:column;gap:24px;margin-bottom:24px}.stats{justify-content:space-between;width:100%;gap:2px}.stats div{padding-inline-start:10px}.stats span{font-size:12px}
 .columns{grid-template-columns:1fr}.map{padding:12px;--tree-indent:6px}.map .person{padding:8px;gap:8px}.map .avatar{width:32px;height:32px;font-size:12px}.map .copy{display:flex;flex-direction:column;gap:2px}.map .time{align-self:start}.map .leader strong{font-size:16px}.map .person-task{margin-top:2px}.copy strong{font-size:15px}.copy small{font-size:12px}.time{font-size:11px;line-height:17px}.row.line{margin-top:32px}.panel .row{flex-wrap:wrap}.buttons{flex-wrap:wrap}.segments button{padding:6px 10px}dialog{padding:18px}
 }
 /* The Team masthead already wraps at larger text sizes. Keep the
@@ -437,7 +437,7 @@ article p{white-space:pre-wrap;color:var(--fg)}
 main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #workspace:has(>:is(#team,#activity):not([hidden]))>.intro{gap:6px;align-items:stretch;margin-bottom:10px}
 #workspace:has(>:is(#team,#activity):not([hidden])) .stats{justify-content:flex-start;gap:18px;container:workspace-stats / inline-size;flex-wrap:wrap}
-#workspace:has(>:is(#team,#activity):not([hidden])) .stats div{display:flex;align-items:baseline;gap:7px;padding-left:8px;flex-wrap:wrap}
+#workspace:has(>:is(#team,#activity):not([hidden])) .stats div{display:flex;align-items:baseline;gap:7px;padding-inline-start:8px;flex-wrap:wrap}
 #workspace:has(>:is(#team,#activity):not([hidden])) .stats span{overflow-wrap:break-word}
 /* Keep the next inline statistic fixed when the initial dash becomes a count. */
 #workspace:has(>:is(#team,#activity):not([hidden])) .stats strong{font-size:22px;min-inline-size:3ch}

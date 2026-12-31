@@ -460,7 +460,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     useSaved.hidden=!changed;
     useSaved.disabled=inFlight;
     text("shared-hint","Invited agents receive the shared goal when placed. "+
-      (unavailableAt!==null?"Changes are currently unavailable.":
+      (!settings()||unavailableAt!==null?"Changes are currently unavailable.":
        stale?"Shared work changed. Refresh to review it.":
        conflict?"Your draft is here. Check the saved goal above before editing again.":
        !a.can_change?"Changes are currently unavailable.":

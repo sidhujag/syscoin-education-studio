@@ -4119,6 +4119,9 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       "Connection interrupted before the first workspace update. Reconnecting…",copy=$("workspace-notice");
     if(copy.childNodes.length!==1||copy.firstChild.nodeType!==Node.TEXT_NODE||copy.firstChild.data!==reconnect)notice(reconnect);
     else updateNotices();
+    // The accepted offline projection retires administration authority.
+    // Reconcile its actual controls after the settings guard has changed.
+    if(view==="settings")hosting.update();
     if(state&&(operatingRoster()||owner()&&state.members.some(hasActivitySignal))){
       expireRosterActivity();
       render();

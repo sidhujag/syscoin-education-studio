@@ -455,6 +455,16 @@ def _window(db, payer, now, *, indexed=None, paid_peers=False):
         AND ({_MODEL_TIME}>? OR state='unknown'){peer}""", (payer,now-86400)).fetchone()
 
 
+def _payer_window(db,payer,now,*,indexed=None,paid_peers=False,cache=None):
+    """Reuse a rolling read only within one coherent, pre-dispatch snapshot."""
+    if cache is None:
+        return _window(db,payer,now,indexed=indexed,paid_peers=paid_peers)
+    key=(payer,now,paid_peers)
+    if key not in cache:
+        cache[key]=_window(db,payer,now,indexed=indexed,paid_peers=paid_peers)
+    return cache[key]
+
+
 def _expiry(db, payer, now, calls, *, indexed=None):
     if indexed is None:
         indexed = _window_index(db)
@@ -552,6 +562,49 @@ _PEER_OFF = "Paid peer replies are off for this model grant."
 _PEER_LIMIT = "The peer reply allowance is exhausted or reserved for owner requests."
 
 
+def own_allowance(db,actor,now,*,route="",peer_reply=False,live_route="",cache=None):
+    """Private route-qualified usable allowance, not payer totals or credentials."""
+    person=db.execute("SELECT actor,paused FROM person").fetchone()
+    if not person or person["actor"]!=actor:
+        return {}
+    if not route:
+        pref=preference(db,actor,"")
+        route=pref["route"] if pref else _DEFAULT
+    result={}
+    indexed=_window_index(db)
+    for name in dict.fromkeys(r for r in (route,live_route) if r):
+        row=db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=?",(actor,name)).fetchone()
+        if person["paused"] or not row or not row["private"] or not _ready(db,row):
+            result[name]={"state":"unavailable"}
+            continue
+        option=dict(_grant_terms(dict(row)),budget_micros=row["budget"],peer_budget_micros=row["peer_budget"])
+        payer=row["payer"]
+        window=_payer_window(db,payer,now,indexed=indexed,cache=cache)
+        remaining=_allowance(option,window,0,0)
+        calls,money=remaining["remaining_calls"],remaining["remaining_micros"]
+        if peer_reply and name==route and option["input_rate"] and option["peer_calls"] is not None:
+            if option["peer_calls"]==0:
+                calls,money=0,0
+            else:
+                peers=_payer_window(db,payer,now,indexed=indexed,paid_peers=True,cache=cache)
+                pc,pm=_peer_capacity(option,window,peers)
+                calls=call_ceiling(calls,pc)
+                money=call_ceiling(money,max(0,pm) if pm is not None else None)
+        waiting=bool(window[2] and option["input_rate"])
+        active=False
+        if name==live_route:
+            # An admitted session has already been counted; the existing
+            # Live admission boundary also excludes a second active opening.
+            waiting=waiting or bool(db.execute(f"SELECT 1 FROM agent_model_runs WHERE payer=? AND {_MODEL_UNKNOWN}=1 LIMIT 1",(payer,)).fetchone())
+            from .agent_live import active_call
+            active=active_call(db,now) if not waiting else False
+        state=("exhausted" if calls==0 or option["input_rate"] and money==0 else
+               "awaiting_receipt" if waiting else "active_session" if active else
+               "cooldown" if pools.separate(row["pin"]) and pools.cooling(db,actor,row["key_env"],now) else "ready")
+        result[name]=dict(remaining_calls=calls,remaining_micros=money,state=state)
+    return result
+
+
 def inspect_grants(db, actor, now):
     """Local operator view only. Never add payer balances to a signed reply."""
     grants = discover(db, actor)
@@ -585,7 +638,7 @@ def inspect_grants(db, actor, now):
 def choose(db, actor, *, objective="", route="", effort="", context="minimal",
            tools=(), delegate=False, modality="text", now=None, allow_external=True,
            task="answer", input_bound=None, output_limit=1024, for_decision=False, steering=False,
-           local_only=False, match_structure=False, match_provider=False, peer_reply=False):
+           local_only=False, match_structure=False, match_provider=False, peer_reply=False,_payer_windows=None):
     """Read-only route choice. The dispatch transaction supplies the complete input bound."""
     tools = _tools(tools)
     if (type(delegate) is not bool or type(allow_external) is not bool or type(local_only) is not bool
@@ -593,7 +646,8 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
             or context not in ("minimal", "private") or not isinstance(route, str)):
         raise ValueError("Choose a supported inference scope.")
     if input_bound is not None:
-        _positive(input_bound)
+        if not callable(input_bound):
+            _positive(input_bound)
         _positive(output_limit)
     if objective:
         _id(objective)
@@ -618,9 +672,9 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
     if paid_peer or input_bound is not None:
         now = int(time.time()) if now is None else now
         indexed = _window_index(db)
-        window = _window(db, selected["payer"], now, indexed=indexed)
+        window = _payer_window(db, selected["payer"], now, indexed=indexed,cache=_payer_windows)
         if paid_peer:
-            peers = _window(db, selected["payer"], now, indexed=indexed, paid_peers=True)
+            peers = _payer_window(db, selected["payer"], now, indexed=indexed,paid_peers=True,cache=_payer_windows)
 
     def held(c):
         if local_only and c["external"]:
@@ -670,7 +724,11 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
             live = agent_managed.live_reservations(db, actor, selected["payer"], now)
             window = (*window[:2], max(0, window[2] - live))
         for c in candidates.values():
-            c.update(_allowance(c, window, input_bound, output_limit))
+            # A private ordinary request's route-qualified allowance is part
+            # of its actual input. Price each eligible route's own body.
+            bound=input_bound(c["route"],chosen) if callable(input_bound) else input_bound
+            _positive(bound)
+            c.update(_allowance(c, window, bound, output_limit))
         anchor = candidates[chosen]
         if window[2] and anchor["reserve_micros"]:
             return dict(base, reason="Reconcile the previous provider request first.")
@@ -721,7 +779,7 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
             offered = candidates[chosen]
             at = int(time.time()) if now is None else now
             if (not _within_limits(offered, selected)
-                    or offered["calls"] is not None and _window(db, selected["payer"], at)[0] >= offered["calls"]):
+                    or offered["calls"] is not None and _payer_window(db, selected["payer"], at,cache=_payer_windows)[0] >= offered["calls"]):
                 chosen = selected["route"]
                 reason = "Kept the configured route under the current allowance."
     if input_bound is not None:
@@ -823,19 +881,30 @@ def _contract(tools, delegate):
     return ("Respond naturally. Use an offered function only to propose the actual named operation. Ordinary text alone proposes no operation. Nothing has been executed.",functions)
 
 
-def _guidance(db, actor, now, instructions, decision, *, own=False, goal=""):
+def _guidance(db, actor, now, instructions, decision, *, own=False, goal="", route="",peer_reply=False,payer_windows=None,starting=False,allowance_anchor=""):
     from .agent_context import SELF_GUIDANCE
+    allowance=()
     if own and not getattr(decision,"public_release",False):
-        from .agent_context import self_status_text
-        instructions+=self_status_text(db,actor,now,goal)
+        from .agent_context import self_status_text,ALLOWANCE_GUIDE
+        limits=own_allowance(db,actor,now,route=route,peer_reply=peer_reply,cache=payer_windows)
+        if allowance_anchor and allowance_anchor!=route and route in limits:
+            anchor=own_allowance(db,actor,now,route=allowance_anchor,peer_reply=peer_reply,cache=payer_windows).get(allowance_anchor,{})
+            # Fallback can never increase the configured route's allowance.
+            for field in ("remaining_calls","remaining_micros"):
+                if field in limits[route] and field in anchor:
+                    limits[route][field]=call_ceiling(limits[route][field],anchor[field])
+        instructions+=self_status_text(db,actor,now,goal,allowance=limits,starting=starting)
+        if limits:
+            instructions+=ALLOWANCE_GUIDE
+            allowance=(_json(limits),)
         if decision is None or getattr(decision,"channel",False):
             instructions+="\n"+SELF_GUIDANCE
-    # Usage belongs only in private decisions, never in shared answers or tool inputs.
+    # Historical totals still belong only in private decisions.
     if decision is None or getattr(decision, "channel", False) or getattr(decision, "public_release", False):
-        return instructions, ()
+        return instructions, allowance
     feedback, private_totals = agent_usage.feedback(db, actor, now)
     return (instructions + "\n" + SELF_GUIDANCE + "\nPrivate guidance. " + feedback +
-            " Balance inference effort, stakes and cost. Keep figures private."), private_totals
+            " Balance inference effort, stakes and cost. Keep figures private."), (*private_totals,*allowance)
 
 
 def _response_contract(schema, functions, frame, *, ordinary, native=False):
@@ -916,7 +985,83 @@ def _private_response(db, prompt, instructions, schema, functions, frame, *, ord
     return instructions,schema,functions
 
 
-def message_bound(db, actor, now, prompt, offer, frame, *, route, preview_count):
+def _context_menu(db,actor,now,options,*,context,personal=None,goal="",check_id="",tools=(),
+                  delegate=False,plan_digest=None,kind="ordinary",task="answer",allow_external=True,
+                  release=False,payer_windows=None):
+    """The actual optional private context and local native operations for a new turn."""
+    memory_route=""
+    if (context == "private" and (personal is not None or goal)
+            and not (check_id or tools or delegate or plan_digest) and kind == "ordinary"
+            and task not in ("summarize", "plan") and allow_external and not release):
+        # Extractive routes retain the exact original source boundary.
+        preview=choose(db,actor,**options,now=now,task=task,_payer_windows=payer_windows)
+        if preview["available"] and preview["structured"]:
+            memory_route=preview["route"]
+    from . import agent_reminders,agent_notepad
+    reminder_generation=None
+    reminder_tools=()
+    if (context=="private" and kind=="ordinary" and task not in ("summarize","plan")
+            and (personal is not None or goal) and not (check_id or plan_digest or release)):
+        if approved:=agent_reminders.approval(db,actor):
+            reminder_generation=approved[0]
+            reminder_tools=agent_reminders.contract(db,actor,now,approved=approved)
+    note_tools=agent_notepad.contract(db,actor) if memory_route else ()
+    return memory_route,reminder_generation,(*reminder_tools,*note_tools)
+
+
+def _compose_context(db,actor,now,plain,base_functions,base_native,*,memory_route,local_tools,
+                     goal="",memory=None,personal=None,peer_reply=False,payer_windows=None,
+                     preview=False,guidance=True,byte_limit=PROMPT_BYTES):
+    """Compose the same concrete request for read-only pricing and actual dispatch."""
+    from . import agent_reflection
+    prompt,instructions,schema=plain
+    frame=None
+    if memory_route:
+        prompt,instructions,schema,frame=agent_reflection.augment(
+            db,now,prompt,instructions,schema,goal=goal,frame=memory,
+            decision=personal,route=memory_route,preview=preview,byte_limit=byte_limit)
+    instructions,schema,functions=_private_response(db,prompt,instructions,schema,base_functions,frame,
+        ordinary=personal is None and bool(goal),personal=personal,native=base_native,reminders=local_tools)
+    private_totals=()
+    if guidance:
+        instructions,private_totals=_guidance(db,actor,now,instructions,personal,own=bool(memory_route),
+            goal=goal,route=memory_route,peer_reply=peer_reply,payer_windows=payer_windows)
+    return prompt,instructions,schema,functions,frame,base_native or bool(functions),private_totals
+
+
+def _ordinary_route_pricing(db,actor,now,prompt,instructions,contract,frame,*,goal,peer_reply=False,
+                            payer_windows=None,starting=False,prior=None,preview_count=0):
+    """Each route is sized once, including exactly the private guidance it will receive."""
+    priced={}
+    def price(route,anchor):
+        guide,totals=_guidance(db,actor,now,instructions,None,own=True,goal=goal,route=route,
+                               peer_reply=peer_reply,payer_windows=payer_windows,starting=starting,
+                               allowance_anchor=anchor)
+        priced[route]=(guide,totals)
+        return _bound(prompt,guide,contract,frame=frame,prior=prior,preview_count=preview_count)
+    return price,priced.__getitem__
+
+
+def ordinary_offer(db,actor,now,prompt,*,goal,context,objective,allow_external,local_only):
+    """Price the real upcoming ordinary request without compaction or a lease write."""
+    from . import agent_memory
+    options=dict(objective=objective,context=context,local_only=local_only)
+    if allow_external and context=="private" and agent_memory.settings(db) and agent_memory.due(db,now):
+        return None  # the single ordinary poll will compact first
+    payer_windows={}
+    route,_,local_tools=_context_menu(db,actor,now,options,context=context,goal=goal,
+                                     allow_external=allow_external,payer_windows=payer_windows)
+    prompt,instructions,schema,functions,frame,_,_=_compose_context(db,actor,now,(prompt,"",None),(),False,
+        memory_route=route,local_tools=local_tools,goal=goal,payer_windows=payer_windows,preview=True,guidance=not route)
+    if route:
+        size,_=_ordinary_route_pricing(db,actor,now,prompt,instructions,functions or schema,frame,
+                                       goal=goal,payer_windows=payer_windows,starting=True)
+    else:
+        size=_bound(prompt,instructions,functions or schema,frame=frame)
+    return choose(db,actor,**options,allow_external=allow_external,now=now,input_bound=size,_payer_windows=payer_windows)
+
+
+def message_bound(db, actor, now, prompt, offer, frame, *, route, preview_count,peer_reply=False,payer_windows=None):
     """Price the first mail decision before committing its route or fetching images."""
     from . import agent_reflection
     instructions,schema,functions,native=_personal_contract(offer)
@@ -927,17 +1072,17 @@ def message_bound(db, actor, now, prompt, offer, frame, *, route, preview_count)
     reminders=(*agent_reminders.contract(db,actor,now),*agent_notepad.contract(db,actor)) if not getattr(offer,"public_release",False) else ()
     instructions,schema,functions=_private_response(db,prompt,instructions,schema,functions,frame,
         ordinary=False,personal=offer,native=native,reminders=reminders)
-    instructions, _ = _guidance(db, actor, now, instructions, offer, own=True)
+    instructions, _ = _guidance(db, actor, now, instructions, offer, own=True,route=route,peer_reply=peer_reply,payer_windows=payer_windows)
     return _bound(prompt, instructions, functions or schema, preview_count=preview_count,frame=frame)
 
 
 def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, output_limit, *,
-              goal_allowance=None, frame=None, prior=None):
+              goal_allowance=None, frame=None, prior=None,payer_windows=None):
     """Expose an affordability bit, never a payer label, grant, ceiling or account balance."""
     offered = {r for r, _ in choices.preferences.values()}
     offered_routes = {r["route"]: r for r in discover(db, actor) if r["route"] in offered}
     indexed = _window_index(db)
-    windows = {payer: _window(db, payer, now, indexed=indexed) for payer in {r["payer"] for r in offered_routes.values()}}
+    windows = {payer: _payer_window(db,payer,now,indexed=indexed,cache=payer_windows) for payer in {r["payer"] for r in offered_routes.values()}}
     last = [r for r, c in offered_routes.items() if remaining_calls(c["calls"], windows[c["payer"]][0]) == 1]
     if not last and all(not c["input_rate"] and _allowance(c, windows[c["payer"]], 0, 0)["affordable"]
                         for c in offered_routes.values()):
@@ -1124,38 +1269,19 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             instructions += agent_memory.reply_instructions(db, now)
         plain = prompt, instructions, schema
         base_functions, base_native = functions, native_mode
-        memory_route = ""
-        if (context == "private" and (personal is not None or goal)
-                and not (check_id or tools or delegate or plan_digest) and kind == "ordinary"
-                and task not in ("summarize", "plan") and allow_external and not release):
-            # An extractive engine can echo any input line as its entire answer.
-            # Keep that exact source boundary and the original local ranker.
-            preview = choose(db, actor, **options, now=now, task=task)
-            if preview["available"] and preview["structured"]:
-                memory_route=preview["route"]
-
         from . import agent_reminders, agent_notepad
-        reminder_generation=None
-        reminder_tools=()
-        if (context=="private" and kind=="ordinary" and task not in ("summarize","plan")
-                and (personal is not None or goal) and not (check_id or plan_digest or release)):
-            if approved:=agent_reminders.approval(db,actor):
-                reminder_generation=approved[0]
-                reminder_tools=agent_reminders.contract(db,actor,now,approved=approved)
+        payer_windows={}
+        memory_route,reminder_generation,local_tools=_context_menu(db,actor,now,options,
+            context=context,personal=personal,goal=goal,check_id=check_id,tools=tools,delegate=delegate,
+            plan_digest=plan_digest,kind=kind,task=task,allow_external=allow_external,release=release,
+            payer_windows=payer_windows)
 
-        note_tools=agent_notepad.contract(db,actor) if memory_route else ()
-
+        route_pricing=bool(memory_route and personal is None)
         def compose(byte_limit=PROMPT_BYTES, *, refresh=False):
-            prompt,instructions,schema=plain
-            frame=None
-            if memory_route:
-                prompt,instructions,schema,frame=agent_reflection.augment(
-                    db,now,prompt,instructions,schema,goal=goal,frame=memory,
-                    decision=personal,route=memory_route,preview=refresh,byte_limit=byte_limit)
-            instructions,schema,functions=_private_response(db,prompt,instructions,schema,base_functions,frame,
-                ordinary=personal is None and bool(goal),personal=personal,native=base_native,reminders=(*reminder_tools,*note_tools))
-            instructions,private_totals=_guidance(db,actor,now,instructions,personal,own=bool(memory_route),goal=goal)
-            return prompt,instructions,schema,functions,frame,base_native or bool(functions),private_totals
+            return _compose_context(db,actor,now,plain,base_functions,base_native,
+                memory_route=memory_route,local_tools=local_tools,goal=goal,memory=memory,personal=personal,
+                peer_reply=peer_reply,payer_windows=payer_windows,preview=refresh,guidance=not route_pricing,
+                byte_limit=byte_limit)
 
         prompt,instructions,schema,functions,frame,native_mode,private_totals=compose()
         selection = options
@@ -1171,7 +1297,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                         goal_allowance = route, remaining
             before=len(prompt.encode())
             prompt, instructions = _forecast(db, actor, prompt, instructions, functions or schema, personal,
-                                               objective, now, output_limit, goal_allowance=goal_allowance,frame=frame,prior=prior)
+                                               objective, now, output_limit, goal_allowance=goal_allowance,frame=frame,prior=prior,payer_windows=payer_windows)
             if len(prompt.encode()) > PROMPT_BYTES and frame and memory_route:
                 # The actual forecast fields consume input bytes too. Fit
                 # optional context around their observed size, not a guessed
@@ -1180,7 +1306,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 prompt,instructions,schema,functions,frame,native_mode,private_totals=compose(
                     PROMPT_BYTES-overhead,refresh=True)
                 prompt,instructions=_forecast(db,actor,prompt,instructions,functions or schema,personal,
-                    objective,now,output_limit,goal_allowance=goal_allowance,frame=frame,prior=prior)
+                    objective,now,output_limit,goal_allowance=goal_allowance,frame=frame,prior=prior,payer_windows=payer_windows)
             if len(prompt.encode()) > PROMPT_BYTES:
                 return _hold(route, "Shorten the decision brief or run this goal directly.")
             if replan:
@@ -1193,10 +1319,15 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             current_grant=db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=? AND private=1",(actor,route)).fetchone()
             if not current_grant or "public_visuals" not in json.loads(current_grant["tools"]) or not _ready(db,current_grant):
                 return _hold(route,"Check the current public visual grant.")
-        size = _bound(prompt, instructions, functions or schema, preview_count=len(previews) + len(public_visuals),frame=frame,prior=prior)
+        if route_pricing:
+            size,selected_guide=_ordinary_route_pricing(db,actor,now,prompt,instructions,functions or schema,frame,
+                goal=goal,peer_reply=peer_reply,payer_windows=payer_windows,prior=prior,
+                preview_count=len(previews)+len(public_visuals))
+        else:
+            size = _bound(prompt, instructions, functions or schema, preview_count=len(previews) + len(public_visuals),frame=frame,prior=prior)
         decision = choose(db, actor, **selection, allow_external=allow_external, now=now, task=task,
                           peer_reply=peer_reply,
-                          input_bound=size, output_limit=output_limit, steering=owner_control)
+                          input_bound=size, output_limit=output_limit, steering=owner_control,_payer_windows=payer_windows)
         target = decision["route"]
         if not decision["available"]:
             hold=_hold(target, decision["reason"])
@@ -1205,6 +1336,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             if decision.get("input_too_large"):
                 hold["input_too_large"]=True
             return hold
+        if route_pricing:
+            instructions,private_totals=selected_guide(target)
         if (frame or memory_route) and personal is None and not decision["structured"]:
             # A local extractive method can win a price comparison after
             # pricing the augmented prompt. It returns verbatim input lines.
@@ -1230,10 +1363,11 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 (actor, objective, target, decision["effort"], kind, check_id)).fetchone():
             return _hold(target, "This model has already attempted that check. Use its original receipt.")
         keys, pin = _credentials(db, row["key_env"], target)
+        from .client_json import contains_key
         contract = _json(functions or schema) if (functions or schema) and keys else ""
         guide=_presented_history(prompt,instructions,frame,prior)
         if (not hmac.compare_digest(pin, row["pin"])
-                or any(k in prompt or k in guide or k in contract for k in keys)):
+                or keys and contains_key((prompt,guide,contract,functions or schema),keys)):
             return _hold(target, "Check the approved provider settings.")
         reserve = decision["reserve_micros"]
         if goal:
@@ -1445,7 +1579,6 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             answer=models.native_turn(answer.text,answer.call,functions)
             calls=answer.call if isinstance(answer.call,tuple) else (answer.call,) if answer.call else ()
             normalized=_json([answer.text,[{k:v for k,v in call.items() if k!="id"} for call in calls]])
-            from .client_json import contains_key
             if any(k in normalized for k in keys) or contains_key([answer.text,[{k:v for k,v in call.items() if k!="id"} for call in calls]],keys) or any(line in normalized for line in private_totals) or _unsafe(normalized):
                 raise ValueError("Unsafe model response.")
             reminder_calls=tuple(c for c in calls if c["name"] in agent_reminders.FUNCTIONS)

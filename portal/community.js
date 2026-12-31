@@ -372,7 +372,9 @@ export function communityPanel(api){
     projectActions.set(control,{project:String(p.id),key:JSON.stringify([p.id,m.id,m.revision,action,post?.id])});
     return control;
   }
-  function participation(box,p,m,send,now){
+  const draftFields=box=>[...box.querySelectorAll("input,textarea,select")].some(field=>
+    field.localName==="select"?field.selectedIndex>0:!!field.value);
+  function participation(box,p,m,send,now,draft){
     if(m.state==="invited"){
       if(now<p.initial_end){
         const [f,go]=form("Join voluntarily",body=>send("join",{...body,consent:true}));
@@ -384,25 +386,39 @@ export function communityPanel(api){
       box.append(memberAction(button("Decline",()=>send("decline")),p,m,"decline"));
       return;
     }
-    if(now<p.initial_end){
-      const [f,go]=form("Share with the owner",({action,...body})=>send(action,body));
+    const initial=now<p.initial_end;
+    if(initial||draft){
+      // The complete member post list includes both questions and proposals.
+      // A closed invitation can keep an existing unsent draft, but cannot submit.
+      const full=m.posts.length>=20,blocked=!initial||full;
+      const [f,go]=form("Share with the owner",({action,...body})=>{if(!blocked)send(action,body);});
       f.dataset.key="post-"+m.id;
+      if(blocked){
+        go.disabled=true;
+        f.append(node("small","",initial?"This invitation has reached its 20-contribution limit. You can still review replies or withdraw.":
+          "The initial contribution period has ended. You can still copy your unsent draft."));
+      }
       field(f,"Your contribution","action",0,{question:"Question",proposal:"Proposal"});
       field(f,"Leave out personal details and account data.","body",800);
       field(f,"Public GitHub issue or pull request, X post or canonical Reddit comment link (optional)","source",500,null,false);
-      f.append(memberAction(go,p,m,"contribute"));box.append(f);
-    }else if(m.first_action&&now<p.end&&!m.returned){
+      f.append(blocked?go:memberAction(go,p,m,"contribute"));box.append(f);
+    }
+    if(!initial&&m.first_action&&now<p.end&&!m.returned){
       const from=Math.max(p.initial_end,m.first_action+86400);
       if(now>=from)box.append(memberAction(button("I returned to this project",()=>send("return",{confirmed:true})),p,m,"return"));
       else box.append(node("small","","Return from "+date(from)));
     }
     if(m.returned)box.append(node("small","needed","Return recorded"));
   }
-  function member(p,m,owner,now){
+  function member(p,m,owner,now,forms){
     const box=node("article","initiative");
     const send=(action,values={})=>update({...values,action,member:m.id,revision:m.revision});
     box.append(node("strong","",(m.credit?m.credit+" · ":"")+"Contributor #"+m.id+" · "+labels[m.state]));
-    if(!owner)participation(box,p,m,send,now);
+    if(!owner){
+      const old=forms.get("post-"+m.id);
+      const draft=m.state==="active"&&old?.closest("[data-project]")?.dataset.project===String(p.id)&&draftFields(old);
+      participation(box,p,m,send,now,draft);
+    }
     const distinguishProposals=m.posts.filter(post=>post.kind==="proposal").length>1;
     for(const post of m.posts){
       const part=node("div","initiative");
@@ -508,7 +524,7 @@ export function communityPanel(api){
             withUnit(r.withdrawn,["participant withdrawn","participants withdrawn"]),status].filter(Boolean).join(" · ")));
         }
       }
-      for(const m of p.members)box.append(member(p,m,owner,now));
+      for(const m of p.members)box.append(member(p,m,owner,now,forms));
       if(readOnly&&account?.role==="viewer"){
         const projection=JSON.stringify(p);
         readerRows.set(box,projection);
@@ -597,8 +613,7 @@ export function communityPanel(api){
     panel.inert=false;update();
   }
   function hasDraft(){
-    return !!retry||[...panel.querySelectorAll("input,textarea,select")].some(field=>
-      field.localName==="select"?field.selectedIndex>0:!!field.value);
+    return !!retry||draftFields(panel);
   }
   return {sync,clear,hasDraft};
 }

@@ -72,6 +72,77 @@ class OwnStatus(TestCase):
         with self.agent.store() as db:
             self.assertIsNone(agent_context.self_status(db,"another-actor",self.now))
 
+    def test_own_route_allowance_uses_actual_window_peer_reserve_and_no_private_payer_data(self):
+        from studio import agent_inference as ai
+        route="openai:synthetic-allowance"
+        same="openai:synthetic-alternative"
+        live="openai:synthetic-live"
+        payer="other-private-payer-label"
+        actor=self.agent.actor
+        with patch.dict("os.environ",TEST_PERSONAL_MODEL="fictional-synthetic-key"):
+            with self.agent.store(write=True) as db:
+                for name in (route,same):
+                    ai.grant(db,actor,route=name,payer=payer,private=True,calls=6,
+                        budget_micros=100000,input_rate=1000,output_rate=1000,
+                        peer_calls=3,peer_budget_micros=20000,key_env="TEST_PERSONAL_MODEL")
+                ai.grant(db,actor,route=live,payer="private-live-payer",private=True,provider_managed=True,
+                    input_rate=1000,output_rate=1000,key_env="TEST_PERSONAL_MODEL")
+                # Actual accounting shape: one peer charge, one other ordinary
+                # charge on the same payer, and a much older settled charge.
+                def add(request,who,payer,when,state,cost,reserve,peer=0):
+                    db.execute("""INSERT INTO agent_model_runs(actor,request_id,payer,kind,started,ended,state,cost,reserve,peer_reply)
+                        VALUES(?,?,?,'ordinary',?,?,?,?,?,?)""",
+                        (who,request,payer,when,when if state!='unknown' else None,state,cost,reserve,peer))
+                add("peer",actor,payer,self.now-10,"completed",1000,0,1)
+                add("other","unrelated-actor",payer,self.now-9,"completed",2000,0)
+                add("expired",actor,payer,self.now-86401,"completed",9000,0)
+                add("separate","unrelated-actor","other-unrelated",self.now-1,"completed",8000,0)
+                memo={}
+                with patch.object(ai,"_window",wraps=ai._window) as windows:
+                    own=ai.own_allowance(db,actor,self.now,route=route,peer_reply=True,cache=memo)
+                    self.assertEqual(own,{route:dict(remaining_calls=2,remaining_micros=19000,state="ready")})
+                    self.assertEqual(ai.own_allowance(db,actor,self.now,route=same,cache=memo),
+                        {same:dict(remaining_calls=4,remaining_micros=97000,state="ready")})
+                    selected=ai.choose(db,actor,route=route,context="private",peer_reply=True,
+                        now=self.now,input_bound=100,_payer_windows=memo)
+                    self.assertTrue(selected["available"])
+                    self.assertEqual(selected["remaining_calls"],2)
+                    self.assertEqual(windows.call_count,2)
+                for hidden in (payer,"unrelated-actor","other-unrelated","fictional-synthetic-key"):
+                    self.assertNotIn(hidden,str(own))
+                self.assertEqual(ai.own_allowance(db,"unrelated-actor",self.now,route=route),{})
+                add("old-unknown",actor,payer,self.now-90000,"unknown",None,500)
+                held=ai.own_allowance(db,actor,self.now,route=route)[route]
+                self.assertEqual(held,dict(remaining_calls=3,remaining_micros=96500,state="awaiting_receipt"))
+                add("active-live",actor,"private-live-payer",self.now-1,"unknown",None,0)
+                limits=ai.own_allowance(db,actor,self.now,route=route,live_route=live)
+                self.assertEqual(limits[live],dict(remaining_calls=None,remaining_micros=None,state="awaiting_receipt"))
+                self.assertEqual(limits[route],held)
+                # The accepted handshake settles the provider-managed run,
+                # without making another active opening eligible.
+                from studio import agent_live
+                agent_live._install(db)
+                db.execute("UPDATE agent_model_runs SET state='completed',ended=? WHERE request_id=?",
+                           (self.now,"active-live"))
+                db.execute("INSERT INTO agent_live_calls(ticket,request,state,expires) VALUES(?,?,?,?)",
+                           ("synthetic-ticket","active-live","open",self.now+60))
+                def live_state():
+                    return ai.own_allowance(db,actor,self.now,route=route,live_route=live)[live]["state"]
+                self.assertEqual(live_state(),"active_session")
+                db.execute("UPDATE agent_live_calls SET state='ready'")
+                self.assertEqual(live_state(),"active_session")
+                db.execute("UPDATE agent_live_calls SET state='unknown',expires=?",(self.now-90000,))
+                self.assertEqual(live_state(),"active_session")
+                db.execute("UPDATE agent_live_calls SET state='open'")
+                self.assertEqual(live_state(),"ready")
+                db.execute("UPDATE agent_live_calls SET state='ended',expires=?",(self.now+60,))
+                self.assertEqual(live_state(),"ready")
+                ai.grant(db,actor,route=route,payer=payer,private=True,calls=3,budget_micros=100000,
+                    input_rate=1000,output_rate=1000,key_env="TEST_PERSONAL_MODEL")
+                self.assertEqual(ai.own_allowance(db,actor,self.now,route=route)[route]["state"],"exhausted")
+                ai.revoke(db,actor,route)
+                self.assertEqual(ai.own_allowance(db,actor,self.now,route=route),{route:{"state":"unavailable"}})
+
     def test_fresh_idle_is_implicit_but_working_to_idle_is_a_real_update(self):
         def status():
             with self.agent.store() as db:

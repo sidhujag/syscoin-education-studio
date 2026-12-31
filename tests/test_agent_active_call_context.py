@@ -18,18 +18,32 @@ class ActiveCallContext(TestCase):
         self.f=setup_fixture(self,experience.UnifiedExperience())
         self.agent=self.f.agent
 
-    def meeting(self):
+    def meeting(self,check_allowance=False):
         media=profile(0)
         agent_anam_account.configure(self.agent,"renderer","test-org",value="synthetic-local-renderer-key",media=media)
         packet=dict(type="session.start",session=dict(model="anam",audio={"output":{"voice":client_live.media_id(media)}}))
         record=self.f.live.record(channel="Meet",content=digest(packet))
         call=agent_live.reserve(self.f.team.fleet,self.f.live.cfg,record,packet=packet)
         call.dispatch()
+        if check_allowance:
+            from studio import agent_inference, agent_local
+            with self.agent.store() as db:
+                receipt=db.execute("""SELECT r.state,r.cost,c.state FROM agent_live_calls c
+                    JOIN agent_model_runs r ON r.request_id=c.request WHERE c.ticket=?""",
+                    (call.ticket,)).fetchone()
+                self.assertEqual(tuple(receipt),("unknown",None,"unknown"))
+                limits=agent_inference.own_allowance(db,self.agent.actor,agent_local.now(),
+                                                     live_route=call._cfg.live_route)
+                self.assertEqual(limits[call._cfg.live_route]["state"],"awaiting_receipt")
         call.settle({"session_id":"active-meeting"},final=False)
         return call
 
     def test_completed_phrase_and_interrupted_draft_reach_next_dm_group_and_private_work(self):
-        call=self.meeting()
+        from studio import agent_inference
+        cap=9371
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=experience.ROUTE,private=True,calls=cap,payer="own")
+        call=self.meeting(check_allowance=True)
         sid="active-meeting"
         call.begin_observer(sid)
         phrase="The lilac shipment will arrive Friday."
@@ -61,6 +75,19 @@ class ActiveCallContext(TestCase):
         self.assertFalse(unused)
         view=status(private_status)
         self.assertEqual(view["status"],"working")
+        self.assertEqual(view["allowance"][experience.ROUTE]["remaining_calls"],cap)
+        live_route=call._cfg.live_route
+        # A known accepted provider-managed session consumes its rolling call
+        # but does not leave an unknown model receipt. A second opening is
+        # nevertheless excluded while the actual ticket remains active.
+        with self.agent.store() as db:
+            receipt=db.execute("""SELECT r.state,r.cost,c.state FROM agent_live_calls c
+                JOIN agent_model_runs r ON r.request_id=c.request WHERE c.ticket=?""",
+                (call.ticket,)).fetchone()
+            self.assertEqual(tuple(receipt),("completed",None,"open"))
+            self.assertTrue(agent_live.active_call(db,agent_local.now()))
+        self.assertEqual(view["allowance"][live_route]["state"],"active_session")
+        self.assertNotIn(call.api_key,private_status)
         self.assertIn("Prepare the private lilac invoice.",str(view["active_objectives"]))
         self.assertNotIn("synthetic-sibling-lease",private_status)
 
@@ -69,6 +96,8 @@ class ActiveCallContext(TestCase):
             body=json.loads(prompt)
             present=status(kwargs["instructions"])
             self.assertEqual(present["status"],"working")
+            self.assertEqual(present["allowance"],{experience.ROUTE:dict(
+                remaining_calls=cap-model.call_count+1,remaining_micros=None,state="ready")})
             self.assertIn("Prepare the private lilac invoice.",str(present["active_objectives"]))
             self.assertNotIn("synthetic-sibling-lease",kwargs["instructions"])
             if body.get("objective")=="Review the order.":
@@ -96,7 +125,8 @@ class ActiveCallContext(TestCase):
             goal=self.agent.goal("Review the order.",loop=dict(route=experience.ROUTE,effort="low",steps=2,budget_micros=0))
             self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
             self.assertEqual(model.call_count,3)
-        self.assertFalse(any(s in str(self.f.team.sent) for s in (phrase,draft,sid,"Prepare the private lilac invoice.","synthetic-sibling-lease")))
+        self.assertFalse(any(s in str(self.f.team.sent) for s in (phrase,draft,sid,"Prepare the private lilac invoice.",
+            "synthetic-sibling-lease","remaining_calls","remaining_micros")))
         call.settle({"seconds":3},final=True)
         call.end_observer(sid,closed=True)
 

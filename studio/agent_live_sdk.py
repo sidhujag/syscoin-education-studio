@@ -1535,7 +1535,7 @@ class _Relay:
                 if not self._current(self.grant.current,db) or not self._can_deliver():
                     raise ValueError("Check the current call authority.")
                 if own:
-                    accepted+=agent_context.activity_change(own(db))
+                    accepted=agent_context.activity_change(own(db))+accepted
                 return accepted,allowed,(allowed,view,tuple(selected),projection)
 
         accepted,allowed,initial=local()

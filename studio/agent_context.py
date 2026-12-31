@@ -22,7 +22,7 @@ PRIVATE=("work","reflection")
 SHARED=("studio_chat","studio_callbacks")
 
 
-def self_status(db,actor,now,goal=""):
+def self_status(db,actor,now,goal="",*,starting=False):
     """The actor's current local activity, not a new task or memory store."""
     from . import agent_activity
     from .agent_recall import _safe
@@ -30,6 +30,10 @@ def self_status(db,actor,now,goal=""):
     if not person or person["actor"]!=actor:
         return None
     state=agent_activity.local_status(db,actor,now)
+    # A read-only price preview includes the own lease it is about to take.
+    # Actual model turns always read the real activity state.
+    if starting and goal and state != "paused":
+        state="working"
     status=dict(source="actor_local_activity",status=state)
     if state=="working":
         # A new active task may not yet have authored history. Read only
@@ -59,8 +63,14 @@ def _activity_text(status):
     return ("\nCurrent own local activity: "+encode(status)) if status else ""
 
 
-def self_status_text(db,actor,now,goal=""):
-    return _activity_text(self_status(db,actor,now,goal))
+ALLOWANCE_GUIDE=" Own allowance: rolling 24h before new request; null=no local cap, provider limits unknown. Keep private."
+
+
+def self_status_text(db,actor,now,goal="",*,allowance=None,starting=False):
+    status=self_status(db,actor,now,goal,starting=starting)
+    if status and allowance:
+        status["allowance"]=allowance
+    return _activity_text(status)
 
 
 IDLE_ACTIVITY=_activity_text(dict(source="actor_local_activity",status="idle"))

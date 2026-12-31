@@ -271,18 +271,28 @@ class Wire(TestCase):
                     await stream.send(dict(type="session.close"))
                     terminal = await stream.recv()
                     self.assertEqual((terminal.type,terminal.usage.seconds),("session.closed",9))
-        self.assertEqual(self.sent,["session.start","session.thinking.append","session.close"])
-        packet,=[json.loads(line) for line in (self.f.root/CONTEXT_LOG).read_text().splitlines()]
-        self.assertEqual(set(packet),{"type","delegation_id","event_id","content"})
-        self.assertEqual(packet["type"],"session.thinking.append")
-        self.assertIsNone(packet["delegation_id"])
-        self.assertRegex(packet["event_id"],r"^hint-[0-9a-f]{32}$")
+        packets=[json.loads(line) for line in (self.f.root/CONTEXT_LOG).read_text().splitlines()]
+        self.assertTrue(packets)
+        self.assertEqual(self.sent,["session.start",*["session.thinking.append"]*len(packets),"session.close"])
+        self.assertEqual(len({packet["event_id"] for packet in packets}),len(packets))
+        for packet in packets:
+            self.assertEqual(set(packet),{"type","delegation_id","event_id","content"})
+            self.assertEqual(packet["type"],"session.thinking.append")
+            self.assertIsNone(packet["delegation_id"])
+            self.assertRegex(packet["event_id"],r"^hint-[0-9a-f]{32}$")
+            self.assertGreater(len(packet["content"]),0)
+            self.assertLessEqual(len(packet["content"].encode()),client_live.HINT_BYTES)
+        content="".join(packet["content"] for packet in packets)
         prefix="\nCurrent own local activity: "
-        self.assertTrue(packet["content"].startswith(prefix))
-        self.assertEqual(json.loads(packet["content"][len(prefix):]),
+        self.assertTrue(content.startswith(prefix))
+        view,end=json.JSONDecoder().raw_decode(content[len(prefix):])
+        self.assertEqual({k:v for k,v in view.items() if k!="allowance"},
             dict(source="actor_local_activity",status="working",active_objectives=[dict(text=objective)]))
+        self.assertTrue(view["allowance"])
+        self.assertIn("Keep private",content[len(prefix)+end:])
+        self.assertTrue(all(set(item)<= {"remaining_calls","remaining_micros","state"} for item in view["allowance"].values()))
         for value in (private_brief,lease,self.test.secret):
-            self.assertNotIn(value,repr(packet))
+            self.assertNotIn(value,repr(packets))
         for value in (objective,private_brief,lease,"Current own local activity"):
             self.assertNotIn(value,repr(self.frames))
         with self.f.agent.store() as db:

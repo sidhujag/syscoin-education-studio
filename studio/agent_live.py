@@ -23,6 +23,15 @@ _DENIED = "Check the agent's current voice approval, account and original receip
 _SEAT = ("workspace", "reference", "identity", "public_key", "member")
 _GRACE = client_live.RECEIPT_GRACE
 _RECOVERY_INDEX = "agent_live_active_poll"
+_ACTIVE_CALL = "state='unknown' OR (state='ready' AND expires>?) OR (state='open' AND expires>=?)"
+
+
+def active_call(db,now):
+    """Another Live reservation is unavailable until the current opening ends."""
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_live_calls'").fetchone()
+        and db.execute(f"SELECT 1 FROM agent_live_calls WHERE {_ACTIVE_CALL} LIMIT 1",
+                       (now, now - _GRACE)).fetchone())
+
 
 
 def _require(ok):
@@ -331,15 +340,18 @@ class Grant:
 
     def self_status(self,db=None):
         """The already approved private call's own current local work, never room data."""
-        from .agent_context import self_status_text
+        from .agent_context import self_status_text,ALLOWANCE_GUIDE
         if self.context not in ("private","meet"):
             return ""
         with (self._agent.store() if db is None else nullcontext(db)) as db:
             if not self.current(db):
                 return ""
-            text=self_status_text(db,self._agent.actor,int(time.time()))
+            now=int(time.time())
+            limits=ai.own_allowance(db,self._agent.actor,now,live_route=self._cfg.live_route)
+            text=self_status_text(db,self._agent.actor,now,allowance=limits)+ALLOWANCE_GUIDE
             _,keys=_source(db,self._agent,self._cfg)
-            return "" if any(key in text for key in (*keys,*((self._anam.key,) if self._anam else ()))) else text
+            from .client_json import contains_key
+            return "" if contains_key(text,(*keys,*((self._anam.key,) if self._anam else ()))) else text
 
     def live_context(self, query="",seen=None):
         """Fresh actor-owned context for an actual worker-owned reasoning turn."""
@@ -718,8 +730,7 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
         _remaining(db, row, now)
         _install(db)
         _expire_meet(db, agent.actor, now)
-        _require(not db.execute("""SELECT 1 FROM agent_live_calls WHERE ticket=? OR state='unknown'
-                    OR (state='ready' AND expires>?) OR (state='open' AND expires>=?)""",
+        _require(not db.execute(f"SELECT 1 FROM agent_live_calls WHERE ticket=? OR {_ACTIVE_CALL} LIMIT 1",
                     (ticket, now, now - _GRACE)).fetchone())
         _require(not ai.receipt(db, agent.actor, request))
         key = pools.select(db, agent.actor, "personal:" + digest([agent.actor, request]), keys,
@@ -734,7 +745,8 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
         reminder_tools=()
         if approved:=agent_reminders.approval(db,agent.actor):
             candidate=agent_reminders.contract(db,agent.actor,now,approved=approved,include_cancel=True)
-            if not any(secret in encode(candidate) for secret in (*keys,*((account.key,) if account else ()))):
+            from .client_json import contains_key
+            if not contains_key((encode(candidate),candidate),(*keys,*((account.key,) if account else ()))):
                 reminder_generation,reminder_tools=approved[0],candidate
     return Grant(key, row["route"].partition(":")[2], instructions,
                  "private" if channel == "Studio call" else "meet", ticket, agent, parent, cfg, record,

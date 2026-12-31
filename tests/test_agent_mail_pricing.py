@@ -56,13 +56,36 @@ class MailPricing(TestCase):
         self.unspent()
         quote, = self.bounds()
         cost = (sum(quote) * 20 + 999) // 1000
-        self.grant(FAST, cost - 1)
-        self.unspent()
-        self.grant(FAST, cost)
-        self.assertEqual(self.step()["state"], "delivered")
-        return self.check_envelope(FAST, quote)
+        # The actor now sees its exact remaining allowance, so a changed
+        # number's digit count also changes the real wire size. Converge
+        # the current quote without dispatching below it.
+        for _ in range(8):
+            self.grant(FAST,cost-1)
+            self.unspent()
+            quote,=self.bounds()
+            adjusted=(sum(quote)*20+999)//1000
+            self.assertGreaterEqual(adjusted,cost)
+            if adjusted!=cost:
+                cost=adjusted
+                continue
+            self.grant(FAST,cost)
+            result=self.step()
+            if result["state"]=="held":
+                self.model.assert_not_called()
+                self.assertFalse(self.reads())
+                self.assertFalse(self.f.runs())
+                quote,=self.bounds()
+                adjusted=(sum(quote)*20+999)//1000
+                self.assertGreater(adjusted,cost)
+                cost=adjusted
+                continue
+            self.assertEqual(result["state"],"delivered")
+            actual_quote=self.bounds()[0]
+            self.assertEqual((sum(actual_quote)*20+999)//1000,cost)
+            return self.check_envelope(FAST,actual_quote)
+        self.fail("The real allowance-aware quote did not converge.")
 
-    def check_envelope(self, route, quote):
+    def check_envelope(self, route, quote, *,preflight=None):
         call, = self.model.call_args_list
         model, prompt = call.args
         options = call.kwargs
@@ -71,7 +94,7 @@ class MailPricing(TestCase):
                           ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         actual = len(wire.encode()) + 512 + 4096 * len(options.get("previews", ()))
         self.assertEqual((actual, options["limit"]), quote)
-        self.assertEqual(self.bounds(), [quote, quote])
+        self.assertEqual(self.bounds(), [*(preflight or [quote]),quote])
         return options
 
     def test_group_omits_private_guidance_at_the_exact_limit(self):
@@ -116,7 +139,9 @@ class MailPricing(TestCase):
         self.unspent(route=FAST)
         self.model.side_effect = TimeoutError
         self.assertEqual(self.step()["state"], "unknown")
-        self.check_envelope(CHEAP, quote)
+        first,selected,actual=self.bounds()
+        self.assertEqual(selected,actual)
+        self.check_envelope(CHEAP,actual,preflight=[first,selected])
         self.grant(FAST, 100000)
         self.assertEqual(self.step()["state"], "unknown")
         self.model.assert_called_once()

@@ -54,6 +54,9 @@ class VoluntaryMeet(TestCase):
         pending = self.call("my_visit")["meet"]
         self.assertEqual(pending["state"],"offered")
         self.assertEqual(started["coordination"]["object"],"meet:"+pending["reference"])
+        f.restart()
+        self.assertEqual(self.call("my_visit")["meet"],pending)
+        self.assertEqual(self.observations(),[started])
         with self.assertRaises(store.Conflict):
             cloud_voice.reserve(f.service,self.actor,upcoming.ticket,room=upcoming.room,
                                 expiry=upcoming.end,invitation=upcoming)

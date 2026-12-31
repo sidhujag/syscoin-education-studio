@@ -1004,13 +1004,16 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
   }
   // An exact standing permission ends on the server's declared deadline,
   // independently of recent account confirmation or the next manual read.
-  // Repeated copies of the same permission cannot extend that lifetime.
+  // Map each expiry once. A queued refresh can observe a later server
+  // clock, so subtracting its remaining life at dispatch can also cut it short.
   function recordGrantDeadlines(data,readAt){
     const next=new Map();
     for(const g of data.grants){
       if(g.status!=="active"&&g.status!=="paused"||!Number.isSafeInteger(g.expires_at))continue;
-      const end=readAt+Math.max(0,(g.expires_at-data.now)*1000),old=grantDeadlines.get(g.id);
-      next.set(g.id,{expires:g.expires_at,end:old?.expires===g.expires_at?Math.min(old.end,end):end});
+      if(g.expires_at<=data.now)continue;
+      const old=grantDeadlines.get(g.id);
+      next.set(g.id,old?.expires===g.expires_at?old:
+        {expires:g.expires_at,end:readAt+(g.expires_at-data.now)*1000});
     }
     grantDeadlines=next;
   }

@@ -4488,11 +4488,13 @@ document.addEventListener("visibilitychange",()=>{
   edits.visibility();
   meetRead=null;chat.showDelivery();
   inbox.visibility();
+  // Recheck known deadlines on return while the workspace read is pending.
+  learning.lock();
   if(document.hidden){
     board.cancel();
     if(taskDialog.open)teamReader.suspend();
     refreshNumber++;shownSequence=chatSequence;
-    stream.stop();pool.reset();hosting.suspend();learning.lock();peers.clear();tools.hide(true);clearTimeout(tick);
+    stream.stop();pool.reset();hosting.suspend();peers.clear();tools.hide(true);clearTimeout(tick);
   }
   else{
     if(roster.get(currentMember())?.independent){

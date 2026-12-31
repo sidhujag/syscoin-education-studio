@@ -10391,6 +10391,45 @@ test("Standing permission · exact server expiry "+state+" "+(newer?"newer draft
  assert.equal(reads.filter(op=>op==="learning").length,total);assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const hidden of [false,true])
+test("Standing permission · known expiry through "+(hidden?"hidden return":"queued read")+" at "+width,async t=>{
+ const {p,data,handlers,posts}=await learningPage(t,width,"settings",board=>{
+  const grant=grantReceipt({operation:"service_read",actor:"eng",team:false,target:board.targets[0].target,
+   evidence:"Review the sample.",remedy:"Revoke the permission.",day_limit:1,expires_at:now+12,
+   limit_micros:100000,max_micros:10000},["eng"]);
+  board.grants=[grant,{...grant,id:4,expires_at:now+120}];
+ });
+ const panel=p.locator("#permissions"),row=panel.locator('[data-standing-permission-id="3"]');
+ const refresh=panel.getByRole("button",{name:"Refresh",exact:true});
+ const actions=row.locator("button.learn-change"),other=panel.locator('[data-standing-permission-id="4"] button.learn-change');
+ const held=Promise.withResolvers(),started=Promise.withResolvers();
+ const visibility=value=>p.evaluate(value=>{
+  Object.defineProperty(document,"hidden",{value,configurable:true});
+  document.dispatchEvent(new Event("visibilitychange"));
+ },value);
+ await p.clock.runFor(2000);
+ if(hidden){
+  const snapshot=handlers.snapshot;
+  handlers.snapshot=async(...args)=>{started.resolve();await held.promise;return snapshot(...args);};
+  t.after(()=>held.resolve());
+  await visibility(true);await p.clock.runFor(10001);await visibility(false);await started.promise;
+  assert.ok(await other.first().isDisabled());
+ }else{
+  t.after(()=>held.resolve(data));handlers.learning=()=>{started.resolve();return held.promise;};
+  await refresh.press("Enter");await started.promise;
+  await p.clock.runFor(6000);data.now=now+8;held.resolve(data);
+  await p.waitForFunction(()=>!document.querySelector("#permissions .buttons button").disabled);
+  await p.clock.runFor(3999);
+  assert.equal(await actions.count(),2);assert.ok(await actions.first().isEnabled());
+  await p.clock.runFor(1);
+ }
+ assert.match(await row.locator("summary small").textContent(),/^expired/);
+ assert.equal(await actions.count(),0);assert.equal(await other.count(),2);
+ held.resolve();
+ if(hidden)await p.waitForFunction(()=>!document.querySelector('#permissions [data-standing-permission-id="4"] button.learn-change').disabled);
+ assert.equal(await actions.count(),0);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Standing permission · expired original mutation keeps exact receipt retry at "+width,async t=>{
  const {p,data,handlers,posts}=await learningPage(t,width,"settings",board=>{
   board.grants=[{id:3,action:"service_read",actor:"eng",team:false,members:["eng"],target:board.targets[0].target,

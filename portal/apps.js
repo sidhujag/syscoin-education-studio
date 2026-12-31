@@ -1937,8 +1937,9 @@ export function createApps(host){
         if(!live(token)||number!==seq)return;
         const restore=preservePending();
         rememberScroll();
-        const active=filter&&definite(e)&&out.contains(document.activeElement)?document.activeElement:null;
-        if(filter&&definite(e)){out.replaceChildren();more.hidden=true;v.pages=1;append=false;}
+        const retire=filter&&definite(e)||v.kind==="shared"&&(e?.status===401||e?.status===403);
+        const active=retire&&out.contains(document.activeElement)?document.activeElement:null;
+        if(retire){out.replaceChildren();more.hidden=true;v.pages=1;append=false;}
         notice.replaceChildren(message(e)+" ",button("Try again",event=>retryRead(append,event),"ap-link"));
         retireResultFocus(active,notice.querySelector("button"));
         restore();

@@ -1770,13 +1770,14 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   };
 }
 
-function standingReport(data,name,assigned,openTask){
+function standingReport(data,name,openTask){
   const box=document.createDocumentFragment(),{work,reputation}=data;
   const line=(...items)=>{
     const row=node("div"),detail=node("small");
     detail.append(...items);row.append(detail);box.append(row);
   };
   if(Number.isSafeInteger(data.joined_at)&&data.joined_at>0)line("Joined · ",time(data.joined_at,data.as_of));
+  const metadataRows=box.childElementCount;
   if(work){
     const reviewed=[work.approved&&work.approved+" approved",work.changes&&work.changes+" changes requested",
       work.awaiting&&work.awaiting+" awaiting review"].filter(Boolean);
@@ -1785,7 +1786,9 @@ function standingReport(data,name,assigned,openTask){
       const {key,title,outcome,reviewer,at}=work.latest;
       const review=button(null,()=>openTask(key));
       review.dataset.key=key;
-      if(key!==assigned)review.append(title,node("br"));
+      // The assignment can change before the next review read settles.
+      // Keep the exact reviewed title with its outcome, not the live assignment.
+      review.append(title,node("br"));
       review.title="Open task · "+title;
       review.append(label(outcome)+" by "+memberDisplayName(name(reviewer))+" · ",time(at,data.as_of));
       box.append(review);
@@ -1797,7 +1800,7 @@ function standingReport(data,name,assigned,openTask){
     }
   }
   if(reputation)line(count(reputation,"guide adopter"));
-  if(!box.childElementCount)line("No current reviews or verified reuse.");
+  if(box.childElementCount===metadataRows)line("No current reviews or verified reuse.");
   return box;
 }
 
@@ -1906,7 +1909,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       const data=await api("member-standing",null,query({member:actor}),false,cycle.signal);
       if(!valid())return;
       if(data.member!==actor)throw Error();
-      showStanding(standingReport(data,name,assignment?.(actor)?.key,
+      showStanding(standingReport(data,name,
         key=>{if(active())setPanel("work",key);}));
     }catch(error){
       if(valid()){

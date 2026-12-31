@@ -61546,3 +61546,48 @@ for(const width of [320,1180])for(const kind of ["audio","video"])test("Owner re
  for(let i=0;i<3;i++)if(players[i].native)assert.deepEqual(players[i].native,{role:video?"Video":"Audio",name:expectedPlayers[i],ignored:false});
 });
 
+
+// The explicit Chats reopening chooses a native field visit, not passive
+// reader motion. Enlarged search can fit the actual viewport while the
+// preceding header hides part of it; the outer rail can reveal it without
+// changing the inner channel-list scroll position.
+for(const [width,height,scale,dir,mode] of [[568,118,3,"ltr","keyboard"],[568,118,3,"rtl","keyboard"],[860,120,3,"ltr","keyboard"],[860,120,3,"rtl","keyboard"],[320,180,3,"ltr","keyboard"],[568,240,2,"rtl","keyboard"],[860,120,1,"ltr","keyboard"],[320,180,1,"rtl","touch"],[320,180,3,"ltr","touch"]])
+test(`Chats explicit reopen search aperture ${width} ${height} ${scale} ${dir} ${mode}`,async t=>{
+ const {p,start,reads,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});
+ await start();await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ if(scale!==1)await p.evaluate(scale=>{
+   const rail=document.querySelector("#chat-rail"),els=[rail,...rail.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
+   els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },scale);
+ await p.keyboard.press("Escape");await p.waitForSelector("#detail:not([open])",{state:"attached"});
+ const launcher=p.locator("#show-chats"),search=p.locator("#rail-search"),close=p.locator("#rail-close"),rail=p.locator("#chat-rail");
+ await resizeViewport(p,width,height);
+ const target=mode==="touch"?close:search;
+ const sample=el=>el.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),a=elementPlacement(e),r=a?.rect||e.getBoundingClientRect(),outer=document.getElementById("chat-rail"),inner=document.getElementById("rail-scroll");
+   return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:a?.full,visible:a?.visible,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r.toJSON(),clip:a?.clip,outer:outer.scrollTop,outerMax:outer.scrollHeight-outer.clientHeight,inner:inner.scrollTop,font:parseFloat(getComputedStyle(e).fontSize)};
+ });
+ if(mode==="touch"){assert.ok(await p.evaluate(()=>matchMedia("(pointer:coarse)").matches));await launcher.tap();}
+ else await launcher.press("Enter");
+ await rail.waitFor();await p.waitForFunction(id=>document.activeElement.id===id,mode==="touch"?"rail-close":"rail-search");
+ const immediate=await sample(target);
+ await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ const settled=await sample(target);let typed=null;
+ if(mode==="keyboard"){
+   // A real edit is read-only search; never activate a result.
+   await p.keyboard.type("Café");
+   await p.locator('#rail-channels [data-thread="group:25"]').waitFor();
+   assert.equal(await search.inputValue(),"Café");
+   typed=await sample(search);
+ }
+ console.log("RAIL_REOPEN_SEARCH_APERTURE",JSON.stringify({width,height,scale,dir,mode,immediate,settled,typed}));
+ assert.ok(immediate.focus&&settled.focus&&immediate.rect.height>0&&immediate.outerMax>=0);
+ if(mode==="keyboard")assert.ok(immediate.keyboard&&settled.keyboard);
+ // Do not require an intrinsically oversized input to fit simultaneously.
+ // The tested practical short cases should have enough viewport aperture.
+ const fits=at=>at.rect.height<=at.clip.bottom-at.clip.top+.5;
+ assert.ok(fits(immediate)&&fits(settled),"The actual control must physically fit within the measured available rail aperture");
+ assert.ok(immediate.full&&immediate.hit&&settled.full&&settled.hit,JSON.stringify({immediate,settled}));
+ if(typed)assert.ok(typed.focus&&typed.full&&typed.hit,JSON.stringify(typed));
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});

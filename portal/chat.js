@@ -1060,7 +1060,8 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     const visit=meetReference();
     const live=visit&&!media.list().length&&(draftVisit===undefined||draftVisit===visit);
     $("meet-guidance").hidden=!live;
-    if(live)input.setAttribute("aria-describedby","meet-guidance");
+    const descriptions=[live&&"meet-guidance",target&&$("quote-reference")?.id].filter(Boolean);
+    if(descriptions.length)input.setAttribute("aria-describedby",descriptions.join(" "));
     else input.removeAttribute("aria-describedby");
   }
   function showQuestion(){
@@ -1271,7 +1272,6 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   }
   function reply(item,focus=true){
     target=item;
-    showQuestion();
     const strip=$("quote");
     strip.replaceChildren();strip.hidden=!item;
     if(item){
@@ -1279,8 +1279,17 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       clear.append(pathIcon("M5 5l14 14M19 5 5 19"));
       clear.ariaLabel="Cancel reply";clear.type="button";
       clear.onclick=()=>reply(null);
-      strip.append(quote(item),clear);
+      const preview=quote(item);
+      preview.lastElementChild.dir="auto";
+      // The same sender and text can point to different events, even across pages.
+      if(Number.isSafeInteger(item.id)&&item.id>0){
+        const reference=node("bdi","","Message #"+item.id);
+        reference.id="quote-reference";reference.dir="ltr";
+        preview.prepend(reference," ");
+      }
+      strip.append(preview,clear);
     }
+    showQuestion();
     if(focus)input.focus();
   }
   function hasDraft(){
@@ -1550,7 +1559,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
         const jump=node("button","correction-reference",label);
         jump.type="button";jump.title=(amended?"Open correction":"Open original message")+" · Message #"+correction;
         jump.ariaLabel=label+" · "+jump.title;
-        jump.onclick=()=>openQuote(correction,article);
+        jump.onclick=()=>openQuote(correction,article,"Back to message");
         mark.append(jump);
       }else mark.textContent=label;
       byline.append(mark);

@@ -7538,3 +7538,49 @@ test("Apps dock · native logical chat seam and roundtrip "+role+" "+dir,async t
   assert.equal(await draft.inputValue(),"Keep this exact draft");assert.deepEqual(await draft.evaluate(e=>[e.selectionStart,e.selectionEnd]),[2,8]);
   assert.equal(requests.length,beforeRequests);assert.deepEqual(writes,[]);
 });
+
+for(const [width,height,dir] of [[320,760,"rtl"],[320,340,"ltr"],[1180,760,"ltr"]])
+test("Quote in chat · distinguish identical drafts for ordinary posts and Apps at "+width+"x"+height,async t=>{
+  const {p,dm,history,card,writes}=await mount(t,{width,height});
+  history[36].body=history[37].body="Same answer.";
+  const ids=[71234567890121,71234567890122];
+  for(const id of ids)history.push({...history.at(-1),id,app_card:{...card,event:id,mode:"snapshot",
+    choices:[],summary:"Checks complete",stamp:String(id).padStart(64,"0"),data:{checks:3}}});
+  await dm();await p.locator("#detail").evaluate((e,d)=>e.dir=d,dir);
+  const draft=p.locator("#draft"),strip=p.locator("#quote");
+  for(const id of [37,38,39,...ids]){
+    const row=p.locator('#messages article[data-message="'+id+'"]'),reference="Message #"+id;
+    const source=history.find(m=>m.id===id);
+    if(source.app_card)await row.locator('.apps-inline[data-app-event="'+id+'"] .ap-card').waitFor();
+    await row.locator(".message-more").press("Enter");
+    await row.getByRole("menuitem",{name:"Quote in chat",exact:true}).press("Enter");
+    assert.ok(await draft.evaluate(e=>e===document.activeElement));
+    for(const text of [await strip.innerText(),await strip.ariaSnapshot()]){
+      assert.match(text,/Sam/);assert.ok(text.includes(source.body));
+      assert.deepEqual(text.match(/Message #\d+/g),[reference]);
+    }
+    const marker=strip.locator("bdi"),excerpt=strip.locator(".quoted > span");
+    assert.equal(await marker.textContent(),reference);
+    assert.equal(await marker.getAttribute("dir"),"ltr");
+    await draft.fill("My unsent reply");
+    assert.ok(await marker.evaluate(e=>e.id&&document.querySelector("#draft").getAttribute("aria-describedby")===e.id));
+    if(dir==="rtl")await strip.locator(".quoted").evaluate(e=>e.style.fontSize=2*parseFloat(getComputedStyle(e).fontSize)+"px");
+    for(const part of [marker,excerpt])assert.ok(await part.evaluate(e=>{
+      const q=e.closest("#quote"),r=q.getBoundingClientRect(),range=new Range();
+      if(q.scrollWidth>q.clientWidth+1)return false;
+      const copy=e.matches("bdi")?e.textContent:e.textContent.slice(0,4);
+      return [...copy].every((c,i)=>{
+        if(c===" ")return true;
+        range.setStart(e.firstChild,i);range.setEnd(e.firstChild,i+1);
+        const g=range.getBoundingClientRect();
+        return g.width>0&&g.height>0&&g.left>=r.left-.5&&g.right<=r.right+.5&&
+          g.top>=r.top-.5&&g.bottom<=r.bottom+.5&&e.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2));
+      });
+    }));
+  }
+  await strip.getByRole("button",{name:"Cancel reply",exact:true}).press("Enter");
+  assert.ok(await strip.isHidden());assert.ok(await draft.evaluate(e=>e===document.activeElement));
+  assert.equal(await draft.inputValue(),"My unsent reply");
+  assert.equal(await draft.getAttribute("aria-describedby"),null);
+  assert.deepEqual(writes,[]);assert.ok(await fits(p));
+});

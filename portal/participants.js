@@ -1502,7 +1502,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         // Compare the whole rendered context, not just the image button.
         // The marker itself is not part of the authored projection.
         const caption=JSON.stringify([...message.children].map(child=>child===meta?
-          [...meta.children].filter(el=>!el.classList.contains("ph-preview-source")).map(el=>el.textContent):child.dataset.previewCaption??child.textContent));
+          [...meta.children].filter(el=>!el.matches(".ph-preview-source,.ph-quote-source")).map(el=>el.textContent):child.dataset.previewCaption??child.textContent));
         let group=groups.get(caption);if(!group)groups.set(caption,group=[]);
         group.push({id:row.dataset.message,meta});
       }
@@ -1513,6 +1513,33 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           if(!duplicate){prior?.remove();continue;}
           if(prior)continue;
           const marker=node("small","ph-kind ph-preview-source","Message #"+id);marker.dir="ltr";meta.append(marker);
+        }
+      }
+    }
+    function distinguishQuotePosts(rows){
+      const groups=new Map();
+      for(const row of rows){
+        if(!row.matches("article[data-message]:not(.ph-original)"))continue;
+        const message=row.querySelector(":scope > .ph-message"),meta=message?.querySelector(":scope > .ph-meta"),
+          quote=message?.querySelector(":scope > button.ph-quote");
+        const source=quote?.dataset.postAction?.slice("ph-quote:".length);
+        if(!meta||!/^\d+$/.test(source||""))continue;
+        // A matching visible quote, author, timestamp and reply can open
+        // different exact thread roots. Keep the existing reference in
+        // the metadata, without extending or replacing the quote control.
+        const caption=JSON.stringify([...message.children].map(child=>child===meta?
+          [...meta.children].filter(el=>!el.classList.contains("ph-quote-source")).map(el=>el.textContent):child.dataset.previewCaption??child.textContent));
+        let group=groups.get(caption);if(!group)groups.set(caption,group=[]);
+        group.push({source,meta});
+      }
+      for(const group of groups.values()){
+        const duplicate=new Set(group.map(row=>row.source)).size>1;
+        for(const {source,meta} of group){
+          const prior=meta.querySelector(":scope > .ph-quote-source");
+          if(!duplicate){prior?.remove();continue;}
+          const label="Thread · Message #"+source;
+          if(prior){if(prior.textContent!==label)prior.textContent=label;continue;}
+          const marker=node("small","ph-kind ph-quote-source",label);marker.dir="ltr";meta.append(marker);
         }
       }
     }
@@ -1592,6 +1619,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(!items.length&&!thread)rows.push(node("p","ph-empty",entry.room.members.some(member)?
         "No messages yet. Type @ to ask an agent for a reply.":"No messages yet. Start the conversation."));
       distinguishPreviewPosts(rows);
+      distinguishQuotePosts(rows);
       updateRows(feed,rows);drawn=next;
       if(page)displayPortraits=portraitProjection();
     }

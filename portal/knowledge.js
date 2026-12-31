@@ -190,7 +190,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         if(old){if(old.textContent!==label)old.textContent=label;}
         else meta.append(node("bdi","kb-identity",label));
       }else old?.remove();
-      for(const action of card.parentElement.querySelectorAll(":scope > .kb-row button")){
+      const entry=card.parentElement,groupLabel=line(parts[1],...Array.from(card.firstElementChild.children,tag=>tag.textContent),parts.at(-1),mark);
+      if(entry.ariaLabel!==groupLabel)entry.ariaLabel=groupLabel;
+      for(const action of entry.querySelectorAll(":scope > .kb-row button")){
         const label=mark?line(action.textContent,mark):null;
         if(action.getAttribute("aria-label")!==label){
           if(label)action.setAttribute("aria-label",label);else action.removeAttribute("aria-label");

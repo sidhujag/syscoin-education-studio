@@ -62797,3 +62797,55 @@ test(`Chats Tasks board reader severe aperture ${width} ${height} ${scale} ${dir
   assert.ok(backState.focus&&backState.full&&backState.hit&&closeState.focus&&closeState.full&&closeState.hit,JSON.stringify({backState,closeState}));
   assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["ordinary","collision","different byline","single"])test("Knowledge read-only Details actions expose their named article "+width+" "+mode,async t=>{
+ const {p,posts,handlers,item}=await libraryDesk(t,width);
+ const rows=[{...item,key:"note:71",kind:"note",title:"North release records",summary:"Review northern evidence.",body:"North exact fictional body.",task_key:"",source:"",citation:"note:71 · North release records"},
+  {...item,key:"note:72",kind:"note",title:"South release records",summary:"Review southern evidence.",body:"South exact fictional body.",task_key:"",source:"",citation:"note:72 · South release records"}];
+ if(mode==="single")rows.pop();
+ if(["collision","different byline"].includes(mode))rows[1]={...rows[1],title:rows[0].title,citation:"note:72 · "+rows[0].title,...(mode==="different byline"?{byline:"Sam"}:{})};
+ const opened=[];
+ handlers.knowledge=(_a,_b,_c,q)=>{if(q.has("item")){const key=q.get("item");opened.push(key);return {item:rows.find(r=>r.key===key)};}return {items:rows,before:"",total:rows.length,disputed:0};};
+ await p.locator("#top-knowledge").press("Enter");
+ const entries=p.locator("#knowledge-list .kb-entry");await entries.nth(rows.length-1).waitFor();
+ const records=[];
+ for(const item of rows){
+   const card=p.locator('#knowledge-list [data-item="'+item.key+'"]'),entry=card.locator(".."),details=entry.locator(".kb-row [data-destination]");
+   assert.equal(await card.locator(".kb-identity").count(),mode==="collision"?1:0);
+   const context=await entry.evaluate(e=>{
+     const b=e.querySelector("[data-destination]"),c=e.querySelector(".kb-card");
+     return {entryRole:e.getAttribute("role")||e.tagName,entryLabel:e.getAttribute("aria-label"),entryLabelledBy:e.getAttribute("aria-labelledby"),
+       actionLabel:b.getAttribute("aria-label"),actionLabelledBy:b.getAttribute("aria-labelledby"),actionDescribedBy:b.getAttribute("aria-describedby"),
+       title:c.querySelector("strong").textContent,kind:c.querySelector(".kb-kind").textContent,status:c.querySelector(".kb-status").textContent,
+       meta:c.querySelector(".kb-meta").firstChild.textContent,mark:c.querySelector(".kb-identity")?.textContent.trim().replace(/^·\s*/,"")||""};
+   });
+   await card.focus();for(let i=0;i<3&&!(await details.evaluate(e=>e===document.activeElement));i++)await p.keyboard.press("Tab");
+   assert.ok(await details.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+   const action=await details.ariaSnapshot(),tree=await entry.ariaSnapshot();
+   const actionName="Details"+(context.mark?" · "+context.mark:"");
+   const actionCount=await entry.getByRole("button",{name:actionName,exact:true}).count();
+   if(mode==="collision"&&item.key==="note:72"){item.title="Revised South release records";item.citation="note:72 · "+item.title;}
+   await p.keyboard.press("Enter");await p.locator("#knowledge-detail").getByText(item.body,{exact:true}).waitFor();
+   assert.equal(opened.at(-1),item.key);
+   await p.locator("#knowledge-back").press("Enter");await card.waitFor();
+   records.push({key:item.key,context,action,tree,actionCount,caption:await details.textContent()});
+ }
+ console.log("KNOWLEDGE_ACTION_CONTEXT",JSON.stringify({width,mode,records,opened}));
+ assert.deepEqual(opened,rows.map(item=>item.key));assert.deepEqual(posts,[]);
+ assert.ok(records.every(r=>r.caption==="Details"));
+ for(const r of records){
+   const c=r.context,expected=[c.title,c.status,c.kind,c.meta,c.mark].filter(Boolean).join(" · ");
+   assert.equal(c.entryLabel,expected,"Article name is the current primary readable identity");
+   assert.ok(r.tree.includes('article "'+expected+'"'),r.tree);
+   assert.equal(r.actionCount,1);
+   assert.ok(r.action.includes('button "Details'+(c.mark?" · "+c.mark:"")+'"'),r.action);
+   assert.equal(c.actionLabel,mode==="collision"?"Details · "+r.key:null);
+   assert.equal(c.actionLabelledBy,null);assert.equal(c.actionDescribedBy,null);
+ }
+ assert.equal(new Set(records.map(r=>r.context.entryLabel)).size,records.length);
+ if(mode==="collision"){
+   const current=await entries.evaluateAll(es=>es.map(e=>({name:e.ariaLabel,title:e.querySelector(".kb-card strong").textContent,marker:e.querySelector(".kb-identity"),action:e.querySelector("[data-destination]").getAttribute("aria-label")})).map(r=>({...r,marker:!!r.marker})));
+   assert.deepEqual(current.map(r=>r.title),["North release records","Revised South release records"]);
+   assert.ok(current.every(r=>r.name.startsWith(r.title+" · ")&&!r.name.includes("note:")&&!r.marker&&r.action===null));
+ }
+});

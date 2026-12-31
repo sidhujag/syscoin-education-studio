@@ -108,14 +108,28 @@ test("Knowledge dock Browse field "+scale+" "+dir,async t=>{
  const p=await browser.newPage({viewport:{width:980,height:250},offline:true,serviceWorkers:"block",reducedMotion:"reduce"});
  t.after(()=>p.close());const requests=[];
  await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});
- await p.setContent('<!doctype html><html dir="'+dir+'"><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style></head><body>'+markup("knowledge")+markup("detail")+'</body></html>');
- await p.evaluate(scale=>{
-  const chat=document.querySelector("#detail"),box=document.querySelector("#knowledge"),q=s=>box.querySelector(s);
+ await p.setContent('<!doctype html><html dir="'+dir+'"><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style></head><body><button hidden id="open-knowledge"></button>'+markup("knowledge")+markup("detail")+'</body></html>');
+ await p.evaluate(async ({ui,source})=>{
+  const chat=document.querySelector("#detail");
   chat.dataset.side="knowledge";chat.classList.add("sized");chat.style.setProperty("--chat-height","200px");chat.style.setProperty("--chat-width","900px");chat.style.setProperty("--knowledge-width","396px");
   chat.querySelector("#chat-side").hidden=false;chat.querySelector("#person-more").hidden=true;chat.querySelector("#side-knowledge").hidden=false;
-  chat.querySelector("#chat").hidden=false;chat.querySelector("#person").textContent="Casey";chat.showModal();chat.querySelector("#side-knowledge").append(box);box.show();
-  q("#knowledge-list").innerHTML='<article class="kb-entry"><button type="button" class="kb-card"><span class="kb-tags"><span class="kb-status">Reference</span></span><strong>Reference notes</strong><span class="kb-summary">Compare the report.</span></button></article>';
-  for(const title of ["All","Tools & skills","Notes","Guides"]){const btn=document.createElement("button");btn.type="button";btn.textContent=title;q("#knowledge-filters").append(btn);}
+  chat.querySelector("#chat").hidden=false;chat.querySelector("#person").textContent="Casey";chat.showModal();
+  // Native Tab can clip Search on the way back from a filter. Run the actual
+  // local handlers and controls, with a single in-memory read and no transport.
+  const moduleURL=text=>URL.createObjectURL(new Blob([text],{type:"text/javascript"}));
+  const helpers=moduleURL(ui),reader=moduleURL(source.replace('"./ui.js"',JSON.stringify(helpers)));
+  const {knowledge}=await import(reader);
+  URL.revokeObjectURL(reader);URL.revokeObjectURL(helpers);
+  window.reads=[];
+  const item={key:"note:7",kind:"note",title:"Reference notes",byline:"Reader",timestamp:1800000000,summary:"Compare the report.",scope:"Studio",revision:1,evidence:[]};
+  knowledge({allowed:()=>true,thread:()=>1,dock:()=>true,api:async(op,body)=>{
+   reads.push([op,body]);return {items:[item],total:1,before:"",disputed:0};
+  }}).find();
+ },{ui:read("ui.js"),source:read("knowledge.js")});
+ await p.locator("#knowledge-list .kb-card").waitFor({state:"attached"});
+ await p.evaluate(scale=>{
+  const box=document.querySelector("#knowledge"),q=s=>box.querySelector(s);
+  box.querySelector("#knowledge-refresh").focus({preventScroll:true});
   const els=[box,...box.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
   els.forEach((e,i)=>e.style.fontSize=sizes[i]*scale+"px");
   window.gestures=[];window.activations=[];
@@ -151,5 +165,6 @@ test("Knowledge dock Browse field "+scale+" "+dir,async t=>{
  await p.keyboard.press("Shift+Tab");await settle();const returned=await sample();
  assert.ok(returned.fullField&&returned.activeField,JSON.stringify(returned));
  const gesture=await p.evaluate(()=>({events:gestures,activations}));
+ assert.deepEqual(await p.evaluate(()=>reads),[["knowledge",null]]);
  assert.deepEqual(gesture.activations,[]);assert.deepEqual(requests,[]);assert.ok(gesture.events.every(e=>e.trusted));
 });

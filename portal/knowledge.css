@@ -239,6 +239,13 @@
 #side-knowledge>#knowledge[open]{
   overflow-y:auto;overscroll-behavior-y:contain
 }
+/* Give a large title its own line before the reader commands squeeze it
+   down to one letter per line. The three buttons keep their tab order. */
+@container library (width < 20em){
+  #side-knowledge>#knowledge.kb-selected .kb-top{flex-wrap:wrap}
+  #side-knowledge>#knowledge.kb-selected #knowledge-title{order:-1;flex-basis:100%}
+  #side-knowledge>#knowledge.kb-selected #knowledge-refresh{margin-inline-start:auto}
+}
 #side-knowledge>#knowledge .kb-body{
   min-height:min(100%,max(44px,calc(1.9em + 2px)))
 }

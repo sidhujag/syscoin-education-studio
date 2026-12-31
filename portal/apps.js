@@ -1830,7 +1830,7 @@ export function createApps(host){
         position:()=>body.scrollTop,limit:()=>Math.max(0,body.scrollHeight-body.clientHeight)});
       return load(append,park);
     }
-    function releasePark(park){park?.reader.close();park?.guard.abort();}
+    function releasePark(park){if(park){park.edge=null;park.reader.close();park.guard.abort();}}
     // An append may invalidate the earlier page while a newer keyboard
     // reader is on one of its rows. Repair only that exact retired focus;
     // the previous paging action cannot reclaim a surviving newer control.
@@ -1884,7 +1884,7 @@ export function createApps(host){
         // our own scroll adjustment before watching for the reader's moves.
         if(park.reveal&&!park.moved&&document.activeElement===notice&&live(token)&&number===seq)
           revealInPane(notice,body);
-        park.pending=body.scrollTop;park.layout=paneLayout();park.limit=paneLimit();park.reader.reset();
+        park.edge=null;park.pending=body.scrollTop;park.layout=paneLayout();park.limit=paneLimit();park.reader.reset();
       };
       const rememberScroll=()=>{
         if(!park)return;
@@ -1893,8 +1893,33 @@ export function createApps(host){
         // clamp or retain its exact end without any reader input.
         const scroll=body.scrollTop,layout=paneLayout(),limit=paneLimit();
         const moved=park.reader.snapshot()===notice;
-        const boundary=layout!==park.layout&&Math.abs(scroll-limit)<=1&&
-          (park.pending>limit&&scroll<park.pending||Math.abs(park.pending-park.limit)<=1);
+        const reflow=layout!==park.layout,wasEnd=Math.abs(park.pending-park.limit)<=1;
+        let boundary=reflow&&Math.abs(scroll-limit)<=1&&
+          (park.pending>limit&&scroll<park.pending||wasEnd);
+        const owned=park.reveal&&!park.moved&&!moved&&document.activeElement===notice;
+        const edge=park.edge;
+        if(edge&&(reflow||layout!==edge.layout||limit!==edge.limit||!owned||scroll!==park.pending)){
+          park.edge=null;
+          // A native focus relocation may follow the resize in a separate
+          // scroll event. Accept only its measured destination, once.
+          if(!reflow&&layout===edge.layout&&limit===edge.limit&&owned&&
+             scroll!==park.pending&&Math.abs(scroll-edge.expected)<=1){
+            const placement=elementPlacement(notice);
+            boundary=!!placement?.full&&Math.abs(placement.rect.bottom-placement.clip.bottom)<=1;
+          }
+        }
+        if(reflow&&wasEnd&&limit>park.limit&&scroll===park.pending&&owned){
+          const placement=elementPlacement(notice);
+          if(placement&&placement.rect.top>=placement.clip.bottom&&
+             placement.rect.height<=placement.clip.bottom-placement.clip.top){
+            const expected=Math.min(limit,scroll+Math.ceil(placement.rect.bottom-placement.clip.bottom));
+            if(expected>scroll){
+              const next=park.edge={layout,limit,expected};
+              // Bound this one predicted relocation to the native layout settle.
+              requestAnimationFrame(()=>requestAnimationFrame(()=>{if(park.edge===next)park.edge=null;}));
+            }
+          }
+        }
         if(moved||scroll!==park.pending&&!boundary)park.reveal=false;
         if(!park.reveal&&(moved||scroll!==park.pending))park.scroll=scroll;
         park.pending=scroll;park.layout=layout;park.limit=limit;
@@ -1907,6 +1932,8 @@ export function createApps(host){
       placeProgress();restoreLoading();
       if(park){
         const options={passive:true,signal:park.guard.signal};
+        for(const type of ["pointerdown","wheel","touchstart","keydown"])
+          body.addEventListener(type,event=>{if(event.isTrusted)park.edge=null;},{...options,capture:true});
         window.addEventListener("resize",()=>{
           if(paneLayout()!==park.layout)rememberScroll();
         },options);

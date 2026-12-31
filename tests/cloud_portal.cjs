@@ -8885,10 +8885,14 @@ test("Profile actions · focus reveals the first line of a tall action",async t=
   const line=await action.evaluate(async el=>{
     const {clip}=(await import("/ui.js")).elementPlacement(el);
     const range=new Range();range.selectNodeContents(el);
-    const r=range.getClientRects()[0];
-    return {x:r.x+r.width/2,y:r.y+r.height/2,visible:r.top>=clip.top-.5&&r.bottom<=clip.bottom+.5};
+    const r=range.getClientRects()[0],x=r.x+r.width/2,y=r.y+r.height/2;
+    // Range metrics include font leading outside the rendered line. Use
+    // the same line-height and center hit oracle as readableChannelAction.
+    const half=Math.min(r.height,parseFloat(getComputedStyle(el).lineHeight))/2;
+    return {x,y,visible:r.width>0&&r.height>0&&y-half>=clip.top-.5&&y+half<=clip.bottom+.5,
+      focus:el===document.activeElement&&el.matches(":focus-visible"),hit:el.contains(document.elementFromPoint(x,y))};
   });
-  assert.ok(line.visible);
+  assert.ok(line.visible&&line.focus&&line.hit,JSON.stringify(line));
   const question=p.waitForEvent("dialog").then(async d=>{await d.dismiss();return d.message();});
   await p.touchscreen.tap(line.x,line.y);assert.match(await question,/^Archive #Launch/);
   assert.equal(await p.inputValue("#draft"),"Keep this note");assert.deepEqual(posts,[]);
@@ -8941,6 +8945,9 @@ test("Profile actions · the focused check stays readable beside a taller decisi
   const check=p.getByRole("button",{name:"Check latest channel messages"});
   await readableChannelAction(p.getByRole("button",{name:"Agree to end",exact:true}));
   await p.keyboard.press("Enter");await check.waitFor();
+  // Keep the explicit failed read pending while testing the native layout.
+  // A normal successful background poll would otherwise retire Check.
+  await pauseAfterSetup(p);
   await p.keyboard.press("Tab");await readableChannelAction(check);
   await p.keyboard.press("Tab");await p.keyboard.press("Shift+Tab");await readableChannelAction(check);
   await p.setViewportSize({width:320,height:118});await readableChannelAction(check);

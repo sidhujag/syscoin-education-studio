@@ -15,7 +15,7 @@ assert.ok(contactStart>=0&&contactEnd>contactStart);
 const actualContact=app.slice(contactStart,contactEnd);
 const ui=import("data:text/javascript;base64,"+Buffer.from(read("ui.js")).toString("base64"));
 async function reader(){
- const {departmentName,departmentKeyMark,identitySuffixes,line,visibleName,memberDisambiguators,memberIdentity}=await ui;
+ const {departmentName,departmentKeyMark,identitySuffixes,line,visibleName,memberDisplayName,memberDisambiguators,memberIdentity}=await ui;
  const helper=source.slice(source.indexOf("function departmentTitles("),source.indexOf("function showWhen("));
  const people=new Map([
   ["studio-a",{name:"Alex",sector:"studio"}],["studio-b",{name:"Blair",sector:"studio"}],
@@ -37,7 +37,7 @@ async function reader(){
  for(const [id,member] of people){member.id=id;member.role??="Reader";}
  const names={former:"Former label"};
  const node=(tag,cls,value)=>({tag,cls,value,children:[],prepend(...nodes){this.children.unshift(...nodes);}});
- const projection=Function("person","contact","names","departmentName","departmentKeyMark","identitySuffixes","line","visibleName","node","item",
+ const projection=Function("person","contact","names","departmentName","departmentKeyMark","identitySuffixes","line","visibleName","memberDisplayName","node","item",
   helper+"\n"+block+"\nlet sector;const meta={append:el=>sector=el};"+locationBlock+`
   return {assigned,owners,total,departments,location,title:sector?.title||"",caption:sector?.value||"",
    prefixes:sector?.children.map(({tag,cls,value})=>({tag,cls,value}))||[]};`);
@@ -46,7 +46,7 @@ async function reader(){
   const contact=Function("rosterLabels","memberIdentity",actualContact+"return rosterContact;")(rosterLabels,memberIdentity);
   return projection(id=>people.get(id),(member,compact)=>{
    assert.equal(compact,true);return contact(member,compact);
-  },names,departmentName,departmentKeyMark,identitySuffixes,line,visibleName,node,item);
+  },names,departmentName,departmentKeyMark,identitySuffixes,line,visibleName,memberDisplayName,node,item);
  };
  return Object.assign(show,{sector:(id,value)=>people.get(id).sector=value});
 }
@@ -233,5 +233,17 @@ test("Ordinary single-department captions keep their authored text and no hidden
   const result=show({assignees:[id]});
   assert.equal(result.location,expected);assert.equal(result.caption,expected);
   assert.equal(result.title,expected);assert.deepEqual(result.prefixes,[]);
+ }
+});
+
+test("A department's first painted character survives blank padding without changing its exact title",async()=>{
+ const show=await reader();
+ for(const [prefix,value] of [["\u2800".repeat(59),"R"],["\u115f".repeat(59),"Z"],
+     ["\u2800\u115f","議事録"],["\u2800".repeat(6),"Cloud ☀️"],["\u115f","A\u2800B"]]){
+  show.sector("studio-a",prefix+value);
+  const result=show({assignees:["studio-a"]});
+  assert.equal(result.title,prefix+value);
+  assert.equal(result.caption,value);
+  assert.deepEqual(result.prefixes,[]);
  }
 });

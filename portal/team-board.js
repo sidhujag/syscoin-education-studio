@@ -44,6 +44,21 @@ function departmentTitles(sectors){
   });
   return sectors.map(id=>id==="studio"?root:label({id},marks.get(id)));
 }
+// Board captions share the same printable fallback and shaping as names.
+// Keep the full authored key in the title when only the paint changes.
+function departmentCaption(key){
+  const title=departmentName(key)||"";
+  if(!title)return {text:"",title};
+  // Start the compact label at the first visible character. A leading
+  // run of blank cells could otherwise consume the entire line.
+  let start=0;
+  for(const char of title){
+    if(visibleName(char))return {text:memberDisplayName(title.slice(start)),title};
+    start+=char.length;
+  }
+  const text=departmentKeyMark(key);
+  return {text,title:line("Department",text),blank:true};
+}
 function copy(tag,cls,value){
   const el=node(tag,cls,value);el.dir="auto";return el;
 }
@@ -278,10 +293,8 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const place=assigned.length?people:[person(item.creator)].filter(Boolean);
     const sectors=[...new Set(place.map(p=>p.sector).filter(Boolean))];
     const departments=total>owners.length?item.department_count:sectors.length;
-    const single=sectors[0],blank=departments===1&&single&&!visibleName(single)?departmentKeyMark(single):"";
-    // Keep the exact printable mark first in a wholly blank department's
-    // compact caption; the descriptive prefix belongs to its full label.
-    const location=departments>1?departments+" departments":departments===1?blank||departmentName(single)||"":"";
+    const single=departments===1?departmentCaption(sectors[0]):null;
+    const location=departments>1?departments+" departments":single?.text||"";
     const b=action("",()=>task(item.key,b),"team-card");
     b.dataset.taskKey=item.key;b.setAttribute("aria-haspopup","dialog");
     const title=copy("strong","team-objective",item.title);
@@ -311,8 +324,8 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const meta=node("span","team-meta");
     if(location){
       const sector=copy("span","team-place",location);
-      const completeLocation=blank?line("Department",blank):location;
-      if(blank)sector.prepend(node("span","sr","Department · "));
+      const completeLocation=single?.title||location;
+      if(single?.blank)sector.prepend(node("span","sr","Department · "));
       // Owner identities are already shown on this card. Newlines and @
       // cannot occur within validated names, so each pair stays readable
       // across assignment changes, including literal commas.
@@ -357,7 +370,15 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     // multiple questions, identify each by its exact decision reference,
     // even if the visible prompt prefix and author are indistinguishable.
     const identity=showQuestions?"Decision #"+item.id:"";
-    by.append(text,node("span","",line(lead&&departmentName(lead.sector),elapsed(item.updated_at),identity)));
+    const department=departmentCaption(lead?.sector);
+    const detail=node("span","",line(elapsed(item.updated_at),identity));
+    if(department.text){
+      const place=copy("bdi","decision-place",department.text);
+      place.title=department.title;
+      if(department.blank)place.prepend(node("span","sr","Department · "));
+      detail.prepend(place," · ");
+    }
+    by.append(text,detail);
     b.title=line(label,item.title,identity);
     const review=node("span","decision-review","Review");
     review.append(node("span",""," question"),pathIcon("m9 5 7 7-7 7"));

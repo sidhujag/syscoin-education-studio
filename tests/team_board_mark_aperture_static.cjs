@@ -111,6 +111,29 @@ test("Board ordinary marks and stock portrait preserve actual paint "+[width,sca
     }finally{await old.evaluate(e=>e.remove());}
   }
 });
+for(const dir of ["ltr","rtl"])for(const scale of [1,3])
+test("Board upper accents match unclipped ink and stacked marks stay inside "+scale+" "+dir,async t=>{
+  const p=await setup(t,320,760,scale,dir,"ready");
+  const full=()=>p.screenshot({scale:"css",animations:"disabled",caret:"hide"});
+  for(const name of ["أَ","A"+"\u0301".repeat(36)]){
+    await p.evaluate(people=>make(people),[member(name)]);
+    await p.locator(".team-owner").scrollIntoViewIfNeeded();
+    const g=await geometry(p);
+    assert.deepEqual(g.mark,[name]);
+    assert.ok(g.within&&g.faceWithin&&g.scroll<=1,JSON.stringify(g));
+    await positiveMark(p);
+    if(name==="أَ"){
+      // Compare the whole card frame, including ink above the line box.
+      const before=await full(),unclip=await p.addStyleTag({content:".team-face-mark{clip-path:none!important}"});
+      try{
+        assert.deepEqual(await geometry(p),g);
+        const delta=await rasterChange(p,before,await full());
+        assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.maxRGB<=2,JSON.stringify({dir,scale,delta}));
+      }finally{await unclip.evaluate(e=>e.remove());}
+    }
+  }
+});
+
 for(const [width,height,scale,dir,lane] of [[320,760,1,"ltr","ready"],[320,760,3,"ltr","ready"],[320,760,3,"rtl","attention"],[1180,760,1,"rtl","ready"],[568,300,3,"ltr","attention"]])
 test("Board valid giant marks stay inside their card and leave name space "+[width,scale,dir,lane].join(" "),async t=>{
   const p=await setup(t,width,height,scale,dir,lane);

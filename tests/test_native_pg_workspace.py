@@ -40,6 +40,25 @@ class NativeWorkspace(TestCase):
             self.assertIsNone(pg.execute("SELECT to_regclass('studio_block')").fetchone()[0])
             self.assertEqual(pg.execute("SELECT count(*) FROM org_control").fetchone()[0], 1)
 
+    def test_fresh_workspace_installs_arrival_and_peer_dependencies_once(self):
+        from studio.pg_org import Database
+        probes = []
+        lookup = Database.table_exists
+
+        def observe(db, name):
+            probes.append(name)
+            return lookup(db, name)
+
+        with patch.object(Database, "table_exists", observe):
+            workspace = self.workspace()
+        for table in ("org_arrivals", "org_peer_positions"):
+            self.assertLessEqual(probes.count(table), 1, table)
+        indexes = ("org_arrival_placed_member", "org_arrival_member_latest", "org_arrival_placed_key")
+        with workspace.org_database() as db:
+            self.assertEqual(db.relation_kinds(*indexes), dict.fromkeys(indexes, "i"))
+            tables = {"org_arrivals", "org_email_invites", "org_peer_positions", "org_peer_entries"}
+            self.assertEqual(db.existing_tables(*tables), tables)
+
     def test_restart_uses_the_existing_schema_without_running_ddl(self):
         from studio import cloud_media, org_guide_catalog
         from tests.native_pg_fixture import reopen_workspace

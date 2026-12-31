@@ -1277,6 +1277,10 @@ class Context:
         cfg = settings(db)
         if not cfg or cfg["revision"] != self.revision:
             return False
+        selected = set(json.loads(cfg["core"]))
+        if any(card["view"].get("kind")=="core" and card["view"].get("source_kind")=="note"
+               and card["view"]["source_id"] not in selected for card in self.cards):
+            return False
         if self.event and (owner(db) != self.scope or self.source and not valid(json.loads(self.source))):
             return False
         if self.local_progress is not None and self.local_progress != progress(db, self.scope):

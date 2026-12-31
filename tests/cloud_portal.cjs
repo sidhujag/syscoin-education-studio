@@ -69393,3 +69393,37 @@ for(const width of [320,1180])test("Knowledge pending and temporary refusal keep
   else{assert.ok(sample.visible&&sample.glyphs&&sample.marker===title+" · "+key&&sample.text.includes(key)&&sample.ax.includes(key),JSON.stringify(sample));}
  }
 });
+
+for(const phase of ["opening","refused"])test("Knowledge · delayed page identifies the selected skill while "+phase,async t=>{
+ const {p,handlers,posts}=await libraryDesk(t,320);
+ const first={key:"tool:71",release:"peer:71:1",kind:"tool",skill:true,title:"Check a build",byline:"Avery",timestamp:now-40,
+   summary:"Check before shipping",scope:"Studio",state:"approved",published:true,status:"untested",source:"",task_key:"peer:3",revision:1,version:"1",checks:0,uses:0};
+ const second={...first,key:"tool:72",release:"peer:72:1"},page=Promise.withResolvers(),open=Promise.withResolvers(),requests=[];
+ const pageStarted=Promise.withResolvers(),detailStarted=Promise.withResolvers();
+ t.after(()=>{page.resolve({items:[],before:"",total:0,disputed:0});open.resolve({status:503,error:"Fixture closed"});});
+ handlers.knowledge=(_m,_b,_j,q)=>{
+  if(q.has("item")){
+   requests.push(q.get("item"));
+   if(requests.length===1){detailStarted.resolve();return open.promise;}
+   return {item:{...first,body:"First instructions",evidence:[]}};
+  }
+  if(q.has("before")){pageStarted.resolve();return page.promise;}
+  const items=q.get("kind")==="tool"?[first]:[];
+  return {items,before:items.length?"next:tool:71":"",total:items.length*2,disputed:0};
+ };
+ await p.locator("#top-knowledge").tap();
+ await p.locator("#knowledge-filters").getByRole("button",{name:"Tools & skills",exact:true}).tap();
+ const card=p.locator('[data-item="tool:71"]'),reader=p.locator("#knowledge-detail"),retry=reader.getByRole("button",{name:"Try again",exact:true});
+ await card.waitFor();await p.locator("#knowledge-more").tap();await pageStarted.promise;
+ await card.tap();await detailStarted.promise;assert.equal(await reader.locator(".kb-pending-context").count(),0);
+ const refuse=async()=>{open.resolve({status:503,error:"Temporary refusal"});await retry.waitFor();};
+ if(phase==="refused"){await refuse();await p.keyboard.press("Tab");assert.ok(await retry.evaluate(e=>e===document.activeElement));}
+ page.resolve({items:[second],before:"",total:2,disputed:0});
+ await card.locator(".kb-identity").waitFor({state:"attached"});
+ const marker=reader.locator(".kb-pending-context");
+ assert.equal(await marker.count(),1);assert.equal(await marker.innerText(),first.title+" · "+first.key);
+ if(phase==="opening"){await refuse();await p.keyboard.press("Tab");}
+ assert.ok(await retry.evaluate(e=>e===document.activeElement));assert.equal(await marker.innerText(),first.title+" · "+first.key);
+ await p.keyboard.press("Enter");await reader.getByText("First instructions",{exact:true}).waitFor();
+ assert.equal(await marker.count(),0);assert.deepEqual(requests,[first.key,first.key]);assert.deepEqual(posts,[]);
+});

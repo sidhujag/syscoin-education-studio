@@ -63125,3 +63125,33 @@ for(const width of [320,1180])test("Independent CPU · long exact whole-number d
  const prompts=await p.evaluate(()=>cpuLongNumberPrompts);
  assert.equal(prompts.length,2);for(const prompt of prompts)assert.match(prompt,/8 numeric jobs.*10 minutes/);assert.deepEqual(posts,[]);
 });
+// Middle Files metadata page, no attachment or document activation.
+for(const [width,height,scale,dir] of [[320,180,3,"ltr"],[320,180,3,"rtl"],[568,180,3,"rtl"],[320,340,2,"rtl"],[1180,760,1,"ltr"]])
+test("Shared Files middle pager full text aperture "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,handlers,tab,page,item,posts,reads}=await passiveHandoutIndex(t,1180,"pager",{height:760});
+ const prior=handlers.thread_files;
+ handlers.thread_files=(thread,b,j,q)=>q.get("category")==="files"&&q.get("before")?page(thread,[item(50)],50):prior(thread,b,j,q);
+ const newer=p.locator(".shelf-newer"),older=p.locator(".shelf-older");
+ await older.press("Enter");await newer.waitFor();await older.waitFor();await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.setViewportSize({width,height});
+ if(scale!==1)await p.evaluate(scale=>{
+   const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
+   els.forEach((el,i)=>el.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },scale);
+ await tab.focus();
+ const records=[];
+ for(const control of [newer,older]){
+   for(let i=0;i<12&&!(await control.evaluate(e=>e===document.activeElement));i++)await p.keyboard.press("Tab");
+   const sample=()=>control.evaluate(async e=>{
+    const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=g?.rect,c=g?.clip,n=e.firstChild,glyphs=[];
+    for(const m of n.data.matchAll(/\S/gu)){const q=new Range();q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const b=q.getBoundingClientRect();
+      glyphs.push({ch:m[0],rect:b.toJSON(),full:b.width>0&&b.height>0&&b.left>=c.left-.5&&b.right<=c.right+.5&&b.top>=c.top-.5&&b.bottom<=c.bottom+.5,hit:e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))});}
+    const style=getComputedStyle(e);return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:g?.full,rect:r?.toJSON(),clip:c,glyphs,scroll:e.closest("#side-shared").scrollTop,outline:[style.outlineStyle,parseFloat(style.outlineWidth),parseFloat(style.outlineOffset)]};
+   });
+   const immediate=await sample();await p.clock.runFor(64);records.push({immediate,settled:await sample()});
+ }
+ console.log("FILES_MIDDLE_PAGER_APERTURE",JSON.stringify({width,height,scale,dir,records}));
+ for(const {settled:s} of records){assert.ok(s.focus&&s.keyboard&&s.full&&s.outline[0]!=="none"&&s.outline[1]>0&&s.outline[2]<=0&&s.glyphs.every(g=>g.full&&g.hit)&&new Set(s.glyphs.map(g=>g.rect.top)).size===1,JSON.stringify(s));}
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);
+});

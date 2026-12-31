@@ -1668,10 +1668,10 @@ class Mailbox(TestCase):
                 self.assertEqual(cold.mailbox.dispatch_reply(),"idle")
             return len(ticks)
 
-        before=idle_work()
-        self.assertGreater(before,400)
+        # Idle dispatch must already be sparse before the first approval.
+        self.assertLess(idle_work(),40)
         with cold.store() as db:
-            self.assertFalse(indexed(db))
+            self.assertTrue(indexed(db))
         approval=local.approve_reply
         def interrupted(*args,**kwargs):
             approval(*args,**kwargs)
@@ -1680,7 +1680,7 @@ class Mailbox(TestCase):
             with patch.object(local,"approve_reply",interrupted),self.assertRaisesRegex(RuntimeError,"Approval rollback"):
                 cold.run()
             with cold.store() as db:
-                self.assertFalse(indexed(db))
+                self.assertTrue(indexed(db))
                 self.assertEqual(dict(db.execute("SELECT * FROM personal_mail_replies WHERE operation=?",
                                                 (sample["operation"],)).fetchone()),sample)
             self.assertEqual(Agent(cold.path).run()["state"],"completed")
@@ -1702,7 +1702,7 @@ class Mailbox(TestCase):
         self.assertEqual(Agent(cold.path).mailbox.dispatch_reply(),"accepted")
         self.assertEqual(len(self.sent),1)
         self.assertEqual(self.sent[0]["text"],sample["body"])
-        self.assertLess(idle_work(),before//20)
+        self.assertLess(idle_work(),40)
         self.assertEqual(len(self.sent),1)
         with cold.store() as db:
             self.assertEqual(db.execute("SELECT state FROM personal_mail_replies WHERE operation='old-claim-0'").fetchone()[0],"sending")

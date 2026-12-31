@@ -66775,6 +66775,38 @@ for(const width of [320,1180])test("Work submissions · stable selection and foc
 
 // The linked list distinguishes equal captions by exact message ID.
 // The ordinary Work detail must retain that chosen identity too.
+for(const team of [false,true])test("Linked discussion keeps prior amendments separate from the current target in "+(team?"Team":"Work"),async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,320),conversation=handlers.conversation;
+ const edit={original:42,current:43,body:"Revised estimate",previous:42,created_at:now-60};
+ handlers.conversation=(...args)=>{
+   const page=conversation(...args);
+   const earlier={member_id:"owner",kind:"group",created_at:now-90};
+   return {...page,items:[
+     {...earlier,id:41,body:"Retained note",superseded:true},
+     {...earlier,id:42,body:"Initial estimate",superseded_by:43,edit},
+     {...earlier,id:43,body:edit.body,supersedes:42,edit},
+     ...page.items
+   ]};
+ };
+ await open();
+ const root=p.locator(team?"#team-task-work":"#directory-work");
+ if(team){
+   await p.click("#team-people");await p.fill("#find","Sam");await p.click('#filters [data-group="engineering"]');
+   await p.locator("#people .task-jump").press("Enter");
+ }else{
+   await p.click("#workspace-work");await root.locator(".task-card").press("Enter");
+ }
+ await root.locator('.task-conversation[data-source="group:7:44"]').press("Enter");
+ await root.locator(".task-target").waitFor();
+ if(team)await root.locator("summary").filter({hasText:"Earlier messages"}).click();
+ const rows=root.locator(".task-context .task-update:not(.task-target)");
+ assert.deepEqual(await rows.locator(".task-copy").allTextContents(),["Retained note","Initial estimate","Revised estimate"]);
+ assert.deepEqual((await rows.allInnerTexts()).map(s=>s.includes("Amended · historical discussion")),[true,true,false]);
+ assert.equal(await root.locator(".task-target .task-copy").textContent(),"Test on Android");
+ assert.doesNotMatch(await root.locator(".task-target").innerText(),/Amended/);
+ assert.equal(await root.locator(".task-open").getAttribute("data-work-control"),"open:group:7:44");
+ assert.deepEqual(posts,[]);
+});
 for(const width of [320,1180])test("Work linked discussion detail · exact selected message "+width,async t=>{
  const {p,open,handlers,posts}=await chatDesk(t,width),base=handlers.worklog,conversation=handlers.conversation;
  const room=conversation("group:7").group;

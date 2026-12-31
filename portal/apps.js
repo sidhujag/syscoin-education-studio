@@ -1068,10 +1068,12 @@ export function createApps(host){
     // destination reader. Save it only for that exact reviewed control.
     v.previewFrameScroll=v.destinationScroll!=null?frame.scrollTop:null;
     const reviewed=v.kind==="preview"&&bar.querySelector(".ap-destination")?.dataset.returnKey;
-    // A header command can remain focused while the user wheels into the
-    // preview. Do not confuse that parked focus with a new header visit.
-    v.previewHeaderReader=reviewed&&top.contains(focus)&&focus.dataset.panelControl&&frame.scrollTop>0&&!elementPlacement(focus)?.full?
-      {control:focus.dataset.panelControl,reviewed,scroll:frame.scrollTop}:null;
+    // The initial heading or a header command can remain focused while
+    // the user wheels into the preview. Do not confuse that parked focus
+    // with a new header visit.
+    const headerControl=reviewed&&(focus===top.querySelector(".ap-heading")?"heading":focus.dataset.panelControl);
+    v.previewHeaderReader=reviewed&&top.contains(focus)&&headerControl&&frame.scrollTop>0&&!elementPlacement(focus)?.full?
+      {control:headerControl,reviewed,scroll:frame.scrollTop}:null;
     v.detailsOpen=!!v.focus&&focus.matches(".ap-info > summary")&&focus.parentElement.open;
     v.focusVisible=!!v.focus&&!!elementPlacement(focus)?.full;
     v.caret=v.focus&&focus.selectionStart!=null?[focus.selectionStart,focus.selectionEnd,focus.selectionDirection]:null;
@@ -1629,7 +1631,7 @@ export function createApps(host){
         if(v.detailsOpen&&control?.matches(".ap-info > summary"))control.parentElement.open=true;
         const navigation=directoryView(v)?tabs.querySelector(".ap-segments"):null;
         const parkedHeader=v.previewHeaderReader,active=document.activeElement;
-        if(parkedHeader&&top.contains(active)&&active.dataset.panelControl===parkedHeader.control&&
+        if(parkedHeader&&top.contains(active)&&(parkedHeader.control==="heading"?active===title:active.dataset.panelControl===parkedHeader.control)&&
            bar.querySelector(".ap-destination")?.dataset.returnKey===parkedHeader.reviewed)frame.scrollTop=parkedHeader.scroll;
         // A saved top position includes the tabs, even if they changed parent.
         body.scrollTop=Math.max(0,(v.scroll||0)+(navigation&&v.scroll>0?directoryTabHeight()-(v.directoryTabHeight||0):0));

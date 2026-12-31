@@ -246,11 +246,14 @@ def revoke(db, now, ref, *, batch="", revision):
 def _next(db, now, batch):
     if _installed(db):
         from . import org_recruitment
+        read = None
         for item in db.execute("""SELECT d.* FROM org_email_deliveries d JOIN org_email_invites i
              ON d.reference=i.reference AND d.ref=i.ref WHERE i.batch=%s AND i.state='pending'
              AND d.state='queued' AND d.created<=%s AND d.expires>%s AND i.expires>%s ORDER BY d.ordinal""",
              (batch, now, now, now)):
-            if org_recruitment.current(db, now, item["reference"]):
+            if read is None:
+                read = org_recruitment.queue_reader(db, now)
+            if read(item["reference"]):
                 return item
 
 

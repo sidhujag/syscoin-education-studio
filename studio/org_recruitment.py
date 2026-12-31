@@ -45,14 +45,37 @@ def current(db, now, reference, *, profile=None):
         return True
     if profile is not None and bound["profile"] and digest(profile) != bound["profile"]:
         return False
-    row = db.execute("SELECT * FROM org_arrivals WHERE id=%s", (bound["issuer"],)).fetchone()
+    return _current_issuer(db, now, bound["issuer"], bound["grant"])
+
+
+def _current_issuer(db, now, issuer, grant):
+    row = db.execute("SELECT * FROM org_arrivals WHERE id=%s", (issuer,)).fetchone()
     try:
         if not row:
             return False
-        _authority(db, now, row, bound["grant"])
+        _authority(db, now, row, grant)
         return True
     except store.Conflict:
         return False
+
+
+def queue_reader(db, now):
+    """One pending delivery scan, never shared with a later delivery check."""
+    if not (db.repeatable_snapshot or db.write and not db.scoped):
+        return lambda reference: current(db, now, reference)
+    if not org_peer_access.installed(db, "org_recruitment"):
+        return lambda reference: True
+    checked = {}
+    def read(reference):
+        bound = db.execute('SELECT issuer,"grant" FROM org_recruitment WHERE reference=%s',
+                           (reference,)).fetchone()
+        if not bound:
+            return True
+        key = tuple(bound)
+        if key not in checked:
+            checked[key] = _current_issuer(db, now, *key)
+        return checked[key]
+    return read
 
 
 def release_lapsed(db, now, batch, identity, public, *, keep=""):

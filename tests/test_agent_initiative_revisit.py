@@ -8,7 +8,7 @@ from unittest.mock import patch
 from studio import agent_local
 from tests import test_agent_initiative as base, test_agent_supervision as supervision
 from tests import test_peer_participation as peers
-from tests.native_work_fixture import board_functions,openai_reply,actual_functions
+from tests.native_work_fixture import board_functions,openai_reply,actual_functions,llama_reply
 
 
 PURPOSE = "Check whether the build evidence is still missing."
@@ -137,39 +137,58 @@ class Revisit(TestCase):
         self.assertEqual(self.local.request.call_count,4)
         self.assertEqual(self.b.sync()["records"],[])
 
-    def _due_post(self, proposal, expected="skip"):
+    def _due_post(self, proposal, expected="skip", *, private_text="", shares=False, quiet=True):
         self.schedule()
         self.now += 1800
         self.answer(choice(proposal))
+        if private_text:
+            def respond():
+                reply=llama_reply(self.local,choice(proposal))
+                reply["message"]["content"]=private_text
+                return base.http.reply(dict(model="offline",choices=[reply],
+                    usage=dict(prompt_tokens=93,completion_tokens=17)))
+            self.local.getresponse.side_effect=respond
         sent = []
         def send(packet):
             sent.append(packet)
             return self.w.transport(packet)
         self.assertEqual(self.wake(transport=send),"ready")
         self.assertEqual(self.wire()[0]["personal_reminder"],PURPOSE)
-        self.assertIn(proposal["action"],self.wire()[1])
+        if proposal["action"]!="skip":
+            self.assertIn(proposal["action"],self.wire()[1])
         self.assertEqual(self.status()["last"],expected)
-        self.assertNotIn(PURPOSE,str(sent))
-        self.now += 3600
-        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(PURPOSE in str(sent),shares)
+        if quiet:
+            self.now += 3600
+            self.assertEqual(self.wake(),"waiting")
         self.assertEqual(self.local.request.call_count,2)
 
-    def test_labeled_reminder_cannot_become_a_public_message(self):
-        self._due_post(dict(base.IDEA,text="Follow-up: "+PURPOSE))
-        self.assertEqual(self.b.sync()["records"],[])
+    def test_labeled_own_reminder_can_be_deliberately_published(self):
+        body="Follow-up: "+PURPOSE
+        self._due_post(dict(base.IDEA,text=body),"posted",shares=True)
+        row,=self.b.sync()["records"]
+        self.assertEqual((row["title"],row["body"]),(base.IDEA["title"],body))
 
-    def test_public_title_cannot_include_a_reminder(self):
-        self._due_post(dict(base.NEED,title=PURPOSE+" Build reports"))
-        self.assertEqual(self.b.sync()["records"],[])
+    def test_public_title_can_deliberately_include_own_reminder(self):
+        title=PURPOSE+" Build reports"
+        self._due_post(dict(base.NEED,title=title),"posted",shares=True)
+        row,=self.b.sync()["records"]
+        self.assertEqual((row["title"],row["body"]),(title,base.NEED["text"]))
 
-    def test_volunteer_update_cannot_add_a_question_to_a_reminder(self):
+    def test_volunteer_update_can_deliberately_include_own_reminder(self):
         self.need()
-        self._due_post(peers.decision("volunteer",PURPOSE+" Can anyone share the log?"))
-        self.assertFalse(self.b.sync()["records"][0]["task"]["commitments"])
+        body=PURPOSE+" Can anyone share the log?"
+        self._due_post(peers.decision("volunteer",body),"posted",shares=True,quiet=False)
+        event=self.b.task_history(1,grant=self.b.sync()["grant"])["events"][0]
+        self.assertEqual((event["step"],event["body"]),("volunteer",body))
+
+    def test_private_reminder_narration_is_never_automatically_published(self):
+        self._due_post(base.SKIP,private_text=PURPOSE)
+        self.assertEqual(self.b.sync()["records"],[])
 
     def test_public_question_can_share_words_with_the_reminder(self):
         body = "Which build evidence is still missing from the public report?"
-        self._due_post(dict(base.NEED,text=body),"posted")
+        self._due_post(dict(base.NEED,text=body),"posted",private_text=PURPOSE)
         row, = self.b.sync()["records"]
         self.assertEqual(row["body"],body)
 

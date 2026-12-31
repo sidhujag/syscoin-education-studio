@@ -10,7 +10,7 @@ function decisionLabel(title){
 export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,version,unread}){
   const dialog=$("chat-inbox"),alerts=new Map(),reads=new Map(),sent=new Map();
   const opt="studio.chat.alerts",mark="studio.chat.last",list=$("inbox-items"),readingMarks=new WeakMap();
-  let current=[],ready=false,hiddenTimer,serial=0,rendered=null,cleanupSeq=0;
+  let current=[],ready=false,hiddenTimer,serial=0,rendered="",cleanupSeq=0;
   let unavailable=false,watching=null,releaseLock,offpage=0,permissionRequest=null,railReturn=null,workReturn=false;
   const rowMotion=new WeakSet(),listReader=watchReaderScroll({
     events:dialog,focused:()=>list.contains(document.activeElement)&&document.activeElement.dataset.thread?document.activeElement:null,
@@ -239,14 +239,14 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     // the original marker across the notice so reconnects cannot add drift.
     return middle;
   }
-  function updateCounts(total,directLabel){
+  function updateCounts(total){
     // All decision rows are returned, even when there are more than 64
     // unread conversations. Subtract them from the durable total once.
     const decisions=current.filter(row=>row.kind==="decision");
     const messages=total-decisions.length;
     const pending=decisions.length?decisions.length+" open decision"+(decisions.length===1?"":"s"):"";
     const label=["Inbox",messages?messages+" unread":"",pending].filter(Boolean).join(", ");
-    unread?.(total===null?null:{messages,decisions,rows:current,offpage,label,name,jump,directLabel});
+    unread?.(total===null?null:{messages,decisions,rows:current,offpage,label,name,jump,directLabels});
     for(const [id,n] of [["work-count",decisions.length],["inbox-count",total]]){
       $(id).hidden=!n;text(id,n>99?"99+":n||"");
     }
@@ -268,6 +268,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const scroll=dialog.open?list.scrollTop:0,outer=dialog.open?dialog.scrollTop:0;
     // At the very top, new unread heads should remain available immediately.
     const markers=dialog.open&&!wasVisible&&scroll>0?readingMarkers(prior,moved):[];
+    const decisions=updateCounts(total);
     // The server returns only the newest conversation heads, not every
     // unread message. Explain the remainder without replacing focused rows.
     const windowStatus=$("inbox-window"),remainder=offpage===1?
@@ -276,29 +277,14 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     if(windowStatus.textContent!==remainder)windowStatus.textContent=remainder;
     windowStatus.hidden=!remainder;
     const key=JSON.stringify([current.map(r=>[r.thread,r.id,r.kind,r.sender,r.count,name(r.sender),r.title]),!current.length&&!!offpage]);
-    if(key===rendered?.key){
-      updateCounts(total,rendered.directLabel);
+    if(key===rendered){
       if(wasVisible&&document.activeElement===prior)reveal(prior);
       else if(dialog.open&&document.activeElement===active&&markers.length)
         restoreReadingMarker([...list.querySelectorAll("button[data-thread]")],markers);
       return;
     }
-    // Former members do not participate in the live roster's name marks.
-    // Give otherwise identical direct conversation heads the existing
-    // exact message reference, regardless of the changing unread count.
-    const directRows=current.filter(row=>row.kind==="dm").map(row=>({id:row.thread,message:row.id,sender:row.sender}));
-    const directMarks=identitySuffixes(directRows,row=>memberDisplayName(name(row.sender)),row=>"Message #"+row.message,{
-      labels:(row,mark)=>[memberDisplayName(name(row.sender))+" "+line("Direct message",mark)]
-    });
-    function directLabel(subtitle,row,withCount=false){
-      const mark=directMarks.get(row.thread),count=withCount?row.count+" unread":"";
-      if(subtitle.textContent===line("Direct message",mark,count))return;
-      subtitle.textContent="Direct message";
-      if(mark){const exact=node("bdi","",mark);exact.dir="ltr";subtitle.append(" · ",exact);}
-      if(count)subtitle.append(" · ",count);
-    }
-    rendered={key,directLabel};
-    const decisions=updateCounts(total,directLabel);
+    rendered=key;
+    const {directMarks,directLabel}=directLabels(current);
     // Keep decisions reachable above the newest conversations without
     // reordering the notification watermark's source.
     const groups=channelDisambiguators(current.filter(row=>row.thread.startsWith("group:"))
@@ -310,7 +296,15 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const decisionMarks=identitySuffixes(decisionRows,row=>decisionLabel(row.title),row=>"Decision #"+row.thread.slice(9),{
       labels:(row,mark)=>[memberDisplayName(name(row.sender))+" "+line(decisionLabel(row.title),mark)]
     });
-    const rows=[...decisions,...current.filter(row=>row.kind!=="decision")].map((row,i)=>{
+    const owned=focused&&document.activeElement===prior;
+    const ordered=[...decisions,...current.filter(row=>row.kind!=="decision")];
+    // A receipt can remove earlier rows and expose older ones at the end.
+    // Drop only the vanished rows when the survivors still lead the list.
+    const live=new Set(ordered.map(row=>row.thread)),before=[...list.children];
+    const kept=before.filter(el=>live.has(el.dataset.thread));
+    if(kept.length<before.length&&kept.every((el,i)=>ordered[i]?.thread===el.dataset.thread))
+      for(const el of before)if(!live.has(el.dataset.thread))el.remove();
+    const rows=ordered.map((row,i)=>{
       const group=row.thread.startsWith("group:")?channelTitle(row.title,row.thread.slice(6),"",groups.get(row.thread.slice(6))):
         row.title||"channel #"+row.thread.slice(6);
       const decision=row.kind==="decision"?line(decisionLabel(row.title),decisionMarks.get(row.thread)):null;
@@ -334,16 +328,15 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       // may continue a keyboard visit only for the same exact question.
       if(row.kind==="decision")button.dataset.decisionIdentity=JSON.stringify([row.id,row.sender]);
       readingMarks.set(button,{action,reading:mark});
-      const subtitle=node("small","",row.kind==="decision"?decision:
-        row.kind==="dm"?"Direct message":(row.kind==="mention"?"Mentioned you in ":"Replied in ")+group);
+      const subtitle=node("small");
       if(row.kind==="dm")directLabel(subtitle,row);
+      else subtitle.textContent=row.kind==="decision"?decision:(row.kind==="mention"?"Mentioned you in ":"Replied in ")+group;
       copy.append(setMemberName(node("strong"),sender),subtitle);
       button.append(copy);
       if(row.kind!=="decision")button.append(node("small","count",row.count));
       button.onclick=()=>jump(row);
       return button;
     });
-    const owned=focused&&document.activeElement===prior;
     const next=rows.length?rows:[node("p","empty",offpage?"No unread conversations in this list.":"You’re caught up.")];
     // A held Inbox action belongs to its exact head. Keep unchanged rows
     // attached while another conversation changes; a new head or decision
@@ -372,6 +365,29 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
         target.addEventListener("blur",()=>rowMotion.delete(target),{once:true});
       }
     }else if(!prior&&dialog.open&&document.activeElement===active)restoreReadingMarker(rows,markers);
+  }
+  // A briefing can resolve a former name between the two views' draws.
+  // Compute the marks against the names each view is rendering now.
+  function directLabels(rows){
+    // Former members do not participate in the live roster's name marks.
+    // Give otherwise identical direct conversation heads the existing
+    // exact message reference, regardless of the changing unread count.
+    const caption="Direct message",directRows=rows.filter(row=>row.kind==="dm").map(row=>({id:row.thread,message:row.id,sender:row.sender}));
+    const directMarks=identitySuffixes(directRows,row=>memberDisplayName(name(row.sender)),row=>"Message #"+row.message,{
+      labels:(row,mark)=>[memberDisplayName(name(row.sender))+" "+line(caption,mark)]
+    });
+    function directLabel(subtitle,row,withCount=false){
+      const mark=directMarks.get(row.thread),count=withCount?" · "+row.count+" unread":"";
+      if(subtitle.textContent===line(caption,mark)+count)return;
+      // A count-only receipt preserves a selected message reference.
+      if(withCount&&mark&&subtitle.querySelector("bdi")?.textContent===mark){
+        subtitle.lastChild.data=count;return;
+      }
+      subtitle.textContent=caption;
+      if(mark){const exact=node("bdi","",mark);exact.dir="ltr";subtitle.append(" · ",exact);}
+      if(count)subtitle.append(count);
+    }
+    return {directMarks,directLabel};
   }
   function seen(){
     presence();
@@ -707,7 +723,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const owned=passive&&owner()&&(active===opener||workReturn&&dialog.open&&dialog.contains(active));
     const revealWork=owned&&elementPlacement(active)?.full&&!rowMotion.has(active)&&listReader.snapshot()!==active;
     release();
-    serial++;permissionRequest=null;railReturn=null;workReturn=false;clearTimeout(hiddenTimer);current=[];ready=false;offpage=0;rendered=null;reads.clear();sent.clear();closeAlerts();
+    serial++;permissionRequest=null;railReturn=null;workReturn=false;clearTimeout(hiddenTimer);current=[];ready=false;offpage=0;rendered="";reads.clear();sent.clear();closeAlerts();
     $("inbox-window").hidden=true;text("inbox-window","");
     dialog.close();list.replaceChildren();opener.hidden=true;
     stale(false);updateCounts(null);

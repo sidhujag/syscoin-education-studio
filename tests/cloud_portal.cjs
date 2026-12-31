@@ -69160,3 +69160,65 @@ test("Direct message held Space across a same-name sibling read · "+[where,widt
  assert.deepEqual(after.map(x=>x[2]),[plain+(overview&&replace?" · 2 unread":suffix),plain+suffix]);
 });
 
+test("Chats · use the names available on opening the overview after Work resolves a former member",async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,1180);
+ const former={thread:"dm:former-1",id:22,sender:"former-1",kind:"dm"};
+ const peer={thread:"dm:eng",id:20,sender:"eng",kind:"dm",count:2};
+ let count=2;
+ handlers.inbox=()=>({unread:peer.count+count,latest:[{...former,count},peer]});
+ handlers.briefing=()=>({items:[],threads:[],retired:[{id:former.sender,name:"Sam"}]});
+ await pauseBeforeOpen(p,1);await open("/#activity");
+ await p.waitForSelector("#activity:not([aria-busy])");await p.click("#show-chats");
+ const rows=p.locator("#rail-summary button[data-inbox]");await rows.nth(1).waitFor();
+ const labels=()=>rows.evaluateAll(items=>items.map(e=>[e.querySelector("strong").textContent,e.querySelector(".copy small").textContent]));
+ const label=(id,n)=>"Direct message · Message #"+id+" · "+n+" unread";
+ assert.deepEqual(await labels(),[["Sam",label(22,2)],["Sam",label(20,2)]]);
+ const head=rows.first(),reference=await head.locator("bdi").elementHandle();
+ await head.focus();
+ count=1;await p.clock.fastForward(5200);await head.getByText(label(22,1),{exact:true}).waitFor();
+ assert.deepEqual(await labels(),[["Sam",label(22,1)],["Sam",label(20,2)]]);
+ assert.ok(await reference.evaluate(b=>b.isConnected&&b.closest("button")===document.activeElement&&b.textContent==="Message #22"));
+ assert.ok((await head.ariaSnapshot()).includes("Message #22 · 1 unread"));assert.deepEqual(posts,[]);
+});
+
+for(const driver of ["Space","pointer stays","pointer follows"])
+test("Inbox · newer sibling clears above a held message · "+driver,async t=>{
+  const {p,open,handlers,posts,reads}=await inboxFixture(t,1180);
+  const dm=(sender,id)=>({thread:"dm:"+sender,sender,id,kind:"dm",count:1});
+  const earlier=dm("former-2",21),later=dm("former-1",22),neighbor=dm("eng",20);
+  let latest=[later,earlier,neighbor];
+  handlers.inbox=()=>({unread:latest.length,latest});
+  const opened=[];
+  handlers.conversation=thread=>{
+    opened.push(thread);
+    return {thread,items:[{id:21,member_id:earlier.sender,body:"Fictional review",created_at:now}]};
+  };
+  handlers.seen=body=>body;
+  await pauseBeforeOpen(p,1);await open("/#activity");await p.locator("#open-inbox").press("Enter");
+  const row=p.locator('#inbox-items [data-thread="dm:former-2"]');
+  await row.focus();const original=await row.elementHandle();
+  const point=()=>row.evaluate(el=>{const r=el.getBoundingClientRect();return [r.left+r.width/2,r.bottom-8];});
+  const hit=pt=>p.evaluate(([x,y])=>document.elementFromPoint(x,y)?.closest("#inbox-items button")?.dataset.thread,pt);
+  const from=await point();assert.equal(await hit(from),earlier.thread);
+  if(driver==="Space")await p.keyboard.down("Space");
+  else{await p.mouse.move(...from);await p.mouse.down();}
+  latest=[earlier,neighbor];
+  await p.clock.fastForward(5200);
+  await p.locator('#inbox-items [data-thread="dm:former-1"]').waitFor({state:"detached"});
+  assert.ok(await original.evaluate((e,keyboard)=>e.isConnected&&(!keyboard||e===document.activeElement),driver==="Space"));
+  assert.equal(await row.locator(".copy small").textContent(),"Direct message");
+  assert.deepEqual(opened,[]);assert.deepEqual(posts,[]);
+  const to=await point();assert.equal(await hit(to),earlier.thread);
+  if(driver==="pointer stays")assert.equal(await hit(from),neighbor.thread);
+  if(driver==="Space")await p.keyboard.up("Space");
+  else{if(driver==="pointer follows")await p.mouse.move(...to);await p.mouse.up();}
+  await p.clock.runFor(32);
+  if(driver==="pointer stays"){
+    assert.ok(await p.isVisible("#chat-inbox[open]"));assert.deepEqual(opened,[]);assert.deepEqual(posts,[]);
+  }else{
+    await p.waitForSelector('#messages article[data-message="21"]:focus');
+    await p.locator('#open-inbox[aria-label="Inbox, 1 unread"]').waitFor({state:"attached"});
+    assert.deepEqual(opened,[earlier.thread]);assert.deepEqual(posts,[{op:"seen",body:{thread:earlier.thread,through:21}}]);
+  }
+  assert.ok(!reads.includes("messages"));
+});

@@ -262,10 +262,10 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     function line(label,tag="h4"){
       add(tag+label,()=>node(tag,"",label));
     }
+    const directLabel=!narrow&&attention?.messages?attention.directLabels(attention.rows).directLabel:null;
     function entry(row,sender,title,info,recent=false){
       const person=people.get(row.sender);
-      const direct=row.kind==="dm";
-      const key=JSON.stringify([row.thread,row.id,row.kind,row.sender,person?.portrait,title,direct?null:info]);
+      const key=JSON.stringify([row.thread,row.id,row.kind,row.sender,person?.portrait,title,info]);
       const button=add(key,()=>{
         const b=node("button","inbox-entry"),copy=node("span","copy");
         b.type="button";b.dataset.inbox=row.thread;
@@ -284,7 +284,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
         };
         return b;
       });
-      if(direct)attention.directLabel(button.querySelector(".copy small"),row,true);
+      if(row.kind==="dm")directLabel(button.querySelector(".copy small"),row,true);
     }
     if(!attention){
       line("Inbox unavailable. You can still find a channel or person.","p");
@@ -316,8 +316,8 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
           const sender=name(row.sender),direct=row.kind==="dm";
           const room=row.title&&authoredDisplayName(row.title);
           const title=direct?sender:[channelLabel(room),roomKeys.get(row.thread.slice(6))].filter(Boolean).join(" · ");
-          const why=direct?"Direct message":sender+(row.kind==="mention"?" mentioned you":" replied to you");
-          entry(row,sender,title,why+" · "+row.count+" unread");
+          const info=direct?"":sender+(row.kind==="mention"?" mentioned you":" replied to you")+" · "+row.count+" unread";
+          entry(row,sender,title,info);
         }
         if(offpage)line(offpage+" more unread message"+(offpage===1?"":"s")+" in other conversations.","p");
       }

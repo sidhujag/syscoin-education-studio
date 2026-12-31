@@ -61,47 +61,15 @@ CREATE TABLE IF NOT EXISTS org_chat_answers(
  PRIMARY KEY(report,message)
 );
 CREATE TABLE IF NOT EXISTS org_chat_seen(thread TEXT PRIMARY KEY, through BIGINT NOT NULL);
+CREATE TABLE org_chat_changes(
+ room BIGINT NOT NULL REFERENCES org_chat_groups(id), revision BIGINT NOT NULL,
+ after_event BIGINT NOT NULL, created_at BIGINT NOT NULL, actor TEXT NOT NULL,
+ action TEXT NOT NULL, members TEXT NOT NULL, PRIMARY KEY(room,revision)
+);
+CREATE INDEX org_chat_join_members ON org_chat_changes
+ USING GIN ((members::jsonb) jsonb_path_ops) WHERE action IN ('created','added');
 """
 PAGE = 40
-
-
-QUESTION = """
-For follow_up suggest one short question the owner might ask next about your answer.
-Use only what you wrote in this conversation and its language. No commands, approvals,
-links or introductions. Up to 80 characters. Use an empty string if nothing useful fits.
-This is an editable suggestion, never a message or instruction."""
-
-
-def install_extras(db):
-    """Install current suggestions and immutable membership change markers after SCHEMA."""
-    db.execute("""CREATE TABLE IF NOT EXISTS org_chat_suggestions(
-       report BIGINT PRIMARY KEY REFERENCES org_events(id), question TEXT NOT NULL)""")
-    db.execute("""CREATE TABLE org_chat_changes(
-        room BIGINT NOT NULL REFERENCES org_chat_groups(id), revision BIGINT NOT NULL,
-        after_event BIGINT NOT NULL, created_at BIGINT NOT NULL, actor TEXT NOT NULL,
-        action TEXT NOT NULL, members TEXT NOT NULL, PRIMARY KEY(room,revision))""")
-    db.execute("""CREATE INDEX org_chat_join_members ON org_chat_changes
-        USING GIN ((members::jsonb) jsonb_path_ops) WHERE action IN ('created','added')""")
-
-
-def suggest(db,event,text):
-    """Only keep a suggestion attached to the actual reply. Never index it as dialogue."""
-    if not isinstance(text,str):
-        return
-    text=" ".join(text.split())
-    if not text or len(text)>100 or "@" in text or "://" in text:
-        return
-    db.execute("INSERT INTO org_chat_suggestions VALUES(%s,%s)",(event,text))
-
-
-def suggestion(db,page,before):
-    if before or not page["items"] or page["thread"].startswith("pair:"):
-        return {}
-    last=page["items"][-1]
-    if last["member_id"]=="owner" or not db.table_exists("org_chat_suggestions"):
-        return {}
-    row=db.execute("SELECT question FROM org_chat_suggestions WHERE report=%s",(last["id"],)).fetchone()
-    return {"follow_up":row[0]} if row else {}
 
 
 def pair(a, b):
@@ -426,8 +394,6 @@ def history(db, now, thread, before=None, *, owner=False, root=None, owner_displ
     page={"thread":thread,"group":meta,"items":items[::-1],"before":items[-1]["id"] if more else None}
     if head:
         page["root"]=head
-    if owner:
-        page["owner"]=suggestion(db,page,before)
     return page
 
 

@@ -32,6 +32,19 @@ class OwnerHistory(TestCase):
         self.assertIn("studio.meet", hub.native)
         self.assertNotIn("studio.mail", hub.native)
 
+    def test_owner_reply_comes_from_the_conversation_on_a_fresh_workspace(self):
+        with self.fixture.p.db() as db:
+            key = org_store.event(db, self.fixture.p.now, self.member, "owner", "Report",
+                                  "The draft is ready.", peer="owner")
+            with self.subTest(schema="owner history"):
+                self.assertFalse(db.table_exists("org_chat_suggestions"))
+        for op, thread in (("messages", self.member), ("conversation", "dm:"+self.member)):
+            with self.subTest(op=op):
+                page = self.read(op, thread)
+                item = page["items"][-1]
+                self.assertEqual((item["id"], item["body"]), (key, "The draft is ready."))
+                self.assertNotIn("follow_up", page)
+
     def test_caption_alone_does_not_load_an_installation(self):
         with self.fixture.p.db() as db:
             key = org_store.event(db, self.fixture.p.now, "owner", "message", "Question",

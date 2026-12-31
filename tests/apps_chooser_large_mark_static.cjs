@@ -4,7 +4,7 @@ const fs=require("node:fs"),path=require("node:path"),assert=require("node:asser
 const {spawnSync}=require("node:child_process"),{test,before,after}=require("node:test"),{chromium,webkit}=require("playwright-core");
 const root=path.join(__dirname,".."),read=f=>fs.readFileSync(path.join(root,f),"utf8");
 const css=read("portal/style.css")+"\n"+read("portal/apps-shell.css"),shell=read("portal/apps-shell.js"),ui=read("portal/ui.js");
-assert.match(shell,/const mark=node\("span","apps-letter",displayMark\(app.name\)\);\s*mark.ariaHidden="true";\s*row.append\(mark,node\("strong","",app.name\),node\("small","",appSource\(app\)\)\)/);
+assert.match(shell,/const title=authoredDisplayName\(app.name\)\|\|String\(app.id\);\s*const mark=node\("span","apps-letter",displayMark\(title\)\);\s*mark.ariaHidden="true";\s*row.append\(mark,node\("strong","",title\),node\("small","",appSource\(app\)\)\)/);
 const markSource=ui.slice(ui.indexOf("const displaySegmenter="),ui.indexOf("export function avatarInitials")),nameSource=ui.slice(ui.indexOf("export const visibleName="),ui.indexOf("// Reserve complete rendered labels"));
 const displayMark=new Function((markSource+nameSource).replace(/^export /gm,"")+"\nreturn displayMark;")();
 const ordinary=["Writing","文章","ملاحظات","Café","🐱 Notes","ß Notes"];

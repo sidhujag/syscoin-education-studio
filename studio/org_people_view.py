@@ -13,12 +13,13 @@ _MAX_ID = 10**18 - 1
 _TASK_PAGE = 40
 
 
-def _members(db):
-    if org_founder.pending(db):
+def _members(db, ids=None):
+    if ids is not None and not ids or org_founder.pending(db):
         return {}
+    selected = "" if ids is None else " AND m.id=ANY(%s::text[])"
     return {row["id"]:dict(row) for row in db.execute(f"""SELECT id,name,role FROM {org_roster.active_source(db,"m")}
-        WHERE active=1 AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id)
-        ORDER BY m.ordinal""")}
+        WHERE active=1 AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id){selected}
+        ORDER BY m.ordinal""", () if ids is None else (sorted(ids),))}
 
 
 def _names(members):
@@ -33,7 +34,7 @@ def former_names(db, ids):
         AND active=0 AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id)""", (sorted(ids),)))
 
 
-def _visible(db, now, ids, rooms, names, *, committed=False):
+def _visible(db, now, ids, rooms, names, *, committed=False, resolve_members=False):
     """Recheck the original events, even when using the index to find candidates."""
     if not ids:
         return {}
@@ -46,7 +47,10 @@ def _visible(db, now, ids, rooms, names, *, committed=False):
           AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id=e.id)"""+org_chat.replay_filter(),
         arguments))
     rows = [r for r in rows if r["thread"] in rooms and r["id"] > rooms[r["thread"]].after]
-    names.update(org_people.names(db,{r["member_id"] for r in rows}-names.keys()))
+    missing = {r["member_id"] for r in rows}-names.keys()
+    names.update(org_people.names(db, missing))
+    if resolve_members:
+        names.update({key:row["name"] for key,row in _members(db,missing-names.keys()).items()})
     # Only an agent reading its history can retain a retired member's byline.
     # Participant views and fresh replies still require an available author.
     archived = {r["member_id"] for r in rows if rooms[r["thread"]].retain_authors}
@@ -78,9 +82,10 @@ def _heads(db, now, rooms, names):
 class _Room:
     """A single stay. Never page an owner's view and try to redact it afterward."""
 
-    def __init__(self, db, now, grant, names, *, committed=False, retain_authors=False):
+    def __init__(self, db, now, grant, names, *, committed=False, retain_authors=False, resolve_members=False):
         self.db, self.now, self.grant, self.names = db, now, grant, names
         self.retain_authors = retain_authors
+        self.resolve_members = resolve_members
         self.committed=committed
         self.thread = "group:"+str(grant["id"])
         self.after = grant["joined_after"]
@@ -91,7 +96,8 @@ class _Room:
 
     def _exclude(self, ids):
         # Excluded parents also exclude every descendant from counts and pages.
-        visible = _visible(self.db,self.now,ids,{self.thread:self},self.names,committed=self.committed)
+        visible = _visible(self.db,self.now,ids,{self.thread:self},self.names,committed=self.committed,
+                           resolve_members=self.resolve_members)
         return set(ids)-visible.keys()
 
     def recent(self, before=None, *, latest=False):
@@ -274,7 +280,7 @@ def _channel(db, actor, group_id):
 def verify_reply(db, now, actor, group_id, event):
     grant = _channel(db,actor,group_id)
     store.integer(event,1,_MAX_ID,"message")
-    room = _Room(db,now,grant,_names(_members(db)))
+    room = _Room(db,now,grant,_names({}),resolve_members=True)
     if event not in room.discussion.visible([event]):
         raise store.Conflict("Reopen the conversation to choose an available message.")
     return event
@@ -285,11 +291,12 @@ def conversation(db, now, actor, group_id, *, before=None, root=None):
     for value in (before,root):
         if value is not None:
             store.integer(value,1,_MAX_ID,"message")
-    members = _members(db)
-    room = _Room(db,now,grant,_names(members))
-    result = room.page(before,root)
     agents = [row[0] for row in db.execute("""SELECT member_id FROM org_chat_members
-              WHERE group_id=%s ORDER BY ordinal""",(group_id,)) if row[0] in members]
+              WHERE group_id=%s ORDER BY ordinal""",(group_id,))]
+    members = _members(db,agents)
+    room = _Room(db,now,grant,_names(members),resolve_members=True)
+    result = room.page(before,root)
+    agents = [key for key in agents if key in members]
     result["group"] = dict(id=group_id,title=grant["title"],revision=grant["revision"],
                            members=agents,people=org_portraits.people(db,group_id))
     return result

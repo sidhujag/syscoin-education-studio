@@ -341,6 +341,47 @@ class Recovery(TestCase):
         path.write_text(json.dumps(proposal))
         return self.command("author", "--proposal", str(path), *args, code=code)
 
+    def test_unrelated_tool_search_does_not_open_arguments_or_receipts(self):
+        import sqlite3
+        from studio import agent_recall
+        self.a.memory(enabled=True,profile="Fictional local tool history.")
+        purpose="Check a fictional sample."
+        spec=dict(copy_tool(),name="swatch",purpose=purpose,
+            tests=[dict(input=value,output=value) for value in ("red","green")],
+            source=module("(if (i32.eq (i32.load8_u (i32.const 0)) (i32.const 88)) (then unreachable)) "
+                          "(memory.copy (i32.const 32768) (i32.const 0) (local.get 0)) (local.get 0)"))
+        self.assertTrue(self.a.author(spec,objective=purpose)["ok"])
+        self.a.remember("Larch is the sample name.")
+        keys=[]
+        for title,value,phase in (("Check ivory","X-local","failed"),("Check violet","cerulean","completed")):
+            goal=self.a.goal(title,text=value,tool="swatch",selection=source_ref.locate(value,value),exact=True)
+            self.assertEqual(self.a.run(goal=goal,steps=3)["state"],phase)
+            with Agent(self.a.path).store() as db:
+                step,=db.execute("SELECT step FROM checkpoints WHERE goal=? AND phase IN ('tool','failed')",
+                                 (goal,)).fetchone()
+                keys.append(agent_recall.work_observation_id(goal,step))
+                reads=set()
+                def observe(action,table,column,*_):
+                    if action==sqlite3.SQLITE_READ:
+                        reads.add((table,column))
+                    return sqlite3.SQLITE_OK
+                db.set_authorizer(observe)
+                try:
+                    self.assertEqual(agent_recall.page(db,"unrelated")["items"],[])
+                    self.assertEqual([r["source"] for r in agent_recall.page(db,"larch")["items"]],["note"])
+                    self.assertNotIn(("checkpoints","receipt"),reads)
+                    self.assertNotIn(("goals","arguments"),reads)
+                    def hits(query):
+                        return {r["id"] for r in agent_recall.page(db,query)["items"] if r["source"]=="work"}
+                    self.assertTrue(set(keys)<=hits("swatch"))
+                    self.assertIn(keys[0],hits("Ivory"))
+                    self.assertIn(keys[0],hits("trapped"))
+                    if len(keys)==2:
+                        self.assertIn(keys[1],hits("cerulean"))
+                    self.assertNotIn(("goals","arguments"),reads)
+                finally:
+                    db.set_authorizer(None)
+
     def test_ordinary_tool_failure_is_private_history_before_and_after_replan(self):
         from studio import agent_context, agent_recall, agent_tools
         from types import SimpleNamespace

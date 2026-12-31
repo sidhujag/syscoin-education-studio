@@ -368,18 +368,30 @@ export function pageListOption(list,option,direction,label){
 
 // Track a fresh native Tab landing without reclaiming a parked or newer reader.
 export function watchFreshTabLanding(events,{start=()=>true,current=()=>true,within=()=>true,accept,
-  capture=false,allowAlt=false,trustedMotion=false,close=false},land){
+  capture=false,allowAlt=false,trustedMotion=false,close=false,wheelPort},land){
   let visit;
   const cancel=()=>{visit?.abort();visit=null;};
   events.addEventListener("keydown",event=>{
     cancel();
     if(!start(event)||!event.isTrusted||event.key!=="Tab"||(!allowAlt&&event.altKey)||event.ctrlKey||event.metaKey)return;
     const from=event.target,guard=visit=new AbortController(),options={capture:true,passive:true,signal:guard.signal};
-    for(const type of ["wheel","touchstart","pointerdown"])
+    for(const type of wheelPort?["touchstart","pointerdown"]:["wheel","touchstart","pointerdown"])
       events.addEventListener(type,e=>{if(!trustedMotion||e.isTrusted)cancel();},options);
     if(close)events.addEventListener("close",cancel,options);
     window.addEventListener("blur",cancel,{signal:guard.signal});
-    let entered;
+    let entered,delayedWheel;
+    // An outward wheel at the edge leaves the new row to Tab. Only actual
+    // travel in this pane parks it. Native focus scrolling alone does not.
+    const reader=wheelPort&&watchReaderScroll({events:wheelPort,focused:()=>entered,
+      position:()=>wheelPort.scrollTop,limit:()=>Math.max(0,wheelPort.scrollHeight-wheelPort.clientHeight),
+      accepts:(e,_row,dir,from,sample)=>{
+        if(e.type!=="wheel"||e.defaultPrevented)return false;
+        // The compositor can report the final scroll before delivering its wheel.
+        if(sample?.to===from&&from===wheelPort.scrollTop&&Math.sign(from-sample.from)===dir&&
+           e.timeStamp<sample.stamp&&sample.stamp-e.timeStamp<=500)delayedWheel=e;
+        return true;
+      }});
+    if(reader)guard.signal.addEventListener("abort",()=>reader.close());
     events.addEventListener("focusin",e=>{
       if(entered&&entered!==e.target||!within(e.target))cancel();
       else if(e.target!==from)entered=e.target;
@@ -387,7 +399,8 @@ export function watchFreshTabLanding(events,{start=()=>true,current=()=>true,wit
     events.addEventListener("focusout",e=>{if(e.target===entered)cancel();},options);
     document.addEventListener("keyup",release=>{
       if(release.key!=="Tab")return;
-      const target=document.activeElement;cancel();
+      const target=document.activeElement,moved=reader&&reader.snapshot();cancel();
+      if(moved||delayedWheel&&!delayedWheel.defaultPrevented)return;
       if(!release.isTrusted||event.defaultPrevented||target!==entered||target===from||!current()||
          target!==release.target||!accept(target))return;
       land(target);

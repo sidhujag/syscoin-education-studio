@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,releaseUsage,reviewProgress,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,exactKeyLabels,displayMark,memberDisplayName,setMemberName,setButtonDestination,trimUnicodeWhitespace,decimalKey} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,releaseUsage,reviewProgress,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchFreshTabLanding,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,exactKeyLabels,displayMark,memberDisplayName,setMemberName,setButtonDestination,trimUnicodeWhitespace,decimalKey} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -860,14 +860,15 @@ export function createApps(host){
       directorySearchReader.reader.close();directorySearchReader=null;
     }
   });
-  frame.addEventListener("keyup",e=>{
-    if(!e.isTrusted||e.key!=="Tab")return;
-    // Native Tab centers a row taller than the reading aperture. Expose
-    // its beginning just after the browser's native focus scroll.
-    const row=e.target,placement=body.contains(row)&&row.matches(".ap-row:focus-visible")&&elementPlacement(row);
-    if(row===document.activeElement&&placement&&placement.rect.height>placement.clip.bottom-placement.clip.top)
+  // Respect a newer focus or scroll while Tab is still held.
+  watchFreshTabLanding(frame,{wheelPort:body,within:target=>body.contains(target),
+    accept:target=>target.matches(".ap-row:focus-visible")},row=>{
+    const placement=elementPlacement(row);
+    if(placement&&placement.rect.height>placement.clip.bottom-placement.clip.top)
       revealInPane(row,body);
-    if(e.target!==directorySearchReader?.input||directorySearchReader.editing)return;
+  });
+  frame.addEventListener("keyup",e=>{
+    if(!e.isTrusted||e.key!=="Tab"||e.target!==directorySearchReader?.input||directorySearchReader.editing)return;
     const {input,reader}=directorySearchReader;
     directorySearchReader=null;
     const moved=reader.snapshot();reader.close();

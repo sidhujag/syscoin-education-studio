@@ -3638,3 +3638,40 @@ test("Pass171 saved results local keyboard reopen lost read retry Back and Close
  assert.deepEqual((await calls(p,"receipt")).map(d=>d.request_id),[ids[1],ids[1],ids[1]]);
  assert.ok(await p.evaluate(()=>fx.calls.every(d=>["catalog","tools","describe","results","receipt"].includes(d.action))&&fx.writes.size===0));
 });
+
+test("Oversized saved result keeps a deliberate wheel during Tab",async t=>{
+  const p=await mount(t,320,240);
+  await p.evaluate(()=>{
+    document.styleSheets[0].insertRule(".ap-panel,.ap-panel *{font-size:28px!important}",document.styleSheets[0].cssRules.length);
+    for(let i=1;i<=5;i++){
+      const id=i+"1111111-1111-4111-8111-111111111111";
+      fx.records.set(id,{app:fx.app.id,revision:fx.app.revision,request_id:id,state:"succeeded",
+        tool:fx.tool.name,version:fx.tool.version,summary:"Stored build status",updated:1800000000});
+    }
+    fx.open();
+  });
+  await byName(p,"My results").press("Enter");
+  const pane=p.locator(".ap-scroll"),rows=pane.locator(".ap-row"),row=rows.nth(1);
+  await rows.first().focus();await p.keyboard.press("Tab");
+  assert.ok(await row.evaluate(async e=>{
+    const {clip}=(await import("/ui.js")).elementPlacement(e),title=e.querySelector(".ap-copy strong");
+    const range=new Range();range.selectNodeContents(title);
+    const line=range.getClientRects()[0],text=document.createTreeWalker(title,NodeFilter.SHOW_TEXT).nextNode();
+    range.setStart(text,0);range.setEnd(text,1);
+    return e===document.activeElement&&e.matches(":focus-visible")&&[line,range.getBoundingClientRect()].every(r=>
+      r.width>0&&r.height>0&&r.top>=clip.top-.5&&r.bottom<=clip.bottom+.5&&r.left>=clip.left-.5&&r.right<=clip.right+.5&&
+      title.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+  }));
+  await p.keyboard.press("Shift+Tab");await p.keyboard.down("Tab");
+  assert.ok(await row.evaluate(e=>e===document.activeElement&&e.offsetHeight>e.closest(".ap-scroll").clientHeight));
+  const box=await pane.boundingBox();await p.mouse.move(box.x+box.width/2,box.y+box.height/2);
+  const start=await pane.evaluate(e=>{
+    e.addEventListener("wheel",()=>e.addEventListener("scrollend",()=>fx.ended=true,{once:true}),{once:true,passive:true});
+    return e.scrollTop;
+  });
+  await p.mouse.wheel(0,220);await p.waitForFunction(()=>fx.ended);
+  const moved=await pane.evaluate(e=>e.scrollTop);assert.ok(moved>start);
+  await p.keyboard.up("Tab");
+  assert.ok(await row.evaluate((e,y)=>e===document.activeElement&&e.closest(".ap-scroll").scrollTop===y,moved));
+  assert.deepEqual(await calls(p,"receipt"),[]);assert.deepEqual(await calls(p,"call"),[]);
+});

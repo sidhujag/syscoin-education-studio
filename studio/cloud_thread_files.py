@@ -12,7 +12,8 @@ _SCAN = 160
 _PAGE = 16
 # Match the portal's ASCII scheme-prefix boundary, not Unicode word
 # boundaries: East Asian prose may place a URL directly after a word.
-_URL = re.compile(r'(?<![A-Za-z0-9_+.-])(?ai:https?)://[^\s<>"\x60]+')
+# Include the BOM (FEFF), which the portal treats as whitespace.
+_URL = re.compile(r'(?<![A-Za-z0-9_+.-])(?ai:https?)://[^\s\ufeff<>"\x60]+')
 _OPEN = {")": "(", "]": "[", "}": "{"}
 
 

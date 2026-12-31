@@ -57,7 +57,7 @@ def schema(manager, reads):
         signal=_choice("progress","waiting","blocked","owner"), revisit_minutes=_agenda_schema(),
         messages={"type":"array","items":_object(to=text, subject=text, body=text)},
         read=_choice("", *reads), reference=text,
-        deliverable=_object(kind=_choice("", "brief", "proposal", "design", "program", "chart", "storyboard", "funding"), title=text, body=text, code=text, fixture=text,
+        deliverable=_object(kind=_choice("", "brief", "proposal", "design", "program", "chart", "funding"), title=text, body=text, code=text, fixture=text,
                             revision_of={"type":"integer"}))
     if manager:
         ids = {"type":"array","items":text}

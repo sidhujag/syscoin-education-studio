@@ -1,12 +1,13 @@
 // Genuine reader motion during the exact neutral Knowledge loading handoff.
 // All records, requests and results below are inert local fixture stand-ins.
+const withReaderClientLeft=require("./support/reader_client_left.cjs");
 const {test,before,after}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
 const {chromium,webkit}=require("playwright-core"),portal=path.join(__dirname,"../portal");
 const read=name=>fs.readFileSync(path.join(portal,name),"utf8"),css=read("style.css")+"\n"+read("knowledge.css"),markup=read("index.html").match(/<dialog id="knowledge"[\s\S]*?<\/dialog>/)[0];
 const knowledge=process.env.STUDIO_KB_PARENT_JS?fs.readFileSync(process.env.STUDIO_KB_PARENT_JS,"utf8"):read("knowledge.js");
 const a=knowledge.indexOf("  async function load("),b=knowledge.indexOf("  function filter(",a);assert.ok(a>=0&&b>a);
 const load=knowledge.slice(a,b),ui=read("ui.js");
-const helpers=["elementPlacement","watchReaderScroll","searchResultFocus","showProgress"].map(name=>ui.match(new RegExp("export function "+name+"[\\s\\S]*?\\n}\\n"))[0].replace("export ","")).join("\n");
+const helpers=withReaderClientLeft(ui,["elementPlacement","watchReaderScroll","searchResultFocus","showProgress"].map(name=>ui.match(new RegExp("export function "+name+"[\\s\\S]*?\\n}\\n"))[0].replace("export ","")).join("\n"));
 const W=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;
 before(async()=>{browser=await(W?webkit:chromium).launch(W?{}:{executablePath:process.env.CHROME_PATH});});
 after(async()=>browser?.close());

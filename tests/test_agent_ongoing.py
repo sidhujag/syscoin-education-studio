@@ -193,25 +193,31 @@ class Ongoing(TestCase):
         w = self.worker(participation.Participation)
         w.private_model()
         self.assertEqual(w.wake(2), "ready")
-        agent_arrival.call(w.a, "leave", {}, w.p.exchange)
+        agent_arrival.call(w.a, "leave", {}, w.exchange)
         with w.a.store(write=True) as db:
             old = db.execute("SELECT approval FROM peer_initiative").fetchone()[0]
             with self.assertRaises(ValueError):
                 agent_initiative.renew(db, "volunteer", "participate", old)
         self.assertEqual(w.status()["limit"], 2)
 
-    def test_legacy_one_shot_review_remains_one_shot(self):
+    def test_incomplete_current_review_cannot_renew_standing_authority(self):
         w = self.worker(reviews.StandingRoles)
         w.p.approve(calls=2, review=True)
         with w.p.agent.store(write=True) as db:
             old = json.loads(db.execute("SELECT approval FROM peer_placement").fetchone()[0])
             del old["standing"]
-            db.execute("UPDATE peer_placement SET approval=?", (encode(old),))
-        w.p.approve(calls=None, review=True)
-        self.assertFalse(agent_placement.status(w.p.agent, "review")["standing"])
-        self.assertEqual(w.wake(), "ready")
-        w.judgment("A new review.")
-        self.assertEqual(w.wake(), "idle")
+            prior=encode(old)
+            db.execute("UPDATE peer_placement SET approval=?", (prior,))
+            with self.assertRaises(ValueError):
+                agent_initiative.renew(db,"review","review",prior)
+        with self.assertRaises(ValueError):
+            w.p.approve(calls=None, review=True)
+        packets=len(w.packets)
+        self.assertEqual(w.wake(), "held")
+        self.assertEqual(len(w.packets),packets)
+        self.assertEqual(agent_placement.status(w.p.agent,"review")["calls"],0)
+        with w.p.agent.store() as db:
+            self.assertEqual(db.execute("SELECT approval FROM peer_placement").fetchone()[0],prior)
 
     def test_explicit_local_renewal_compares_the_exact_saved_terms(self):
         w = self.worker(participation.Participation)

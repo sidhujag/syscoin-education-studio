@@ -126,16 +126,7 @@ def _record(db, project, now, actor, kind, body, work_id=None, *, assigned=False
     return key
 
 
-def apply(db, who, now, decision, work_id=None, *, context=None):
-    """Apply the ordinary project decision on the shared revision log."""
-    project_id = _apply(db, who, now, decision, work_id)
-    if project_id and decision["status"]=="done":
-        from . import org_storyboard
-        org_storyboard.manager_review(db,now,who,project_id,decision,context)
-    return project_id
-
-
-def _apply(db, who, now, decision, work_id=None):
+def apply(db, who, now, decision, work_id=None):
     """Only the owning manager directs a project. Its lead may append progress."""
     fields = {"action","id","title","body","status","lead_id"}
     if not isinstance(decision, dict) or set(decision) != fields:
@@ -378,7 +369,7 @@ def context(db, who, requested_id=None):
     rows = db.execute(_BRANCH + f"""
         SELECT p.id,p.title,p.manager_id,p.lead_id,p.status,p.work_id,p.body,p.blocker,
                u.body AS last_update,u.member_id AS updated_by,p.updated_at,w.ok AS work_ok,
-               w.version AS work_version,w.kind AS attached_kind
+               w.version AS work_version
         FROM org_projects p JOIN org_project_updates u ON u.id=(
             SELECT id FROM org_project_updates WHERE project_id=p.id AND kind!='reassign'
             ORDER BY id DESC LIMIT 1)
@@ -389,12 +380,8 @@ def context(db, who, requested_id=None):
     items = []
     for row in rows:
         item = dict(_item(row),can_manage=row["manager_id"]==actor)
-        item.pop("attached_kind",None)
         if item["work_id"] and not confirmed(db,item["id"],item["work_id"]):
             item.update(work_id=None,work_version=None,work_ok=None,unconfirmed_work=True)
-        elif row["attached_kind"]=="storyboard":
-            from . import org_storyboard
-            item.update(org_storyboard.review_flags(db,item["work_id"]))
         if item["lead_id"]!=actor and not item["can_manage"] and item["id"] not in wanted:
             item["body"] = item["body"][:300]
             item["blocker"] = item["blocker"][:220]

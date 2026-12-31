@@ -1,12 +1,13 @@
 // Native fictional Team department labels only. No complete app, contact,
 // roster/account query, authority change or operational handlers.
+const withReaderClientLeft=require("./support/reader_client_left.cjs");
 const {before,after,test}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
 const {chromium}=require("playwright-core"),read=f=>fs.readFileSync(path.resolve(__dirname,"../portal",f),"utf8"),app=read("app.js"),ui=read("ui.js"),css=read("style.css");
 function extract(src,name){const m=new RegExp("^function "+name+"\\(","m").exec(src),a=m?.index,b=src.indexOf("\n}",a);assert.ok(a>=0&&b>a,name);return src.slice(a,b+2);}
 const names=["teamDirectoryFocus","restoreTeamDirectoryFocus"];
 const presentation=["memberFocus","memberControl","restoreMemberFocus","directoryFocusVisible",...names,
  "directoryReaderControl","directoryReadingMarker","restoreDirectoryReading","watchDirectoryReaders"].map(n=>extract(app,n)).join("\n");
-const reader=extract(ui.replace("export function watchReaderScroll","function watchReaderScroll"),"watchReaderScroll"),placement=extract(ui.replace("export function elementPlacement","function elementPlacement"),"elementPlacement");
+const reader=extract(ui.replace("export function watchReaderScroll","function watchReaderScroll"),"watchReaderScroll"),placement=withReaderClientLeft(ui,extract(ui.replace("export function elementPlacement","function elementPlacement"),"elementPlacement"));
 const slice=(src,start,end)=>{const a=src.indexOf(start),b=src.indexOf(end,a);assert.ok(a>=0&&b>a,[start,end]);return src.slice(a,b);};
 // Keep real parking and marker lifetimes in the inert fixed-breakpoint layout.
 const directoryState=slice(app,"let directoryReaders;","// A parked viewer reading a different card"),breakpoint=app.match(/^const narrowRoster=matchMedia\([^\n]+;$/m)?.[0];

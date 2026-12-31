@@ -100,11 +100,12 @@ def _overlap(fleet, slot, args, answers):
     return run
 
 
-def _parallel(fleet, slots, args):
+def _parallel(fleet, slots, args, *, online=None, argv=None):
     from . import agent_parallel
     from .agent import Agent
-    # Budget one ordinary poll per distinct slot first. Never refill a lane
-    # from the queue on completion, failure or an uncertain receipt.
+    # Budget one ordinary poll per distinct slot first. Never select another
+    # ordinary goal on completion, failure or an uncertain receipt. Existing
+    # independent online hints may use the same genuinely spare lanes.
     spare = max(0, args.parallel - len(slots))
     groups = []
     with ThreadPoolExecutor(max_workers=args.parallel) as pool:
@@ -122,6 +123,8 @@ def _parallel(fleet, slots, args):
                 groups.append([pool.submit(run, index, answer) for index, answer in enumerate(answers)])
             else:
                 groups.append([pool.submit(_advance, fleet, slot, args)])
+        if online is not None:
+            online.during(pool,[job for group in groups for job in group],argv,args.parallel)
     # Preserve the private one-status-per-slot interface. An uncertain call
     # or a hold must not be hidden by a sibling's successful completion.
     priority = ("unknown", "check slot", "interrupted", "failed", "help", "held", "queued",
@@ -246,7 +249,7 @@ def main(argv=None, *, online=None, mail_policy=None, retry_deployment=False):
                     except Exception:
                         result["host"] = "check host"
                 if args.parallel > 1:
-                    states = _parallel(fleet, slots, args)
+                    states = _parallel(fleet, slots, args,online=online,argv=argv)
                 else:
                     for slot in slots:
                         states.append(_advance(fleet, slot, args))
@@ -257,6 +260,8 @@ def main(argv=None, *, online=None, mail_policy=None, retry_deployment=False):
                         options = {"parallel": args.parallel} if args.parallel > 1 else {}
                         if len(slots) > 1:
                             options["exclude"] = slots
+                        if online is not None and args.parallel>1:
+                            options.update(online=online,argv=argv)
                         result["workers"] = agent_hiring.run_team(fleet, host, **options)
                     except Exception:
                         result["workers"] = ["check slot"]

@@ -70187,3 +70187,28 @@ for(const width of [320,1180])test("Work linked historical discussion exact deta
  assert.ok(observed.every(x=>x.focus&&x.key.endsWith(":"+x.marker.split("#")[1])&&x.glyphs===x.total));
  assert.deepEqual(requests,[old.thread,current.thread,current.thread]);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Activity historical actor absent from roster is not an unassigned task "+width,async t=>{
+ const {p,handlers,open,posts,reads}=await portal(t,{role:"viewer",width});
+ const snapshot=handlers.snapshot(),actor=snapshot.members.find(m=>m.id==="eng");
+ snapshot.activity=[{id:121,member_id:"eng",kind:"work",at:now-45},{id:122,member_id:"dev-1",kind:"progress",at:now-50}];
+ snapshot.projects=[{id:201,lead_id:null,title:"Fictional unassigned project",status:"in_review",updated_at:now-45}];snapshot.cases=[];
+ handlers.snapshot=()=>snapshot;
+ await pauseBeforeOpen(p,2);await open("/#activity");
+ const event=p.locator('#timeline [data-shared-row="event:121"]'),
+   current=p.locator('#timeline [data-shared-row="event:122"]'),project=p.locator('#jobs [data-shared-row="project:201"]');
+ await event.waitFor();await project.waitFor();
+ const label=e=>e.locator(".copy small").textContent();
+ const original=await label(event),other=await label(current);assert.equal(original,actor.name);
+ assert.equal(await label(project),"Unassigned");assert.ok(await event.evaluate(e=>e.matches("button")));
+ const before=await current.elementHandle();
+ snapshot.members=snapshot.members.filter(m=>m.id!=="eng");
+ await passiveReadingPulse(p);
+ const observed=await event.evaluate(e=>({caption:e.querySelector(".copy small").textContent,button:e.matches("button"),
+   member:e.getAttribute("data-member"),kind:e.querySelector(".copy strong").textContent}));
+ console.log("ACTIVITY_ABSENT_ACTOR",JSON.stringify({width,original,other,observed,project:await label(project)}));
+ assert.deepEqual(observed,{caption:"Member not listed",button:false,member:null,kind:"Added work"});
+ assert.equal(await label(current),other);assert.ok(await before.evaluate(e=>e.isConnected));
+ assert.equal(await label(project),"Unassigned");assert.ok(await project.evaluate(e=>!e.matches("button")));
+ assert.deepEqual(posts,[]);assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);
+});

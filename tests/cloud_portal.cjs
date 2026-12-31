@@ -64726,3 +64726,49 @@ test("Shared Work exact avatar refresh with stable compact label · "+width+" "+
  assert.ok(after.every((row,i)=>row.member===before[i].member&&row.label===before[i].label&&row.name===before[i].name&&row.initials===expectedAfter),JSON.stringify({before,after,expectedAfter}));
  assert.ok(connected.every(value=>!value),"Exact raw avatar identity changed despite the same visible compact name.");
 });
+
+
+// A known recent-confirmation deadline is independent of a held Settings
+// snapshot. No provider action is invoked: inspect only the current reader.
+for(const width of [320,1180])for(const mode of ["current","newer focus","renewed"])
+test("Settings · known recent confirmation deadline while snapshot is held "+width+" "+mode,async t=>{
+ const {p,open,user,handlers,posts,reads}=await portal(t,{width});
+ await pauseBeforeOpen(p,2);user.fresh_until=now+10;
+ const info={configured:false,revision:0},inventory={servers:{},providers:{
+   clore:{configured:true,revision:7,hint:"••••SYN7"},runpod:{configured:true,revision:7,hint:"••••SYN7"}}};
+ handlers.resources=()=>inventory;handlers.resource=()=>{throw Error("No provider action belongs to the expiry fixture");};
+ await open("/#settings");await p.click("#resources > summary");
+ const check=p.locator("#compute-check"),refresh=p.locator("#resource-refresh"),confirm=p.locator("#reauth"),outside=p.locator("#prefs");
+ await check.waitFor();assert.ok(await check.isEnabled()&&await confirm.isHidden());
+ await check.focus();await check.scrollIntoViewIfNeeded();
+ if(mode==="newer focus")await outside.focus();
+ const owner=mode==="newer focus"?outside:check;
+ assert.ok(await owner.evaluate(e=>e===document.activeElement));
+ const initialReads=reads.filter(op=>op==="resources").length,original=handlers.snapshot,
+   held=Promise.withResolvers(),started=Promise.withResolvers();
+ handlers.snapshot=()=>{started.resolve();return held.promise;};
+ t.after(()=>held.resolve(original()));
+ if(mode==="renewed")user.fresh_until=now+19;
+ const sessionRead=p.waitForResponse(r=>r.url().endsWith("op=session")&&r.status()===200);
+ const tick=p.clock.fastForward(5100);await started.promise;await sessionRead;await tick;await p.clock.runFor(50);
+ const time=()=>p.evaluate(()=>Date.now());
+ assert.ok(await time()<(now+10)*1000);
+ await p.clock.fastForward((now+10)*1000-await time()+50);
+ const sample=()=>p.evaluate(()=>({time:Date.now(),disabled:document.getElementById("compute-check").disabled,
+   warning:!document.getElementById("reauth").hidden,active:document.activeElement.id,
+   workspace:!document.getElementById("workspace").hidden}));
+ const first=await sample();
+ if(mode==="renewed"){
+   assert.ok(!first.disabled&&!first.warning&&first.active==="compute-check",JSON.stringify(first));
+   await p.clock.fastForward((now+19)*1000-await time()+50);
+ }
+ const expired=await sample();
+ console.log("SETTINGS_KNOWN_EXPIRY",JSON.stringify({width,mode,first,expired}));
+ assert.ok(expired.workspace&&expired.disabled&&expired.warning,JSON.stringify(expired));
+ assert.equal(expired.active,mode==="newer focus"?"prefs":"resource-refresh");
+ if(mode!=="newer focus")assert.ok(await refresh.isEnabled());
+ assert.equal(reads.filter(op=>op==="resources").length,initialReads);
+ assert.deepEqual(posts,[]);
+ held.resolve(original());await p.waitForFunction(()=>!document.querySelector("#activity")?.hasAttribute("aria-busy"));
+ assert.deepEqual(posts,[]);
+});

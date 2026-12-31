@@ -68858,3 +68858,79 @@ test("Chats rail · oversized channel held Tab preserves reader intent "+mode+" 
  assert.deepEqual(after,parked);assert.equal(after.thread,mode==="wheel"?"group:25":"group:32");
  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
 });
+
+// Native Tab must expose the current result heading, just as search ArrowDown does.
+for(const [width,height,scale,dir] of [[320,560,1,"ltr"],[390,640,1,"rtl"],[320,240,3,"ltr"],[390,280,3,"rtl"]])
+test("Knowledge result current heading native landing "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,item,handlers,posts,reads}=await libraryDesk(t,width);
+ const title="Release review notes and supporting observations for the next handoff";
+ const rows=[{...item,key:"method:1",title:"Prior reference",summary:"Prior summary."},
+  {...item,title,summary:"Read the current release notes and compare observations before sharing the next draft."},
+  {...item,key:"method:3",title:"Next reference",summary:"Next summary."}];
+ const original=handlers.knowledge;handlers.knowledge=(...args)=>args[3].has("item")?original(...args):{items:rows,total:3,disputed:0,before:""};
+ await p.locator("#top-knowledge").press("Enter");
+ const prior=p.locator('#knowledge-list [data-item="method:1"]'),target=p.locator('#knowledge-list [data-item="method:2"]'),next=p.locator('#knowledge-list [data-item="method:3"]');
+ await target.waitFor();await pauseAfterSetup(p);
+ await p.evaluate(({scale,dir})=>{
+   document.documentElement.dir=dir;const pane=document.getElementById("knowledge"),nodes=[pane,...pane.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+   nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },{scale,dir});
+ await p.setViewportSize({width,height});
+ const focus=async(el,back=false)=>{
+   for(let i=0;i<14&&!await el.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press(back?"Shift+Tab":"Tab");
+   assert.ok(await el.evaluate(e=>e===document.activeElement));
+ };
+ const sample=()=>target.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),title=e.querySelector("strong"),text=title.firstChild,clip=g.clip;
+   const glyphs=[];for(const m of text.data.matchAll(/\S/gu)){const q=new Range();q.setStart(text,m.index);q.setEnd(text,m.index+m[0].length);const r=q.getBoundingClientRect();if(r.width&&r.height)glyphs.push({ch:m[0],top:r.top,full:r.left>=clip.left-.5&&r.right<=clip.right+.5&&r.top>=clip.top-.5&&r.bottom<=clip.bottom+.5,hit:title.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))});}
+   const line=glyphs.filter(x=>Math.abs(x.top-glyphs[0].top)<1),first=line.slice(0,7);
+   return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),rect:g.rect.toJSON(),clip,full:g.full,visible:g.visible,title:title.textContent,first:first.length,visibleFirst:first.filter(x=>x.full&&x.hit).length,
+    scroll:[document.getElementById("knowledge-results").scrollTop,document.querySelector(".kb-browser").scrollTop,document.getElementById("knowledge").scrollTop,scrollY]};
+ });
+ await prior.focus();await focus(target);await p.clock.runFor(80);const forward=await sample();
+ await focus(next);await focus(target,true);await p.clock.runFor(80);const reverse=await sample();
+ console.log("PASS143_KNOWLEDGE_TITLE_APERTURE",JSON.stringify({width,height,scale,dir,forward,reverse}));
+ for(const x of [forward,reverse])assert.ok(x.focus&&x.keyboard&&x.visible&&x.first>0&&x.visibleFirst===x.first&&x.title===title,JSON.stringify(x));
+ assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,dir,mode] of [[320,240,"ltr","wheel"],[390,280,"rtl","newer focus"]])
+test("Knowledge oversized result held Tab preserves reader intent "+mode+" "+width,async t=>{
+ const {p,item,handlers,posts,reads}=await libraryDesk(t,width,false,{wheel:mode==="wheel"});
+ const title="Release review notes and supporting observations for the next handoff";
+ const newerTitle="Separate project notes and review observations for this current release";
+ const rows=[{...item,key:"method:1",title:"Prior reference",summary:"Prior summary."},{...item,title,summary:"Read the current release notes and compare observations before sharing the next draft."},
+  {...item,key:"method:3",title:newerTitle,summary:"Read the other independent review observations and retain the current source."}];
+ const original=handlers.knowledge;handlers.knowledge=(...args)=>args[3].has("item")?original(...args):{items:rows,total:3,disputed:0,before:""};
+ await p.locator("#top-knowledge").press("Enter");
+ const target=p.locator('#knowledge-list [data-item="method:2"]'),newer=p.locator('#knowledge-list [data-item="method:3"]');
+ await target.waitFor();await pauseAfterSetup(p);
+ await p.evaluate(dir=>{
+   document.documentElement.dir=dir;const pane=document.getElementById("knowledge"),nodes=[pane,...pane.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+   nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));
+ },dir);await p.setViewportSize({width,height});
+ const action=target.locator("..").locator(".kb-row button").first();
+ await action.focus();assert.ok(await action.evaluate(e=>e===document.activeElement));
+ await p.keyboard.down("Shift");await p.keyboard.down("Tab");await p.keyboard.up("Shift");assert.ok(await target.evaluate(e=>e===document.activeElement));
+ await p.clock.resume();
+ const sample=()=>p.evaluate(()=>({key:document.activeElement.dataset.item,keyboard:document.activeElement.matches(":focus-visible"),scroll:[document.getElementById("knowledge-results").scrollTop,document.querySelector(".kb-browser").scrollTop,document.getElementById("knowledge").scrollTop,scrollY]}));
+ const landed=await sample();
+ if(mode==="wheel"){
+   const b=await p.locator("#knowledge-results").boundingBox(),x=Math.max(0,b.x)+Math.min(width,b.width)/2,y=Math.max(0,b.y)+Math.min(height-Math.max(0,b.y),b.height)/2;
+   // Compare the complete native wheel, not its first asynchronous movement.
+   await p.locator("#knowledge-results").evaluate(el=>{
+     window.titleHeldWheel={deltas:[],ends:[]};
+     el.addEventListener("wheel",e=>{if(e.isTrusted)titleHeldWheel.deltas.push(e.deltaY);},{capture:true,passive:true});
+     el.addEventListener("scrollend",e=>{if(e.isTrusted&&e.target===el&&titleHeldWheel.deltas.length)titleHeldWheel.ends.push(el.scrollTop);});
+   });
+   await p.mouse.move(x,y);await p.mouse.wheel(0,-75);
+   await p.waitForFunction(expected=>titleHeldWheel.deltas.includes(-75)&&titleHeldWheel.ends.includes(expected),landed.scroll[0]-75);
+   const wheel=await p.evaluate(()=>titleHeldWheel);
+   assert.deepEqual(wheel.deltas,[-75]);assert.equal(wheel.ends.at(-1),landed.scroll[0]-75);
+   console.log("ACTUAL_TITLE_HELD_WHEEL_FULL",JSON.stringify(wheel));
+ }else{await newer.focus();assert.ok(await newer.evaluate(e=>e===document.activeElement));}
+ const parked=await sample();await p.keyboard.up("Tab");await p.waitForTimeout(120);const after=await sample();
+ console.log("PASS143_KNOWLEDGE_TITLE_HELD",JSON.stringify({width,mode,landed,parked,after}));
+ assert.deepEqual(after,parked);assert.equal(after.key,mode==="wheel"?"method:2":"method:3");
+ assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);
+});

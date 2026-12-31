@@ -1,6 +1,7 @@
 """A short owner briefing. The shared dashboard remains metadata-only."""
 import re
 import time
+from itertools import islice
 from . import org_chat, org_decisions, org_operations, org_store, org_storyboard
 
 
@@ -67,7 +68,7 @@ def read(swarm, now=None, *, kind="", page=1, project_page=None):
                     stale_groups=inbox["stale_groups"],archived_groups=inbox["archived_groups"])
 
 
-def _update_work(db,now,links,*,detail=False):
+def _update_work(db,now,links,*,detail=False,limit=None):
     """Only the exact current revision explicitly attached to a private owner update."""
     if not links:
         return {}
@@ -82,19 +83,30 @@ def _update_work(db,now,links,*,detail=False):
           AND NOT EXISTS (SELECT 1 FROM org_work n WHERE n.root=w.root AND n.version>w.version)""",
         (detail,org_store.compact(list(links)))).fetchall()
     fields=("id","version","title","body") if detail else ("id","version","title")
-    return {r["message"]:{key:r[key] for key in fields} for r in rows
-            if r["kind"]!="storyboard" or org_storyboard.review_flags(db,r["id"]).get("media_review")!="held"}
+    if limit is not None:
+        # A shelf needs only its first visible attachments and lookahead.
+        order={message:i for i,message in enumerate(links)}
+        rows.sort(key=lambda row:order[row["message"]])
+    visible=((r["message"],{key:r[key] for key in fields}) for r in rows
+             if r["kind"]!="storyboard" or org_storyboard.review_flags(db,r["id"]).get("media_review")!="held")
+    return dict(islice(visible,limit))
 
 
-def update_attachments(db,now,items):
+def update_attachments(db,now,items,*,limit=None):
     """Chat history already masks held messages. Keep full briefs out of polling responses."""
     pending=org_chat.update_work(db,[m["id"] for m in items if not m.get("held") and not m.get("simulated")])
-    available=_update_work(db,now,pending)
+    if limit is not None:
+        pending={m["id"]:pending[m["id"]] for m in items if m["id"] in pending}
+    available=_update_work(db,now,pending,limit=limit)
     for item in items:
         if item["id"] not in pending:
             continue
         if item["id"] in available:
             item["work"]=available[item["id"]]
+            if limit is not None:
+                limit-=1
+                if limit==0:
+                    break
         else:
             item["work_unavailable"]=True
 

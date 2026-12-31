@@ -69019,3 +69019,26 @@ test("Inbox held exact current head · "+[width,driver,mode].join(" "),async t=>
  }
  assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Inbox passive same-name former conversation exact head identity "+width,async t=>{
+ const {p,open,handlers,posts}=await inboxFixture(t,width),latest=[
+  {thread:"dm:former-1",id:22,sender:"former-1",count:1,kind:"dm"},
+  {thread:"dm:former-2",id:21,sender:"former-2",count:1,kind:"dm"},
+  {thread:"dm:eng",id:20,sender:"eng",count:1,kind:"dm"}
+ ];
+ handlers.inbox=()=>({unread:3,latest});await open("/#activity");await p.setViewportSize({width,height:600});await p.click("#open-inbox");
+ const rows=p.locator("#inbox-items button[data-thread]");await rows.nth(2).waitFor();
+ const observed=[];
+ for(let i=0;i<3;i++){
+  const row=rows.nth(i),sub=row.locator(".copy small");await sub.scrollIntoViewIfNeeded();
+  const name=await row.locator("strong").innerText(),subtitle=await sub.innerText(),count=await row.locator(":scope > .count").innerText(),full=await row.innerText(),ax=(await row.ariaSnapshot()).split("\n")[0];
+  const marker=await sub.evaluate(e=>{const m=e.querySelector("bdi");if(!m)return null;const n=m.firstChild,r=document.createRange(),glyph=[];for(let i=0;i<n.length;i++){r.setStart(n,i);r.setEnd(n,i+1);for(const box of r.getClientRects())if(box.width&&box.height)glyph.push(e.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)));}return {text:m.textContent,count:glyph.length,all:glyph.every(Boolean)};});
+  observed.push({thread:await row.getAttribute("data-thread"),name,subtitle,count,full,ax,marker});
+ }
+ console.log("INBOX_FORMER_HEAD_IDENTITY",JSON.stringify({width,observed}));
+ assert.deepEqual(observed.map(x=>x.thread),latest.map(x=>x.thread));assert.deepEqual(observed.map(x=>x.name),["Former member","Former member","Sam"]);
+ assert.deepEqual(observed.map(x=>x.count),["1","1","1"]);assert.deepEqual(posts,[]);
+ assert.deepEqual(observed.map(x=>x.subtitle),["Direct message · Message #22","Direct message · Message #21","Direct message"]);
+ assert.ok(observed.slice(0,2).every((x,i)=>x.marker?.text==="Message #"+latest[i].id&&x.marker.count>=10&&x.marker.all));
+ assert.equal(new Set(observed.map(x=>x.ax)).size,3);assert.ok(observed.every(x=>x.ax.includes(x.name+" "+x.subtitle+" "+x.count)));
+});

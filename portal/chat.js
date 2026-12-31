@@ -157,7 +157,10 @@ function attachedWork(api,item){
     const request=++serial;
     if(!detail.open){body.replaceChildren();return;}
     const current=()=>detail.isConnected&&detail.open&&serial===request;
-    body.replaceChildren(showProgress(node("small"),"Loading…","Still loading file…"));
+    // Keep the same live region for an asynchronous refusal as for
+    // loading while the disclosure retains keyboard focus.
+    const feedback=node("small");feedback.setAttribute("role","status");
+    body.replaceChildren(showProgress(feedback,"Loading…","Still loading file…",{announce:false}));
     try{
       const data=await api("briefing",null,"&item=update:"+item.id);
       if(!current())return;
@@ -166,7 +169,7 @@ function attachedWork(api,item){
         throw Error("This attachment changed. Refresh the conversation.");
       body.replaceChildren(node("p","answer",data.work.body));
     }catch(error){
-      if(current())body.replaceChildren(node("small","",error.message||"Reopen the attachment to retry."));
+      if(current())feedback.textContent=error.message||"Reopen the attachment to retry.";
     }
   };
   return detail;

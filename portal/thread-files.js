@@ -57,7 +57,10 @@ function workFile(row,item,request){
     if(!details.open||!row.isConnected)return;
     const key=serial;
     const current=()=>key===serial&&details.open&&row.isConnected;
-    body.append(showProgress(node("small"),"Loading file…","Still loading file…"));
+    // Keep one live region through a refused read so the recovery text
+    // is announced without moving focus from the disclosure.
+    const feedback=node("small");feedback.setAttribute("role","status");
+    body.append(showProgress(feedback,"Loading file…","Still loading file…",{announce:false}));
     try{
       const data=await request("briefing",null,"&item=update:"+item.id);
       if(!current())return;
@@ -96,7 +99,7 @@ function workFile(row,item,request){
       reader.addEventListener("blur",()=>queueMicrotask(fitReader));
       fitReader();
     }catch{
-      if(current())body.replaceChildren(node("small","","File unavailable. Reopen to try again."));
+      if(current())feedback.textContent="File unavailable. Reopen to try again.";
     }
   };
 }

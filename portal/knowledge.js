@@ -106,11 +106,11 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const detail=$("knowledge-detail"),back=$("knowledge-back"),more=$("knowledge-more"),status=$("knowledge-status");
   const scroll=$("knowledge-results"),open=$("open-knowledge"),launch=$("rail-knowledge");
   let kind="",key="",before="",session,read,pick,timer,target,returnFocus,restoreFocus,composing=false;
-  // The input's existing limit is measured in Unicode codepoints, not UTF-16.
+  // The owner search route accepts 240 Unicode codepoints, including copied citations.
   const searchText=()=>trimUnicodeWhitespace(search.value);
   function searchProblem(){
     const problem=/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(search.value)?
-      "Use plain text for knowledge search.":[...searchText()].length>128?"Use up to 128 characters for knowledge search.":"";
+      "Use plain text for knowledge search.":[...searchText()].length>240?"Use up to 240 characters for knowledge search.":"";
     if(problem)search.setAttribute("aria-invalid","true");else search.removeAttribute("aria-invalid");
     return problem;
   }
@@ -304,13 +304,16 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(card?.isConnected&&card.getClientRects().length)
       return card.getBoundingClientRect().top-scroll.getBoundingClientRect().top;
   }
+  function revealSearch(){
+    if(document.activeElement===search&&!elementPlacement(search)?.full)
+      search.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  }
   function toResults(keyboard=false){
     const reveal=keyboard&&returnVisible&&innerWidth>=860;
     resetDetail();
     const y=offsetOf(target);
     if(y===undefined){
-      search.focus({preventScroll:true});
-      if(!elementPlacement(search)?.full)search.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+      search.focus({preventScroll:true});revealSearch();
       return;
     }
     target.focus({preventScroll:true});
@@ -651,15 +654,16 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const releaseRefresh=()=>{if(!relocatingRefresh)saved.abandoned=true;};
     const stopRefresh=()=>{if(refreshOwner)document.removeEventListener("focusin",releaseRefresh);};
     if(refreshOwner)document.addEventListener("focusin",releaseRefresh,{signal:request.signal});
-    // The standalone compact browser has two nested reading scrollports.
+    // The compact browser may scroll its header as well as its nested readers.
     // Preserve actual motion for an owned page or first-page Retry.
-    const browser=scroll.parentElement;
+    const browser=scroll.parentElement,ports=[box,browser,scroll];
+    const offsets=()=>ports.map(port=>port.scrollTop);
+    const restore=({offsets})=>ports.forEach((port,i)=>{port.scrollTop=offsets[i];});
     const reader=firstRetry||paging?watchReaderScroll({events:box,focused:()=>request===read&&valid()&&
-      document.activeElement===status?status:null,position:()=>browser.scrollTop+scroll.scrollTop,
-      limit:()=>browser.scrollHeight-browser.clientHeight+scroll.scrollHeight-scroll.clientHeight}):null;
-    const viewport=()=>[innerWidth,innerHeight,browser.clientWidth,browser.clientHeight,
-      scroll.clientWidth,scroll.clientHeight].join(":");
-    const sample=()=>({browser:browser.scrollTop,results:scroll.scrollTop,layout:viewport()});
+      document.activeElement===status?status:null,position:()=>offsets().reduce((sum,top)=>sum+top,0),
+      limit:()=>ports.reduce((sum,port)=>sum+port.scrollHeight-port.clientHeight,0)}):null;
+    const viewport=()=>[innerWidth,innerHeight,...ports.flatMap(port=>[port.clientWidth,port.clientHeight])].join(":");
+    const sample=()=>({offsets:offsets(),layout:viewport()});
     const resultPosition=row=>{
       const p=elementPlacement(scroll);
       if(!p)return;
@@ -682,13 +686,13 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       if(!(paging||firstRetry&&transferring)||!ownsFocus()||request!==read||!valid())return;
       const next=sample();
       if(next.layout!==prior.layout)transferring=false;
-      else if(next.browser!==prior.browser||next.results!==prior.results){
+      else if(next.offsets.some((top,i)=>top!==prior.offsets[i])){
         // WebKit can reveal the refocused status after its first paint.
         // Keep the transferred offsets only for that native scroll.
         const revealed=transferring&&!reader.focused()&&elementPlacement(status)?.full;
         transferring=false;
         if(revealed){
-          browser.scrollTop=prior.browser;scroll.scrollTop=prior.results;
+          restore(prior);
           return;
         }
         moved=true;
@@ -714,7 +718,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         if(request!==read||!valid()||!ownsFocus())releasePaging();
         else{
           if(keep){
-            moved=true;browser.scrollTop=position.browser;scroll.scrollTop=position.results;
+            moved=true;restore(position);
             // A narrower modal can wrap retained results differently. Keep
             // the actual previously readable row, not just its raw offset.
             const restored=readingAnchor?.row.isConnected&&resultPosition(readingAnchor.row);
@@ -788,7 +792,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
           // Clearing a focused status can clamp the old scroll range before
           // WebKit lays out the new rows. Keep the reader's chosen offsets.
           next.focus({preventScroll:true});
-          browser.scrollTop=retained.browser;scroll.scrollTop=retained.results;
+          restore(retained);
         }else resultFocus.focus(next);
       }else if(revealStatus&&readingStatus&&!elementPlacement(status)?.full)
         status.scrollIntoView({block:"nearest",behavior:"instant"});
@@ -843,7 +847,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     top.setAttribute("aria-expanded","true");
     launch.classList.add("current");
     load(false,id?{key:id,offset,path,anchor}:null);
-    if(!id&&matchMedia("(pointer:fine)").matches)search.focus();
+    if(!id&&matchMedia("(pointer:fine)").matches){search.focus();revealSearch();}
   }
   for(const [value,label] of kinds){
     const b=button(label,()=>{filter(value);load();});
@@ -902,10 +906,28 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(timer)load();
     return read;
   },"strong");
+  // A fresh native Tab into the short scrolling header may leave the
+  // input's last line clipped. Do not follow a programmed, parked reader.
+  let searchTab,searchReveal;
+  const cancelSearchReveal=()=>{searchTab=null;cancelAnimationFrame(searchReveal);};
+  box.addEventListener("keydown",event=>{
+    cancelSearchReveal();
+    if(event.isTrusted&&event.key==="Tab"&&!event.altKey&&!event.ctrlKey&&!event.metaKey){
+      searchTab=event;
+      requestAnimationFrame(()=>{if(searchTab===event)searchTab=null;});
+    }
+  },true);
+  box.addEventListener("focusin",event=>{
+    const tab=searchTab;cancelSearchReveal();
+    if(event.target!==search||!tab||tab.defaultPrevented||tab.target!==event.relatedTarget||
+       box.scrollHeight<=box.clientHeight||!valid())return;
+    revealSearch();
+    searchReveal=requestAnimationFrame(()=>{if(valid())revealSearch();});
+  });
   // A newer reader gesture supersedes an ArrowDown waiting on the search,
   // even when scrolling the compact results browser leaves the field focused.
   for(const type of ["wheel","touchstart","pointerdown"])box.addEventListener(type,e=>{
-    if(e.isTrusted)resultFocus.cancel();
+    if(e.isTrusted){resultFocus.cancel();cancelSearchReveal();}
   },{capture:true,passive:true});
   search.onkeydown=e=>{
     if(e.defaultPrevented||composing||e.isComposing||e.keyCode===229)return;
@@ -944,7 +966,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(!allowed())return;
     if(!box.open)show();
     if(key)toResults();
-    search.focus();search.select();
+    search.focus();search.select();revealSearch();
   }
   document.addEventListener("keydown",e=>{
     if(e.isComposing||e.keyCode===229||e.defaultPrevented)return;

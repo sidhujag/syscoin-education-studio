@@ -403,9 +403,11 @@ export function communityPanel(api){
     const send=(action,values={})=>update({...values,action,member:m.id,revision:m.revision});
     box.append(node("strong","",(m.credit?m.credit+" · ":"")+"Contributor #"+m.id+" · "+labels[m.state]));
     if(!owner)participation(box,p,m,send,now);
+    const distinguishProposals=m.posts.filter(post=>post.kind==="proposal").length>1;
     for(const post of m.posts){
       const part=node("div","initiative");
-      const name=post.kind==="question"?"Question"+" · #"+post.ticket:"Proposal";
+      const marked=post.kind==="proposal"&&distinguishProposals;
+      const name=post.kind==="question"?"Question"+" · #"+post.ticket:marked?"Proposal · #"+post.id:"Proposal";
       part.append(node("strong","",name),node("p","answer",post.body));
       if(post.source)part.append(node("small","",post.source));
       if(post.reply)part.append(node("small","","Owner reply"),node("p","answer",post.reply));
@@ -417,7 +419,11 @@ export function communityPanel(api){
             send("answer",{...body,post:post.id,approved:true});
         });
         f.dataset.key="reply-"+post.id+"-"+post.state;
-        field(f,"Reply visible to this contributor","body",1200);
+        const reply=field(f,"Reply visible to this contributor","body",1200);
+        if(marked){
+          reply.setAttribute("aria-label","Reply visible to this contributor · "+name);
+          go.setAttribute("aria-label","Share reply · "+name);
+        }
         f.append(memberAction(go,p,m,"answer",post));part.append(f);
       }else if(!owner&&post.state==="replied"){
         const buttons=node("div","buttons");

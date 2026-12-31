@@ -80,8 +80,8 @@ function editor(title,save,commit,build,period){
   const box=detail(title),form=node("form"),area=node("fieldset"),submit=node("button","primary",save);
   form.autocomplete="off";
   const collect=build(area,submit);
-  function valid(){
-    const request=collect();
+  function valid(parked=false){
+    const request=collect(parked===true);
     submit.disabled=!request;
     return request;
   }
@@ -103,7 +103,7 @@ function editor(title,save,commit,build,period){
     const request=valid();
     if(request)commit(request[0],request[1],request[2],form);
   };
-  if(period)timedEditors.set(form,{start:period.start,end:period.end,valid});
+  if(period)timedEditors.set(form,{start:period.start,end:period.end,submit,valid});
   area.append(submit);form.append(area);box.append(form);valid();
   return box;
 }
@@ -209,13 +209,13 @@ function observe(item,commit,now){
     const cost=field(area,"cost","Cost in USD (optional)","usd");cost.required=false;cost.placeholder="Unknown";
     const invoice=expenseFields(area);
     const warning=note("");warning.setAttribute("role","status");warning.tabIndex=-1;area.append(warning);
-    return ()=>{
+    return parked=>{
       const numerator=n.valueAsNumber,denominator=d.valueAsNumber,source_ref=reference(),cost_micros=micros(cost);
       n.setCustomValidity(numerator>denominator?"Outcomes cannot exceed the total.":"");
       const fields=invoice(cost_micros),time=now();
       if(time<item.start||time>=item.end){
         if(!warning.textContent){
-          const owned=document.activeElement===submit,reveal=owned&&elementPlacement(submit)?.full;
+          const owned=document.activeElement===submit,reveal=owned&&!parked&&elementPlacement(submit)?.full;
           warning.textContent="Outside the observation window. Refresh to check this experiment.";
           if(owned)warning.focus({preventScroll:!reveal});
         }
@@ -795,7 +795,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
   pages.hidden=true;pages.append(latest,older);
   toolbar.append(asOf,refresh);box.append(toolbar,auth,body,pages,message,actions);
   let serial=0,loading=false,saving=false,pending=null,stale=false,dirty=false,blocked=false,keyboardRead=null;
-  let team="",timer,offset=0,board,refreshOnReturn=false,sharing=false,sharingReader,studyPage="",olderStudies="";
+  let team="",timer,offset=0,board,refreshOnReturn=false,sharing=false,draftReader,studyPage="",olderStudies="";
   const studyRead=before=>api("learning",null,before?"&study_before="+encodeURIComponent(before):"");
   const now=()=>Math.floor((Date.now()+offset)/1000);
   const here=()=>owner()&&!box.hidden&&box.open&&!document.hidden;
@@ -892,16 +892,30 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       }
     };
   }
+  const draftControl=target=>!target.matches(":disabled")&&(target===retry||
+    body.contains(target)&&!!target.closest("form>fieldset,.learn-change"));
+  function watchDraft(){
+    return draftReader??=watchReaderScroll({events:document,scrollEvents:window,focused:()=>{
+      const target=document.activeElement;
+      return here()&&(draftControl(target)||body.querySelector(".sharing-needed button")===target)?target:null;
+    },position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+  }
   function controls(){
     clearTimeout(timer);
     if(!here())return;
-    const time=Date.now(),remaining=expires()-time;
+    const time=Date.now(),remaining=expires()-time,active=document.activeElement,reader=watchDraft();
+    // A recent confirmation can expire without a new Learning read. Retire
+    // only the visible draft control that still owns its reading position.
+    const expiredFocus=remaining<=0&&auth.hidden&&draftControl(active)&&
+      elementPlacement(active)?.full&&!reader.snapshot()?active:null;
     // One section timer for confirmation expiry and observation windows.
-    let next=remaining>0?remaining:Infinity;
+    let next=remaining>0?remaining:Infinity,parked;
     for(const form of body.querySelectorAll("form")){
       const period=timedEditors.get(form);
       if(!period)continue;
-      period.valid();
+      // The same draft reader also tracks the current timed editor's submit.
+      if(parked===undefined)parked=reader.focused();
+      period.valid(parked===period.submit);
       for(const at of [period.start,period.end]){
         const delay=at*1000-offset-time;
         if(delay>0)next=Math.min(next,delay);
@@ -934,6 +948,10 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     latest.disabled=older.disabled=loading||saving||!!pending;
     for(const item of body.querySelectorAll("form>fieldset,.learn-change"))item.disabled=!available()||!!pending;
     if(access)sharingControls();
+    if(expiredFocus?.matches(":disabled")&&[expiredFocus,document.body].includes(document.activeElement)){
+      signIn.focus({preventScroll:true});
+      if(document.activeElement===signIn)revealControl(signIn);
+    }
     // A visible field just lost its authority. Keep the existing recovery
     // action and the actual reason together; never refresh or retarget a draft.
     if(retiring&&!refresh.disabled&&[retiring,document.body].includes(document.activeElement)){
@@ -952,14 +970,9 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const form=body.querySelector("#service-permission fieldset"),prior=needed.querySelector("button"),active=document.activeElement;
     // The same passive shared-work reader can own either its review
     // launcher or a current draft field before that fieldset is disabled.
-    sharingReader??=watchReaderScroll({events:document,scrollEvents:window,focused:()=>{
-      const target=document.activeElement;
-      return here()&&(body.querySelector(".sharing-needed button")===target||
-        body.querySelector("#service-permission fieldset")?.contains(target)&&!target.matches(":disabled"))?target:null;
-    },position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
     const fieldRetires=!sharing&&form?.contains(active)&&!active.matches(":disabled");
     const retiring=fieldRetires?active:prior===active&&(sharing||state==="unavailable")?prior:null;
-    const reveal=retiring&&elementPlacement(retiring)?.full&&!sharingReader.snapshot();
+    const reveal=retiring&&elementPlacement(retiring)?.full&&!watchDraft().snapshot();
     needed.hidden=sharing&&!!form;
     const copy=sharing?"No eligible agents. Refresh to check again.":"Open shared work, then refresh to grant access.";
     if(sharing){if(needed.textContent!==copy)needed.textContent=copy;}
@@ -1416,7 +1429,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     }
   }
   function reset(){
-    serial++;clearTimeout(timer);sharingReader?.close();sharingReader=null;
+    serial++;clearTimeout(timer);draftReader?.close();draftReader=null;
     loading=stale=dirty=refreshOnReturn=false;team=studyPage=olderStudies="";board=null;asOf.textContent=message.textContent="";
     pages.hidden=true;body.replaceChildren();refresh.removeAttribute("aria-describedby");
   }

@@ -12,6 +12,10 @@ from studio.agent import Agent
 
 
 class EvaluationSummary(TestCase):
+    def setUp(self):
+        for method in ("socket.socket.connect","socket.getaddrinfo"):
+            self.enterContext(patch(method,side_effect=AssertionError("Offline only.")))
+
     def exercise(self, hosted):
         root = Path(self.enterContext(TemporaryDirectory()))
         path = root/"worker"
@@ -64,9 +68,11 @@ class EvaluationSummary(TestCase):
             fields = list(base)
             # Genuine private registrations in one transaction: each retained
             # pending goal still has its original independent check and scope.
+            registrations=[]
             for i in range(1200):
                 key = uuid4().hex
                 registration = f"prior-check-{i}"
+                registrations.append((key,registration))
                 db.execute(f"INSERT INTO goals({','.join(fields)}) VALUES({','.join('?' for _ in fields)})",
                            tuple(dict(base,id=key)[f] for f in fields))
                 db.execute("INSERT INTO originated VALUES(?)",(key,))
@@ -81,6 +87,18 @@ class EvaluationSummary(TestCase):
         for mature in (False,True):
             if mature:
                 with agent.store(write=True) as db:
+                    # A matching committed award overrides reservation state,
+                    # including local withdrawal. A different trial or actor
+                    # must never supply the pending evaluation's award.
+                    for i,state in ((0,"rejected"),(1,"withdrawn"),(2,"inconclusive")):
+                        key,check_id=registrations[i]
+                        agent_outcomes.record_award(db,agent.actor,
+                            dict(goal=key,operation=check_id,state=state,reviewer="independent"))
+                        expected[key]["shared_award"]=state
+                    db.execute("INSERT INTO agent_model_awards VALUES(?,?,?,?,?)",
+                               (agent.actor,registrations[12][0],"different-check","rejected",None))
+                    db.execute("INSERT INTO agent_model_awards VALUES(?,?,?,?,?)",
+                               ("fictional-other",*registrations[13],"withdrawn",None))
                     db.execute("ANALYZE")
             with agent.store() as db:
                 db.execute("PRAGMA query_only=ON")
@@ -100,6 +118,13 @@ class EvaluationSummary(TestCase):
                 self.assertEqual(set(roots),{passed,retried,withdrawn})
                 self.assertEqual(roots[retried],retry_roots[-1])
                 self.assertEqual(worker.call_count,3)
+                # Pending checks share the optional-schema lookup. Only
+                # the three actual attempts may still reopen their award.
+                self.assertLessEqual(sum("sqlite_master" in sql and "agent_model_awards" in sql
+                                         for sql in statements),4)
+                self.assertLessEqual(sum("sqlite_master" in sql and "reserved_goals" in sql
+                                         for sql in statements),4)
+                self.assertLess(len(statements),100)
                 # The only full root fetches are the three existing attempts,
                 # not one separate fetch for each pending trial.
                 self.assertEqual(sum("SELECT r.*,s.goal,s.task FROM agent_model_steps s" in sql
@@ -110,6 +135,33 @@ class EvaluationSummary(TestCase):
         actual = {row["id"]:row["evaluation"] for row in snapshot["goals"] if "evaluation" in row}
         self.assertEqual(agent_store.encode(actual),agent_store.encode(expected))
         self.assertNotIn(unrelated,actual)
+
+    def test_pending_trials_without_optional_awards_or_reservations(self):
+        root=Path(self.enterContext(TemporaryDirectory()))
+        agent=Agent.create(root/"worker","Pending learning")
+        expected={}
+        for i in range(12):
+            check_id=f"separate-check-{i}"
+            goal=agent.goal("Check the example.",text="Example complete.",
+                            evaluation=dict(check_id=check_id,reviewer="independent",expected="Example complete."))
+            if i%2==0:
+                self.assertTrue(agent.withdraw_evaluation(check_id))
+            expected[goal]=dict(personal_check="withdrawn" if i%2==0 else "pending",
+                                shared_award="not_required",eligible=False)
+        with agent.store() as db:
+            self.assertFalse(agent_outcomes.has_awards(db))
+            self.assertFalse(agent_store._reservations(db))
+            sql=[]
+            before=db.total_changes
+            db.set_trace_callback(sql.append)
+            try:
+                actual=agent_outcomes.evaluations(db,agent.actor)
+            finally:
+                db.set_trace_callback(None)
+            self.assertEqual(actual,expected)
+            self.assertEqual(db.total_changes,before)
+            self.assertEqual(sum("sqlite_master" in s and "agent_model_awards" in s for s in sql),1)
+            self.assertEqual(sum("sqlite_master" in s and "reserved_goals" in s for s in sql),1)
 
     def test_pending_trials_skip_separate_root_fetch(self):
         self.exercise(False)

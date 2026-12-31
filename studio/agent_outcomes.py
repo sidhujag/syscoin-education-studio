@@ -567,10 +567,20 @@ def evaluations(db, actor):
     """Private inspection only. No answer keys, authority or remote reads."""
     if not installed(db):
         return {}
+    # Pending checks can resolve the same award precedence as award() in
+    # this snapshot, without reopening both optional tables for every goal.
+    from .agent_store import _reservations
+    shared = "'not_required'"
+    if _reservations(db):
+        shared = """CASE WHEN EXISTS (SELECT 1 FROM reserved_goals WHERE goal=t.goal)
+            THEN 'pending' ELSE 'not_required' END"""
+    if has_awards(db):
+        shared = f"""coalesce((SELECT state FROM agent_model_awards a
+            WHERE a.actor=t.actor AND a.goal=t.goal AND a.check_id=t.check_id),{shared})"""
     result = {}
     # Resolve the same latest root while listing each trial. Pending trials
     # have no model row to hydrate; keep every existing evaluation check.
-    for goal, check_id, withdrawn, step in db.execute("""SELECT t.goal,t.check_id,c.withdrawn,
+    for goal, withdrawn, shared_award, step in db.execute(f"""SELECT t.goal,c.withdrawn,{shared},
             (SELECT s.rowid FROM agent_model_steps s JOIN agent_model_runs r USING(actor,usage_ref)
              WHERE s.actor=t.actor AND s.goal=t.goal AND s.root=r.usage_ref ORDER BY s.rowid DESC LIMIT 1)
             FROM agent_model_trials t JOIN agent_model_checks c USING(actor,check_id)
@@ -583,5 +593,5 @@ def evaluations(db, actor):
                                 eligible=attempt.eligible)
         else:
             result[goal] = dict(personal_check="withdrawn" if withdrawn else "pending",
-                                shared_award=award(db, actor, goal, check_id)[0], eligible=False)
+                                shared_award=shared_award, eligible=False)
     return result

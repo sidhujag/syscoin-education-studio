@@ -1,5 +1,5 @@
 """Native PostgreSQL assertions for disposable signed-workspace fixtures."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import re
 from unittest.mock import patch
 
@@ -46,7 +46,7 @@ def advance_identity(db, table):
 
 
 @contextmanager
-def measured(db, *, work=None, sql=None, relation_work=None, plans=None):
+def measured(db, *, work=None, sql=None, relation_work=None, plans=None, streams=False):
     """Preserve actual queries and measure executor work, not SQLite VM ticks.
 
     Native EXPLAIN ANALYZE counts scanned rows (including rejected rows) on the
@@ -54,7 +54,7 @@ def measured(db, *, work=None, sql=None, relation_work=None, plans=None):
     dispatch and has no effect on the queries.
     """
     run = db.execute
-    def count(query, params=None):
+    def observe(query, params):
         if sql is not None:
             sql.append(str(query))
         if work is not None and is_pure_read(query):
@@ -72,8 +72,16 @@ def measured(db, *, work=None, sql=None, relation_work=None, plans=None):
                     relation_work[name]=relation_work.get(name,0)+scans
                 return scans+sum(visited(child) for child in node.get("Plans",()))
             work.append(visited(plan))
+    def count(query, params=None):
+        observe(query,params)
         return run(query,params)
-    with patch.object(db,"execute",side_effect=count):
+    @contextmanager
+    def stream(query, params=None):
+        observe(query,params)
+        with run_stream(query,params) as rows:
+            yield rows
+    run_stream=db.stream if streams else None
+    with patch.object(db,"execute",side_effect=count), (patch.object(db,"stream",side_effect=stream) if streams else nullcontext()):
         yield
 
 def assert_read_only(sql):

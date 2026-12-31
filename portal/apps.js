@@ -595,7 +595,10 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
       else form.append(hint(title+" is optional and will be omitted."));
       continue;
     }
-    const wrap=node("label","ap-field",title),input=entry.input;
+    // Even an empty title owns a text node. Replacing it must never remove
+    // the first hint or input from the label.
+    const wrap=node("label","ap-field"),caption=document.createTextNode(title),input=entry.input;
+    wrap.append(caption);
     if(!needed)wrap.append(node("small","","Optional"));
     else if(entry.allowsEmpty)wrap.append(node("small","","Can be blank"));
     input.required=needed&&!entry.allowsEmpty;input.ariaLabel=title;input.dataset.returnKey="field:"+key;
@@ -621,31 +624,30 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
     wrap.append(input);
     if(entry.exactChoice)wrap.append(entry.exactChoice);
     if(s.description)wrap.append(node("small","ap-detail",s.description));
-    form.append(wrap);if(picker)form.append(picker.selected,picker.list);controls.push([key,entry]);
+    form.append(wrap);if(picker)form.append(picker.selected,picker.list);controls.push({id:key,entry,caption,title:input.ariaLabel});
   }
   // Provider and signed-response field titles are not argument keys.
   // Retain the authored title unless a visible collision requires the
   // exact schema key in both the rendered label and AX name.
   {
-    const fields=controls.map(([id,{input}])=>({id,input,title:input.ariaLabel}));
     // External JSON schemas can use empty or nonprintable property names.
     // A literal ASCII escape keeps even those distinct keys readable.
     const fieldKey=({id})=>/^[A-Za-z0-9_-]+$/.test(id)?id:
       JSON.stringify(id).replace(/[^\x20-\x7e]/gu,c=>"\\u{"+c.codePointAt(0).toString(16)+"}");
-    const marks=identitySuffixes(fields,field=>field.title,fieldKey);
-    for(const {id,input,title} of fields){
+    const marks=identitySuffixes(controls,field=>field.title,fieldKey);
+    for(const {id,entry,caption,title} of controls){
       const mark=marks.get(id);
       if(!mark)continue;
       const name=authoredDisplayName(title),marker=node("bdi","",mark);
       marker.dir="ltr";
-      input.closest("label").firstChild.replaceWith(...(name?[node("bdi","",name)," · "]:[]),marker);
-      input.ariaLabel=line(name,mark);
+      caption.replaceWith(...(name?[node("bdi","",name)," · "]:[]),marker);
+      entry.input.ariaLabel=line(name,mark);
     }
   }
   // A named-field editor cannot supply a required minimum number of keys
   // beyond its actual controls and the exact already selected arguments.
   if(!draft3Schema(schema)&&Number.isSafeInteger(schema.minProperties)&&
-     new Set([...Object.keys(choice?.arguments||{}),...controls.map(([key])=>key)]).size<schema.minProperties)supported=false;
+     new Set([...Object.keys(choice?.arguments||{}),...controls.map(field=>field.id)]).size<schema.minProperties)supported=false;
   if(!supported){
     form.append(hint("This operation needs an input that Studio can’t display yet."));
     return {form};
@@ -682,7 +684,7 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
   form.onsubmit=e=>{
     e.preventDefault();
     const args=Object.assign(Object.create(null),choice?.arguments);
-    for(const [key,entry] of controls){
+    for(const {id:key,entry} of controls){
       if(entry.validate&&!entry.validate()){entry.input.reportValidity();return;}
       const value=entry.value();
       if(value!==undefined)args[key]=value;
@@ -2726,7 +2728,7 @@ export function createApps(host){
       },
       item:tool=>{
         const entry=row(tool.title||label(tool.name),tool.description,()=>push({kind:"tool",title:a.name,app:a,tool,
-          operationIdentity:!!entry.querySelector(".ap-operation-key")}));
+          operationIdentity:entry.querySelector(".ap-operation-key")?.textContent||""}));
         if(a.native)entry.querySelector(".ap-copy").prepend(node("span","ap-effect",line(
           tool.effect==="change"?"Change":tool.effect==="read"?"Private view":"Check access",
           tool.fresh?"Recent sign-in":"")));
@@ -2860,10 +2862,10 @@ export function createApps(host){
     const draft=draftFor(app,key,choice,invite),formId=draft.id;
     const note=status(),{form,run,actions}=review?changeReview(app,item,review,submit,back,retry,choice):
       draftForm(app,item,draft,submit,choice);
-    // Preserve the exact operation key that distinguished this chooser row
-    // in the current form or its review, using the validated description.
+    // Keep the selected row's visible marker, including any option number.
+    // Dispatch and sharing still use the exact described operation.
     if(view.operationIdentity){
-      const mark=node("bdi","ap-kind ap-operation-key",item.name);
+      const mark=node("bdi","ap-kind ap-operation-key",view.operationIdentity);
       mark.dir="ltr";form.querySelector(".ap-title")?.after(mark);
     }
     const action=run?.textContent;
@@ -2889,7 +2891,7 @@ export function createApps(host){
         ...formRef(invite),arguments:args,request_id:id()};
       const {request_id}=body,record={request_id,pending:true,formId},check=accessRead;
       if(change)view.submission=record;
-      if(app.native)record.again={body,tool,choice,operationIdentity:view.operationIdentity===true};
+      if(app.native)record.again={body,tool,choice,operationIdentity:view.operationIdentity};
       calls.set(key,record);
       if(!retry)draft.edited=false;
       for(const entry of form.elements)entry.disabled=true;
@@ -2956,7 +2958,7 @@ export function createApps(host){
        origin.destination&&!origin.readOnly){
       main.append(button("Share blank form…",()=>push({kind:"preview",title:"Share blank form",app,
         source:item.form_source||"form:"+item.version+":"+item.name,blank:true,
-        operationIdentity:view.operationIdentity?item.name:""}),"ap-link ap-blank"));
+        operationIdentity:view.operationIdentity}),"ap-link ap-blank"));
     }
     if(!run)return;
     bar.append(actions,note);

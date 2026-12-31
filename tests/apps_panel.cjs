@@ -3059,6 +3059,25 @@ test("Poll exact Retry keyboard reader · "+width+" "+view+" "+mode,async t=>{
  const attempts=await calls(p,"vote");assert.equal(attempts.length,2);assert.deepEqual(attempts[0],attempts[1]);assert.equal(attempts[0].choice,mode==="withdraw"?null:1);
 });
 
+for(const width of [320,1180])for(const required of [true,false])
+test("Provider operation form · untitled empty key "+(required?"required ":"optional ")+width,async t=>{
+ const p=await mount(t,width,640);
+ await p.evaluate(required=>{
+   fx.tool.inputSchema={type:"object",properties:{"":{type:"string"}},required:required?[""]:[]};
+   fx.open();
+ },required);
+ await byName(p,"Run privately").waitFor();
+ const row=p.locator(".ap-form .ap-field"),field=row.getByRole("textbox",{name:'""',exact:true});
+ assert.equal(await field.count(),1);
+ assert.equal(await row.locator("bdi").textContent(),'""');
+ if(!required)assert.ok(await row.getByText("Optional",{exact:true}).isVisible());
+ await field.fill("Fictional value");
+ await byName(p,"Run privately").press("Enter");
+ await p.getByText("Only you in Studio").waitFor();
+ assert.deepEqual((await calls(p,"call")).map(d=>d.arguments),[{"":"Fictional value"}]);
+ assert.deepEqual(await calls(p,"share"),[]);
+});
+
 // Provider schema titles are presentation, not their distinct argument keys.
 for(const width of [320,1180])test("Provider operation form · exact duplicate field identity "+width,async t=>{
   const p=await mount(t,width,640);
@@ -3089,15 +3108,18 @@ for(const width of [320,1180])test("Provider operation form · exact duplicate f
 
 // Final blank-form review preserves the exact key that distinguished the
 // selected operation. The two server-authorized titles may be identical.
-for(const width of [320,1180])test("Share blank form · exact selected operation identity "+width,async t=>{
+for(const width of [320,1180])for(const similar of [false,true])
+test("Share blank form · exact selected operation identity "+width+(similar?" similar keys":""),async t=>{
  const p=await mount(t,width,680);
- await p.evaluate(()=>{
+ const keys=similar?["same","same\u2800","ordinary"]:["status_a","status_b","ordinary"];
+ const marks=keys.map((key,i)=>i===2?null:similar?key+" · Option "+(i+1):key);
+ await p.evaluate(keys=>{
    const make=(name,title,token)=>{
      const version=token.repeat(64);
      return {...fx.tool,name,title,version,description:"Fictional review",inputSchema:{type:"object",properties:{scope:{type:"string",title:"Scope"}}},
        form_source:"form:label:"+token.repeat(64)+":"+JSON.stringify([version,name,title])};
    };
-   const tools=[make("status_a","Check current status","a"),make("status_b","Check current status","b"),make("ordinary","Ordinary view","c")];
+   const tools=[make(keys[0],"Check current status","a"),make(keys[1],"Check current status","b"),make("ordinary","Ordinary view","c")];
    fx.hook=d=>{
      if(d.action==="tools")return {items:tools,next:null};
      if(d.action==="describe")return {item:tools.find(x=>x.name===d.tool&&x.version===d.version)};
@@ -3108,13 +3130,15 @@ for(const width of [320,1180])test("Share blank form · exact selected operation
      }
    };
    fx.open();
- });
+ },keys);
  const pane=p.locator(".ap-scroll"),form=p.locator(".ap-form"),records=[];
- for(const [key,title] of [["status_a","Check current status"],["status_b","Check current status"],["ordinary","Ordinary view"]]){
-   const name=title+" Fictional review"+(key==="ordinary"?"":" "+key);
+ for(const [i,key] of keys.entries()){
+   const title=key==="ordinary"?"Ordinary view":"Check current status";
+   const name=title+" Fictional review"+(marks[i]?" "+marks[i]:"");
    const row=p.getByRole("button",{name,exact:true});await row.waitFor();await row.focus();await p.keyboard.press("Enter");
    await p.getByLabel("Scope",{exact:true}).waitFor();
    assert.equal(await form.locator(".ap-operation-key").count(),key==="ordinary"?0:1);
+   if(marks[i])assert.equal(await form.locator(".ap-operation-key").textContent(),marks[i]);
    await p.getByLabel("Scope",{exact:true}).fill("Fictional draft "+key);
    await byName(p,"Share blank form…").press("Enter");await byName(p,"Share form").waitFor();
    const marker=pane.locator(".ap-operation-key");
@@ -3125,10 +3149,10 @@ for(const width of [320,1180])test("Share blank form · exact selected operation
    await byName(p,"Back").press("Enter");await row.waitFor();assert.ok(await row.evaluate(e=>e===document.activeElement));
  }
  console.log("BLANK_FORM_EXACT_SELECTION",JSON.stringify({width,records}));
- assert.deepEqual(records.map(x=>x.marker),["status_a","status_b",null]);
- assert.ok(records.slice(0,2).every(x=>x.ax.includes(x.key)));
+ assert.deepEqual(records.map(x=>x.marker),marks);
+ assert.ok(records.slice(0,2).every(x=>x.ax.includes(x.marker)));
  const previews=await calls(p,"preview");
- assert.deepEqual(previews.map(d=>JSON.parse(d.source.slice(d.source.indexOf(":[")+1))[1]),["status_a","status_b","ordinary"]);
+ assert.deepEqual(previews.map(d=>JSON.parse(d.source.slice(d.source.indexOf(":[")+1))[1]),keys);
  assert.ok(previews.every(d=>d.destination.thread==="group:12"&&d.destination.root===93));
  assert.deepEqual(await calls(p,"share"),[]);assert.deepEqual(await calls(p,"call"),[]);
 });

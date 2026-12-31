@@ -341,6 +341,131 @@ class Recovery(TestCase):
         path.write_text(json.dumps(proposal))
         return self.command("author", "--proposal", str(path), *args, code=code)
 
+    def test_ordinary_tool_failure_is_private_history_before_and_after_replan(self):
+        from studio import agent_context, agent_recall, agent_tools
+        from types import SimpleNamespace
+        self.a.memory(enabled=True,profile="Fictional local tool working memory.")
+        purpose="Inspect a fictional dependency input."
+        proposal=dict(copy_tool(),name="trap-fixture",purpose=purpose,
+            tests=[dict(input=value, output=value) for value in ("blue","red")],
+            source=module("(if (i32.eq (i32.load8_u (i32.const 0)) (i32.const 88)) (then unreachable)) "
+                          "(memory.copy (i32.const 32768) (i32.const 0) (local.get 0)) (local.get 0)"))
+        tool=self.a.author(proposal,objective=purpose)
+        self.assertTrue(tool["ok"],tool)
+        safe=self.a.author(dict(copy_tool(),name="safe-fixture",purpose=purpose,
+            tests=[dict(input=value,output=value) for value in ("blue","red")]),objective=purpose)
+        self.assertTrue(safe["ok"],safe)
+        def goal_for(title,body):
+            return self.a.goal(title,text=body,tool="trap-fixture",selection=source_ref.locate(body,body),exact=True)
+        failed=goal_for("Zircon failing dependency inspection","X-fictitious")
+        self.assertEqual(self.a.run(goal=failed,steps=1)["state"],"ready")
+        with patch.object(agent_wasm,"run",wraps=agent_wasm.run) as execution:
+            outcome=self.a.run(goal=failed,steps=1)
+            self.assertEqual(outcome["state"],"failed",outcome)
+            self.assertIn("trapped",outcome["reason"])
+            execution.assert_called_once()
+        with self.a.store() as db:
+            record=agent_tools.result(db,self.a.actor,outcome["tool_receipt"]["usage_ref"])
+            self.assertFalse(record["ok"])
+            self.assertEqual(record["error"],outcome["reason"])
+            failed_step=db.execute("SELECT step FROM goals WHERE id=?",(failed,)).fetchone()[0]
+            failure_checkpoint=db.execute("SELECT phase,value,receipt FROM checkpoints WHERE goal=? AND step=?",
+                                          (failed,failed_step)).fetchone()
+            if failure_checkpoint:
+                self.assertEqual((failure_checkpoint["phase"],json.loads(failure_checkpoint["value"]),
+                                  json.loads(failure_checkpoint["receipt"])),
+                                 ("failed",outcome["reason"],{"tool_receipt":outcome["tool_receipt"]}))
+            linked=db.execute("SELECT goal,task FROM agent_model_steps WHERE actor=? AND usage_ref=?",
+                              (self.a.actor,outcome["tool_receipt"]["usage_ref"])).fetchone()
+            self.assertEqual(tuple(linked),(failed,"tool"))
+        with patch.object(agent_wasm,"run",side_effect=AssertionError("Do not replay a real failed tool.")):
+            self.assertEqual(Agent(self.a.path).run(goal=failed,steps=1),outcome)
+        original=next(g for g in self.a.inspect()["goals"] if g["id"]==failed)
+        self.assertEqual((original["state"],original["request_id"],original["step"]),
+                         ("failed",outcome["request_id"],failed_step))
+        with self.assertRaises(ValueError):
+            self.a.retry(failed)
+        good=goal_for("Amber successful dependency inspection","blue")
+        self.assertEqual(self.a.run(goal=good,steps=3)["state"],"completed")
+        cold=Agent(self.a.path)
+        with cold.store() as db:
+            failure_key=agent_recall.work_observation_id(failed,failed_step)
+            failed_exact=agent_recall.exact_record(db,failure_key,cold,current_work=True)
+            selector=dict(query="",cursor="",open=[failure_key])
+            page=agent_recall.model_page(db,cold,selector)
+            pin=agent_context.recall_pin(db,cold,{"work"},failed_exact) if failed_exact else None
+            opened=agent_context.open_ids(db,cold,{"work"},[failure_key])
+            self.assertEqual(bool(pin),bool(opened))
+            foreign=SimpleNamespace(identity=cold.identity,actor="different-actor")
+            self.assertEqual(agent_recall.context_evidence(db,failure_key,foreign),(None,()))
+            self.assertEqual(agent_recall.recent_work(db,foreign),[])
+            good_tool,=db.execute("SELECT step,value,receipt FROM checkpoints WHERE goal=? AND phase='tool'",(good,)).fetchall()
+            self.assertEqual((good_tool["step"],json.loads(good_tool["value"])),(2,"blue"))
+            good_key=agent_recall.work_observation_id(good,good_tool["step"])
+            good_run=agent_tools.result(db,cold.actor,json.loads(good_tool["receipt"])["usage_ref"])
+            self.assertTrue(good_run["ok"])
+            self.assertEqual(good_run["value"],"blue")
+            good_exact=agent_recall.exact_record(db,good_key,cold,current_work=True)
+        self.assertTrue(good_exact and good_exact["source_kind"]=="tool_result" and good_exact["ok"],good_exact)
+        self.assertIn("blue",good_exact["text"])
+        history=cold.history("Zircon failed dependency inspection")["personal"]["items"]
+        route="llama:local-test"
+        with cold.store(write=True) as db:
+            agent_inference.grant(db,cold.actor,route=route,private=True)
+        later=cold.goal("Review prior private dependency inspections.")
+        with patch.object(agent_models,"complete",return_value=(agent_models.NativeTurn("The review is done."),(10,4))) as provider:
+            result=cold.run(goal=later,route=route,decide=True)
+        self.assertEqual(result["state"],"completed",result)
+        body=str(provider.call_args)
+        found=any(item.get("source_kind")=="tool_result" and outcome["reason"] in json.dumps(item) for item in history)
+        print("ORDINARY_TOOL_FAILURE_WITNESS",dict(exact=bool(failed_exact),history=found,next_input=outcome["reason"] in body,
+            success_in_history=bool(good_exact),receipt=outcome["tool_receipt"]["usage_ref"]))
+        if failed_exact:
+            self.assertEqual((failed_exact["source_kind"],failed_exact["ok"],failed_exact["audience"]),
+                             ("tool_result",False,"agent_private"))
+            self.assertIn(outcome["reason"],failed_exact["text"])
+            self.assertEqual([i["id"] for i in page["items"]],[failure_key])
+        with patch.object(agent_wasm,"run",side_effect=AssertionError("Replan is not an execution.")):
+            cold.replan(failed,tool="safe-fixture")
+        with cold.store() as db:
+            row=db.execute("SELECT phase,state,step FROM goals WHERE id=?",(failed,)).fetchone()
+            self.assertEqual((row["phase"],row["state"]),("plan","ready"))
+            self.assertEqual(row["step"],failed_step+(2 if failure_checkpoint else 1))
+            self.assertEqual(db.execute("SELECT phase FROM checkpoints WHERE goal=? AND step=?",
+                                       (failed,row["step"]-1)).fetchone()[0],"replan")
+            after=agent_recall.exact_record(db,failure_key,cold,current_work=True)
+            self.assertEqual(after,failed_exact)
+            renewed=agent_context.open_ids(db,cold,{"work"},[failure_key])
+            self.assertEqual(renewed,opened)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],2)
+        with patch.object(agent_wasm,"run",wraps=agent_wasm.run) as execution:
+            repaired=cold.run(goal=failed,steps=3)
+            self.assertEqual((repaired["state"],repaired["text"]),("completed","X-fictitious"))
+            execution.assert_called_once()
+        with cold.store(write=True) as db:
+            self.assertEqual(agent_recall.exact_record(db,failure_key,cold,current_work=True),failed_exact)
+            self.assertEqual(agent_context.open_ids(db,cold,{"work"},[failure_key]),opened)
+            agent_tools.withdraw(db,cold.actor,tool["id"],tool["version"],now=agent_local.now(),reason="Retire failed method.")
+            self.assertEqual(agent_recall.exact_record(db,failure_key,cold,current_work=True),failed_exact)
+        archive=self.home/"failed-tool-archive.json"
+        cold.export(archive)
+        restored=Agent.restore(self.home/"failed-tool-restored",archive)
+        with restored.store() as db:
+            archived=db.execute("SELECT phase,value,receipt FROM checkpoints WHERE goal=? AND step=?",
+                                (failed,failed_step)).fetchone()
+            if failure_checkpoint:
+                self.assertEqual(tuple(archived),tuple(failure_checkpoint))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],3)
+        with cold.store(write=True) as db:
+            # Existing goal withdrawal boundary; do not turn an actual private
+            # failed result into independent public or unscoped memory.
+            db.execute("INSERT INTO selected VALUES(?,?,?,?,?,?,?,?,?)",
+                       ("synthetic-withdrawal","result",failed,"digest","workspace",1,"withdrawn","",1))
+            self.assertIsNone(agent_recall.exact_record(db,failure_key,cold,current_work=True))
+            self.assertEqual(agent_context.open_ids(db,cold,{"work"},[failure_key]),[])
+        self.assertEqual((bool(failed_exact),found,outcome["reason"] in body,bool(pin),bool(after),bool(failure_checkpoint)),
+                         (True,True,True,True,True,True))
+
     def test_author_replay_tracks_the_active_version_after_rollback(self):
         echo = self.echo()
         initial = dict(echo, source=module("(memory.copy (i32.const 32768) (i32.const 0) (local.get 0)) "

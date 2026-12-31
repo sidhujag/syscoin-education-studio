@@ -1971,7 +1971,8 @@ export function createApps(host){
         if(!live(token)||number!==seq)return;
         const restore=preservePending();
         rememberScroll();
-        const retire=filter&&definite(e)||v.kind==="shared"&&(e?.status===401||e?.status===403);
+        const retire=filter&&definite(e)||v.kind==="shared"&&[401,403].includes(e?.status)||
+          v.kind==="results"&&[401,403,409].includes(e?.status);
         const active=retire&&out.contains(document.activeElement)?document.activeElement:null;
         if(retire){out.replaceChildren();more.hidden=true;v.pages=1;append=false;}
         notice.replaceChildren(message(e)+" ",button("Try again",event=>retryRead(append,event),"ap-link"));

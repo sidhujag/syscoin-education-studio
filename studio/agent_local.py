@@ -463,10 +463,21 @@ class Personal:
                 raise _Wait("held", str(exc)) from None
             except ValueError:
                 raise _Wait("help", "Choose an active tool compatible with the input type and size.") from None
-        usage = dict(tool=tool, **{k: record[k] for k in ("usage_ref", "fuel", "elapsed_ns", "module_sha256")
-                                  if k in record})
-        if field:
-            usage["input_ref"] = field
+            usage = dict(tool=tool, **{k: record[k] for k in ("usage_ref", "fuel", "elapsed_ns", "module_sha256")
+                                      if k in record})
+            if field:
+                usage["input_ref"] = field
+            if not record["ok"]:
+                # The attempted local tool has an actual observation even
+                # though this goal cannot advance. Keep its same retry key.
+                value,receipt=encode(record["error"]),encode(dict(tool_receipt=usage))
+                db.execute("""INSERT INTO checkpoints VALUES(?,?,?,?,?,?)
+                    ON CONFLICT(goal,step) DO NOTHING""",
+                    (self.goal,row["step"],"failed",value,receipt,now()))
+                saved=db.execute("SELECT phase,value,receipt FROM checkpoints WHERE goal=? AND step=?",
+                                 (self.goal,row["step"])).fetchone()
+                if tuple(saved)!=("failed",value,receipt):
+                    raise ValueError("The failed tool checkpoint changed.")
         if not record["ok"]:
             raise _Wait("failed", record["error"], tool_receipt=usage)
         return record["value"], usage

@@ -2,7 +2,7 @@
 import json
 from unittest import TestCase
 
-from studio import agent_arrival, cloud_mail, cloud_voice, org_attendance, org_chat, org_invited, org_store as store
+from studio import agent_arrival, cloud_voice, org_attendance, org_chat, org_invited, org_store as store
 from tests import test_org_attendance as meeting
 
 
@@ -54,7 +54,8 @@ class Calendar(TestCase):
         if change=="verify":
             f.update("UPDATE org_accounts SET issue='Recheck' WHERE member_id=%s",actor)
         elif change=="disconnect":
-            cloud_mail.disconnect(f.path,"agentmail",2,f.now)
+            # Simulate loss of the account binding during a live call.
+            f.update("UPDATE org_accounts SET key_ref='',issue='Disconnected' WHERE member_id=%s",actor)
         else:
             # A retained alias had lost its verification across an earlier
             # revision. Seed that metadata; no ordinary provider is called.

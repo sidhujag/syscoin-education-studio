@@ -11,7 +11,7 @@ from cryptography.exceptions import InvalidTag
 import psycopg
 from psycopg.types.json import Jsonb
 
-from . import cloud_servers as hosts, org_inboxes
+from . import cloud_servers as hosts
 from .cloud_vault import Conflict, VaultError, _cipher, _metadata
 
 
@@ -47,10 +47,8 @@ def _seal(cipher, slot, revision, updated, value):
 
 def _open(cipher, row):
     slot, revision, updated, nonce, sealed = row[:5]
-    mail = org_inboxes.provider_name(slot)
-    large = slot in PUBLIC or (mail=="agentmail" and ":" in slot)
-    if (not (hosts.server(slot) or slot in PROVIDERS or slot in PUBLIC or mail) or revision < 0 or updated < 0
-            or len(nonce) != 12 or not 16 <= len(sealed) <= (24576 if hosts.server(slot) else 4112 if large else 1018)):
+    if (not (hosts.server(slot) or slot in PROVIDERS or slot in PUBLIC) or revision < 0 or updated < 0
+            or len(nonce) != 12 or not 16 <= len(sealed) <= (24576 if hosts.server(slot) else 4112 if slot in PUBLIC else 1018)):
         raise VaultError(_INVALID)
     value = cipher.decrypt(nonce, sealed, _aad(slot, revision, updated))
     if hosts.server(slot):
@@ -103,10 +101,6 @@ def _inventory(db, cipher):
             servers[slot] = dict(**hosts.metadata(slot,value),configured=bool(value), revision=revision, updated_at=updated,
                                  last_seen=seen, hostname=hostname, online=bool(value and online),
                                  metrics=_metrics(metrics) if value and online else {})
-        elif org_inboxes.provider_name(slot):
-            # Historical owner cleanup exposes no provider-key suffix or metadata.
-            if value:
-                providers[slot] = dict(configured=True,revision=revision,updated_at=updated,hint="",retired=True)
         else:
             providers[slot] = _metadata(value.decode("ascii") or None, revision, updated)
     if not set(PROVIDERS) <= providers.keys():
@@ -213,13 +207,8 @@ def edit(service, data, *, authorize=None, authorize_commit=None):
     """Recheck the exact fresh owner at the lock and dispatch boundaries."""
     slot, action, revision = (data.get(k) for k in ("slot", "action", "revision"))
     _authorize(authorize)
-    if action in ("approve_registration","revoke_registration","attach_registration","verify_registration"):
-        raise ValueError("Agents manage their own account registration.")
     if action=="prepare_cpu":
         return hosts.prepare(service,data,authorize=authorize)
-    mail=org_inboxes.provider_name(slot)
-    if mail and action!="remove":
-        raise ValueError("Mailboxes and credentials belong to each independent agent. Remove only a saved retired connection.")
     if action in ("identify","connect","update"):
         return hosts.edit(service,data,authorize=authorize,authorize_commit=authorize_commit)
     new = slot=="new" and action=="pair"
@@ -229,7 +218,7 @@ def edit(service, data, *, authorize=None, authorize_commit=None):
         fields.add("value")
     if action=="pair" and (new or "label" in data):
         fields.add("label")
-    if (not (new or hosts.server(slot) or slot in PROVIDERS or mail) or action not in actions or type(revision) is not int
+    if (not (new or hosts.server(slot) or slot in PROVIDERS) or action not in actions or type(revision) is not int
             or revision < 0 or new and revision!=0 or set(data) != fields):
         raise ValueError("Choose a resource, action and current revision.")
     extra, value = {}, b""
@@ -246,7 +235,7 @@ def edit(service, data, *, authorize=None, authorize_commit=None):
             if revision != row[1] or not (key := _open(cipher,row)):
                 raise Conflict("Refresh and choose a saved key.")
         _authorize(authorize)
-        extra["check"] = _probe(mail or slot,key.decode("ascii"))
+        extra["check"] = _probe(slot,key.decode("ascii"))
     with _database(service) as (db, cipher):
         _authorize(authorize)
         if new:
@@ -255,7 +244,7 @@ def edit(service, data, *, authorize=None, authorize_commit=None):
         else:
             row = _locked(db, slot)
             current = _open(cipher, row)
-        if not new and (revision != row[1] or mail and not current):
+        if not new and revision != row[1]:
             raise Conflict("The resource changed. Refresh before trying again.")
         if action in ("reveal","check"):
             result={**_report(service, db, cipher), **extra}
@@ -280,9 +269,6 @@ def edit(service, data, *, authorize=None, authorize_commit=None):
         else:
             db.execute("""UPDATE studio_resources SET revision=revision+1, updated_at=%s, nonce=%s,
                           sealed=%s, last_seen=NULL, hostname='', metrics='{}' WHERE slot=%s""", (updated, *sealed, slot))
-        if mail:
-            from . import cloud_mail
-            cloud_mail.disconnect(service.swarm.db_path,slot,revision+1,updated)
         if hosts.server(slot):
             from . import org_store,org_fleet
             if not value:

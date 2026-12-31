@@ -107,9 +107,11 @@ class RetiredReceipts(TestCase):
 
     def test_retired_paid_verification_rejected_before_any_access(self):
         with patch("studio.cloud_resources._database",side_effect=AssertionError("No vault access")) as vault:
-            for action in ("approve_registration","attach_registration","verify_registration"):
-                with self.assertRaisesRegex(ValueError,"Agents manage"):
-                    cloud_resources.edit(self.service,dict(action=action))
+            for action in ("approve_registration","attach_registration","verify_registration","revoke_registration"):
+                for fields in ({},dict(slot="clore",revision=0)):
+                    with self.subTest(action=action,fields=fields), self.assertRaisesRegex(
+                            ValueError,r"^Choose a resource, action and current revision\.$"):
+                        cloud_resources.edit(self.service,dict(action=action,**fields))
         vault.assert_not_called()
 
     def test_prior_public_reservation_remains_unknown_without_provider_scheduler(self):

@@ -11,7 +11,7 @@ const outer=(id,body)=>{
 };
 // Compare only the newly scoped coarse rule, reconstructing its exact parent declarations.
 const original=css
- .replace('#retired-mail>summary,:is(#experiments,#permissions) .learn-item>summary{min-height:44px;align-content:center}','#retired-mail>summary{min-height:44px;align-content:center}')
+ .replace('#meet-connection>summary,:is(#experiments,#permissions) .learn-item>summary{min-height:44px;align-content:center}','#meet-connection>summary{min-height:44px;align-content:center}')
  .replace(' #work-tools>details[data-work-tool]:not([open]),:is(#experiments,#permissions) .learn-item{padding-block-start:0}\n #work-tools>details[data-work-tool]:not([open]),:is(#experiments,#permissions) .learn-item:not([open]){padding-block-end:0}\n #work-tools>details[data-work-tool]:not([open])>summary,:is(#experiments,#permissions) .learn-item>summary{padding-block-start:13px}\n #work-tools>details[data-work-tool]:not([open])>summary,:is(#experiments,#permissions) .learn-item:not([open])>summary{padding-block-end:13px}\n :is(#experiments,#permissions) .learn-item:last-child:not([open])>summary{padding-block-end:3px}',' #work-tools>details[data-work-tool]:not([open]){padding-block:0}\n #work-tools>details[data-work-tool]:not([open])>summary{padding-block:13px}');
 assert.notEqual(original,css);
 const useW=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;

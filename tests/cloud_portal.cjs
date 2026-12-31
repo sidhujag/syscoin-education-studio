@@ -20812,6 +20812,44 @@ for(const width of [320,1180])test("Chats rail · Down during search moves focus
   assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["all","search"])test("Chats rail · identical empty packets retire the older cursor at "+width+" "+mode,async t=>{
+  const {p,start,handlers,queries,channel,reads,posts}=await chatDesk(t,width);
+  const original=handlers.conversations,cursor="c".repeat(34),term=mode==="search"?"Café":"";
+  let empty=false;
+  handlers.conversations=(...args)=>{
+    const result=original(...args);
+    if(empty)return {channels:[],recent:result.recent,before:null};
+    if(term&&args[3]?.get("search")===term&&!args[1])result.before=cursor;
+    return result;
+  };
+  await start();await pauseAfterSetup(p);
+  const field=p.locator("#rail-search"),older=p.locator("#rail-more"),newer=p.locator("#rail-newer"),status=p.locator("#rail-channels .rail-empty");
+  const idle=()=>p.waitForFunction(()=>!document.getElementById("rail-channels").hasAttribute("aria-busy"));
+  if(term){
+    await field.fill(term);await p.clock.fastForward(151);
+    await p.waitForSelector('#rail-channels [data-thread="group:25"]');await idle();
+  }else await p.waitForSelector(channel);
+  const count=queries.length;
+  assert.ok(await older.isVisible());
+  empty=true;await older.focus();await p.keyboard.press("Enter");await status.waitFor();await idle();
+  const pageEmpty=await status.innerText(),live=p.locator("#rail-search-status"),olderLive=await live.textContent();
+  assert.ok(await newer.isVisible());assert.ok(await older.isHidden());
+  await newer.focus();await p.keyboard.press("Enter");await idle();
+  // The response packet is identical, but Newer returned to page one.
+  assert.deepEqual(queries.slice(count),[{before:cursor,search:term},{before:null,search:term}]);
+  assert.ok(await newer.isHidden(),"Page-one Newer must retire even when its rows are unchanged");
+  assert.ok(await older.isHidden());
+  assert.equal(pageEmpty,term?"No matching channels on this page":"No channels on this page");
+  assert.equal(await status.innerText(),term?"No matching channels":"No channels yet");
+  if(term){
+    assert.match(olderLive,/^0 matching channels on this page\./);
+    assert.match(await live.textContent(),/^0 matching channels\./);
+  }else assert.deepEqual([olderLive,await live.textContent()],["",""]);
+  assert.equal(await field.inputValue(),term);
+  assert.ok(await p.evaluate(()=>!document.activeElement.hidden&&document.activeElement!==document.body));
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Chats rail · failed paging retries the requested page and clears stale intent at "+width,async t=>{
   const {p,start,handlers,queries,channel,aster,rail,reads,posts}=await chatDesk(t,width);
   const original=handlers.conversations,cursor="c".repeat(34),cursor2="d".repeat(34);

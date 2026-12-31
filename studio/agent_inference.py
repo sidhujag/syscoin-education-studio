@@ -150,12 +150,13 @@ def _credentials(db, env, route):
     return (key,), _digest([route, key])
 
 
-def _disclosure_keys(db, selected, keys):
+def _disclosure_keys(db, selected, keys, *, actor=None):
     """Only this actor's currently pinned credentials, for local disclosure checks."""
     result=set(keys)
-    seen={(selected["route"].partition(":")[0],selected["key_env"])}
+    seen={(selected["route"].partition(":")[0],selected["key_env"])} if selected is not None else set()
+    actor=selected["actor"] if selected is not None else actor
     for row in db.execute("""SELECT route,key_env,pin FROM agent_model_grants
-            WHERE actor=? AND key_env!=''""",(selected["actor"],)):
+            WHERE actor=? AND key_env!=''""",(actor,)):
         source=row["route"].partition(":")[0],row["key_env"]
         if source in seen:
             continue

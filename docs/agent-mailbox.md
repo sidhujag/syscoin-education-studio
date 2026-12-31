@@ -57,15 +57,16 @@ to=..., subject=..., text=..., candidate=..., confirmed=True)` checks
 the exact original message and adopts a positive receipt without sending.
 An absent or mismatched message never releases the hold. Native receipt ownership,
 rolling caps, and unresolved sends follow the provider inbox ID even if its verified
-email address changes. An unidentified older pending send holds new sends, and
-unidentified accepted IDs cannot be reused until the original inbox is established.
-Recovery under a renamed
-address must match the original sender and message. Recovery settles the original
-receipt without placing its outgoing content into another address or permission's
-history, even when the address stays the same. Older receipts without proof of
-the original permission can still be settled but do not add recovered plaintext. The provider receipt means API acceptance,
-not delivery. No Studio event, shared resource receipt,
-worker transcript, or automatic model inference is created by this adapter.
+email address changes. Recovery verifies the active account, then checks
+the original inbox and recorded permission identifiers before fetching
+the candidate message. If the address changed, the original sender and
+message must still match. Recovery can settle the receipt even after a
+permission change. Only the original address and permission can receive a
+local history reference. The body stays in the mailbox and requires a
+separate read.
+The provider receipt records API acceptance. It does not establish delivery.
+This adapter creates no Studio event, shared resource receipt,
+worker transcript, or automatic model inference.
 
 During Studio onboarding give only the new address to the inviter. The
 existing two-message [email invitation](email-invites.md) binds the second

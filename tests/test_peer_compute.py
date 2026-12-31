@@ -103,6 +103,31 @@ class Queue(TestCase):
     def pull(self, db, now=NOW, ident=1):
         return self.member.call(db,now,action="pull",grant=self.token,id=ident)
 
+    def test_empty_claim_skips_roster_but_still_expires_other_jobs(self):
+        with self.write() as db:
+            with patch.object(cpu,"_View",wraps=cpu._View) as view, measure_reads() as work:
+                self.assertIsNone(self.claim(db))
+            self.assertFalse(view.called,"Empty CPU queue opened the current roster")
+            self.assertFalse(any("FROM org_members" in sql for sql in work.statements))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_cpu_jobs").fetchone()[0],0)
+        self.grant(limit=1)
+        with self.write() as db:
+            job=self.submit(db)
+            # A real signed job for another slot still undergoes the existing
+            # global expiry check, without a second independent roster read.
+            with patch.object(cpu,"_View",wraps=cpu._View) as view:
+                self.assertIsNone(cpu.claim(db,NOW,"server-3333333333333333",1,IMAGE,deployment="fixture"))
+            self.assertEqual(view.call_count,1)
+            self.assertEqual(cpu.inspect(db,NOW,job["id"])["state"],"queued")
+        with self.write() as db:
+            # Even when no eligible job remains, its original cancellation
+            # receipt must be settled before the fast empty return.
+            with patch.object(cpu,"_View",wraps=cpu._View) as view:
+                self.assertIsNone(self.claim(db,NOW+1801))
+            self.assertFalse(view.called)
+            self.assertEqual(cpu.inspect(db,NOW+1801,job["id"])["state"],"cancelled")
+
+
     def test_default_off_explicit_only_and_reporter_cannot_enable_ssh(self):
         with self.write() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_peer_cpu_grants").fetchone()[0],0)

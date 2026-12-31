@@ -604,7 +604,9 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     const grid=node("div","task-cards"),projections=[];
     for(const card of data.items){
       const item=button(null,()=>selection?link(card,selection,true,anchor(item),item):
-        load({item:card.key,parent:page,anchor:anchor(item)}),"task-card");
+        load({item:card.key,parent:page,anchor:anchor(item),selectedDisplay:
+          item.querySelector(".task-byline > span")?.textContent.includes(card.key)?
+            {title:item.querySelector(":scope > strong").textContent,key:item.querySelector(".task-byline > span").textContent}:null}),"task-card");
       item.dataset.key=card.key;
       item.append(title(card,timestamp,!!page.search),node("strong","",visibleTaskTitle(card)));
       const sub=node("div","task-byline");
@@ -965,6 +967,11 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       earlier.append(summary,log);box.append(earlier);
     }else if(!team)box.append(log);
   }
+  function selectedContext(note,here){
+    const selected=here.selectedDisplay;
+    if(selected)note.append(" · ",node("bdi","",selected.title)," · ",node("bdi","",selected.key));
+    return note;
+  }
   async function load(next,quiet=false,at=null,warning="",announceSearch=null){
     if(!current())return;
     // A history page keeps its destination through interrupted and failed
@@ -998,7 +1005,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       // Keep a keyboard action in this pane while its button is replaced.
       // Otherwise a held Space can start scrolling the document mid-read.
       const park=root.contains(origin)&&!searchBar.contains(origin)&&origin.matches("button:focus-visible");
-      const progress=showProgress(node("p","task-caption"),"Loading…","Still loading…");
+      const progress=selectedContext(showProgress(node("p","task-caption"),"Loading…","Still loading…"),next);
       parkedStatus=null;
       render(progress);
       if(park&&document.activeElement===document.body){
@@ -1104,7 +1111,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       grid?.addEventListener("focusin",({target})=>{
         if(target.matches(".task-card:focus-visible"))followTask(target);
       });
-      signature=mark;delete next.landing;
+      signature=mark;delete next.landing;delete next.selectedDisplay;
     }catch(e){
       if(valid()){
         const message=e.status?e.message:"Couldn’t refresh this view.",mark="error:"+message;
@@ -1117,7 +1124,11 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
         const retry=action("Retry",()=>load(next,false,at),"retry");
         const back=team&&next.message?null:next.parent?backButton(next):action("Tasks",()=>{selection=null;load(home());},"tasks");
         const actions=node("div","buttons task-error-actions");actions.append(retry);if(back)actions.append(back);
-        render(...(warning?[node("p","task-warning",warning)]:[]),describeRecovery(node("p","task-caption",message),retry,back),actions);
+        // Retain only the already-visible marked choice during a temporary
+        // refusal. An unavailable task must not keep that old context.
+        if(!(e.status===408||e.status===429||e.status>=500&&e.status<600||
+             !e.status&&(e instanceof TypeError||e.name==="TimeoutError")))delete next.selectedDisplay;
+        render(...(warning?[node("p","task-warning",warning)]:[]),describeRecovery(selectedContext(node("p","task-caption",message),next),retry,back),actions);
         resultNotice="Could not search tasks. Use Retry to check the same query.";
         if(refocused)retireRefocusedStatus(retry);
         else if(owned)focusControl(back&&focus.dataset.workControl===back.dataset.workControl?back:retry,reveal);

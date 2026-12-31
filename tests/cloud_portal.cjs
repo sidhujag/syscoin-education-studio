@@ -25759,6 +25759,45 @@ test("Knowledge · Escape from the composer keeps the edited selection and quote
   assert.deepEqual(posts.map(x=>[x.op,x.body.body,x.body.reply_to]),[["message","Patch 42",78]]);
 });
 
+for(const retry of [false,true])for(const rotate of [false,true])
+test("Knowledge · task Back retires the side button before Close retry="+retry+" rotate="+rotate,async t=>{
+  const {p,row,item,handlers,posts}=await libraryDesk(t,1180);
+  const top=p.locator("#top-knowledge"),draft=p.locator("#draft"),base=handlers.worklog;
+  let declined=false;
+  handlers.worklog=(...args)=>{
+    if(retry&&!declined&&args[3].get("item")===item.task_key){
+      declined=true;return {status:503,error:"Temporary task outage."};
+    }
+    return base(...args);
+  };
+  await draft.fill("Keep this reply");
+  await top.press("Enter");await row.waitFor();
+  await row.getByRole("button",{name:"Source",exact:true}).press("Enter");
+  const work=p.locator("#side-work");
+  if(retry)await work.getByRole("button",{name:"Retry",exact:true}).press("Enter");
+  await work.locator(".task-title").waitFor();
+  const back=work.locator(".task-back"),button=await back.elementHandle();
+  await back.press("Enter");
+  await p.locator("#side-knowledge #knowledge-detail").getByRole("heading",{name:item.title,exact:true}).waitFor();
+  assert.equal(await button.evaluate(e=>e.isConnected),false);
+  const close=p.locator("#knowledge-close");await close.focus();
+  if(rotate){
+    await p.setViewportSize({width:320,height:280});
+    await p.waitForFunction(()=>document.querySelector("#knowledge").matches(":modal"));
+    await p.locator("#chat-tools").waitFor({state:"visible"});
+  }
+  await close.press("Enter");await p.locator("#knowledge").waitFor({state:"hidden"});
+  const target=rotate?p.locator("#chat-tools"):top;
+  assert.ok(await target.evaluate(e=>e===document.activeElement&&e.getClientRects().length));
+  // Operate the restored control from the keyboard without refocusing it.
+  await p.keyboard.press("Enter");
+  if(rotate)await top.press("Enter");
+  await row.waitFor();await p.keyboard.press("Escape");
+  await p.locator("#knowledge").waitFor({state:"hidden"});
+  assert.ok(await target.evaluate(e=>e===document.activeElement));
+  assert.equal(await draft.inputValue(),"Keep this reply");assert.deepEqual(posts,[]);
+});
+
 test("Knowledge · Escape dismisses mentions before closing the dock",async t=>{
   const {p,start,channel,handlers,posts}=await chatDesk(t,1220);
   handlers.knowledge=()=>({items:[],total:0,disputed:0});

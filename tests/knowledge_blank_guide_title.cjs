@@ -9,7 +9,7 @@ const slice=(text,a,b)=>{
 };
 const shared=[
  slice(ui,"export const visibleName=","// Reserve complete rendered labels").replace("export ",""),
- slice(ui,"export function identitySuffixes(","// Equivalence is not").replace("export ",""),
+ slice(ui,"export function identitySuffixes(","// Keep readable schema keys verbatim.").replace("export ",""),
  ui.match(/^export const authoredDisplayName=.*$/m)[0].replace("export ",""),
  ui.match(/^export const line=.*$/m)[0].replace("export ",""),
  ui.match(/^export const memberDisplayName=.*$/m)[0].replace("export ",""),

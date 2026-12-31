@@ -1578,10 +1578,24 @@ export function citation(raw,title=""){
   }catch{return;}
 }
 
-function linkEnd(raw){
+function linkEnd(text,start,wrapper){
   const pairs={")":"(","]":"[","}":"{","）":"（","］":"［","｝":"｛","】":"【","」":"「","』":"『","》":"《","〉":"〈"};
   const balance={};
-  for(const c of raw)balance[c]=(balance[c]||0)+1;
+  // End at the matching outer delimiter even when prose continues without
+  // a space. Keep nested pairs and literal closers before a URL component.
+  // Include NEL, which Python treats as whitespace but JavaScript does not.
+  let end=start,depth=0;
+  for(;end<text.length&&!/[\s\u0085<>"\x60]/.test(text[end]);end++){
+    const c=text[end];
+    if(c===wrapper)depth++;
+    if(pairs[c]===wrapper){
+      if(depth)depth--;
+      else if(!"/?#".includes(text[end+1])||Object.values(pairs).includes(text[end+2]))break;
+    }
+    balance[c]=(balance[c]||0)+1;
+  }
+  let raw=text.slice(start,end);
+  if(wrapper==="<"&&text[end]===">")return raw;
   while(raw){
     const c=raw.at(-1),open=pairs[c];
     if(!/[.,!?:;’”»'。，、！？،؛؟۔]/u.test(c)&&!(open&&balance[c]>(balance[open]||0)))break;
@@ -1595,17 +1609,17 @@ export function answerWithSources(answer){
   let offset=0;
   // Same ASCII scheme-prefix boundary as the Shared Links reader. A URL
   // may directly follow a word in multilingual prose, but not another scheme.
-  // Include NEL, which Python treats as whitespace but JavaScript does not.
-  for(const match of answer.matchAll(/(^|[^A-Za-z0-9_+.-])(https?:\/\/[^\s\u0085<>"\x60]+)/gi)){
-    // A matched <…> marks the exact destination. Only infer where bare prose ends.
-    const explicit=match[1]==="<"&&answer[match.index+match[0].length]===">";
-    const raw=explicit?match[2]:linkEnd(match[2]);
+  const links=/(^|[^A-Za-z0-9_+.-])https?:\/\//gi;
+  let match;
+  while((match=links.exec(answer))){
+    const start=match.index+match[1].length;
+    const raw=linkEnd(answer,start,match[1]);
+    links.lastIndex=start+raw.length;
     // Preserve the Shared Links reader's literal spelling checks before
     // URL construction can normalize a different raw destination.
     const authority=raw.match(/^https?:\/\/([^/?#]+)/i)?.[1];
     const a=authority&&!/[\\\p{Cc}\p{Cf}\p{Cs}]/u.test(raw)&&!/[%@]/.test(authority)&&!/:0+$/.test(authority)?citation(raw):null;
     if(a){
-      const start=match.index+match[1].length;
       value.append(answer.slice(offset,start),a);
       offset=start+raw.length;
     }

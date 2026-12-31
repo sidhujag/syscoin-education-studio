@@ -12,8 +12,7 @@ _SCAN = 160
 _PAGE = 16
 # Match the portal's ASCII scheme-prefix boundary, not Unicode word
 # boundaries: East Asian prose may place a URL directly after a word.
-# Include the BOM (FEFF), which the portal treats as whitespace.
-_URL = re.compile(r'(?<![A-Za-z0-9_+.-])(?ai:https?)://[^\s\ufeff<>"\x60]+')
+_URL = re.compile(r'(?<![A-Za-z0-9_+.-])(?ai:https?)://')
 _OPEN = {")": "(", "]": "[", "}": "{",
          "）": "（", "］": "［", "｝": "｛", "】": "【", "」": "「", "』": "『", "》": "《", "〉": "〈"}
 
@@ -21,11 +20,29 @@ _OPEN = {")": "(", "]": "[", "}": "{",
 def _links(body):
     """Mirror the chat renderer's trailing punctuation and balanced brackets."""
     found = {}
-    for match in _URL.finditer(body):
-        raw = match.group()
+    cursor = 0
+    while match := _URL.search(body, cursor):
+        start, cursor = match.span()
+        wrapper = body[start-1] if start else ""
+        # A matching outer delimiter can end a URL without intervening space.
+        depth = 0
+        while cursor < len(body):
+            c = body[cursor]
+            if c.isspace() or c in '\ufeff<>"\x60':
+                break
+            if c == wrapper:
+                depth += 1
+            if _OPEN.get(c) == wrapper:
+                if depth:
+                    depth -= 1
+                elif (not body.startswith(("/", "?", "#"), cursor+1)
+                      or body[cursor+2:cursor+3] in _OPEN.values()):
+                    break
+            cursor += 1
+        raw = body[start:cursor]
         counts = Counter(raw)
         end = len(raw)
-        explicit = match.start() > 0 and body[match.start()-1] == "<" and body.startswith(">", match.end())
+        explicit = wrapper == "<" and body.startswith(">", cursor)
         while end and not explicit:
             c = raw[end-1]
             if c not in ".,!?:;’”»'。，、！？،؛؟۔" and not (c in _OPEN and counts[c] > counts[_OPEN[c]]):

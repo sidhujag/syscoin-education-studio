@@ -42,6 +42,13 @@ const cases=(()=>{
    "https://example.invalid:0/lesson","https://example.invalid\\lesson",url+"\u202epart"])
    cases.push(["閱讀"+open+raw+close+" 後續",[]]);
  }
+ // A wrapper is a boundary even without spaces. Continue after rejected links.
+ for(const [open,close] of ["()","[]","{}","（）","［］","｛｝","【】","「」","『』","《》","〈〉"]){
+  const wrapped=raw=>open+raw+close, nested=url+wrapped("part"), literal=url+close+"/chapter";
+  cases.push([wrapped(url)+"後續。",[url]],[wrapped("https://example.invalid")+"…",["https://example.invalid"]],
+   [wrapped(nested)+"and"+wrapped(other),[nested,other]],[wrapped(literal)+"完",[literal]],
+   [wrapped(url)+"/"+wrapped(other),[url,other]],[wrapped("https://@example.invalid/bad")+"、"+wrapped(other),[other]]);
+ }
  for(const s of ["\u0085","\ufeff"]){
   cases.push([s+url,[url]],[url+s,[url]],[s+url+s,[url]],[url+s+other,[url,other]],
    ["<"+exact+">"+s+other,[exact,other]],["Read "+url+"(part)."+s+other,[url+"(part)",other]]);

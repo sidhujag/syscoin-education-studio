@@ -25,6 +25,13 @@ const heading=text=>node("h3","ap-title",text);
 // Names and providers need not be unique. Keep the installation visible
 // from selection through review, even when it is the sole search hit.
 export const appSource=a=>line(a.provider,!a.native&&(a.app||a.id));
+// The search API counts Unicode code points. Native maxlength clips UTF-16
+// units and can silently send a different query. Local filters send nothing.
+export function appQueryError(query){
+  let size=0;
+  for(const _ of query||"")if(++size>160)return "Use up to 160 characters.";
+  return "";
+}
 const appPreference=a=>a.enabled===true?"Enabled for you":a.enabled===false?"Off for you":"Enabled state unknown";
 const exact=value=>JSON.isRawJSON?.(value);
 const display=value=>exact(value)?value.rawJSON:typeof value==="boolean"?(value?"Yes":"No"):String(value);
@@ -1210,6 +1217,14 @@ export function createApps(host){
         // Pin and Follow can finish independently. Keep a live private
         // answer and an open confirmation in place only under the same grant.
         if(sameAccess&&main.childElementCount&&!(v.fromCard&&!app.enabled)){
+          // A transient lookup failure may still own the neutral overview
+          // notice. A successful current read makes that explanation stale,
+          // but does not reopen the app or restore any previous controls.
+          const recovered=v.kind==="app"&&main.querySelector('[data-app-lookup-failed="pending"]');
+          if(recovered){
+            recovered.dataset.appLookupFailed="recovered";
+            recovered.textContent="App lookup is available again. Browse apps to reopen it.";
+          }
           syncPreferences(app);
           if(v.kind==="app"||v.kind==="tool"||v.viewStamp)return;
         }
@@ -1235,6 +1250,8 @@ export function createApps(host){
         const request=app.native&&(submission||v.kind==="result");
         const notice=status(request&&!definite(e)?
           "Couldn’t check this request. Open My receipts in the app before trying it again.":message(e));
+        if(v.kind==="app"&&!v.fromCard&&!definite(e)&&
+           main.querySelector(".ap-list,[data-app-lookup-failed]"))notice.dataset.appLookupFailed="pending";
         if(submission?.refusal)notice.textContent=declined;
         if(submission?.pending)submission.resume=error=>{
           if(error&&live(token))notice.textContent=declined;
@@ -1656,7 +1673,7 @@ export function createApps(host){
     const out=div("list"),notice=status(),more=button("Show more",event=>retryRead(true,event),"ap-more");
     const search=node("form","ap-search"),input=node("input");
     input.type="search";input.placeholder=input.ariaLabel=name;input.value=v.query||"";
-    input.autocomplete="off";if(local)input.maxLength=160;input.dataset.returnKey="search";
+    input.autocomplete="off";input.dataset.returnKey="search";
     search.append(icon("search"),input);
     const filter=filters&&node("select");
     if(filter){
@@ -1749,8 +1766,9 @@ export function createApps(host){
         };
       };
       if(!append){out.replaceChildren();next=0;loaded=0;more.hidden=true;}
-      if(!local&&Array.from(v.query||"").length>160){
-        notice.textContent="Use up to 160 characters.";releasePark(park);
+      const error=!local&&appQueryError(v.query);
+      if(error){
+        notice.textContent=error;releasePark(park);
         if(directoryPendingReader===pending){pending?.close();directoryPendingReader=null;}
         if(number===seq&&editor&&directorySearchReader===editor){editor.reader.close();directorySearchReader=null;}return;
       }
@@ -1899,8 +1917,6 @@ export function createApps(host){
       filter.value=v.filter;
       filter.ariaLabel=discovery?"Filter results":"Filter apps";
       input.placeholder=input.ariaLabel=v.author?"Search published references":discovery?"Find in Studio":"Search apps";
-      // Catalog and discovery both validate Unicode code points in load().
-      input.removeAttribute("maxlength");
     }
     // Returning to discovery can skip the catalog read that grants Manage.
     if(host.owner&&discovery&&(v.query||findKinds[v.filter]))catalog().catch(()=>{});

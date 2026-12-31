@@ -951,6 +951,31 @@ test("The application cannot silently switch from a private read to a change",as
   assert.equal((await calls(p,"call")).length,1);
 });
 
+for(const [width,guest] of [[320,false],[1180,true]])
+test("Local shared updates · exact Unicode suffix at "+width,async t=>{
+  const p=await mount(t,width,660,guest),prefix=String.fromCodePoint(0x20000).repeat(80);
+  await p.evaluate(prefix=>{
+    fx.hook=d=>{
+      if(d.action==="updates")return {items:["X","Y"].map((letter,i)=>({
+        event:i+1,summary:prefix+letter,name:"Planning",mode:"snapshot",author:"Finn",audience:"Studio"
+      })),more:false};
+    };
+    fx.panel.open();
+  },prefix);
+  await click(p,"Updates");
+  const filter=p.getByLabel("Filter shared updates");
+  await text(p,prefix+"Y").waitFor();
+  const before=await p.evaluate(()=>fx.calls);
+  for(const letter of ["X","Y","Z"]){
+    await filter.focus();await filter.selectText();await p.keyboard.insertText(prefix+letter);
+    assert.equal(await filter.inputValue(),prefix+letter);
+    for(const suffix of ["X","Y"])assert.equal(await text(p,prefix+suffix).isVisible(),suffix===letter);
+  }
+  await text(p,"No matching updates on this page.").waitFor();
+  await filter.fill("");await text(p,prefix+"X").waitFor();await text(p,prefix+"Y").waitFor();
+  assert.deepEqual(await p.evaluate(()=>fx.calls),before);
+});
+
 test("Typing during an updates read filters that page while private changes are still pending",async t=>{
   const p=await mount(t,390,660);
   await p.evaluate(()=>{

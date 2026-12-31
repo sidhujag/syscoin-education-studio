@@ -250,28 +250,14 @@ class OwnerCPUInventory(TestCase):
         self.assertEqual(final["jobs"],[])
         self.i.service.swarm.org_api_request.assert_not_called()
 
-        # A current FORMAT 5 workspace can reopen after an index-only
-        # deployment. An ordinary signed read must not install the index.
-        with self.i.db(True) as db:
-            self.assertTrue(index_exists(db,"org_peer_cpu_actor_binding"))
-            db.execute("DROP INDEX org_peer_cpu_actor_binding")
-        self.assertEqual(self.manager_report(),final)
-        with self.i.db() as db:
-            self.assertFalse(index_exists(db,"org_peer_cpu_actor_binding"))
-            self.assertTrue(index_exists(db,"org_peer_cpu_actor"))
-            self.assertTrue(index_exists(db,"org_peer_cpu_current_permissions"))
-
         from fastapi.testclient import TestClient
         from unittest.mock import Mock
         from studio import cloud, pg_workspace
         from tests.native_pg_fixture import reopen_workspace
-        with trace_statements() as repaired:
+        with trace_statements() as startup:
             cold=reopen_workspace(self,self.i.path)
-        statement="CREATE INDEX IF NOT EXISTS org_peer_cpu_actor_binding"
-        self.assertEqual(sum(q.startswith(statement) for q in repaired),1)
-        with trace_statements() as reopened:
             cold=reopen_workspace(self,cold)
-        self.assertFalse(any(q.startswith(statement) for q in reopened))
+        self.assertFalse(any("CREATE INDEX" in q.upper() for q in startup))
         with store.database(cold) as db:
             self.assertTrue(index_exists(db,"org_peer_cpu_actor_binding"))
             self.assertEqual(db.execute("SELECT format FROM studio_workspace WHERE id=1").fetchone()[0],
@@ -292,6 +278,15 @@ class OwnerCPUInventory(TestCase):
         self.assertLessEqual(self.manager_blocks[0],same_binding_blocks)
         service.swarm.org_api_request.assert_not_called()
 
+        # Signed reads return the same data without the index and never issue DDL.
+        with self.i.db(True) as db:
+            self.assertTrue(index_exists(db,"org_peer_cpu_actor_binding"))
+            db.execute("DROP INDEX org_peer_cpu_actor_binding")
+        self.assertEqual(self.manager_report(),final)
+        with self.i.db() as db:
+            self.assertFalse(index_exists(db,"org_peer_cpu_actor_binding"))
+            self.assertTrue(index_exists(db,"org_peer_cpu_actor"))
+            self.assertTrue(index_exists(db,"org_peer_cpu_current_permissions"))
 
     def test_owner_cpu_pressure_reuses_current_host_facts_not_grant_authority(self):
         from studio import cloud_assembly,org_arrivals,org_peer_cpu_alerts as alerts,sdk

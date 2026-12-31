@@ -59,7 +59,7 @@ function record(item,library,authorContact){
   return entry;
 }
 
-const resources={knowledge:"Shared knowledge",tools:"Shared tools",services:"Shared services"};
+const resources={knowledge:"Shared knowledge",tools:"Shared tools and skills",services:"Shared services"};
 
 // Native toggle can combine a close/reopen into open → open. Retire the
 // old read on close, but keep the new read on Work's roster-gated toggle.

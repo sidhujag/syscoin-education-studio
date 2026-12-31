@@ -267,7 +267,7 @@ def _release_detail(db, now, scope, key):
     from . import org_team_board
 
     if not library.valid_key(key) or not (team := org_team_board.release_card(scope, key)):
-        raise store.Conflict("This tool version is no longer available.")
+        raise store.Conflict("This release is no longer available.")
     approved = team["state"] == "approved"
     if approved and team["reference"]:
         row = _detail(db, now, scope, key)

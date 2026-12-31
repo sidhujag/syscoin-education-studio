@@ -484,7 +484,12 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
         args.append(recent)
     extra=" AND "+" AND ".join(where) if where else ""
     goals={}
-    for row in db.execute(f"""SELECT c.goal,c.step,c.phase,c.value,c.recorded,c.rowid,p.value AS choice
+    search=""
+    if terms:
+        # An assigned update may take its wording from the original proposal.
+        reserved="g.id IN (SELECT goal FROM reserved_goals)" if agent_store._reservations(db) else "0"
+        search=f",g.objective,{reserved} AS reserved"
+    for row in db.execute(f"""SELECT c.goal,c.step,c.phase,c.value,c.recorded,c.rowid,p.value AS choice{search}
         FROM {source} JOIN goals g ON g.id=c.goal
         LEFT JOIN checkpoints p ON c.phase IN ('iterate_tool','tool','failed') AND p.goal=c.goal AND p.step=c.step-1 AND p.phase IN ('iterate','plan','decision')
         WHERE (c.step<g.step OR (c.phase='failed' AND c.step=g.step AND g.phase='tool')) AND typeof(c.recorded)='integer' AND (
@@ -497,6 +502,17 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
         ordinary=row["phase"] in ("decision","tool","failed")
         if not _work_observation_key(work_observation_id(goal,step)):
             continue
+        value=None
+        if terms and not row["reserved"] and row["phase"] in ("iterate","decision"):
+            # Only rule out misses. Every hit still needs its exact receipt.
+            try:
+                value=json.loads(row["value"])
+            except (TypeError,ValueError):
+                continue
+            if isinstance(value,dict):
+                fields=(row["objective"],value.get("assistant_text",""),value.get("text",""))
+                if all(isinstance(field,str) for field in fields) and not _score(fields,terms):
+                    continue
         cache=(goal,ordinary)
         if cache not in goals:
             work=None
@@ -528,7 +544,8 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
         if public and public["begin"]<=step and (public["end"] is None or step<=public["end"]):
             continue
         try:
-            value=json.loads(row["value"])
+            if value is None:
+                value=json.loads(row["value"])
             choice=json.loads(row["choice"]) if row["phase"] in ("tool","failed","iterate_tool") else None
             # Reject unrelated ordinary tool rows before loading proof. The planned
             # name and checkpoint result can rule out a match, never establish one.

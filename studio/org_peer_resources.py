@@ -177,7 +177,7 @@ def tools(db, scope, signed, purpose, result):
             if prior:
                 if (prior["binding"] != binding or json.loads(prior["request"])["data"] != signed["data"]
                         or prior["result_digest"] != digest(result)):
-                    raise store.Conflict("Check the method and start a new acquisition.")
+                    raise store.Conflict("Check the tool or skill and make a new request.")
                 return prior["id"]
     row = result["record"]
     # Only the intended audience can read a team artifact. The use ledger

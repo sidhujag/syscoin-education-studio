@@ -3065,3 +3065,8 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail[data-side=profile] #copy-calendar-tag>span:first-child{display:none}
  #detail[data-side=profile] #copy-calendar-tag .compact-calendar-copy{display:inline}
 }
+
+/* Keep native disclosure markers inside narrow RTL Work readers. */
+@media(max-width:520px){
+ #work-tools>details[data-work-tool]>summary:dir(rtl){list-style-position:outside;margin-inline-start:1.1em}
+}

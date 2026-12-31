@@ -18,6 +18,10 @@ _INVITE = "join1_"
 ACTIVITY_STATES = ("working", "waiting", "idle", "paused", "unknown")
 
 
+class RequestTooLarge(ValueError):
+    """Local request capacity exceeded before dispatch."""
+
+
 class Superseded(ValueError):
     """Another local request started before this acknowledgment was verified."""
 
@@ -51,7 +55,8 @@ def _packet(value, limit=_REQUEST):
     except (ValueError, TypeError, RecursionError):
         raise ValueError(_BAD) from None
     if len(raw) > limit:
-        raise ValueError("The application message is too large.")
+        error = RequestTooLarge if limit == _REQUEST else ValueError
+        raise error("The application message is too large.")
     return raw
 
 

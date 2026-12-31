@@ -1023,6 +1023,98 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(str(self.requests[1]).count(updated),1)
         self.assertIn("corrected or withdrawn",self.requests[1]["instructions"])
 
+    async def test_direct_history_rechecks_only_packed_sources_before_each_request(self):
+        from unittest.mock import AsyncMock
+        from studio import agent_live,agent_observation_turn as attention
+        from tests.test_agent_recall_identity import ConversationIdentity
+        f=setup_fixture(self,ConversationIdentity())
+        with f.agent.store() as db:
+            seat=agent_live._seat(db,f.agent)
+            rows=attention.open_ids(db,f.agent,list(f.exact))
+        by_event={row["source_id"]:row["id"] for row in rows}
+        denied=set()
+        proofs=[]
+        def read(pages,native):
+            pins={key:stamp for page in pages for key,stamp in page.items()}
+            proofs.append(set(pins))
+            return {k:v for k,v in pins.items() if k not in denied},set()
+        grant=NS(_agent=f.agent,_record=seat,current=lambda db=None:True,
+                 context="meet",media=True,api_key="local-fixture",source_snapshot=read)
+        await self.start()
+        self.replies.extend([[],[],[],[]])
+        relay=agent_live_sdk._Relay(grant,self.live,AsyncMock(),set(),"fixture")
+        self.live.private_input_context=relay.current_renderer_context
+        # These messages have identical text but distinct signed source IDs.
+        words=f.events[0]["text"]
+        parts=[dict(type="session.thinking.append",delegation_id=None,content=words,
+                    event_id=f"chat-{i}-end-"+"a"*32) for i in (1,2,3,4)]
+        with self.assertRaises(StopAsyncIteration):
+            await relay.incoming(AsyncMock(side_effect=[*parts,StopAsyncIteration()]))
+        async def ask():
+            await self.hear("What changed?",str(len(self.requests)))
+            await self.live.reply
+            request=self.requests[-1]
+            self.assertNotIn("_chat_",str(request))
+            return str(request["input"]).count(words),request["instructions"]
+        self.assertEqual((await ask())[0],4)
+        denied.add(by_event[1])
+        f.agent.consume_observations([by_event[2]],retain=False)
+        f.replay([dict(f.events[2],id=5,at=1800000005,text="Updated crate.",supersedes=3)])
+        count,notice=await ask()
+        self.assertEqual(count,1)
+        self.assertEqual(notice.count("corrected or withdrawn"),1)
+        for i in (1,2,3):
+            self.assertIn(by_event[i],notice)
+        self.assertNotIn(by_event[4],notice)
+        self.assertEqual(proofs,[set(f.exact),{by_event[1],by_event[4]}])
+        self.assertEqual(sum(words in str(group) for group in self.live.history),4)
+        # The signed proof can be valid when the local discard races dispatch.
+        def withdraw(*args,**kwargs):
+            result=relay.current_renderer_context(*args,**kwargs)
+            f.agent.consume_observations([by_event[4]],retain=False)
+            return result
+        self.live.private_input_context=withdraw
+        count,notice=await ask()
+        self.assertEqual(count,0)
+        self.assertIn(f'"unavailable":["{by_event[4]}"]',notice)
+        self.live.private_input_context=relay.current_renderer_context
+        for _ in range(96):
+            await self.live.send(dict(type="session.thinking.append",content="Later update."))
+        count,notice=await ask()
+        self.assertEqual(count,0)
+        self.assertNotIn("corrected or withdrawn",notice)
+        self.assertEqual(len(proofs),3)
+
+        # Three visit messages precede their signed history copies.
+        # The first arrives during admission. The others leave the window
+        # before the next question, one discarded and one still pending.
+        self.replies.extend([[],[],[]])
+        grant.context_access=lambda *args,**kwargs:True
+        frames=[dict(parts[0],event_id=f"chat-{i}-end-"+"b"*32) for i in (6,7,8)]
+        with self.assertRaises(StopAsyncIteration):
+            await relay.incoming(AsyncMock(side_effect=[*frames,StopAsyncIteration()]))
+        self.assertEqual((await ask())[0],3)
+        def arrive(*args,**kwargs):
+            result=relay.current_renderer_context(*args,**kwargs)
+            f.replay([dict(f.events[-1],id=6,at=1800000006)])
+            return result
+        with patch.object(self.live,"private_input_context",arrive):
+            count,notice=await ask()
+        with self.subTest(phase="arrival"):
+            self.assertEqual(count,2)
+            self.assertNotIn("corrected or withdrawn",notice)
+        f.replay([dict(f.events[-1],id=7,at=1800000007)])
+        scope=[seat[k] for k in ("workspace","reference","member")]
+        lost=attention.qualify("studio_chat",7,scope,{})
+        f.agent.consume_observations([lost],retain=False)
+        for _ in range(self.live.history.maxlen):
+            await self.live.send(dict(type="session.thinking.append",content="Later update."))
+        count,notice=await ask()
+        with self.subTest(phase="eviction"):
+            self.assertEqual(count,0)
+            self.assertIn(f'"unavailable":["{lost}"]',notice)
+            self.assertEqual(len(proofs),3)
+
     async def test_routed_input_can_precede_history_without_enabling_personal_memory(self):
         from tests.test_live_context_private import Context, accounts
         from studio import agent_live, cloud_live_chat

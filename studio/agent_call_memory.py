@@ -351,8 +351,20 @@ def shared_context_plan(grant,pins):
 
 def match_shared(expected,events,authored):
     """The workspace returns only projection digests; local raw pins remain private."""
-    return {item["id"]:item["body_stamp"] for key,(item,stamp) in expected.items()
-            if events.get(str(key))==stamp or authored.get(str(key))==stamp}
+    visible=ContextPins()
+    denied=set()
+    for key,(item,stamp) in expected.items():
+        if events.get(str(key))==stamp or authored.get(str(key))==stamp:
+            visible[item["id"]]=item["body_stamp"]
+        else:
+            denied.add(item["id"])
+    visible.denied=denied
+    return visible
+
+
+def unavailable(keys):
+    return dict(source="local context update",unavailable=keys,
+                note="A previously supplied source was corrected or withdrawn. Do not rely on its earlier contents.")
 
 
 def _observation_header(bodies,omitted):
@@ -371,6 +383,34 @@ class ContextPins(dict):
     header=""
     omitted=False
     bodies=()
+    authority=None
+
+    def spoken_selection(self,grant,exclude):
+        """Reselect local commits for this utterance, without a second event sweep."""
+        from . import agent_context,agent_observation_turn as attention
+        if not self.authority:
+            return
+        agent=grant._agent
+        with agent.store() as db:
+            if natural_authority(db,agent,grant._cfg.live_route)!=self.authority:
+                return
+            rows,omitted=agent_context.recent(db,agent,self.authority[1],
+                exclude_ticket=grant._record.get("ticket"),exclude=exclude)
+            stamps={item["id"]:item["body_stamp"] for item in rows}
+            if stamps==self and self.omitted==omitted:
+                return
+            keys=_private_keys(db,grant)
+        # As in the opening sweep, only verified rows consume the byte budget.
+        def project(visible):
+            eligible=(item for item in rows if agent_context.visible(item["id"],item["body_stamp"],visible))
+            selected,_,gap=_pack(eligible,keys,omitted)
+            selected.sort(key=lambda entry:attention._chronological(entry[0]))
+            pins=ContextPins((item["id"],item["body_stamp"]) for item,_ in selected)
+            pins.bodies=tuple(body for _,body in selected)
+            pins.omitted=gap
+            pins.header=_observation_header(pins.bodies,gap)
+            return pins.renderer_view(pins.header+encode(pins.bodies) if pins.bodies else "")
+        return agent_context.shared(stamps),project
 
     def native_parts(self,context):
         """Keep each UTF-8 frame inside one source's authorization boundary."""
@@ -416,6 +456,7 @@ class ContextPins(dict):
         pins=ContextPins((key,value) for key,value in self.items()
                          if key in keys and value not in (None,"withdrawn") and key not in exclude)
         pins.header,pins.omitted=self.header,self.omitted
+        pins.authority=self.authority
         pins.bodies=bodies
         if len(bodies)!=len(self.bodies):
             # A withdrawn excerpt cannot mark its remaining neighbors as
@@ -427,6 +468,26 @@ class ContextPins(dict):
         sources=agent_context.families(pins)
         sources.update(agent_context.source(key) for body in bodies for key in body.get("unavailable",()))
         return context,sources,pins,agent_context.shared(pins)
+
+
+def _private_keys(db,grant):
+    from . import agent_live,agent_live_sdk
+    return agent_live._private_keys(db,grant._agent,grant._cfg,agent_live_sdk._keys(grant))
+
+
+def _pack(rows,keys,omitted):
+    from . import agent_context
+    from .client_json import contains_key
+    eligible=[]
+    for item in rows:
+        payload=agent_context.payload(item)
+        if contains_key(payload,keys):
+            omitted=True
+            continue
+        eligible.append((item,payload))
+    selected,reduced=agent_context.pack(eligible,limit=8)
+    # Shortened rows carry their own hint. A missing row is a separate gap.
+    return selected,reduced,omitted or len(selected)<len(eligible)
 
 
 def live_context(grant,query="",seen=None):
@@ -506,9 +567,7 @@ def live_context(grant,query="",seen=None):
                 # the original direct input is still in the conversation.
                 withdrawn.extend(key for key in seen.presented if seen.get(key)=="withdrawn")
             rows.update({key:item for key,item in prior_current.items() if key not in rows and seen[key]!="withdrawn"})
-            from . import agent_live,agent_live_sdk
-            from .client_json import contains_key
-            keys=agent_live._private_keys(db,agent,grant._cfg,agent_live_sdk._keys(grant))
+            keys=_private_keys(db,grant)
         # Use the same signed snapshot as explicit recall and dispatch. Its
         # exact event IDs stay valid across unrelated traffic and pagination.
         # No transport reservation, send or receipt affects this selection.
@@ -531,16 +590,9 @@ def live_context(grant,query="",seen=None):
             if (already and (not isinstance(seen,dict) or seen[item["id"]] in (None,item["body_stamp"]))
                     and not (renderer and item["id"] in seen.presented and item["id"] in candidates)):
                 continue
-            payload=agent_context.payload(item)
-            if contains_key(payload,keys):
-                omitted=True
-                continue
-            eligible.append((item,payload))
-        selected,reduced=agent_context.pack(eligible,limit=8)
+            eligible.append(item)
+        selected,reduced,omitted=_pack(eligible,keys,omitted)
         started=resuming and any(seen.get(k)==stamp for k,stamp in seen.resuming.items())
-        # Shortened rows carry their own hint at admission. Only a missing
-        # row leaves a gap independent of which sources are still current.
-        omitted|=len(selected)<len(eligible)
         if reduced and not started:
             complete=False
         withdrawn=list(dict.fromkeys(withdrawn))
@@ -561,6 +613,7 @@ def live_context(grant,query="",seen=None):
         if not (selected or withdrawn):
             if isinstance(seen,ContextPins):
                 seen.incomplete=not complete
+                seen.authority=allowed if renderer else None
             return ""
         if not grant.current():
             return ""
@@ -570,9 +623,8 @@ def live_context(grant,query="",seen=None):
             current={i["id"]:i for i in agent_context.open_ids(db,agent,approved,[i["id"] for i,_ in selected])}
             def pin(item):
                 return item["body_stamp"] if item["source"] in agent_context.PRIVATE else attention.pin_item(item)
-            from . import agent_live,agent_live_sdk
             from .client_json import contains_key
-            keys=agent_live._private_keys(db,agent,grant._cfg,agent_live_sdk._keys(grant))
+            keys=_private_keys(db,grant)
             accepted=[(item,body) for item,body in selected if item["id"] in current
                       and pin(current[item["id"]])==pin(item)]
             screened=[(item,body) for item,body in accepted if not contains_key(body,keys)]
@@ -580,9 +632,11 @@ def live_context(grant,query="",seen=None):
             accepted=screened
             accepted.sort(key=lambda entry:attention._chronological(entry[0]))
             bodies=[body for item,body in accepted]
+            if renderer and withdrawn:
+                restored={item["id"] for item,_ in accepted}
+                withdrawn=[key for key in withdrawn if key not in restored]
             if withdrawn:
-                bodies.insert(0,dict(source="local context update",unavailable=withdrawn,
-                    note="A previously supplied source was corrected or withdrawn. Do not rely on its earlier contents."))
+                bodies.insert(0,unavailable(withdrawn))
         if bodies and (shared or grant.observer_current()):
             if contains_key(bodies,keys):
                 return ""
@@ -599,6 +653,7 @@ def live_context(grant,query="",seen=None):
                 seen.header=header if renderer else _observation_header((),omitted)
                 seen.omitted,seen.bodies=omitted,tuple(bodies)
                 seen.incomplete=not complete
+                seen.authority=allowed if renderer else None
             return header+encoded
     except (OSError,ValueError,KeyError,TypeError,wire.Superseded):
         pass

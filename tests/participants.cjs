@@ -7810,3 +7810,64 @@ test("Participant portrait explicit dismiss across compact resize "+mode,async t
  if(mode==="newer pane")assert.equal(await p.locator(".ph-main .ph-heading h2").textContent(),"# Design");
  await noParticipantWrites(p);
 });
+
+// The native search field changes, but equal filtered directory projections
+// must retain their current members, task labels and exact paging controls.
+for(const width of [320,1180])for(const size of [50,100])
+test("Participant directory · equivalent input retains exact current projection "+width+" "+size,async t=>{
+ const prefix="Fictional directory reader",names=Array.from({length:size},(_,i)=>prefix+" "+(i<2?"shared":String(i).padStart(3,"0")));
+ const p=await mount(t,width,"UTC",{height:600,passiveDirectory:names,mouse:true});
+ await p.evaluate(async prefix=>{
+   const tasks=[201,202].map(id=>({key:"peer:"+id,title:prefix+" task",state:"open",workers:["reader-0"],links:[]}));
+   fixture.pages={first:{tasks,before:"older:key"},"next:key":{tasks:[{key:"peer:203",title:prefix+" earlier",state:"open",workers:["reader-1"],links:[]}],before:null}};
+   await home.refresh();
+ },prefix);
+ await menu(p,width);
+ const search=p.getByRole("searchbox"),list=p.locator(".ph-list"),members=list.locator('[data-anchor^="member:"]'),taskRows=list.locator('[data-anchor^="task:peer:"]'),older=list.getByRole("button",{name:"Older tasks",exact:true});
+ await search.focus();await p.keyboard.press("F");await older.waitFor();
+ assert.equal(await members.count(),size);assert.equal(await taskRows.count(),2);
+ const rows=list.locator(":scope > [data-anchor], :scope > .ph-label, :scope > .ph-pages"),projection=()=>rows.evaluateAll(es=>es.map(e=>({key:e.dataset.anchor||"",text:e.textContent,label:e.getAttribute("aria-label"),description:e.getAttribute("aria-description"),html:e.outerHTML})));
+ const initial=await projection(),old=await rows.elementHandles(),oldPager=await older.elementHandle();
+ const collision=list.locator('[data-anchor="member:reader-0"]'),collisionLabel=await collision.getAttribute("aria-label");
+ assert.ok(collisionLabel.includes(prefix+" shared")&&collisionLabel!==prefix+" shared");
+ assert.notEqual(await taskRows.nth(0).textContent(),await taskRows.nth(1).textContent());
+ assert.deepEqual(await older.evaluate(e=>JSON.parse(e.dataset.pageKey)),["Older tasks",["older:key"]]);
+ const count=await p.evaluate(()=>fixture.calls.length);
+ // A local edit deliberately resets a scrolled search list. Retention must
+ // not cancel that existing behavior when the actual results are unchanged.
+ await list.evaluate(el=>el.scrollTop=120);assert.ok(await list.evaluate(el=>el.scrollTop>0));
+ await p.keyboard.press("i");assert.equal(await list.evaluate(e=>e.scrollTop),0);
+ for(const char of ["c","t","i","o","n","a","l"])await p.keyboard.press(char);
+ await search.fill(prefix);assert.deepEqual(await projection(),initial);
+ // Unicode whitespace changes the input representation, not its result.
+ await search.fill("\u0085Fictional\u0085directory reader\u0085");assert.deepEqual(await projection(),initial);
+ assert.ok(await search.evaluate(e=>e===document.activeElement));
+ assert.equal(await p.evaluate(()=>fixture.calls.length),count);
+ assert.ok((await Promise.all(old.map(e=>e.evaluate(n=>n.isConnected)))).every(Boolean),"Equivalent filtered results must keep their exact current rows attached");
+ assert.ok(await oldPager.evaluate(e=>e.isConnected));
+ // A genuinely different query removes old rows, even when one result is
+ // a namesake. Current visible identity comes from the full roster.
+ await search.fill("reader-0");assert.deepEqual(await members.evaluateAll(es=>es.map(e=>e.dataset.anchor)),["member:reader-0"]);
+ assert.equal(await collision.getAttribute("aria-label"),collisionLabel);
+ const originalCollision=await collision.elementHandle();
+ await p.evaluate(async()=>{fixture.info.members[1].name="Fictional directory reader renamed";fixture.info.members[0].role="Current fictional reviewer";await home.refresh();});
+ assert.equal(await originalCollision.evaluate(e=>e.isConnected),false);
+ assert.equal(await collision.getAttribute("aria-label"),prefix+" shared");assert.equal(await collision.getAttribute("aria-description"),"Current fictional reviewer");
+ assert.ok(await search.evaluate(e=>e===document.activeElement));assert.equal(await p.evaluate(()=>fixture.calls.length),count+1);
+ await search.fill("no-current-result-zz");assert.equal(await members.count(),0);assert.equal(await taskRows.count(),0);
+ assert.equal(await list.locator(".ph-empty").textContent(),"No matches on this page.");assert.ok(await older.isVisible());
+ await search.fill(prefix);assert.equal(await members.count(),size);assert.equal(await taskRows.count(),2);
+ // A changed cursor must retire the exact old pagination control, even
+ // though the same query and every visible member/task still match.
+ const priorPager=await older.elementHandle();
+ await p.evaluate(async()=>{fixture.pages.first.before="next:key";await home.refresh();});
+ assert.equal(await priorPager.evaluate(e=>e.isConnected),false);
+ assert.deepEqual(await older.evaluate(e=>JSON.parse(e.dataset.pageKey)),["Older tasks",["next:key"]]);
+ assert.ok(await search.evaluate(e=>e===document.activeElement));assert.equal(await p.evaluate(()=>fixture.calls.length),count+2);
+ await older.press("Enter");await list.locator('[data-anchor="task:peer:203"]').waitFor();
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.slice(-1)),[{op:"channel-list",body:null,query:"&before=next%3Akey"}]);
+ assert.equal(await list.getByRole("button",{name:"Newer tasks",exact:true}).count(),1);
+ await search.fill("");assert.equal(await members.count(),size);assert.equal(await list.locator('[data-anchor="tasks"]').count(),1);
+ assert.equal(await taskRows.count(),0);assert.equal(await list.locator(".ph-pages").count(),0);assert.ok(await search.evaluate(e=>e===document.activeElement));
+ assert.equal(await p.evaluate(()=>fixture.calls.length),count+3);await noParticipantWrites(p);
+});

@@ -4,7 +4,7 @@ const {after,before,test}=require("node:test");
 const assert=require("node:assert/strict");
 const path=require("node:path");
 const {chromium}=require("playwright-core");
-const {headers}=require("../vercel.json");
+const {portalHeaders}=require("./support/portal_headers.cjs");
 const origin="https://apps.example.invalid";
 let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
@@ -20,7 +20,7 @@ const shot=async(p,name)=>{
   if(process.env.STUDIO_TEST_SHOTS)
     await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,name+".png")});
 };
-async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=true,paged=false,styleGate,summary,builtinsOnly=false,team=false,channelTitles=["Infrastructure"],useClock=true}={}){
+async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=true,paged=false,styleGate,summary,builtinsOnly=false,team=false,channelTitles=["Infrastructure"],useClock=true,rasterScreenshot=false}={}){
   const p=await browser.newPage({viewport:{width,height},hasTouch:width<600,offline:true,serviceWorkers:"block"});
   p.setDefaultTimeout(3500);
   const errors=[],assets=[],requests=[],writes=[],now=Math.floor(Date.now()/1000);
@@ -91,9 +91,8 @@ async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=tr
           if(styleGate==="blocked")return await route.abort();
           await styleGate;
         }
-        const rules=headers.filter(r=>new RegExp("^"+r.source+"$").test(u.pathname));
         return await route.fulfill({path:path.join(__dirname,"../portal",u.pathname==="/"?"index.html":u.pathname),
-          headers:Object.fromEntries(rules.flatMap(r=>r.headers.map(h=>[h.key,h.value])))});
+          headers:portalHeaders(u.pathname,{engine:browser.browserType().name(),rasterScreenshot})});
       }
       const op=u.searchParams.get("op"),member=u.searchParams.get("member"),root=Number(u.searchParams.get("root"));
       assert.equal(req.headers()["x-studio-request"],"1");
@@ -7083,4 +7082,102 @@ test("Apps picker mounted composition event ordering "+width+" "+order,async t=>
   await p.clock.fastForward(160);assert.equal(requests.length,before+1);
   await search.press("ArrowDown");assert.ok(await rows.first().evaluate(e=>e===document.activeElement));
   assert.equal(await draft.inputValue(),"Keep this draft.");assert.deepEqual(writes,[]);
+});
+
+// Full owner Apps catalog, not the already un-clamped quick attachment
+// picker. Two real source keys deliberately share all human-facing titles,
+// provider, enablement and description; no app is opened or invoked.
+const catalogSourceIds=["release-tracker-north-america-east-sandbox","release-tracker-north-america-east-production"];
+const catalogSourceSuffixes=["sandbox","production"];
+for(const width of [320,1180])for(const scale of [1,2,3])for(const dir of ["ltr","rtl"])
+test(`Full Apps catalog exact installation source paint ${width} ${scale} ${dir}`,async t=>{
+ const {p,state,app,requests,writes}=await mount(t,{width,height:640,useClock:false,rasterScreenshot:true});
+ const description="Review the current release checklist and compare the approved references before opening this installation. ".repeat(5).trim();
+ const items=catalogSourceIds.map(id=>({...app,id,name:"Release calendar",provider:"Dev Forge",description,pinned:false}));
+ state.hook=d=>d.action==="catalog"?{items,pins:[],next:null}:null;
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await button(p,"Find & apps").click();
+ const rows=p.locator(".ap-list .ap-row");await rows.nth(1).waitFor();assert.equal(await rows.count(),2);
+ if(scale!==1)await p.evaluate(scale=>{
+   const panel=document.querySelector(".ap-panel"),els=[panel,...panel.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
+   els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },scale);
+ const raster=async(label,visible)=>{
+   if(!visible.length)return [];
+   const originalColor=await label.evaluate(e=>[e.style.getPropertyValue("color"),e.style.getPropertyPriority("color")]);
+   const viewport=p.viewportSize(),x=Math.max(0,Math.floor(Math.min(...visible.map(g=>g.left)))),y=Math.max(0,Math.floor(Math.min(...visible.map(g=>g.top))));
+   const clip={x,y,width:Math.min(viewport.width,Math.ceil(Math.max(...visible.map(g=>g.right))))-x,height:Math.min(viewport.height,Math.ceil(Math.max(...visible.map(g=>g.bottom))))-y};
+   assert.ok(clip.width>0&&clip.height>0);
+   const shot=()=>p.screenshot({clip,scale:"css"});
+   const layout=()=>label.evaluate(e=>e.getBoundingClientRect().toJSON()),originalLayout=await layout();
+   let before,blank;
+   try{before=await shot();await label.evaluate(e=>e.style.setProperty("color","transparent","important"));blank=await shot();}
+   finally{await label.evaluate((e,[value,priority])=>value?e.style.setProperty("color",value,priority):e.style.removeProperty("color"),originalColor);}
+   assert.deepEqual(await layout(),originalLayout);
+   return p.evaluate(async ([bytes,glyphs,clip])=>{
+     const decode=async bytes=>{const im=await createImageBitmap(new Blob([new Uint8Array(bytes)],{type:"image/png"}));const c=new OffscreenCanvas(im.width,im.height),ctx=c.getContext("2d");ctx.drawImage(im,0,0);im.close();return {w:c.width,h:c.height,d:ctx.getImageData(0,0,c.width,c.height).data};};
+     const [a,b]=await Promise.all(bytes.map(decode));if(a.w!==b.w||a.h!==b.h)throw Error("Raster viewport changed");
+     return glyphs.map(g=>{let ink=0;for(let y=Math.max(0,Math.floor(g.top-clip.y));y<Math.min(a.h,Math.ceil(g.bottom-clip.y));y++)for(let x=Math.max(0,Math.floor(g.left-clip.x));x<Math.min(a.w,Math.ceil(g.right-clip.x));x++){const j=(y*a.w+x)*4;if(Math.max(...[0,1,2].map(k=>Math.abs(a.d[j+k]-b.d[j+k])))>16)ink++;}return {i:g.i,ink};});
+   },[[[...before],[...blank]],visible,clip]);
+ };
+ const records=[];
+ for(const [i,row] of (await rows.all()).entries()){
+   const id=catalogSourceIds[i],suffix=catalogSourceSuffixes[i],label=row.locator(".ap-copy small").first();
+   assert.equal(await row.locator(".ap-copy strong").textContent(),"Release calendar");
+   const exact="Dev Forge · "+id+" · Enabled for you",text=await label.textContent();assert.ok(text.includes(exact),text);
+   assert.match(await row.ariaSnapshot(),new RegExp(id));
+   await row.focus();await nextAction(p,true);await nextAction(p);
+   assert.ok(await row.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+   const sample=()=>label.evaluate((e,{suffix,exact})=>{
+     const row=e.closest(".ap-row"),pane=e.closest(".ap-scroll"),frame=pane.closest(".ap-panel"),r=e.getBoundingClientRect(),pr=pane.getBoundingClientRect(),fr=frame.getBoundingClientRect();
+     const clip={top:Math.max(0,pr.top+pane.clientTop,fr.top+frame.clientTop),bottom:Math.min(innerHeight,pr.top+pane.clientTop+pane.clientHeight,fr.top+frame.clientTop+frame.clientHeight),left:Math.max(0,pr.left+pane.clientLeft,fr.left+frame.clientLeft),right:Math.min(innerWidth,pr.left+pane.clientLeft+pane.clientWidth,fr.left+frame.clientLeft+frame.clientWidth)};
+     const n=e.firstChild,start=n.data.indexOf(exact),tail=n.data.indexOf(suffix);if(start<0||tail<0)throw Error("missing source metadata");
+     const glyphs=[];for(let i=start;i<start+exact.length;i++){if(/\s/.test(n.data[i]))continue;const q=new Range();q.setStart(n,i);q.setEnd(n,i+1);const g=q.getBoundingClientRect(),within=g.width>0&&g.height>0&&g.top>=r.top-.5&&g.bottom<=r.bottom+.5&&g.left>=r.left-.5&&g.right<=r.right+.5;
+       const hit=row.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)),visible=within&&g.top>=clip.top-.5&&g.bottom<=clip.bottom+.5&&g.left>=clip.left-.5&&g.right<=clip.right+.5&&hit;
+       glyphs.push({i,suffix:i>=tail&&i<tail+suffix.length,text:n.data[i],top:g.top,bottom:g.bottom,left:g.left,right:g.right,width:g.width,height:g.height,within,hit,visible});}
+     return {scroll:pane.scrollTop,max:pane.scrollHeight-pane.clientHeight,clip,rect:r.toJSON(),glyphs,focused:row===document.activeElement,clamp:getComputedStyle(e).webkitLineClamp,descriptionClamp:getComputedStyle(row.querySelector(".ap-copy small:last-child")).webkitLineClamp,overflow:pane.scrollWidth-pane.clientWidth};
+   },{suffix,exact});
+   const initial=await sample(),seen=new Set(),samples=[];let s=initial,prior=-1;
+   // Use the actual current glyph geometry to visit each reachable line in
+   // the native local reader. A clamped suffix never becomes reachable just
+   // because a Range still reports its unpainted layout rectangle.
+   for(let attempt=0;attempt<12;attempt++){
+     const visible=s.glyphs.filter(g=>g.visible&&!seen.has(g.i));
+     const ink=await raster(label,visible);
+     for(const g of ink)if(g.ink>0)seen.add(g.i);
+     samples.push({scroll:s.scroll,visible:visible.map(g=>g.i),ink});
+     const missing=s.glyphs.find(g=>g.within&&!seen.has(g.i)&&!g.visible);
+     if(!missing||seen.size===initial.glyphs.length)break;
+     const desired=Math.max(0,Math.min(s.max,Math.round(s.scroll+(missing.top+missing.bottom-s.clip.top-s.clip.bottom)/2)));
+     if(desired===s.scroll||desired===prior)break;prior=desired;
+     const pane=p.locator(".ap-scroll"),delta=desired-s.scroll;
+     const point=await pane.evaluate(e=>{const r=e.getBoundingClientRect(),x=(Math.max(0,r.left)+Math.min(innerWidth,r.right))/2,y=(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2;return {x,y,hit:e.contains(document.elementFromPoint(x,y))};});
+     assert.ok(point.hit,JSON.stringify(point));
+     await pane.evaluate(e=>{window.catalogSourceWheel={trusted:false,end:false,start:e.scrollTop};e.addEventListener("wheel",ev=>{if(ev.isTrusted)catalogSourceWheel.trusted=true;},{once:true,passive:true});e.addEventListener("scrollend",ev=>{if(ev.isTrusted&&ev.target===e&&catalogSourceWheel.trusted&&e.scrollTop!==catalogSourceWheel.start)catalogSourceWheel.end=true;},{once:true,passive:true});});
+     await p.mouse.move(point.x,point.y);await p.mouse.wheel(0,delta);
+     await p.waitForFunction(()=>catalogSourceWheel.trusted&&catalogSourceWheel.end);
+     s=await sample();assert.ok(s.focused);
+   }
+   // Independent negative paint check on the same physical first row. A
+   // fully hidden distinguishing tail cannot change any pixel of the
+   // visible metadata, even though its native accessible name differs.
+   let identicalPaint=null;
+   if(i===0&&initial.glyphs.filter(g=>g.suffix).every(g=>!g.within)){
+     const {rasterChange}=require("./support/static_raster.cjs");
+     const before=await p.screenshot({scale:"css"}),r=await sample();
+     assert.ok(r.rect.width>0&&r.rect.height>0);
+     let second;try{await label.evaluate((e,other)=>e.textContent=e.textContent.replace("sandbox",other),"production");const changed=await label.evaluate(e=>e.getBoundingClientRect().toJSON());assert.deepEqual(changed,r.rect);second=await p.screenshot({scale:"css"});}
+     finally{await label.evaluate((e,original)=>e.textContent=original,text);}
+     assert.deepEqual(await sample(),r);
+     const c={left:Math.ceil(Math.max(r.clip.left,r.rect.left)),right:Math.floor(Math.min(r.clip.right,r.rect.right)),top:Math.ceil(Math.max(r.clip.top,r.rect.top)),bottom:Math.floor(Math.min(r.clip.bottom,r.rect.bottom))};
+     if(c.right>c.left&&c.bottom>c.top)identicalPaint=(await rasterChange(p,before,second,c)).insideChanged===0;
+   }
+   const desc=row.locator(".ap-copy small:last-child");
+   assert.ok((await desc.textContent()).includes(description));
+   const descriptionClipped=await desc.evaluate(e=>e.scrollHeight>e.clientHeight);
+   records.push({id,suffix,exact,initial,descriptionClipped,seen:[...seen],suffixSeen:initial.glyphs.filter(g=>g.suffix&&seen.has(g.i)).length,samples,identicalPaint,descriptionClamp:s.descriptionClamp,overflow:s.overflow});
+ }
+ console.log("CATALOG_EXACT_SOURCE",JSON.stringify({width,scale,dir,records}));
+ for(const r of records){assert.ok(r.initial.glyphs.length===[...r.exact].filter(c=>!/\s/.test(c)).length&&r.initial.glyphs.every(g=>g.width>0&&g.height>0));assert.equal(r.suffixSeen,r.suffix.length,"Exact installation suffix must be fully readable and painted");assert.equal(r.seen.length,r.initial.glyphs.length,"Full source and enabled status must be readable and painted");assert.ok(r.overflow<=1);assert.equal(r.descriptionClamp,"3");assert.ok(r.descriptionClipped,"The long description stays a bounded preview");}
+ assert.ok(requests.length&&requests.every(d=>d.action==="catalog"));assert.deepEqual(writes,[]);
 });

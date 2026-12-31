@@ -2781,3 +2781,69 @@ for(const dir of ["ltr","rtl"])for(const mode of ["same","changed","newer"])for(
  assert.equal((await calls(p,"preview")).length,3);
  assert.deepEqual(await calls(p,"call"),[]);assert.deepEqual(await calls(p,"share"),[]);
 });
+
+for(const width of [320,1180])for(const mode of ["same page","later page","authored suffix"])test("App operation picker distinguishes clipped provider descriptions "+width+" "+mode,async t=>{
+ const p=await mount(t,width,760);
+ p.setDefaultTimeout(12000);
+ const prefix="Review the currently available information about this project and its supporting records. ".repeat(4);
+ await p.evaluate(({prefix,mode})=>{
+   const first={...fx.tool,name:"status_north",title:"Check current status",description:prefix+"Northern region only.",
+     inputSchema:{type:"object",properties:{scope:{type:"string",title:"Scope"}}}};
+   const second={...first,name:"status_south",description:prefix+"Southern region only."};
+   const ordinary={...first,name:"ordinary",title:"Ordinary view",description:"Read a separate result."};
+   const spoof={...first,name:"authored_spoof",title:"Check current status status_north",description:"Read a third independent result."};
+   const tools=mode==="authored suffix"?[first,second,ordinary,spoof]:[first,second,ordinary];
+   fx.hook=data=>{
+     if(data.action==="tools")return mode==="later page"?(data.cursor?{items:[second],next:null}:{items:[first,ordinary],next:1}):{items:tools,next:null};
+     if(data.action==="describe")return {item:tools.find(tool=>tool.name===data.tool&&tool.version===data.version)};
+   };
+   fx.open();
+ },{prefix,mode});
+ const panel=p.locator(".apps-host"),list=panel.locator(".ap-list"),rows=list.locator(".ap-row");
+ await list.locator('[data-return-key="ordinary"]').waitFor();
+ if(mode==="later page"){
+   const original=await list.locator('[data-return-key="status_north"]').elementHandle();
+   await byName(p,"Show more").press("Enter");await list.locator('[data-return-key="status_south"]').waitFor();
+   assert.ok(await original.evaluate(e=>e.isConnected));
+ }
+ const scale=width===320?2:3;
+ await list.evaluate((el,scale)=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ const records=[];
+ for(const [i,key] of ["status_north","status_south"].entries()){
+   const row=list.locator('[data-return-key="'+key+'"]');await row.scrollIntoViewIfNeeded();
+   const marker=row.locator(".ap-operation-key");if(await marker.count())await marker.scrollIntoViewIfNeeded();
+   const current=await row.evaluate((el,i)=>{
+     const desc=el.querySelector(".ap-copy small"),n=desc.firstChild,clip=desc.getBoundingClientRect(),
+       visible=[],suffix=[];
+     for(const m of n.data.matchAll(/\S+/gu)){
+       const r=new Range();r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);
+       const boxes=[...r.getClientRects()],paint=boxes.some(b=>b.width>0&&b.height>0&&b.top<clip.bottom&&b.bottom>clip.top&&b.left<clip.right&&b.right>clip.left&&desc.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)));
+       if(paint)visible.push(m[0]);
+       if(m.index>=n.data.indexOf(i===0?"Northern":"Southern"))suffix.push({word:m[0],paint});
+     }
+     const mark=el.querySelector(".ap-operation-key"),markerHit=mark&&(()=>{const n=mark.firstChild,r=mark.getBoundingClientRect(),glyphs=[];for(const m of n.data.matchAll(/\S/gu)){const q=new Range();q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const b=q.getBoundingClientRect();glyphs.push(b.width>0&&b.height>0&&b.left>=r.left-.5&&b.right<=r.right+.5&&b.top>=r.top-.5&&b.bottom<=r.bottom+.5&&mark.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)));}return glyphs.length>0&&glyphs.every(Boolean);})();
+     return {title:el.querySelector(".ap-copy strong").textContent,visible,suffix,marker:mark?.textContent||null,markerHit,description:n.data};
+   },i);
+   await row.focus();await p.keyboard.press("Enter");await panel.getByLabel("Scope",{exact:true}).waitFor();
+   current.readerMarker=await panel.locator(".ap-form .ap-operation-key").count()?await panel.locator(".ap-form .ap-operation-key").textContent():null;
+   current.ax=await panel.locator(".ap-form").ariaSnapshot();
+   await byName(p,"Back").press("Enter");await row.waitFor();assert.ok(await row.evaluate(e=>e===document.activeElement));
+   await list.evaluate((el,scale)=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+   records.push(current);
+ }
+ console.log("APP_CLIPPED_OPERATION_IDENTITY",JSON.stringify({width,mode,records,reads:(await calls(p,"describe")).map(d=>d.tool)}));
+ assert.equal(records[0].title,records[1].title);
+ assert.deepEqual(records[0].visible,records[1].visible);
+ assert.ok(records.every(r=>r.visible.length>0&&r.suffix.length>0&&r.suffix.every(word=>!word.paint)));
+ assert.deepEqual((await calls(p,"describe")).map(d=>d.tool),["status_north","status_south"]);
+ assert.deepEqual(records.map(r=>r.marker),["status_north","status_south"]);
+ assert.ok(records.every(r=>r.markerHit&&r.readerMarker===r.marker&&r.ax.includes(r.marker)));
+ assert.equal(await list.locator('[data-return-key="ordinary"] .ap-operation-key').count(),0);
+ if(mode==="authored suffix"){
+   const row=list.locator('[data-return-key="authored_spoof"]');assert.equal(await row.locator(".ap-operation-key").textContent(),"authored_spoof");
+   await row.press("Enter");await panel.getByLabel("Scope",{exact:true}).waitFor();
+   assert.equal(await panel.locator(".ap-form .ap-operation-key").textContent(),"authored_spoof");
+   assert.deepEqual((await calls(p,"describe")).map(d=>d.tool),["status_north","status_south","authored_spoof"]);
+ }
+ for(const a of ["call","preferences","share","vote","acknowledge"])assert.deepEqual(await calls(p,a),[]);
+});

@@ -2888,6 +2888,7 @@ function prepareWork(){
   showProgress($("sync"),"Loading work…","Still loading…");
 }
 let workProjection,historyProjection;
+const historyRowMarks=new WeakMap();
 function drawBriefing(next){
   if(historyOpen()&&chatPage>1&&!next.threads.length&&!next.more_threads){
     changePage(chatPage-1);
@@ -2990,6 +2991,7 @@ function drawBriefing(next){
   const rows=presented.map(({row,identity,title})=>{
     const btn=node("button","lineitem"),copy=node("span","copy");
     btn.dataset.thread=row.thread;
+    historyRowMarks.set(btn,JSON.stringify([row,identity,title]));
     copy.append(node("strong","",title),node("small","",row.preview||"New conversation"));
     if(row.thread.startsWith("pair:"))copy.firstChild.prepend("↔ ");
     for(const kind of ["stale","concluded","archived"]){
@@ -3012,7 +3014,27 @@ function drawBriefing(next){
   // A retained local filter can reopen on an incomplete unfiltered page.
   // An empty slice cannot establish that no older matching chats exist.
   const pageScope=!filterRemote&&(next.more_threads||chatPage>1)?" on this page.":".";
-  $("conversations").replaceChildren(...(rows.length?rows:[node("p","empty",
+  const list=$("conversations"),previous=[...list.children];
+  let retained=false;
+  // A sibling's read must not interrupt a held current row or its native
+  // text selection. Keep only exact same-index rows of a passive projection.
+  // A retiring focused row keeps the existing replacement/reader handoff.
+  const at=previous.indexOf(focused),sameFocus=at<0||historyRowMarks.get(focused)===historyRowMarks.get(rows[at]);
+  if(prior&&keep&&sameFocus)for(const [i,row] of rows.entries()){
+    const old=previous[i];
+    if(!old||historyRowMarks.get(old)!==historyRowMarks.get(row))continue;
+    const stamp=old.lastElementChild,age=row.lastElementChild.textContent;
+    if(stamp.textContent!==age)stamp.textContent=age;
+    rows[i]=old;retained=true;
+  }
+  if(retained){
+    for(const [i,row] of rows.entries()){
+      const old=previous[i];
+      if(old===row)continue;
+      if(old)old.replaceWith(row);else list.append(row);
+    }
+    while(list.children.length>rows.length)list.lastElementChild.remove();
+  }else list.replaceChildren(...(rows.length?rows:[node("p","empty",
     ({archived:"No archived channels.",stale:"No stale channels.",dm:"No direct conversations"+pageScope,
       group:"No channel conversations"+pageScope,pair:"No conversations between agents"+pageScope})[chatKind]||"Team chats will appear here.")]));
   $("chat-back").hidden=chatPage===1;
@@ -3022,9 +3044,9 @@ function drawBriefing(next){
   const retiredPager=prior&&keep&&focused===$("chat-more")&&focused.hidden;
   if(hiddenFocus||retiredPager)
     restoreHistoryFocus(retiredPager&&rows.at(-1)||$("chat-filter").querySelector('[aria-pressed="true"]'));
-  if(keep&&document.activeElement===document.body){
+  if(keep&&(document.activeElement===document.body||retained&&rows.includes(focused)&&document.activeElement===focused)){
     const current=focused.isConnected?focused:rows.find(b=>b.dataset.thread===focused.dataset.thread);
-    current?.focus({preventScroll:true});
+    if(current&&document.activeElement!==current)current.focus({preventScroll:true});
     if(current&&top>=0&&top<innerHeight)dialog.scrollTop+=current.getBoundingClientRect().top-top;
     // A surviving focused row can grow after an otherwise stationary read.
     // Preserve a deliberately clipped row, but reveal one previously visible.

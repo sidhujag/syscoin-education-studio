@@ -95,8 +95,9 @@ def choose(agent, capacity):
         # still have a later objective-specific choice.
         payers = {r[0] for r in db.execute(
             "SELECT DISTINCT payer FROM agent_model_grants WHERE actor=?", (agent.actor,))}
-        for row in db.execute("""SELECT * FROM goals WHERE state='ready' AND phase='answer'
-                                 AND step=0 AND deadline<=? ORDER BY rowid""", (now,)):
+        free = agent_store._unreserved(db)
+        for row in db.execute(f"""SELECT * FROM goals WHERE state='ready' AND phase='answer'
+                                 AND step=0 AND deadline<=? {free} ORDER BY rowid""", (now,)):
             option = _offer(db, agent, row)
             if not option:
                 if row["id"] == first["id"]:

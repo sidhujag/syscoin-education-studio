@@ -143,7 +143,9 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
       restore=()=>{pane.scrollTop=top;};
     }
     showList=value;hidden=!value;
-    layout();draw();
+    // The action opening Tasks owns its read. Toggling the phone list
+    // must not also resume the task being replaced.
+    layout(false);draw();
     if((log.clientHeight||pane.clientHeight)&&restore){restore();restore=null;}
     if(value)focusList(keyboard);
     else if(thread()){

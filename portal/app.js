@@ -4070,7 +4070,7 @@ async function readChat(user,signal){
       shownSequence=seq;
       if(!thread)staleMember();
       acceptChannelRead(room,seq,null);
-      chatUnavailable();
+      chatUnavailable();tools.conversationFailed();
     }
     throw error;
   }

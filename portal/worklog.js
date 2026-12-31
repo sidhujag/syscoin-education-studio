@@ -426,6 +426,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     const at=page.message?page.anchor:focused===taskList?{action:"back"}:
       root.contains(focused)&&focused.matches(".task-card,.task-conversation,[data-work-control]")?anchor(focused):null;
     const saved={member,page:page.message?page.parent:page,at,query:taskQuery.value};
+    if(focused===taskQuery)saved.caret=[taskQuery.selectionStart,taskQuery.selectionEnd,taskQuery.selectionDirection];
     reset();suspended=saved;
   }
   function describeRecovery(note,...controls){
@@ -449,7 +450,15 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     const saved=suspended;
     member=saved.member;suspended=null;
     const read=load(saved.page,quiet,quiet?null:saved.at);
-    if(!saved.page.item)setSearch(saved.query);
+    if(!saved.page.item){
+      setSearch(saved.query);
+      // Resume only the interrupted field. A deliberate Retry or a new
+      // focus outside the reader owns the next keyboard action.
+      if(saved.caret&&!saved.retry&&!quiet&&document.hasFocus()&&document.activeElement===document.body&&taskQuery.getClientRects().length){
+        taskQuery.focus({preventScroll:true});
+        taskQuery.setSelectionRange(...saved.caret);
+      }
+    }
     return read;
   }
   const home=(who=member,search="")=>({filter:who,path:[],...(search?{search}:{})});
@@ -1183,6 +1192,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       return load(item?{item,parent:start,back}:start);
     },
     linking:()=>linking,
+    reading:()=>!!(page||suspended)&&!selection&&!linking,
+    suspended:()=>!!suspended,
     contactFocus(){
       const b=document.activeElement;
       if(!contact||!root.contains(b))return;
@@ -2133,11 +2144,22 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
   }
   function hide(temporary=false){
     clearStanding();
-    clearTimeout(expires);board.reset();opening=null;
+    clearTimeout(expires);opening=null;
+    if(temporary&&$("rail-board").hasChildNodes()){
+      // Keep the destination, not the task contents. A visible board
+      // resumes through its usual refresh after access is checked.
+      board.suspend();
+      $("rail-board").replaceChildren(node("p","task-caption","Checking task access…"));
+    }else board.reset();
     directory.open=false;directory.hidden=true;all.reset();
     if(panel==="discussion")discussion.suspend(temporary);
     if(threadTask)work.suspend();
-    else if(panel==="shared"||panel==="work")setPanel("");
+    else if(temporary&&panel==="work"&&work.reading()){
+      // Resume a reader after the same conversation is checked. A link
+      // picker or in-flight change still closes on hide.
+      work.suspend();
+      targets.work.replaceChildren(node("p","task-caption","Checking task access…"));
+    }else if(panel==="shared"||panel==="work")setPanel("");
   }
   let opening;
   directory.ontoggle=()=>{
@@ -2173,6 +2195,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     },
     closeKnowledge(){if(panel==="knowledge")setPanel("");},
     workContactFocus:all.contactFocus,restoreWorkContact:all.restoreContact,watchWorkContacts:all.watchContacts,
+    conversationFailed(){if(!threadTask&&work.suspended())work.offline();},
     reset,begin,decoratePosts,updateSide,hide,openTask,hasDraft:discussion.hasDraft,busy:discussion.busy,uncertain:discussion.uncertain,
     tasks(item=""){setPanel("work",item,null,item?person:"");},
     board(restart){

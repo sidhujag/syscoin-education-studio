@@ -21709,6 +21709,75 @@ test("Chats history · eligibility withdrawal removes the prior list",async t=>{
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const selected of [false,true])for(const moved of [false,true])
+test("Chats · task search selection on return "+width+" selected="+selected+" moved="+moved,async t=>{
+  const {p,start,handlers,channel,rail,posts}=await chatDesk(t,width);
+  const read=handlers.worklog,queries=[];
+  handlers.worklog=(...args)=>{queries.push(args[3].get("search"));return read(...args);};
+  await pauseBeforeOpen(p,1);await start();
+  if(selected){await p.click(channel);await p.waitForSelector("#messages [data-message='44']");await rail();}
+  await p.click("#rail-tasks");
+  const root=p.locator(selected?"#side-work":"#rail-board"),card=root.locator(".task-card");
+  const field=root.getByRole("searchbox",{name:"Search tasks by title or ID",exact:true});
+  const later=p.locator(selected?"#side-close":width<860?"#rail-back":"#rail-search");
+  await card.waitFor();await field.fill("unsubmitted text");await field.evaluate(el=>el.setSelectionRange(3,9,"backward"));
+  await hideEditTab(p,true);assert.equal(await card.count(),0);
+  if(moved)await later.focus();
+  await hideEditTab(p,false);await card.waitFor();
+  assert.equal(await field.inputValue(),"unsubmitted text");
+  if(moved)assert.ok(await later.evaluate(el=>document.activeElement===el));
+  else assert.deepEqual(await field.evaluate(el=>[document.activeElement===el,el.selectionStart,el.selectionEnd,el.selectionDirection]),
+    [true,3,9,"backward"]);
+  assert.deepEqual(queries,[null,null]);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const interrupted of [false,true])
+test("Chats · conversation Tasks resume after checking access at "+width+" interrupted="+interrupted,async t=>{
+  const {p,start,handlers,channel,aster,rail,posts}=await chatDesk(t,width);
+  const work=handlers.worklog,conversation=handlers.conversation,reads=[];
+  let unavailable=false;
+  handlers.conversation=(...args)=>unavailable?{status:503,error:"Conversation unavailable"}:conversation(...args);
+  handlers.worklog=(...args)=>{
+    const key=args[3].get("item"),result=work(...args);
+    if(!key)return result;
+    reads.push(key);
+    return {...result,card:{...result.card,title:"Fresh task read "+reads.length}};
+  };
+  await pauseBeforeOpen(p,1);await start();await p.click(channel);
+  await p.waitForSelector("#messages [data-message='44']");
+  const note="Keep this unsent channel draft";
+  await p.fill("#draft",note);
+  await rail();await p.click(aster);await p.waitForSelector("#messages [data-message='78']");
+  await rail();await p.click(channel);await p.waitForFunction(note=>document.getElementById("draft").value===note,note);
+  await rail();await p.click("#rail-tasks");await p.click("#side-work .task-card[data-key='peer:31']");
+  const panel=p.locator("#side-work");
+  await panel.getByText("Fresh task read 1",{exact:true}).waitFor();
+  await hideEditTab(p,true);
+  assert.equal(await panel.locator(".task-title").count(),0);
+  assert.deepEqual(reads,["peer:31"]);
+  unavailable=interrupted;await hideEditTab(p,false);
+  if(interrupted){
+    const retry=panel.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();
+    assert.deepEqual(reads,["peer:31"]);
+    unavailable=false;await retry.press("Enter");
+  }
+  await panel.getByText("Fresh task read 2",{exact:true}).waitFor();
+  assert.deepEqual(reads,["peer:31","peer:31"]);
+  await p.click("#side-close");assert.equal(await p.inputValue("#draft"),note);
+  assert.deepEqual(posts,[]);
+});
+
+test("Chats · hiding Link to task retires the picker without linking",async t=>{
+  const {p,start,channel,posts}=await chatDesk(t,1180);
+  await pauseBeforeOpen(p,1);await start();await p.click(channel);
+  await p.waitForSelector("#messages [data-message='44']");
+  await chooseMessageAction(p,44,"Link to task…");await p.waitForSelector("#side-work .task-choose");
+  await hideEditTab(p,true);await hideEditTab(p,false);
+  assert.equal(await p.getAttribute("#open-work","aria-expanded"),"false");
+  assert.equal(await p.locator("#side-work .task-choose").count(),0);
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Chats starts with conversations, Tasks is explicit at "+width,async t=>{
   const {p,start,reads,posts}=await chatDesk(t,width);
   await start();
@@ -21721,6 +21790,61 @@ for(const width of [320,1180])test("Chats starts with conversations, Tasks is ex
   assert.ok(!await p.locator("#rail-tasks").evaluate(el=>el.classList.contains("current")));
   await p.click("#rail-tasks");await p.waitForSelector("#rail-board .task-card");
   assert.equal(await p.textContent("#rail-board-title"),"Tasks");
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [390,1180])test("Chats · active task survives a temporary tab switch at "+width,async t=>{
+  const {p,start,handlers,posts}=await chatDesk(t,width);
+  const reads=[],work=handlers.worklog;
+  handlers.worklog=(...args)=>{
+    const key=args[3].get("item");
+    if(key)reads.push(key);
+    return work(...args);
+  };
+  const hide=value=>p.evaluate(hidden=>{
+    Object.defineProperty(document,"hidden",{value:hidden,configurable:true});
+    document.dispatchEvent(new Event("visibilitychange"));
+  },value);
+  await pauseBeforeOpen(p,1);await start();
+  await p.click("#rail-tasks");await p.click("#rail-board .task-card");
+  await p.waitForSelector("#rail-board .task-title");
+  await hide(true);assert.equal(await p.locator("#rail-board .task-title").count(),0);
+  assert.deepEqual(reads,["peer:31"]);
+  await hide(false);await p.waitForSelector("#rail-board .task-title");
+  assert.deepEqual(reads,["peer:31","peer:31"]);
+  assert.equal(await p.innerText("#rail-board-title"),"Tasks");
+  if(width<860)await p.click("#rail-back");
+  assert.equal(await p.getAttribute("#rail-tasks","aria-current"),"true");
+  assert.equal(await p.getAttribute("#rail-inbox","aria-current"),null);
+  assert.deepEqual(posts,[]);
+});
+
+for(const next of ["All tasks","room","rotate"])test("Chats · suspended task behind the phone list yields to "+next,async t=>{
+  const {p,start,channel,posts}=await chatDesk(t,390);
+  await pauseBeforeOpen(p,1);await start();
+  await p.click("#rail-tasks");await p.click("#rail-board .task-card");
+  await p.waitForSelector("#rail-board .task-title");await p.click("#rail-back");
+  await hideEditTab(p,true);
+  // Count starts, including a fetch aborted before it reaches the route fixture.
+  await p.evaluate(()=>{
+    const read=window.fetch.bind(window);
+    window.taskStarts=[];
+    window.fetch=(url,options)=>{
+      const q=new URL(url,location.href).searchParams;
+      if(q.get("op")==="worklog")window.taskStarts.push(q.get("item"));
+      return read(url,options);
+    };
+  });
+  await hideEditTab(p,false);
+  if(next==="All tasks"){
+    await p.click("#rail-tasks");await p.waitForSelector("#rail-board .task-card");
+  }else if(next==="room"){
+    await p.click(channel);await p.waitForSelector("#messages [data-message='44']");
+  }else{
+    await p.setViewportSize({width:1180,height:640});await p.waitForSelector("#rail-board .task-title");
+    assert.equal(await p.getAttribute("#rail-tasks","aria-current"),"true");
+  }
+  assert.deepEqual(await p.evaluate(()=>window.taskStarts),next==="All tasks"?[null]:next==="room"?[]:["peer:31"]);
   assert.deepEqual(posts,[]);
 });
 

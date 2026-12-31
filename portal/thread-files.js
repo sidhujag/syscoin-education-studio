@@ -140,6 +140,13 @@ export function threadFiles({root,api,name,jump}){
     entryTab=shell.isConnected&&event.isTrusted&&event.key==="Tab"&&!event.altKey&&!event.ctrlKey&&!event.metaKey?
       {event,scroll:root.scrollTop,moved:false}:null;
   },true);
+  root.addEventListener("focusin",event=>{
+    // A later focus change during the same keypress ends the visit.
+    if(entryTab)entryTab.control=entryTab.control===undefined?event.target:null;
+  });
+  const tabbedEntry=(start,control)=>start&&start.control===control&&start.event.target!==control&&
+    !start.event.defaultPrevented&&entryControl(control)&&control.matches(":focus-visible")&&
+    !entryMotion.snapshot()&&(!start.wheel||start.wheel.defaultPrevented);
   function clearEntryVisit(){entryVisit=null;}
   root.addEventListener("focusout",clearEntryVisit);
   root.addEventListener("scroll",()=>{
@@ -148,10 +155,18 @@ export function threadFiles({root,api,name,jump}){
   },{passive:true});
   root.addEventListener("keyup",event=>{
     const control=document.activeElement,start=entryTab;entryTab=null;
-    if(!event.isTrusted||event.key!=="Tab"||!start||start.event.defaultPrevented||start.event.target===control||
-       !entryControl(control)||!control.matches(":focus-visible"))return;
+    if(!event.isTrusted||event.key!=="Tab"||!start)return;
+    // A poll can retire a partially visible result while Tab is down.
+    // Only its unchanged, still-focused replacement owns the release.
+    if(readerFocus?.release===start&&control===panel){readerFocus.reveal=true;return;}
+    if(entryVisit?.release===start){
+      const visit=entryVisit;clearEntryVisit();
+      if(visit.control===control&&visit.scroll===root.scrollTop&&control.matches(":focus-visible")&&!fullyVisible(control))
+        control.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+      return;
+    }
+    if(!tabbedEntry(start,control))return;
     clearEntryVisit();
-    if(entryMotion.snapshot()||start.wheel&&!start.wheel.defaultPrevented)return;
     if(fullyVisible(control)||!elementPlacement(control)?.visible)return;
     // Native Tab can focus a partial entry before its default scroll.
     // Finish only that unchanged keyboard placement.
@@ -161,7 +176,7 @@ export function threadFiles({root,api,name,jump}){
     }
     entryVisit={control,scroll:root.scrollTop};
   });
-  const currentEntryVisit=control=>entryVisit?.control===control&&entryVisit.scroll===root.scrollTop&&
+  const currentEntryVisit=control=>entryVisit?.control===control&&!entryVisit.release&&entryVisit.scroll===root.scrollTop&&
     !entryMotion.focused()&&elementPlacement(control)?.visible;
   // A resize can hide a focused page button without the reader moving.
   // Follow it only for this focus lifetime, using the same scroll and
@@ -200,6 +215,7 @@ export function threadFiles({root,api,name,jump}){
         const next=panePosition();
         if(next.viewport!==parked.viewport)rememberPanePosition(parked,next);
       }};
+    if(!parked.reveal&&tabbedEntry(entryTab,control)&&elementPlacement(control)?.visible)parked.release=entryTab;
     panel.tabIndex=-1;panel.focus({preventScroll:true});
     if(document.activeElement!==panel){clearReaderFocus();return;}
     readerFocus=parked;panel.addEventListener("blur",parked.moved);
@@ -296,15 +312,19 @@ export function threadFiles({root,api,name,jump}){
     // fit the visible viewport and any ancestors that clip the shelf.
     if(parked.reveal&&(!fullyVisible(target)||pagerControl(target)&&!elementPlacement(target)?.full)){
       target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
-      if(!pagerControl(control)||!pagerControl(target)||document.activeElement!==target)return;
+      if(!pagerControl(target)||document.activeElement!==target)return;
       // Nearest can round a fitting button past the pane or a clipping ancestor.
       const placement=elementPlacement(target);
       if(!placement)return;
       const {rect:r,clip:{top,bottom}}=placement;
       const delta=r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
       if(r.height<=bottom-top&&delta&&Math.abs(delta)<=1)root.scrollTop+=delta;
-      samplePager();
+      // Keep our own landing as the origin for an oversized Retry.
+      // Only a subsequent reader move should abandon the next reveal.
+      if(placement.visible)pagerView=pagerPosition(target);
     }else if(!parked.reveal&&!parked.readerMoved&&!parked.anchored&&root.scrollTop!==parked.scroll)root.scrollTop=parked.scroll;
+    if(parked.release&&parked.release===entryTab&&!parked.readerMoved&&document.activeElement===target)
+      entryVisit={control:target,scroll:root.scrollTop,release:entryTab};
   }
   function dispose(){
     scope?.abort();scope=null;busy=again=false;

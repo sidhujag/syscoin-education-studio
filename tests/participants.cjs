@@ -7447,3 +7447,45 @@ test("Participant latest read · terminal post focus "+width+" "+mode,async t=>{
  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null,c.query])),[["channel-list",null,""],["channel-read",null,"&member=group:1"]]);
  await noParticipantWrites(p);
 });
+
+for(const width of [320,1180])for(const mode of ["author","reply","parked","newer"])
+test("Participant current message keyboard stop during terminal channel read · "+width+" "+mode,async t=>{
+ const p=await mount(t,width,"UTC",{height:480,mouse:true}),main=p.locator(".ph-main"),feed=main.locator(".ph-feed"),note=main.locator(".ph-chat > .ph-notice");
+ const draft=main.locator("textarea");await draft.fill("Keep this channel draft until authority is checked");
+ const action=feed.locator('[data-message="40"] '+(mode==="author"?".ph-author":".ph-reply"));
+ const geometry=loc=>loc.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect(),g=elementPlacement(e);return {focused:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:g?.full,visible:g?.visible,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),outer:scrollY,inner:e.closest(".ph-feed")?.scrollTop};});
+ await action.focus();await action.scrollIntoViewIfNeeded();const initial=await geometry(action);
+ assert.ok(initial.focused&&initial.keyboard&&initial.full&&initial.hit,JSON.stringify(initial));
+ const old=await action.elementHandle();let parked;
+ if(mode==="parked"){
+   await feed.evaluate(e=>{window.terminalWheel=[];window.terminalEnd=[];e.addEventListener("wheel",ev=>terminalWheel.push([ev.isTrusted,ev.deltaY]),{capture:true,passive:true});e.addEventListener("scrollend",ev=>terminalEnd.push([ev.isTrusted,e.scrollTop]));});
+   const box=await feed.boundingBox();await p.mouse.move(box.x+box.width/2,box.y+Math.min(box.height/2,100));await p.mouse.wheel(0,-760);
+   await p.waitForFunction(()=>terminalEnd.some(([trusted,y])=>trusted&&y>=0)&&terminalWheel.some(([trusted,d])=>trusted&&d===-760));
+   parked=await geometry(action);assert.ok(parked.focused&&parked.keyboard&&!parked.visible&&parked.inner<initial.inner,JSON.stringify(parked));
+ }
+ await p.evaluate(()=>{fixture.calls.length=0;fixture.wait=true;fixture.release=null;fixture.add(1,43,"kai","A new current message.");fixture.pendingTerminal=home.refresh();});
+ await p.waitForFunction(()=>typeof fixture.release==="function");
+ assert.ok(await old.evaluate(e=>e.isConnected&&e===document.activeElement));
+ let search;
+ if(mode==="newer"){
+   await menu(p,width);search=p.getByRole("searchbox");await search.fill("Release");await search.evaluate(e=>e.setSelectionRange(1,5,"backward"));
+   assert.ok((await geometry(search)).focused);
+ }
+ // The list was authorized when captured; the human's grant to room 1 is
+ // withdrawn before the separate read. Room 2 preserves the same session.
+ await p.evaluate(async()=>{
+   fixture.info.channels.splice(0,1);fixture.channelError=403;
+   fixture.release();await fixture.pendingTerminal;
+ });
+ await note.getByText("This conversation is no longer available.",{exact:true}).waitFor({state:mode==="newer"&&width===320?"attached":"visible"});
+   assert.ok(await draft.isHidden());assert.equal(await feed.locator("[data-message]").count(),0);assert.ok(!await old.evaluate(e=>e.isConnected));
+   const active=await p.evaluate(()=>({tag:document.activeElement.tagName,label:document.activeElement.getAttribute("aria-label"),text:document.activeElement===document.body?"":document.activeElement.textContent}));
+   console.log("PARTICIPANT_READ_RETIRE",JSON.stringify({width,mode,initial,parked,active}));
+   if(mode==="newer")assert.deepEqual(await search.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection,e===document.activeElement]),["Release",1,5,"backward",true]);
+   else{
+     assert.equal(active.label,"Channel messages");assert.ok(await feed.evaluate(e=>e===document.activeElement));
+     if(mode!=="parked"){const status=await geometry(note);assert.ok(status.full&&status.hit,JSON.stringify(status));}
+     await p.keyboard.press("Enter");assert.ok(await feed.evaluate(e=>e===document.activeElement));
+   }
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null,c.query])),[["channel-list",null,""],["channel-read",null,"&member=group:1"]]);await noParticipantWrites(p);
+});

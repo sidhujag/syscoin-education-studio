@@ -68938,6 +68938,69 @@ test("Knowledge oversized result held Tab preserves reader intent "+mode+" "+wid
  assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);
 });
 
+for(const [where,width] of [["Inbox",320],["Inbox",1180],["Overview",1180]])
+for(const replace of [false,true])
+test("Direct message held Space across a same-name sibling read · "+[where,width,replace?"new head":"same head"].join(" "),async t=>{
+ const overview=where==="Overview";
+ const {p,open,start,handlers,reads,posts}=overview?await chatDesk(t,width):await inboxFixture(t,width);
+ const first={thread:"dm:former-1",id:22,sender:"former-1",count:1,kind:"dm"};
+ const peer={thread:"dm:former-2",id:21,sender:"former-2",count:1,kind:"dm"};
+ const other={thread:"dm:eng",id:20,sender:"eng",count:1,kind:"dm"};
+ let latest=[first,peer,other];
+ handlers.inbox=()=>({unread:latest.reduce((n,row)=>n+row.count,0),latest});
+ const opened=[];
+ handlers.conversation=thread=>{
+   opened.push(thread);
+   return {thread,items:[17,22].map(id=>({id,member_id:"former-1",body:"Fictional note "+id,created_at:now-22+id}))};
+ };
+ handlers.seen=body=>body;
+ if(overview)await start();else await open("/#activity");
+ await pauseAfterSetup(p);
+ if(!overview)await p.locator("#open-inbox").press("Enter");
+ const selector=overview?"#rail-summary button[data-inbox]":"#inbox-items button[data-thread]";
+ const rows=p.locator(selector),target=rows.first();
+ await rows.nth(2).waitFor();
+ const labels=()=>rows.evaluateAll(es=>es.map(e=>[e.dataset.thread||e.dataset.inbox,e.querySelector("strong").textContent,e.querySelector(".copy small").textContent]));
+ const before=await labels();
+ assert.deepEqual(before.map(x=>x.slice(0,2)),[[first.thread,"Former member"],[peer.thread,"Former member"],[other.thread,"Sam"]]);
+ const original=await target.elementHandle();
+ await target.focus();
+ assert.ok(await original.evaluate(e=>e===document.activeElement));
+ await p.evaluate(selector=>{
+   window.heldDirectClicks=[];
+   document.addEventListener("click",event=>{
+     const row=event.target.closest(selector);
+     if(event.isTrusted&&row)heldDirectClicks.push(row.dataset.thread||row.dataset.inbox);
+   },true);
+ },selector);
+ await p.keyboard.down("Space");
+ // Another tab has read just the older, identically named conversation.
+ // A new head for the pressed conversation must still cancel the press.
+ latest=[replace?{...first,id:23,count:2}:first,other];
+ const accepted=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+ await p.clock.fastForward(5200);await (await accepted).finished();
+ await rows.nth(2).waitFor({state:"detached"});
+ const after=await labels(),held=await original.evaluate(e=>({attached:e.isConnected,focused:e===document.activeElement}));
+ assert.deepEqual(after.map(x=>x[0]),[first.thread,other.thread]);
+ assert.deepEqual(await p.evaluate(()=>heldDirectClicks),[]);
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+ await p.keyboard.up("Space");await p.clock.runFor(32);
+ const clicks=await p.evaluate(()=>heldDirectClicks);
+ console.log("DIRECT_HELD_SIBLING",JSON.stringify({where,width,replace,before,after,held,clicks}));
+ assert.deepEqual(clicks,replace?[]:[first.thread]);
+ assert.deepEqual(held,{attached:!replace,focused:!replace});
+ if(!replace){
+   await p.locator('#messages article[data-message="22"]:focus').waitFor();
+   await p.locator('#open-inbox[aria-label="Inbox, 1 unread"]').waitFor({state:"attached"});
+ }
+ assert.deepEqual(opened,replace?[]:[first.thread]);
+ assert.deepEqual(posts,replace?[]:[{op:"seen",body:{thread:first.thread,through:first.id}}]);
+ assert.ok(!reads.includes("messages"));
+ const plain="Direct message",suffix=overview?" · 1 unread":"";
+ assert.deepEqual(before.map(x=>x[2]),[plain+" · Message #22"+suffix,plain+" · Message #21"+suffix,plain+suffix]);
+ assert.deepEqual(after.map(x=>x[2]),[plain+(overview&&replace?" · 2 unread":suffix),plain+suffix]);
+});
+
 for(const width of [320,1180])for(const driver of ["Space","pointer"])
 for(const mode of ["stationary","sibling count","same head count","new head","removed","newer focus","no inbox"])
 test("Inbox held exact current head · "+[width,driver,mode].join(" "),async t=>{

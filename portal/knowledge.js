@@ -367,10 +367,39 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     draft.scrollTop=draft.scrollHeight;
   }
   async function copy(item,feedback){
+    const value=reference(item);
+    let manual=feedback.querySelector(".kb-copy-reference");
+    const same=manual?.value===value;
+    const receipt=document.createTextNode(same?feedback.firstChild.textContent:"");
+    if(same)feedback.firstChild.replaceWith(receipt);
+    else{manual=null;feedback.replaceChildren(receipt);}
+    // Inline actions reuse this status. A newer read or action owns its
+    // children, not an older clipboard result. Keep a newer manual selection.
+    const current=()=>valid()&&feedback.isConnected&&feedback.firstChild===receipt;
     try{
-      await navigator.clipboard.writeText(reference(item));
-      feedback.textContent="Reference copied.";
-    }catch{feedback.textContent="Select and copy this reference — "+reference(item);}
+      await navigator.clipboard.writeText(value);
+      if(!current())return;
+      receipt.data="Reference copied.";
+      if(manual&&document.activeElement!==manual)manual.remove();
+    }catch{
+      if(!current())return;
+      receipt.data="Copy unavailable. Select the reference below and copy it manually. Press Enter to select all.";
+      if(!manual){
+        manual=node("textarea","kb-copy-reference");manual.readOnly=true;manual.rows=2;
+        manual.ariaLabel="Reference text";manual.dir="auto";manual.value=value;
+        // Reveal only a fresh keyboard focus, not the asynchronous copy result.
+        manual.addEventListener("focus",()=>{
+          if(manual.matches(":focus-visible")&&!elementPlacement(manual)?.full)
+            manual.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+        });
+        manual.addEventListener("keydown",event=>{
+          if(event.defaultPrevented||!event.isTrusted||event.isComposing||event.keyCode===229||event.altKey||
+            event.ctrlKey||event.metaKey||event.shiftKey||event.key!=="Enter")return;
+          event.preventDefault();event.currentTarget.select();
+        });
+        feedback.append(manual);
+      }
+    }
   }
   function draw(item,sourceVersion){
     const previous=displayed;

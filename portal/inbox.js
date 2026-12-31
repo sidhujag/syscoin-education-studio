@@ -102,11 +102,14 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const open=new Promise(resolve=>{releaseLock=resolve;});
     navigator.locks.request("studio-reading-"+key,{mode:"shared"},()=>open).catch(()=>{});
   }
-  function announce(rows){
-    if(!rows.length||!enabled())return;
+  function announce(){
+    if(!current.length||!enabled())return;
     const work=async()=>{
       const active=await navigator.locks?.query?.().catch(()=>null);
-      if(!owner()||!enabled())return;
+      if(!owner()||!enabled()||!current.length)return;
+      // A queued browser lock can outlive the unread projection that
+      // requested it. Only announce the latest accepted current heads.
+      const rows=current;
       const previous=Number(localStorage.getItem(mark)||0);
       if(rows[0].id<=previous)return;
       localStorage.setItem(mark,String(rows[0].id));
@@ -404,7 +407,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     current=inbox.latest.filter(r=>r.id>(reads.get(r.thread)||0));
     for(const [thread,alert] of alerts)if(!current.some(r=>r.thread===thread))alert.close();
     render(inbox.unread-inbox.latest.filter(r=>r.id<=(reads.get(r.thread)||0)).reduce((s,r)=>s+r.count,0));
-    if(ready)announce(current);
+    if(ready)announce();
     else if(enabled()){
       try{localStorage.setItem(mark,String(Math.max(current[0]?.id||0,Number(localStorage.getItem(mark)||0))));}catch{}
     }
@@ -435,18 +438,18 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     if(!owner()||dialog.open)return;
     const active=document.activeElement;
     railReturn=$("rail-priority").contains(active)?active:null;
-    workReturn=active===$("open-inbox");
+    workReturn=active===$("open-inbox")||active===$("work-attention-open");
     permissions();
     dialog.showModal();release();
   };
   function closeInbox(){
-    const opener=railReturn;railReturn=null;workReturn=false;
+    const opener=railReturn,work=workReturn;railReturn=null;workReturn=false;
     dialog.close();
     // Native return works while the launching decision shortcut survives.
     // If a refresh removed it during this dialog, return to Inbox itself.
-    const fallback=$("rail-inbox");
-    if(opener&&(!opener.isConnected||!opener.getClientRects().length)&&
-        (document.activeElement===document.body||dialog.contains(document.activeElement))&&owner()&&$("detail").open&&
+    const fallback=$(opener?"rail-inbox":"open-inbox");
+    if((opener?$("detail").open&&(!opener.isConnected||!opener.getClientRects().length):work)&&
+        (document.activeElement===document.body||dialog.contains(document.activeElement))&&owner()&&
         !fallback.disabled&&fallback.getClientRects().length){
       fallback.focus({preventScroll:true});
       if(document.activeElement===fallback&&!elementPlacement(fallback)?.full)
@@ -675,7 +678,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     dialog.close();list.replaceChildren();opener.hidden=true;
     stale(false);updateCounts(null);
     const heading=$("work-tools-heading");
-    if(owned&&heading.getClientRects().length&&[document.body,opener].includes(document.activeElement)){
+    if(owned&&heading.getClientRects().length&&[document.body,opener,$("work-attention-open")].includes(document.activeElement)){
       heading.tabIndex=-1;heading.focus({preventScroll:true});
       if(revealWork&&document.activeElement===heading&&!elementPlacement(heading)?.full)
         heading.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});

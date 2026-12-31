@@ -1,4 +1,4 @@
-import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines, line } from "./ui.js";
+import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, restoreRetiredLauncher, ownedReader, recipientList, recipientLines, line } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { communityPanel } from "./community.js";
 import { chatPanel, roleGuidance, messageSize, checkChannelButton, draftReader } from "./chat.js";
@@ -6,7 +6,7 @@ import { messageEdits, messageAt } from "./message-edits.js";
 import { inboxPanel } from "./inbox.js";
 import { memberInspection } from "./oversight.js";
 import { groups } from "./groups.js";
-import { drawWork, reconcileWorkContacts, expandedWork, refreshWorkTimes, visibleWorkRead, focusWorkRead, returnDecisionFocus, decisionWait, decisionPrompt, captureWorkPager } from "./work.js";
+import { drawWork, reconcileWorkContacts, expandedWork, refreshWorkTimes, visibleWorkRead, focusWorkRead, returnDecisionFocus, decisionWait, decisionPrompt, captureWorkPager, captureWorkAttention } from "./work.js";
 import { voicePanel } from "./voice.js";
 import { meetVideoSettings } from "./call-media.js";
 import { learningPanel } from "./learning.js";
@@ -1573,16 +1573,6 @@ function watchSharedScroll(){
   return watchReaderScroll({events:document,scrollEvents:window,focused:owned?sharingLauncher:viewerSharedControl,
     position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
 }
-// Another client can change the available entry to the same Settings
-// destination. Retire only the now-hidden exact launcher.
-function restoreSharingLauncher(previous,next,reveal){
-  if(previous&&!previous.getClientRects().length&&
-     [previous,document.body].includes(document.activeElement)&&next.getClientRects().length){
-    next.focus({preventScroll:true});
-    if(reveal&&document.activeElement===next&&!elementPlacement(next)?.full)
-      next.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
-  }
-}
 function viewerSharedFocus(scrollFocus){
   const focused=viewerSharedControl();if(!focused)return;
   const section=focused.closest("#timeline,#jobs"),scrolled=focused===scrollFocus;
@@ -1643,7 +1633,7 @@ function render(scrollFocus=null,updatedAt=""){
     if(keepPause&&document.activeElement===document.body&&pauseLink.getClientRects().length)
       pauseLink.focus({preventScroll:true});
   }
-  if(!keepWelcome)restoreSharingLauncher(sharingFocus,keepPause?goalLink:pauseLink,revealSharing);
+  if(!keepWelcome)restoreRetiredLauncher(sharingFocus,keepPause?goalLink:pauseLink,revealSharing);
   if($("working-label").textContent!=="Working now")text("working-label","Working now");
   const activeMembers=state.members.filter(workingNow);
   if($("working").textContent!==String(activeMembers.length))text("working",activeMembers.length);
@@ -1715,7 +1705,7 @@ function render(scrollFocus=null,updatedAt=""){
   }
   // The first coordinator may join in another client. The current goal
   // launcher is only available after the welcome and roster have changed.
-  if(keepWelcome)restoreSharingLauncher(sharingFocus,$("team-sharing"),revealSharing);
+  if(keepWelcome)restoreRetiredLauncher(sharingFocus,$("team-sharing"),revealSharing);
 }
 function waitForSettings(){
   delete $("settings").dataset.ready;
@@ -1771,7 +1761,17 @@ function drawSettings(next){
     $("sharing-title").focus({preventScroll:true});
     $("sharing-title").scrollIntoView({block:"start"});
   }
-  $("reauth").hidden=session.fresh_until*1000>Date.now();
+  const reauth=$("reauth"),renewed=session.fresh_until*1000>Date.now(),confirmation=reauth.querySelector("a");
+  const retiring=renewed&&!reauth.hidden&&document.activeElement===confirmation;
+  const reveal=retiring&&elementPlacement(confirmation)?.full;
+  reauth.hidden=renewed;
+  // Renewal in another client can retire the focused confirmation link.
+  // Hand off to the next neutral Settings heading without following a parked reader.
+  if(retiring){
+    const heading=$("collaboration").querySelector("h2");
+    heading.tabIndex=-1;
+    restoreRetiredLauncher(confirmation,heading,reveal);
+  }
   $("remote-chat").hidden=!!next.founder_pending||!coordinatorId();
   drawConnections(next);
   const offline=next.worker_online===false;
@@ -1953,6 +1953,9 @@ function requestHistory(fresh=false){
 function showConversation(row,fresh=false,cursor=null){
   returnHistory=null;
   const [kind,id]=row.thread.split(":");
+  // A pending People return belongs to this exact channel visit, not to
+  // another conversation chosen while its initial reader was still pending.
+  if(returnChannel!==row.thread)returnChannel=null;
   if(row.people&&kind==="group")returnChannel=row.thread;
   if(kind==="dm"&&roster.has(id)){inspect(id,cursor);return;}
   resetThread();thread=row.thread;selected=thread;version++;
@@ -2652,6 +2655,8 @@ function closeHistory(refocus=true){
     }else{
       const target=$("detail").open?$(conversation()&&$("chat-rail").hidden?"rail-toggle":"rail-history"):view==="activity"?$("work-history"):$("team-threads");
       target.focus({preventScroll:true});
+      if(document.activeElement===target&&!elementPlacement(target)?.full)
+        target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     }
   }
 }
@@ -2812,7 +2817,7 @@ function drawBriefing(next){
   const prior=briefing;
   briefing=next;
   if(view==="activity"){
-    const pagerHandoff=prior?captureWorkPager():null;
+    const pagerHandoff=prior?captureWorkPager():null,attentionHandoff=prior?captureWorkAttention():null;
     reconcileWorkContacts(id=>roster.has(id));
     const visible=cards.slice(0,maxWork);
     // Only the displayed Work cards and their current labels/actions can
@@ -2845,7 +2850,7 @@ function drawBriefing(next){
     $("show-more").hidden=maxWork>=cards.length&&!next.more_projects;
     const more=maxWork>=cards.length&&next.more_projects?"More projects":"Show more";
     if($("show-more").textContent!==more)text("show-more",more);
-    pagerHandoff?.();
+    pagerHandoff?.();attentionHandoff?.();
     if(revealProjects){
       revealProjects=false;
       const title=$("initiatives-title"),owner=projectRevealFocus;
@@ -2912,7 +2917,7 @@ function drawBriefing(next){
       if(!historyOpen())return;
       if(conversation()===row.thread){closeHistory();return;}
       const reason=switchReason();
-      if(reason){historyNotice(reason);return;}
+      if(reason){historyNotice(reason);$("history-notice").scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});return;}
       if(!canLeaveChat())return;
       closeHistory(false);
       showConversation(identity?{...row,identity}:row);returnHistory=row.thread;
@@ -3313,7 +3318,7 @@ function drawReports(id){
 }
 function inspect(id,cursor=null){
   const p=roster.get(id);if(!p)return;
-  returnHistory=null;
+  returnChannel=null;returnHistory=null;
   resetThread();
   selected=id; version++;pendingPost=null;messageCursor=cursor;$("pages").hidden=true;
   chat.begin({title:p.name,sub:rosterRole(p),person:true,owner:owner(),independent:p.independent});
@@ -3953,7 +3958,7 @@ function navigate(verified){
   const entry=history.state?.workDocument===workDocument?history.state:null;
   const outgoingFocus=target!==view&&$(view).contains(prior);
   if(target!=="activity")workIntent=false;
-  if(target!==view){portraits.close();closeTeamTask(false);}
+  if(target!==view){returnChannel=null;portraits.close();closeTeamTask(false);}
   if(channelsOnly()&&target!==view)closeChannels();
   version++;
   if(target!=="settings")clearSharing();

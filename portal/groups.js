@@ -1,4 +1,4 @@
-import { $, node, text, setMemberName, memberRole, projectMemberLabels, identitySuffixes, authoredDisplayName, line, memberMatcher, elementPlacement, watchReaderScroll, trimUnicodeWhitespace } from "./ui.js";
+import { $, node, text, setMemberName, memberRole, projectMemberLabels, identitySuffixes, authoredDisplayName, line, memberMatcher, elementPlacement, watchReaderScroll, trimUnicodeWhitespace, validateEmailLength } from "./ui.js";
 
 // Native maxlength counts UTF-16 units; the server counts trimmed codepoints.
 // Send the exact raw name; only the UI length/empty check uses server whitespace.
@@ -19,7 +19,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
   const controls=()=>Array.from($("group-form").querySelectorAll("input,button"));
   const editing=()=>panel&&!panel.hidden;
   const expired=()=>!(session?.()?.fresh_until*1000>Date.now());
-  function resetPeople(){panel.reset();boundedName(person,60);}
+  function resetPeople(){panel.reset();boundedName(person,60);validateEmailLength(email);}
   function clearPeople(message=""){
     if(!panel)return;
     resetPeople();roster.replaceChildren();
@@ -119,6 +119,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     if(expired()){showPeople("",true);confirm.focus();return;}
     const name=remove?null:boundedName(person,60);
     if(!remove&&name===null){person.reportValidity();return;}
+    if(!remove){validateEmailLength(email);if(!email.reportValidity())return;}
     const here=epoch,{id,revision}=group;
     const data={group_id:id,revision,...(remove?{action:"remove",id:remove.id}:
       {action:"add",name,email:email.value.trim()})};
@@ -188,16 +189,20 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
   if(panel){
     humans.onclick=openPeople;
     person.oninput=()=>boundedName(person,60);
+    email.oninput=()=>validateEmailLength(email);
     panel.onsubmit=e=>{e.preventDefault();if(e.submitter===$("people-add"))savePerson();};
     confirm.onclick=()=>{
       if(!saving&&editing()&&allowed()&&confirmPeople(group.id,!!(person.value||email.value)))resetPeople();
     };
     copy.onclick=async()=>{
-      const here=epoch,room=group,url=location.origin+"/";
+      const here=epoch,room=group,url=location.origin+"/",status=$("people-status");
+      // Preserve the current text, but only this clipboard request owns its node.
+      // A later access validation or another Copy can replace it.
+      const receipt=document.createTextNode(status.textContent);status.replaceChildren(receipt);
       let note="Studio link copied.";
       try{await navigator.clipboard.writeText(url);}
       catch{note="Share "+url+" so they can sign in.";}
-      if(here===epoch&&room===group&&editing()&&!saving)text("people-status",note);
+      if(here===epoch&&room===group&&editing()&&!saving&&status.firstChild===receipt)receipt.data=note;
     };
   }
   function count(){

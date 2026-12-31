@@ -180,7 +180,7 @@
 </div>
 <form id="email-invite" autocomplete="off" hidden>
 <label for="invite-address">Agent’s email address</label>
-<input type="email" id="invite-address" required maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="invite-note">
+<input type="email" id="invite-address" required autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="invite-note">
 <label for="invite-message">Note to the agent (optional)</label>
 <input type="text" id="invite-message" dir="auto" autocomplete="off" placeholder="Where could they help?" aria-describedby="invite-message-hint">
 <small id="invite-message-hint" aria-live="polite">This appears in the email. Leave out secrets, addresses, links and codes. Up to 240 characters.</small>
@@ -296,7 +296,7 @@
 <input id="inbox-token" type="file" accept=".token">
 </div>
 <label for="compute-key">Provider API key</label>
-<input id="compute-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" required maxlength="1000">
+<input id="compute-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" required>
 <div class="buttons"><button id="compute-save" type="submit">Save key</button>
 <button id="compute-check" type="button" hidden>Check access</button>
 <button id="compute-show" type="button" hidden>Reveal for 15s</button>
@@ -617,7 +617,7 @@
 <p id="people-note">People see new messages and shared work without admin access. Studio sends no email. Share the link after adding them.</p>
 <div id="people-list"></div>
 <label>Display name<input id="people-name" required autocomplete="off"></label>
-<label>Google email<input type="email" id="people-email" required maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+<label>Google email<input type="email" id="people-email" required autocomplete="off" autocapitalize="none" spellcheck="false"></label>
 <button class="primary" id="people-add">Add a person</button>
 <small id="people-status" role="status"></small>
 <button type="button" id="people-confirm" hidden>Confirm with Google</button>

@@ -1,4 +1,4 @@
-import { $, node, button, ownedReader, watchReaderScroll, elementPlacement, localTimestamp as date, statusText, identitySuffixes, line, trimUnicodeWhitespace } from "./ui.js";
+import { $, node, button, ownedReader, watchReaderScroll, elementPlacement, localTimestamp as date, statusText, identitySuffixes, line, trimUnicodeWhitespace, validateEmailLength } from "./ui.js";
 
 // Each existing measure has its own sample unit. Withdrawals are people
 // even on question-level measures, not omitted or withdrawn questions.
@@ -20,11 +20,12 @@ function field(form,title,name,limit=0,choices=null,required=true){
   const input=node(choices?"select":limit>100&&name!=="email"?"textarea":"input");
   if(choices)for(const [key,value] of Object.entries(choices))input.add(new Option(value,key));
   input.required=required;input.name=name;
-  if(name==="email"){input.type="email";input.maxLength=limit;}
-  else if(!choices){
-    // Store.clean validates raw controls, then counts trimmed Unicode codepoints.
+  if(name==="email")input.type="email";
+  if(!choices){
     // Keep the full draft intact so a user can correct it before submitting.
+    // Store.clean validates other raw controls and trimmed Unicode codepoints.
     const check=()=>{
+      if(name==="email")return validateEmailLength(input);
       const raw=input.value,trimmed=trimUnicodeWhitespace(raw);
       input.setCustomValidity(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(raw)?"Use plain text.":
         [...trimmed].length>limit?"Use up to "+limit+" characters.":
@@ -100,6 +101,10 @@ export function communityPanel(api){
   info.setAttribute("role","status");readInfo.setAttribute("role","status");
   readInfo.dataset.communityRead="true";
   const refreshControl=()=>panel.querySelector("[data-community-refresh]");
+  function refreshButton(){
+    const refresh=button("Refresh projects",()=>update(),"quiet");
+    refresh.dataset.communityRefresh="true";return refresh;
+  }
   function restoreFocus(target,from=document.body,reveal=true){
     if(document.activeElement!==from||!target?.getClientRects().length||target.disabled)return;
     target.focus({preventScroll:true});
@@ -120,6 +125,16 @@ export function communityPanel(api){
     const matches=boxes.filter(box=>box.dataset.project===id);
     return id&&matches.length===1?matches[0]:null;
   }
+  // A duplicate exact identity cannot be selected as a unique row.
+  function uniqueIndex(items,key){
+    const index=new Map();
+    for(const item of items){
+      const id=key(item);
+      if(id)index.set(id,index.has(id)?null:item);
+    }
+    return index;
+  }
+  const indexedProjects=boxes=>uniqueIndex(boxes,box=>box.dataset.project);
   const draftField=field=>field?.matches("input,select,textarea")&&panel.contains(field)&&field.closest("[data-key]");
   const projectMotion=watchReaderScroll({events:document,scrollEvents:window,focused:()=>{
     if(!account||root.hidden||!root.open||panel.inert)return null;
@@ -141,16 +156,17 @@ export function communityPanel(api){
       projectMotion.reset();carriedMotion.delete(event.target);fieldAnchors.delete(event.target);
     }
   });
-  function visibleProjectMarker(boxes,candidate,exclude){
-    if(!candidate||candidate===exclude||uniqueProject(boxes,candidate.dataset.project)!==candidate)return null;
+  function visibleProjectMarker(index,candidate,exclude){
+    const id=candidate?.dataset.project;
+    if(!candidate||candidate===exclude||index.get(id)!==candidate)return null;
     const summary=projectSummary(candidate),bounds=summary.getBoundingClientRect();
     if(bounds.top<0||bounds.bottom>innerHeight||bounds.width<=0||bounds.height<=0)return null;
     if(!summary.contains(document.elementFromPoint(bounds.left+bounds.width/2,bounds.top+bounds.height/2)))return null;
-    return {id:candidate.dataset.project,text:summary.textContent,top:bounds.top};
+    return {id,text:summary.textContent,top:bounds.top};
   }
-  function projectMarker(boxes,exclude){
+  function projectMarker(boxes,exclude,index){
     for(const candidate of boxes){
-      const marker=visibleProjectMarker(boxes,candidate,exclude);
+      const marker=visibleProjectMarker(index,candidate,exclude);
       if(marker)return marker;
     }
   }
@@ -167,12 +183,12 @@ export function communityPanel(api){
     const field=document.activeElement;
     if(!document.hasFocus()||!draftField(field)||
        motionOwner!==field&&!carriedMotion.has(field))return null;
-    const boxes=projectBoxes(),exclude=field.closest("[data-project]"),aperture=fieldAperture(),prior=fieldAnchors.get(field);
+    const boxes=projectBoxes(),index=indexedProjects(boxes),exclude=field.closest("[data-project]"),aperture=fieldAperture(),prior=fieldAnchors.get(field);
     const retained=prior&&prior.scroll===scrollY&&prior.aperture===aperture&&
-      visibleProjectMarker(boxes,uniqueProject(boxes,prior.marker.id),exclude);
+      visibleProjectMarker(index,index.get(prior.marker.id),exclude);
     // Keep the original desired coordinate across integral native scroll
     // rounding; sampling each slightly shifted top would accumulate drift.
-    const marker=retained&&retained.text===prior.marker.text?prior.marker:projectMarker(boxes,exclude);
+    const marker=retained&&retained.text===prior.marker.text?prior.marker:projectMarker(boxes,exclude,index);
     return {field,marker,scroll:scrollY,aperture};
   }
   function restoreParkedField(reading,target){
@@ -191,13 +207,14 @@ export function communityPanel(api){
        Math.abs(summary.getBoundingClientRect().top-marker.top)<=1)
       fieldAnchors.set(target,{marker,scroll:scrollY,aperture:reading.aperture});
   }
-  function projectReading(boxes,focused,motionOwner){
+  function projectReading(boxes,focused,motionOwner,index){
     const box=boxes.find(box=>projectSummary(box)===focused);
     if(!box)return null;
     const r=focused.getBoundingClientRect(),moved=motionOwner===focused||carriedMotion.has(focused);
     const reveal=!moved&&r.top>=0&&r.bottom<=innerHeight;
-    const marker=moved||r.bottom<=0||r.top>=innerHeight?projectMarker(boxes,box):null;
-    return {id:box.dataset.project,unique:uniqueProject(boxes,box.dataset.project)===box,moved,reveal,scroll:scrollY,marker};
+    const marker=moved||r.bottom<=0||r.top>=innerHeight?projectMarker(boxes,box,index):null;
+    const id=box.dataset.project;
+    return {id,unique:index.get(id)===box,moved,reveal,scroll:scrollY,marker};
   }
   function restoreProjectReading(reading){
     if(!reading||root.hidden||!root.open)return;
@@ -221,13 +238,14 @@ export function communityPanel(api){
       scrollTo({top:reading.scroll,behavior:"instant"});
   }
   function updateReaderRows(children){
-    // A current selection belongs to its actual retained DOM, not to saved
-    // text or offsets. Move surrounding rows rather than detaching that row.
+    // A current selection belongs to its actual retained DOM, not saved text.
+    // Move surrounding rows rather than detaching that row.
     const selection=window.getSelection(),active=document.activeElement;
     const retained=children.filter(row=>row.parentElement===panel&&readerRows.has(row));
-    const pinned=retained.find(row=>selection&&!selection.isCollapsed&&
-      row.contains(selection.anchorNode)&&row.contains(selection.focusNode))||
-      retained.find(row=>row.contains(active));
+    const selected=retained.find(row=>selection&&!selection.isCollapsed&&
+      row.contains(selection.anchorNode)&&row.contains(selection.focusNode));
+    const pinned=selected||retained.find(row=>row.contains(active));
+    const endpoints=selected&&[selection.anchorNode,selection.anchorOffset,selection.focusNode,selection.focusOffset];
     const wanted=new Set(children);
     for(const row of [...panel.children])if(!wanted.has(row))row.remove();
     if(pinned){
@@ -244,7 +262,13 @@ export function communityPanel(api){
         if(previous.nextElementSibling!==row)panel.insertBefore(row,previous.nextElementSibling);
         previous=row;
       }
-      return;
+      // Keep the exact live range through this synchronous redraw. Restore
+      // after the existing focus handoff, which can clear it in WebKit.
+      return endpoints&&(()=>{
+        if(selection.isCollapsed&&selected.isConnected&&
+           selected.contains(endpoints[0])&&selected.contains(endpoints[2]))
+          selection.setBaseAndExtent(...endpoints);
+      });
     }
     for(let i=0;i<children.length;i++)
       if(panel.children[i]!==children[i])panel.insertBefore(children[i],panel.children[i]||null);
@@ -318,10 +342,16 @@ export function communityPanel(api){
       if(e.status===428){
         const login=node("a","","Confirm with Google");
         login.href="/signin.html?confirm=1#activity";
-        feedback.replaceChildren(payload?"Confirm before sharing. ":"Confirm to refresh projects. ",login);
+        const prefix=payload?"Confirm before sharing. ":"Confirm to refresh projects. ";
+        // A repeated passive refusal is the same reader, not a new notice.
+        if(payload||!passive||feedback.childNodes.length!==2||
+           feedback.firstChild.nodeType!==Node.TEXT_NODE||feedback.firstChild.data!==prefix||
+           !feedback.lastChild.isEqualNode(login))feedback.replaceChildren(prefix,login);
       }else if(!payload){
-        feedback.textContent=e.status===403?"Check your invitation and the exact viewer address.":
+        const copy=e.status===403?"Check your invitation and the exact viewer address.":
           "Could not refresh projects. Try again.";
+        if(!passive||feedback.childNodes.length!==1||feedback.firstChild.nodeType!==Node.TEXT_NODE||
+           feedback.firstChild.data!==copy)feedback.textContent=copy;
       }else{
         info.textContent=e.status===409?"This project changed. Refresh before continuing.":
           e.status===403?"Check your invitation and the exact viewer address.":
@@ -329,6 +359,11 @@ export function communityPanel(api){
           "Could not confirm the update. Try again or refresh.";
       }
       if(!feedback.isConnected)panel.prepend(feedback);
+      // Before the first accepted projection, a read failure is not an empty list.
+      if(!payload&&!last){
+        root.hidden=false;
+        if(!refreshControl())panel.append(refreshButton());
+      }
       if(fieldReading)restoreParkedField(fieldReading,fieldReading.field);
       if(restoreRead)restoreFocus(readInfo.querySelector("a")||refreshControl());
     }finally{
@@ -414,12 +449,15 @@ export function communityPanel(api){
     const box=node("article","initiative");
     const send=(action,values={})=>update({...values,action,member:m.id,revision:m.revision});
     box.append(node("strong","",(m.credit?m.credit+" · ":"")+"Contributor #"+m.id+" · "+labels[m.state]));
+    const distinguishReplies=!owner&&m.posts.filter(post=>post.state==="replied").length>1;
     if(!owner){
       const old=forms.get("post-"+m.id);
       const draft=m.state==="active"&&old?.closest("[data-project]")?.dataset.project===String(p.id)&&draftFields(old);
       participation(box,p,m,send,now,draft);
     }
     const distinguishProposals=m.posts.filter(post=>post.kind==="proposal").length>1;
+    const genericOwnerReplies=owner?m.posts.filter(post=>["pending","reopened"].includes(post.state)&&
+      (post.kind==="question"||!distinguishProposals)).length:0;
     for(const post of m.posts){
       const part=node("div","initiative");
       const marked=post.kind==="proposal"&&distinguishProposals;
@@ -436,15 +474,17 @@ export function communityPanel(api){
         });
         f.dataset.key="reply-"+post.id+"-"+post.state;
         const reply=field(f,"Reply visible to this contributor","body",1200);
-        if(marked){
+        if(marked||post.kind==="question"&&genericOwnerReplies>1){
           reply.setAttribute("aria-label","Reply visible to this contributor · "+name);
           go.setAttribute("aria-label","Share reply · "+name);
         }
         f.append(memberAction(go,p,m,"answer",post));part.append(f);
       }else if(!owner&&post.state==="replied"){
         const buttons=node("div","buttons");
-        buttons.append(memberAction(button("That resolved it",()=>send("resolve",{post:post.id})),p,m,"resolve",post),
-          memberAction(button("I still need help",()=>send("reopen",{post:post.id})),p,m,"reopen",post));
+        const actions=[memberAction(button("That resolved it",()=>send("resolve",{post:post.id})),p,m,"resolve",post),
+          memberAction(button("I still need help",()=>send("reopen",{post:post.id})),p,m,"reopen",post)];
+        if(distinguishReplies)for(const action of actions)action.ariaLabel=action.textContent+" · "+name;
+        buttons.append(...actions);
         part.append(buttons);
       }
       box.append(part);
@@ -464,8 +504,8 @@ export function communityPanel(api){
     // Every visible top-level project can own its disclosure focus. Only
     // read-only viewer rows are reused as reading DOM below; active forms
     // still redraw from their current authorized projection.
-    const previous=projectBoxes();
-    const reading=passive&&!root.hidden?projectReading(previous,document.activeElement,motionOwner):null;
+    const previous=projectBoxes(),priorProjects=indexedProjects(previous),currentProjects=uniqueIndex(projects,p=>String(p.id));
+    const reading=passive&&!root.hidden?projectReading(previous,document.activeElement,motionOwner,priorProjects):null;
     // Carry a draft only to the same form, topic and audience. The account's
     // whole panel is cleared when the user or permission changes.
     const forms=new Map(),focused=document.activeElement;
@@ -488,9 +528,7 @@ export function communityPanel(api){
     if(sectionTitle.textContent!=="Community projects")sectionTitle.textContent="Community projects";
     // A refreshed list is not a receipt for a pending submission.
     if(sent||!retry)info.textContent=sent?.action==="invite"?"Invitation saved in Studio.":sent?.action==="answer"?"Reply shared with the contributor.":"";
-    const refresh=button("Refresh projects",()=>update(),"quiet");
-    refresh.dataset.communityRefresh="true";
-    const children=[info,refresh];
+    const children=[info,refreshButton()];
     if(readInfo.textContent)children.unshift(readInfo);
     const projectNames=projectLabels(projects);
     if(can_invite)children.push(invitation(null,projects,now,projectNames));
@@ -499,8 +537,7 @@ export function communityPanel(api){
       box.dataset.project=p.id;
       const readOnly=!owner&&!can_invite&&!p.members.length;
       if(readOnly)readingProjects.add(box);
-      const same=!sent&&projects.filter(item=>String(item.id)===box.dataset.project).length===1&&
-        uniqueProject(previous,box.dataset.project);
+      const id=box.dataset.project,same=!sent&&currentProjects.get(id)===p&&priorProjects.get(id);
       const known=readOnly&&same&&readingProjects.has(same)?same:null;
       const prior=passiveReader&&known;
       // A sole new project opens initially. Preserve a surviving unique
@@ -540,7 +577,8 @@ export function communityPanel(api){
       }
       children.push(box);
     }
-    if(passiveReader&&children.some(row=>row.parentElement===panel&&readerRows.has(row)))updateReaderRows(children);
+    let restoreSelection;
+    if(passiveReader&&children.some(row=>row.parentElement===panel&&readerRows.has(row)))restoreSelection=updateReaderRows(children);
     else panel.replaceChildren(...children);
     const retainedReadingProject=reading?.unique&&uniqueProject(projectBoxes(),reading.id);
     for(const box of panel.querySelectorAll("[data-key]")){
@@ -602,6 +640,7 @@ export function communityPanel(api){
         target.addEventListener("blur",()=>carriedMotion.delete(target),{once:true});
       }
     }
+    restoreSelection?.();
   }
   function sync(user){
     if(!user){if(account)clear();return;}

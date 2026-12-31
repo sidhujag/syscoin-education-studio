@@ -1,4 +1,4 @@
-import { $, node, text, ownedReader, elementPlacement, watchReaderScroll, followFocus, identitySuffixes, authoredDisplayName, line } from "./ui.js";
+import { $, node, text, ownedReader, elementPlacement, restoreRetiredLauncher, watchReaderScroll, followFocus, identitySuffixes, authoredDisplayName, line, validateEmailLength } from "./ui.js";
 import { peerCompute } from "./peer-compute.js";
 
 const states={
@@ -56,6 +56,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   const say=message=>text("assembly-message",message);
   const address=$("invite-address"), suggestion=$("invite-proposal"), invitations=$("email-invitations");
   const message=$("invite-message"), send=$("email-send");
+  address.oninput=()=>validateEmailLength(address);
   const invitationAction=new WeakMap(),invitationRows=new WeakMap();
   const mail=()=>team?.state==="active"&&team.batch&&Array.isArray(team.email?.invites)?team.email:null;
   const emailPending=()=>founder()&&mail()?.invites.some(i=>i.state==="pending");
@@ -121,11 +122,14 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   function clearDraft(){
     waitingDraft=null;
     address.value=message.value="";
+    validateEmailLength(address);
     checkNote();
   }
   $("email-invite").onsubmit=event=>{
     event.preventDefault();
-    if(!ready()||!newEmail()||!address.reportValidity())return;
+    if(!ready()||!newEmail())return;
+    validateEmailLength(address);
+    if(!address.reportValidity())return;
     const source=team,proposal=offer(),email=address.value.trim(),note=checkNote();
     if(!email||suggestion.value&&!proposal||!message.reportValidity())return;
     if(note&&!confirm("Send this invitation to "+email+"?\n\n"+note))return;
@@ -590,7 +594,11 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     toggle.disabled=inFlight||!host||(!assigned&&(!fresh()||!host.reader||!selected()?.proof));
     refresh.disabled=inFlight;
     $("jump-goal").disabled=$("jump-invite").disabled=inFlight;
-    $("hosting-confirm").hidden=fresh();
+    const auth=$("hosting-confirm"),confirmation=auth.querySelector("a"),renewed=fresh();
+    const retiring=renewed&&!auth.hidden&&document.activeElement===confirmation;
+    const reveal=retiring&&elementPlacement(confirmation)?.full;
+    auth.hidden=renewed;
+    if(retiring)restoreRetiredLauncher(confirmation,$("sharing-title"),reveal);
     goalChanged(goalState());
   };
   function reset(){

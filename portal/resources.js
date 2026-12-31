@@ -1,6 +1,9 @@
 import { $, text, node, elementPlacement, watchReaderScroll, ownedReader, identitySuffixes, authoredDisplayName, line } from "./ui.js";
 
 const addServerLabel="+ Add a server";
+// A provider token has up to 1,000 core characters and optional padding.
+const validProviderKey=value=>/^[A-Za-z0-9._+/-]{16,1000}={0,2}$/.test(value)&&
+  !/^(-----|ssh-|sr_|sk-|b3BlbnNzaC1rZXkt)/.test(value);
 const serverLabel=(id,item)=>id==="new"?"":item?.label||id.charAt(0).toUpperCase()+id.slice(1);
 function serverLabels(servers){
   const rows=Object.entries(servers).map(([id,item])=>({id,label:serverLabel(id,item)}));
@@ -15,7 +18,14 @@ export function resourcePanel({api,visible,expires}){
   let inventory=null, resourceEpoch=0, requesting=false, concealTimer, resourceTimer, readingControl, readingRefresh;
   const refresh=$("resource-refresh"),status=$("resource-status"),help=$("report-help").querySelector(":scope > summary"),serverControl=$("server");
   const tokenFile=()=>$("inbox-token").files[0];
-  const keyEditing=()=>!!$("compute-key").value||!!tokenFile();
+  const keyInput=$("compute-key");
+  function checkedTypedKey(){
+    const value=keyInput.value.trim(),valid=validProviderKey(value);
+    keyInput.setCustomValidity(keyInput.value&&!valid?"Enter one provider API key with up to 1,000 characters plus optional padding.":"");
+    if(keyInput.validity.customError)keyInput.setAttribute("aria-invalid","true");else keyInput.removeAttribute("aria-invalid");
+    return valid?value:null;
+  }
+  const keyEditing=()=>!!keyInput.value||!!tokenFile();
   const resourceVisible=()=>visible() && !document.hidden && $("resources").open;
   const serviceSlot=()=>$("provider").value;
   function placeStatus(before=refresh,keepFocus=false){
@@ -419,6 +429,7 @@ export function resourcePanel({api,visible,expires}){
     clearTimeout(resourceTimer);hideResources();closeLogin();
     $("resources").open=false;
     $("compute-key").value=$("inbox-token").value="";
+    checkedTypedKey();
     drawRetired(true);
     $("resource-body").hidden=true;
     preparationControls(true);
@@ -431,6 +442,7 @@ export function resourcePanel({api,visible,expires}){
     preparationControls(wait);
     for(const el of $("ssh").elements)el.disabled=requesting||!fresh();
     if(!fresh())$("compute-key").value=$("inbox-token").value="";
+    checkedTypedKey();
     $("ssh-open").disabled=$("ssh-remove").disabled=wait||keyEditing();
     for(const id of ["revoke","pair","compute-save","compute-show","compute-remove","compute-check","inbox-token"]){
       $(id).disabled=wait;
@@ -505,6 +517,8 @@ export function resourcePanel({api,visible,expires}){
     const prev=retired?inventory.providers[slot]:server?inventory?.servers[slot]:selectedProvider();
     const name=target.selectedOptions[0].textContent;
     const token=action==="save"?tokenFile():undefined;
+    const typed=action==="save"&&!token?checkedTypedKey():null;
+    if(action==="save"&&!token&&!typed){keyInput.reportValidity();return;}
     const reportStatus=poll&&document.activeElement===status&&$("resource-body").contains(status)&&!!status.textContent;
     const origin=action==="remove"?retired?.button||removeKey:action==="check"?$("compute-check"):!action&&!poll?refresh:reportStatus?status:null;
     if(action==="remove"){
@@ -515,6 +529,7 @@ export function resourcePanel({api,visible,expires}){
     }else if(prev?.configured&&["save","pair","revoke"].includes(action)&&
         !confirm(({pair:"Replace the pairing code for ",revoke:prev.mode==="ssh"?"Disconnect and delete the saved login for ":"Revoke reporting for ",
           save:"Replace the saved key for "})[action]+name+"?"))return;
+    if(action==="save"&&!token&&checkedTypedKey()!==typed)return;
     const epoch=++resourceEpoch;
     const readFocus=origin?ownedReader(origin,{current:()=>resourceVisible()&&epoch===resourceEpoch}):null;
     clearTimeout(resourceTimer);hideResources();
@@ -549,15 +564,19 @@ export function resourcePanel({api,visible,expires}){
         try{
           if(!token.name.endsWith(".token")||token.size>1004)throw Error();
           payload.value=(await token.text()).trim();
-          if(!/^[A-Za-z0-9._+/-]{16,1000}={0,2}$/.test(payload.value)||
-             /^(-----|ssh-|sr_|sk-|b3BlbnNzaC1rZXkt)/.test(payload.value))throw Error();
+          if(!validProviderKey(payload.value))throw Error();
         }catch{
           if(epoch===resourceEpoch)text("resource-status","Choose a .token file containing one provider API key.");
           return;
         }
         if(!stillSelected())return;
         $("inbox-token").value="";
-      }else if(action==="save"){payload.value=$("compute-key").value.trim();$("compute-key").value="";}
+      }else if(action==="save"){
+        // A replace confirmation can outlive the recent authorization.
+        // The busy-state controls may already have cleared the draft.
+        if(!stillSelected()||checkedTypedKey()!==typed)return;
+        payload.value=typed;keyInput.value="";checkedTypedKey();
+      }
       const result=await api(action?"resource":"resources",payload);
       if(!resourceVisible()||epoch!==resourceEpoch)return;
       captureViewport();

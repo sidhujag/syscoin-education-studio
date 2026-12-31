@@ -5,7 +5,7 @@ access first and again when describing or running a specific version.
 """
 from functools import lru_cache
 from heapq import nlargest
-from itertools import islice
+from itertools import chain, islice
 from operator import itemgetter
 import re
 from unicodedata import normalize
@@ -288,14 +288,26 @@ def _scores(items, query, semantic, inputs):
         yield score, item
 
 
-def _rank(items, query, semantic, inputs, *, count=None):
+# Bound the ranked prefix for ordinary early continuation pages. Deeper
+# offsets retain the full stable sort.
+_RANK_WINDOW = 256
+
+
+def _rank(items, query, semantic, inputs, *, count=None, continuation=False):
     scores = _scores(items, query, semantic, inputs)
-    # Both selectors keep stable order among equal scores. The first page
-    # needs only a bounded set; cursored pages and Find keep the full rank.
+    if continuation and count is not None:
+        # Small or sparse result sets are cheaper to sort. Reuse the scored
+        # prefix without repeating the source scan when there are more matches.
+        prefix = list(islice(scores, _RANK_WINDOW + 1))
+        if len(prefix) <= _RANK_WINDOW:
+            count, scores = None, prefix
+        else:
+            scores = chain(prefix, scores)
+    # Both selectors keep stable order among equal scores. First and early
+    # continuation pages need only a bounded prefix of large rankings.
     matches = (sorted(scores, key=itemgetter(0), reverse=True) if count is None
                else nlargest(count, scores, key=itemgetter(0)))
     return (item for _, item in matches)
-
 
 # Preserve existing word-search offsets. Bit 52 marks a hybrid page and
 # leaves its position exactly representable across JSON and JavaScript.
@@ -319,7 +331,9 @@ def search(items, query="", cursor=0, *, limit=12, semantic=None, inputs=None):
         semantic = None
     hints = frozenset(inputs or ())
     if query:
-        ordered = _rank(items, query, semantic, hints, count=limit + 1 if not cursor else None)
+        count = cursor + limit + 1
+        ordered = _rank(items, query, semantic, hints, count=count if count <= _RANK_WINDOW else None,
+                        continuation=bool(cursor))
     elif hints:
         ordered = sorted(items, key=lambda row: _fit(row, hints), reverse=True)
     else:

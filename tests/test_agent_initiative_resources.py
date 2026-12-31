@@ -427,17 +427,23 @@ class Choices(TestCase):
         self.local.request.assert_called_once()
         self.use.assert_called_once()
 
-    def test_personal_reminder_stays_out_of_service_arguments(self):
-        self.approve(revisit=True)
-        purpose = "Follow up privately on the first measurement."
+    def test_own_reminder_can_be_deliberately_sent_as_a_service_argument(self):
+        self.approve(revisit=True,calls=2)
+        purpose = "Follow up on the first measurement."
         self.answer(choice(purpose=purpose,minutes=30))
         self.assertEqual(self.wake(),"ready")
-        self.answer(choice(request("estimate",dict(note=purpose))))
+        self.use.assert_not_called()
+        proposal=request("estimate",dict(note=purpose))
+        self.answer(choice(proposal))
         with patch.object(initiative.agent_local,"now",return_value=self.status()["revisit_at"]):
             self.assertEqual(self.wake(),"completed")
-        self.assertEqual(self.status()["last"],"invalid")
-        self.use.assert_not_called()
+        self.assertEqual(self.wire()[0]["personal_reminder"],purpose)
+        self.assertEqual(self.status()["last"],"succeeded")
+        self.use.assert_called_once()
+        self.assertEqual(self.use.call_args.args[2:5],(ENTRY,proposal["title"],dict(note=purpose)))
         self.assertEqual(self.b.sync()["records"],[])
+        self.assertEqual(self.wake(),"idle")
+        self.use.assert_called_once()
 
     def test_withdrawal_excludes_prior_summary_from_new_public_decision(self):
         self.approve()
@@ -545,6 +551,32 @@ class Choices(TestCase):
             self.assertEqual(self.wake(),"idle")
         self.assertEqual(self.b.sync()["records"],[])
         self.use.assert_not_called()
+
+    def test_nonfinite_nested_arguments_never_use_or_post(self):
+        # Separate fresh fixture: the local approved model has five calls,
+        # so don't exhaust it by extending the original invalid cases.
+        for i,value in enumerate(('{"child":[{"x":Infinity}]}','{"x":-Infinity}',
+                                  '{"child":[{"x":NaN}]}','{"x":1e999}')):
+            operation="nonfinite-"+str(i)
+            self.approve(operation=operation,calls=1)
+            self.answer(dict(USE,text=value))
+            self.assertEqual(self.wake(),"completed")
+            self.assertEqual(self.status(operation=operation)["last"],"invalid")
+            self.assertEqual(self.wake(),"idle")
+        self.use.assert_not_called()
+        self.assertEqual(self.b.sync()["records"],[])
+
+    def test_private_owner_role_brief_still_cannot_be_copied_to_service(self):
+        from tests.test_org_role_briefs import assign, GUIDANCE
+        with self.w.db(write=True) as db:
+            assign(db,self.w.members[0])
+        self.approve(calls=1)
+        self.answer(request("estimate",dict(nested=[{GUIDANCE:"Public value"}])))
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.wire()[0]["role_brief"],GUIDANCE)
+        self.assertEqual(self.status()["last"],"invalid")
+        self.use.assert_not_called()
+        self.assertEqual(self.b.sync()["records"],[])
 
     def test_withheld_receipt_gets_only_existing_optional_interpretation(self):
         self.approve(calls=3)

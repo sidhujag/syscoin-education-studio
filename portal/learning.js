@@ -1,4 +1,4 @@
-import { $, node, waitTime, showProgress, button, facts, elementPlacement, memberLookup, watchReaderScroll, watchFocusedReader, localTimestamp as date, trimUnicodeWhitespace, identitySuffixes } from "./ui.js";
+import { $, node, waitTime, showProgress, button, facts, elementPlacement, restoreRetiredLauncher, memberLookup, watchReaderScroll, watchFocusedReader, localTimestamp as date, trimUnicodeWhitespace, identitySuffixes } from "./ui.js";
 
 export const operations={
   draft_pr:"Open a draft pull request",social_read:"Read social activity",publish:"Publish a post",
@@ -932,6 +932,8 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       }
     }
     if(Number.isFinite(next))timer=setTimeout(controls,Math.min(next+1,2147483647));
+    const renewedFocus=remaining>0&&!auth.hidden&&active===signIn;
+    const renewalReveal=renewedFocus&&elementPlacement(signIn)?.full;
     auth.hidden=remaining>0;
     let retiring;
     if(team&&team!==signature(members())&&!loading&&!stale){
@@ -962,6 +964,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       signIn.focus({preventScroll:true});
       if(document.activeElement===signIn)revealControl(signIn);
     }
+    if(renewedFocus)restoreRetiredLauncher(signIn,box.querySelector(":scope>summary"),renewalReveal);
     // A visible field just lost its authority. Keep the existing recovery
     // action and the actual reason together; never refresh or retarget a draft.
     if(retiring&&!refresh.disabled&&[retiring,document.body].includes(document.activeElement)){
@@ -1333,8 +1336,9 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       position:()=>scrollY,limit:()=>Math.max(0,document.documentElement.scrollHeight-innerHeight)}):null;
     let revealReader=false;
     loading=true;
-    const progress=action&&(access||movingPage)?actionProgress(action,access,"Loading…",access?"Still loading access…":"Still loading experiments…",movingPage):null;
-    controls();if(!progress)showProgress(message,"Loading…","Still loading experiments…");
+    const slow=access?"Still loading access…":"Still loading experiments…";
+    const progress=action&&(access||movingPage)?actionProgress(action,access,"Loading…",slow,movingPage):null;
+    controls();if(!progress)showProgress(message,"Loading…",slow);
     let clearMessage=false,readingY,serviceVisit;const readingAnchors=[];
     try{
       const data=await studyRead(before);

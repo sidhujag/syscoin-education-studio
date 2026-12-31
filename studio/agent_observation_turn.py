@@ -843,11 +843,13 @@ def _plan(db,agent,route,generation,*,automatic=False):
     # An unresolved allocation for this exact current standing placement
     # must settle first. Old retired seats do not block.
     scope_key=agent_store.encode(list(placement))
-    prior="""SELECT g.id,g.step,g.state,g.lease,g.deadline,l.offer,l.config FROM agent_goal_loops l JOIN goals g ON g.id=l.goal
-       WHERE json_extract(l.config,'$.local_attention')=1 AND json_extract(l.config,'$.standing')=?
+    binding="""WHERE json_extract(l.config,'$.local_attention')=1 AND json_extract(l.config,'$.standing')=?
        AND json_extract(l.config,'$.attention_scope')=? AND """
     keys=(saved["generation"],scope_key)
-    for goal in db.execute(prior+"g.state NOT IN ('completed','help','failed')",keys):
+    # Start with the existing unfinished-goal index, not settled loop history.
+    unresolved="""SELECT g.id,g.step,g.state,g.lease,g.deadline,l.offer,l.config
+       FROM goals g CROSS JOIN agent_goal_loops l ON g.id=l.goal """
+    for goal in db.execute(unresolved+binding+"g.state NOT IN ('completed','failed') AND g.state NOT IN ('completed','help','failed')",keys):
         # A continuation that already committed its first exact exposure
         # may later be held or unknown. Its original source stays fenced;
         # unrelated new pages need not wait for explicit reconciliation.
@@ -902,7 +904,11 @@ def _plan(db,agent,route,generation,*,automatic=False):
             continue
         bound=pin(page)
         fingerprint=agent_store.digest(bound)
-        if db.execute(prior+"json_extract(l.config,'$.attention_page')=? AND g.reason!=?",(*keys,fingerprint,QUIET_REASON)).fetchone():
+        # The closed interval is exact equality on the fingerprint. It
+        # remains an index seek even after highly duplicated archive statistics.
+        if db.execute("""SELECT 1 FROM agent_goal_loops l JOIN goals g ON g.id=l.goal """+binding+
+            "json_extract(l.config,'$.attention_page')>=? AND json_extract(l.config,'$.attention_page')<=? AND g.reason!=?",
+            (*keys,fingerprint,fingerprint,QUIET_REASON)).fetchone():
             continue
         return (dict(generation=saved["generation"],route=route,scope=page["scope"],page=fingerprint,
                      source=page["source"],count=len(page["items"])),bound)

@@ -605,7 +605,21 @@ class _Relay:
                 except ValueError:
                     args = "{}"
             else:
-                args = agent_store.text(item["arguments"],8192)
+                from . import agent_models, agent_notepad
+                if name in agent_models._OPTIONAL_LOCAL_FUNCTIONS:
+                    # A private local note has a 12,000-byte decoded limit.
+                    # JSON can escape each ASCII byte as six characters;
+                    # keep a bounded envelope and let the offered local tool
+                    # validate the exact body. Invalid optional arguments must
+                    # return a private refusal, not interrupt the live call.
+                    try:
+                        args=agent_store.text(item.get("arguments"),6*agent_notepad.MAX_BYTES+128)
+                        if any(key in args for key in _keys(self.grant)):
+                            raise ValueError
+                    except ValueError:
+                        args="null"
+                else:
+                    args=agent_store.text(item["arguments"],8192)
             current=await self._permission()
             if not self._can_deliver():
                 return

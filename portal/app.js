@@ -1376,7 +1376,7 @@ function listRow(key,p,title,when){
 // Preserve the public Work rows when nothing displayed has changed. When a
 // row changes, its stable record key and current assignee govern focus, not
 // its index in the newly sorted list.
-const sharedRowsRendered=new Map(),viewerSharedMarks=new WeakMap();
+const sharedRowsRendered=new Map(),viewerSharedMarks=new WeakMap(),ownerSharedMarks=new WeakMap();
 function sharedAge(row,at){
   // Keep the same text node when it is the reader's scroll anchor.
   const age=row.lastElementChild.firstChild,label=elapsed(at);
@@ -1413,15 +1413,28 @@ function viewerSharedRows(id,rows,empty){
 function sharedRows(id,rows,empty){
   if(!owner())return viewerSharedRows(id,rows,empty);
   const target=$(id);
-  const signature="owner:"+JSON.stringify(rows.map(([key,person,title])=>[
-    key,person?.id,person?.name,person?.sector,person?.portrait,title]));
+  const marks=rows.map(([key,person,title])=>[
+    key,person?.id,person?.name,person?.sector,person?.portrait,title]);
+  const signature="owner:"+JSON.stringify(marks);
   if(sharedRowsRendered.get(id)===signature&&target.childElementCount===(rows.length||1)){
     let changed=false;
     rows.forEach((item,i)=>{changed=sharedAge(target.children[i],item[3])||changed;});
     return changed;
   }
   sharedRowsRendered.set(id,signature);
-  target.replaceChildren(...(rows.length?rows.map(row=>listRow(...row)):[node("p","empty",empty)]));
+  // A sibling's current update must not detach an exact owner action
+  // already under the pointer. Different record, actor or display retires
+  // it; relative time still follows the current report.
+  if(!rows.length)target.replaceChildren(node("p","empty",empty));
+  else{
+    for(const [i,item] of rows.entries()){
+      const mark=JSON.stringify(marks[i]),old=target.children[i];
+      if(ownerSharedMarks.get(old)===mark){sharedAge(old,item[3]);continue;}
+      const row=listRow(...item);ownerSharedMarks.set(row,mark);
+      if(old)old.replaceWith(row);else target.append(row);
+    }
+    while(target.children.length>rows.length)target.lastElementChild.remove();
+  }
   return true;
 }
 // A refresh can replace the member buttons. The same person can appear in
@@ -1431,7 +1444,13 @@ function memberFocus(button=document.activeElement){
   const workContact=tools.workContactFocus();if(workContact)return {workContact};
   const section=button?.closest("#root,#branches,#people,#filters,#timeline,#jobs");
   if(!section)return;
-  if(button.dataset.sharedRow&&button.dataset.member)return {section,row:button.dataset.sharedRow,id:button.dataset.member,top:button.getBoundingClientRect().top};
+  if(button.dataset.sharedRow&&button.dataset.member){
+    const r=button.getBoundingClientRect();
+    const retained=owner()&&button===document.activeElement&&r.width>0&&r.height>0&&
+      r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth&&
+      button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))?button:null;
+    return {section,row:button.dataset.sharedRow,id:button.dataset.member,top:r.top,retained};
+  }
   if(section.id==="filters")return {section,group:button.dataset.group};
   if(button.dataset.reportBranch)return {section,id:button.dataset.reportBranch,disclosure:true};
   const task=button.classList.contains("task-jump")&&button.dataset.taskKey;
@@ -1467,10 +1486,13 @@ function restoreMemberFocus(anchor,fromChat=false){
     const button=[...anchor.section.querySelectorAll("button[data-shared-row]")].find(b=>
       b.dataset.sharedRow===anchor.row&&b.dataset.member===anchor.id);
     const target=button||anchor.section.parentElement.querySelector("h2");
-    if(target&&document.activeElement!==target){
+    if(target&&(document.activeElement!==target||fromChat&&button===anchor.retained&&!elementPlacement(target)?.full)){
       target.focus({preventScroll:true});
       if(button&&anchor.top>=0&&anchor.top<innerHeight)scrollBy(0,target.getBoundingClientRect().top-anchor.top);
       target.scrollIntoView({block:"nearest"});
+    }else if(!fromChat&&button&&button===anchor.retained){
+      const delta=button.getBoundingClientRect().top-anchor.top;
+      if(Math.abs(delta)>1)scrollBy({top:delta,behavior:"instant"});
     }
     return;
   }
@@ -2868,6 +2890,7 @@ function prepareWork(){
   showProgress($("sync"),"Loading work…","Still loading…");
 }
 let workProjection,historyProjection;
+const historyRowMarks=new WeakMap();
 function titleProjectPage(){
   const title=projectPage===1?"Work updates":"Work updates · page "+projectPage;
   if($("initiatives-title").textContent!==title)text("initiatives-title",title);
@@ -2973,6 +2996,7 @@ function drawBriefing(next){
   const rows=presented.map(({row,identity,title})=>{
     const btn=node("button","lineitem"),copy=node("span","copy");
     btn.dataset.thread=row.thread;
+    historyRowMarks.set(btn,JSON.stringify([row,identity,title]));
     copy.append(node("strong","",title),node("small","",row.preview||"New conversation"));
     if(row.thread.startsWith("pair:"))copy.firstChild.prepend("↔ ");
     for(const kind of ["stale","concluded","archived"]){
@@ -2995,7 +3019,27 @@ function drawBriefing(next){
   // A retained local filter can reopen on an incomplete unfiltered page.
   // An empty slice cannot establish that no older matching chats exist.
   const pageScope=!filterRemote&&(next.more_threads||chatPage>1)?" on this page.":".";
-  $("conversations").replaceChildren(...(rows.length?rows:[node("p","empty",
+  const list=$("conversations"),previous=[...list.children];
+  let retained=false;
+  // A sibling's read must not interrupt a held current row or its native
+  // text selection. Keep only exact same-index rows of a passive projection.
+  // A retiring focused row keeps the existing replacement/reader handoff.
+  const at=previous.indexOf(focused),sameFocus=at<0||historyRowMarks.get(focused)===historyRowMarks.get(rows[at]);
+  if(prior&&keep&&sameFocus)for(const [i,row] of rows.entries()){
+    const old=previous[i];
+    if(!old||historyRowMarks.get(old)!==historyRowMarks.get(row))continue;
+    const stamp=old.lastElementChild,age=row.lastElementChild.textContent;
+    if(stamp.textContent!==age)stamp.textContent=age;
+    rows[i]=old;retained=true;
+  }
+  if(retained){
+    for(const [i,row] of rows.entries()){
+      const old=previous[i];
+      if(old===row)continue;
+      if(old)old.replaceWith(row);else list.append(row);
+    }
+    while(list.children.length>rows.length)list.lastElementChild.remove();
+  }else list.replaceChildren(...(rows.length?rows:[node("p","empty",
     ({archived:"No archived channels.",stale:"No stale channels.",dm:"No direct conversations"+pageScope,
       group:"No channel conversations"+pageScope,pair:"No conversations between agents"+pageScope})[chatKind]||"Team chats will appear here.")]));
   $("chat-back").hidden=chatPage===1;
@@ -3005,9 +3049,9 @@ function drawBriefing(next){
   const retiredPager=prior&&keep&&focused===$("chat-more")&&focused.hidden;
   if(hiddenFocus||retiredPager)
     restoreHistoryFocus(retiredPager&&rows.at(-1)||$("chat-filter").querySelector('[aria-pressed="true"]'));
-  if(keep&&document.activeElement===document.body){
+  if(keep&&(document.activeElement===document.body||retained&&rows.includes(focused)&&document.activeElement===focused)){
     const current=focused.isConnected?focused:rows.find(b=>b.dataset.thread===focused.dataset.thread);
-    current?.focus({preventScroll:true});
+    if(current&&document.activeElement!==current)current.focus({preventScroll:true});
     if(current&&top>=0&&top<innerHeight)dialog.scrollTop+=current.getBoundingClientRect().top-top;
     // A surviving focused row can grow after an otherwise stationary read.
     // Preserve a deliberately clipped row, but reveal one previously visible.
@@ -3069,7 +3113,10 @@ function changeProjectPage(next,passive=false,keyboard=false){
   }
   briefing=null;
   loadProjectPage();
-  $("project-back").hidden=$("show-more").hidden=true;
+  // The previous page is known before the response. Keep that escape
+  // available and the list in place while the requested page loads.
+  $("project-back").hidden=projectPage===1;
+  $("show-more").hidden=true;
   pagerHandoff?.();
   const title=$("initiatives-title"),handedOff=keyboard&&pagerHandoff;
   if(!passive&&(!handedOff||document.activeElement===title)){
@@ -3077,7 +3124,7 @@ function changeProjectPage(next,passive=false,keyboard=false){
     // so the next focus choice ends its reveal. Both respect reader travel.
     const owner=projectRevealFocus=new AbortController();
     owner.reader=watchReaderScroll({events:document,scrollEvents:window,
-      focused:()=>title,position:()=>scrollY,
+      focused:()=>document.activeElement,position:()=>scrollY,
       limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
     owner.signal.addEventListener("abort",()=>owner.reader.close(),{once:true});
     (handedOff?title:document).addEventListener(handedOff?"blur":"focusin",clearProjectRevealFocus,

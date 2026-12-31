@@ -868,7 +868,10 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
         if(out.source){
           const sourceLink=citation(out.source,"Open source");
           // Same text or URL on a different output isn't the same source.
-          if(sourceLink)sourceLink.dataset.workControl="detail:source:"+JSON.stringify([out.id,out.version,out.source]);
+          if(sourceLink){
+            sourceLink.dataset.workControl="detail:source:"+JSON.stringify([out.id,out.version,out.source]);
+            if(outputKeys.has(post)&&out.id>0&&out.version>0)sourceLink.ariaLabel="Submission #"+out.id+" · v"+out.version+" · "+sourceLink.textContent;
+          }
           post.append(sourceLink||node("small","","Source · "+out.source));
         }
         box.append(post);

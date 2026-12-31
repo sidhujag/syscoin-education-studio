@@ -98,6 +98,15 @@ async function mount(t,width,timezoneId,{height=760,passiveDirectory=false,mouse
         const items=rows.slice(-40);
         const data=structuredClone({thread:"group:"+id,names,root:roots,group:{id,revision:group.revision,title:group.title,
           members:id===1?(f.groupMembers||["ana","kai"]):[],people:f.people},items,before:rows.length>40?items[0].id:null});
+        if(f.heldPreviewVerification&&q.get("before")==="40"&&!root){
+          const result=f.heldPreviewVerification;f.heldPreviewVerification=null;
+          await new Promise(resolve=>{f.releasePreviewVerification=resolve;});
+          if(result==="failure")throw Object.assign(Error("Synthetic delayed read failure"),{status:503});
+          if(result==="mismatch"){
+            const post=data.items.find(item=>item.id===39);
+            if(post)post.previews=post.previews.filter(file=>file.slot!==0);
+          }
+        }
         if(f.withdrawPreviewCheck&&q.get("before")==="40"&&!root){
           const post=data.items.find(item=>item.id===39);
           if(post)post.previews=post.previews.filter(file=>file.slot!==0);
@@ -105,6 +114,8 @@ async function mount(t,width,timezoneId,{height=760,passiveDirectory=false,mouse
         if(f.wait&&(!f.waitForThread||root)){
           f.wait=false;await new Promise(resolve=>{f.release=resolve;});
         }
+        if(!root&&!q.has("before")&&f.latestPreviewReadError)
+          throw Object.assign(Error("Synthetic latest page failure"),{status:f.latestPreviewReadError});
         if(!root&&f.channelError)throw Object.assign(Error("Channel read failed"),{status:f.channelError});
         return data;
       }
@@ -7756,4 +7767,277 @@ for(const width of [320,1180])test("Participant open audience review rebuilds cu
  assert.deepEqual(receipt.calls,[["channel-list",null],["channel-read",null]]);assert.ok(!await old.evaluate(e=>e.isConnected));
  await button(main,"Confirm recipients").press("Enter");assert.equal(await draft.inputValue(),text);
  assert.ok(await main.getByRole("button",{name:"Send message",exact:true}).isEnabled());await noParticipantWrites(p);
+});
+
+// A participant portrait picker is part of the current directory visit.
+// Native modal focus is outside the sidebar when the compact breakpoint
+// changes; explicit dismissal must return to a reachable keyboard control.
+for(const [width,height,method] of [[320,180,"Escape"],[568,340,"Cancel"],[1180,760,"Escape"]])
+test("Participant portrait explicit dismiss across compact resize "+width+" "+method,async t=>{
+ const p=await mount(t,1180,"UTC",{height:760});
+ await p.evaluate(async()=>{fixture.info.portrait="";await home.refresh();});
+ const opener=await button(p,"Change your portrait").elementHandle(),search=p.locator(".ph-search input");
+ await search.fill("Fictional reader filter");
+ await opener.focus();
+ await checkNavigationFocus(opener);
+ const before=await opener.evaluate(e=>({rect:e.getBoundingClientRect().toJSON(),scroll:scrollY,side:e.closest(".ph-sidebar").scrollTop}));
+ await p.keyboard.press("Enter");const dialog=p.locator(".portrait-picker[open]");await dialog.waitFor();
+ const selected=await dialog.locator("input:checked").getAttribute("value");
+ await dialog.locator('input[value="p01"]').press("Space");assert.notEqual(await dialog.locator("input:checked").getAttribute("value"),selected);
+ await p.setViewportSize({width,height});await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ const underlying=await opener.evaluate(e=>({hidden:e.closest(".ph-sidebar").hidden,rect:e.getBoundingClientRect().toJSON(),active:document.activeElement.tagName}));
+ if(method==="Escape")await p.keyboard.press("Escape");else await dialog.getByRole("button",{name:"Cancel",exact:true}).press("Enter");
+ await dialog.waitFor({state:"detached"});
+ const sample=()=>opener.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=g?.rect;return {active:e===document.activeElement,full:!!g?.full,hit:!!r&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r?.toJSON(),scroll:scrollY,side:e.closest(".ph-sidebar").scrollTop,hidden:e.closest(".ph-sidebar").hidden,focusTag:document.activeElement.tagName,focusText:document.activeElement.getAttribute("aria-label")};});
+ const immediate=await sample();await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));const settled=await sample();
+ console.log("PARTICIPANT_PORTRAIT_RESIZE_RETURN",JSON.stringify({width,height,method,before,underlying,immediate,settled}));
+ assert.ok(immediate.active&&immediate.full&&immediate.hit&&settled.active&&settled.full&&settled.hit,JSON.stringify({immediate,settled}));
+ assert.ok(!settled.hidden);assert.equal(await search.inputValue(),"Fictional reader filter");
+ if(width===1180){assert.deepEqual(immediate.rect,before.rect);assert.equal(immediate.scroll,before.scroll);assert.equal(immediate.side,before.side);}
+ await noParticipantWrites(p);
+});
+
+for(const mode of ["retired editor","newer pane"])
+test("Participant portrait explicit dismiss across compact resize "+mode,async t=>{
+ const p=await mount(t,1180,"UTC",{height:760});
+ await p.evaluate(async()=>{fixture.info.portrait="";await home.refresh();});
+ const opener=await button(p,"Change your portrait").elementHandle();
+ const drawer=p.locator(".ph-sidebar");
+ await opener.focus();await checkNavigationFocus(opener);
+ await p.keyboard.press("Enter");const dialog=p.locator(".portrait-picker[open]");await dialog.waitFor();
+ await p.setViewportSize({width:320,height:180});await p.waitForFunction(()=>document.querySelector(".ph-sidebar").hidden);
+ await p.evaluate(async mode=>{
+   if(mode==="retired editor")delete fixture.info.portrait;
+   else fixture.info.channels.splice(0,1);
+   await home.refresh();
+ },mode);
+ assert.ok(await drawer.evaluate(el=>el.hidden));
+ if(mode==="retired editor")assert.ok(await opener.evaluate(e=>!e.isConnected));
+ else assert.equal(await p.locator(".ph-main .ph-heading h2").textContent(),"# Design");
+ await p.keyboard.press("Escape");await dialog.waitFor({state:"detached"});
+ await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ assert.ok(await drawer.evaluate(el=>el.hidden));
+ assert.ok(await opener.evaluate(e=>e!==document.activeElement));
+ if(mode==="newer pane")assert.equal(await p.locator(".ph-main .ph-heading h2").textContent(),"# Design");
+ await noParticipantWrites(p);
+});
+
+// The native search field changes, but equal filtered directory projections
+// must retain their current members, task labels and exact paging controls.
+for(const width of [320,1180])for(const size of [50,100])
+test("Participant directory · equivalent input retains exact current projection "+width+" "+size,async t=>{
+ const prefix="Fictional directory reader",names=Array.from({length:size},(_,i)=>prefix+" "+(i<2?"shared":String(i).padStart(3,"0")));
+ const p=await mount(t,width,"UTC",{height:600,passiveDirectory:names,mouse:true});
+ await p.evaluate(async prefix=>{
+   const tasks=[201,202].map(id=>({key:"peer:"+id,title:prefix+" task",state:"open",workers:["reader-0"],links:[]}));
+   fixture.pages={first:{tasks,before:"older:key"},"next:key":{tasks:[{key:"peer:203",title:prefix+" earlier",state:"open",workers:["reader-1"],links:[]}],before:null}};
+   await home.refresh();
+ },prefix);
+ await menu(p,width);
+ const search=p.getByRole("searchbox"),list=p.locator(".ph-list"),members=list.locator('[data-anchor^="member:"]'),taskRows=list.locator('[data-anchor^="task:peer:"]'),older=list.getByRole("button",{name:"Older tasks",exact:true});
+ await search.focus();await p.keyboard.press("F");await older.waitFor();
+ assert.equal(await members.count(),size);assert.equal(await taskRows.count(),2);
+ const rows=list.locator(":scope > [data-anchor], :scope > .ph-label, :scope > .ph-pages"),projection=()=>rows.evaluateAll(es=>es.map(e=>({key:e.dataset.anchor||"",text:e.textContent,label:e.getAttribute("aria-label"),description:e.getAttribute("aria-description"),html:e.outerHTML})));
+ const initial=await projection(),old=await rows.elementHandles(),oldPager=await older.elementHandle();
+ const collision=list.locator('[data-anchor="member:reader-0"]'),collisionLabel=await collision.getAttribute("aria-label");
+ assert.ok(collisionLabel.includes(prefix+" shared")&&collisionLabel!==prefix+" shared");
+ assert.notEqual(await taskRows.nth(0).textContent(),await taskRows.nth(1).textContent());
+ assert.deepEqual(await older.evaluate(e=>JSON.parse(e.dataset.pageKey)),["Older tasks",["older:key"]]);
+ const count=await p.evaluate(()=>fixture.calls.length);
+ // A local edit deliberately resets a scrolled search list. Retention must
+ // not cancel that existing behavior when the actual results are unchanged.
+ await list.evaluate(el=>el.scrollTop=120);assert.ok(await list.evaluate(el=>el.scrollTop>0));
+ await p.keyboard.press("i");assert.equal(await list.evaluate(e=>e.scrollTop),0);
+ for(const char of ["c","t","i","o","n","a","l"])await p.keyboard.press(char);
+ await search.fill(prefix);assert.deepEqual(await projection(),initial);
+ // Unicode whitespace changes the input representation, not its result.
+ await search.fill("\u0085Fictional\u0085directory reader\u0085");assert.deepEqual(await projection(),initial);
+ assert.ok(await search.evaluate(e=>e===document.activeElement));
+ assert.equal(await p.evaluate(()=>fixture.calls.length),count);
+ assert.ok((await Promise.all(old.map(e=>e.evaluate(n=>n.isConnected)))).every(Boolean),"Equivalent filtered results must keep their exact current rows attached");
+ assert.ok(await oldPager.evaluate(e=>e.isConnected));
+ // A genuinely different query removes old rows, even when one result is
+ // a namesake. Current visible identity comes from the full roster.
+ await search.fill("reader-0");assert.deepEqual(await members.evaluateAll(es=>es.map(e=>e.dataset.anchor)),["member:reader-0"]);
+ assert.equal(await collision.getAttribute("aria-label"),collisionLabel);
+ const originalCollision=await collision.elementHandle();
+ await p.evaluate(async()=>{fixture.info.members[1].name="Fictional directory reader renamed";fixture.info.members[0].role="Current fictional reviewer";await home.refresh();});
+ assert.equal(await originalCollision.evaluate(e=>e.isConnected),false);
+ assert.equal(await collision.getAttribute("aria-label"),prefix+" shared");assert.equal(await collision.getAttribute("aria-description"),"Current fictional reviewer");
+ assert.ok(await search.evaluate(e=>e===document.activeElement));assert.equal(await p.evaluate(()=>fixture.calls.length),count+1);
+ await search.fill("no-current-result-zz");assert.equal(await members.count(),0);assert.equal(await taskRows.count(),0);
+ assert.equal(await list.locator(".ph-empty").textContent(),"No matches on this page.");assert.ok(await older.isVisible());
+ await search.fill(prefix);assert.equal(await members.count(),size);assert.equal(await taskRows.count(),2);
+ // A changed cursor must retire the exact old pagination control, even
+ // though the same query and every visible member/task still match.
+ const priorPager=await older.elementHandle();
+ await p.evaluate(async()=>{fixture.pages.first.before="next:key";await home.refresh();});
+ assert.equal(await priorPager.evaluate(e=>e.isConnected),false);
+ assert.deepEqual(await older.evaluate(e=>JSON.parse(e.dataset.pageKey)),["Older tasks",["next:key"]]);
+ assert.ok(await search.evaluate(e=>e===document.activeElement));assert.equal(await p.evaluate(()=>fixture.calls.length),count+2);
+ await older.press("Enter");await list.locator('[data-anchor="task:peer:203"]').waitFor();
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.slice(-1)),[{op:"channel-list",body:null,query:"&before=next%3Akey"}]);
+ assert.equal(await list.getByRole("button",{name:"Newer tasks",exact:true}).count(),1);
+ await search.fill("");assert.equal(await members.count(),size);assert.equal(await list.locator('[data-anchor="tasks"]').count(),1);
+ assert.equal(await taskRows.count(),0);assert.equal(await list.locator(".ph-pages").count(),0);assert.ok(await search.evaluate(e=>e===document.activeElement));
+ assert.equal(await p.evaluate(()=>fixture.calls.length),count+3);await noParticipantWrites(p);
+});
+
+// The authorized directory may be captured before a separate latest read
+// refuses the room. The current composer is then retired, not a reason to
+// send, switch rooms, or move a later independent workspace focus.
+for(const width of [320,1180])for(const mode of ["draft","mention","newer search","503"])
+test(`Participant terminal composer keyboard retirement ${width} ${mode}`,async t=>{
+ const p=await mount(t,width,"UTC",{height:640,mouse:true}),main=p.locator(".ph-main"),feed=main.locator(".ph-feed"),draft=main.locator("textarea"),note=main.locator(".ph-chat > .ph-notice");
+ const text="Fictional exact private draft";await draft.fill(text);await draft.evaluate(e=>e.setSelectionRange(3,9,"backward"));
+ const active=mode==="mention"?main.getByRole("button",{name:"Mention an agent",exact:true}):draft;
+ await active.focus();await active.scrollIntoViewIfNeeded();
+ const geometry=loc=>loc.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),a=elementPlacement(e),r=e.getBoundingClientRect();return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:a?.full,visible:a?.visible,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r.toJSON(),clip:a?.clip};});
+ const before=await geometry(active);assert.ok(before.focus&&before.keyboard&&before.full&&before.hit,JSON.stringify(before));
+ const exact=await active.elementHandle();
+ await p.evaluate(()=>{fixture.calls.length=0;fixture.add(1,43,"kai","Fictional later report");fixture.wait=true;fixture.release=null;fixture.pendingComposerTerminal=home.refresh();});
+ await p.waitForFunction(()=>typeof fixture.release==="function");assert.ok(await exact.evaluate(e=>e===document.activeElement&&e.isConnected));
+ let search;
+ if(mode==="newer search"){await menu(p,width);search=p.getByRole("searchbox");await search.fill("Release");await search.evaluate(e=>e.setSelectionRange(1,5,"backward"));assert.ok((await geometry(search)).focus);}
+ // The directory intentionally still includes the same room. Only the
+ // separately awaited current channel read returns a terminal refusal.
+ await p.evaluate(async mode=>{fixture.channelError=mode==="503"?503:404;fixture.release();await fixture.pendingComposerTerminal;},mode);
+ await note.getByText(mode==="503"?"Messages couldn’t load.":"This conversation is no longer available.",{exact:mode!=="503"}).waitFor({state:mode==="newer search"&&width===320?"attached":"visible"});
+ await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ const actual=await p.evaluate(()=>({tag:document.activeElement.tagName,cls:document.activeElement.className,label:document.activeElement.getAttribute("aria-label")}));
+ const after=await geometry(mode==="newer search"?search:mode==="503"?active:feed);
+ console.log("PARTICIPANT_TERMINAL_COMPOSER",JSON.stringify({width,mode,before,actual,after,old:await exact.evaluate(e=>({connected:e.isConnected,hidden:!e.getClientRects().length,focus:e===document.activeElement}))}));
+ if(mode==="503"){
+   assert.ok(after.focus&&await exact.evaluate(e=>e.isConnected&&e===document.activeElement));assert.deepEqual(await draft.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),[text,3,9,"backward"]);
+ }else{
+   assert.ok(await draft.isHidden());assert.equal(await draft.inputValue(),"");assert.equal(await feed.locator("[data-message]").count(),0);
+   if(mode==="newer search")assert.deepEqual(await search.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection,e===document.activeElement]),["Release",1,5,"backward",true]);
+   else{
+     assert.equal(actual.label,"Channel messages");assert.ok(after.focus&&after.keyboard,JSON.stringify(after));
+     const status=await geometry(note);assert.ok(status.full&&status.hit,JSON.stringify(status));
+     await p.keyboard.press("Enter");assert.ok(await feed.evaluate(e=>e===document.activeElement));
+   }
+ }
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null,c.query])),[["channel-list",null,""],["channel-read",null,"&member=group:1"]]);await noParticipantWrites(p);
+});
+
+// The preview is a synthetic local swatch. An earlier metadata-only check
+// must not retire the same preview after a newer accepted page verified it.
+for(const width of [320,1180])for(const mode of ["newer failure","newer mismatch","changed current","current failure","current mismatch"])
+test("Participant preview · obsolete verification after accepted page "+width+" "+mode,async t=>{
+  const p=await mount(t,width);await visualPost(p);
+  const main=p.locator(".ph-main"),row=main.locator("[data-message='39']"),toggle=button(row,"Image preview 1 of 4"),draft=typed(p,"Message #Release planning");
+  await toggle.focus();await p.keyboard.press("Enter");
+  const image=row.locator(".ph-frame img");await image.waitFor();
+  const original=await image.elementHandle(),opener=await toggle.elementHandle(),src=await image.getAttribute("src"),before=await previewCalls(p);
+  assert.ok(src.startsWith("blob:")&&await urls(p)===1);assert.equal(before.length,1);
+  await draft.fill("Fictional current local draft");
+  await draft.focus();await draft.evaluate(e=>e.setSelectionRange(3,9,"backward"));
+  const checks=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read"&&new URLSearchParams(c.query).get("before")==="40").length);
+  const count=await checks();
+  await p.evaluate(mode=>{
+    fixture.heldPreviewVerification=mode.endsWith("mismatch")?"mismatch":"failure";
+    fixture.verificationRead=home.refresh("chat");
+  },mode);
+  await p.waitForFunction(()=>typeof fixture.releasePreviewVerification==="function");
+  let released=false;
+  try{
+    if(mode.startsWith("newer")||mode==="changed current"){
+      await p.evaluate(async changed=>{
+        if(changed)fixture.owner.previews[0]={...fixture.owner.previews[0],preview:"a".repeat(64)};
+        fixture.add(1,43,"kai","Fictional newer accepted page");
+        await home.refresh("chat");
+      },mode==="changed current");
+      await main.getByText("Fictional newer accepted page",{exact:true}).waitFor();
+      if(mode==="changed current"){
+        assert.ok(await original.evaluate(e=>!e.isConnected));
+        assert.equal(await urls(p),0);
+      }else{
+        assert.ok(await original.evaluate(e=>e.isConnected));assert.equal(await image.getAttribute("src"),src);
+        assert.equal(await toggle.getAttribute("aria-expanded"),"true");
+      }
+    }
+    await p.evaluate(async()=>{fixture.releasePreviewVerification();await fixture.verificationRead;});released=true;
+    await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    const state={retained:await original.evaluate(e=>e.isConnected),opener:await opener.evaluate(e=>e.isConnected),
+      images:await image.count(),urls:await urls(p),active:await draft.evaluate(e=>e===document.activeElement),
+      notes:await row.locator(".ph-visuals > small").allTextContents(),checks:await checks()};
+    console.log("PARTICIPANT_PREVIEW_VERIFICATION",JSON.stringify({width,mode,state,before}));
+    if(mode.startsWith("newer")){
+      assert.ok(state.retained&&state.opener&&state.images===1&&state.urls===1,JSON.stringify(state));
+      assert.equal(await image.getAttribute("src"),src);assert.equal(await toggle.getAttribute("aria-expanded"),"true");
+    }else{
+      assert.ok(!state.retained&&state.images===0&&state.urls===0,JSON.stringify(state));
+      if(mode==="current failure")assert.match(await row.innerText(),/Couldn’t verify access/);
+      if(mode==="current mismatch")assert.match(await row.innerText(),/This preview is no longer available/);
+    }
+    assert.equal(state.checks,count+1);assert.ok(state.active);
+    assert.equal(await draft.inputValue(),"Fictional current local draft");
+    assert.deepEqual(await draft.evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection]),[3,9,"backward"]);
+    assert.deepEqual(await previewCalls(p),before);
+    assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-list","channel-read","channel-preview"].includes(c.op))));
+  }finally{
+    if(!released)await p.evaluate(()=>fixture.releasePreviewVerification?.());
+  }
+});
+
+// A same-generation ordinary read may have started before the separate
+// verification. Its positive response does not invalidate a later check.
+for(const width of [320,1180])for(const mode of ["failure","mismatch"])
+test("Participant preview · obsolete verification same-generation later check "+width+" "+mode,async t=>{
+ const p=await mount(t,width);await visualPost(p);
+ const main=p.locator(".ph-main"),row=main.locator("[data-message='39']"),toggle=button(row,"Image preview 1 of 4"),draft=typed(p,"Message #Release planning");
+ await toggle.focus();await p.keyboard.press("Enter");
+ const image=row.locator(".ph-frame img");await image.waitFor();
+ const original=await image.elementHandle(),src=await image.getAttribute("src"),before=await previewCalls(p);
+ assert.ok(src.startsWith("blob:"));assert.equal(await urls(p),1);assert.equal(before.length,1);
+ // Keep the actual current preview through a single failed latest-page
+ // read. Its separate metadata check still succeeds.
+ await p.evaluate(async()=>{
+   fixture.latestPreviewReadError=503;
+   fixture.add(1,43,"kai","Fictional page accepted on retry");
+   await home.refresh("chat");
+   fixture.latestPreviewReadError=0;
+ });
+ const retry=main.getByRole("button",{name:"Try again",exact:true});await retry.waitFor();
+ assert.ok(await original.evaluate(e=>e.isConnected));
+ const start=await p.evaluate(()=>fixture.calls.length);
+ // The next workspace read increments the generation before the directory
+ // response. Start a genuine retry while that directory read is pending.
+ await p.evaluate(()=>{
+   fixture.holdDirectory=true;fixture.pendingOverview=home.refresh("chat");
+ });
+ await p.waitForFunction(()=>typeof fixture.releaseDirectory==="function");
+ let directoryReleased=false,pageReleased=false,verificationReleased=false;
+ try{
+   await p.evaluate(()=>{fixture.wait=true;delete fixture.release;});
+   await retry.press("Enter");await p.waitForFunction(()=>typeof fixture.release==="function");
+   await p.evaluate(mode=>{
+     fixture.heldPreviewVerification=mode;fixture.releaseDirectory();
+   },mode);directoryReleased=true;
+   await p.waitForFunction(()=>typeof fixture.releasePreviewVerification==="function");
+   // The ordinary page was issued before the metadata-only check, but
+   // both belong to this same workspace generation. Settle them in order.
+   assert.deepEqual(await p.evaluate(start=>fixture.calls.slice(start).map(c=>[c.op,c.query]),start),[
+     ["channel-list",""],["channel-read","&member=group:1"],["channel-read","&member=group:1&before=40"]
+   ]);
+   await draft.fill("Fictional later reader");await draft.focus();await draft.evaluate(e=>e.setSelectionRange(3,9,"backward"));
+   await p.evaluate(()=>fixture.release());pageReleased=true;
+   await main.getByText("Fictional page accepted on retry",{exact:true}).waitFor();
+   assert.ok(await original.evaluate(e=>e.isConnected));assert.equal(await image.getAttribute("src"),src);
+   await p.evaluate(async()=>{fixture.releasePreviewVerification();await fixture.pendingOverview;});verificationReleased=true;
+   await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   const state={retained:await original.evaluate(e=>e.isConnected),images:await image.count(),urls:await urls(p),active:await draft.evaluate(e=>e===document.activeElement),notes:await row.locator(".ph-visuals > small").allTextContents()};
+   console.log("PARTICIPANT_PREVIEW_SAME_GENERATION",JSON.stringify({width,mode,state}));
+   assert.ok(!state.retained&&state.images===0&&state.urls===0&&state.active,JSON.stringify(state));
+   assert.match(await row.innerText(),mode==="failure"?/Couldn’t verify access/:/This preview is no longer available/);
+   assert.equal(await draft.inputValue(),"Fictional later reader");
+   assert.deepEqual(await draft.evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection]),[3,9,"backward"]);
+   assert.deepEqual(await previewCalls(p),before);
+   assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-list","channel-read","channel-preview"].includes(c.op))));
+ }finally{
+   if(!directoryReleased)await p.evaluate(()=>fixture.releaseDirectory?.());
+   if(!pageReleased)await p.evaluate(()=>fixture.release?.());
+   if(!verificationReleased)await p.evaluate(()=>fixture.releasePreviewVerification?.());
+ }
 });

@@ -1255,9 +1255,10 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #work-tools>details[data-work-tool][open][aria-busy]::after{
  display:block;content:"Loading team details…";margin-top:10px;color:var(--muted)
 }
+#briefing #initiatives>.empty{margin:0}
 @media(max-width:750px){
  #briefing #initiatives{min-height:10.6rem}
- #briefing #initiatives>.empty{margin:0;padding-block:0;display:grid;align-items:center;min-height:inherit}
+ #briefing #initiatives>.empty{padding-block:0;display:grid;align-items:center;min-height:inherit}
 }
 #activity.awaiting-knowledge #open-knowledge[hidden]{
  display:flex!important;position:relative;visibility:hidden;pointer-events:none
@@ -1361,7 +1362,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .shelf-tabs .shelf-tab[aria-selected=true]{color:var(--mint);box-shadow:inset 0 -2px var(--mint);font-weight:600}
 .shelf-status{display:block;text-align:center;padding:18px 4px 8px}
 .shelf-status:empty{display:none}
-.shelf-nav{display:flex;gap:6px;justify-content:center}
+.shelf-nav{display:flex;flex-wrap:wrap;gap:6px;justify-content:center}
 .shelf-nav button{font-size:13px;padding:8px 12px;margin-top:12px;outline-offset:-2px;scroll-margin-block:2px}
 .shelf-entry{padding:10px 0 4px;border-bottom:1px solid var(--hair)}
 .shelf-meta{display:flex;gap:3px;align-items:center}
@@ -1399,6 +1400,14 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .shelf-list .photo-preview:has(>.photo-retry,>small>[role=status])>img{grid-area:1/1;height:auto}
 .shelf-list .photo-preview>:is(.photo-retry,small:has(>[role=status])){grid-area:1/1;max-width:100%}
 .shelf-list .photo-preview span:is(.photo-retry,[role=status]){position:static;display:block;line-height:normal}
+/* Video and audio recovery labels size their existing gallery tile.
+   Keep the healthy preview and its ordinary square unchanged. */
+.shelf-list .preview:not(.photo-preview,.audio-file):has(>.media-retry,>small>[role=status]){aspect-ratio:auto}
+.shelf-list .preview:not(.photo-preview,.audio-file):has(>.media-retry,>small>[role=status])>img{grid-area:1/1;height:auto}
+.shelf-list .preview:not(.photo-preview)>:is(.media-retry,small:has(>[role=status])){grid-area:1/1;min-width:0;max-width:100%}
+.shelf-list .preview:not(.photo-preview) span:is(.media-retry,[role=status]){position:static;display:block;line-height:normal;max-width:100%;overflow-wrap:anywhere}
+.shelf-list .audio-file:has(>.media-retry,>small>[role=status]){aspect-ratio:auto;grid-template-columns:minmax(0,1fr)}
+.shelf-list .audio-file:has(>.media-retry,>small>[role=status])::before{content:"";grid-area:1/1;width:100%;aspect-ratio:1;pointer-events:none}
 .shelf-list .audio-file{padding:4px}
 .shelf-list .audio-file span{font-size:13px;color:var(--mint);background:none;padding:2px}
 .shelf-entry:has(video,audio){grid-column:1/-1}

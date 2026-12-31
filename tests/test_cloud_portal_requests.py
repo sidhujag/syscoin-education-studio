@@ -88,6 +88,20 @@ class PortalRequests(TestCase):
         self.assertEqual(after,before)
         self.assertEqual(self.state(),starting)
 
+    def test_retired_and_unknown_owner_actions_share_the_current_version_check(self):
+        from studio import organization
+        before = self.state()
+        for action in ("cancel_coding", "unknown"):
+            request = dict(action=action, request_id="unsupported-"+action, version=before[0])
+            with self.assertRaises(org_store.Conflict):
+                organization.act(self.service.swarm, dict(request, version=before[0]-1))
+            with self.assertRaisesRegex(ValueError, "Unknown owner action"):
+                organization.act(self.service.swarm, request)
+            with org_store.database(self.service.swarm.db_path) as db:
+                self.assertFalse(db.execute("SELECT 1 FROM org_receipts WHERE request_id=%s",
+                                            (request["request_id"],)).fetchone())
+        self.assertEqual(self.state(),before)
+
     def test_retired_hosted_operations_cannot_create_work_or_authorize_provider(self):
         before=self.state()
         for role in ("owner","viewer"):

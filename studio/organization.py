@@ -10,8 +10,7 @@ import re
 import time
 
 from . import org_chat
-from .org_store import (Conflict, clean, compact, database, event, integer,
-                        interrupt, member, settings)
+from .org_store import Conflict, clean, compact, database, event, member, settings
 
 
 class CitationChanged(Conflict):
@@ -37,11 +36,9 @@ def _cursor(query, name):
     return int(value)
 
 
-def _modify(db, ctl, data, now, *, validate_previews=None,directory_text=None):
+def _modify(db, data, now, *, validate_previews=None,directory_text=None):
     action = data.get("action")
     from . import org_founder
-    if action in ("start","stop","configure","resume_turn","code_issue","review_code","cancel_coding","close_improvement","steer"):
-        raise ValueError("Work runs on independent agents. Use shared work and signed resource actions.")
     if org_founder.pending(db):
         raise Conflict("The first coordinator must accept your Shared work invitation before you can send work.")
     if action=="chat_seen":
@@ -125,17 +122,16 @@ def act(swarm, data, *, now=None, validate_previews=None):
                 directory_text = org_library_view.check_citations(db, now, data.get("body"), data["citations"])
             except Conflict:
                 raise CitationChanged(CitationChanged.message) from None
-        ctl = settings(db)
-        if type(data.get("version")) is not int or (
-                ctl["version"] != data["version"] and data.get("action") not in ("cancel_coding",)):
+        version = settings(db)["version"]
+        if type(data.get("version")) is not int or data["version"] != version:
             # The exact receipt was absent under the writer lock. Only a
             # plain owner message with a stale integer version can safely
             # retire its uncertain retry; media has an additional bind phase.
-            if (type(data.get("version")) is int and data["version"] < ctl["version"]
+            if (type(data.get("version")) is int and data["version"] < version
                     and data.get("action") in ("message","group_message") and "media" not in data):
                 raise OwnerMessageVersionChanged(OwnerMessageVersionChanged.message)
             raise Conflict("The organization changed. Review the latest state before trying again.")
-        result=_modify(db,ctl,data,now,validate_previews=validate_previews,directory_text=directory_text)
+        result=_modify(db,data,now,validate_previews=validate_previews,directory_text=directory_text)
         response = {**result, "ok":True,"version":settings(db)["version"]}
         if type(response.get("event_id")) is int and not db.execute(
                 "SELECT to_regclass('org_owner_receipt_event')").fetchone()[0]:

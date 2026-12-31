@@ -179,7 +179,7 @@ def groups(db, now, ids=None):
     if _installed(db):
         # Votes/checks describe the exact current audience; archive and restore
         # are explicit administrative state, not reset by a membership edit.
-        # Legacy rooms retain their existing new-message reopening behavior.
+        # Groups without a separate channel record reopen on a new message.
         for a in db.execute("""SELECT a.* FROM org_chat_groups g JOIN org_group_actions a
                 ON a.room=g.id AND (a.revision=g.revision OR a.action IN ('archived','restored'))"""
                 + where + " ORDER BY a.id", args):

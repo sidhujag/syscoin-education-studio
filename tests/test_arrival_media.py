@@ -111,6 +111,60 @@ class Mail(TestCase):
         fresh = self.f.request(self.bob, event)
         self.assertEqual(self.f.call(self.bob, "poll", dict(fresh, preview=3)), result)
 
+    def test_declined_preview_transfers_only_current_attachment_metadata(self):
+        from studio.agent_store import digest
+        req=self.message()
+        event=req["event"]
+        images=[JPEG[:-2]+bytes([slot+1])*(cloud_media.MAX_PREVIEW-len(JPEG))+JPEG[-2:]
+                for slot in range(cloud_media.MAX_FILES)]
+        for slot,raw in enumerate(images):
+            self.files.add(event,raw,slot,size=cloud_media.MAX_PREVIEW)
+        measured=[]
+        original=media._rows
+        def rows(path,ids,**options):
+            result=original(path,ids,**options)
+            selected=[row for row in result if row[0]==event]
+            if selected:
+                measured.append(sum(len(row[4]) for row in selected))
+            return result
+        def transfer(expected):
+            self.assertTrue(measured)
+            self.assertTrue(all(size==expected for size in measured),measured)
+            measured.clear()
+        withheld=[dict(slot=slot,size=cloud_media.MAX_PREVIEW,mime="image/png",preview="",withheld=True)
+                  for slot in range(cloud_media.MAX_FILES)]
+        visible=[dict(item,preview=sha256(raw).hexdigest(),withheld=False)
+                 for item,raw in zip(withheld,images)]
+        with patch.object(media,"_rows",side_effect=rows):
+            disabled,=self.inbox(media_previews=False)
+            self.assertEqual(disabled["media"],withheld)
+            req=dict(event=event,source=disabled["source"])
+            self.denied(dict(req,preview=0))
+            recalled,_=self.read(req,event)
+            self.assertEqual(recalled[0]["media_check"],digest(withheld))
+            self.assertNotIn("media",recalled[0])
+            with self.subTest(consent="declined"):
+                transfer(0)
+            measured.clear()
+            enabled,=self.inbox(media_previews=True)
+            self.assertEqual(enabled["media"],visible)
+            req=dict(event=event,source=enabled["source"])
+            reply=self.f.call(self.bob,"poll",dict(req,preview=3))
+            self.assertEqual(b64decode(reply["preview"],validate=True),images[3])
+            recalled,_=self.read(req,event)
+            self.assertEqual(recalled[0]["media_check"],digest(visible))
+            transfer(sum(map(len,images)))
+            self.files.remove(event,1)
+            disabled,=self.inbox(media_previews=False)
+            remaining=[item for item in withheld if item["slot"]!=1]
+            self.assertEqual(disabled["media"],remaining)
+            req=dict(event=event,source=disabled["source"])
+            recalled,_=self.read(req,event)
+            self.assertEqual(recalled[0]["media_check"],digest(remaining))
+            self.assertEqual(recalled[0]["media_revision"],digest([1]))
+            with self.subTest(consent="declined after removal"):
+                transfer(0)
+
     def test_changed_or_removed_preview_invalidates_ordinary_recall_and_lookup_delivery(self):
         req = self.message()
         event = req["event"]

@@ -64,7 +64,7 @@ def _marked(db, ids):
     return set()
 
 
-def _rows(path, ids):
+def _rows(path, ids, *, include_preview=True):
     # The pool joins the current READ COMMITTED workspace transaction.
     # Advisory shared fences are valid for native read-only projections;
     # explicit removal takes the exclusive same event fence. Read bytes
@@ -74,7 +74,8 @@ def _rows(path, ids):
     with path.pool.connection() as pg:
         for event in sorted(set(ids)):
             pg_org.fence(pg, "media", event, shared=True)
-        return list(pg.execute("""SELECT event_id,position,mime,size,preview FROM studio_media
+        preview = "preview" if include_preview else "''::bytea"
+        return list(pg.execute(f"""SELECT event_id,position,mime,size,{preview} FROM studio_media
             WHERE event_id=ANY(%s) ORDER BY event_id,position""", (ids,)))
 
 
@@ -161,7 +162,7 @@ class Previews:
         if not ids:
             return
         files, removed = {}, {}
-        for event, slot, mime, size, preview in _rows(self.path, sorted(ids)):
+        for event, slot, mime, size, preview in _rows(self.path, sorted(ids), include_preview=enabled):
             if event not in ids or not 0 <= slot < cloud_media.MAX_FILES:
                 raise store.Conflict("Check the current attachment.")
             if not size:

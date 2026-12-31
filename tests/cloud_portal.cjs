@@ -58031,7 +58031,10 @@ for(const width of [320,1180])for(const mode of ["decline","resolve","reopen","w
  if(mode==="removed-post"){a.posts[0].state="resolved";a.revision++;}
  if(mode==="removed-project")projects.shift();
  if(pending){handlers.community=fresh;pending.resolve(fresh());await tick;}else await passiveCommunityPulse(p);
- await second.getByText(b.posts[0].reply,{exact:true}).waitFor();await p.waitForFunction(e=>!e.isConnected,old);
+ await second.getByText(b.posts[0].reply,{exact:true}).waitFor();
+ if(["decline","resolve","reopen","withdraw","join","contribute","return","wheel same"].includes(mode))
+   assert.ok(await old.evaluate(e=>e.isConnected&&e===document.activeElement));
+ else assert.equal(await old.evaluate(e=>e.isConnected),false);
  const after=await measure();console.log("COMMUNITY_AUTHORIZED_ACTION",JSON.stringify({width,mode,before,after}));
  assert.equal(reads.filter(op=>op==="community").length,n+1);assert.deepEqual(posts,[]);
  if(mode.startsWith("newer"))assert.equal(after.id,"work-back");
@@ -58147,8 +58150,9 @@ for(const width of [320,1180])for(const [action,mode] of [
  const draft=action==="answer"?"Fictional unsent answer":"reader@example.invalid";
  if(action==="new"){await first.locator('[name="label"]').fill("Fictional new project");await first.locator('[name="brief"]').fill("Fictional unsent description");if(mode.startsWith("baseline "))await first.locator('[name="baseline"]').selectOption("prior");}
  const previous=action==="revoke"?first.getByRole("button",{name:"Share reply",exact:true}):field;
- const keptDraft=action==="revoke"&&mode==="same"?await field.elementHandle():null;
- if(keptDraft){await field.fill("Keep the new unsent answer.");await field.evaluate(el=>el.setSelectionRange(5,12,"backward"));}
+ const keep=["same","wheel same","baseline same"].includes(mode);
+ const keptDraft=keep?await field.elementHandle():null;
+ if(keep&&action==="revoke"){await field.fill("Keep the new unsent answer.");await field.evaluate(el=>el.setSelectionRange(5,12,"backward"));}
  if(action!=="revoke")await field.fill(draft);
  await previous.focus();await p.keyboard.press("Tab");
  assert.ok(await target.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
@@ -58176,15 +58180,17 @@ for(const width of [320,1180])for(const [action,mode] of [
  if(mode==="authority")can_invite=false;
  if(mode==="baseline retired")projects.pop();
  if(pending){handlers.community=fresh;pending.resolve(fresh());await tick;}else await passiveCommunityPulse(p);
- if(keptDraft){
-   const sibling=panel.locator('[data-project="second"]');
-   await sibling.getByText("New fictional question",{exact:true}).waitFor({state:"attached"});
-   assert.equal(await sibling.evaluate(el=>el.open),false);
+ const sibling=panel.locator('[data-project="second"]');
+ await sibling.getByText("New fictional question",{exact:true}).waitFor({state:"attached"});
+ assert.equal(await sibling.evaluate(el=>el.open),false);
+ if(keep){
    assert.ok(await old.evaluate(e=>e.isConnected&&e===document.activeElement));
    assert.ok(await field.evaluate((el,prior)=>el===prior,keptDraft));
-   assert.equal(await field.inputValue(),"Keep the new unsent answer.");
-   assert.deepEqual(await field.evaluate(el=>[el.selectionStart,el.selectionEnd,el.selectionDirection]),[5,12,"backward"]);
- }else await p.waitForFunction(e=>!e.isConnected,old);
+   if(action==="revoke"){
+     assert.equal(await field.inputValue(),"Keep the new unsent answer.");
+     assert.deepEqual(await field.evaluate(el=>[el.selectionStart,el.selectionEnd,el.selectionDirection]),[5,12,"backward"]);
+   }
+ }else assert.equal(await old.evaluate(e=>e.isConnected),false);
  const after=await measure();
  assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
  if(mode.startsWith("newer"))assert.equal(after.id,"work-back");
@@ -68496,7 +68502,9 @@ for(const width of [320,1180])test("Chats rail unread badge · same exact DM and
 
 for(const width of [320,1180])for(const driver of ["Space","pointer"])
 for(const mode of ["stationary","sibling","changed","removed","newer"])
-test("Community held exact owner revocation · "+width+" "+driver+" "+mode,async t=>{
+for(const action of ["revocation","answer"])
+test("Community held exact owner "+action+" · "+width+" "+driver+" "+mode,async t=>{
+ const answering=action==="answer",buttonName=answering?"Share reply":"Remove participant";
  const {p,user,handlers,open,posts,reads}=await portal(t,{width});user.community=true;
  const make=(id,n)=>({id,label:"Fictional project "+id,kind:"general",brief:"Fictional owner notes "+id,start:now-100,initial_end:now+604700,end:now+1209500,evidence:[],members:[{id:n,state:"active",revision:2,credit:"Reader",first_action:now-40,returned:0,posts:[{id:n*10,ticket:n,kind:"question",body:"Fictional question "+id,state:"pending",reply:"",source:"",created:now-30}]}]});
  const projects=[make("first",1),make("second",2)],fresh=()=>({owner:true,can_invite:true,now,projects});
@@ -68505,7 +68513,9 @@ test("Community held exact owner revocation · "+width+" "+driver+" "+mode,async
  const panel=p.locator("#community-panel"),first=panel.locator('[data-project="first"]'),second=panel.locator('[data-project="second"]');
  const summary=first.locator(":scope > summary"),outside=p.locator("#work-back");
  await summary.click();await second.locator(":scope > summary").click();
- const target=first.getByRole("button",{name:"Remove participant",exact:true}),prior=first.getByRole("button",{name:"Share reply",exact:true});
+ const target=first.getByRole("button",{name:buttonName,exact:true});
+ const prior=answering?first.locator('textarea[name="body"]').first():first.getByRole("button",{name:"Share reply",exact:true});
+ if(answering)await prior.fill("Fictional unsent answer");
  await prior.focus();await p.keyboard.press("Tab");
  assert.ok(await target.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
  await target.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
@@ -68515,7 +68525,7 @@ test("Community held exact owner revocation · "+width+" "+driver+" "+mode,async
    return {x,y,rect:r.toJSON(),full:elementPlacement(el)?.full,hit:el.contains(document.elementFromPoint(x,y)),focus:el===document.activeElement};
  });
  assert.ok(point.full&&point.hit&&point.focus,JSON.stringify(point));
- assert.equal(label,"Contributor #1 · Project first · Fictional project first");
+ assert.equal(label,answering?"Contributor #1 · Project first · Question #1 · Post #10":"Contributor #1 · Project first · Fictional project first");
  const prompts=[];p.on("dialog",async d=>{prompts.push({type:d.type(),message:d.message()});await d.dismiss();});
  await p.evaluate(()=>{
    window.communityHeldActionClicks=[];
@@ -68550,12 +68560,13 @@ test("Community held exact owner revocation · "+width+" "+driver+" "+mode,async
  if(driver==="Space")await p.keyboard.up("Space");else await p.mouse.up();
  await p.clock.runFor(34);
  const clicks=await p.evaluate(()=>communityHeldActionClicks);
- console.log("COMMUNITY_HELD_REVOKE",JSON.stringify({width,driver,mode,point,after,observed,clicks,prompts}));
+ console.log(answering?"COMMUNITY_HELD_ANSWER":"COMMUNITY_HELD_REVOKE",JSON.stringify({width,driver,mode,point,after,observed,clicks,prompts}));
  const accepted=mode==="stationary"||mode==="sibling";
  if(accepted){
    assert.ok(observed.connected&&observed.active&&after?.sameHit,JSON.stringify({observed,after,point}));
-   assert.deepEqual(clicks,[{project:"first",label:"Remove participant",context:label}]);
-   assert.deepEqual(prompts,[{type:"confirm",message:"Remove participant — "+label+"?\n\nThis removes participation, posts, credit and outcomes from this project."}]);
+   assert.deepEqual(clicks,[{project:"first",label:buttonName,context:label}]);
+   assert.deepEqual(prompts,[{type:"confirm",message:answering?"Share this reply only with this contributor in Studio?\n\n"+label:
+     "Remove participant — "+label+"?\n\nThis removes participation, posts, credit and outcomes from this project."}]);
  }else{
    assert.deepEqual(clicks,[]);assert.deepEqual(prompts,[]);
    if(mode==="newer")assert.ok(await outside.evaluate(el=>el===document.activeElement));

@@ -127,6 +127,50 @@ class SessionHandleIndex(TestCase):
         self.assertEqual(controls.status(self.agent,agent_store.digest(second["nonce"])[:32]),
                          controls.status(self.agent,"rolled-back"))
 
+    def test_current_store_cold_reopen_preserves_both_exact_handles(self):
+        path=self.agent.path
+        identity,actor=self.agent.identity,self.agent.actor
+        first_handle=agent_store.digest(self.job["nonce"])[:32]
+        first=controls.status(self.agent,first_handle)
+        self.assertEqual(first["state"],"unknown")
+        self.agent=Agent(path)
+        self.assertEqual((self.agent.identity,self.agent.actor),(identity,actor))
+        self.assertEqual(controls.status(self.agent,first_handle),first)
+        self.assertEqual(controls.status(self.agent,"fixture"),first)
+        old,created=self.reserve("fixture")
+        self.assertFalse(created)
+        self.assertEqual(old["nonce"],self.job["nonce"])
+        self.assertIsNone(self.reserve("second"))
+        # Record a known synthetic terminal receipt using the same local
+        # accounting writer. No provider step is ever invoked.
+        self.settle_fixture()
+        with self.agent.store(write=True) as db:
+            ai._record(db,actor,self.job["request"])
+        first=controls.status(self.agent,first_handle)
+        self.assertEqual(first["state"],"completed")
+        second,created=self.reserve("second")
+        self.assertTrue(created)
+        second_handle=agent_store.digest(second["nonce"])[:32]
+        self.assertNotEqual(first_handle,second_handle)
+        fresh=controls.status(self.agent,second_handle)
+        self.agent=Agent(path)
+        self.assertEqual((self.agent.identity,self.agent.actor),(identity,actor))
+        self.assertEqual(controls.status(self.agent,"fixture"),first)
+        self.assertEqual(controls.status(self.agent,first_handle),first)
+        self.assertEqual(controls.status(self.agent,"second"),fresh)
+        self.assertEqual(controls.status(self.agent,second_handle),fresh)
+        repeat,created=self.reserve("second")
+        self.assertFalse(created)
+        self.assertEqual(repeat["nonce"],second["nonce"])
+        for receipt in (first,fresh,controls.status(self.agent)):
+            for nonce in (self.job["nonce"],second["nonce"]):
+                self.assertNotIn(nonce,str(receipt))
+        with self.agent.store() as db:
+            self.assertEqual(set(map(tuple,db.execute("SELECT request,handle FROM agent_sandboxes"))),
+                             {(self.job["request"],first_handle),(second["request"],second_handle)})
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs WHERE actor=?",(actor,)).fetchone()[0],2)
+            self.assertEqual(tuple(ai._window(db,"self",managed.agent_local.now())),(2,10000,1))
+
     def test_exact_actor_scope_and_direct_name_ambiguity(self):
         self.settle_fixture()
         other=self.record("foreign-job","a"*32,10,actor="foreign-actor")

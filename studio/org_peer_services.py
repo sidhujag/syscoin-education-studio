@@ -30,8 +30,12 @@ def approval(db, now, deployment):
         view = access.Scope(db, now, "owner", owner=True)
         # Keep current reader/blocked members as null in the preview so
         # a change in their eligibility invalidates a previous form.
-        return [deployment, [(member, uses._token(db, view, "services", actor=member))
-            for member in org_coord_events.current_placements(db, view._members)]]
+        members = org_coord_events.current_placements(db, view._members)
+        limits = None
+        if db.repeatable_snapshot:
+            limits = uses._limits(db, members) if members and access.installed(db, "org_peer_limits") else {}
+        return [deployment, [(member, uses._token(db, view, "services", actor=member, current=limits))
+            for member in members]]
 
 
 def stale_approvals(db, now, deployment, keys, *, current=None, actor=None):

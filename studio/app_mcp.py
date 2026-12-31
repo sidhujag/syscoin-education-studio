@@ -132,12 +132,15 @@ class _Provider:
             self.refused = response.status_code in (400, 401, 403, 404, 405, 413, 415, 422, 429)
 
     @contextmanager
-    def exchange(self):
+    def exchange(self, *, admitted=False):
         try:
             yield
-        except Rejected:
-            raise
-        except Exception:
+        except Exception as exc:
+            if admitted and self.numbers.invalid and not self.refused:
+                # A poisoned exchange cannot establish whether the original call failed.
+                raise RuntimeError("The app did not confirm a result.") from None
+            if isinstance(exc, Rejected):
+                raise
             if self.refused or self.numbers.invalid:
                 raise Rejected("The app refused the request.") from None
             raise RuntimeError("The app did not confirm a result.") from None
@@ -453,22 +456,15 @@ async def _run(server, request=None, *, reading=False, form=False):
             output = None if reading else _validate(item, arguments)
             if before_call() is False:
                 raise Rejected("App access changed.")
-            with provider.exchange():
+            with provider.exchange(admitted=not reading):
                 if reading:
                     return provider.public(await _view(client, views[name]))
-                try:
-                    value = await _call(client, item, arguments, reads.get(name), output)
-                except ResultUnavailable:
-                    if provider.numbers.invalid:
-                        raise Rejected(provider.numbers.invalid) from None
-                    raise
+                value = await _call(client, item, arguments, reads.get(name), output)
                 try:
                     value = provider.public(value)
                     if len(_encode(value)) > 32 * 1024:
                         raise Rejected("The app result is too large.")
                 except Rejected as exc:
-                    if provider.numbers.invalid:
-                        raise
                     raise ResultUnavailable(str(exc)) from None
                 return value
         finally:

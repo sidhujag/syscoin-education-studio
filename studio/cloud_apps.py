@@ -51,7 +51,7 @@ def _action(db, now, hub, actor, data, session=None):
     action = data.get("action")
     if action=="respond":
         return org_app_chat.dispatch(db,now,hub,actor,data,
-            on_change=session.mark_response if session and actor!="owner" else None)
+            on_change=session.mark_local_change if session and actor!="owner" else None)
     if hub.unavailable and not hub.native and action!="shared":
         raise store.Conflict("Check the Apps connection.")
     if action in ("view", "view_check"):
@@ -84,7 +84,8 @@ def _action(db, now, hub, actor, data, session=None):
             after = store.integer(data.get("after", 0), 0, 2**63-1, "update position")
             page = dict(items=[], more=False, after=after)
         else:
-            page = org_app_chat.dispatch(db, now, hub, actor, data)
+            page = org_app_chat.dispatch(db, now, hub, actor, data,
+                on_change=session.mark_local_change if session and session.confirm_commit and action in ("share", "vote") else None)
         if action == "updates" and any(hub.following(db, now, actor)):
             page["following"] = True
         return page
@@ -157,12 +158,12 @@ class _Session:
         self.fresh, self.fields, self.intent = fresh, fields, None
         self.confirm_commit = confirm_commit
         self.controls = self.requires_fresh = False
-        self.response_changed = False
+        self.local_changed = False
         self.identity = None
         self.question = self.approval = None
 
-    def mark_response(self):
-        self.response_changed = True
+    def mark_local_change(self):
+        self.local_changed = True
 
     def attach(self, db, now, hub):
         row = placement(db, self.actor) if self.fields else None
@@ -310,7 +311,8 @@ def portal(service, token, user, data):
         "preferences", "share", "vote", "respond", "acknowledge", "install_change", "cancel_pending")
     session.controls = bool(call and call.controls and actor == "owner")
     owner_install = actor == "owner" and data.get("action") == "install_change"
-    lock = controls(service.pool) if session.controls or owner_install else nullcontext()
+    owner_publication = actor == "owner" and data.get("action") in ("share", "vote")
+    lock = controls(service.pool) if session.controls or owner_install or owner_publication else nullcontext()
     with lock as pg, store.database(service.swarm.db_path, write=write) as db:
         if not active():
             raise PermissionError()
@@ -328,7 +330,7 @@ def portal(service, token, user, data):
                 raise app_native.ConfirmAccount()
         elif not active():
             raise PermissionError()
-        if session.response_changed and not service.identity.confirm_current_commit(token,user,db._pg):
+        if session.local_changed and not confirm_commit(db._pg):
             raise PermissionError()
     return session.resolve(result)
 

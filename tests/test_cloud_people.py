@@ -482,6 +482,242 @@ class Channels(TestCase):
     def test_viewer_external_app_reservation_cannot_commit_after_logout(self):
         self._external_app_reservation_cannot_commit_after_logout("reader")
 
+    def _app_publication_cannot_commit_after_last_session_read(self, who, action):
+        from concurrent.futures import ThreadPoolExecutor
+        from contextlib import nullcontext
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from psycopg.pq import TransactionStatus
+        from studio import app_mcp, org_app_chat, org_apps
+        from studio.agent_store import digest, encode
+        import json
+        import time
+
+        if who == "owner":
+            actor, guest, other = "owner", self.client, self.open()
+            self.login("owner", other)
+        else:
+            actor = self.add(email=who+"@example.org", name="App reader")
+            if who == "reader":
+                guest, other = self.open(), self.open()
+                self.login(who, guest);self.login(who, other)
+            else:
+                guest, other = self.sign_in(who), self.sign_in(who)
+        token, other_token = guest.cookies[cloud.SESSION], other.cookies[cloud.SESSION]
+        self.assertNotEqual(token, other_token)
+        identity = self.service.identity
+        validate = identity.validate
+        principal, alternative = validate(token), validate(other_token)
+        self.assertIsNotNone(principal)
+        self.assertIsNotNone(alternative)
+        self.assertEqual((principal.role, principal.email), (alternative.role, alternative.email))
+        config = Path(self.enterContext(TemporaryDirectory())) / "apps.json"
+        tool = dict(name="review", title="Review", version="a"*64,
+                    description="Choose a synthetic review sample.", inputSchema=dict(type="object", properties={}))
+        grant = dict(invoke=[tool["name"]], present=[tool["name"]], subscribe=False)
+        entry = dict(id="resources", name="Review samples", description="Synthetic reference",
+                     provider="Synthetic", revision="1", server=dict(command=["/never/run-review"]),
+                     access={who:grant for who in ("owner",actor)})
+        config.write_text(json.dumps(dict(installations=[entry])))
+        self.service.apps = self.service.swarm.org_apps = org_apps.Hub(config, owner=self.config.owner)
+
+        def enable(client):
+            app, = self.ok(client.post(API+"apps",json=dict(action="catalog")))["items"]
+            ref = dict(app=app["id"],revision=app["revision"])
+            result=self.ok(client.post(API+"apps",json=dict(action="preferences",**ref,
+                preference_stamp=app["preference_stamp"],enabled=True)))["item"]
+            self.assertTrue(result["enabled"])
+            return ref
+
+        with patch.object(app_mcp,"invoke",side_effect=AssertionError("No provider invocation")) as invoke, \
+             patch.object(app_mcp,"discovery",side_effect=AssertionError("No provider discovery")) as discover:
+            target=enable(guest)
+            if actor!="owner":
+                self.assertEqual(enable(self.client),target)
+            author="owner" if action=="vote" else actor
+            source="publication_commit_source_001"
+            now=int(time.time())
+            path=self.service.swarm.db_path
+            with org_store.database(path,write=True) as db:
+                hub=self.service.apps.read()
+                access=hub.access(db,now,author,target["app"])
+                self.assertTrue(access.enabled)
+                self.assertTrue(access.permits("present",tool["name"]))
+                db.execute("""INSERT INTO org_app_results(actor,request,checksum,app,revision,binding,tool,version,state,
+                    summary,data,updated,summary_key,tool_key) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    (author,source,digest(["synthetic completed review"]),target["app"],target["revision"],access.binding,
+                     tool["name"],tool["version"],"succeeded","Choose a local review sample.",
+                     encode({"options":["First sample","Second sample"]}),now,"choose a local review sample.",tool["name"]))
+            destination=dict(thread="group:"+str(self.room),root=0)
+            fields=dict(**target,source=source,destination=destination)
+            publisher=self.client if action=="vote" else guest
+            preview=self.ok(publisher.post(API+"apps",json=dict(action="preview",**fields)))
+            publication=dict(action="share",**fields,mode="live",stamp=preview["stamp"],
+                             request_id="publication_commit_share_001")
+            lookup=dict(action="shared",destination=destination)
+            prior_card=None
+            if action=="vote":
+                created=self.ok(self.client.post(API+"apps",json=publication))["item"]
+                prior_card,=self.ok(guest.post(API+"apps",json=lookup))["items"]
+                self.assertEqual(prior_card["event"],created["event"])
+                self.assertEqual(prior_card["choices"],["First sample","Second sample"])
+                self.assertIsNone(prior_card["choice"])
+                self.assertEqual(prior_card["counts"],[0,0])
+                payload=dict(action="vote",event=prior_card["event"],stamp=prior_card["stamp"],
+                             choice=1,request_id="publication_commit_vote_001")
+            else:
+                payload=publication
+
+            def state(db):
+                thread=destination["thread"]
+                events=tuple(map(tuple,db.execute("""SELECT e.* FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
+                    WHERE l.thread=%s ORDER BY e.id""",(thread,))))
+                cards=tuple(map(tuple,db.execute("SELECT * FROM org_app_cards WHERE thread=%s ORDER BY event",(thread,))))
+                votes=tuple(map(tuple,db.execute("""SELECT v.* FROM org_app_votes v JOIN org_app_cards c ON c.event=v.event
+                    WHERE c.thread=%s ORDER BY v.event,v.actor""",(thread,))))
+                receipts=tuple(map(tuple,db.execute("""SELECT actor,request,checksum,event,id FROM org_app_posts
+                    WHERE actor=%s AND request=%s""",(actor,payload["request_id"]))))
+                posts=tuple(map(tuple,db.execute("""SELECT * FROM org_people_posts WHERE actor=%s
+                    AND request=%s""",(actor,"app:"+digest([actor,payload["request_id"]])))))
+                return events,cards,votes,receipts,posts
+
+            def saved():
+                with org_store.database(path) as db:
+                    return state(db)
+
+            cold=self.fixture.cold(self.config)
+            before=saved()
+            self.assertFalse(before[3])
+            self.assertFalse(before[4])
+            revision=path.revision()
+            observed=[]
+
+            def assert_exact_effect(db, staged):
+                receipt,=staged[3]
+                self.assertEqual(receipt[:3],(actor,payload["request_id"],digest(payload)))
+                event,seq=receipt[3:]
+                if action=="share":
+                    self.assertEqual(tuple(map(len,staged[:3])),
+                                     (len(before[0])+1,len(before[1])+1,len(before[2])))
+                    self.assertEqual(tuple(db.execute("""SELECT e.member_id,e.body,l.thread
+                        FROM org_events e JOIN org_chat_log l ON l.event_id=e.id WHERE e.id=%s""",(event,)).fetchone()),
+                        (actor,org_app_chat._BODY,destination["thread"]))
+                    self.assertEqual(tuple(db.execute("""SELECT actor,thread,root,parent,app,revision,source,mode,seq
+                        FROM org_app_cards WHERE event=%s""",(event,)).fetchone()),
+                        (actor,destination["thread"],0,None,target["app"],target["revision"],source,"live",seq))
+                    if actor=="owner":
+                        self.assertFalse(staged[4])
+                    else:
+                        post,=staged[4]
+                        self.assertEqual(post[0],actor)
+                        self.assertEqual(post[1],"app:"+digest([actor,payload["request_id"]]))
+                        self.assertEqual(post[3],event)
+                else:
+                    self.assertEqual(event,prior_card["event"])
+                    self.assertEqual(staged[0],before[0])
+                    self.assertEqual(len(staged[1]),len(before[1]))
+                    self.assertEqual(len(staged[2]),len(before[2])+1)
+                    self.assertFalse(staged[4])
+                    self.assertEqual(tuple(db.execute("SELECT choice,seq FROM org_app_votes WHERE event=%s AND actor=%s",
+                        (event,actor)).fetchone()),(1,seq))
+                    self.assertEqual(db.execute("SELECT seq FROM org_app_cards WHERE event=%s",(event,)).fetchone()[0],seq)
+                return event
+
+            def revoke_after_last_read(session,**kwargs):
+                result=validate(session,**kwargs)
+                pg=getattr(self.pool.local,"connection",None)
+                if (session==token and result and pg is not None
+                        and pg.info.transaction_status==TransactionStatus.INTRANS
+                        and pg.execute("SELECT 1 FROM org_app_posts WHERE actor=%s AND request=%s",
+                                       (actor,payload["request_id"])).fetchone()):
+                    self.assertEqual(observed,[])
+                    staged=state(pg)
+                    assert_exact_effect(pg,staged)
+                    observed.append(staged)
+                    with ThreadPoolExecutor(1) as worker:
+                        worker.submit(cold.identity.logout,token).result(timeout=5)
+                    self.assertIsNone(validate(token))
+                    self.assertIsNotNone(validate(other_token))
+                return result
+
+            clock=max(principal.fresh_until,alternative.fresh_until)+1
+            ordinary=patch.object(identity,"_clock",return_value=clock) if who=="owner" else nullcontext()
+            with ordinary:
+                if who=="owner":
+                    self.assertEqual(validate(token),principal)
+                    self.assertEqual(validate(other_token),alternative)
+                    self.assertIsNone(validate(token,fresh=True))
+                    self.assertIsNone(validate(other_token,fresh=True))
+                with patch.object(identity,"validate",side_effect=revoke_after_last_read):
+                    reply=guest.post(API+"apps",json=payload)
+                self.assertEqual(len(observed),1,(reply.status_code,reply.text))
+                self.assertIsNone(validate(token))
+                self.assertIsNotNone(validate(other_token))
+                if reply.status_code==200:
+                    self.assertEqual(saved(),observed[0])
+                    self.assertGreater(path.revision(),revision)
+                    self.assertEqual(guest.post(API+"apps",json=payload).status_code,401)
+                    self.fail("Shared app publication committed after its exact ordinary session was revoked.")
+                self.assertEqual(reply.status_code,403,reply.text)
+                self.assertEqual(saved(),before)
+                self.assertEqual(path.revision(),revision)
+                self.assertEqual(guest.post(API+"apps",json=payload).status_code,401)
+                result=self.ok(other.post(API+"apps",json=payload))["item"]
+                committed=saved()
+                with org_store.database(path) as db:
+                    self.assertEqual(assert_exact_effect(db,committed),result["event"])
+                card,=self.ok(other.post(API+"apps",json=lookup))["items"]
+                self.assertEqual(card,result)
+                self.assertEqual(card["counts"],[0,1] if action=="vote" else [0,0])
+                self.assertEqual(card["choice"],1 if action=="vote" else None)
+                settled_revision=path.revision()
+                self.assertEqual(self.ok(other.post(API+"apps",json=payload))["item"],result)
+                self.assertEqual(saved(),committed)
+                self.assertEqual(path.revision(),settled_revision)
+                if action=="share":
+                    check=dict(payload,check_only=True)
+                    self.assertEqual(self.ok(other.post(API+"apps",json=check))["item"],result)
+                    self.assertEqual(other.post(API+"apps",json=dict(payload,mode="snapshot")).status_code,409)
+                else:
+                    self.assertEqual(other.post(API+"apps",json=dict(payload,choice=0)).status_code,409)
+                    # A same-choice new request still creates a receipt, but
+                    # does not change the previous vote or card sequence.
+                    noop=dict(action="vote",event=card["event"],stamp=card["stamp"],choice=1,
+                              request_id="publication_commit_noop_001")
+                    self.assertEqual(self.ok(other.post(API+"apps",json=noop))["item"],card)
+                    with org_store.database(path) as db:
+                        row=db.execute("SELECT actor,request,checksum,event FROM org_app_posts WHERE actor=%s AND request=%s",
+                                       (actor,noop["request_id"])).fetchone()
+                        self.assertEqual(tuple(row),(actor,noop["request_id"],digest(noop),card["event"]))
+                    self.assertEqual(saved(),committed)
+                    noop_revision=path.revision()
+                    self.assertGreater(noop_revision,settled_revision)
+                    self.assertEqual(self.ok(other.post(API+"apps",json=noop))["item"],card)
+                    self.assertEqual(path.revision(),noop_revision)
+                self.assertEqual(saved(),committed)
+                if action=="share":
+                    self.assertEqual(path.revision(),settled_revision)
+            invoke.assert_not_called()
+            discover.assert_not_called()
+
+    def test_owner_app_share_cannot_commit_after_last_session_read(self):
+        self._app_publication_cannot_commit_after_last_session_read("owner","share")
+
+    def test_participant_app_share_cannot_commit_after_last_session_read(self):
+        self._app_publication_cannot_commit_after_last_session_read("sam","share")
+
+    def test_viewer_app_share_cannot_commit_after_last_session_read(self):
+        self._app_publication_cannot_commit_after_last_session_read("reader","share")
+
+    def test_owner_app_vote_cannot_commit_after_last_session_read(self):
+        self._app_publication_cannot_commit_after_last_session_read("owner","vote")
+
+    def test_participant_app_vote_cannot_commit_after_last_session_read(self):
+        self._app_publication_cannot_commit_after_last_session_read("sam","vote")
+
+    def test_viewer_app_vote_cannot_commit_after_last_session_read(self):
+        self._app_publication_cannot_commit_after_last_session_read("reader","vote")
+
     def test_exact_logged_out_or_rotated_session_cannot_commit_channel_post(self):
         from concurrent.futures import ThreadPoolExecutor
         from studio import cloud_people,org_people_chat,org_people_view

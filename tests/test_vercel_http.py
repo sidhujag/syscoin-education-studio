@@ -190,6 +190,108 @@ class VercelHTTP(TestCase):
         self.assertIn(cloud.SESSION, c.cookies)
         self.assertEqual(c.get(API+"session").status_code, 401)
 
+    def _owner_upload_commit_current_session(self, part):
+        from base64 import b64encode
+        from concurrent.futures import ThreadPoolExecutor
+        from io import BytesIO
+        from uuid import UUID
+        from wave import open as wave_open
+        from studio import cloud_media
+        from psycopg.pq import TransactionStatus
+
+        self.login()
+        alternate=self.open()
+        self.login(client=alternate)
+        token=self.client.cookies[cloud.SESSION]
+        other_token=alternate.cookies[cloud.SESSION]
+        self.assertNotEqual(token,other_token)
+        identity=self.service.identity
+        validate=identity.validate
+        principal,alternative=validate(token),validate(other_token)
+        self.assertEqual((principal.email,principal.role),(alternative.email,alternative.role))
+        clock=max(principal.fresh_until,alternative.fresh_until)+1
+        path=self.service.swarm.db_path
+        key=UUID("95d357a0-d5bf-42d8-a4ac-76aca0377bd3")
+        buffer=BytesIO()
+        with wave_open(buffer,"wb") as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(1)
+            audio.setframerate(8000)
+            audio.writeframes(b"\x80"*(cloud_media.CHUNK+100))
+        data=buffer.getvalue()
+        cut=cloud_media.CHUNK
+        payloads=[dict(id=str(key),part=0,data=b64encode(data[:cut]).decode("ascii"),
+                       mime="audio/wav",size=len(data),preview=""),
+                  dict(id=str(key),part=1,data=b64encode(data[cut:]).decode("ascii"))]
+        payload=payloads[part]
+        def state(pg):
+            return dict(media=list(map(tuple,pg.execute("SELECT id,mime,size,preview,event_id,position FROM studio_media ORDER BY id"))),
+                        chunks=list(map(tuple,pg.execute("SELECT id,part,data FROM studio_media_chunk ORDER BY id,part"))),
+                        usage=cloud_media.usage(pg),
+                        events=list(map(tuple,pg.execute("SELECT * FROM org_events ORDER BY id"))),
+                        log=list(map(tuple,pg.execute("SELECT * FROM org_chat_log ORDER BY event_id"))),
+                        receipts=list(map(tuple,pg.execute("SELECT * FROM org_receipts ORDER BY request_id"))))
+        def saved():
+            with self.pool.connection() as pg:
+                return state(pg)
+        cold_service=self.fixture.cold(self.config)
+        cold=self.open(service=cold_service,cookies=self.client.cookies)
+        original=cloud_media.transfer
+        def ok(reply):
+            self.assertEqual(reply.status_code,200,reply.text)
+            self.assertEqual(reply.json(),{"ok":True})
+        if part:
+            ok(alternate.post(API+"upload",json=payloads[0]))
+        before=saved()
+        revision=path.revision()
+        expected=dict(before,chunks=sorted([*before["chunks"],(key,part,data[cut:] if part else data[:cut])]))
+        if not part:
+            expected["media"]=sorted([*before["media"],(key,"audio/wav",len(data),b"",None,None)])
+            expected["usage"]=dict(before["usage"],bytes=before["usage"]["bytes"]+len(data))
+        observed=[]
+        def stage(service,pg,fields,*,upload):
+            result=original(service,pg,fields,upload=upload)
+            if upload and fields==payload:
+                self.assertFalse(observed)
+                self.assertEqual(pg.info.transaction_status,TransactionStatus.INTRANS)
+                self.assertEqual(state(pg),expected)
+                observed.append(True)
+                with ThreadPoolExecutor(1) as worker:
+                    reply=worker.submit(cold.post,API+"logout",json={}).result(timeout=5)
+                self.assertEqual(reply.status_code,200,reply.text)
+                self.assertIsNone(validate(token))
+                self.assertIsNotNone(validate(other_token))
+            return result
+        with patch.object(identity,"_clock",return_value=clock):
+            self.assertEqual(validate(token),principal)
+            self.assertEqual(validate(other_token),alternative)
+            self.assertIsNone(validate(token,fresh=True))
+            self.assertIsNone(validate(other_token,fresh=True))
+            with patch.object(cloud_media,"transfer",side_effect=stage):
+                reply=self.client.post(API+"upload",json=payload)
+            self.assertEqual(observed,[True])
+            if reply.status_code==200:
+                self.assertEqual(reply.json(),{"ok":True})
+                self.assertEqual(saved(),expected)
+                self.assertEqual(path.revision(),revision)
+                self.fail("Ordinary owner upload committed after its exact cookie was revoked.")
+            self.assertEqual(reply.status_code,401,reply.text)
+            self.assertEqual(saved(),before)
+            self.assertEqual(path.revision(),revision)
+            self.assertEqual(self.client.post(API+"upload",json=payload).status_code,401)
+            ok(alternate.post(API+"upload",json=payload))
+            self.assertEqual(saved(),expected)
+            self.assertEqual(path.revision(),revision)
+            ok(alternate.post(API+"upload",json=payload))
+            self.assertEqual(saved(),expected)
+            self.assertEqual(path.revision(),revision)
+
+    def test_owner_upload_part0_cannot_commit_after_exact_ordinary_cookie_logout(self):
+        self._owner_upload_commit_current_session(0)
+
+    def test_owner_upload_part1_cannot_commit_after_exact_ordinary_cookie_logout(self):
+        self._owner_upload_commit_current_session(1)
+
     def test_owner_seen_cannot_commit_after_exact_ordinary_cookie_logout(self):
         from concurrent.futures import ThreadPoolExecutor
         from contextlib import contextmanager

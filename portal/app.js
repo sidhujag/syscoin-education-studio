@@ -1925,13 +1925,15 @@ function render(scrollFocus=null,updatedAt="",directoryFocus=teamDirectoryFocus(
   // launcher is only available after the welcome and roster have changed.
   if(keepWelcome)restoreRetiredLauncher(sharingFocus,$("team-sharing"),revealSharing);
 }
-function waitForSettings(){
+function waitForSettings(failed=false){
+  config=null;
   delete $("settings").dataset.ready;
   const prior=owner()&&Date.now()>=expires()?confirmationWarning(true):null;
   if($("resources").open)pool.update(prior);
   hosting.hideInvitation();
   drawConnections();
-  $("heartbeat").textContent="Checking Studio service…";
+  const heartbeat=failed?"Studio service status unavailable. Reconnecting…":"Checking Studio service…";
+  if($("heartbeat").textContent!==heartbeat)text("heartbeat",heartbeat);
   $("worker-warning").hidden=true;
   $("media-usage").hidden=true;text("media-usage","");
 }
@@ -3143,6 +3145,9 @@ function drawBriefing(next){
   });
   const filtered=next.threads.filter(row=>!chatKind||row.thread.startsWith(chatKind+":")||
     ((chatKind==="stale"||chatKind==="archived")&&row[chatKind]));
+  // A newer conversation can move the return target below Show more.
+  const returned=revealChats&&focusHistory&&document.activeElement===$("history-close");
+  if(returned)maxChats=Math.max(maxChats,filtered.findIndex(row=>row.thread===focusHistory)+1);
   const presented=filtered.slice(0,maxChats).map(row=>{
     const channel=channels.get(row.thread),identity=channel&&labels.get(channel.id);
     return {row,identity,title:channel?channelTitle(channel.title,channel.id,"# ",identity):
@@ -3271,7 +3276,6 @@ function drawBriefing(next){
   if(revealChats){
     revealChats=false;
     // A pending return or page owns focus only until the reader moves it.
-    const returned=focusHistory&&focused===$("history-close");
     const paged=focused===$("work-history-title")||focused.id==="history-retry";
     const target=returned?rows.find(row=>row.dataset.thread===focusHistory):paged?rows[0]:null;
     focusHistory=null;
@@ -4083,7 +4087,7 @@ async function readChat(user,signal){
       shownSequence=seq;
       if(!thread)staleMember();
       acceptChannelRead(room,seq,null);
-      chatUnavailable();
+      chatUnavailable();tools.conversationFailed();
     }
     throw error;
   }
@@ -4213,11 +4217,13 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       inbox.update(next.inbox);
       rail.update(contactReader);
     });
+    const returning=historyOpen()&&document.activeElement===$("history-close")&&focusHistory;
     const [user,next,prefs,readMember,brief]=await Promise.all([auth,snapshot,
       owner()&&view==="settings"?read("settings"):null,
       messages,
       owner()&&session.briefing&&(view==="activity"||historyOpen())?read("briefing",(historyOpen()&&filterRemote?"&kind="+chatKind:"")+
-        (historyOpen()&&chatPage>1?"&page="+chatPage:"")+(projectPage>1||historyOpen()&&chatPage>1?"&project_page="+projectPage:"")):null,early]);
+        (historyOpen()&&chatPage>1?"&page="+chatPage:"")+(projectPage>1||historyOpen()&&chatPage>1?"&project_page="+projectPage:"")+
+        (returning?"&thread="+encodeURIComponent(returning):"")):null,early]);
     if(retired||v!==version||seq!==refreshNumber)return;
     if(!currentSession(user))return;
     // A new goal or pause notice can move the focused launcher before
@@ -4263,7 +4269,16 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     board.refresh();
     if(!owner()||!session.voice||!roster.has(selected))voice.select(null);
     if(prefs)drawSettings(prefs);
-    if(brief){historyStale(false);drawBriefing(brief);}
+    if(brief){
+      if(returning&&historyOpen()&&brief.thread_page&&brief.thread_page!==chatPage){
+        // The reader may have released Back while this page was pending.
+        // Fetch their original page instead of switching under a newer focus.
+        if(focusHistory!==returning||document.activeElement!==$("history-close"))
+          return refresh(undefined,false,undefined,true);
+        chatPage=brief.thread_page;maxChats=12;
+      }
+      historyStale(false);drawBriefing(brief);
+    }
     if(view==="activity"&&($("briefing").hidden||briefing)){
       $("activity").removeAttribute("aria-busy");
       $("activity").classList.remove("awaiting-knowledge");
@@ -4291,7 +4306,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     if(taskDialog.open)teamReader.offline();
     historyFailed();
     learning.lock();
-    if(view==="settings")waitForSettings();
+    if(view==="settings")waitForSettings(true);
     const freshness=lastWorkspaceUpdate?"Reconnecting… · Last updated "+lastWorkspaceUpdate:"Reconnecting…",sync=$("sync");
     if(sync.childNodes.length!==1||sync.firstChild.nodeType!==Node.TEXT_NODE||sync.firstChild.data!==freshness)text("sync",freshness);
     const retryFocus=takeWorkRetry();

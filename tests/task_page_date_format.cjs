@@ -24,11 +24,11 @@ class Element{
   querySelector(selector){assert.equal(selector,".task-refresh");return new Element("button");}
   querySelectorAll(){return [];}
 }
-function build(Intl,team){
+function build(Intl,team,authoredDisplayName){
   return Function("Intl","Node","deps",`
     const {node,document,facts,types,workState,team,display,label,heading,memberFacts,
       identitySuffixes,line,button,status,paginator,sectionHeading,discussionTitle,citation,
-      operatorGroupEvidence,selection,member,responsibleMembers,controls,pathIcon}=deps;
+      operatorGroupEvidence,selection,member,responsibleMembers,controls,pathIcon,authoredDisplayName}=deps;
     ${fragments}
     let page;
     return function render(data,nextPage){
@@ -37,7 +37,7 @@ function build(Intl,team){
       ${dispatch}
       return box;
     };
-  `)(Intl,Element,{...deps,team});
+  `)(Intl,Element,{...deps,team,authoredDisplayName});
 }
 let timestamps=[];
 const node=(tag,cls,value)=>{const e=new Element(tag,value);if(tag==="time")timestamps.push(e);return e;};
@@ -83,11 +83,12 @@ function expectedDetail(data){
     ...[...commitments].sort((a,b)=>b.progress_source.at-a.progress_source.at).map(c=>c.progress_source.at),
     ...links.items.map(m=>m.created_at),...commitments.flatMap(c=>[c.at,c.progress_source.at]),...events.map(e=>e.at)];
 }
-test("Actual changed task pages share a lazy local date formatter across every rendered timestamp",()=>{
+test("Actual changed task pages share a lazy local date formatter across every rendered timestamp",async()=>{
+  const {authoredDisplayName}=await import("../portal/ui.js");
   let constructions=0,nativeFallbacks=0;
   const Native=Intl.DateTimeFormat,original=Date.prototype.toLocaleDateString;
   const instrumented={DateTimeFormat:function(...args){constructions++;return new Native(...args);}};
-  const render=build(instrumented,true),renderRail=build(instrumented,false);
+  const render=build(instrumented,true,authoredDisplayName),renderRail=build(instrumented,false,authoredDisplayName);
   const priorZone=process.env.TZ;
   const ages=[0,59,60,3599,3600,86399,86400,604799,604800,...Array.from({length:31},(_,i)=>86400*(8+i))];
   const oldDetail=detailData([...Array.from({length:36},(_,i)=>86400*(8+i)),
@@ -95,6 +96,9 @@ test("Actual changed task pages share a lazy local date formatter across every r
     now-Date.UTC(2026,10,1,4,59)/1000,now-Date.UTC(2026,10,1,6,1)/1000]);
   const recentDetail=detailData([60,120,180]);
   const recent=listData(ages.slice(0,8)),mixed=listData(ages.slice(0,16));
+  const titled=listData(ages.slice(0,16));
+  Object.assign(titled.items[0],{key:"case:1",title:"\u200b"});
+  Object.assign(titled.items[1],{key:"project:2",title:"Release notes"});
   const draw=(data,page,wanted,wantConstructs,renderPage=render)=>{
     const exact=wanted.map(at=>expectedTime(at,data.now)),before=constructions,oldPath=nativeFallbacks;
     timestamps=[];
@@ -113,6 +117,7 @@ test("Actual changed task pages share a lazy local date formatter across every r
       draw(recent,{filter:"",search:"q",path:[]},recent.items.map(c=>c.updated),0);
       draw(recentDetail,{item:"peer:1"},expectedDetail(recentDetail),0);
       draw(mixed,{filter:"",search:"q",path:[]},mixed.items.map(c=>c.updated),1);
+      draw(titled,{filter:"",search:"q",path:[]},titled.items.map(c=>c.updated),1);
       // A second actual render, with the same values, gets its own locale context.
       draw(oldDetail,{item:"peer:1"},expectedDetail(oldDetail),1);
     }

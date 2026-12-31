@@ -114,7 +114,18 @@ class MeetPermissions(TestCase):
 
     def test_private_only_voice_cannot_clear_stay_out_or_trigger_a_handoff(self):
         self.app.voice.consent(True, worker=True)
-        visit = self.private()
+        offer = self.private()
+        self.assertEqual(offer["state"], "offered")
+        self.assertEqual(offer["actions"], ["leave"])
+        # The agent chooses to stay out. A change in voice consent alone
+        # does not decline an unanswered offer on the agent's behalf.
+        decline = voice.tool("meet_attendance", action="leave", reference=offer["reference"])
+        result = self.ask(dict(decline, call_id="decline_offer"))
+        self.assertTrue(json.loads(result["events"][0]["item"]["output"])["accepted"])
+        self.assertFalse(result.get("leaving"))
+        status = self.ask(dict(voice.tool("studio_status", refresh_servers=False), call_id="after_decline"))
+        visit = json.loads(status["events"][0]["item"]["output"])["meet"]
+        self.assertEqual(visit["state"], "staying out")
         change = voice.tool("meet_attendance", action="join", reference=visit["reference"])
         for _ in range(2):
             result = self.ask(change)

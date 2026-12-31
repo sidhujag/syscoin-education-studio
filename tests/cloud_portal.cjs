@@ -48233,7 +48233,8 @@ test("Thread continuity · return to a task reached by Tab at the log edge · "+
 });
 
 for(const [mode,width] of [["tap",320],["removed",1180],["retry",320],["revoked",1180],["parent refused",320],
-  ["new audience",1180],["open message",1180],["new focus",1180],["menu",320],["hidden",320]])
+  ["new audience",1180],["open message",1180],["new focus",1180],["menu",320],["hidden",320],
+  ["resume interrupted",320],["resume interrupted",1180]])
 test("Thread continuity · linked task return with "+mode+" at "+width,async t=>{
   const {p,state,handlers,start,posts}=await linkedReplyDesk(t,width);
   const message=state.replies.find(r=>r.id===23);
@@ -48249,7 +48250,7 @@ test("Thread continuity · linked task return with "+mode+" at "+width,async t=>
       reads.push([args[0],root,args[1]]);
       if(fail)return {status:fail,error:"Thread unavailable"};
       if(mode==="new focus"&&reads.length>1){started.resolve();await held.promise;}
-    }else if(refused)return {status:404,error:"Channel unavailable"};
+    }else if(refused)return {status:mode==="resume interrupted"?503:404,error:"Channel unavailable"};
     return read(...args);
   };
   handlers.worklog=(...args)=>args[3].has("item")?work(...args):{member:"",items:[work().card],names:{},now};
@@ -48284,9 +48285,19 @@ test("Thread continuity · linked task return with "+mode+" at "+width,async t=>
     const channel=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="conversation");
     await p.clock.fastForward(8400);await (await channel).finished();await p.clock.runFor(48);
   }
-  if(mode==="hidden"){
+  if(mode==="hidden"||mode==="resume interrupted"){
+    const search=handlers.worklog,requests=[];
+    handlers.worklog=(...args)=>{requests.push(args[3].get("item"));return search(...args);};
     await setTeamHidden(p,true);assert.equal(await task.textContent(),"");
-    await setTeamHidden(p,false);await task.locator(".task-title").waitFor();
+    refused=mode==="resume interrupted";
+    await setTeamHidden(p,false);
+    if(refused){
+      const retry=task.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();
+      assert.deepEqual(requests,[]);assert.equal(await task.locator(".task-title").count(),0);
+      refused=false;await retry.press("Enter");
+    }
+    await task.locator(".task-title").waitFor();
+    assert.deepEqual(requests,["peer:31"]);
   }
   if(mode==="retry")fail=503;
   if(mode==="revoked")fail=403;

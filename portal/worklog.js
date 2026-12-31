@@ -2244,7 +2244,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     },
     closeKnowledge(){if(panel==="knowledge")setPanel("");},
     workContactFocus:all.contactFocus,restoreWorkContact:all.restoreContact,watchWorkContacts:all.watchContacts,
-    conversationFailed(){if(!threadTask&&work.suspended())work.offline();},
+    conversationFailed(){if(work.suspended())work.offline();},
     reset,begin,decoratePosts,updateSide,hide,openTask,hasDraft:discussion.hasDraft,busy:discussion.busy,uncertain:discussion.uncertain,
     tasks(item=""){setPanel("work",item,null,item?person:"");},
     board(restart){

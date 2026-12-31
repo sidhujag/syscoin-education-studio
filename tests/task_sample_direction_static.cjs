@@ -26,7 +26,7 @@ async function render(p,dir,author,body,reference=false,marked=true){
  await p.setContent('<!doctype html><html dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><main class="shell"><section class="task-page"><div class="task-source"><button type="button" class="task-conversation"></button></div></section></main></html>');
  await p.evaluate(({node,code,author,body,marked})=>{
   const go=document.querySelector(".task-conversation");
-  const render=Function("go","author","m","id","title","amended","marks","now",node+'\nconst time=()=>node("time","","Just now");\n'+code);
+  const render=Function("go","author","m","id","title","amended","marks","now",node+'\nconst timestamp=()=>node("time","","Just now");\n'+code);
   render(go,author,{body},"example:17","Fictional discussion",marked?"Amended · historical discussion":"",new Map(marked?[["example:17","Message #17"]]:[]),0);
  },{node,code:reference?prior:actual,author,body,marked});
  const raw=author+" · "+body,sample=p.locator(".task-sample");

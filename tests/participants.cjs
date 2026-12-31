@@ -4865,6 +4865,11 @@ test("Participant navigation · Back keeps the "+(resize?"refusal visible after 
   if(!resize)await p.clock.install();
   await p.keyboard.press("Enter");await p.waitForFunction(()=>fixture.release);
   if(resize)await note.evaluate(el=>{el.style.font="28px/1.5 monospace";});
+  // Back already returns to the pending feed. Traverse from its actual
+  // preceding keyboard stop before testing a held forward Tab landing.
+  assert.ok(await feed.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Shift+Tab");
+  assert.ok(await button(main,"Workspace").evaluate(el=>el===document.activeElement));
   await p.keyboard.down("Tab");
   await checkNotice("Loading messages…");
   if(!resize){
@@ -4902,8 +4907,12 @@ test("Participant navigation · Back shows a failed read while Tab is held, "+co
   });
   await checkNavigationFocus(button(side,"Back"));
   await p.keyboard.press("Enter");await p.waitForFunction(()=>fixture.release);
-  await p.keyboard.down("Tab");
   const active=el=>el===document.activeElement;
+  // Back already focuses this feed; establish the real previous Tab stop.
+  assert.ok(await feed.evaluate(active));
+  await p.keyboard.press("Shift+Tab");
+  assert.ok(await button(main,"Workspace").evaluate(active));
+  await p.keyboard.down("Tab");
   assert.ok(await feed.evaluate(active));
   // Also scroll once the loading notice has been revealed. The edge of
   // Workspace can then be visible as the member count returns.

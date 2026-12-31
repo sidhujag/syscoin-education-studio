@@ -64862,3 +64862,73 @@ for(const width of [320,1180])test("Parked draft dismissal preserves deliberate 
  assert.ok(after.focus&&Math.abs(after.scroll-Math.min(parked,after.limit))<=2,JSON.stringify({parked,after}));
  assert.equal(await p.inputValue("#draft"),"Keep newer draft.");assert.equal(posts.length,writes);
 });
+
+
+// The fictional Check access uses only an intercepted request. Its recent
+// confirmation refusal can be delayed beyond a newer accepted renewal.
+for(const width of [320,1180])for(const mode of ["newer draft","newer Check","same pending renewed","current refusal"])
+test("Settings · delayed old confirmation refusal after accepted renewal "+width+" "+mode,async t=>{
+ const {p,open,user,handlers,posts,reads}=await portal(t,{width});
+ await pauseBeforeOpen(p,2);user.fresh_until=now+6;
+ const info={revision:0,configured:false},inventory={servers:{sample:{...info}},
+   providers:{clore:{configured:true,revision:7,hint:"••••SYN7"},runpod:{...info}}};
+ handlers.resources=()=>inventory;
+ const started=Promise.withResolvers(),held=Promise.withResolvers();
+ const refusal={status:428,error:"Synthetic original Check confirmation refused"};
+ handlers.resource=body=>{assert.deepEqual(body,{action:"check",slot:"clore",revision:7});started.resolve();return held.promise;};
+ t.after(()=>held.resolve(refusal));
+ await open("/#settings");const summary=p.locator("#resources > summary");
+ await summary.click();await p.selectOption("#provider","clore");
+ const check=p.locator("#compute-check"),reauth=p.locator("#reauth"),editor=p.locator("#ssh"),
+   label=p.locator("#ssh-label"),status=p.locator("#resource-status");
+ await check.waitFor();assert.ok(await check.isEnabled()&&await reauth.isHidden());
+ await check.press("Enter");await started.promise;
+ // Recent confirmation expires before the old request's refusal is
+ // delivered. A newer accepted session can extend its absolute deadline.
+ const current=await p.evaluate(()=>Date.now());await p.clock.fastForward((now+6)*1000-current+50);
+ const renewed=mode!=="current refusal";
+ if(renewed){
+   user.fresh_until=now+300;
+   const sr=p.waitForResponse(r=>r.url().endsWith("op=session")&&r.status()===200),
+     settings=p.waitForResponse(r=>r.url().endsWith("op=settings")&&r.status()===200);
+   await p.clock.fastForward(1200);await sr;await settings;await p.clock.runFor(60);
+   assert.ok(await reauth.isHidden());
+   if(mode==="newer draft"||mode==="newer Check"){
+     // Explicitly leave the old pane and open a current one. Its request
+     // epoch changes, but the global refusal could still reset it.
+     await summary.click();await p.waitForSelector("#resource-body",{state:"hidden"});
+     await summary.click();await p.waitForSelector("#resource-body");
+     await p.selectOption("#provider","clore");await check.waitFor();assert.ok(await check.isEnabled());
+     if(mode==="newer draft"){
+       await p.locator("#ssh-open").press("Enter");await label.waitFor();
+       await label.fill("Fictional unsent server label");await label.focus();await label.evaluate(e=>e.setSelectionRange(3,12,"backward"));
+       assert.ok(await label.evaluate(e=>e===document.activeElement));
+     }else{await check.focus();assert.ok(await check.evaluate(e=>e===document.activeElement));}
+   }
+ }
+ const count=reads.filter(op=>op==="resources").length;
+ const response=p.waitForResponse(r=>r.url().endsWith("op=resource")&&r.status()===428);
+ held.resolve(refusal);await response;await p.waitForTimeout(100);
+ const observed=await p.evaluate(()=>({warning:!document.getElementById("reauth").hidden,open:document.getElementById("resources").open,
+   editor:!document.getElementById("ssh").hidden,label:document.getElementById("ssh-label").value,active:document.activeElement.id,
+   caret:[document.getElementById("ssh-label").selectionStart,document.getElementById("ssh-label").selectionEnd,document.getElementById("ssh-label").selectionDirection],
+   checkDisabled:document.getElementById("compute-check").disabled,workspace:document.getElementById("workspace-notice").textContent,
+   response:document.getElementById("resource-status").textContent}));
+ console.log("OLD_CONFIRMATION_AFTER_RENEWAL",JSON.stringify({width,mode,observed}));
+ if(!renewed){
+   assert.ok(observed.warning&&!observed.open);assert.match(observed.workspace,/Confirm with Google/);
+ }else{
+   assert.ok(!observed.warning&&observed.open,JSON.stringify(observed));
+   assert.doesNotMatch(observed.workspace,/Confirm with Google/);
+   if(mode==="newer draft"){
+     assert.ok(observed.editor&&observed.active==="ssh-label");
+     assert.equal(observed.label,"Fictional unsent server label");assert.deepEqual(observed.caret,[3,12,"backward"]);
+   }else if(mode==="newer Check")assert.ok(!observed.checkDisabled&&observed.active==="compute-check");
+   else {
+     assert.equal(observed.response,refusal.error,"The original caller must still receive its own refusal");
+     assert.ok(await p.locator("#resource-refresh").isEnabled());
+   }
+ }
+ assert.equal(reads.filter(op=>op==="resources").length,count);
+ assert.deepEqual(posts,[{op:"resource",body:{action:"check",slot:"clore",revision:7}}]);
+});

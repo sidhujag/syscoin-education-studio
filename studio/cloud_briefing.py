@@ -26,11 +26,14 @@ def _writing_limits(db,now):
 def _projects(db, now, page):
     """Read one exact ordered project page plus its lookahead."""
     size = 60
-    rows = db.execute("""SELECT p.id,p.title,p.lead_id,p.status,p.updated_at,p.last_update AS revision,p.work_id,
+    # Page the exact priority order before resolving display-only attachments.
+    rows = db.execute("""SELECT p.id,p.title,p.lead_id,p.status,p.updated_at,p.revision,p.work_id,
           (SELECT w.id FROM org_work w WHERE w.id=p.work_id AND w.kind='storyboard') AS storyboard
-          FROM org_projects p
-          ORDER BY p.status='blocked' DESC,p.status IN ('done','paused'),p.updated_at DESC,p.id DESC
-          LIMIT %s OFFSET %s""",(size+1,(page-1)*size)).fetchall()
+          FROM (SELECT id,title,lead_id,status,updated_at,last_update AS revision,work_id,
+               status='blocked' AS blocked,status IN ('done','paused') AS closed
+               FROM org_projects ORDER BY blocked DESC,closed,updated_at DESC,id DESC
+               LIMIT %s OFFSET %s) p
+          ORDER BY p.blocked DESC,p.closed,p.updated_at DESC,p.id DESC""",(size+1,(page-1)*size)).fetchall()
     return [dict(row) for row in rows[:size]],len(rows)>size
 
 

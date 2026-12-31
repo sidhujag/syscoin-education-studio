@@ -907,7 +907,8 @@ async function api(op, body, query="", keepalive=false,signal){
     signal:signal&&AbortSignal.any?AbortSignal.any([signal,timeout]):timeout});
   if(res.status===401){signedOut();throw Error("Session expired.");}
   if(res.status===428){
-    pool.reset();hosting.suspend();learning.lock();$("reauth").hidden=false;
+    $("reauth").hidden=false;
+    pool.reset();hosting.suspend($("reauth").querySelector("a"));learning.lock();
     notice("You’re signed in. Confirm with Google for this change.");
   }
   const item=sent?res.data:["apps","messages","conversation","channel-read"].includes(op)?

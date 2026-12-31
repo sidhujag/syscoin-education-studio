@@ -3,6 +3,7 @@ from itertools import islice
 import os
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
+from tests.native_pg_fixture import without_index
 from tests.native_pg_metrics import measure_reads,index_exists,advance_fixture_identity
 
 from studio import org_peer_access, org_peer_tasks, org_peers, org_people_view, org_worklog, org_store
@@ -248,15 +249,14 @@ class Pages(TestCase):
             # Reading root rows is still proportional to the board, but the
             # older cursor must not aggregate every younger contribution.
             self.assertLessEqual(large,small+count//6)
-        with p.db() as db:
-            db.execute("DROP INDEX org_peer_references")
-        legacy,rows=sample()
-        self.assertEqual(rows,original)
-        self.assertEqual([r[0] for r in legacy],[r[0] for r in after])
+        with without_index(p.path, "org_peer_references"):
+            unindexed,rows=sample()
+            self.assertEqual(rows,original)
+            self.assertEqual([r[0] for r in unindexed],[r[0] for r in after])
+            with org_store.database(p.path) as db:
+                self.assertFalse(index_exists(db,"org_peer_references"))
         with org_store.database(p.path) as db:
-            self.assertFalse(index_exists(db,"org_peer_references"))
-        with p.db() as db:
-            org_peers.install(db)
+            self.assertTrue(index_exists(db,"org_peer_references"))
         self.assertEqual(sample()[1],original)
 
     def test_current_stale_author_and_closed_history(self):

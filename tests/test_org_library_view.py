@@ -8,7 +8,7 @@ from studio.agent_peers import Client
 from studio.agent_store import digest, encode
 from tests import test_org_agent_library as signed, independent_fixtures as guides
 from tests.peer_workspace import peer_workspace
-from tests.native_pg_fixture import native_workspace
+from tests.native_pg_fixture import native_workspace, without_index
 from tests.native_pg_metrics import trace_statements,index_exists
 from tests.native_signed_checks import measured,assert_read_only
 from tests.test_peer_records import evidence, need, recipe
@@ -387,19 +387,16 @@ class Owner(TestCase):
         self.assertLessEqual(large_work,small_work)
         self.assertLessEqual(large_board,small_board)
 
-    def test_old_workspace_without_query_index_has_no_read_side_migration(self):
+    def test_library_read_and_sync_do_not_recreate_a_missing_index(self):
         ref = self.t.post(self.t.ada, recipe(self.t.key))
         expected = self.detail(f"method:{ref}")
-        with self.p.db() as db:
-            db.execute("DROP INDEX org_peer_references")
-        self.assertEqual(self.detail(f"method:{ref}"),expected)
+        with without_index(self.p.path, "org_peer_references"):
+            self.assertEqual(self.detail(f"method:{ref}"),expected)
+            with store.database(self.p.path) as db:
+                self.assertFalse(index_exists(db,"org_peer_references"))
+            self.t.bob.sync()
+            with store.database(self.p.path) as db:
+                self.assertFalse(index_exists(db,"org_peer_references"))
         with store.database(self.p.path) as db:
-            self.assertFalse(index_exists(db,"org_peer_references"))
-        self.t.bob.sync()
-        with self.p.db() as db:
-            self.assertFalse(index_exists(db,"org_peer_references"))
-            # Explicit fixture-only restoration of the deliberately dropped
-            # eager index. Ordinary current reads/writes need no migration DDL.
-            org_peers.install(db)
             self.assertTrue(index_exists(db,"org_peer_references"))
         self.assertEqual(self.detail(f"method:{ref}"),expected)

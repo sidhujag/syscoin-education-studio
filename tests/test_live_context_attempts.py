@@ -63,7 +63,7 @@ class NativeAttempts(IsolatedAsyncioTestCase):
         self.enterContext(patch.object(agent_messages,"catch_up",sweep))
         self.enterContext(patch.object(agent_messages,"events",return_value=dict(events=[],more=False)))
         self.enterContext(patch.object(agent_arrival,"https",return_value=object()))
-        self.enterContext(patch.object(agent_live,"_source",return_value=(None,[grant.api_key])))
+        self.enterContext(patch.object(agent_live,"_private_keys",return_value=[grant.api_key]))
 
     async def refresh(self):
         self.obstacle=None

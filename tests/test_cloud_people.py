@@ -260,6 +260,88 @@ class Channels(TestCase):
         actor=self.add()
         self.assertEqual(self.ok(self.sign_in().get(API+"session"))["email"],actor)
 
+    def _owner_access_after_last_fresh_read(self, *, removing):
+        from concurrent.futures import ThreadPoolExecutor
+        from contextlib import contextmanager
+        from studio import org_people
+
+        path=self.service.swarm.db_path
+        guest=None
+        if removing:
+            actor=self.add()
+            guest=self.sign_in()
+            data=dict(action="remove",group_id=self.room,revision=2,id=actor)
+        else:
+            data=self.grant()
+        token=self.client.cookies[cloud.SESSION]
+        original=org_store.database
+
+        def state(db):
+            revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(self.room,)).fetchone()[0]
+            people=org_people.people(db,self.room,joined=True)
+            changes=tuple(map(tuple,db.execute("SELECT * FROM org_chat_changes WHERE room=%s ORDER BY revision",(self.room,))))
+            return revision,people,changes
+
+        def saved():
+            with original(path) as db:
+                return state(db)
+
+        before=saved()
+        prior_revision=path.revision()
+        observed=[]
+        @contextmanager
+        def revoke_after_last_read(location,write=False,**kwargs):
+            with original(location,write=write,**kwargs) as db:
+                yield db
+                if write and location is path:
+                    staged=state(db)
+                    self.assertEqual(staged[0],before[0]+1)
+                    self.assertEqual(staged[2][:-1],before[2])
+                    self.assertEqual(staged[2][-1][4:6],("owner","removed" if removing else "added"))
+                    self.assertEqual([p["name"] for p in staged[1]],[] if removing else [NAME])
+                    observed.append(staged)
+                    # This is after the last ordinary freshness read. A real
+                    # separate auth transaction commits before workspace exit.
+                    with ThreadPoolExecutor(max_workers=1) as worker:
+                        worker.submit(self.service.identity.logout,token).result(timeout=5)
+                    self.assertIsNone(self.service.identity.validate(token))
+
+        with patch.object(org_store,"database",side_effect=revoke_after_last_read):
+            reply=self.client.post(GRANTS,json=data)
+        self.assertEqual(len(observed),1)
+        self.assertIsNone(self.service.identity.validate(token))
+        if reply.status_code==200:
+            # Prove the old behavior on this disposable schema before
+            # reporting the expected regression, not just a status mismatch.
+            self.assertEqual(saved(),observed[0])
+            self.assertGreater(path.revision(),prior_revision)
+            if removing:
+                self.assertEqual(guest.get(API+"channel-list").status_code,401)
+            else:
+                self.sign_in()
+            self.fail("Channel access committed after the exact owner session was revoked.")
+        self.assertEqual(reply.status_code,428,reply.text)
+        self.assertEqual(saved(),before)
+        self.assertEqual(path.revision(),prior_revision)
+        if removing:
+            self.assertEqual(self.ok(guest.get(API+"channel-list"))["id"],actor)
+        else:
+            self.sign_in(expected=403)
+        self.login()
+        result=self.ok(self.client.post(GRANTS,json=data))
+        self.assertEqual(result["revision"],before[0]+1)
+        self.assertEqual(len(saved()[2]),len(before[2])+1)
+        if removing:
+            self.assertEqual(guest.get(API+"channel-list").status_code,401)
+        else:
+            self.assertEqual(self.ok(self.sign_in().get(API+"session"))["email"],result["id"])
+
+    def test_owner_channel_add_cannot_commit_after_final_fresh_read(self):
+        self._owner_access_after_last_fresh_read(removing=False)
+
+    def test_owner_channel_remove_cannot_commit_after_final_fresh_read(self):
+        self._owner_access_after_last_fresh_read(removing=True)
+
     def test_join_boundary_tagged_agent_and_repeated_signed_in_post(self):
         prior = self.owner_post("group-message", group_id=self.room, revision=1, body="Before Sam.")["event_id"]
         self.owner_post("message", member_id="coordinator", body="Private strategy draft.")

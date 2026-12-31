@@ -1,6 +1,5 @@
 """Independent simulated readers use only local fixture inputs."""
 from tests import historical_delivery_fixture as historical_delivery
-import json
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -28,7 +27,7 @@ class ReaderTests(TestCase):
             self.enterContext(patch(target, side_effect=AssertionError("No external action")))
 
 
-    def test_stored_storyboard_handoffs_reach_reader_in_order_and_creator_can_recall_them(self):
+    def test_stored_work_handoffs_reach_reader_in_order_and_creator_can_recall_them(self):
         path=seeded_roster.init(self,NOW)
         start_panel(path)
         with org_store.database(path, write=True) as db:
@@ -37,33 +36,32 @@ class ReaderTests(TestCase):
             author = org_store.member(db, facilitator)
             examples = []
             for label in ("Execution", "Settlement"):
-                frames = [{"scene": "studio", "caption": label + " example", "member_ids": [facilitator]},
-                          {"scene": "workshop", "caption": "Which step?", "member_ids": [facilitator, actor]}]
-                spec = org_work.prepare(dict(kind="storyboard", title=label, body="Two stages",
-                    code="", fixture=json.dumps({"frames": frames}), revision_of=0), {})
+                body = label + " example: Compare the two measured steps."
+                spec = org_work.prepare(dict(kind="design", title=label, body=body,
+                    code="", fixture="", revision_of=0), {})
                 key = org_work.save(db, NOW, author, spec, [])
-                org_store.event(db, NOW, facilitator, "handoff", "Example", f"Work #{key}\nWhich caption is clearer?",
+                org_store.event(db, NOW, facilitator, "handoff", "Example", f"Work #{key}\nWhich step is clearer?",
                                 peer=actor, work_id=key, notify=True)
-                examples.append((key, frames))
+                examples.append((key, body))
             ctx, _, _ = org_brain.prepare(db, org_store.member(db, actor), {}, NOW)
             creator, _, _ = org_brain.prepare(db, author, {}, NOW)
         items = [ctx["my_work"]["inspect"], *ctx["my_work"]["also_attached"]]
-        self.assertEqual([(item["id"], item["story"]["frames"]) for item in items], examples)
-        self.assertTrue(all(item["fictional"] for item in items))
-        self.assertEqual(creator["my_work"]["inspect"]["story"]["frames"], examples[-1][1])
+        self.assertEqual([(item["id"], item["body"]) for item in items], examples)
+        self.assertTrue(all(item["kind"]=="design" for item in items))
+        self.assertEqual(creator["my_work"]["inspect"]["body"], examples[-1][1])
         # A separate owner review split over two calls must preserve the same
-        # inbox item until the reader actually receives the second storyboard.
+        # inbox item until the reader actually receives the second document.
         with org_store.database(path, write=True) as db, patch.object(historical_delivery, "ATTACHMENT_BYTES", 1):
             historical_delivery.acknowledge(db, actor, ctx, "Both examples supplied.")
             body = "Read " + " and ".join(f"Work #{key}" for key, _ in examples)
             event = org_store.event(db, NOW, "owner", "message", "Two examples", body, peer=actor, notify=True)
-            for i, (key, frames) in enumerate(examples):
+            for i, (key, body) in enumerate(examples):
                 batch, _, _ = org_brain.prepare(db, org_store.member(db, actor), {}, NOW)
                 mail, = batch["messages"]
                 self.assertEqual(mail["id"], event)
                 self.assertEqual(mail["batch"]["through"], i + 1)
                 self.assertEqual(batch["my_work"]["inspect"]["id"], key)
-                self.assertEqual(batch["my_work"]["inspect"]["story"]["frames"], frames)
+                self.assertEqual(batch["my_work"]["inspect"]["body"], body)
                 if i:
                     self.assertEqual(mail["batch"]["previous"], "One example read.")
                 historical_delivery.acknowledge(db, actor, batch, "One example read.")

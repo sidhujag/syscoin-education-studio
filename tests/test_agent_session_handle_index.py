@@ -36,13 +36,8 @@ class SessionHandleIndex(TestCase):
             db.execute("UPDATE agent_model_runs SET state='completed',cost=0 WHERE request_id=?",(self.job["request"],))
 
     def add_rows(self, db, records):
-        handles=any(row[1]=="handle" for row in db.execute("PRAGMA table_info(agent_sandboxes)"))
-        if handles:
-            db.executemany("""INSERT INTO agent_sandboxes(request,nonce,handle,generation,epoch,position,cents,due,lease)
-                VALUES(?,?,?,'fixture',1,0,1,0,'')""",((managed._request(op),nonce,handle) for op,nonce,handle,_,_ in records))
-        else:
-            db.executemany("""INSERT INTO agent_sandboxes(request,nonce,generation,epoch,position,cents,due,lease)
-                VALUES(?,?,'fixture',1,0,1,0,'')""",((managed._request(op),nonce) for op,nonce,_,_,_ in records))
+        db.executemany("""INSERT INTO agent_sandboxes(request,nonce,handle,generation,epoch,position,cents,due,lease)
+            VALUES(?,?,?,'fixture',1,0,1,0,'')""",((managed._request(op),nonce,handle) for op,nonce,handle,_,_ in records))
         db.executemany("""INSERT INTO agent_model_runs(actor,request_id,kind,payer,route,effort,scope,usage_ref,started,state,cost)
             VALUES(?,?,'sandbox','self','fixture','low','private',?,?,'completed',10)""",
             ((actor,managed._request(op),"usage-"+op,i) for op,_,_,actor,i in records))

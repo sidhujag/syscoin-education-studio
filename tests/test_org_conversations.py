@@ -146,8 +146,8 @@ class Conversations(TestCase):
             self.assertEqual(exact()[room],self.now+11)
         # The real next writer starts after deferred revision publication.
         with store.database(self.path, write=True) as db:
-            org_discussions.upgrade(db)
-            self.assertTrue(org_discussions.indexed(db))
+            self.assertFalse(org_discussions.indexed(db))
+            self.assertEqual(exact()[room],self.now+11)
             replacement=store.event(db,self.now,"engineering","group","Clock","Replacement")
             db.execute("UPDATE org_chat_log SET event_id=%s WHERE event_id=%s",(replacement,b))
             self.assertFalse(org_discussions.indexed(db))
@@ -161,7 +161,7 @@ class Conversations(TestCase):
             self.assertEqual(db.execute("""SELECT count(*) FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
                 WHERE l.nav_stamp IS DISTINCT FROM (CASE WHEN starts_with(l.thread,'group:') THEN e.created_at END)""").fetchone()[0],0)
 
-    def test_dirty_summary_uses_current_event_times_until_upgrade(self):
+    def test_dirty_summary_uses_current_event_times_across_reopen(self):
         with store.database(self.path, write=True) as db:
             room = self.room(db, "Clock")
             for i in range(2):
@@ -172,11 +172,10 @@ class Conversations(TestCase):
         cold=reopen_workspace(self,self.path)
         with store.database(cold) as db:
             self.assertEqual(rail.page(db)["channels"][0]["updated_at"],self.now+5)
-        from studio import org_discussions
         with store.database(cold,write=True) as db:
-            org_discussions.upgrade(db)
+            db.execute("UPDATE org_events SET created_at=%s WHERE body='Post 0'", (self.now+9,))
         with store.database(cold) as db:
-            self.assertEqual(rail.page(db)["channels"][0]["updated_at"],self.now+5)
+            self.assertEqual(rail.page(db)["channels"][0]["updated_at"],self.now+9)
 
 
 class NavigationVisibility(TestCase):

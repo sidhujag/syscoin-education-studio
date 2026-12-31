@@ -87,7 +87,7 @@ class VercelHTTP(TestCase):
         self.assertEqual(c.post(API+"message",json={"body":"a"*13000}).status_code, 413)
 
     def test_retired_public_operation_is_not_registered(self):
-        from studio import cloud_resources, org_storyboard
+        from studio import cloud_resources
         from tests.native_signed_checks import schema
 
         self.login()
@@ -97,8 +97,11 @@ class VercelHTTP(TestCase):
         path=self.service.swarm.db_path
         def snapshot():
             with org_store.database(path) as db:
-                for table in ("org_public_accounts","org_public_posts","org_public_media"):
+                for table in ("org_public_accounts","org_public_posts","org_public_media",
+                              "org_story_reviews","org_story_renders"):
                     self.assertFalse(db.table_exists(table))
+                self.assertIsNone(db.execute("""SELECT 1 FROM information_schema.columns
+                    WHERE table_schema=current_schema() AND table_name='org_work' AND column_name='story'""").fetchone())
                 counts=tuple(db.execute("SELECT count(*) FROM "+table).fetchone()[0]
                              for table in ("org_events","org_receipts","org_turns","studio_media"))
                 return schema(db),counts,path.revision()
@@ -120,8 +123,7 @@ class VercelHTTP(TestCase):
         fields={"media_export":{},"media_file":{"format":"svg","sha256":file,"previous":""},
                 "media_confirm":{"format":"svg","sha256":file,"remote":"124"},
                 "media_withdraw":{}}
-        with (patch.object(org_storyboard,"export",side_effect=AssertionError("No media rendering")) as render,
-              patch.object(cloud_resources,"_database",side_effect=AssertionError("No vault access")) as vault):
+        with patch.object(cloud_resources,"_database",side_effect=AssertionError("No vault access")) as vault:
             for action,extra in fields.items():
                 data=dict(action=action,approved=True,post_id=1,digest="a"*64,**extra)
                 with self.subTest(action=action):
@@ -135,7 +137,12 @@ class VercelHTTP(TestCase):
                     self.assertEqual(snapshot(),before)
             self.assertEqual(self.client.post(API+"public",json=dict(data,approved=False)).status_code,404)
             self.assertEqual(self.client.post(API+"public",json=dict(action="questions",provider="x",page=1)).status_code,404)
-            render.assert_not_called()
+            with patch.object(org_store,"database",side_effect=AssertionError("No workspace access")) as workspace:
+                for client in (anonymous,viewer,self.client):
+                    result=client.post(API+"storyboard",json=dict(action="export"))
+                    self.assertEqual(result.status_code,404,result.text)
+                    self.assertEqual(result.json(),{"error":"Unknown operation."})
+                workspace.assert_not_called()
             vault.assert_not_called()
         self.assertEqual(snapshot(),before)
         self.assert_no_hosted()

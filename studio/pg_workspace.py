@@ -19,8 +19,30 @@ _LOCK = "hashtext(current_schema()),hashtext('studio_workspace')"
 
 
 def _bootstrap(db):
-    # Fresh schema only. There is no conversion of a saved SQLite image.
-    from . import org_founder
+    """Install the complete workspace in the startup transaction."""
+    from . import cloud_media, org_founder
+    cloud_media.install(db)
+    db.execute("""CREATE TABLE studio_record_namespace(
+        id integer PRIMARY KEY CHECK(id=1), namespace text NOT NULL)""")
+    db.execute("INSERT INTO studio_record_namespace VALUES(1,%s)",
+               (token_hex(24),))
+    db.execute("""CREATE TABLE studio_calendar_check(
+        id integer PRIMARY KEY CHECK(id=1), seen timestamptz NOT NULL,
+        deployment text NOT NULL, ok boolean NOT NULL)""")
+    db.execute("""CREATE TABLE studio_meet_host(
+        id integer PRIMARY KEY CHECK(id=1), revision bigint NOT NULL,
+        slot text NOT NULL, server_revision bigint NOT NULL, binding text NOT NULL,
+        state text NOT NULL, worker text NOT NULL DEFAULT '', seen timestamptz)""")
+    db.execute("""CREATE TABLE studio_invitation_check(
+        binding text PRIMARY KEY, claim text NOT NULL,
+        started timestamptz NOT NULL, seen timestamptz, state text NOT NULL, matches jsonb NOT NULL)""")
+    db.execute("""CREATE TABLE studio_presence_workers(
+        deployment text NOT NULL, model text NOT NULL, capacity integer NOT NULL,
+        seen timestamptz NOT NULL, PRIMARY KEY(deployment,model,capacity))""")
+    db.execute("""CREATE TABLE studio_workspace(
+        id integer PRIMARY KEY CHECK(id=1), format integer NOT NULL,
+        revision bigint NOT NULL, changed_xact bigint)""")
+    db.execute("INSERT INTO studio_workspace(id,format,revision) VALUES(1,%s,1)", (FORMAT,))
     org_store.install(db)
     org_founder.install(db)
     org_founder.initial(db)
@@ -58,54 +80,18 @@ class Workspace:
         self.pool = pool
         self.pgvector = os.environ.get("STUDIO_PGVECTOR") == "1"
         with startup(pool) as (pg, existing):
-            from . import cloud_media
-            cloud_media.install(pg)
-            pg.execute("""CREATE TABLE IF NOT EXISTS studio_record_namespace(
-                id integer PRIMARY KEY CHECK(id=1), namespace text NOT NULL)""")
-            pg.execute("INSERT INTO studio_record_namespace VALUES(1,%s) ON CONFLICT DO NOTHING",
-                       (token_hex(24),))
-            self.record_namespace = pg.execute(
-                "SELECT namespace FROM studio_record_namespace WHERE id=1").fetchone()[0]
-            pg.execute("""CREATE TABLE IF NOT EXISTS studio_calendar_check(
-                id integer PRIMARY KEY CHECK(id=1), seen timestamptz NOT NULL,
-                deployment text NOT NULL, ok boolean NOT NULL)""")
-            pg.execute("""CREATE TABLE IF NOT EXISTS studio_meet_host(
-                id integer PRIMARY KEY CHECK(id=1), revision bigint NOT NULL,
-                slot text NOT NULL, server_revision bigint NOT NULL, binding text NOT NULL,
-                state text NOT NULL, worker text NOT NULL DEFAULT '', seen timestamptz)""")
-            pg.execute("""CREATE TABLE IF NOT EXISTS studio_invitation_check(
-                binding text PRIMARY KEY, claim text NOT NULL,
-                started timestamptz NOT NULL, seen timestamptz, state text NOT NULL, matches jsonb NOT NULL)""")
-            pg.execute("""CREATE TABLE IF NOT EXISTS studio_presence_workers(
-                deployment text NOT NULL, model text NOT NULL, capacity integer NOT NULL,
-                seen timestamptz NOT NULL, PRIMARY KEY(deployment,model,capacity))""")
-            if not existing:
-                pg.execute("""CREATE TABLE studio_workspace(
-                    id integer PRIMARY KEY CHECK(id=1), format integer NOT NULL,
-                    revision bigint NOT NULL, changed_xact bigint)""")
-                pg.execute("INSERT INTO studio_workspace(id,format,revision) VALUES(1,%s,1)", (FORMAT,))
-                db = pg_org.Database(pg, write=True)
-                try:
+            from . import org_guide_catalog
+            db = pg_org.Database(pg, write=True)
+            try:
+                if existing:
+                    org_guide_catalog.publish(db)
+                else:
                     _bootstrap(db)
                     pg_org.install_revision_triggers(db)
-                finally:
-                    db.close()
-            else:
-                # Publish references and add missing read indexes once under
-                # the workspace lock. Both preserve the native storage format.
-                from . import org_arrivals, org_cases, org_grants, org_groups, org_guide_catalog, org_peer_compute, org_peers, org_service_receipts
-                db = pg_org.Database(pg, write=True)
-                try:
-                    org_guide_catalog.upgrade(db)
-                    org_cases.install_work_index(db)
-                    org_groups.install_archive_index(db)
-                    org_peers.install_work_indexes(db)
-                    org_peer_compute.install_report_index(db)
-                    org_grants.install_current_index(db)
-                    org_service_receipts.install_recent_index(db)
-                    org_arrivals.install_status_index(db)
-                finally:
-                    db.close()
+            finally:
+                db.close()
+            self.record_namespace = pg.execute(
+                "SELECT namespace FROM studio_record_namespace WHERE id=1").fetchone()[0]
 
     def revision(self):
         """A wake hint. Every operation still checks its current authorization."""

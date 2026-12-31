@@ -1,4 +1,4 @@
-"""Local and hosted workspace upgrades, then reference reads for real signed seats."""
+"""Catalog publication and rollback, then reference reads for real signed seats."""
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -53,7 +53,7 @@ class Catalog(TestCase):
         newer = dict(FIRST, version="2")
         with patch.object(guide_sources, "OFFICIAL", (newer,)), patch.object(catalog, "REVISION", version):
             with self.assertRaises(InterruptedError), store.database(self.path, write=True) as db:
-                catalog.upgrade(db)
+                catalog.publish(db)
                 raise InterruptedError
             with store.database(self.path) as db:
                 self.assertEqual(tuple(catalog._head(db)), original)
@@ -76,7 +76,7 @@ class Catalog(TestCase):
         member = self.previous()
         other = reopen_workspace(self, self.path)
         before = self.path.revision()
-        with patch.object(catalog, "upgrade", side_effect=AssertionError("No writer bootstrap on read")), store.database(other) as db:
+        with patch.object(catalog, "publish", side_effect=AssertionError("No writer bootstrap on read")), store.database(other) as db:
             self.assertEqual(list(guides._official(NOW, db)), list(guides._official(NOW)))
             self.assertIsNotNone(catalog._head(db))
             self.assertEqual(dict(db.execute("SELECT * FROM org_guides").fetchone()), member)
@@ -273,9 +273,9 @@ class References(TestCase):
         remaining = tuple(c for c in guide_sources.OFFICIAL if not c["title"].startswith("AiDA"))
         with patch.object(catalog, "REVISION", catalog.REVISION+1), \
              patch.object(guide_sources, "OFFICIAL", remaining), self.f.db() as db:
-            catalog.upgrade(db)
+            catalog.publish(db)
         with self.f.db() as db:
-            catalog.upgrade(db)
+            catalog.publish(db)
         self.assertEqual(client.resource(check), {"current": False})
         self.assertEqual(client.resource(dict(request, operation="recheck"))["cards"], [])
 

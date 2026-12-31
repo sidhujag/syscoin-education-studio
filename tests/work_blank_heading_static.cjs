@@ -10,7 +10,7 @@ const extract=name=>{
   const match=work.match(new RegExp("^function "+name+"\\([^\\n]*\\)\\{[\\s\\S]*?^\\}","m"));
   assert.ok(match,name);return match[0];
 };
-const statuses=work.match(/^const labels=\{[\s\S]*?^\};/m)?.[0],marks=work.match(/^const pendingStoryboardSelections=.*;$/m)?.[0];
+const statuses=work.match(/^const labels=\{[\s\S]*?^\};/m)?.[0],marks=work.match(/^const decisionSources=new WeakMap\(\),directAskSources=new WeakMap\(\);$/m)?.[0];
 assert.ok(statuses&&marks,"actual Work status and source projection definitions");
 const source=[statuses,marks,extract("workStatus"),extract("initiative")].join("\n");
 const titles=["\u2800","\u200b","\u115f","\u1160","Café","\u2800Café\u2800","회의"];
@@ -55,7 +55,7 @@ test("Work authored heading · legally blank and ordinary "+category+" at "+widt
     for(const item of rows){
       // Render only the actual current item heading and neutral status/byline.
       const card=initiative(item,{memberName:()=>"Fictional reader",elapsed:()=>"Just now",available:()=>false,
-        ask:never,details:null,decide:never,storyboard:never,coordinator:"fictional"},null,undefined);
+        ask:never,details:null,decide:never,coordinator:"fictional"},undefined);
       window.rawTitles.push(JSON.parse(directAskSources.get(card)));list.append(card);
     }
   },{ui,source,rows});

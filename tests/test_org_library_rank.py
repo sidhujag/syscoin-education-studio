@@ -62,6 +62,35 @@ class OwnerRank(TestCase):
         self.assertEqual([call.args[0] for call in tokenize.call_args_list], ["ledgering", "ledger ledger"])
         self.assertEqual(list(library._rank(rows, "omitted")), [])
 
+    def test_multiword_rank_skips_unrelated_fields_but_preserves_all_weights(self):
+        rows = [record(i, body="Unrelated material. " * 100) for i in range(1, 101)]
+        rows += [
+            record(101, body="ledgering cafeteria"),
+            record(102, body="LEDGER ledger Café Cafe\u0301"),
+            record(103, body="[link omitted]", search={"body": "\0"}),
+            record(104, title="Visible alias", body="Redacted material",
+                   search={"title": "ＣＡＦＥ́", "byline": "LEDGER", "body": "cafÉ\0ledger",
+                           "source": "ledger\0CAFÉ", "example": "Cafe\u0301"}),
+            record(105, title="Ledger café", body="ledger Café", example="LEdGER",
+                   search={"body": "ledger\0Cafe\u0301"}),
+        ]
+        query = references.title_key("ledger CAFÉ")
+        rank = full_ranker(query)
+        expected = [(match, row) for row in rows if (match := rank(row))]
+        with patch.object(references, "_projected_terms", wraps=references._projected_terms) as tokenize:
+            self.assertEqual(list(library._rank(rows, query)), expected)
+        self.assertEqual([row["key"] for _, row in expected],
+                         ["knowledge:102", "knowledge:104", "knowledge:105"])
+        self.assertEqual(tokenize.call_count, 10)
+        self.assertTrue(all(call.kwargs == {"normalized": True} for call in tokenize.call_args_list))
+        # A dense query still counts every distinct exact word in every field.
+        dense = [record(i, title="Ledger café ledger", body="CAFE\u0301 ledger Straße",
+                        search={"byline": "Straße\0ledger", "source": "ledger café"}) for i in range(106, 206)]
+        for text in ("ledger cafe", "STRASSE café ledger", "ledgering cafeteria", "cafe strasse"):
+            query = references.title_key(text)
+            expected, actual = full_ranker(query), library._ranker(query)
+            self.assertEqual(list(map(actual, dense)), list(map(expected, dense)))
+
     def test_page_order_counts_and_cursor_match_full_projected_rank(self):
         rows = [record(i, title="Ledger" if i % 7 == 0 else "Reference",
                        body="ledger work" if i % 2 == 0 else "unrelated",

@@ -531,8 +531,9 @@ class Conversation:
         clipped=pressure or self._history_cut
         if self.directed:
             instructions += _DIRECTION
-        private={row.get("call_id") for row in items if row.get("type")=="function_call_output"
-                 and row.get("call_id") in self.private_tools}
+        private_outputs={row["call_id"]:row["output"] for row in items if row.get("type")=="function_call_output"
+                         and row.get("call_id") in self.private_tools}
+        private=set(private_outputs)
         pending={row["_chat_event"] for row in items if "_chat_event" in row}
         # Only the direct history groups that actually survived this
         # request's count/byte fit can deduplicate a linked quotation.
@@ -548,7 +549,8 @@ class Conversation:
             query=self.question
             try:
                 _,_,admit=await asyncio.to_thread(self.private_input_context,query,private|pending,
-                                                  **({"presented":presented} if presented else {}))
+                                                  **({"presented":presented} if presented else {}),
+                                                  **({"outputs":private_outputs} if private else {}))
                 # A completed proof may wait on the event loop while the
                 # local owner withdraws a selected source. Consume only
                 # its current local pins immediately before the provider

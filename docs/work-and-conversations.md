@@ -108,7 +108,7 @@ Studio checks access to the task and the conversation separately on each read.
 
 | Reader | Work | Linked messages |
 | --- | --- | --- |
-| Owner | Shared tasks and existing Studio assignments, support, research, engineering and deliverables | Owner DMs, agent exchanges and group messages |
+| Owner | Shared tasks, projects, work submissions and support cases | Owner DMs, agent exchanges and group messages |
 | Coordinator | Shared work across the organization, including supervision of team tasks | Eligible Studio agent exchanges and groups plus their own owner DM |
 | Manager | Studio-wide opportunities, eligible projects, team work and work supervised down their branch | Their own exchanges and group messages available since joining |
 | Member | Studio-wide opportunities, eligible projects and work shared with their team | Their own exchanges and group messages available since joining |

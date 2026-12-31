@@ -32957,12 +32957,12 @@ test("Team tasks · current "+type+" report leads its history at "+width,async t
  const first={
    peer:{state:"working",work_state:"working",current:{event:15,update:"Restored both samples.",reporter:"eng",reported_at:now-120}},
    case:{state:"open",work_state:"needs_decision",current:{blocker:"Approve the response plan?",next_action,reported_at:now-120}},
-   project:{state:"blocked",current:{blocker:"Waiting on test results.",reporter:"eng",reported_at:now-120}}
+   project:{state:"blocked",current:{blocker:"Waiting on test results.",reporter:"coordinator",reported_at:now-120}}
  }[type];
  let stage=first;
  handlers.worklog=(...args)=>{
    const data=log(...args),{current,...properties}=stage;
-   const card={...(data.card||data.items[0]),key,...properties};
+   const card={...(data.card||data.items[0]),key,...(type==="project"?{supervisor:"coordinator"}:{}),...properties};
    return !data.card?{...data,items:[card]}:{...data,card,current,names:{...data.names,"dev-1":"Alex Reed"},
      summary:type==="case"?"Check refund terms.\n"+next_action:"Review both devices.",
      events:[{kind:"update",id:18,actor:"dev-1",at:now-20,body:"Earlier contributor's update."}]};
@@ -32977,7 +32977,7 @@ test("Team tasks · current "+type+" report leads its history at "+width,async t
  if(type==="case"){
    assert.equal((await scope.innerText()).split(next_action).length,2);
    assert.match(await report.innerText(),/Decision needed[\s\S]*Next action/);
- }else assert.match(await report.innerText(),/Reported by Sam/);
+ }else assert.match(await report.innerText(),type==="project"?/Reported by Aster/:/Reported by Sam/);
  const refresh=async(next,expected)=>{
    stage=next;
    await scope.locator(".task-refresh").press("Enter");
@@ -32991,14 +32991,19 @@ test("Team tasks · current "+type+" report leads its history at "+width,async t
      assert.doesNotMatch(await report.innerText(),/Approve|Decision needed/);
    }
  }else if(type==="project"){
-   await refresh({state:"check_engineering",current:{reviewer:"coordinator"}},"Engineering review");
-   assert.match(await report.innerText(),/Reviewer\s+Aster/);
-   await refresh({state:"owner",current:{reviewer:"owner"}},"Your review");
-   assert.match(await report.innerText(),/Reviewer\s+You/);
-   await refresh({state:"plan",current:{reporter:"owner",update:"Check both versions."}},"Plan");
-   assert.match(await report.innerText(),/Check both versions/);
+   await refresh({state:"proposed",current:{reporter:"coordinator",reported_at:now-90,update:"Check both versions."}},"Proposed");
+   assert.match(await report.innerText(),/Check both versions[\s\S]*Reported by Aster/);
+   assert.equal(await report.locator("time").innerText(),"1m ago");
+   assert.doesNotMatch(await report.innerText(),/Reviewer|Earlier contributor/);
+   await refresh({state:"active",current:{reporter:"eng",reported_at:now-60,update:"Both versions checked."}},"Active");
+   assert.match(await report.innerText(),/Both versions checked[\s\S]*Reported by Sam/);
+   assert.equal(await report.locator("time").innerText(),"1m ago");
+   assert.doesNotMatch(await report.innerText(),/Reviewer|Earlier contributor/);
    await refresh({state:"paused"},"Paused");
    assert.equal(await report.count(),0);
+   await refresh({state:"done",closed:true},"Done");
+   assert.equal(await report.count(),0);
+   assert.ok(await badge.evaluate(el=>el.classList.contains("closed")));
  }else{
    await refresh({state:"working",work_state:"submitted"},"Submitted for review");
    assert.equal(await report.count(),0);

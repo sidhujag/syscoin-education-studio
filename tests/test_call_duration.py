@@ -119,6 +119,26 @@ class QuietVisit(IsolatedAsyncioTestCase):
         attendance.observe_host(db,self.ticket,now)
         return attendance.following(db,now)
 
+    def test_current_continuation_only_reads_its_exact_host(self):
+        from tests.native_pg_metrics import measure_reads
+        f=self.f
+        self.join()
+        with store.database(self.path,write=True) as db:
+            permits=self.observe(db,f.now)
+            original=self.poll(f.now,following=permits)
+            self.assertEqual(set(original),{f.actor})
+            with measure_reads() as work:
+                active=attendance.sync(db,original,f.now)
+            self.assertEqual(active,original)
+            self.assertEqual(active[f.actor].ticket,self.ticket)
+            selected=[q for q in work.statements if "JOIN org_meet_hosts h ON h.ticket=a.ticket" in q]
+            self.assertEqual(len(selected),1)
+            self.assertIn("AND a.ticket=%s",selected[0],"Continuation reopened every current host permit")
+            self.assertEqual(attendance.following(db,f.now,ticket=self.ticket),
+                             {k:v for k,v in attendance.following(db,f.now).items() if k[0]==f.actor})
+            self.assertFalse(attendance.following(db,f.now,ticket="not-current"))
+            self.assertTrue(attendance.allowed(db,self.ticket,f.now))
+
     def test_event_end_is_not_a_fresh_invitation(self):
         f=self.f
         self.join()

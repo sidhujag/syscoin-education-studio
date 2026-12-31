@@ -156,17 +156,20 @@ def _host(db, ticket):
         return db.execute("SELECT scheduled,observed FROM org_meet_hosts WHERE ticket=%s", (ticket,)).fetchone()
 
 
-def following(db, now):
+def following(db, now, *, ticket=None):
     """A short extension requires both a fresh roster and a fresh Calendar snapshot."""
     if not db.table_exists("org_meet_hosts"):
         return {}
+    where = "" if ticket is None else " AND a.ticket=%s"
+    args = (now,now-FRESH,now+FRESH,now-HOST_FRESH,now,now)
+    if ticket is not None:
+        args += (ticket,)
     return {(r["actor"],r["room"]): r for r in db.execute("""SELECT a.actor,a.room,
             a.binding,a.ticket,h.scheduled,h.ceiling,h.observed FROM org_attendance a
             JOIN org_meet_hosts h ON h.ticket=a.ticket JOIN org_calls c ON c.ticket=a.ticket
             WHERE a.state='active' AND c.status='live' AND a.expires>%s AND a.checked>%s
             AND a.expires>=h.scheduled AND h.scheduled<%s AND c.expires>=h.ceiling
-            AND h.observed BETWEEN %s AND %s AND h.ceiling>%s""",
-            (now,now-FRESH,now+FRESH,now-HOST_FRESH,now,now))}
+            AND h.observed BETWEEN %s AND %s AND h.ceiling>%s"""+where,args)}
 
 
 class Admissions(dict):
@@ -198,7 +201,7 @@ def sync(db, events, now, *, deployment=""):
         if invite.scheduled:
             # A continuation can never register an applicant, attempt a
             # rejoin or silently cross a Calendar edit or a withdrawal.
-            permit=following(db,now).get((actor,row["room"]))
+            permit=following(db,now,ticket=ticket).get((actor,row["room"]))
             if (not permit or permit["ticket"]!=ticket or permit["scheduled"]!=invite.scheduled
                     or invite.end>min(permit["ceiling"],now+FRESH)):
                 leaving(db,ticket,now)

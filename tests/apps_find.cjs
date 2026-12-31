@@ -88,7 +88,8 @@ async function mount(t,width=390,height=844,guest=false,controlledClock=false,ti
       const op=url.searchParams.get("op");
       assert.equal(req.method(),op==="apps"?"POST":"GET");
       const json=await respond(op,url.searchParams,req.postDataJSON());
-      await route.fulfill(json.syntheticReadFailure?{status:503,json:{error:"Synthetic read unavailable."}}:{json});
+      await route.fulfill(json.syntheticReadFailure?{status:503,json:{error:"Synthetic read unavailable."}}:
+        json.syntheticChangedRead?{status:409,json:{error:"Synthetic results changed."}}:{json});
     }catch(e){errors.push(e.message);await route.abort().catch(()=>{});}
   });
   await p.goto(origin,{waitUntil:"domcontentloaded"});
@@ -2743,4 +2744,54 @@ for(const [width,scale] of [[320,2],[568,2],[1180,1]])test("Find tools and skill
  const ordinary=await pick("Release checklist").locator("strong").evaluate(e=>({height:e.getBoundingClientRect().height,line:parseFloat(getComputedStyle(e).lineHeight)}));
  assert.ok(ordinary.height<=2*ordinary.line+.5);
  assert.ok(calls.every(c=>["catalog","discover"].includes(c.action)));assert.equal(calls.filter(c=>c.action==="discover").length,1);
+});
+
+// A genuinely newer result reader can still be on an already-loaded page
+// when an append invalidates that page. It needs a current neutral recovery
+// action, without reclaiming newer persistent search/Close or retrying itself.
+for(const width of [320,1180])for(const mode of ["restart result","definite result","restart search","restart close","append result","temporary result"])
+test("Find append invalidation · newer current reader "+width+" "+mode,async t=>{
+ const {p,panel,directory,find,pick,button,search,rows,calls,state}=await mount(t,width,640,false,false,15000);
+ const held=Promise.withResolvers(),started=Promise.withResolvers(),cursor=2**52+12;
+ t.after(()=>held.resolve({items:[],next:null}));
+ state.hook=data=>{
+   if(data.action!=="discover"||data.query!=="release")return;
+   if(data.cursor===cursor){started.resolve();return held.promise;}
+   return {items:rows.slice(1,3),next:cursor,truncated:true};
+ };
+ await directory();await find();
+ const old=pick(rows[2].title),more=button("Show more");await old.waitFor();await more.waitFor();
+ await more.press("Enter");await started.promise;
+ const status=panel.getByRole("status").filter({hasText:/Loading/});await status.waitFor();
+ assert.ok(await status.evaluate(e=>e===document.activeElement));
+ // Native Shift+Tab from the parked notice returns to the last old
+ // result, without activating it or issuing another discover read.
+ await p.keyboard.press("Shift+Tab");
+ assert.ok(await old.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const prior=await old.elementHandle();
+ const stateOf=locator=>locator.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),place=elementPlacement(e),r=e.getBoundingClientRect();
+   return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),visible:place?.full,
+     hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),scroll:e.closest(".ap-scroll")?.scrollTop??null};
+ });
+ const before=await stateOf(old);assert.ok(before.focus&&before.keyboard&&before.visible&&before.hit,JSON.stringify(before));
+ const close=button("Close Apps");
+ if(mode==="restart search"){await search.focus();await search.evaluate(e=>e.setSelectionRange(2,5,"backward"));}
+ if(mode==="restart close")await close.focus();
+ held.resolve(mode.startsWith("restart")?{restart:"Search order changed. Start again from the first page.",items:[],next:null}:
+   mode==="definite result"?{syntheticChangedRead:true}:mode==="temporary result"?{syntheticReadFailure:true}:{items:rows.slice(3,4),next:null});
+ const target=mode.startsWith("restart")?button("Start from the first page"):
+   mode==="append result"?pick(rows[3].title):button("Try again");
+ await target.waitFor();
+ const owner=mode==="restart search"?search:mode==="restart close"?close:
+   mode==="append result"||mode==="temporary result"?old:target;
+ const after=await stateOf(owner),connected=await prior.evaluate(e=>e.isConnected);
+ console.log("FIND_APPEND_RETIRING_READER",JSON.stringify({width,mode,before,after,connected}));
+ assert.ok(after.focus&&after.visible&&after.hit,JSON.stringify(after));
+ if(mode.startsWith("restart")||mode==="definite result"){assert.equal(connected,false);assert.equal(await panel.locator(".ap-row").count(),0);}
+ else assert.ok(connected);
+ if(mode==="restart search")assert.deepEqual(await search.evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection]),[2,5,"backward"]);
+ assert.equal(await search.inputValue(),"release");
+ assert.deepEqual(calls.filter(d=>d.action==="discover").map(d=>d.cursor),[0,cursor]);
+ assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
 });

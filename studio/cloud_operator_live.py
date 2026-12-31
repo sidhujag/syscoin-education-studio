@@ -328,7 +328,8 @@ async def _private(identity,profile,sdp,*,channel,worker_turn=None):
                         break
                     await stream.confirm(packet,result)
                     result = await stream.read()
-                if (result.get("type") != "private" or result.get("voice_transport")!="worker_relay" or not isinstance(result.get("id"),str)
+                if (set(result)!={"type","voice_transport","id","sdp"} or result["type"]!="private"
+                        or result["voice_transport"]!="worker_relay" or not isinstance(result["id"],str)
                         or not result["id"].strip() or not isinstance(result.get("sdp"),str)
                         or not result["sdp"].startswith("v=0")):
                     raise RuntimeError(_UNAVAILABLE)

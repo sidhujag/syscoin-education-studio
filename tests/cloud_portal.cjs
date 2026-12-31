@@ -32957,12 +32957,12 @@ test("Team tasks · current "+type+" report leads its history at "+width,async t
  const first={
    peer:{state:"working",work_state:"working",current:{event:15,update:"Restored both samples.",reporter:"eng",reported_at:now-120}},
    case:{state:"open",work_state:"needs_decision",current:{blocker:"Approve the response plan?",next_action,reported_at:now-120}},
-   project:{state:"blocked",current:{blocker:"Waiting on test results.",reporter:"eng",reported_at:now-120}}
+   project:{state:"blocked",current:{blocker:"Waiting on test results.",reporter:"coordinator",reported_at:now-120}}
  }[type];
  let stage=first;
  handlers.worklog=(...args)=>{
    const data=log(...args),{current,...properties}=stage;
-   const card={...(data.card||data.items[0]),key,...properties};
+   const card={...(data.card||data.items[0]),key,...(type==="project"?{supervisor:"coordinator"}:{}),...properties};
    return !data.card?{...data,items:[card]}:{...data,card,current,names:{...data.names,"dev-1":"Alex Reed"},
      summary:type==="case"?"Check refund terms.\n"+next_action:"Review both devices.",
      events:[{kind:"update",id:18,actor:"dev-1",at:now-20,body:"Earlier contributor's update."}]};
@@ -32977,7 +32977,7 @@ test("Team tasks · current "+type+" report leads its history at "+width,async t
  if(type==="case"){
    assert.equal((await scope.innerText()).split(next_action).length,2);
    assert.match(await report.innerText(),/Decision needed[\s\S]*Next action/);
- }else assert.match(await report.innerText(),/Reported by Sam/);
+ }else assert.match(await report.innerText(),type==="project"?/Reported by Aster/:/Reported by Sam/);
  const refresh=async(next,expected)=>{
    stage=next;
    await scope.locator(".task-refresh").press("Enter");
@@ -32991,14 +32991,19 @@ test("Team tasks · current "+type+" report leads its history at "+width,async t
      assert.doesNotMatch(await report.innerText(),/Approve|Decision needed/);
    }
  }else if(type==="project"){
-   await refresh({state:"check_engineering",current:{reviewer:"coordinator"}},"Engineering review");
-   assert.match(await report.innerText(),/Reviewer\s+Aster/);
-   await refresh({state:"owner",current:{reviewer:"owner"}},"Your review");
-   assert.match(await report.innerText(),/Reviewer\s+You/);
-   await refresh({state:"plan",current:{reporter:"owner",update:"Check both versions."}},"Plan");
-   assert.match(await report.innerText(),/Check both versions/);
+   await refresh({state:"proposed",current:{reporter:"coordinator",reported_at:now-90,update:"Check both versions."}},"Proposed");
+   assert.match(await report.innerText(),/Check both versions[\s\S]*Reported by Aster/);
+   assert.equal(await report.locator("time").innerText(),"1m ago");
+   assert.doesNotMatch(await report.innerText(),/Reviewer|Earlier contributor/);
+   await refresh({state:"active",current:{reporter:"eng",reported_at:now-60,update:"Both versions checked."}},"Active");
+   assert.match(await report.innerText(),/Both versions checked[\s\S]*Reported by Sam/);
+   assert.equal(await report.locator("time").innerText(),"1m ago");
+   assert.doesNotMatch(await report.innerText(),/Reviewer|Earlier contributor/);
    await refresh({state:"paused"},"Paused");
    assert.equal(await report.count(),0);
+   await refresh({state:"done",closed:true},"Done");
+   assert.equal(await report.count(),0);
+   assert.ok(await badge.evaluate(el=>el.classList.contains("closed")));
  }else{
    await refresh({state:"working",work_state:"submitted"},"Submitted for review");
    assert.equal(await report.count(),0);
@@ -64784,4 +64789,99 @@ test("Workspace · retired Resource Check refusal cannot replace sign-out "+widt
    assert.deepEqual(posts,expected);
  }
  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+});
+
+
+for(const width of [320,1180])for(const mode of ["local expansion","older page"])for(const staleFailure of [false,true])
+test("Work pager after closing pending initial History · "+width+" "+mode+" "+(staleFailure?"obsolete failure":"obsolete success"),async t=>{
+ const {p,items,data,handlers,posts,reads}=await passiveCurrentBriefing(t,width);
+ await p.setViewportSize({width,height:480});
+ const remote=mode==="older page",first={...data,items:Array.from({length:remote?6:8},(_,i)=>({
+  ...items[0],id:100+i,title:"Fictional educational project "+i,updated_at:now-i})),more_projects:remote};
+ const older={...data,items:[{...items[0],id:999,title:"Fictional earlier project"}],more_projects:false};
+ const obsolete=staleFailure?{status:503,error:"Obsolete History failure"}:{...first,items:[{...items[0],id:777,title:"Obsolete History response work"}],threads:[{thread:"dm:eng",preview:"Obsolete History"}]};
+ const gate=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>gate.resolve(obsolete));
+ let hold=false;const requests=[];
+ handlers.briefing=(_,before,job,q)=>{
+  const page=Number(q.get("project_page")||1);requests.push(page);
+  if(hold){hold=false;started.resolve();return gate.promise;}
+  return page===2?older:first;
+ };
+ await passiveBriefingTick(p);
+ const more=p.locator("#show-more"),dialog=p.locator("#chat-history"),extra=p.locator('#initiatives [data-key="Project-'+(remote?999:106)+'"]');
+ await more.getByText(remote?"More projects":"Show more",{exact:true}).waitFor();
+ assert.equal(await extra.count(),0);assert.equal(await p.locator("#initiatives article").count(),6);
+ hold=true;requests.length=0;await p.locator("#work-history").click();await started.promise;await dialog.waitFor();
+ assert.deepEqual(requests,[1]);assert.equal(await p.locator("#conversations button").count(),0);
+ await p.locator("#history-close").press("Enter");await dialog.waitFor({state:"hidden"});
+ assert.ok(await more.isVisible()&&await more.isEnabled());assert.equal(await p.locator("#initiatives article").count(),6);
+ await p.evaluate(()=>{window.workPagerReturnClicks=[];document.addEventListener("click",e=>{
+  if(e.target.closest("#show-more"))workPagerReturnClicks.push({trusted:e.isTrusted,target:e.target.closest("#show-more").id});
+ },true);});
+ await more.click();await p.clock.runFor(120);await p.waitForTimeout(150);
+ if(remote&&requests.includes(2))await extra.waitFor();
+ const before={requests:[...requests],clicks:await p.evaluate(()=>workPagerReturnClicks.slice()),extra:await extra.count(),
+  title:await p.locator("#initiatives-title").textContent(),count:await p.locator("#initiatives article").count(),history:await dialog.isVisible()};
+ assert.deepEqual(before.clicks,[{trusted:true,target:"show-more"}]);assert.equal(before.history,false);
+ const obsoleteRead=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="briefing");
+ gate.resolve(obsolete);await (await obsoleteRead).finished();await p.clock.runFor(150);await p.waitForTimeout(100);
+ assert.equal(await p.locator('#initiatives [data-key="Project-777"]').count(),0);assert.ok(await p.locator("#history-stale").isHidden());
+ const afterStale={requests:[...requests],extra:await extra.count(),title:await p.locator("#initiatives-title").textContent()};
+ if(!before.extra){
+  await passiveBriefingTick(p);
+  await more.getByText(remote?"More projects":"Show more",{exact:true}).waitFor();
+  await more.click();await extra.waitFor();
+ }
+ const recovered={requests:[...requests],extra:await extra.count(),clicks:await p.evaluate(()=>workPagerReturnClicks.slice()),title:await p.locator("#initiatives-title").textContent()};
+ console.log("WORK_PENDING_HISTORY_RETURN",JSON.stringify({width,mode,staleFailure,engine:p.context().browser().browserType().name(),before,afterStale,recovered}));
+ assert.equal(recovered.extra,1);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+ assert.equal(before.extra,1,JSON.stringify({before,afterStale,recovered}));
+ assert.deepEqual(before.requests,remote?[1,2]:[1]);assert.equal(afterStale.extra,1);
+});
+
+
+for(const width of [320,1180])for(const mode of ["accepted replacement","initial failure","forced route"])
+test("Work pager after initial History · "+width+" "+mode,async t=>{
+ const {p,items,data,handlers,posts,reads}=await passiveCurrentBriefing(t,width);
+ await p.setViewportSize({width,height:480});
+ const page=(start,title)=>({...data,items:Array.from({length:8},(_,i)=>({...items[0],id:start+i,title:title+" "+i,updated_at:now-i})),more_projects:false});
+ const first=page(100,"Fictional first Work"),latest=page(200,"Fictional current Work");
+ let response=first,hold=false;const requests=[],gate=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>gate.resolve({...first,items:[{...items[0],id:777,title:"Obsolete History response Work"}]}));
+ handlers.briefing=(_,before,job,q)=>{
+  requests.push(Number(q.get("project_page")||1));
+  if(hold){hold=false;started.resolve();return gate.promise;}
+  return response;
+ };
+ await passiveBriefingTick(p);requests.length=0;
+ const more=p.locator("#show-more"),dialog=p.locator("#chat-history");
+ await more.getByText("Show more",{exact:true}).waitFor();
+ if(mode==="accepted replacement")response=latest;
+ else if(mode==="initial failure")response={status:503,error:"Initial History temporarily unavailable"};
+ else hold=true;
+ await p.locator("#work-history").click();await dialog.waitFor();
+ if(mode==="accepted replacement"){
+  await p.locator("#conversations button").first().waitFor();await p.locator('#initiatives [data-key="Project-200"]').waitFor({state:"attached"});
+ }else if(mode==="initial failure")await p.locator("#history-retry").waitFor();
+ else{
+  await started.promise;
+  await p.evaluate(()=>{location.hash="#team";});await p.locator("#team:visible").waitFor();await dialog.waitFor({state:"hidden"});
+  response=latest;await p.locator("#workspace-work").press("Enter");await p.locator('#initiatives [data-key="Project-200"]').waitFor();
+  const obsoleteRead=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="briefing");
+  gate.resolve({...first,items:[{...items[0],id:777,title:"Obsolete History response Work"}]});
+  await (await obsoleteRead).finished();await p.clock.runFor(100);
+  assert.equal(await p.locator('#initiatives [data-key="Project-777"]').count(),0);
+ }
+ if(mode!=="forced route"){await p.locator("#history-close").press("Enter");await dialog.waitFor({state:"hidden"});}
+ const extra=mode==="initial failure"?106:206;
+ const count=requests.length;
+ await p.evaluate(()=>{window.workHistoryClosePress=false;document.addEventListener("click",e=>{
+  if(e.target.closest("#show-more"))workHistoryClosePress=e.isTrusted;
+ },true);});
+ await more.click();await p.clock.runFor(120);
+ const outcome={mode,width,extra:await p.locator('#initiatives [data-key="Project-'+extra+'"]').count(),
+  oldExtra:await p.locator('#initiatives [data-key="Project-106"]').count(),requests:[...requests],trusted:await p.evaluate(()=>workHistoryClosePress)};
+ console.log("WORK_HISTORY_RETURN_CONTROL",JSON.stringify({engine:p.context().browser().browserType().name(),...outcome}));
+ assert.ok(outcome.trusted&&outcome.extra===1,JSON.stringify(outcome));
+ if(mode!=="initial failure")assert.equal(outcome.oldExtra,0);
+ assert.equal(requests.length,count);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
 });

@@ -2722,7 +2722,7 @@ function adoptRoster(next){
   }
 }
 let returningWork,workIntent=false;
-let workReturning=false,workOrigin="team",returnHistory=null,focusHistory=null;
+let workReturning=false,workOrigin="team",returnHistory=null,focusHistory=null,historyWork=null;
 // Only this page's exact Work visit has an origin. A fresh link or reload
 // starts at Team; browser Back/Forward restores the original route label.
 const workDocument=crypto.randomUUID();
@@ -2732,6 +2732,10 @@ function closeHistory(refocus=true){
   const dialog=$("chat-history");
   if(!dialog.open)return;
   dialog.close();$("history-stale").hidden=true;$("conversations").replaceChildren();focusHistory=null;
+  // An unfinished first History read does not retire the accepted Work page.
+  if(refocus&&historyAllowed()&&view==="activity"&&!briefing&&historyWork?.page===projectPage&&
+     !$("briefing").hidden&&!$("briefing").inert)briefing=historyWork.briefing;
+  historyWork=null;
   if(briefing)briefing={...briefing,threads:[]};
   revealChats=false;
   version++;
@@ -2818,6 +2822,7 @@ function historyFailed(){
 function openHistory(key=null){
   if(!historyAllowed()||historyOpen())return;
   focusHistory=null;
+  historyWork=view==="activity"&&briefing&&!$("briefing").hidden&&!$("briefing").inert?{briefing,page:projectPage}:null;
   revealChats=true;briefing=null;
   historyNotice("");
   for(const item of $("chat-filter").children)item.setAttribute("aria-pressed",String(chatKind===item.dataset.kind));
@@ -2909,6 +2914,7 @@ function drawBriefing(next){
   const prior=briefing;
   briefing=next;
   if(view==="activity"){
+    historyWork=null;
     $("initiatives").removeAttribute("aria-busy");
     const pagerHandoff=prior?captureWorkPager():null,attentionHandoff=prior?captureWorkAttention():null;
     reconcileWorkContacts(id=>roster.has(id));
@@ -3100,6 +3106,7 @@ function changeProjectPage(next,passive=false,keyboard=false){
   // Explicit keyboard paging hides its own focused control too. Use the
   // same exact reader handoff as a passive page retirement.
   const pagerHandoff=passive||keyboard?captureWorkPager():null;
+  historyWork=null;
   projectPage=next;maxWork=6;version++;
   // A passive empty-page fallback is not a new page-navigation gesture.
   // Keep an earlier explicit request, but never give the refresh ownership.

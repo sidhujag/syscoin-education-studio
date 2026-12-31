@@ -22,7 +22,7 @@ test("Detached reader warning round trip "+[width,height,mode].join(" "),async t
   await p.setContent('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><span id="rail-stale" hidden>Local notice</span>'+markup.replace('<div id="inbox-items"></div>','<div id="inbox-items">'+rows+'</div>'));
   await p.evaluate(({code,tracker})=>{
     const $=id=>document.getElementById(id),dialog=$("chat-inbox"),list=$("inbox-items"),rows=[...list.children];
-    const readingMarks=new WeakMap(rows.map((r,i)=>[r,i])),rowMotion=new WeakSet();
+    const readingMarks=new WeakMap(rows.map((r,i)=>[r,{action:i,reading:i}])),rowMotion=new WeakSet();
     const listReader=new Function(tracker+";return watchReaderScroll")()({
       events:list,focused:()=>list.contains(document.activeElement)&&document.activeElement.dataset.thread?document.activeElement:null,
       position:()=>list.scrollTop,limit:()=>list.scrollHeight-list.clientHeight
@@ -30,7 +30,7 @@ test("Detached reader warning round trip "+[width,height,mode].join(" "),async t
     const {stale,readingClip}=new Function("$","dialog","list","readingMarks","rowMotion","listReader",code)($,dialog,list,readingMarks,rowMotion,listReader);
     dialog.showModal();$("inbox-close").focus();
     const focused=rows[9];focused.focus();focused.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
-    window.localStatus=stale;window.localChanged=key=>readingMarks.set(rows.find(r=>r.dataset.thread===key),"changed");
+    window.localStatus=stale;window.localChanged=key=>{const row=rows.find(r=>r.dataset.thread===key);readingMarks.set(row,{...readingMarks.get(row),reading:"changed"});};
     window.localRead=()=>{
       const clip=readingClip(),x=(clip.left+clip.right)/2,y=(clip.top+clip.bottom)/2;
       const hit=document.elementFromPoint(x,y)?.closest("[data-thread]");

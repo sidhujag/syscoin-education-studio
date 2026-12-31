@@ -1,4 +1,4 @@
-import { $, node, text, setMemberName, memberDisplayName, channelTitle, channelDisambiguators, identitySuffixes, line, watchReaderScroll, elementPlacement, ownedReader } from "./ui.js";
+import { $, node, text, setMemberName, memberDisplayName, channelTitle, channelDisambiguators, identitySuffixes, line, watchReaderScroll, elementPlacement, ownedReader, statusText } from "./ui.js";
 
 function decisionLabel(title){
   if(!title)return "Decision needed";
@@ -208,7 +208,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       const b=row.getBoundingClientRect(),top=Math.max(b.top,clip.top),bottom=Math.min(b.bottom,clip.bottom),
         left=Math.max(b.left,clip.left),right=Math.min(b.right,clip.right);
       if(top>=bottom||left>=right||!row.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2)))continue;
-      const thread=row.dataset.thread,key=readingMarks.get(row);
+      const thread=row.dataset.thread,key=readingMarks.get(row)?.reading;
       if(key!==undefined&&rows.filter(el=>el.dataset.thread===thread).length===1)markers.push({thread,key,top:b.top,clipTop:clip.top,centered:row.contains(document.elementFromPoint((clip.left+clip.right)/2,(clip.top+clip.bottom)/2))});
     }
     return markers;
@@ -217,7 +217,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const retained=[];
     for(const anchor of markers){
       const matches=rows.filter(row=>row.dataset.thread===anchor.thread);
-      if(matches.length===1&&readingMarks.get(matches[0])===anchor.key)retained.push({anchor,row:matches[0]});
+      if(matches.length===1&&readingMarks.get(matches[0])?.reading===anchor.key)retained.push({anchor,row:matches[0]});
     }
     if(!retained.length)return;
     const {anchor,row}=retained[0];
@@ -299,18 +299,26 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       const group=row.thread.startsWith("group:")?channelTitle(row.title,row.thread.slice(6),"",groups.get(row.thread.slice(6))):
         row.title||"channel #"+row.thread.slice(6);
       const decision=row.kind==="decision"?line(decisionLabel(row.title),decisionMarks.get(row.thread)):null;
-      const sender=name(row.sender),mark=JSON.stringify([row.thread,row.id,row.sender,sender,row.kind,row.title,decision||group,row.count]);
-      // The same current head and complete display projection at this
-      // position retain their native action. Do not build a detached copy
-      // merely to compare it with the row already attached to the Inbox.
-      const previous=list.children[i];
-      if(previous&&readingMarks.get(previous)===mark)return previous;
+      const sender=name(row.sender),fields=[row.thread,row.id,row.sender,sender,row.kind,row.title,decision||group];
+      const action=JSON.stringify(fields),mark=JSON.stringify([...fields,row.count]);
+      // An older read receipt changes the displayed count, not this exact
+      // head's native action. Reading anchors still require the complete
+      // unchanged display projection, including that count.
+      const previous=list.children[i],saved=readingMarks.get(previous);
+      if(previous&&saved?.action===action){
+        if(saved.reading!==mark){
+          const badge=previous.querySelector(":scope > .count");
+          if(badge)statusText(badge,String(row.count));
+          readingMarks.set(previous,{action,reading:mark});
+        }
+        return previous;
+      }
       const button=node("button","lineitem"),copy=node("span","copy");
       button.dataset.thread=row.thread;
       // A conversation can keep its focus through a new head. A decision
       // may continue a keyboard visit only for the same exact question.
       if(row.kind==="decision")button.dataset.decisionIdentity=JSON.stringify([row.id,row.sender]);
-      readingMarks.set(button,mark);
+      readingMarks.set(button,{action,reading:mark});
       copy.append(setMemberName(node("strong"),sender),node("small","",
         row.kind==="decision"?decision:
           row.kind==="dm"?"Direct message":(row.kind==="mention"?"Mentioned you in ":"Replied in ")+group));
@@ -326,7 +334,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     // revision still retires the old button and requires a fresh press.
     for(const [i,row] of next.entries()){
       const old=list.children[i];
-      if(old&&readingMarks.get(old)===readingMarks.get(row)&&old.isEqualNode(row))next[i]=old;
+      if(old&&readingMarks.get(old)?.reading===readingMarks.get(row)?.reading&&old.isEqualNode(row))next[i]=old;
       else if(old)old.replaceWith(row);else list.append(row);
     }
     while(list.children.length>next.length)list.lastElementChild.remove();
@@ -392,7 +400,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const wasVisible=dialog.open&&prior&&fullyVisible(prior)&&!moved;
     const previous=noticeRead,clip=readingClip();noticeRead=null;
     const stationary=hidden&&previous&&previous.active===active&&previous.scroll===list.scrollTop&&
-      previous.outer===dialog.scrollTop&&previous.row.isConnected&&readingMarks.get(previous.row)===previous.key&&
+      previous.outer===dialog.scrollTop&&previous.row.isConnected&&readingMarks.get(previous.row)?.reading===previous.key&&
       Object.keys(clip).every(k=>clip[k]===previous.clip[k]);
     // Restore the original position only while the reader remains there.
     const markers=dialog.open&&!wasVisible&&list.scrollTop>0?(stationary?previous.markers:readingMarkers(prior,moved)):[];
@@ -401,7 +409,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     if(wasVisible)reveal(prior);
     else if(markers.length){
       const row=restoreReadingMarker([...list.querySelectorAll("button[data-thread]")],markers,true);
-      if(value&&row)noticeRead={active,scroll:list.scrollTop,outer:dialog.scrollTop,row,key:readingMarks.get(row),clip:readingClip(),markers};
+      if(value&&row)noticeRead={active,scroll:list.scrollTop,outer:dialog.scrollTop,row,key:readingMarks.get(row)?.reading,clip:readingClip(),markers};
     }
   }
   function update(inbox){

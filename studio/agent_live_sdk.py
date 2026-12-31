@@ -1922,6 +1922,10 @@ class _Relay:
         # remains independent. No new source pin or provider response.
         self._self_status_seen=text
         while raw and self._can_deliver() and await asyncio.to_thread(self._current):
+            # Admission uses the complete snapshot, not the next split frame.
+            keys=getattr(self.grant,"private_keys",None)
+            if (keys and _contains_key(text,keys())) or not self._can_deliver():
+                return
             part=raw[:client_live.HINT_BYTES].decode(errors="ignore")
             if await self.live.send(dict(type="session.thinking.append",delegation_id=None,
                     event_id="hint-"+secrets.token_hex(16),content=part)) is False:

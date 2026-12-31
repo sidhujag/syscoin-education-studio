@@ -425,6 +425,55 @@ class PrivateStatusCredentials(TestCase):
         agent_cloud.grant_pool(actor,"independent-review-pool",route="anthropic:claude-sonnet-5-5",
             private=True,provider_managed=True,input_rate=1,output_rate=2,efforts=["low"])
 
+    def test_status_refresh_rechecks_current_keys_before_every_frame(self):
+        for regrant_after_first in (False, True):
+            with self.subTest(regrant_after_first=regrant_after_first):
+                actor=self.actor(ESCAPED,other_grant=True)
+                with actor.store(write=True) as db:
+                    agent_inference.revoke(db,actor.actor,"anthropic:claude-sonnet-5-5")
+                goal=actor.goal("Continue the independent fictional work. "+("context "*48)+ESCAPED)
+                with actor.store(write=True) as db:
+                    db.execute("UPDATE goals SET lease=?,deadline=? WHERE id=?",
+                               ("fixture-active-lease",self.now+600,goal))
+                grant=self._review_grant(actor)
+                grant.media=None
+                grant.self_status=partial(agent_live.Grant.self_status,grant)
+                initial=grant.self_status()
+                self.assertTrue(client_json.contains_key(initial,[ESCAPED]))
+                first=initial.encode()[:client_live.HINT_BYTES].decode(errors="ignore")
+                self.assertFalse(client_json.contains_key(first,[ESCAPED]))
+                self.assertTrue(client_json.contains_key(initial[len(first):],[ESCAPED]))
+                sent=[]
+                async def send(packet):
+                    sent.append(packet["content"])
+                    if regrant_after_first and len(sent)==1:
+                        self._regrant(actor)
+                        self.assertEqual(grant.self_status(),"")
+                relay=agent_live_sdk._Relay(grant,SimpleNamespace(send=send),None,set(),"fixture")
+                if not regrant_after_first:
+                    def current():
+                        relay._current=lambda:True
+                        self._regrant(actor)
+                        self.assertEqual(grant.self_status(),"")
+                        return True
+                    relay._current=current
+                asyncio.run(relay._refresh_self())
+                self.assertEqual(sent,[first] if regrant_after_first else [])
+                self.assertFalse(client_json.contains_key("".join(sent),[ESCAPED]))
+                # A later genuinely changed healthy active objective still
+                # uses the same status channel and current authorization.
+                healthy=actor.goal("Continue healthy independent work.")
+                with actor.store(write=True) as db:
+                    db.execute("UPDATE goals SET deadline=? WHERE id=?",(self.now-1,goal))
+                    db.execute("UPDATE goals SET lease=?,deadline=? WHERE id=?",
+                               ("fixture-healthy-lease",self.now+600,healthy))
+                expected=grant.self_status()
+                self.assertIn("Continue healthy independent work.",expected)
+                self.assertFalse(client_json.contains_key(expected,[ESCAPED]))
+                past=len(sent)
+                asyncio.run(relay._refresh_self())
+                self.assertEqual("".join(sent[past:]),expected)
+
     def test_fresh_renderer_excludes_exact_previously_admitted_tool_output_after_new_pin(self):
         from collections import deque
         from studio import agent_anam, agent_store

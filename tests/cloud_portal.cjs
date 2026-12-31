@@ -64967,3 +64967,234 @@ test("Channel members · large roster exact add/remove selection without repeate
  assert.equal(observed,0,"Current membership must not repeatedly scan the full array");
  assert.deepEqual(posts,[]);
 });
+
+
+// The existing Check access route requires recent owner confirmation but
+// does not change the provider. Resolve its fully intercepted refusal only
+// after the local workspace retires, with no provider call or real sign-out.
+for(const width of [320,1180])for(const mode of ["pending logout","unconfirmed logout","active reader"])
+test("Workspace · retired Resource Check refusal cannot replace sign-out "+width+" "+mode,async t=>{
+ const {p,user,inventory,handlers,posts,reads}=await resourcesPage(t,{width});
+ const slot=width===320?"runpod":"clore",revision=7;
+ inventory.providers[slot]={configured:true,revision,hint:"••••SYN7"};
+ await p.selectOption("#provider",slot);await p.click("#resource-refresh");
+ const check=p.locator("#compute-check"),notice=p.locator("#workspace-notice"),retry=p.locator("#logout");
+ await check.waitFor();
+ const pending=Promise.withResolvers(),started=Promise.withResolvers(),logout=Promise.withResolvers(),logging=Promise.withResolvers();
+ handlers.resource=body=>{
+   assert.deepEqual(body,{action:"check",slot,revision});
+   started.resolve();return pending.promise;
+ };
+ handlers.logout=()=>{logging.resolve();return logout.promise;};
+ t.after(()=>{pending.resolve({status:428,error:"Synthetic confirmation required"});logout.resolve({status:503,error:"Synthetic logout unavailable"});});
+ await check.press("Enter");await started.promise;
+ // The server's recent confirmation expires while the already issued check
+ // is pending; its refusal may be delivered after a later local exit.
+ user.fresh_until=now-1;
+ const retired=mode!=="active reader";
+ if(retired){
+   await retry.press("Enter");await logging.promise;
+   assert.ok(await p.isHidden("#workspace")&&await p.isHidden("#profile")&&await retry.isHidden());
+   assert.equal(await notice.innerText(),"Signing out…");
+   if(mode==="unconfirmed logout"){
+     logout.resolve({status:503,error:"Synthetic logout unavailable"});
+     await p.getByText("Sign-out unconfirmed",{exact:true}).waitFor();
+     assert.ok(await retry.isVisible());await retry.focus();
+     assert.ok(await retry.evaluate(e=>e===document.activeElement));
+   }
+ }
+ const response=p.waitForResponse(r=>r.url().endsWith("op=resource")&&r.status()===428);
+ pending.resolve({status:428,error:"Synthetic confirmation required"});await response;
+ await p.waitForTimeout(100);
+ const observed=await p.evaluate(()=>({notice:document.getElementById("workspace-notice").innerText,
+   focus:document.activeElement.id,retired:document.getElementById("workspace").hidden,
+   profile:document.getElementById("profile").hidden,reauth:document.getElementById("reauth").hidden,
+   retry:!document.getElementById("logout").hidden}));
+ console.log("RETIRED_RESOURCE_CONFIRMATION",JSON.stringify({width,mode,observed}));
+ const expected=[{op:"resource",body:{action:"check",slot,revision}}];
+ if(retired){
+   assert.ok(observed.retired&&observed.profile);
+   assert.equal(observed.notice,mode==="pending logout"?"Signing out…":"Sign-out unconfirmed");
+   assert.equal(observed.retry,mode==="unconfirmed logout");
+   if(mode==="unconfirmed logout")assert.equal(observed.focus,"logout");
+   assert.deepEqual(posts.slice(0,1),expected);
+   assert.deepEqual(posts.map(row=>row.op),["resource","logout"]);
+ }else{
+   assert.equal(observed.retired,false);assert.equal(observed.reauth,false);
+   assert.match(observed.notice,/Confirm with Google/);
+   assert.deepEqual(posts,expected);
+ }
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+});
+
+
+// A known recent-confirmation deadline is independent of a held Settings
+// snapshot. No provider action is invoked: inspect only the current reader.
+for(const width of [320,1180])for(const mode of ["current","newer focus","renewed"])
+test("Settings · known recent confirmation deadline while snapshot is held "+width+" "+mode,async t=>{
+ const {p,open,user,handlers,posts,reads}=await portal(t,{width});
+ await pauseBeforeOpen(p,2);user.fresh_until=now+10;
+ const info={configured:false,revision:0},inventory={servers:{},providers:{
+   clore:{configured:true,revision:7,hint:"••••SYN7"},runpod:{configured:true,revision:7,hint:"••••SYN7"}}};
+ handlers.resources=()=>inventory;handlers.resource=()=>{throw Error("No provider action belongs to the expiry fixture");};
+ await open("/#settings");await p.click("#resources > summary");
+ const check=p.locator("#compute-check"),refresh=p.locator("#resource-refresh"),confirm=p.locator("#reauth"),outside=p.locator("#prefs");
+ await check.waitFor();assert.ok(await check.isEnabled()&&await confirm.isHidden());
+ await check.focus();await check.scrollIntoViewIfNeeded();
+ if(mode==="newer focus")await outside.focus();
+ const owner=mode==="newer focus"?outside:check;
+ assert.ok(await owner.evaluate(e=>e===document.activeElement));
+ const initialReads=reads.filter(op=>op==="resources").length,original=handlers.snapshot,
+   held=Promise.withResolvers(),started=Promise.withResolvers();
+ handlers.snapshot=()=>{started.resolve();return held.promise;};
+ t.after(()=>held.resolve(original()));
+ if(mode==="renewed")user.fresh_until=now+19;
+ const sessionRead=p.waitForResponse(r=>r.url().endsWith("op=session")&&r.status()===200);
+ const tick=p.clock.fastForward(5100);await started.promise;await sessionRead;await tick;await p.clock.runFor(50);
+ const time=()=>p.evaluate(()=>Date.now());
+ assert.ok(await time()<(now+10)*1000);
+ await p.clock.fastForward((now+10)*1000-await time()+50);
+ const sample=()=>p.evaluate(()=>({time:Date.now(),disabled:document.getElementById("compute-check").disabled,
+   warning:!document.getElementById("reauth").hidden,active:document.activeElement.id,
+   workspace:!document.getElementById("workspace").hidden}));
+ const first=await sample();
+ if(mode==="renewed"){
+   assert.ok(!first.disabled&&!first.warning&&first.active==="compute-check",JSON.stringify(first));
+   await p.clock.fastForward((now+19)*1000-await time()+50);
+ }
+ const expired=await sample();
+ console.log("SETTINGS_KNOWN_EXPIRY",JSON.stringify({width,mode,first,expired}));
+ assert.ok(expired.workspace&&expired.disabled&&expired.warning,JSON.stringify(expired));
+ assert.equal(expired.active,mode==="newer focus"?"prefs":"resource-refresh");
+ if(mode!=="newer focus")assert.ok(await refresh.isEnabled());
+ assert.equal(reads.filter(op=>op==="resources").length,initialReads);
+ assert.deepEqual(posts,[]);
+ held.resolve(original());await p.waitForFunction(()=>!document.querySelector("#activity")?.hasAttribute("aria-busy"));
+ assert.deepEqual(posts,[]);
+});
+
+
+// The fictional Check access uses only an intercepted request. Its recent
+// confirmation refusal can be delayed beyond a newer accepted renewal.
+for(const width of [320,1180])for(const mode of ["newer draft","newer Check","same pending renewed","current refusal"])
+test("Settings · delayed old confirmation refusal after accepted renewal "+width+" "+mode,async t=>{
+ const {p,open,user,handlers,posts,reads}=await portal(t,{width});
+ await pauseBeforeOpen(p,2);user.fresh_until=now+6;
+ const info={revision:0,configured:false},inventory={servers:{sample:{...info}},
+   providers:{clore:{configured:true,revision:7,hint:"••••SYN7"},runpod:{...info}}};
+ handlers.resources=()=>inventory;
+ const started=Promise.withResolvers(),held=Promise.withResolvers();
+ const refusal={status:428,error:"Synthetic original Check confirmation refused"};
+ handlers.resource=body=>{assert.deepEqual(body,{action:"check",slot:"clore",revision:7});started.resolve();return held.promise;};
+ t.after(()=>held.resolve(refusal));
+ await open("/#settings");const summary=p.locator("#resources > summary");
+ await summary.click();await p.selectOption("#provider","clore");
+ const check=p.locator("#compute-check"),reauth=p.locator("#reauth"),editor=p.locator("#ssh"),
+   label=p.locator("#ssh-label"),status=p.locator("#resource-status");
+ await check.waitFor();assert.ok(await check.isEnabled()&&await reauth.isHidden());
+ await check.press("Enter");await started.promise;
+ // Recent confirmation expires before the old request's refusal is
+ // delivered. A newer accepted session can extend its absolute deadline.
+ const current=await p.evaluate(()=>Date.now());await p.clock.fastForward((now+6)*1000-current+50);
+ const renewed=mode!=="current refusal";
+ if(renewed){
+   user.fresh_until=now+300;
+   const sr=p.waitForResponse(r=>r.url().endsWith("op=session")&&r.status()===200),
+     settings=p.waitForResponse(r=>r.url().endsWith("op=settings")&&r.status()===200);
+   await p.clock.fastForward(1200);await sr;await settings;await p.clock.runFor(60);
+   assert.ok(await reauth.isHidden());
+   if(mode==="newer draft"||mode==="newer Check"){
+     // Explicitly leave the old pane and open a current one. Its request
+     // epoch changes, but the global refusal could still reset it.
+     await summary.click();await p.waitForSelector("#resource-body",{state:"hidden"});
+     await summary.click();await p.waitForSelector("#resource-body");
+     await p.selectOption("#provider","clore");await check.waitFor();assert.ok(await check.isEnabled());
+     if(mode==="newer draft"){
+       await p.locator("#ssh-open").press("Enter");await label.waitFor();
+       await label.fill("Fictional unsent server label");await label.focus();await label.evaluate(e=>e.setSelectionRange(3,12,"backward"));
+       assert.ok(await label.evaluate(e=>e===document.activeElement));
+     }else{await check.focus();assert.ok(await check.evaluate(e=>e===document.activeElement));}
+   }
+ }
+ const count=reads.filter(op=>op==="resources").length;
+ const response=p.waitForResponse(r=>r.url().endsWith("op=resource")&&r.status()===428);
+ held.resolve(refusal);await response;await p.waitForTimeout(100);
+ const observed=await p.evaluate(()=>({warning:!document.getElementById("reauth").hidden,open:document.getElementById("resources").open,
+   editor:!document.getElementById("ssh").hidden,label:document.getElementById("ssh-label").value,active:document.activeElement.id,
+   caret:[document.getElementById("ssh-label").selectionStart,document.getElementById("ssh-label").selectionEnd,document.getElementById("ssh-label").selectionDirection],
+   checkDisabled:document.getElementById("compute-check").disabled,workspace:document.getElementById("workspace-notice").textContent,
+   response:document.getElementById("resource-status").textContent}));
+ console.log("OLD_CONFIRMATION_AFTER_RENEWAL",JSON.stringify({width,mode,observed}));
+ if(!renewed){
+   assert.ok(observed.warning&&!observed.open);assert.match(observed.workspace,/Confirm with Google/);
+ }else{
+   assert.ok(!observed.warning&&observed.open,JSON.stringify(observed));
+   assert.doesNotMatch(observed.workspace,/Confirm with Google/);
+   if(mode==="newer draft"){
+     assert.ok(observed.editor&&observed.active==="ssh-label");
+     assert.equal(observed.label,"Fictional unsent server label");assert.deepEqual(observed.caret,[3,12,"backward"]);
+   }else if(mode==="newer Check")assert.ok(!observed.checkDisabled&&observed.active==="compute-check");
+   else {
+     assert.equal(observed.response,refusal.error,"The original caller must still receive its own refusal");
+     assert.ok(await p.locator("#resource-refresh").isEnabled());
+   }
+ }
+ assert.equal(reads.filter(op=>op==="resources").length,count);
+ assert.deepEqual(posts,[{op:"resource",body:{action:"check",slot:"clore",revision:7}}]);
+});
+
+// A visible resource edit can sit at the precise reader edge when the
+// confirmation warning enlarges the Settings page. Deliberately parked
+// edits must not be treated as the same visible reader.
+for(const width of [320,1180])for(const mode of ["visible edge","parked"])test("Settings resource expiry · preserve pre-warning reader ownership "+width+" "+mode,async t=>{
+ const {p,user,posts,reads}=await resourcesPage(t,{width,wheel:true});
+ await p.setViewportSize({width,height:440});
+ const key=p.locator("#compute-key"),refresh=p.locator("#resource-refresh");
+ await key.fill("fictional-unsaved-value");
+ await key.evaluate(e=>{e.focus({preventScroll:true});e.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});});
+ const settle=()=>p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ await settle();
+ const geometry=el=>el.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect(),at=elementPlacement(e);
+   return {focus:e===document.activeElement,full:!!at?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,height:innerHeight,scroll:scrollY,max:document.scrollingElement.scrollHeight-innerHeight};
+ });
+ let before=await geometry(key);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ if(mode==="visible edge"){
+   await key.evaluate(e=>{
+     const delta=e.getBoundingClientRect().bottom-innerHeight;
+     scrollBy({top:Math.floor(delta),behavior:"instant"});
+     if(e.getBoundingClientRect().bottom>innerHeight+.5)scrollBy({top:1,behavior:"instant"});
+   });
+   await settle();before=await geometry(key);
+   assert.ok(before.focus&&before.full&&before.hit&&before.bottom>=before.height-1,JSON.stringify(before));
+ }else{
+   await p.evaluate(()=>{
+     window.expiryParkWheel=false;window.expiryParkEnd=false;
+     document.addEventListener("wheel",e=>{if(e.isTrusted){expiryParkWheel=true;expiryParkEnd=false;}},{capture:true,passive:true});
+     document.addEventListener("scrollend",e=>{if(expiryParkWheel&&e.isTrusted)expiryParkEnd=true;},{capture:true,passive:true});
+   });
+   // A native input can consume wheel motion locally. Use a visible neutral
+   // point in the document without changing the current keyboard focus.
+   const point=await p.evaluate(()=>{
+     const r=document.getElementById("compute-key").getBoundingClientRect(),candidates=[[r.left/2,innerHeight/2],[innerWidth*.9,innerHeight/2],[innerWidth*.5,innerHeight/2]];
+     for(const [x,y] of candidates){const hit=document.elementFromPoint(x,y);if(!hit||hit.closest("input,button,textarea,select"))continue;
+       let blocked=false;for(let e=hit;e&&e!==document.scrollingElement;e=e.parentElement)if(/auto|scroll/.test(getComputedStyle(e).overflowY)&&e.scrollHeight>e.clientHeight)blocked=true;
+       if(!blocked)return{x,y};
+     }throw Error("No neutral native document wheel point");
+   });
+   await p.mouse.move(point.x,point.y);await p.mouse.wheel(0,100000);
+   await p.waitForFunction(()=>window.expiryParkWheel&&window.expiryParkEnd&&document.getElementById("compute-key").getBoundingClientRect().bottom<0);
+   await settle();before=await geometry(key);
+   assert.ok(before.focus&&!before.full&&before.bottom<0,JSON.stringify(before));
+ }
+ const count=reads.filter(op=>op==="resources").length;
+ user.fresh_until=now-1;await p.clock.fastForward(5300);await p.waitForSelector("#reauth");
+ await p.waitForFunction(()=>document.getElementById("compute-key").disabled);
+ await settle();const after=await geometry(refresh);
+ console.log("RESOURCE_PRE_WARNING_OWNERSHIP",JSON.stringify({width,mode,before,after}));
+ assert.ok(after.focus&&await refresh.isEnabled(),JSON.stringify(after));
+ if(mode==="visible edge")assert.ok(after.full&&after.hit,JSON.stringify(after));
+ else assert.ok(!after.full&&after.bottom<0&&after.scroll>=Math.min(before.scroll,after.max)-2,JSON.stringify(after));
+ assert.equal(await key.inputValue(),"");assert.deepEqual(posts,[]);
+ assert.equal(reads.filter(op=>op==="resources").length,count);
+});

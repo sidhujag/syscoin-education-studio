@@ -1485,6 +1485,9 @@ function directoryReaderControl(){
 }
 let directoryReaders;
 const directoryMotion=new WeakSet(),directoryReading=new WeakMap();
+// Equal visible member controls can remain mounted during a read. A real
+// blur still ends that exact visit and its fractional landmark.
+$("people").addEventListener("focusout",e=>directoryReading.delete(e.target));
 // A parked viewer reading a different card owns the visible card, not the
 // numeric page offset. Keep its original top through native pixel rounding
 // only while the same focus, scope, viewport and actual offset survive.
@@ -1498,10 +1501,11 @@ function directoryReadingMarker(focused){
   };
   const retained=prior&&prior.scope===scope&&prior.scroll===scrollY&&rows.find(row=>row.dataset.member===prior.id&&row.textContent===prior.label&&visible(row));
   const marker=retained||rows.find(row=>row!==focused&&visible(row));
-  if(!marker||rows.filter(row=>row.dataset.member===marker.dataset.member).length!==1)return;
+  if(!marker||rows.filter(row=>row.dataset.member===marker.dataset.member).length!==1){directoryReading.delete(focused);return;}
   return {id:marker.dataset.member,label:marker.textContent,scope,top:retained?prior.top:marker.getBoundingClientRect().top};
 }
 function restoreDirectoryReading(target,reading){
+  directoryReading.delete(target);
   if(owner()||hasRail()||document.activeElement!==target||reading.scope!==JSON.stringify([filter,$("find").value,onlyWorking,rosterMode,innerWidth,innerHeight]))return;
   const matches=[...$("people").querySelectorAll("button.person[data-member]")].filter(row=>row.dataset.member===reading.id);
   if(matches.length!==1||matches[0].textContent!==reading.label)return;
@@ -1556,7 +1560,7 @@ function restoreTeamDirectoryFocus(anchor){
     directoryMotion.add(target);
     target.addEventListener("blur",()=>{directoryMotion.delete(target);directoryReading.delete(target);},{once:true});
   }
-  if(anchor.reading&&target===same&&target!==anchor.focused)restoreDirectoryReading(target,anchor.reading);
+  if(anchor.reading&&target===same)restoreDirectoryReading(target,anchor.reading);
   if(anchor.visible&&!directoryFocusVisible(target)){
     target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     const b=target.getBoundingClientRect(),delta=b.top<0?Math.floor(b.top):b.bottom>innerHeight?Math.ceil(b.bottom-innerHeight):0;

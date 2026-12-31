@@ -60663,17 +60663,32 @@ for(const width of [320,1180])for(const mode of ["continuous","rebound"])test("W
   return {focus:a.dataset.workControl,activeBottom:b.bottom,scroll:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,rows};
  });
  const initial=await sample();assert.ok(initial.focus?.startsWith("detail:source:"));
- await p.evaluate(()=>{window.workEvidenceWheel=false;window.workEvidenceEnd=false;window.addEventListener("wheel",e=>{if(e.isTrusted)window.workEvidenceWheel=true;},{once:true,capture:true,passive:true});document.addEventListener("scrollend",()=>{if(workEvidenceWheel)workEvidenceEnd=true;},{once:true});});
- await p.mouse.move(width/2,300);await p.mouse.wheel(0,350);
- await p.waitForFunction(()=>window.workEvidenceEnd&&window.workEvidenceWheel);const parked=await sample();
+ // A passive prepend or the initial reveal can still emit its own
+ // scrollend. Only the new trusted gesture can finish this step.
+ async function settledWheel(delta){
+   await p.evaluate(delta=>{
+     const start=scrollY,sign=Math.sign(delta);
+     window.workEvidenceEnd=null;
+     window.addEventListener("wheel",event=>{
+       if(!event.isTrusted||Math.sign(event.deltaY)!==sign)return;
+       document.addEventListener("scrollend",function settled(e){
+         if(!e.isTrusted||e.target!==document||sign*(scrollY-start)<=0)return;
+         window.workEvidenceEnd=scrollY;
+         document.removeEventListener("scrollend",settled);
+       });
+     },{once:true,capture:true,passive:true});
+   },delta);
+   await p.mouse.wheel(0,delta);
+   await p.waitForFunction(()=>window.workEvidenceEnd===scrollY,null,{polling:20});
+ }
+ await p.mouse.move(width/2,300);await settledWheel(350);const parked=await sample();
  assert.ok(parked.scroll>initial.scroll&&parked.activeBottom<0&&parked.focus===initial.focus,JSON.stringify({initial,parked}));
  const marker=parked.rows.find(row=>row.visible&&row.title.startsWith("Extra evidence"));assert.ok(marker,JSON.stringify(parked));
  const start=reads.filter(op=>op==="worklog").length,steps=[];
  let desired=marker.y;
  async function wheel(delta){
    const old=await sample();
-   await p.evaluate(()=>{window.workEvidenceWheel=false;window.workEvidenceEnd=false;window.addEventListener("wheel",e=>{if(e.isTrusted)window.workEvidenceWheel=true;},{once:true,capture:true,passive:true});document.addEventListener("scrollend",()=>{if(workEvidenceWheel)workEvidenceEnd=true;},{once:true});});
-   await p.mouse.wheel(0,delta);await p.waitForFunction(()=>window.workEvidenceEnd&&window.workEvidenceWheel);
+   await settledWheel(delta);
    const moved=await sample();assert.equal(moved.scroll,old.scroll+delta);assert.equal(moved.focus,initial.focus);return moved;
  }
  for(let cycle=0;cycle<3;cycle++){

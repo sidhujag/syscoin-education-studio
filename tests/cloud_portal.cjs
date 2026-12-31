@@ -60393,3 +60393,72 @@ for(const width of [320,1180])for(const mode of ["root","excerpt"])test("Owner C
  assert.deepEqual(posts,[]);
  assert.ok(observations.every(rows=>rows.every(x=>x.name.includes(x.caption[1]+" "+x.caption[2]+" · Message #"+x.root))&&rows[0].name!==rows[1].name),JSON.stringify(observations));
 });
+
+// Reviewed service receipts have no binding (no observation editor).
+// A native selection of exact current evidence survives unrelated reads
+// only while that full current receipt still matches; other controls redraw.
+for(const width of [320,1180])for(const mode of ["same","prepend","changed","removed","newer"])
+test("Learning reviewed service receipt · exact passive evidence selection "+width+" "+mode,async t=>{
+ const {p,data,handlers,inspect,posts,reads}=await learningPage(t,width,"settings",board=>{
+   const common={actor:"eng",connection:"documents",operation:"read",grant_id:7,state:"unknown",
+     action:"service_read",created:now-120,updated:now-100,max_micros:120,spent_micros:null};
+   const unknown={...common,id:20,checked:null,observation:null,evidence:null,binding:"fixture-attempt-20"};
+   board.service_reviews=[unknown,...Array.from({length:3},(_,i)=>({...common,id:30+i,checked:now-10-i,
+     observation:"recorded",evidence:require("node:crypto").createHash("sha256").update("Fictional reviewed receipt "+i).digest("hex")}))];
+ },{wheel:true});
+ await p.setViewportSize({width,height:640});
+ await inspect("Unconfirmed service requests");
+ const panel=p.locator("#permissions"),list=panel.locator(":scope > div > details[data-service-requests]"),
+   card=id=>panel.locator('[data-service-request-id="'+id+'"]'),
+   refresh=panel.getByRole("button",{name:"Refresh",exact:true}),outer=panel.locator(":scope > summary");
+ const actualList=panel.locator("details[data-service-requests]");
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve(data));
+ handlers.learning=()=>{started.resolve();return held.promise;};
+ const count=reads.filter(x=>x==="learning").length;
+ await refresh.focus();await p.keyboard.press("Enter");await started.promise;
+ const receipt=card(31);await receipt.locator(":scope > summary").press("Enter");
+ assert.ok(await receipt.evaluate(e=>e.open&&e.closest("[data-service-requests]").open));
+ assert.equal(await receipt.locator("form,button,input,select,textarea,a").count(),0);
+ const digest=data.service_reviews[2].evidence,target=receipt.getByText(digest,{exact:true});
+ await target.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ const point=await target.evaluate(e=>{
+   const n=e.firstChild,q=new Range();q.setStart(n,3);q.setEnd(n,4);const r=q.getBoundingClientRect();
+   return {x:r.x+r.width/2,y:r.y+r.height/2,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ assert.ok(point.hit,JSON.stringify(point));await p.mouse.dblclick(point.x,point.y);
+ await target.evaluate(e=>{
+   window.receiptSelectedText=e.firstChild;window.receiptSelectedRow=e.closest("[data-service-request-id]");
+   window.receiptSelectedList=e.closest("[data-service-requests]");window.receiptOtherRow=document.querySelector('[data-service-request-id="20"]');
+ });
+ const state=()=>p.evaluate(()=>{
+   const s=getSelection(),n=window.receiptSelectedText,r=window.receiptSelectedRow,list=window.receiptSelectedList;
+   return {text:String(s),anchor:s.anchorNode===n,focus:s.focusNode===n,start:s.anchorOffset,end:s.focusOffset,collapsed:s.isCollapsed,
+     row:r.isConnected,node:n.isConnected,list:list.isConnected,other:window.receiptOtherRow.isConnected,
+     active:document.activeElement.id||document.activeElement.tagName,activeBody:document.activeElement===document.body};
+ });
+ const before=await state();assert.ok(before.text===digest&&before.anchor&&before.focus&&!before.collapsed&&before.row&&before.activeBody,JSON.stringify(before));
+ if(mode==="newer"){await outer.focus();assert.ok(await outer.evaluate(e=>e===document.activeElement));}
+ let service_reviews=[...data.service_reviews];
+ if(mode==="prepend")service_reviews=[{...service_reviews[0],id:19,binding:"fixture-attempt-19"},...service_reviews];
+ // Backend can settle a late receipt after an unknown spend; the review
+ // fingerprint itself remains immutable. Changed current content retires it.
+ if(mode==="changed")service_reviews=service_reviews.map(row=>row.id===31?{...row,state:"succeeded",updated:now,spent_micros:100}:row);
+ // The 16 unreviewed unknown slots can all be filled before reviewed rows.
+ if(mode==="removed")service_reviews=Array.from({length:16},(_,i)=>({...service_reviews[0],id:i+1,binding:"fixture-attempt-"+(i+1)}));
+ held.resolve({...data,service_reviews});await p.waitForFunction(()=>!document.querySelector("#permissions .buttons button").disabled);
+ if(mode==="prepend")await card(19).waitFor({state:"attached"});
+ if(mode==="changed")await card(31).locator(":scope > summary").filter({hasText:"succeeded"}).waitFor({state:"attached"});
+ if(mode==="removed")await receipt.waitFor({state:"detached"});
+ const after=await state();console.log("SERVICE_RECEIPT_NATIVE_SELECTION",JSON.stringify({width,mode,before,after}));
+ if(["same","prepend"].includes(mode)){
+   assert.ok(after.anchor&&after.focus&&!after.collapsed&&after.row&&after.node&&after.list&&after.activeBody,JSON.stringify(after));
+   assert.deepEqual([after.text,after.start,after.end],[before.text,before.start,before.end]);
+   assert.ok(await receipt.evaluate(e=>e.open&&e.closest("[data-service-requests]").open&&e===window.receiptSelectedRow));
+   assert.equal(await receipt.locator("form,button,input,select,textarea,a").count(),0);
+ }else{
+   assert.ok(!after.row&&!after.node&&!after.anchor&&!after.focus,JSON.stringify(after));
+   assert.notEqual(after.text,digest);
+   if(mode==="newer")assert.ok(await outer.evaluate(e=>e===document.activeElement));
+ }
+ assert.equal(after.other,false); // No old neighboring editor survives.
+ assert.equal(reads.filter(x=>x==="learning").length,count+1);assert.deepEqual(posts,[]);
+});

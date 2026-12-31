@@ -8839,6 +8839,26 @@ for(const width of [320,1280])test("Participant passive preview same-context sou
  assert.equal(c.marker,null);
 });
 
+test("Participant preview labels distinguish matching captions without changing authored text",async t=>{
+ const p=await mount(t,320),bodies=["Café","Cafe\u0301","Ca\u200bfé","Cafe"];
+ await p.evaluate(async bodies=>{
+   bodies.forEach((body,i)=>{
+     fixture.add(1,43+i,"owner",body);
+     const row=fixture.messages[1].at(-1);row.created_at=1800000043;
+     row.previews=[{slot:0,mime:"image/png",preview:"abcd"[i].repeat(64)}];
+   });
+   fixture.info.channels[0].updated_at++;await home.refresh("chat");
+ },bodies);
+ const panel=p.locator(".ph-main");
+ await panel.locator(".ph-preview").nth(3).waitFor();
+ for(const [i,body] of bodies.entries()){
+   const row=panel.locator('[data-message="'+(43+i)+'"]');
+   assert.equal(await row.locator(".ph-body").textContent(),body);
+   assert.deepEqual(await row.locator(".ph-preview-source").allTextContents(),i<3?["Message #"+(43+i)]:[]);
+ }
+ assert.deepEqual(await previewCalls(p),[]);
+});
+
 for(const width of [320,1280])test("Participant preview labels follow matching posts through a pending read and a new reply "+width,async t=>{
  const p=await mount(t,width),panel=p.locator(".ph-main");
  const add=id=>p.evaluate(async id=>{
@@ -8859,6 +8879,98 @@ for(const width of [320,1280])test("Participant preview labels follow matching p
  await panel.locator('[data-message="43"] .ph-message>.ph-reply').waitFor();
  assert.deepEqual(await markers(),[]);
  assert.deepEqual((await previewCalls(p)).map(({event,slot})=>[event,slot]),[[43,0]]);
+});
+
+for(const [width,dir] of [[320,"rtl"],[1280,"ltr"]])
+test("Participant preview · equivalent mixed-direction captions within one minute "+dir,async t=>{
+ const p=await mount(t,width,"UTC");
+ const bodies=["Café","Cafe\u0301","Ca\u200bfé","Cafe","café","Café"].map(s=>dir==="rtl"?s+" · مرحبا!":"مرحبا · "+s+"!");
+ await p.evaluate(async({dir,bodies})=>{
+   document.documentElement.dir=dir;
+   bodies.forEach((body,i)=>{
+     fixture.add(1,43+i,"owner",body);
+     const row=fixture.messages[1].at(-1);
+     row.created_at=1800000043+i+(i===5?60:0);
+     row.previews=[{slot:0,mime:"image/png",preview:"abcdef"[i].repeat(64)}];
+   });
+   fixture.info.channels[0].updated_at++;await home.refresh("chat");
+ },{dir,bodies});
+ const panel=p.locator(".ph-main"),times=[];
+ await panel.locator(".ph-preview").nth(bodies.length-1).waitFor();
+ for(const [i,body] of bodies.entries()){
+   const id=43+i,row=panel.locator('[data-message="'+id+'"]'),source=row.locator(".ph-preview-source");
+   const text=row.locator(".ph-body");
+   assert.equal(await text.textContent(),body);
+   assert.equal(await text.evaluate(el=>getComputedStyle(el).direction),dir==="rtl"?"ltr":"rtl");
+   times.push(await row.locator(".ph-meta time").textContent());
+   assert.equal(await button(row,"Image preview · Message #"+id).count(),1);
+   assert.deepEqual(await source.allTextContents(),i<3?["Message #"+id]:[]);
+   if(i<3)assert.equal(await source.evaluate(el=>getComputedStyle(el).direction),"ltr");
+ }
+ assert.equal(new Set(times.slice(0,5)).size,1);
+ assert.notEqual(times[5],times[0]);
+ assert.deepEqual(await previewCalls(p),[]);
+});
+
+for(const [width,height,scale,dir] of [[544,208,2.5,"rtl"],[1024,196,3,"ltr"]])
+test("Participant enlarged Retry returns to the filtered namesakes after two failures "+width,async t=>{
+  const name="María Fernanda García de la Cruz Calderón";
+  const p=await mount(t,width,"UTC",{height,passiveDirectory:[name,name,"Mei Lee"],touch:false});
+  await menu(p,width);
+  await p.emulateMedia({forcedColors:"active",colorScheme:"light",reducedMotion:"reduce"});
+  const search=p.getByRole("searchbox"),notice=p.locator("#participant-home > .ph-notice"),retry=button(notice,"Try again");
+  await search.fill("Fernanda");
+  await p.evaluate(async()=>{fixture.calls.length=0;fixture.directoryError=503;await home.refresh();});
+  await retry.waitFor();
+  await notice.evaluate((root,{dir,scale})=>{
+    document.documentElement.dir=dir;
+    const sizes=[root,...root.querySelectorAll("*")].map(e=>[e,parseFloat(getComputedStyle(e).fontSize)]);
+    for(const [e,size] of sizes)e.style.setProperty("font-size",size*scale+"px","important");
+  },{dir,scale});
+  for(let i=0;i<16&&!await retry.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
+  const handle=await retry.elementHandle();
+  const sample=()=>handle.evaluate(async e=>{
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    const {clip,rect}=(await import("/ui.js")).elementPlacement(e),s=getComputedStyle(e),range=document.createRange();
+    range.selectNodeContents(e);
+    const check=r=>({box:[r.left,r.top,r.width,r.height],inside:r.left>=clip.left-1&&r.right<=clip.right+1&&r.top>=clip.top-1&&r.bottom<=clip.bottom+1,
+      hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))});
+    return {forced:matchMedia("(forced-colors:active)").matches,focused:document.activeElement===e&&e.matches(":focus-visible"),
+      disabled:e.getAttribute("aria-disabled"),outline:s.outlineStyle,clip,button:check(rect),
+      lines:[...range.getClientRects()].filter(r=>r.width&&r.height).map(check),overflow:document.documentElement.scrollWidth-innerWidth};
+  });
+  const first=await sample();
+  await p.evaluate(()=>{fixture.holdDirectory=true;delete fixture.releaseDirectory;fixture.pending=home.refresh();});
+  await p.waitForFunction(()=>typeof fixture.releaseDirectory==="function");
+  let pending;
+  try{
+    pending=await sample();
+    await p.keyboard.press("Enter");
+    assert.equal(await p.evaluate(()=>fixture.calls.length),2);
+  }finally{await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pending;});}
+  const second=await sample();
+  console.log("PT748_RETRY",JSON.stringify({width,height,scale,dir,first,pending,second}));
+  assert.deepEqual([first,pending,second].map(s=>s.disabled),[null,"true",null]);
+  assert.ok(second.focused);
+  await p.evaluate(()=>{delete fixture.directoryError;});
+  await p.keyboard.press("Enter");await retry.waitFor({state:"detached"});
+  assert.ok(await search.evaluate(e=>e===document.activeElement&&e.value==="Fernanda"));
+  await p.setViewportSize({width,height:640});
+  const names=()=>p.locator(".ph-list button.ph-member").evaluateAll(rows=>rows.map(r=>({
+    anchor:r.dataset.anchor,name:r.querySelector("strong").textContent,detail:r.querySelector("small").textContent,label:r.ariaLabel
+  })));
+  const before=await names();
+  await search.evaluate(e=>e.setSelectionRange(1,6));
+  await p.evaluate(async()=>{fixture.info.members.reverse();await home.refresh();});
+  const after=await names();
+  console.log("PT748_NAMES",JSON.stringify({width,before,after}));
+  assert.deepEqual(before.map(row=>row.anchor),["member:reader-0","member:reader-1"]);
+  assert.ok(before.every(row=>row.name===name&&row.label.includes(row.anchor.slice(7))&&row.detail.includes(row.anchor.slice(7))));
+  assert.deepEqual(after,[...before].reverse());
+  assert.deepEqual(await search.evaluate(e=>[e===document.activeElement,e.value,e.selectionStart,e.selectionEnd]),[true,"Fernanda",1,6]);
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),Array(4).fill("channel-list"));
+  for(const s of [first,pending,second])assert.ok(s.focused&&s.outline==="solid"&&s.lines.length&&s.overflow===0&&
+    [s.button,...s.lines].every(r=>r.inside&&r.hit),JSON.stringify(s));
 });
 for(const width of [320,1280])test("Participant passive quote same-context exact thread source "+width,async t=>{
  const p=await mount(t,width);
@@ -8907,6 +9019,37 @@ for(const width of [320,1280])test("Participant passive quote same-context exact
  assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-list","channel-read"].includes(c.op)&&!new URLSearchParams(c.query).has("root"))));
 });
 
+for(const [mode,a,b] of [["spelling","Café","Cafe\u0301"],["narrow","This release is ready for the regional review in Rome","This release is ready for the regional review in Paris"]])
+test("Participant quote · distinct roots with the same displayed caption · "+mode,async t=>{
+  const p=await mount(t,1280);
+  await p.evaluate(async([a,b])=>{
+    const f=fixture;
+    f.add(1,43,"ana",a);f.add(1,44,"kai","Confirmed",43);
+    f.add(1,45,"ana",b);f.add(1,46,"kai","Confirmed",45);
+    f.add(1,47,"kai","Different reply",45);
+    for(const row of f.messages[1])if(row.id>=43)row.created_at=1800000043;
+    f.info.channels[0].updated_at++;await home.refresh("chat");
+  },[a,b]);
+  const main=p.locator(".ph-main"),markers=main.locator(".ph-quote-source");
+  const quote=id=>main.locator('[data-message="'+id+'"] button.ph-quote');
+  const clipped=el=>el.scrollWidth>el.clientWidth;
+  const held=await quote(44).elementHandle();await quote(44).focus();
+  if(mode==="narrow"){
+    assert.ok(!await held.evaluate(clipped));assert.equal(await markers.count(),0);
+    await p.setViewportSize({width:320,height:760});
+    assert.ok(await held.evaluate(clipped)&&await quote(46).evaluate(clipped));
+  }
+  await markers.first().waitFor();
+  assert.deepEqual(await markers.allTextContents(),["Thread · Message #43","Thread · Message #45"]);
+  assert.ok((await held.textContent()).endsWith(a));assert.ok((await quote(46).textContent()).endsWith(b));
+  if(mode==="narrow"){
+    await p.setViewportSize({width:1280,height:760});
+    await markers.first().waitFor({state:"detached"});
+  }
+  assert.ok(await held.evaluate(e=>e===document.activeElement));
+  assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-list","channel-read"].includes(c.op)&&!new URLSearchParams(c.query).has("root"))));
+});
+
 test("Participant thread · revisiting an open root by keyboard remembers the latest action",async t=>{
   const p=await mount(t,1280,"UTC",{mouse:true}),main=p.locator(".ph-main"),side=p.locator(".ph-side");
   await p.evaluate(async()=>{
@@ -8929,5 +9072,70 @@ test("Participant thread · revisiting an open root by keyboard remembers the la
   assert.ok(await launch(45,"reply").evaluate(el=>el===document.activeElement));
   assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read")
     .map(c=>new URLSearchParams(c.query).get("root")).filter(Boolean)),["43"]);
+  await noParticipantWrites(p);
+});
+
+test("Participant thread · wrapping quote references preserve the channel reading position",async t=>{
+  const p=await mount(t,1040,"UTC",{mouse:true}),main=p.locator(".ph-main"),side=p.locator(".ph-side");
+  await p.evaluate(async()=>{
+    fixture.info.members.find(m=>m.id==="kai").name="María Fernanda García de la Cruz";
+    for(let id=43;id<55;id++)fixture.add(1,id,"ana","Please confirm the revised delivery schedule for the regional meeting in hall "+id);
+    for(let id=43;id<55;id++){
+      fixture.add(1,id+12,"kai","Confirmed.",id);
+      fixture.messages[1].at(-1).created_at=1800000060;
+    }
+    fixture.info.channels[0].updated_at++;await home.refresh();
+  });
+  const row=main.locator('article[data-message="59"]'),quote=row.locator("button.ph-quote");
+  const markers=main.locator(".ph-quote-source"),back=button(side,"Back");
+  const position=()=>row.evaluate(el=>el.getBoundingClientRect().top-el.closest(".ph-feed").getBoundingClientRect().top);
+  await quote.focus();
+  // Start partway through the reply, with earlier replies above it and room below.
+  await row.evaluate(el=>{
+    const feed=el.closest(".ph-feed");
+    feed.scrollTop+=el.getBoundingClientRect().top-feed.getBoundingClientRect().top+8;
+  });
+  const before=await position();
+  assert.ok(before<0&&before>-10);
+  assert.ok(await quote.evaluate(el=>el===document.activeElement&&el.scrollWidth<=el.clientWidth));
+  assert.equal(await markers.count(),0);
+  await p.keyboard.press("Enter");
+  await side.locator('.ph-original[data-message="47"]').waitFor();
+  await row.locator(".ph-quote-source").waitFor();
+  assert.ok(await back.evaluate(el=>el===document.activeElement));
+  assert.ok(await quote.evaluate(el=>el.scrollWidth>el.clientWidth));
+  assert.ok(await main.locator('article[data-message="58"] .ph-quote-source').evaluate(el=>
+    el.getBoundingClientRect().top>=el.parentElement.querySelector("time").getBoundingClientRect().bottom));
+  const narrow=await position();
+  assert.ok(Math.abs(narrow-before)<=1,JSON.stringify({before,narrow}));
+
+  // A passive thread read finishing after Back must leave the returned action alone.
+  await p.evaluate(()=>{
+    fixture.wait=fixture.waitForThread=true;fixture.info.channels[0].updated_at++;
+    fixture.pending=home.refresh();
+  });
+  await p.waitForFunction(()=>!!fixture.release);
+  await back.press("Enter");
+  await markers.first().waitFor({state:"detached"});
+  await p.evaluate(async()=>{fixture.release();await fixture.pending;});
+  assert.ok(await side.isHidden());
+  assert.ok(await quote.evaluate(el=>el===document.activeElement&&el.scrollWidth<=el.clientWidth));
+  const after=await position();
+  assert.ok(Math.abs(after-before)<=1,JSON.stringify({before,after}));
+
+  // Reopen from the returned action without resetting the scroll. A small
+  // rounding error on each resize must not accumulate over several visits.
+  for(let visit=2;visit<=4;visit++){
+    await p.keyboard.press("Enter");
+    await side.locator('.ph-original[data-message="47"]').waitFor();
+    await row.locator(".ph-quote-source").waitFor();
+    const open=await position();
+    assert.ok(await back.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Enter");
+    await markers.first().waitFor({state:"detached"});
+    const closed=await position();
+    assert.ok(await quote.evaluate(el=>el===document.activeElement));
+    assert.ok(Math.abs(open-before)<=1&&Math.abs(closed-before)<=1,JSON.stringify({visit,before,open,closed}));
+  }
   await noParticipantWrites(p);
 });

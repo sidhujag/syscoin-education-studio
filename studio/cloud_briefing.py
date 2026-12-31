@@ -70,7 +70,7 @@ def _update_work(db,now,links,*,detail=False,limit=None):
         return {}
     rows=db.execute("""SELECT e.id AS message,w.id,w.version,w.title,
             CASE WHEN %s THEN w.body END AS body
-        FROM org_events e JOIN org_chat_log l ON l.event_id=e.id AND l.thread='dm:'||e.member_id
+        FROM org_events e JOIN org_chat_log l ON l.event_id=e.id AND l.inferred=0 AND l.thread='dm:'||e.member_id
         JOIN org_chat_update_work u ON u.message=e.id
         JOIN org_work w ON w.id=u.work_id AND w.member_id=e.member_id
         WHERE e.id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))

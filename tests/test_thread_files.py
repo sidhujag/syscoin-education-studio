@@ -268,7 +268,11 @@ class ThreadFiles(TestCase):
             if not before:
                 break
         self.assertEqual(seen,expected)
-        for event, _ in records[-9::3]:
+        # Unrelated current attachments remain available by exact link.
+        for event, work in records[-9::3]:
+            details=cloud_briefing.details(self.f.swarm,f"update:{event}",self.f.now)
+            self.assertEqual(details["work"]["id"],work)
+        for event in excluded:
             with self.assertRaises(store.Conflict):
                 cloud_briefing.details(self.f.swarm,f"update:{event}",self.f.now)
         self.messages(["Plain local history"]*(library._SCAN+1))

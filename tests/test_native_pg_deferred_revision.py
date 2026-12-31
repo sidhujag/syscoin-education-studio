@@ -39,24 +39,24 @@ class DeferredRevision(TestCase):
         w=self.workspace
         with self.pool.connection() as pg:
             with w.org_database(write=True) as db:
-                db.execute("UPDATE org_control SET budget=1")
+                db.execute("UPDATE org_control SET epoch=1")
                 with db.transaction(force_rollback=True):
-                    db.execute("UPDATE org_control SET budget=2")
+                    db.execute("UPDATE org_control SET epoch=2")
             self.assertEqual(w.revision(),1)
             with w.org_database(write=True) as db:
-                db.execute("UPDATE org_control SET budget=3")
+                db.execute("UPDATE org_control SET epoch=3")
         self.assertEqual(w.revision(),2)
         with w.org_database(write=True) as db:
-            db.execute("UPDATE org_control SET budget=3")
+            db.execute("UPDATE org_control SET epoch=3")
             with db.transaction(force_rollback=True):
-                db.execute("UPDATE org_control SET budget=4")
+                db.execute("UPDATE org_control SET epoch=4")
         self.assertEqual(w.revision(),2)
         with self.pool.connection() as pg:
             with w.org_database(write=True) as db:
-                db.execute("UPDATE org_control SET budget=5")
+                db.execute("UPDATE org_control SET epoch=5")
                 with db.transaction(force_rollback=True):
                     db.execute("SET CONSTRAINTS ALL IMMEDIATE")
                     self.assertEqual(w.revision(),3)
                 self.assertEqual(w.revision(),2)
-                db.execute("UPDATE org_control SET budget=6")
+                db.execute("UPDATE org_control SET epoch=6")
         self.assertEqual(w.revision(),3)

@@ -84,7 +84,7 @@ def _bills(ledger,owners,objective,reports,bills,group,people):
             if left>0:
                 group["unallocated_micros"]=group.get("unallocated_micros",0)+left
                 # Keep unallocated shares separate from assigned objective spend.
-                by_goal[org_expenses.LEGACY]=left
+                by_goal[org_expenses.UNATTRIBUTED]=left
         if shared and not split and total:
             group["unallocated_micros"]=group.get("unallocated_micros",0)+total
             unallocated.update(s for s in shares if s in reports)
@@ -98,7 +98,7 @@ def _bills(ledger,owners,objective,reports,bills,group,people):
         if people and not split and not shared:
             people[lines[0][1]]["reported_micros"]+=total or 0
         if not split and len(by_goal)>1:
-            by_goal={org_expenses.LEGACY:total}
+            by_goal={org_expenses.UNATTRIBUTED:total}
         if external:
             if ledger is not None:
                 for key,amount in by_goal.items():
@@ -143,7 +143,7 @@ def snapshot(db, now, *, members=False, objectives=None, receipts=None, owner_pa
     owners=ledger.portable_owners if ledger is not None else org_expenses._portable_owners(db)
     refs=org_expenses.identities(db)
     def objective(ref):
-        return refs[ref][0] if ref in refs else org_expenses.LEGACY
+        return refs[ref][0] if ref in refs else org_expenses.UNATTRIBUTED
 
     reports={}
     bills=org_study_expenses.rollup(db)

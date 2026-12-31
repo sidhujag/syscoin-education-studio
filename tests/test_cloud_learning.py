@@ -105,7 +105,7 @@ class Permissions(Fixture):
             self.assertFalse(store.settings(db)["enabled"])
             self.assertFalse(org_grants.find(db,NOW,"engineering",decision["operation"],decision["target"]))
             self.assertFalse(org_grants.claim(db,NOW,"rpc",decision["operation"],decision["target"],"paid",evidence="sha",max_micros=81))
-            self.assertFalse(db.table_exists("org_turns") and db.execute("SELECT 1 FROM org_turns LIMIT 1").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
 
     def test_concurrent_retries_leave_one_receipt_and_do_not_reinstate_revoked_access(self):
         decision=self.registered()

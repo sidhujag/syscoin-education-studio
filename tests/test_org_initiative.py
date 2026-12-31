@@ -20,6 +20,6 @@ class CurrentNoCentralInitiative(TestCase):
             row,=[r for r in cloud_learning._permissions(db,now,[]) if r["id"]==grant["id"]]
             self.assertFalse(row["available"])
             self.assertNotIn("initiative",row)
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertFalse(db.table_exists("org_patch_scopes"))
             self.assertFalse(db.table_exists("org_patch_proposals"))

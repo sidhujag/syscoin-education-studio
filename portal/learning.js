@@ -174,7 +174,7 @@ function expenseFields(area){
   const explain=fieldFeedback(shared,share);
   shared.append(note("Enter the full invoice as cost. Use one invoice reference across reports. "+
     "Leave the share blank to count the invoice once across metrics. If splitting, specify a share on every report. "+
-    "If Studio already recorded the charge, enter usage: followed by the usage reference, e.g. usage:turn:12."));
+    "If Studio already recorded the charge, enter usage: followed by the usage reference, e.g. usage:voice:12."));
   area.append(shared);
   return amount=>{
     const allocation_micros=micros(share),split=allocation_micros!=null;

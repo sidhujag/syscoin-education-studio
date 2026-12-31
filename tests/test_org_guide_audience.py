@@ -117,7 +117,7 @@ class Audience(TestCase):
         rejected=self.t.call(checked,"decide",decision="reject",**DECISION)
         with self.assertRaises(store.Conflict):
             self.read(rejected,actor)
-        self.assertFalse(self.db.execute("SELECT 1 FROM org_turns").fetchone())
+        self.assertFalse(self.db.table_exists("org_turns"))
 
     def test_outside_reviewer_can_verify_without_gaining_following_outcomes(self):
         actor="marketing"

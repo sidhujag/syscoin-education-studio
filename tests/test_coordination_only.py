@@ -95,7 +95,7 @@ class PostgresRetirement(TestCase):
         self.assertEqual(result.status_code,200,result.text)
         with org_store.database(self.service.swarm.db_path) as db:
             self.assertTrue(org_founder.independent(db))
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertFalse(org_store.settings(db)["enabled"])
         self.assertTrue(self.read("settings")["shared_work"]["enabled"])
         # The retired special hosted research workflow has no fresh admission,
@@ -110,4 +110,4 @@ class PostgresRetirement(TestCase):
         with org_store.database(self.service.swarm.db_path) as db:
             from tests.native_signed_checks import relations
             self.assertFalse(any(name.startswith("org_research_") for name,_ in relations(db)))
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))

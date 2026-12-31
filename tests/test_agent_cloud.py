@@ -280,7 +280,7 @@ with deployment() as fleet:
         self.assertNotIn(result["text"],str(mail.poll(team.reopen(0),transport)["result"]["messages"]))
         with current.swarm.db_path.org_database() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE body=%s",(result["text"],)).fetchone()[0],1)
-            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)
+            self.assertFalse(db.table_exists("org_turns"))
             retained=stored_text(db)
             for value in (diary,"Personal notebook. Do not publish this.","Personal notebook"):
                 self.assertNotIn(value,retained)
@@ -337,4 +337,4 @@ with deployment() as fleet:
             for value in ("Personal private build diary",):
                 self.assertNotIn(value,retained)
                 self.assertNotIn(value.encode().hex(),retained)
-            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)
+            self.assertFalse(db.table_exists("org_turns"))

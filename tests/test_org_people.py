@@ -96,7 +96,7 @@ class People(TestCase):
         self.assertEqual((added["after_event"], added["actor"], added["members"]), (first, "owner", [actor]))
         self.assertNotIn(ADDRESS, str(page))
         self.assertNotIn(EMAIL.lower(), stored_text(db).lower())
-        self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+        self.assertFalse(db.table_exists("org_turns"))
 
     def test_same_person_in_two_rooms_and_new_identity_after_last_removal(self):
         a, b = self.first, self.second

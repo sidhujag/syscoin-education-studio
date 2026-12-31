@@ -49,7 +49,7 @@ class OwnerSubjects(TestCase):
             item=next(r for r in lessons if r["id"]==loss["id"])
             self.assertNotIn(fixtures.SAMPLE["source_ref"],str(lessons))
             self.assertEqual(item["receipt"],loss["receipt"])
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertEqual(db.execute("SELECT count(*) FROM org_studies").fetchone()[0],10)
         self.cold(read)
         f.call(loss,"stop_study","owner",reason="Recheck observations.")
@@ -86,7 +86,7 @@ class OwnerSubjects(TestCase):
         def read(db):
             for member,study in (("engineering",first),("operations",second),("rpc",first)):
                 self.assertEqual(studies.get(db,self.f.now,study["id"],member)["receipt"],study["receipt"])
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertEqual(db.execute("SELECT count(*) FROM org_studies").fetchone()[0],6)
         self.cold(read)
 

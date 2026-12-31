@@ -23,8 +23,8 @@ class Founder(TestCase):
                 self.assertTrue(org_founder.pending(db))
                 self.assertEqual(list(map(tuple,db.execute("SELECT id,name FROM org_members"))),
                                  [("coordinator","Awaiting coordinator")])
-                self.assertFalse(store.settings(db)["enabled"] or store.settings(db)["budget"])
-                self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+                self.assertFalse(store.settings(db)["enabled"])
+                self.assertFalse(db.table_exists("org_turns"))
             with patch.dict(os.environ,STUDIO_INITIAL_ROSTER="demo"):
                 reopened=pg_workspace.Workspace(pool)
             with store.database(reopened) as db:
@@ -64,5 +64,5 @@ class Founder(TestCase):
             self.assertEqual(store.member(db,lead)["role"],"Exhibition director")
             self.assertEqual(store.member(db,report)["parent_id"],lead)
             self.assertEqual(db.execute("SELECT count(*) FROM org_members").fetchone()[0],3)
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertFalse(store.settings(db)["enabled"])

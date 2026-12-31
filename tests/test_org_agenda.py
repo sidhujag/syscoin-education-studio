@@ -41,7 +41,7 @@ class AgendaTests(TestCase):
                                  if actor=="engineering" else (title,NOW+3600,0))
                 self.assertTrue(all(other not in row[0] for member,other in plans.items() if actor!=member))
             self.assertEqual(tuple(db.execute("SELECT id,unread FROM org_events ORDER BY id")),before)
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertFalse(db.execute("SELECT 1 FROM org_chat_trash WHERE id='archive'").fetchone())
         with self.assertRaises(store.Conflict),store.database(workspace,write=True) as db:
             org_chat_cleanup.move(db,NOW,dict(restore="archive"))

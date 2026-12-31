@@ -19,7 +19,7 @@ class GuideMethods(TestCase):
         t.setUp()
         self.db=t.db
         studies.install(self.db)
-        self.db.execute("UPDATE org_control SET enabled=1,budget=96")
+        self.db.execute("UPDATE org_control SET enabled=1")
         self.design=fixtures.with_control(self.db,t.now,fixtures.DESIGN)
         self.card("share",0)
 
@@ -61,12 +61,12 @@ class GuideMethods(TestCase):
             with self.assertRaises(ValueError):
                 self.study(1,**fields)
         self.assertFalse(self.lookup(actor="marketing"))
-        self.assertEqual(self.db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)
+        self.assertFalse(self.db.table_exists("org_turns"))
         first=self.study(1)
         with self.assertRaises(store.Conflict):
             self.study(1,actor="operations",metric="other_measure")
         self.assertEqual(studies.get(self.db,self.t.now,first["id"],"rpc")["status"],"proposed")
-        self.assertFalse(self.db.execute("SELECT 1 FROM org_turns").fetchone())
+        self.assertFalse(self.db.table_exists("org_turns"))
         with self.assertRaises(store.Conflict):
             self.t.call(first,"start",reviewers=["auxpow"])
         running=self.t.call(first,"start")

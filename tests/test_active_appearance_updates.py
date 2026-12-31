@@ -77,7 +77,7 @@ class AppearanceUpdates(TestCase):
             with team.db() as db:
                 self.assertEqual(org_appearance.visible(db,next_face["asset"]),member)
                 self.assertFalse(org_appearance.visible(db,candidate["asset"]))
-                self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+                self.assertFalse(db.table_exists("org_turns"))
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Disposable PostgreSQL")
     def test_postgres(self):

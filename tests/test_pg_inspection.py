@@ -53,7 +53,7 @@ class ProfileHTTP(TestCase):
         self.assertEqual(restored, data)
         with store.database(w.service.swarm.db_path) as db:
             self.assertEqual(tuple(store.settings(db)), before)
-            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0], 0)
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertEqual(db.execute("SELECT unread FROM org_events WHERE body='Private question'").fetchone()[0], 1)
 
     def test_session_revoked_during_inspection_suppresses_response(self):

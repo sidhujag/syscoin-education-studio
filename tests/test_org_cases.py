@@ -155,7 +155,9 @@ class DailyQueue(TestCase):
         self.assertFalse(self.card()["decision"])
         self.assertEqual(self.context(),{})
         self.assertEqual(self.context("engineering")["daily_cases"][0]["pending_decision"],0)
-        self.assertEqual(tuple(self.r.one("SELECT enabled,budget FROM org_control")),(0,96))
+        self.assertEqual(self.card()["call_budget"],BRIEF["call_budget"])
+        self.assertEqual(self.card()["remaining_calls"],2)
+        self.assertFalse(self.r.one("SELECT enabled FROM org_control")[0])
 
     def test_reconcile_exact_reply_per_thread_reopen_and_retain_history(self):
         self.create()

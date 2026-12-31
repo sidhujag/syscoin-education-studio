@@ -97,7 +97,7 @@ class Mail(TestCase):
         with self.agent.store() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0], 1)
         with store.database(self.path) as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0], 0)
+            self.assertFalse(db.table_exists("org_turns"))
         self.assertEqual(set(self.requests[-1]["data"]), {"event", "body", "source"})
         for value in ("local:extractive", "personal annotation", "cost_micros", "usage_ref", "api_key"):
             self.assertNotIn(value, str(self.requests))
@@ -308,14 +308,10 @@ class Mail(TestCase):
         self.assertNotIn("Do not share", str(self.requests))
         self.assertEqual(len(self.history()), 1)
 
-    def test_hosted_turn_busy_and_personal_private_grant_required(self):
+    def test_personal_private_grant_required(self):
         self.owner()
-        with store.database(self.path, write=True) as db:
-            db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-                VALUES(%s,0,%s,%s,'local','preparing')""", (self.actor, self.now, self.now+60))
-        self.assertEqual(mail.run_one(self.agent, self.exchange)["state"], "busy")
-        with store.database(self.path, write=True) as db:
-            store.interrupt(db, self.now, self.actor)
+        with store.database(self.path) as db:
+            self.assertFalse(db.table_exists("org_turns"))
         with self.agent.store(write=True) as db:
             agent_inference.grant(db, self.agent.actor, route="llama:test", private=False)
         with patch.object(agent_models, "complete") as model:
@@ -438,7 +434,7 @@ class Mail(TestCase):
             self.assertEqual([r["event"] for r in org_replies.pending(db, self.now)], [first])
             self.assertLess(db.execute("SELECT seen FROM org_chat_members WHERE group_id=%s AND member_id=%s",
                                        (room, self.actor)).fetchone()[0], first)
-            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0], 0)
+            self.assertFalse(db.table_exists("org_turns"))
 
     def test_group_read_retries_without_speaking_or_acknowledging_a_neighbour(self):
         room = self.room()
@@ -520,7 +516,6 @@ class Mail(TestCase):
         self.assertRaises(ValueError,self.action,"stop")
         with store.database(self.path,write=True) as db:
             org_shared_work.change(db,self.now,store.settings(db)["goal"],False)
-            store.interrupt(db,self.now)
         paused, = self.messages()
         self.assertTrue(paused["conversation_only"])
         self.assertEqual(paused["id"],old)

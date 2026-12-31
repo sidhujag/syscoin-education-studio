@@ -11,11 +11,10 @@ class Allocation(TestCase):
         self.addCleanup(f.doCleanups)
         f.setUp()
         def state(db):
-            for table in ("org_research_scopes","org_session_policy","org_task_provenance","org_compute"):
+            for table in ("org_turns","org_research_scopes","org_session_policy","org_task_provenance","org_compute"):
                 self.assertFalse(db.table_exists(table))
             return (store.settings(db)["version"],tuple(db.execute("""SELECT
                 (SELECT count(*) FROM org_grant_claims),
-                (SELECT count(*) FROM org_turns),
                 (SELECT count(*) FROM org_receipts)""").fetchone()))
         with store.database(f.path) as db:
             self.assertIn("coordinator",org_arrival_mail.external(db))

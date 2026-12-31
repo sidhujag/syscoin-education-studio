@@ -28,7 +28,7 @@ class ArchiveHTTP(TestCase):
                     body=f"For reference only. Example {i}."),actor=actor,opening=True,passive=True)
             for room in org_groups.groups(db,now).values():
                 org_groups._record(db,now,room,"owner","archived")
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         # Cleanup authority is separately authorized by explicit current pause.
         access=cloud_assembly.status(self.service)["access"]
         cloud_assembly.change(self.service,dict(action="access",preview=access["preview"],

@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS org_decision_policy(
 CREATE TABLE IF NOT EXISTS org_decision_queue(
  event_id BIGINT PRIMARY KEY REFERENCES org_events(id),
  queued_at BIGINT NOT NULL, action TEXT, answer_id BIGINT UNIQUE REFERENCES org_events(id),
- attempt_id BIGINT REFERENCES org_turns(id), retry_at BIGINT NOT NULL DEFAULT 0
+ retry_at BIGINT NOT NULL DEFAULT 0
 );
 """
 

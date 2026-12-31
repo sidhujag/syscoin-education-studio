@@ -1011,16 +1011,14 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         from . import org_peer_access
         scope=(org_peer_access.Scope.current_actors(db,now,actor,small_directory or (),read_only=True)
                if action in ("events","poll") else org_peer_access.Scope(db,now,actor,read_only=True))
-    busy = db.execute("""SELECT 1 FROM org_turns WHERE member_id=%s AND deadline>%s
-        AND status IN ('preparing','working')""", (actor, now)).fetchone()
     if action == "events":
         from . import org_agent_history
-        if busy or applicant["sponsor"]:
+        if applicant["sponsor"]:
             raise store.Conflict("Check this independent placement and shared work.")
         return org_agent_history.events(db, now, applicant, data, scope=scope)
     if action == "history":
         from . import org_arrival_context
-        if not ctl["enabled"] or busy or applicant["sponsor"]:
+        if not ctl["enabled"] or applicant["sponsor"]:
             raise store.Conflict("Check this independent placement and shared work.")
         return org_arrival_context.history(db, now, actor, data, intent=intent, vector=vector, clock=frontier_clock)
     _inbox_fence(db, actor, action, data)
@@ -1030,7 +1028,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             # A private memory still requires the stricter owner receipt below.
             event = store.integer(data["delivered"], 1, 2**63-1, "a message")
             checksum = data["checksum"]
-            if (not communication or busy or not isinstance(checksum, str) or len(checksum) != 64
+            if (not communication or not isinstance(checksum, str) or len(checksum) != 64
                     or not _installed(db,"org_arrival_mail")):
                 return {"event": 0}
             ack = db.execute("""SELECT e.id,e.kind FROM org_arrival_mail m JOIN org_events e ON e.id=m.event
@@ -1050,13 +1048,13 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                     return own
             return {"event":ack[0]}
         if set(data) == {"receipt", "checksum"}:
-            allowed = communication and not busy and not applicant["sponsor"]
+            allowed = communication and not applicant["sponsor"]
             return _receipt(db, now, applicant, data) if allowed else {"event":0}
         if set(data) in ({"event", "source", "lookup"}, {"event", "source", "recall"},
                          {"event", "source", "preview"}, {"event", "source", "preview_check"}):
             from . import org_arrival_context
             media_read=bool(set(data)&{"preview","preview_check"})
-            if busy or not (communication if media_read else ctl["enabled"]):
+            if not (communication if media_read else ctl["enabled"]):
                 raise store.Conflict("Check current conversation and shared work access.")
             event = store.integer(data["event"], 1, 2**63-1, "a message")
             msg = _question(db, now, who, applicant, ctl, event, data, media=media,
@@ -1077,8 +1075,8 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                                             intent=intent, vector=vector)
         if set(data) == {"event","source"}:
             event = store.integer(data["event"], 1, 2**63-1, "a message")
-            view = dict(enabled=bool(communication), busy=bool(busy), messages=[], contacts=[])
-            if communication and not busy:
+            view = dict(enabled=bool(communication), messages=[], contacts=[])
+            if communication:
                 msg = next(_incoming(db,now,who,applicant,ctl,event,media=media), None)
                 if msg and msg["source"] == data["source"]:
                     view["messages"].append(msg)
@@ -1103,7 +1101,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             raise ValueError("Check the current mail position.")
         inbox = ()
         head, after = cursor, None
-        if communication and not busy:
+        if communication:
             if ctl["explicit"] and scope is None:
                 from . import org_peer_access
                 scope=org_peer_access.Scope.current_actors(db,now,actor,small_directory or ())
@@ -1162,7 +1160,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         for item in inbox:
             if item["sender"] in names:
                 item["observation"]["name"]=names[item["sender"]]
-        view = dict(enabled=bool(communication), busy=bool(busy), messages=list(inbox), contacts=contacts)
+        view = dict(enabled=bool(communication), messages=list(inbox), contacts=contacts)
         eligible = [m for m in inbox if automatic_reply(m)]
         if len(eligible) == _PAGE:
             last = eligible[-1]
@@ -1221,7 +1219,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                 or group and not _group(db, now, actor, event, sent,committed=True)):
             raise store.Conflict("The original message changed or is unavailable.")
     else:
-        if not communication or busy or not ctl["enabled"] and set(data)&{"lookup","recall","app_evidence"}:
+        if not communication or not ctl["enabled"] and set(data)&{"lookup","recall","app_evidence"}:
             raise store.Conflict("Check current conversation and shared work access.")
         if event:
             from . import org_arrival_context
@@ -1291,11 +1289,11 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             db.execute("CREATE INDEX org_arrival_mail_event ON org_arrival_mail(event)")
         db.execute("INSERT INTO org_arrival_mail VALUES(%s,%s,%s,%s)", (applicant["id"], key, checksum, sent))
     result={"state":"delivered" if body else "read","event":sent}
-    if event and body and communication and not busy and not applicant["sponsor"]:
+    if event and body and communication and not applicant["sponsor"]:
         own=_receipt(db,now,applicant,dict(receipt=event,checksum=checksum))
         if own["event"]==sent:
             result.update(own)
-    elif action=="post" and communication and not busy and not applicant["sponsor"]:
+    elif action=="post" and communication and not applicant["sponsor"]:
         from . import org_agent_history
         if observation:=org_agent_history.own_post(db,now,applicant,sent,"handoff",admission=admission):
             result["observation"]=observation

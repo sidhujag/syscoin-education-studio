@@ -813,7 +813,7 @@ class Queue(TestCase):
         with w.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0],count+13)
             self.assertEqual(db.execute("SELECT count(*) FROM org_peer_use").fetchone()[0],count+13)
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
 
 
 class Directory(TestCase):

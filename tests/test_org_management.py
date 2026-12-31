@@ -140,4 +140,4 @@ class ManagementTests(TestCase):
             notices = db.execute("SELECT peer_id,member_id FROM org_events WHERE kind='succession' AND unread=1")
             self.assertCountEqual(list(map(tuple,notices)),[("engineering-team","studio"),(successor,"studio")])
             self.assertEqual(db.execute("SELECT count(*) FROM org_members WHERE active=0").fetchone()[0],2)
-            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)
+            self.assertFalse(db.table_exists("org_turns"))

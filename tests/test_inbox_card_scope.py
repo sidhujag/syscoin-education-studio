@@ -94,7 +94,7 @@ class InboxCardScope(TestCase):
                                        (result["event"],)).fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT count(*) FROM org_app_cards WHERE event=%s",
                                        (result["event"],)).fetchone()[0], 1)
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
 
     def test_signed_inbox_current_scope_and_exact_card_receipt(self):
         self._scenario()

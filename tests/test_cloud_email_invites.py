@@ -415,7 +415,7 @@ class Email(TestCase):
         self.smtp.assert_not_called()
         with self.db() as db:
             self.assertFalse(store.settings(db)["enabled"])
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
 
     def test_invitation_cannot_cross_staffing_permission_change(self):
         data=action(email=ADDRESS)

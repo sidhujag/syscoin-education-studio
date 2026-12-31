@@ -464,7 +464,7 @@ class Monitoring(TestCase):
         # separately by the signed supervisor status and revocation tests.
         with store.database(self.path) as db:
             self.assertFalse(store.settings(db)["enabled"])
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE kind='infrastructure'").fetchone())
         self.f.owner=self.f.cold()
         ready=refresh(70,(SAMPLE,"active",IMAGE))

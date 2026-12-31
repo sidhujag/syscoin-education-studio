@@ -134,7 +134,7 @@ class LocalObservations(TestCase):
         self.assertEqual(all_items["acknowledged"],resumed)
         with self.team.db() as db:
             self.assertEqual(db.execute("SELECT unread FROM org_events WHERE id=%s",(paused_dm,)).fetchone()[0],1)
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
 
     def test_pause_does_not_widen_group_audience_or_rejoin_history(self):
         other=self.team.submit("Ana")

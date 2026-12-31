@@ -94,5 +94,5 @@ class Capacity(TestCase):
             # usage, or work. The fixture provider is never contacted.
             with w.db() as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM org_recruitment").fetchone()[0], 41)
-                self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+                self.assertFalse(db.table_exists("org_turns"))
             w.service.swarm.org_api_request.assert_not_called()

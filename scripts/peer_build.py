@@ -87,12 +87,13 @@ def _review(team, ref):
     return dict(simulated_signatures=True, tool_calls=1, executions=len(examples))
 
 
-def _hosted(team):
+def _workspace_costs(team):
+    """Check shared accounting separately from each worker's personal ledger."""
     with team.db() as db:
-        return {key:int(value) for key,value in dict(db.execute("""SELECT count(*) turns, coalesce(sum(t.charged),0) model_calls,
-            coalesce(sum(cost_micros),0) simulated_micros
-            FROM org_turns t LEFT JOIN org_cost_usage u ON u.usage_ref='turn:'||t.id
-            LEFT JOIN org_cost_receipts USING(charge_ref)""").fetchone()).items()}
+        row = db.execute("""SELECT (SELECT count(*) FROM org_cost_usage) AS attempts,
+                          count(*) AS charges, coalesce(sum(cost_micros),0) AS reported_micros
+                          FROM org_cost_receipts""").fetchone()
+        return {key: int(value) for key, value in dict(row).items()}
 
 
 def _reconcile(team, index, attempts):
@@ -137,7 +138,7 @@ def run():
     if len({c["output"] for c in all_cases}) != len(all_cases):
         raise RuntimeError("Use fresh packages for calibration, checking and work.")
     with peer_workspace() as team:
-        setup = _hosted(team)
+        setup = _workspace_costs(team)
         alone, local = _arm(team, 1, "alone", cases, share=False, checks=blind)
         author, creation = _arm(team, 0, "author", author_case, share=True, examples=examples)
         review = _review(team, work.report(team.reopen(0), "author")["posted"])
@@ -146,9 +147,9 @@ def run():
         evidence = _evidence(team)
         _reconcile(team, 0, creation)
         _reconcile(team, 1, local + visible + checked)
-        final = _hosted(team)
+        final = _workspace_costs(team)
         if final != setup:
-            raise RuntimeError("A hosted turn changed after placement.")
+            raise RuntimeError("Shared accounting changed during private execution.")
     reuse = [a for a in checked if a["kind"] == "reuse"]
     lifecycle = {k: _cost([a for a in creation + checked if a["kind"] == k])
                  for k in ("create", "own", "check")}
@@ -158,7 +159,7 @@ def run():
     joint["fits_one_reference_budget"] = (joint["model_calls"] <= LIMITS["calls"]
                                            and joint["tool_calls"] <= LIMITS["batches"])
     return dict(storage="postgres", limits_per_approval=LIMITS,
-                hosted_setup=setup, hosted_calls_after_placement=final["model_calls"] - setup["model_calls"],
+                workspace_costs=final,
                 reader=dict(alone=alone, visible_without_checks=unchecked, validated=shared),
                 author=author, review=review, method=lifecycle, evidence=evidence, author_plus_validated=joint,
                 all_personal_attempts=_cost(local + creation + visible + checked),

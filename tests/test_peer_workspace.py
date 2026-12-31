@@ -50,7 +50,7 @@ class IndependentWorkers(TestCase):
             self.assertIn("coordinator",org_arrival_mail.external(db))
             self.assertEqual(signed, {r[0]: tuple(r[1:]) for r in db.execute("""
                 SELECT member,id,identity,public_key FROM org_arrivals WHERE state='placed' AND sponsor='' AND member=ANY(%s::text[])""",(list(team.members),))})
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             version = ctl["version"]
 
         # Both peers see the same owner request. The endpoint commits one reply
@@ -80,6 +80,6 @@ class IndependentWorkers(TestCase):
             posts = org_chat.history(db, team.now, f"group:{room}")["items"]
             self.assertEqual([p["member_id"] for p in posts], ["owner", *team.members])
             self.assertEqual([p["answers"] for p in posts[1:]], [[question], [question]])
-            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0], 0)
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertTrue(org_shared_work.access(db)["enabled"])
             swarm.org_api_request.assert_not_called()

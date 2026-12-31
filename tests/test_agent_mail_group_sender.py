@@ -51,14 +51,14 @@ class GroupSender(TestCase):
             self.assertEqual((proof['workspace'],proof['reference']),(workspace,ref))
             action,data=proof['action'],proof['data'];requests.append((action,data))
             if action=='poll' and set(data)<= {'media_previews'}:
-                result=dict(enabled=True,busy=False,messages=[manual] if group_only else list(pending),contacts=contact_rows)
+                result=dict(enabled=True,messages=[manual] if group_only else list(pending),contacts=contact_rows)
             elif action=='poll' and set(data)=={'delivered','checksum'}:
                 result={}
             elif action=='poll' and set(data)=={'event','source'}:
-                result=dict(enabled=True,busy=False,messages=[m for m in pending if m['id']==data['event'] and m['source']==data['source']],contacts=[])
+                result=dict(enabled=True,messages=[m for m in pending if m['id']==data['event'] and m['source']==data['source']],contacts=[])
             elif action=='poll' and set(data)=={'groups_after'}:
                 self.assertTrue(group_only)
-                result=dict(enabled=True,busy=False,messages=list(pending),contacts=[])
+                result=dict(enabled=True,messages=list(pending),contacts=[])
             elif local_effect and action=='events':
                 from studio import agent_messages
                 after=data['after'];result=dict(events=[],more=False,

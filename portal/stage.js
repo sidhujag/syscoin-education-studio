@@ -267,7 +267,7 @@ export function createStage(container,{controls,name,onChange,readScreen}){
   toggle.hidden=container.hidden=true;
   controls.append(toggle);
   container.classList.add("studio-stage");
-  let current,started,disposed=false,hidden=false,release;
+  let current,started,disposed=false,hidden=false,release,resumeClip;
   // Presenter time continues while the viewer hides the screen.
   const elapsed=()=>(performance.now()-started)/1000;
   function visibility(restoreReader=false){
@@ -281,7 +281,7 @@ export function createStage(container,{controls,name,onChange,readScreen}){
   }
   function render(restoreReader=false){
     release?.();
-    release=null;
+    release=resumeClip=null;
     container.replaceChildren();
     visibility(restoreReader);
     if(container.hidden)return;
@@ -318,7 +318,7 @@ export function createStage(container,{controls,name,onChange,readScreen}){
         if(release!==close)return;
         const focus=container.contains(document.activeElement);
         close();
-        release=null;
+        release=resumeClip=null;
         const notice=element("span","stage-notice",name+"’s screen is unavailable.");
         const retry=element("button","stage-retry","Retry screen");
         notice.setAttribute("role","status");
@@ -334,11 +334,17 @@ export function createStage(container,{controls,name,onChange,readScreen}){
       const timer=setTimeout(failed,CLIP_TIMEOUT);
       release=close;
       video.onerror=failed;
-      video.onloadedmetadata=()=>{
-        const at=elapsed();
-        video.currentTime=Math.min(at,video.duration,CLIP_SECONDS);
-        if(at<video.duration)video.play().catch(failed);
-      };
+      function joinTimeline(initial=false){
+        if(disposed||release!==close||!video.readyState)return;
+        const at=elapsed(),target=Math.min(at,video.duration,CLIP_SECONDS);
+        if(!Number.isFinite(target))return;
+        // Some browsers suspend a hidden muted video's native clock.
+        // Only catch up when revealing, and leave normal playback untouched.
+        if(initial||video.currentTime+.1<target)video.currentTime=target;
+        if(at<video.duration&&(initial||video.paused))video.play().catch(failed);
+      }
+      video.onloadedmetadata=()=>joinTimeline(true);
+      resumeClip=()=>joinTimeline();
       video.onloadeddata=()=>clearTimeout(timer);
       video.ondurationchange=video.ontimeupdate=()=>{
         if(video.currentTime>CLIP_SECONDS||Number.isFinite(video.duration)&&video.duration>CLIP_SECONDS)failed();
@@ -448,8 +454,10 @@ export function createStage(container,{controls,name,onChange,readScreen}){
     hidden=!hidden;
     // Keep an already playing clip muted and on the same timeline.
     // Hiding a live screen stops its frame requests.
-    if(current?.clip&&release)visibility();
-    else render();
+    if(current?.clip&&release){
+      visibility();
+      if(!hidden)resumeClip?.();
+    }else render();
   };
   return {
     offer(raw,id){
@@ -471,6 +479,7 @@ export function createStage(container,{controls,name,onChange,readScreen}){
     destroy(){
       disposed=true;
       release?.();
+      release=resumeClip=null;
       toggle.remove();
       container.replaceChildren();
       container.hidden=true;

@@ -209,7 +209,7 @@ def _authorize(authorize):
         raise PermissionError("Confirm your current owner session.")
 
 
-def edit(service, data, *, authorize=None):
+def edit(service, data, *, authorize=None, authorize_commit=None):
     """Recheck the exact fresh owner at the lock and dispatch boundaries."""
     slot, action, revision = (data.get(k) for k in ("slot", "action", "revision"))
     _authorize(authorize)
@@ -291,6 +291,8 @@ def edit(service, data, *, authorize=None):
                 org_fleet.configure(org,slot,revision+1,hosts.profile(slot,value)["label"] if value else "",updated)
         result={**_report(service, db, cipher), **extra}
         _authorize(authorize)
+        if authorize_commit is not None and not authorize_commit(db):
+            raise PermissionError("Confirm your current owner session.")
         return result
 
 

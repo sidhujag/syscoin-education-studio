@@ -80,11 +80,22 @@ export function messageEdits({api,draftReader,scope,sameAudience,confirmed,size,
       button.scrollIntoView({block:"nearest",inline:"nearest"});
     };
   }
+  // WebKit can traverse backwards into the previous modal. Keep only
+  // the actual underlying message reader inert for this edit/history visit.
+  function showLayer(s){
+    const prior=s.log.closest("dialog:modal");
+    s.modal.showModal();
+    if(prior&&!prior.inert){s.covered=prior;prior.inert=true;}
+  }
+  function closeLayer(s){
+    if(s.covered){s.covered.inert=false;delete s.covered;}
+    if(s.modal.open)s.modal.close();
+  }
   function close(restore=true,saved){
     const s=active;
     if(!s)return;
     active=null;s.historyReader?.close();draft.reset();
-    if(s.modal.open)s.modal.close();
+    closeLayer(s);
     field.value="";field.hidden=$("edit-note").hidden=false;versions.replaceChildren();
     restoreDraft.hidden=true;
     text("edit-note","");text("edit-status","");text("versions-status","");
@@ -152,7 +163,7 @@ export function messageEdits({api,draftReader,scope,sameAudience,confirmed,size,
     field.value=s.initial;
     $("edit-note").replaceChildren(node("bdi","",s.destination)," · Earlier versions stay in history.");
     controls();
-    dialog.showModal();field.focus();
+    showLayer(s);field.focus();
     field.setSelectionRange(field.value.length,field.value.length);
   }
   // Read the exact original event. A receipt alone cannot authorize displaying
@@ -341,7 +352,7 @@ export function messageEdits({api,draftReader,scope,sameAudience,confirmed,size,
     s.parent=v.current;s.before=v.previous;
     more.hidden=true;
     addVersion("Current",v.body,v.created_at);
-    history.showModal();history.scrollTop=0;previous(s);
+    showLayer(s);history.scrollTop=0;previous(s);
   }
   more.onclick=()=>previous(active,true);
   $("versions-close").onclick=()=>close();

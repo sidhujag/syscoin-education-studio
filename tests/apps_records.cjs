@@ -966,13 +966,13 @@ for(const shape of ["facts","list","table"])test("Scalar result exact signed and
     if(!glyphs.every(g=>Math.abs(g.y-glyphs[0].y)<1))throw Error("Unexpected wrap");
     return glyphs.sort((a,b)=>a.x-b.x).map(g=>n.data[g.i]).join("");
    }
-   const actual=order(),previous=text.getAttribute("dir");text.removeAttribute("dir");text.style.unicodeBidi="normal";const old=order();text.dir="ltr";const reference=order();
+   const actual=order(),previous=text.getAttribute("dir");text.removeAttribute("dir");text.style.unicodeBidi="normal";const old=order();text.dir="ltr";text.style.unicodeBidi="isolate";const reference=order();
    if(previous===null)text.removeAttribute("dir");else text.dir=previous;
    text.style.removeProperty("unicode-bidi");
    return {text:n.data,actual,old,reference,restored:order()};
   });
   console.log("SCALAR_SIGNED_OPAQUE",JSON.stringify({shape,value:values[i],observed}));
-  assert.equal(observed.text,String(values[i]));assert.equal(observed.actual,observed.reference);assert.equal(observed.restored,observed.actual);
+  assert.equal(observed.text,String(values[i]));assert.equal(observed.actual,String(values[i]));assert.equal(observed.actual,observed.reference);assert.equal(observed.restored,observed.actual);
  }
  await p.locator(".ap-json summary").click();assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
 });

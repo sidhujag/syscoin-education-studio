@@ -85,6 +85,22 @@ class Live(TestCase):
     def receipt(self):
         return self.f.agents["coordinator"].exchange("voice",dict(ticket=self.ticket))
 
+    def test_end_before_registration_retires_only_that_preparation(self):
+        delayed=self.data()
+        end=dict(action="end",ticket=self.ticket,confirmed=False)
+        for _ in range(2):
+            self.assertEqual(cloud_voice.route(self.f.owner,end,**self.auth),{"ended":True})
+        with self.assertRaises((store.Conflict,ValueError)):
+            cloud_voice.route(self.f.owner,delayed,**self.auth)
+        self.operator.assert_not_called()
+        with self.assertRaises(store.Conflict):
+            cloud_ice.prepare(self.f.owner,dict(action="prepare",member=self.actor,ticket=self.ticket),**self.auth)
+        self.ticket=secrets.token_urlsafe(24)
+        self.start()
+        self.assertEqual(cloud_voice.route(self.f.owner,end,**self.auth),{"ended":True})
+        self.assertEqual(len(self.sent),1)
+        self.assertIn("call_ref",cloud_voice.route(self.f.owner,dict(action="end",ticket=self.ticket),**self.auth))
+
     def test_failed_provider_ack_cannot_reissue_session_or_drop_in_another_voice(self):
         self.failure=True
         with self.assertRaises(RuntimeError):

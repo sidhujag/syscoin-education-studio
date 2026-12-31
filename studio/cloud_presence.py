@@ -1,4 +1,5 @@
 """Small, owner-only activity labels. Only current tracked calls count."""
+import hmac
 import json
 
 from . import org_store
@@ -19,10 +20,13 @@ def speaking(db, call, value, now):
                 org_store.compact({"threads":[],"groups":[],"at":now})))
 
 
-def read(db, now):
+def call_ref(namespace, call_id):
+    """Owner display identity only. The prefix is outside the call ticket alphabet."""
+    return "display:" + hmac.digest(namespace.encode(), f"studio-call-display/v1:{call_id}".encode(), "sha256")[:16].hex()
+
+
+def read(db, now, *, namespace=None):
     active = {}
-    def add(actor, phase):
-        active.setdefault(actor,[]).append({"label":phase})
     for call in db.execute("""SELECT c.id,c.actor,c.channel,c.status,c.last_ping,m.phase,m.detail
             FROM org_calls c LEFT JOIN org_activity_now m ON m.actor=c.actor AND m.source='call' AND m.ref=c.id
             WHERE c.status IN ('opening','live') AND c.expires>%s AND
@@ -30,7 +34,10 @@ def read(db, now):
             OR (c.status='live' AND coalesce(c.last_ping,c.start)>%s)) ORDER BY c.id""",(now,now,now-45)):
         speaking_now = call["phase"] and json.loads(call["detail"]).get("at",0)>now-6
         label = "Connecting" if call["status"]=="opening" else "In Meet" if call["channel"]=="Meet" else "On a call"
-        add(call["actor"],"Speaking" if speaking_now else label)
+        entry = {"label":"Speaking" if speaking_now else label}
+        if namespace and call["channel"] == "Studio call":
+            entry["call_ref"] = call_ref(namespace, call["id"])
+        active.setdefault(call["actor"],[]).append(entry)
     return active
 
 

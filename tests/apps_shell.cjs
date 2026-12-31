@@ -4,7 +4,7 @@ const {after,before,test}=require("node:test");
 const assert=require("node:assert/strict");
 const path=require("node:path");
 const {chromium}=require("playwright-core");
-const {headers}=require("../vercel.json");
+const {portalHeaders}=require("./support/portal_headers.cjs");
 const origin="https://apps.example.invalid";
 let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
@@ -20,7 +20,7 @@ const shot=async(p,name)=>{
   if(process.env.STUDIO_TEST_SHOTS)
     await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,name+".png")});
 };
-async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=true,paged=false,styleGate,summary,builtinsOnly=false,team=false,channelTitles=["Infrastructure"],useClock=true}={}){
+async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=true,paged=false,styleGate,summary,builtinsOnly=false,team=false,channelTitles=["Infrastructure"],useClock=true,rasterScreenshot=false}={}){
   const p=await browser.newPage({viewport:{width,height},hasTouch:width<600,offline:true,serviceWorkers:"block"});
   p.setDefaultTimeout(3500);
   const errors=[],assets=[],requests=[],writes=[],now=Math.floor(Date.now()/1000);
@@ -91,9 +91,8 @@ async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=tr
           if(styleGate==="blocked")return await route.abort();
           await styleGate;
         }
-        const rules=headers.filter(r=>new RegExp("^"+r.source+"$").test(u.pathname));
         return await route.fulfill({path:path.join(__dirname,"../portal",u.pathname==="/"?"index.html":u.pathname),
-          headers:Object.fromEntries(rules.flatMap(r=>r.headers.map(h=>[h.key,h.value])))});
+          headers:portalHeaders(u.pathname,{engine:browser.browserType().name(),rasterScreenshot})});
       }
       const op=u.searchParams.get("op"),member=u.searchParams.get("member"),root=Number(u.searchParams.get("root"));
       assert.equal(req.headers()["x-studio-request"],"1");
@@ -7092,7 +7091,7 @@ const catalogSourceIds=["release-tracker-north-america-east-sandbox","release-tr
 const catalogSourceSuffixes=["sandbox","production"];
 for(const width of [320,1180])for(const scale of [1,2,3])for(const dir of ["ltr","rtl"])
 test(`Full Apps catalog exact installation source paint ${width} ${scale} ${dir}`,async t=>{
- const {p,state,app,requests,writes}=await mount(t,{width,height:640,useClock:false});
+ const {p,state,app,requests,writes}=await mount(t,{width,height:640,useClock:false,rasterScreenshot:true});
  const description="Review the current release checklist and compare the approved references before opening this installation. ".repeat(5).trim();
  const items=catalogSourceIds.map(id=>({...app,id,name:"Release calendar",provider:"Dev Forge",description,pinned:false}));
  state.hook=d=>d.action==="catalog"?{items,pins:[],next:null}:null;

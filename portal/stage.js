@@ -1,3 +1,5 @@
+import {trimUnicodeWhitespace} from "./ui.js";
+
 // A static host can serve a complete WebM with no HTTP range support.
 // Make the approved local asset seekable on every browser. Keep one copy
 // for this call only. A failed or cancelled download leaves audio alone.
@@ -36,7 +38,7 @@ export function parsePresentation(raw){
 
 function label(value,limit){
   return typeof value==="string"&&value.length<=2*limit&&[...value].length<=limit&&
-    !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)&&value.trim();
+    !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\ud800-\udfff]/u.test(value)&&trimUnicodeWhitespace(value);
 }
 
 export function parseDeck(raw){

@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,releaseUsage,reviewProgress,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,displayMark,memberDisplayName,setMemberName,setButtonDestination,trimUnicodeWhitespace} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,releaseUsage,reviewProgress,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,displayMark,memberDisplayName,setMemberName,setButtonDestination,trimUnicodeWhitespace,decimalKey} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -442,16 +442,6 @@ function resultBody(result,choose,restoreDetails=false){
 
 // Render ordinary object schemas. Omit untouched optional inputs. An enum
 // option's value is its index, so false, 0, null and strings stay distinct.
-// Compare the entered digits with the JSON spelling, allowing equivalent
-// exponents and trailing zeroes. valueAsNumber can round a fraction to an ID.
-function decimalKey(text){
-  const [base,power="0"]=text.toLowerCase().split("e");
-  const [whole,fraction=""]=base.replace(/^-/,"").split(".");
-  const digits=(whole+fraction).replace(/^0+/,"");
-  if(!digits)return "0";
-  const significant=digits.replace(/0+$/,"");
-  return (base.startsWith("-")?"-":"")+significant+"e"+(Number(power)-fraction.length+digits.length-significant.length);
-}
 // Inherited constraints are resolved by the exact signed server contract,
 // not by guessing from the sibling fields of an unresolved schema.
 const referenceApplicators=["$ref","$dynamicRef","$recursiveRef","allOf"];

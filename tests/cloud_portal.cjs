@@ -60442,3 +60442,62 @@ test("Work project page · explicit keyboard reader "+width+" "+mode,async t=>{
    assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.deepEqual(posts,[]);
  }finally{held=false;gate.resolve(targetPage===2?older:currentPage);}
 });
+
+// The Work question launcher can retire directly during a passive overview,
+// without an Inbox dialog visit or any decision/action being activated.
+for(const width of [320,1180])for(const mode of ["retired","no inbox","surviving","newer","parked","parked visible"])
+test("Work passive · direct attention launcher "+width+" "+mode,async t=>{
+ const {p,open,handlers,posts,reads,items,dialog}=await decisionFixture(t,width);
+ const question=items[0],other={...question,id:14,revision:19,title:"Fictional second question"};
+ items.push(other,...Array.from({length:8},(_,i)=>({id:30+i,category:"Case",title:"Fictional open report "+i,lead_id:"eng",status:"active",updated_at:now-i-100})));
+ let projection=true;const pending=()=>items.filter(row=>row.category==="Decision");
+ handlers.inbox=()=>projection?{unread:pending().length,latest:pending().map(row=>({thread:"decision:"+row.id,id:row.revision,kind:"decision",sender:"eng",title:row.title,count:1}))}:undefined;
+ const original=handlers.briefing;
+ handlers.briefing=(...args)=>({...original(...args),owner_wait:{open:pending().length,oldest_at:now,answered_30d:0,mean_seconds_30d:null,history:[]}});
+ await p.setViewportSize({width,height:480});await open("/#activity");
+ const control=p.locator("#work-attention-open"),inbox=p.locator("#open-inbox"),heading=p.locator("#work-tools-heading"),back=p.locator("#work-back");
+ await control.waitFor();await control.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ await control.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ await pauseAfterSetup(p);
+ const before=await initiativeActionGeometry(control);
+ assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));assert.ok(await control.evaluate(el=>el.matches(":focus-visible")));
+ assert.equal(await p.textContent("#work-attention-count"),"2 questions need your answer");
+ const old=await control.elementHandle(),prior=reads.filter(op=>op==="briefing").length;
+ let chosen;
+ if(mode==="newer"){
+   await back.focus();chosen=await initiativeActionGeometry(back);assert.ok(chosen.focus&&chosen.full&&chosen.hit);
+ }else if(mode.startsWith("parked")){
+   await p.mouse.move(width/2,300);await boardWheel(p,mode.endsWith("visible")?190:720);await p.clock.runFor(180);
+   chosen=await initiativeActionGeometry(control);
+   assert.ok(chosen.focus&&(mode.endsWith("visible")?chosen.full&&chosen.hit:!chosen.full&&chosen.bottom<0),JSON.stringify({before,chosen}));
+   await p.evaluate(()=>{
+     window.attentionRevealCalls=[];
+     const reveal=Element.prototype.scrollIntoView;
+     Element.prototype.scrollIntoView=function(...args){attentionRevealCalls.push(this.id||this.tagName);return reveal.apply(this,args);};
+     for(const name of ["scrollBy","scrollTo"]){const original=window[name];window[name]=function(...args){attentionRevealCalls.push(name);return original.apply(this,args);};}
+   });
+ }
+ if(mode==="surviving")items.splice(0,1);else items.splice(0,2);
+ if(mode==="no inbox")projection=false;
+ await passiveBriefingTick(p);
+ if(mode==="surviving")await p.getByText("1 question needs your answer",{exact:true}).waitFor();
+ else await p.locator("#work-attention").waitFor({state:"hidden"});
+ const target=mode==="surviving"?control:mode==="newer"?back:mode==="no inbox"?heading:inbox;
+ const after=await initiativeActionGeometry(target);
+ console.log("WORK_DIRECT_ATTENTION",JSON.stringify({width,mode,before,chosen,after}));
+ assert.equal(reads.filter(op=>op==="briefing").length,prior+1);assert.deepEqual(posts,[]);
+ assert.ok(await dialog.isHidden());assert.ok(await p.locator("#inbox-close").isHidden());
+ assert.ok(await old.evaluate(el=>el.isConnected));
+ if(mode==="no inbox")assert.ok(await inbox.isHidden());
+ if(mode.startsWith("parked")){
+   assert.deepEqual(await p.evaluate(()=>attentionRevealCalls),[]);
+   assert.ok(after.focus&&after.y<=chosen.y,JSON.stringify({chosen,after}));
+   // Natural layout contraction may keep the replacement at the original
+   // physical stop (mobile) or leave it clipped (wide). Neither requires a
+   // script reveal. A genuinely offscreen reader must stay offscreen.
+   if(mode==="parked")assert.ok(!after.full&&after.top<0,JSON.stringify({chosen,after}));
+   else if(after.full)assert.ok(Math.abs(after.top-chosen.top)<=1,JSON.stringify({chosen,after}));
+ }
+ else if(mode==="newer")assert.deepEqual(after,chosen);
+ else assert.ok(after.focus&&after.full&&after.hit,JSON.stringify({before,after}));
+});

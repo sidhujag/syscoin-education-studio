@@ -190,6 +190,154 @@ class VercelHTTP(TestCase):
         self.assertIn(cloud.SESSION, c.cookies)
         self.assertEqual(c.get(API+"session").status_code, 401)
 
+    def test_owner_seen_cannot_commit_after_exact_ordinary_cookie_logout(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from contextlib import contextmanager
+        from psycopg.pq import TransactionStatus
+        from studio import org_chat
+
+        self.login()
+        alternate=self.open()
+        self.login(client=alternate)
+        token=self.client.cookies[cloud.SESSION]
+        other_token=alternate.cookies[cloud.SESSION]
+        self.assertNotEqual(token,other_token)
+        principal=self.service.identity.validate(token)
+        other=self.service.identity.validate(other_token)
+        self.assertEqual((principal.email,principal.role),(other.email,other.role))
+        path=self.service.swarm.db_path
+        agent=self.fixture.agents["engineering"]
+        thread="dm:"+self.engineering
+
+        def ok(reply):
+            self.assertEqual(reply.status_code,200,reply.text)
+            return reply.json()
+        def inbox(client=alternate):
+            return ok(client.get(API+"inbox"))
+        def head(page):
+            row,=[r for r in page["latest"] if r["thread"]==thread]
+            return row
+        def post_reply(number):
+            version=ok(self.client.get(API+"settings"))["version"]
+            event=ok(self.client.post(API+"message",json=dict(member_id=self.engineering,
+                body=f"Fictional question {number}.",version=version,
+                request_id=f"seen-cookie-question-{number}")))["event_id"]
+            msg=next(m for m in agent.inbox()["result"]["messages"] if m["id"]==event)
+            return agent.reply(event,f"Fictional answer {number}.",source=msg["source"])["result"]["event"]
+
+        first=post_reply(1)
+        earlier=inbox()
+        self.assertEqual(head(earlier),dict(thread=thread,id=first,sender=self.engineering,kind="dm",count=1))
+        second=post_reply(2)
+        self.assertGreater(second,first)
+        before_inbox=inbox()
+        self.assertEqual(head(before_inbox),dict(thread=thread,id=second,sender=self.engineering,kind="dm",count=2))
+        self.assertEqual(before_inbox["unread"],earlier["unread"]+1)
+        data=dict(thread=thread,through=first)
+        original=org_store.database
+        cold=self.fixture.cold(self.config)
+        def state(db):
+            return dict(seen=[tuple(r) for r in db.execute("SELECT thread,through FROM org_chat_seen ORDER BY thread")],
+                        inbox=org_chat.inbox(db,int(time.time())),
+                        events=[tuple(r) for r in db.execute("SELECT * FROM org_events ORDER BY id")],
+                        log=[tuple(r) for r in db.execute("SELECT * FROM org_chat_log ORDER BY event_id")],
+                        decisions=[tuple(r) for r in db.execute("SELECT * FROM org_decision_queue ORDER BY event_id")],
+                        receipts=[tuple(r) for r in db.execute("SELECT * FROM org_receipts ORDER BY request_id")])
+        def saved(workspace=path):
+            with original(workspace) as db:
+                return state(db)
+        before=saved()
+        revision=path.revision()
+        self.assertEqual(before["inbox"],before_inbox)
+        self.assertFalse(any(t==thread for t,_ in before["seen"]))
+        expected=dict(before,seen=sorted([*before["seen"],(thread,first)]),
+                      inbox=dict(before_inbox,unread=before_inbox["unread"]-1,
+                                 latest=[dict(r,count=1) if r["thread"]==thread else r for r in before_inbox["latest"]]))
+        staged=[]
+        observed=[]
+        validate=self.service.identity.validate
+        def revoke():
+            self.assertFalse(observed)
+            def logout():
+                self.assertEqual(saved(cold.swarm.db_path),before)
+                self.assertEqual(cold.swarm.db_path.revision(),revision)
+                cold.identity.logout(token)
+            with ThreadPoolExecutor(1) as worker:
+                worker.submit(logout).result(timeout=5)
+            observed.append(True)
+            self.assertIsNone(validate(token))
+            self.assertIsNotNone(validate(other_token))
+        @contextmanager
+        def stage_before_commit(location,write=False,**kwargs):
+            borrowed=getattr(self.pool.local,"connection",None) is not None
+            with original(location,write=write,**kwargs) as db:
+                yield db
+                if write and location is path:
+                    self.assertIs(db._pg,self.pool.local.connection)
+                    self.assertEqual(db._pg.info.transaction_status,TransactionStatus.INTRANS)
+                    self.assertEqual(state(db),expected)
+                    self.assertEqual(db.execute("SELECT revision FROM studio_workspace WHERE id=1").fetchone()[0],revision)
+                    staged.append(borrowed)
+                    # The unguarded parent has no later session check and
+                    # commits when this outer workspace writer exits.
+                    if not borrowed:
+                        revoke()
+        def revoke_after_last_read(session,**kwargs):
+            user=validate(session,**kwargs)
+            if session==token and user==principal and staged and staged[-1] and not observed:
+                pg=self.pool.local.connection
+                self.assertEqual(pg.info.transaction_status,TransactionStatus.INTRANS)
+                self.assertEqual(list(map(tuple,pg.execute("SELECT thread,through FROM org_chat_seen ORDER BY thread"))),expected["seen"])
+                self.assertEqual(pg.execute("SELECT revision FROM studio_workspace WHERE id=1").fetchone()[0],revision)
+                # Return the original successful check after exact cold
+                # logout. Only the committing auth-row fence can win now.
+                revoke()
+            return user
+        with patch.object(self.service.identity,"_clock",return_value=principal.fresh_until):
+            self.assertIsNone(validate(token,fresh=True))
+            self.assertEqual(validate(token),principal)
+            with patch.object(org_store,"database",side_effect=stage_before_commit),patch.object(
+                    self.service.identity,"validate",side_effect=revoke_after_last_read):
+                reply=self.client.post(API+"seen",json=data)
+        self.assertEqual(len(staged),1)
+        self.assertEqual(observed,[True])
+        self.assertIsNone(validate(token))
+        self.assertIsNotNone(validate(other_token))
+        if reply.status_code==200:
+            self.assertEqual(reply.json(),{"through":first})
+            self.assertEqual(saved(cold.swarm.db_path),expected)
+            self.assertEqual(path.revision(),revision+1)
+            self.fail("Ordinary owner unread cursor committed after its exact cookie was revoked.")
+        self.assertEqual(reply.status_code,401,reply.text)
+        self.assertEqual(staged,[True])
+        self.assertEqual(saved(cold.swarm.db_path),before)
+        self.assertEqual(path.revision(),revision)
+        self.assertEqual(self.client.post(API+"seen",json=data).status_code,401)
+        self.assertEqual(inbox(),before_inbox)
+        with patch.object(self.service.identity,"_clock",return_value=other.fresh_until):
+            self.assertIsNone(validate(other_token,fresh=True))
+            self.assertEqual(validate(other_token),other)
+            self.assertEqual(ok(alternate.post(API+"seen",json=data)),{"through":first})
+            self.assertEqual(saved(),expected)
+            self.assertEqual(path.revision(),revision+1)
+            # The same exact replay is ordinary and cannot change revision.
+            self.assertEqual(ok(alternate.post(API+"seen",json=data)),{"through":first})
+            self.assertEqual(saved(),expected)
+            self.assertEqual(path.revision(),revision+1)
+            self.assertEqual(inbox(),expected["inbox"])
+            self.assertEqual(ok(alternate.post(API+"seen",json=dict(data,through=second))),{"through":second})
+            advanced=saved()
+            self.assertEqual(advanced["seen"],sorted([*before["seen"],(thread,second)]))
+            self.assertEqual(advanced["inbox"],dict(before_inbox,unread=before_inbox["unread"]-2,
+                latest=[r for r in before_inbox["latest"] if r["thread"]!=thread]))
+            self.assertEqual({k:v for k,v in advanced.items() if k not in ("seen","inbox")},
+                             {k:v for k,v in before.items() if k not in ("seen","inbox")})
+            self.assertEqual(path.revision(),revision+2)
+            self.assertEqual(ok(alternate.post(API+"seen",json=data)),{"through":first})
+            self.assertEqual(saved(),advanced)
+            self.assertEqual(path.revision(),revision+2)
+        self.assert_no_hosted()
+
     def test_policy_changes_require_new_sign_in(self):
         self.login("reader")
         changed = replace(self.config, owner="reader@example.org", viewers=(self.config.owner,))

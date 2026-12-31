@@ -306,7 +306,7 @@ function openTaskChat(row){
     tools.collapse();
     if($("detail").dataset.side)return; // Kept a thread draft at the discard prompt.
   }
-  const target=$("messages").querySelector('article[data-message="'+row.id+'"]');
+  const target=messageAt($("messages"),row.id);
   if(target){focusMessage(target);inboxTarget=null;}
   else openPage(row.id+1,[],null,false,{thread:row.thread,id:row.id});
 }

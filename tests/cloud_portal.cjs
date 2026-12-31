@@ -22362,6 +22362,35 @@ for(const width of [320,1180]){
     assert.equal(await p.locator(key).count(),0);
     assert.deepEqual(posts,[]);
   });
+  for(const at of [44,45,46])test("Owner task return · retain a mounted edited DM version "+at+" at "+width,async t=>{
+    const {p,start,handlers,posts}=await chatDesk(t,width);
+    const edit={original:44,previous:45,current:46,body:"Third proposal",created_at:now-65};
+    const versions=["First proposal","Second proposal",edit.body].map((body,index)=>({
+      id:44+index,member_id:"owner",kind:"message",body,edit,created_at:now-67+index,
+      ...(index>0?{supersedes:43+index}:{}),...(index<2?{superseded_by:45+index}:{}),
+      ...(44+index===at?{tasks:[{key:"peer:31",title:"Check the wallet upgrade"}]}:{})
+    }));
+    const tail={id:47,member_id:"eng",body:"Later reply",created_at:now-40};
+    const history=[],read=handlers.worklog;
+    handlers.messages=(member,before)=>{
+      if(before)history.push(before);
+      return {member,items:[...versions,tail].filter(row=>!before||row.id<Number(before))};
+    };
+    handlers.worklog=(...args)=>({...read(...args),links:{items:[{...versions[at-44],thread:"dm:eng",title:"Sam",explicit:true}]}});
+    handlers.conversation=(thread,before)=>({thread,items:versions.filter(row=>row.id<Number(before))});
+    await pauseBeforeOpen(p,1);await start();await p.locator("#rail-dms [data-thread='dm:eng']").press("Enter");
+    const row=p.locator('#messages article[data-versions="44 45 46"]');
+    await p.fill("#draft","Keep this reply");
+    await row.locator(".linked-task").press("Enter");
+    await p.locator("#side-work .task-conversation").press("Enter");
+    const source=p.locator("#side-work .task-target");
+    await source.waitFor();assert.equal(await source.locator(".task-copy").textContent(),versions[at-44].body);
+    await p.locator("#side-work .task-open").press("Enter");
+    await p.waitForSelector('#messages article[data-versions="44 45 46"]:focus');
+    assert.equal(await p.locator('#messages article[data-message="47"]').count(),1);
+    assert.equal(await p.inputValue("#draft"),"Keep this reply");
+    assert.deepEqual(history,[]);assert.deepEqual(posts,[]);
+  });
   test("Owner task return · open an old DM in one fresh authorized read at "+width,async t=>{
     const {p,start,handlers,posts}=await chatDesk(t,width);
     const entry={id:44,member_id:"eng",title:"Sam",thread:"dm:eng",body:"Test on Android",created_at:now-60};

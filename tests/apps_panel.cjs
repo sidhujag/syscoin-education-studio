@@ -3058,3 +3058,39 @@ test("Poll exact Retry keyboard reader · "+width+" "+view+" "+mode,async t=>{
  if(mode==="newer")assert.deepEqual(await newer.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),["Fictional newer input",3,9,"backward"]);
  const attempts=await calls(p,"vote");assert.equal(attempts.length,2);assert.deepEqual(attempts[0],attempts[1]);assert.equal(attempts[0].choice,mode==="withdraw"?null:1);
 });
+
+// Independent private runs may finish with the same tool, summary and minute.
+// Retain the exact chosen receipt while using compact unique references.
+for(const width of [320,1180])test("Private results · exact matching receipt identities "+width,async t=>{
+ const p=await mount(t,width,680),ids=["11111111-1111-4111-8111-111111111111","22222222-2222-4222-8222-222211111111","33333333-3333-4333-8333-333333333333","44444444-4444-4444-8444-444444444444"];
+ await p.evaluate(ids=>{
+   for(const [i,key] of ids.entries())fx.records.set(key,{app:fx.app.id,revision:fx.app.revision,tool:fx.tool.name,version:fx.tool.version,
+     request_id:key,state:"succeeded",summary:i===3?"Fictional unique result":"Fictional same result",updated:1800000000,present:true,data:{observation:"Fictional result "+i}});
+   fx.hook=d=>d.action==="results"?{items:d.cursor?[fx.records.get(ids[1]),fx.records.get(ids[2])]:[fx.records.get(ids[0]),fx.records.get(ids[3])],next:d.cursor?null:1}:null;
+   fx.open();
+ },ids);
+ await click(p,"My results");const resultRows=p.locator(".ap-list .ap-row");
+ await resultRows.nth(1).waitFor();await byName(p,"Show more").press("Enter");await resultRows.nth(3).waitFor();
+ const expected=["Receipt #"+ids[0],null,"Receipt #"+ids[1],"Receipt #"+ids[2].slice(-8)];
+ const order=[ids[0],ids[3],ids[1],ids[2]];
+ const observed=await resultRows.evaluateAll(rows=>rows.map(e=>({key:e.dataset.returnKey,text:e.textContent,mark:e.querySelector(".ap-receipt-key")?.textContent??null})));
+ console.log("PRIVATE_RESULT_RECEIPT_IDENTITIES",JSON.stringify({width,observed}));
+ assert.deepEqual(observed.map(x=>x.key),order);assert.deepEqual(observed.map(x=>x.mark),expected);
+ for(const [i,key] of order.entries()){
+   const row=p.locator('.ap-row[data-return-key="'+key+'"]');await row.focus();
+   if(expected[i]){
+     const mark=row.locator(".ap-receipt-key");assert.ok((await row.ariaSnapshot()).includes(expected[i]));
+     await mark.scrollIntoViewIfNeeded();assert.ok(await mark.evaluate(el=>{
+       const n=el.firstChild,q=new Range();for(let j=0;j<n.length;j++){
+         if(/\s/.test(n.data[j]))continue;q.setStart(n,j);q.setEnd(n,j+1);const r=q.getBoundingClientRect();
+         if(!r.width||!r.height||!el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))return false;
+       }return true;
+     }));
+   }
+   await row.press("Enter");const detail=p.locator(".ap-scroll");await detail.getByText("Fictional result "+ids.indexOf(key),{exact:true}).waitFor();
+   const mark=detail.locator(".ap-receipt-key");
+   assert.equal(await mark.count()?await mark.textContent():null,expected[i]);
+   await byName(p,"Back").press("Enter");await row.waitFor();assert.ok(await row.evaluate(e=>e===document.activeElement));
+ }
+ assert.deepEqual((await calls(p,"receipt")).map(r=>r.request_id),order);assert.deepEqual(await calls(p,"call"),[]);
+});

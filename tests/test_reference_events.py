@@ -1,9 +1,8 @@
 """Reference-only local copies. No provider, forced reflection or semantic ack."""
-from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_cloud, agent_messages, agent_online, agent_arrival, org_store, organization
+from studio import agent_cloud, agent_messages, agent_online, agent_arrival, agent_worker, org_store, organization
 from tests.borrowed_fixture import setup_fixture
 from tests import test_peer_placement
 
@@ -317,8 +316,7 @@ class LocalObservations(TestCase):
             self.assertEqual(fleet.tick(["Ria"],mail=True,peers={"Ria":self.team.exchange}),{"Ria":"working"})
             run.assert_called_once()
         self.assertEqual(agent_messages.observations(self.agent)["items"][0]["id"],key)
-        args=SimpleNamespace(mail=True,mail_tools=False,resources=False,participate=0,
-                             allow_paid_participation=False,oversee_participation=False)
+        args, _, _, _ = agent_worker.configuration(["Ria", "--mail"])
         with patch.object(agent_cloud,"_observe_mail",return_value="caught_up") as observe,              patch.object(agent_cloud,"_studio_turn",return_value="idle"):
             self.assertEqual(agent_online._answer(fleet,"Ria",None,"all",args,None),"idle")
             observe.assert_called_once()

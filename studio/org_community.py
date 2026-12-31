@@ -318,11 +318,24 @@ def evidence(db, now):
 
 def _view(db, now, user, owner, viewers):
     result = dict(owner=owner,can_invite=owner and bool(viewers),now=now,projects=[])
-    for p in db.execute("SELECT * FROM org_community_projects ORDER BY started DESC,id"):
+    projects = db.execute("SELECT * FROM org_community_projects ORDER BY started DESC,id")
+    visible_members = {}
+    if not owner:
+        projects = list(projects)
+        if projects:
+            keys = [p["id"] for p in projects]
+            # Identities are project-specific. Read only exact current pairs,
+            # once per viewer projection, rather than once per historical project.
+            for member in db.execute("""SELECT m.* FROM org_community_members m
+                JOIN unnest(%s::text[],%s::text[]) AS wanted(project,identity)
+                  ON m.project=wanted.project AND m.identity=wanted.identity
+                WHERE m.state IN ('active','invited') ORDER BY m.project,m.id""",
+                (keys,[_hash(key,user.email) for key in keys])):
+                visible_members.setdefault(member["project"],[]).append(member)
+    for p in projects:
         people = []
-        members = [row for row in db.execute("""SELECT * FROM org_community_members WHERE project=%s AND (%s OR identity=%s)
-                               ORDER BY id""", (p["id"],owner,_hash(p["id"],user.email)))
-                   if owner or row["state"] in ("active","invited")]
+        members = list(db.execute("""SELECT * FROM org_community_members WHERE project=%s AND (%s OR identity=%s)
+                               ORDER BY id""", (p["id"],owner,_hash(p["id"],user.email)))) if owner else visible_members.get(p["id"],[])
         posts = {}
         if members:
             # Each already visible invitation has its own bounded post list.

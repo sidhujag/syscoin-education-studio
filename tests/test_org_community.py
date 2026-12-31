@@ -115,9 +115,14 @@ class Community(TestCase):
             assert_read_only(statements)
             posts=[q for q in statements if "FROM org_community_posts WHERE author" in q]
             self.assertEqual(len(posts),count)
-            member_reads=[q for q in statements if "FROM org_community_members WHERE project=" in q]
-            self.assertEqual(len(member_reads),2,"Each project member list is read once")
-            self.assertTrue(all("AND (%s OR identity=%s)" in q for q in member_reads))
+            member_reads=[q for q in statements if "FROM org_community_members" in q]
+            if user.role=="owner":
+                self.assertEqual(len(member_reads),2,"Each owner project member list is read once")
+                self.assertTrue(all("AND (%s OR identity=%s)" in q for q in member_reads))
+            else:
+                self.assertEqual(len(member_reads),1,"One exact viewer membership lookup")
+                self.assertIn("m.project=wanted.project AND m.identity=wanted.identity",member_reads[0])
+                self.assertIn("m.state IN ('active','invited')",member_reads[0])
             return result
         report={p["id"]:p for p in read(self.a,2)}
         self.assertEqual(set(report),{project,other})
@@ -194,6 +199,52 @@ class Community(TestCase):
         self.assertTrue(all("project=ANY(%s::text[])" in q for q in members+questions))
         self.assertTrue(all("SELECT m.project,q.author,q.decided,q.confirmed,q.repeated" in q for q in questions))
         self.assertGreater(len(old_queries),250)
+
+    def test_viewer_membership_reads_do_not_scale_with_unrelated_projects(self):
+        from tests.native_pg_metrics import trace_statements
+        from tests.native_signed_checks import assert_read_only
+
+        def read(user, count, visible):
+            with trace_statements() as statements:
+                result=self.read(user)
+            assert_read_only(statements)
+            self.assertEqual(sum("FROM org_community_projects" in q for q in statements),1)
+            self.assertEqual(sum("FROM org_community_members" in q for q in statements),count)
+            self.assertEqual(sum("FROM org_community_posts WHERE author" in q for q in statements),visible)
+            return result
+
+        self.assertEqual(read(self.b,0,0),[])
+        first=self.invite(self.b)
+        self.submit(self.b,"join",consent=True,credit="Fictional reader")
+        self.submit(self.b,"proposal",body="Fictional earlier suggestion")
+        self.submit(self.b,"proposal",body="Fictional later suggestion")
+        self.now+=1
+        second=self.invite(self.b)
+        self.now+=1
+        self.invite(self.b)
+        self.submit(self.b,"decline")
+        expected=read(self.b,1,2)
+        self.assertEqual([p["id"] for p in expected],[second,first])
+        self.assertEqual([m["state"] for p in expected for m in p["members"]],["invited","active"])
+        self.assertEqual([p["body"] for p in expected[1]["members"][0]["posts"]],
+                         ["Fictional later suggestion","Fictional earlier suggestion"])
+        self.assertEqual(read(self.viewers[7],1,0),[])
+
+        # Unrelated historical projects are legal invitations to another viewer.
+        # None of their exact per-project identities or private records belong
+        # to either of the two readers above.
+        keys=[uuid4().hex for _ in range(1000)]
+        with store.database(self.path,write=True) as db:
+            db.executemany("""INSERT INTO org_community_projects(id,label,brief,kind,started)
+                VALUES(%s,%s,%s,'general',%s)""",
+                [(key,"Unrelated project","Unrelated fictional brief",self.now-2*human.WEEK-i)
+                 for i,key in enumerate(keys)])
+            db.executemany("""INSERT INTO org_community_members(project,identity,updated)
+                VALUES(%s,%s,%s)""",
+                [(key,human._hash(key,self.c.email),self.now-2*human.WEEK-i)
+                 for i,key in enumerate(keys)])
+        self.assertEqual(read(self.b,1,2),expected)
+        self.assertEqual(read(self.viewers[7],1,0),[])
 
     def test_general_project_accepts_exact_external_github_source(self):
         project=self.invite(self.b,kind="general")

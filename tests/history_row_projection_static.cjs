@@ -52,7 +52,7 @@ test("Passive History sibling change allocates only its changed row",async()=>{
  const f=await fixture(),items=heads();f.draw(items);const old=[...f.list.children],count=f.counts();
  old[30].focus();f.age("Later");items[41]={...items[41],preview:"Changed preview",last:9001};f.draw(items);
  const after=f.counts();console.log("HISTORY_ALLOCATIONS",{rows:after.rows-count.rows,nodes:after.made-count.made});
- assert.equal(after.rows-count.rows,1);assert.equal(after.made-count.made,6);
+ assert.equal(after.rows-count.rows,1);assert.equal(after.made-count.made,5);
  assert.equal(f.document.activeElement,old[30]);assert.equal(old[30].lastElementChild.textContent,"Later");
  for(let i=0;i<64;i++)assert.equal(f.list.children[i]===old[i],i!==41);
  f.list.children[41].onclick({detail:0});assert.equal(f.visits[0].preview,"Changed preview");

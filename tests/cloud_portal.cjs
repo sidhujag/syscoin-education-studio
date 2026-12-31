@@ -58704,7 +58704,7 @@ test("Knowledge disputes · alternate exact reader "+width+" "+mode,async t=>{
  const first={key:"method:201",kind:"method",title:"First fictional reference",byline:"Fictional author",timestamp:now-40,
   summary:"First reading context",scope:"Studio",status:"contested",revision:1,citation:"method:201 · First fictional reference",checks:0,uses:0,
   body:Array.from({length:80},(_,i)=>"First reading line "+String(i).padStart(2,"0")+".").join("\n"),evidence:[]};
- const second={...first,key:"method:202",title:"Another fictional reference",summary:"Another reading context",citation:"method:202 · Another fictional reference",
+ const second={...first,key:"method:202",title:"Another fictional reference",summary:"Another reading context",citation:"method:202 · Another fictional reference",local_checks:1,
   body:"Read the other report.",evidence:[{title:"Other report",body:"Other fictional evidence.",result:"pass",byline:"Reviewer",timestamp:now-10,independent:false}]};
  const A=Promise.withResolvers(),B=Promise.withResolvers(),aStarted=Promise.withResolvers(),bStarted=Promise.withResolvers(),calls=[];
  handlers.knowledge=(_a,_b,_c,q)=>{
@@ -58728,6 +58728,17 @@ test("Knowledge disputes · alternate exact reader "+width+" "+mode,async t=>{
  if(mode!=="pending"){
    const r=await detail.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,450);
    await p.waitForFunction(()=>document.getElementById("knowledge-detail").scrollTop>=449);
+   // WebKit can still advance one pixel after crossing the wheel threshold.
+   // Compare exact positions only after the user scroll has settled.
+   assert.ok(await detail.evaluate(async el=>{
+     let y=el.scrollTop,stable=0;
+     for(let i=0;i<120&&stable<5;i++){
+       await new Promise(requestAnimationFrame);
+       stable=el.scrollTop===y?stable+1:0;
+       y=el.scrollTop;
+     }
+     return stable===5&&y>=449;
+   }));
  }
  const action=row.getByRole("button",{name:"Evidence",exact:true});await action.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
  assert.ok(await action.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();return e===document.activeElement&&e.matches(":focus-visible")&&elementPlacement(e)?.full&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
@@ -58740,7 +58751,7 @@ test("Knowledge disputes · alternate exact reader "+width+" "+mode,async t=>{
  }
  const before=await detail.evaluate(e=>({y:e.scrollTop,active:document.activeElement.id||document.activeElement.textContent,title:e.querySelector("h3")?.textContent||"",selected:e.closest("dialog").classList.contains("kb-selected")}));
  assert.ok(before.selected&&(mode==="pending"?before.y===0:before.y>=400),JSON.stringify(before));
- B.resolve({item:{...second,status:mode==="unchanged"?"contested":"proven"}});
+ B.resolve({item:{...second,status:mode==="unchanged"?"contested":"local"}});
  if(mode==="unchanged")await row.getByText("Other fictional evidence.",{exact:true}).waitFor();
  else await box.locator("#knowledge-status").getByText("This entry is no longer disputed.",{exact:true}).waitFor({state:"attached"});
  const after=await detail.evaluate(e=>({y:e.scrollTop,active:document.activeElement.id||document.activeElement.textContent,title:e.querySelector("h3")?.textContent||"",selected:e.closest("dialog").classList.contains("kb-selected")}));
@@ -65649,7 +65660,7 @@ test("Knowledge disputes · selected resolve retains alternate evidence "+width+
   summary:"First reading context",scope:"Studio",status:"contested",revision:1,citation:"method:301 · First fictional note",
   checks:0,uses:0,body:"First fictional body",evidence:[]};
  const second={...first,key:"method:302",title:"Independent fictional report",summary:"Separate context",
-  citation:"method:302 · Independent fictional report",evidence:[{title:"Other report",body:"Keep this independent evidence.",result:"pass",byline:"Reviewer",timestamp:now-10,independent:false}]};
+  citation:"method:302 · Independent fictional report",local_checks:1,evidence:[{title:"Other report",body:"Keep this independent evidence.",result:"pass",byline:"Reviewer",timestamp:now-10,independent:false}]};
  const A=Promise.withResolvers(),B=Promise.withResolvers(),aStarted=Promise.withResolvers(),bStarted=Promise.withResolvers(),calls=[];
  t.after(()=>{A.resolve({item:first});B.resolve({item:second});});
  handlers.knowledge=(_a,_b,_c,q)=>{
@@ -65670,7 +65681,7 @@ test("Knowledge disputes · selected resolve retains alternate evidence "+width+
  if(mode==="rendered"){B.resolve({item:second});await passage.waitFor();retained=await passage.elementHandle();}
  assert.equal(await evidence.getAttribute("aria-expanded"),"true");
  assert.ok(await evidence.evaluate(e=>e===document.activeElement));
- A.resolve({item:{...first,status:"proven"}});
+ A.resolve({item:{...first,status:"untested"}});
  await status.getByText("This entry is no longer disputed.",{exact:true}).waitFor();
  assert.equal(await a.count(),0);assert.equal(await b.count(),1);
  assert.equal(await detail.locator("h3").count(),0);assert.match(await box.locator("#knowledge-summary").textContent(),/^1 result/);

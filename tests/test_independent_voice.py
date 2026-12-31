@@ -132,8 +132,8 @@ class IndependentVoice(TestCase):
     def account(self):
         visit=attendance.event(ACTOR,self.team.now)
         with self.team.db() as db:
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(%s,'email','agentmail',%s,%s,'fixture',%s)""",(ACTOR,ACTOR,visit.address,self.team.now))
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
+                VALUES(%s,'email','agentmail',%s,%s,%s)""",(ACTOR,ACTOR,visit.address,self.team.now))
         return visit
 
     def private(self):

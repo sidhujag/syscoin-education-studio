@@ -47,8 +47,8 @@ class Invited(TestCase):
         self.calendar.session=SimpleNamespace(get=self.request)
         self.requests=[]
         with self.db(True) as db:
-            db.executemany("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(%s,'email','agentmail',%s,%s,'fake',%s)""",
+            db.executemany("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
+                VALUES(%s,'email','agentmail',%s,%s,%s)""",
                 [(a,a,guest(a)["email"],self.now) for a in (MEMBER,OTHER)])
 
     def db(self,write=False):

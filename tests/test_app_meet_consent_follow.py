@@ -33,8 +33,8 @@ class ConsentFollow(TestCase):
             self.assertTrue(consent(True)["enabled"])
             invite = event(actor, w.now)
             with w.db(write=True) as db:
-                db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                    VALUES(%s,'email','agentmail',%s,%s,'fixture',%s)""", (actor, actor, invite.address, w.now))
+                db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
+                    VALUES(%s,'email','agentmail',%s,%s,%s)""", (actor, actor, invite.address, w.now))
             if blocked:
                 # A preceding participant's departure remains unconfirmed.
                 # Renewed consent must not restore entry until that changes.

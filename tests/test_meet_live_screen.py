@@ -82,8 +82,8 @@ class LiveScreen(IsolatedAsyncioTestCase):
                                          NOW-30,NOW+900,"aster@example.invalid")
         with store.database(path,write=True) as db:
             db.execute("""INSERT INTO org_accounts
-                (member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(%s,'email','agentmail','example',%s,'test',%s)""",(invite.actor,invite.address,NOW))
+                (member_id,channel,provider,account_id,handle,checked_at)
+                VALUES(%s,'email','agentmail','example',%s,%s)""",(invite.actor,invite.address,NOW))
         api=Attendee()
         lobby=cloud_meet.Lobby("ws://"+HOST)
         sessions=asyncio.Queue()

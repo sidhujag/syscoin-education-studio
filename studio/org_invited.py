@@ -59,6 +59,14 @@ def mailboxes(db):
 
 
 def install(db):
+    # Calendar needs the verified contact and its binding, never a mailbox key or mail history.
+    db.execute("""CREATE TABLE IF NOT EXISTS org_accounts(
+        member_id TEXT NOT NULL REFERENCES org_members(id), channel TEXT NOT NULL,
+        provider TEXT NOT NULL, account_id TEXT NOT NULL, handle TEXT NOT NULL,
+        checked_at BIGINT, issue TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY(member_id,channel), UNIQUE(provider,account_id))""")
+    db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS org_accounts_handle
+        ON org_accounts(channel,lower(handle COLLATE "C"))""")
     db.execute("""CREATE TABLE IF NOT EXISTS org_invited(
         id TEXT PRIMARY KEY, actor TEXT NOT NULL, channel TEXT NOT NULL DEFAULT 'email',
         origin TEXT NOT NULL, binding TEXT NOT NULL, mailbox TEXT NOT NULL,

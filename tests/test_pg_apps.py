@@ -68,14 +68,14 @@ class Apps(TestCase):
         # Transactional email identity does not offer central mail access.
         self.assertFalse(any(a["id"]=="studio.mail" for a in self.owner(action="catalog")["items"]))
         with f.workspace.org_database(write=True) as db:
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES('coordinator','email','invitation','identity','address@example.invalid','',1)""")
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
+                VALUES('coordinator','email','invitation','identity','address@example.invalid',1)""")
         self.assertFalse(any(a["id"]=="studio.mail" for a in self.owner(action="catalog")["items"]))
         self.assertFalse(any(a["kind"]=="app" and a["id"]=="studio.mail" for a in self.owner(action="discover",query="Mail history")["items"]))
         f.open_service()
         self.assertFalse(any(a["id"]=="studio.mail" for a in self.owner(action="catalog")["items"]))
         with f.workspace.org_database() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_enrollment").fetchone())
+            self.assertFalse(db.table_exists("org_enrollment"))
         worker=agent_apps.Client(Agent(self.agent.path),f.send)
         self.assertFalse(any(a["id"]=="studio.mail" for a in worker.catalog()["items"]))
         self.assertEqual(worker.receipt(meet, key)["state"], "succeeded")

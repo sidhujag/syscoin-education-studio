@@ -37,8 +37,8 @@ class MeetQueue(TestCase):
         actor=actor or self.actor
         if not invite:
             invite=event(actor,self.f.now)
-            self.f.update("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(%s,'email','agentmail',%s,%s,'test',%s)""",actor,actor,invite.address,self.f.now)
+            self.f.update("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
+                VALUES(%s,'email','agentmail',%s,%s,%s)""",actor,actor,invite.address,self.f.now)
         from tests.meet_fixtures import choose_join
         choose_join(self.service, invite)
         cloud_voice.reserve(self.service,actor,invite.ticket,room=invite.room,expiry=invite.end,invitation=invite)

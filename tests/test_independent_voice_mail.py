@@ -75,8 +75,8 @@ class VoiceMail(TestCase):
     def join(self):
         v = self.visit = replace(attendance.event(self.actor, self.p.now), room=f"visit-{self.p.now}")
         with self.p.db() as db:
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(%s,'email','agentmail',%s,%s,'test',%s) ON CONFLICT DO NOTHING""", (self.actor,self.actor,v.address,self.p.now))
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
+                VALUES(%s,'email','agentmail',%s,%s,%s) ON CONFLICT DO NOTHING""", (self.actor,self.actor,v.address,self.p.now))
         from tests.meet_fixtures import choose_join
         choose_join(self.service, v)
         voice.reserve(self.service, self.actor, v.ticket, room=v.room, expiry=v.end, invitation=v)

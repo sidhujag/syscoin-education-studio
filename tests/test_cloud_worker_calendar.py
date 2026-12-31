@@ -59,8 +59,8 @@ class WorkerCalendar(TestCase):
         self.assertTrue(f.agents["engineering"].voice(enabled=True, worker=True, meet=True,
                             approver=f.agents["coordinator"])["enabled"])
         with store.database(self.path, write=True) as db:
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(%s,'email','agentmail','inbox','engineering@example.org','fixture',%s)""", (self.actor,f.now))
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
+                VALUES(%s,'email','agentmail','inbox','engineering@example.org',%s)""", (self.actor,f.now))
 
     def send(self, req, options):
         from requests import Response

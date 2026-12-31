@@ -88,8 +88,8 @@ class Duplex(TestCase):
         service, actor, bot = self.service, "coordinator", "bot_synthetic"
         invite = meet_fixtures.event(actor, p.call.clock)
         with p.f.db() as db:
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(%s,'email','agentmail',%s,%s,'fixture',%s)""", (actor, actor, invite.address, p.call.clock))
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
+                VALUES(%s,'email','agentmail',%s,%s,%s)""", (actor, actor, invite.address, p.call.clock))
         from tests.meet_fixtures import choose_join
         choose_join(service, invite)
         voice.reserve(service, actor, invite.ticket, room=invite.room, expiry=invite.end, invitation=invite)

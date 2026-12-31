@@ -64726,3 +64726,62 @@ test("Shared Work exact avatar refresh with stable compact label · "+width+" "+
  assert.ok(after.every((row,i)=>row.member===before[i].member&&row.label===before[i].label&&row.name===before[i].name&&row.initials===expectedAfter),JSON.stringify({before,after,expectedAfter}));
  assert.ok(connected.every(value=>!value),"Exact raw avatar identity changed despite the same visible compact name.");
 });
+
+
+// The existing Check access route requires recent owner confirmation but
+// does not change the provider. Resolve its fully intercepted refusal only
+// after the local workspace retires, with no provider call or real sign-out.
+for(const width of [320,1180])for(const mode of ["pending logout","unconfirmed logout","active reader"])
+test("Workspace · retired Resource Check refusal cannot replace sign-out "+width+" "+mode,async t=>{
+ const {p,user,inventory,handlers,posts,reads}=await resourcesPage(t,{width});
+ const slot=width===320?"runpod":"clore",revision=7;
+ inventory.providers[slot]={configured:true,revision,hint:"••••SYN7"};
+ await p.selectOption("#provider",slot);await p.click("#resource-refresh");
+ const check=p.locator("#compute-check"),notice=p.locator("#workspace-notice"),retry=p.locator("#logout");
+ await check.waitFor();
+ const pending=Promise.withResolvers(),started=Promise.withResolvers(),logout=Promise.withResolvers(),logging=Promise.withResolvers();
+ handlers.resource=body=>{
+   assert.deepEqual(body,{action:"check",slot,revision});
+   started.resolve();return pending.promise;
+ };
+ handlers.logout=()=>{logging.resolve();return logout.promise;};
+ t.after(()=>{pending.resolve({status:428,error:"Synthetic confirmation required"});logout.resolve({status:503,error:"Synthetic logout unavailable"});});
+ await check.press("Enter");await started.promise;
+ // The server's recent confirmation expires while the already issued check
+ // is pending; its refusal may be delivered after a later local exit.
+ user.fresh_until=now-1;
+ const retired=mode!=="active reader";
+ if(retired){
+   await retry.press("Enter");await logging.promise;
+   assert.ok(await p.isHidden("#workspace")&&await p.isHidden("#profile")&&await retry.isHidden());
+   assert.equal(await notice.innerText(),"Signing out…");
+   if(mode==="unconfirmed logout"){
+     logout.resolve({status:503,error:"Synthetic logout unavailable"});
+     await p.getByText("Sign-out unconfirmed",{exact:true}).waitFor();
+     assert.ok(await retry.isVisible());await retry.focus();
+     assert.ok(await retry.evaluate(e=>e===document.activeElement));
+   }
+ }
+ const response=p.waitForResponse(r=>r.url().endsWith("op=resource")&&r.status()===428);
+ pending.resolve({status:428,error:"Synthetic confirmation required"});await response;
+ await p.waitForTimeout(100);
+ const observed=await p.evaluate(()=>({notice:document.getElementById("workspace-notice").innerText,
+   focus:document.activeElement.id,retired:document.getElementById("workspace").hidden,
+   profile:document.getElementById("profile").hidden,reauth:document.getElementById("reauth").hidden,
+   retry:!document.getElementById("logout").hidden}));
+ console.log("RETIRED_RESOURCE_CONFIRMATION",JSON.stringify({width,mode,observed}));
+ const expected=[{op:"resource",body:{action:"check",slot,revision}}];
+ if(retired){
+   assert.ok(observed.retired&&observed.profile);
+   assert.equal(observed.notice,mode==="pending logout"?"Signing out…":"Sign-out unconfirmed");
+   assert.equal(observed.retry,mode==="unconfirmed logout");
+   if(mode==="unconfirmed logout")assert.equal(observed.focus,"logout");
+   assert.deepEqual(posts.slice(0,1),expected);
+   assert.deepEqual(posts.map(row=>row.op),["resource","logout"]);
+ }else{
+   assert.equal(observed.retired,false);assert.equal(observed.reauth,false);
+   assert.match(observed.notice,/Confirm with Google/);
+   assert.deepEqual(posts,expected);
+ }
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+});

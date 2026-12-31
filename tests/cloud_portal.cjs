@@ -5964,6 +5964,31 @@ test("Meet DM · an older failed chat poll cannot override a newer reply and blo
   assert.ok(!JSON.stringify(next.body).includes("Updated timeline"));
 });
 
+test("Meet DM · the exact draft quote survives paging independently of Live guidance",async t=>{
+  const {p,rows,current,handlers,send}=await meetChat(t);
+  const draft=p.locator("#draft"),quote=p.locator("#quote");
+  const descriptions=()=>draft.evaluate(e=>e.getAttribute("aria-describedby").split(" ").map(id=>document.getElementById(id).textContent));
+  const guidance=await p.textContent("#meet-guidance");
+  await chooseMessageAction(p,7,"Quote in chat");
+  await draft.fill("Keep this reply.");
+  assert.deepEqual(await descriptions(),[guidance,"Message #7"]);
+  await p.click("#older");await p.waitForSelector('#messages [data-message="4"]');
+  assert.deepEqual(await descriptions(),["Message #7"]);
+  assert.match(await quote.innerText(),/Original words/);
+  await p.click("#latest");await p.waitForSelector('#messages [data-message="7"]');
+  assert.deepEqual(await descriptions(),[guidance,"Message #7"]);
+  handlers.message=body=>{
+    rows.push({id:8,member_id:"owner",body:body.body,created_at:now,reply:rows[0]});
+    return {event_id:8};
+  };
+  const {body}=await send();
+  assert.equal(body.reply_to,7);assert.equal(body.meet_reference,current.reference);
+  const back=p.locator('#messages [data-message="8"] button.quote');await back.waitFor();
+  assert.ok(await quote.isHidden());assert.deepEqual(await descriptions(),[guidance]);
+  assert.deepEqual((await back.getAttribute("aria-label")).match(/Message #\d+/g),["Message #7"]);
+  await back.press("Enter");assert.ok(await p.locator('#messages [data-message="7"]:focus').isVisible());
+});
+
 test("Meet DM · an ordinary quoted draft follows refreshed reads of the same visit",async t=>{
   const {p,rows,current,send,posts}=await meetChat(t);
   await chooseMessageAction(p,7,"Quote in chat");
@@ -30055,6 +30080,26 @@ for(const withdrawn of [false,true])test("Correction qualification · exact off-
   }
   assert.ok(reads.some(r=>r[1]==="18"));
   assert.equal(await p.inputValue("#draft"),"Keep my draft");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Owner history · return from a correction and a quote with the same target at "+width,async t=>{
+  const {p,start,aster,handlers,posts}=await chatDesk(t,width);
+  const rows=Array.from({length:43},(_,i)=>({id:i+1,member_id:"coordinator",body:"Update "+i,created_at:now+i}));
+  rows[42].reply={...rows[0]};rows[42].supersedes=1;rows[0].superseded_by=43;
+  handlers.messages=(member,before)=>{
+    const page=rows.filter(row=>!before||row.id<Number(before));
+    return {member,items:page.slice(-40),before:page.length>40?page.at(-40).id:null};
+  };
+  await start();await p.click(aster);
+  const row=id=>'#messages [data-message="'+id+'"]';
+  await p.press(row(43)+" .correction-reference","Enter");await p.waitForSelector(row(1)+":focus");
+  await p.press(row(1)+" .correction-reference","Enter");await p.waitForSelector(row(43)+":focus");
+  await p.click(row(43)+" button.quote");await p.waitForSelector(row(1)+":focus");
+  for(const [label,id] of [["Back to reply",43],["Back to message",1],["Back to message",43]]){
+    assert.equal(await p.innerText("#newer"),label);
+    await p.click("#newer");await p.waitForSelector(row(id)+":focus");
+  }
+  assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])test("Correction ACL · hidden forward amendment never links to visible predecessor at "+width,async t=>{

@@ -3740,17 +3740,17 @@ $("meet-video-confirm").onclick=$("call-renew").onclick=e=>{
   // Only the roster ID travels through sign-in. Never store a private draft.
   location.assign("/signin.html?confirm=1#member="+encodeURIComponent(selected));
 };
-function openQuote(id,reply){
+function openQuote(id,reply,returnLabel="Back to reply"){
   const box=$("messages");
   if(!owner()||retired||!box.contains(reply)||!Number.isSafeInteger(id+1)||id<=0)return;
   const post=messageAt(box,id);
   if(post)return focusMessage(post);
-  // Remember positions and IDs only. Both pages are read with current access.
+  // Keep only navigation state. Both pages are read with current access.
   const top=box.getBoundingClientRect().top,posts=[...box.querySelectorAll("article[data-message]")];
   const offset=reply.getBoundingClientRect().top-top;
   const pageStart=Number(posts.find(row=>row.getBoundingClientRect().bottom>top)?.dataset.message);
   const pageEnd=Number(posts.at(-1)?.dataset.message);
-  openPage(id+1,[...pageTrail,{cursor:messageCursor,id:Number(reply.dataset.message),offset,pageStart,pageEnd}],
+  openPage(id+1,[...pageTrail,{cursor:messageCursor,id:Number(reply.dataset.message),offset,pageStart,pageEnd,returnLabel}],
     null,false,{thread:conversation(),id,quote:true});
 }
 function openPage(cursor,trail=[],preferred=null,keyboard=false,target){
@@ -3888,7 +3888,7 @@ function drawMessages(list,auth=session){
   if($("latest").textContent!==latest)text("latest",latest);
   const previous=pageTrail.at(-1);
   $("newer").hidden=!previous?.id&&!previous?.cursor;
-  text("newer",previous?.id?"Back to reply":"Newer");
+  text("newer",previous?.returnLabel||"Newer");
   $("older").onclick=e=>openPage(list.before,[...pageTrail,{cursor:messageCursor}],$("older"),e.detail===0);
   $("newer").onclick=e=>{
     if(!previous)return;

@@ -662,21 +662,24 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
   function inspect(next,event){
     const same=detail&&detail.type===next.type&&detail.id===next.id&&detail.key===next.key&&detail.thread===next.thread;
-    if(same&&!menu)return;
+    const keyboardThread=event?.detail===0&&next.type==="chat"&&next.thread;
+    if(same&&!menu&&!keyboardThread)return;
     if(!same){
       if(apps()?.leave(side)===false)return;
       if(detail)stack.push(detail);
       else if(event?.detail===0&&list.contains(event.currentTarget))
         next.directoryReturn=event.currentTarget.dataset.anchor;
-      if(event?.detail===0&&next.type==="chat"&&next.thread){
-        const control=event.currentTarget,post=control.closest("article[data-message]");
-        const pane=[detail,main].find(view=>view?.type==="chat"&&view.el.contains(control));
-        if(pane&&post&&control.dataset.postAction)
-          next.postReturn={pane,message:post.dataset.message,action:control.dataset.postAction};
-      }
-      detail=next;
     }
-    menu=false;layout();
+    if(keyboardThread){
+      // Several visible replies can enter the same open thread. Back
+      // belongs to the most recent keyboard entry, even without a new read.
+      const control=event.currentTarget,post=control.closest("article[data-message]");
+      const pane=[detail,main].find(view=>view?.type==="chat"&&view.el.contains(control));
+      if(pane&&post&&control.dataset.postAction)
+        (same?detail:next).postReturn={pane,message:post.dataset.message,action:control.dataset.postAction};
+    }
+    if(!same)detail=next;
+    if(!same||menu){menu=false;layout();}
     focusNavigation(side.querySelector(".ph-head button"));
   }
   function back(event){
@@ -1502,7 +1505,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         // Compare the whole rendered context, not just the image button.
         // The marker itself is not part of the authored projection.
         const caption=JSON.stringify([...message.children].map(child=>child===meta?
-          [...meta.children].filter(el=>!el.classList.contains("ph-preview-source")).map(el=>el.textContent):child.dataset.previewCaption??child.textContent));
+          [...meta.children].filter(el=>!el.matches(".ph-preview-source,.ph-quote-source")).map(el=>el.textContent):child.dataset.previewCaption??child.textContent));
         let group=groups.get(caption);if(!group)groups.set(caption,group=[]);
         group.push({id:row.dataset.message,meta});
       }
@@ -1513,6 +1516,33 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           if(!duplicate){prior?.remove();continue;}
           if(prior)continue;
           const marker=node("small","ph-kind ph-preview-source","Message #"+id);marker.dir="ltr";meta.append(marker);
+        }
+      }
+    }
+    function distinguishQuotePosts(rows){
+      const groups=new Map();
+      for(const row of rows){
+        if(!row.matches("article[data-message]:not(.ph-original)"))continue;
+        const message=row.querySelector(":scope > .ph-message"),meta=message?.querySelector(":scope > .ph-meta"),
+          quote=message?.querySelector(":scope > button.ph-quote");
+        const source=quote?.dataset.postAction?.slice("ph-quote:".length);
+        if(!meta||!/^\d+$/.test(source||""))continue;
+        // A matching visible quote, author, timestamp and reply can open
+        // different exact thread roots. Keep the existing reference in
+        // the metadata, without extending or replacing the quote control.
+        const caption=JSON.stringify([...message.children].map(child=>child===meta?
+          [...meta.children].filter(el=>!el.classList.contains("ph-quote-source")).map(el=>el.textContent):child.dataset.previewCaption??child.textContent));
+        let group=groups.get(caption);if(!group)groups.set(caption,group=[]);
+        group.push({source,meta});
+      }
+      for(const group of groups.values()){
+        const duplicate=new Set(group.map(row=>row.source)).size>1;
+        for(const {source,meta} of group){
+          const prior=meta.querySelector(":scope > .ph-quote-source");
+          if(!duplicate){prior?.remove();continue;}
+          const label="Thread · Message #"+source;
+          if(prior){if(prior.textContent!==label)prior.textContent=label;continue;}
+          const marker=node("small","ph-kind ph-quote-source",label);marker.dir="ltr";meta.append(marker);
         }
       }
     }
@@ -1592,6 +1622,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(!items.length&&!thread)rows.push(node("p","ph-empty",entry.room.members.some(member)?
         "No messages yet. Type @ to ask an agent for a reply.":"No messages yet. Start the conversation."));
       distinguishPreviewPosts(rows);
+      distinguishQuotePosts(rows);
       updateRows(feed,rows);drawn=next;
       if(page)displayPortraits=portraitProjection();
     }

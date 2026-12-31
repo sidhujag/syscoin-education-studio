@@ -66564,14 +66564,23 @@ test("Workspace and Resources · actual visible Tab retry origin "+width+" "+dir
  assert.equal(reads.filter(op=>op==="resources").length,prior+2);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
 });
 
-// Read exact current Team task identities by native forward and reverse
-// Tab, then open only the already listed read-only task detail.
-for(const [width,height,scale,dir] of [[320,600,1,"ltr"],[390,640,1,"rtl"],[320,240,3,"ltr"],[390,280,3,"rtl"]])test("Team current card keyboard title aperture "+[width,height,scale,dir].join(" "),async t=>{
- const {p,board,ready,cards,members,posts,reads}=await boardDesk(t,width);
+async function currentTitleDesk(t,width,options){
+ const fixture=await boardDesk(t,width,options),{cards,members,data}=fixture;
  cards[0].title="Release evidence";cards[0].update="Synthetic review of the current observation, compare recorded progress and verify reference details.";
  cards[3].title="Design evidence";cards[3].update=cards[0].update;
  members.find(m=>m.id==="eng").name="Ana Maria Rivera Fernández";
  members.find(m=>m.id==="dev-1").name="Alexandra Cruz Fernández";
+ for(const member of members){
+   data.names[member.id]=member.name;
+   if(member.assignment)member.assignment.title=cards.find(card=>card.key===member.assignment.key).title;
+ }
+ return fixture;
+}
+
+// Read exact current Team task identities by native forward and reverse
+// Tab, then open only the already listed read-only task detail.
+for(const [width,height,scale,dir] of [[320,600,1,"ltr"],[390,640,1,"rtl"],[320,240,3,"ltr"],[390,280,3,"rtl"]])test("Team current card keyboard title aperture "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,board,ready,cards,posts,reads}=await currentTitleDesk(t,width);
  await p.setViewportSize({width,height});await ready();await pauseAfterSetup(p);
  const first=board.locator('[data-task-key="peer:31"]'),second=board.locator('[data-task-key="peer:34"]');
  await second.waitFor();
@@ -66593,10 +66602,7 @@ for(const [width,height,scale,dir] of [[320,600,1,"ltr"],[390,640,1,"rtl"],[320,
 });
 
 for(const [width,height,dir,mode] of [[320,240,"ltr","wheel"],[390,280,"rtl","newer focus"]])test("Team oversized card held Tab reader intent "+[width,dir,mode].join(" "),async t=>{
- const {p,board,ready,cards,members,posts}=await boardDesk(t,width,{wheel:true});
- cards[0].title="Release evidence";cards[0].update="Synthetic review of the current observation, compare recorded progress and verify reference details.";
- cards[3].title="Design evidence";cards[3].update=cards[0].update;
- members.find(m=>m.id==="eng").name="Ana Maria Rivera Fernández";members.find(m=>m.id==="dev-1").name="Alexandra Cruz Fernández";
+ const {p,board,ready,posts}=await currentTitleDesk(t,width,{wheel:true});
  await p.setViewportSize({width,height});await ready();await pauseAfterSetup(p);
  const first=board.locator('[data-task-key="peer:31"]'),second=board.locator('[data-task-key="peer:34"]');await second.waitFor();
  await board.evaluate((root,dir)=>{document.documentElement.dir=dir;const es=[root,...root.querySelectorAll("*")],sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));es.forEach((e,i)=>e.style.fontSize=sizes[i]*3+"px");},dir);
@@ -66627,7 +66633,8 @@ test("Profile review read automatic recovery · "+width+" "+mode,async t=>{
  const held=Promise.withResolvers(),entered=Promise.withResolvers(),healthy=Promise.withResolvers(),healthyEntered=Promise.withResolvers();
  t.after(()=>{held.resolve(refused);healthy.resolve(refused);});
  let n=0;
- const accepted={member:"eng",as_of:now,work:{awaiting:1}};
+ const accepted={member:"eng",as_of:now,joined_at:now-3600,reputation:0,
+   work:{approved:0,changes:0,awaiting:1,latest:null,contributions:0,checked:0,used:0,contested:0,adopters:0}};
  handlers["member-standing"]=member=>{
    assert.equal(member,"eng");
    if(++n===1)return refused;

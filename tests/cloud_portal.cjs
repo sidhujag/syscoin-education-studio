@@ -3257,7 +3257,7 @@ for(const width of [320,1180])test("Workspace statistics · unchanged overview k
   let serverNow=now;handlers.snapshot=()=>({...snapshot(),now:serverNow});
   await open();
   const label=p.locator("#working-label"),working=p.locator("#working"),members=p.locator("#members");
-  assert.equal(await label.textContent(),"Working now");assert.equal(await working.textContent(),"2");
+  assert.equal(await label.textContent(),"Active or reported working");assert.equal(await working.textContent(),"2");
   assert.equal(await members.textContent(),"3");
   assert.match(await working.getAttribute("title"),/1 observed · 1 reported working/);
   await p.evaluate(()=>{
@@ -3278,6 +3278,7 @@ for(const width of [320,1180])test("Workspace statistics · unchanged overview k
   await p.waitForFunction(()=>document.querySelector("#working").textContent==="1");
   const expired="1 observed · 0 reported working · 0 idle · 0 waiting · 0 paused · 2 unknown";
   assert.equal(await working.getAttribute("title"),expired);assert.equal(await working.getAttribute("aria-label"),expired);
+  assert.equal(await label.textContent(),"Active now");
   assert.equal(await members.textContent(),"3");
   // A new verified overview updates membership and all report classes.
   const report=state=>({source:"reported",state,at:serverNow,expires:serverNow+30});
@@ -3316,14 +3317,14 @@ for(const view of ["team","activity"])for(const [width,height] of [[320,340],[56
     return {width:box.width,height:box.height,doc:document.documentElement.scrollWidth,groups};
   });
   const normal=await measure();
-  assert.deepEqual(normal.groups.map(g=>[g.label,g.count]),[["Members","8"],["Working now","5"]]);
+  assert.deepEqual(normal.groups.map(g=>[g.label,g.count]),[["Members","8"],["Active now","5"]]);
   assert.ok(normal.groups.every(g=>g.wordRects===1&&g.visible));
   if(scale===2)await stats.evaluate(el=>{
     const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(node=>[node,parseFloat(getComputedStyle(node).fontSize)]);
     for(const [node,size] of sizes)node.style.setProperty("font-size",size*2+"px","important");
   });
   const actual=await measure();
-  assert.deepEqual(actual.groups.map(g=>[g.label,g.count]),[["Members","8"],["Working now","5"]]);
+  assert.deepEqual(actual.groups.map(g=>[g.label,g.count]),[["Members","8"],["Active now","5"]]);
   assert.ok(actual.doc<=width&&actual.groups.every(g=>g.wordRects===1&&g.visible),JSON.stringify(actual));
   if(width===320&&scale===1)assert.ok(actual.groups.every(g=>g.countLeft>=g.labelRight),JSON.stringify(actual));
   else assert.ok(actual.groups.every(g=>g.countTop>=g.labelBottom&&Math.abs(g.countLeft-g.labelLeft)<=1),JSON.stringify(actual));
@@ -3351,7 +3352,7 @@ test("Independent activity counts actual reports and observed work, not assignme
   await open();
   await p.click("#team-people");
   const card=id=>p.locator('#people [data-member="'+id+'"] .time');
-  assert.equal(await p.textContent("#working-label"),"Working now");
+  assert.equal(await p.textContent("#working-label"),"Active or reported working");
   assert.equal(await p.textContent("#working"),"2");
   assert.match(await p.getAttribute("#working","title"),/1 observed · 1 reported working/);
   assert.equal(await card("coordinator").textContent(),"Activity unknown");
@@ -7453,6 +7454,115 @@ for(const [scenario,terminal,confirmed,expected] of [
     assert.notEqual(ends[0].ticket,ends[1].ticket);
     assert.equal(ends[1].confirmed,true);
   }
+});
+
+for(const [end,reported] of [["remote",true],["interrupted",false],["delayed receipt",false],["before observation",false]])
+test("Private call activity · "+end,async t=>{
+  const {p,handlers,reads,posts}=await liveCall(t,390,false,true);
+  await p.waitForSelector("#mute");
+  const [member,other]=handlers.snapshot().members;
+  other.working=false;
+  const observed=end!=="before observation";
+  if(observed)Object.assign(member,{working:true,live:[{label:"On a call"}]});
+  if(reported)member.activity_status={source:"reported",state:"working",at:now,expires:now+120};
+  const stamp=await p.textContent("#sync");
+  await p.clock.fastForward(5200);await p.waitForFunction(old=>document.getElementById("sync").textContent!==old,stamp);
+  const profile=p.locator("#description .profile-activity"),row=p.locator("#root .time"),count=p.locator("#working");
+  const prior=await row.elementHandle(),number=await count.evaluateHandle(el=>el.firstChild);
+  assert.equal(await row.textContent(),observed?"On a call":"Activity unknown");
+  assert.equal(await count.textContent(),observed?"1":"0");
+  const before=reads.length;
+  await p.fill("#draft","Keep my draft");
+  let parked;
+  if(end==="delayed receipt"){
+    await p.locator("#hangup").press("Enter");
+    await row.filter({hasText:"Activity unknown"}).waitFor({state:"attached"});
+    parked=await row.elementHandle();
+    assert.equal(await count.textContent(),"0");
+  }
+  await p.evaluate(interrupted=>emitLive({type:"session.closed",usage:{seconds:7},
+    ...(interrupted?{status:"interrupted",reason:"connection_lost"}:{reason:"remote_hangup"})}),end==="interrupted");
+  await p.waitForSelector("#call:enabled",{state:"attached"});
+  const status=reported?"Working (reported)":"Activity unknown";
+  assert.equal(await row.textContent(),status);assert.equal(await profile.textContent()," · "+status);
+  assert.equal(await count.textContent(),reported?"1":"0");
+  assert.match(await count.getAttribute("title"),reported?/0 observed · 1 reported working/:/0 observed · 0 reported working/);
+  if(reported||!observed)assert.ok(await number.evaluate(n=>n===document.getElementById("working").firstChild));
+  if(parked||!observed)assert.ok(await (parked||prior).evaluate(n=>n===document.querySelector("#root .time")));
+  assert.equal(await p.inputValue("#draft"),"Keep my draft");
+  assert.ok(!reads.slice(before).includes("snapshot"));
+  assert.deepEqual(posts.filter(r=>r.op==="voice").map(r=>r.body.action),["prepare","start","end"]);
+});
+
+test("Private call activity · a refused opening leaves an existing observation alone",async t=>{
+  const fixture=await portal(t,{width:390}),{p,handlers}=fixture;
+  const [member,other]=handlers.snapshot().members;
+  other.working=false;
+  Object.assign(member,{working:true,live:[{label:"On a call"}]});
+  await liveCall(t,390,true,true,{},fixture);
+  const start=handlers.voice,row=p.locator("#root .time");
+  handlers.voice=body=>body.action==="start"?{status:409,error:"Already in a call."}:start(body);
+  const original=await row.elementHandle();
+  await p.waitForFunction(()=>!!window.allowMic);await p.evaluate(()=>allowMic());
+  await p.locator("#call-status").filter({hasText:/already on a call/}).waitFor();
+  assert.equal(await p.textContent("#working"),"1");
+  assert.equal(await row.textContent(),"On a call");
+  assert.ok(await original.evaluate(n=>n===document.querySelector("#root .time")));
+});
+
+test("Private call activity · a snapshot in flight at close keeps only surviving signals",async t=>{
+  const fixture=await portal(t,{width:390}),{p,handlers,posts}=fixture;
+  await pauseBeforeOpen(p,30);
+  await liveCall(t,390,false,true,{},fixture);await p.waitForSelector("#mute");
+  const snapshot=handlers.snapshot,[member,other]=snapshot().members;
+  other.working=false;member.working=true;member.live=[{label:"On a call"}];
+  const row=p.locator("#root .time"),profile=p.locator("#description .profile-activity");
+  await p.clock.fastForward(5200);await row.filter({hasText:"On a call"}).waitFor({state:"attached"});
+  await p.fill("#draft","Keep my draft");
+  const started=Promise.withResolvers(),reply=Promise.withResolvers();
+  t.after(()=>reply.resolve(snapshot()));
+  handlers.snapshot=()=>{started.resolve();return reply.promise;};
+  await p.clock.fastForward(5200);await started.promise;
+  const pending=structuredClone(snapshot());
+  pending.members[0].activity_status={source:"reported",state:"idle",at:now,expires:now+120};
+  Object.assign(pending.members[1],{working:true,live:[{label:"In Meet"}]});
+  await p.evaluate(()=>emitLive({type:"session.closed",reason:"remote_hangup",usage:{seconds:7}}));
+  await p.waitForSelector("#call:enabled",{state:"attached"});
+  assert.equal(await p.textContent("#working"),"0");
+  handlers.snapshot=snapshot;reply.resolve(pending);
+  await row.filter({hasText:"Idle (reported)"}).waitFor({state:"attached"});
+  assert.equal(await profile.textContent()," · Idle (reported)");
+  assert.equal(await p.textContent("#working"),"1");
+  assert.equal(await p.textContent("#call-status"),"Call ended.");
+  assert.equal(await p.inputValue("#draft"),"Keep my draft");
+  member.live=[{label:"Speaking"}];
+  await p.clock.fastForward(5200);await row.filter({hasText:"Speaking"}).waitFor({state:"attached"});
+  assert.equal(await profile.textContent()," · Speaking");
+  assert.equal(posts.filter(r=>r.op==="voice"&&r.body.action==="end").length,1);
+});
+
+test("Private call activity · delayed end response preserves a newer observation",async t=>{
+  const fixture=await portal(t,{width:390}),{p,handlers,posts}=fixture;
+  await pauseBeforeOpen(p,30);await liveCall(t,390,false,true,{},fixture);await p.waitForSelector("#mute");
+  const [member,other]=handlers.snapshot().members,row=p.locator("#root .time");
+  other.working=false;member.working=true;member.live=[{label:"On a call"}];
+  await p.clock.fastForward(5200);await row.filter({hasText:"On a call"}).waitFor({state:"attached"});
+  const pending=Promise.withResolvers(),done=Promise.withResolvers(),reply=handlers.voice;
+  t.after(()=>done.resolve({ended:true}));
+  handlers.voice=body=>{
+    if(body.action!=="end")return reply(body);
+    pending.resolve();return done.promise;
+  };
+  await p.evaluate(()=>emitLive({type:"session.closed",reason:"remote_hangup",usage:{seconds:7}}));
+  await pending.promise;assert.equal(await p.textContent("#working"),"0");
+  member.live=[{label:"Speaking"}];
+  await p.clock.fastForward(5200);await row.filter({hasText:"Speaking"}).waitFor({state:"attached"});
+  const fresh=await row.elementHandle();
+  done.resolve({ended:true});await p.waitForSelector("#call:enabled",{state:"attached"});
+  assert.ok(await fresh.evaluate(n=>n===document.querySelector("#root .time")&&n.textContent==="Speaking"));
+  assert.equal(await p.textContent("#working"),"1");
+  assert.equal(await p.textContent("#description .profile-activity")," · Speaking");
+  assert.equal(posts.filter(r=>r.op==="voice"&&r.body.action==="end").length,1);
 });
 
 test("Private call interruption · late receipt stays with the original chat",async t=>{
@@ -26091,7 +26201,7 @@ for(const width of [320,390,1180])test("Work intent · active counts and first d
   gate.team();gate.finish([{category:"Decision",id:11,revision:12,title:"Check the release build",
     question:"Can we release the build?",recommendation:"Wait for review.",lead_id:"eng",updated_at:now,status:"needs_decision"}]);
   await p.waitForSelector("#initiatives .initiative");
-  assert.equal(await p.textContent("#working-label"),"Working now");
+  assert.equal(await p.textContent("#working-label"),"Active now");
   assert.deepEqual(await measure(),before);
 });
 
@@ -55026,6 +55136,28 @@ for(const width of [320,1180])test("Independent History reconnect · closed read
  handlers.briefing=base;await enterHistory(p);await p.locator("#conversations [role=button]").first().waitFor();assert.ok(await p.locator("#history-stale").isHidden());assert.ok(await p.locator("#history-close").evaluate(e=>e===document.activeElement));
  assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
 });
+for(const role of ["owner","viewer"])test("Work distinguishes zero observed from unavailable activity for "+role,async t=>{
+ const {p,handlers,open,posts,reads}=await portal(t,{role,width:320}),snapshot=handlers.snapshot;
+ for(const member of snapshot().members)member.working=false;
+ await pauseBeforeOpen(p,30);await open("/#activity");
+ await p.waitForFunction(()=>document.getElementById("sync").textContent.startsWith("Updated"));
+ const stat=()=>p.evaluate(()=>{
+   const value=document.getElementById("working");
+   return [document.getElementById("working-label").textContent,value.textContent,value.title,value.ariaLabel];
+ });
+ const absent=["Activity unavailable","–","Activity unavailable","Activity unavailable"];
+ const expected=role==="owner"?["Active now","0","Studio-observed activity","Studio-observed activity"]:absent;
+ assert.deepEqual(await stat(),expected);
+ await p.locator("#work-back").focus();
+ handlers.snapshot=()=>({status:503,error:"Connection lost"});
+ await p.clock.fastForward(5200);await p.waitForSelector("#alert[data-offline]");
+ assert.deepEqual(await stat(),absent);
+ handlers.snapshot=snapshot;
+ await p.clock.fastForward(5200);await p.waitForSelector("#alert[data-offline]",{state:"detached"});
+ assert.deepEqual(await stat(),expected);
+ assert.equal(await p.locator("#work-back:focus").count(),1);
+ assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
 for(const width of [320,1180])for(const route of ["team","activity"])for(const initial of [false,true])
 test("Workspace freshness reflects only successful current snapshots "+width+" "+route+" "+(initial?"initial":"reconnect"),async t=>{
  const f=await boardDesk(t,width),{p,handlers,open,ready,reads,posts}=f;
@@ -55048,7 +55180,10 @@ test("Workspace freshness reflects only successful current snapshots "+width+" "
  };
  const first=await failed(),stamp=p.locator("#sync"),stampText=await stamp.evaluateHandle(e=>e.firstChild);
  assert.ok(await stampText.evaluate(node=>node?.nodeType===Node.TEXT_NODE));
+ const stats=await p.evaluateHandle(()=>["working-label","working"].map(id=>document.getElementById(id).firstChild));
+ assert.deepEqual(await stats.evaluate(nodes=>nodes.map(n=>n.data)),["Activity unavailable","–"]);
  const second=await failed();
+ assert.ok(await stats.evaluate(nodes=>nodes.every(n=>n.isConnected)));
  assert.ok(await stamp.evaluate((e,node)=>e.childNodes.length===1&&e.firstChild===node&&node.isConnected,stampText));
  const failures=reads.filter(op=>op==="snapshot").length-n,notice=await p.innerText("#workspace-notice");
  console.log("WORKSPACE_FRESHNESS",JSON.stringify({width,route,initial,prior,first,second,notice,failures}));
@@ -55061,6 +55196,7 @@ test("Workspace freshness reflects only successful current snapshots "+width+" "
  await p.clock.fastForward(5200);await recovered;await p.waitForSelector("#workspace:not([hidden])");
  await p.waitForFunction(()=>document.querySelector("#alert").dataset.offline===undefined&&document.getElementById("sync").textContent.startsWith("Updated"));
  assert.notEqual(await p.textContent("#sync"),prior);assert.equal(reads.filter(op=>op==="snapshot").length-n,3);
+ assert.equal(await p.textContent("#working-label"),"Reported working");assert.equal(await p.textContent("#working"),"3");
  assert.equal(await p.locator("#sync .still-loading").count(),0);
  assert.ok(posts.every(post=>post.op==="apps"));
 });
@@ -69419,6 +69555,40 @@ test("Knowledge · system colors keep the current command clear of its content "
  }
  await trigger.press("Enter");await p.waitForSelector("#knowledge",{state:"hidden"});
  assert.equal(await trigger.getAttribute("aria-expanded"),"false");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Work passive visible activity count distinguishes reported and observed members "+width,async t=>{
+ const {p,ready,members,handlers,reads,posts}=await boardDesk(t,width),lead=members.find(m=>m.id==="eng");
+ // The first snapshot sees the working reports with nine seconds left.
+ for(const {activity_status:report} of members)if(report){
+   report.at=report.state==="working"?now-111:now;
+   report.expires=report.at+120;
+ }
+ await pauseBeforeOpen(p,30);await ready();await p.setViewportSize({width,height:640});await p.locator("#workspace-work").press("Enter");await p.waitForSelector("#work-back:focus");
+ await p.waitForFunction(()=>document.getElementById("sync").textContent.startsWith("Updated"));
+ const count=p.locator("#working"),label=p.locator("#working-label"),focus=p.locator("#work-back");
+ const original=await focus.elementHandle(),samples=[];
+ async function capture(phase){
+  const state=await p.evaluate(()=>{
+   const label=document.getElementById("working-label"),count=document.getElementById("working"),back=document.getElementById("work-back"),n=label.firstChild,r=new Range(),glyph=[];
+   for(const m of n.data.matchAll(/\S/gu)){r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);const q=r.getBoundingClientRect();glyph.push(q.width>0&&q.height>0&&label.contains(document.elementFromPoint(q.x+q.width/2,q.y+q.height/2)));}
+   const rect=count.getBoundingClientRect(),backRect=back.getBoundingClientRect();
+   return {label:label.innerText,count:count.textContent,tooltip:count.title,ax:count.ariaLabel,glyphs:glyph.every(Boolean),glyphCount:glyph.length,countHit:count.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)),focus:back===document.activeElement,backRect:[backRect.x,backRect.y,backRect.width,backRect.height],overflow:document.documentElement.scrollWidth-innerWidth};
+  });samples.push({phase,...state});return state;
+ }
+ await label.scrollIntoViewIfNeeded();const report=await capture("reported");
+ const snapshot=handlers.snapshot,start=reads.length;
+ handlers.snapshot=()=>({...snapshot(),now:now+5});
+ lead.working=true;lead.live=[{label:"In Meet"}];const stamp=await p.textContent("#sync");await p.clock.fastForward(5200);await p.waitForFunction(old=>document.getElementById("sync").textContent!==old,stamp);const mixed=await capture("mixed");
+ assert.equal(reads.slice(start).filter(op=>op==="snapshot").length,1);
+ const before=reads.length;await p.clock.runFor(3799);assert.equal(await count.textContent(),"3");
+ await p.clock.runFor(1);assert.equal(await count.textContent(),"1");const observed=await capture("expired");
+ console.log("WORK_VISIBLE_ACTIVITY_ORIGIN",JSON.stringify({width,samples}));
+ assert.deepEqual(samples.map(x=>x.count),["3","3","1"]);assert.ok(samples.every(x=>x.tooltip===x.ax&&x.glyphs&&x.glyphCount>0&&x.countHit&&x.focus&&x.overflow===0),JSON.stringify(samples));
+ assert.match(report.tooltip,/0 observed · 3 reported working/);assert.match(mixed.tooltip,/1 observed · 2 reported working/);assert.match(observed.tooltip,/1 observed · 0 reported working/);
+ assert.ok(await original.evaluate(e=>e===document.activeElement&&e.isConnected));assert.deepEqual(samples.map(x=>x.backRect),[report.backRect,report.backRect,report.backRect]);
+ assert.equal(reads.slice(before).filter(op=>op==="snapshot").length,0);assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+ assert.deepEqual(samples.map(x=>x.label),["Reported working","Active or reported working","Active now"]);
 });
 
 for(const width of [320,1180])test("Owner transcript passive quote target visual collision "+width,async t=>{

@@ -247,16 +247,29 @@ const picker=groups({api,state:()=>state,allowed:()=>owner()&&!busy&&!retired,re
     return true;
   }
 });
-const voice=voicePanel(api,(id,ended)=>{
-  if(ended&&roster.has(ended)){
-    const member=roster.get(ended);
-    member.live=member.live?.filter(a=>!["On a call","Speaking","Connecting"].includes(a.label))||[];
-    member.working=!!member.live.length;
+const voice=voicePanel(api,(id,ended,established)=>{
+  if(established)closedDuringSnapshot?.add(ended);
+  if(established&&roster.has(ended)){
+    const member=roster.get(ended),before=activityLabel(member);
+    clearCallActivity(member);
+    // Finish closing the call before updating its profile and roster.
+    if(activityLabel(member)!==before)queueMicrotask(()=>{
+      if(!retired&&owner()&&roster.get(ended)===member)repaintActivity(member);
+    });
   }
   chat.speaker(id);
   if(ended)rail.recheck();
   if(selected)chat.presence(roster,selected,thread,rosterLabels);
 },()=>session?.expires_at,id=>roster.get(id)?.portrait);
+// Only the newest refresh can adopt a roster. Keep the rest of its
+// snapshot, including independent reports, when a call closes mid-read.
+let closedDuringSnapshot=null;
+function clearCallActivity(member){
+  const live=member.live?.filter(a=>!["On a call","Speaking","Connecting"].includes(a.label));
+  if(!live||live.length===member.live.length)return;
+  member.live=live;
+  member.working=!!live.length;
+}
 let inboxTarget=null;
 // A history read can finish after the owner has returned to a draft or
 // another control. Still reveal the source, but leave that newer focus alone.
@@ -566,6 +579,7 @@ function notice(value=""){
 function clearOfflineNotice(){
   const panel=$("alert");
   if(!panel.dataset.offline)return;
+  if(panel.dataset.offline==="replaced"){delete panel.dataset.offline;return;}
   // A reader may have moved past the warning while reconnecting. Preserve
   // their place, accounting for any scroll anchoring the browser already did.
   const root=$("workspace"),top=root.getBoundingClientRect().top;
@@ -669,7 +683,8 @@ function deliveryNotice(message){
 function decisionNotice(message){
   if($("detail").open)text("rail-outcome",message);
   const status=$("alert");
-  delete status.dataset.offline; // A reconnect must not clear this newer result.
+  // The decision replaces the warning. Only a fresh snapshot restores activity.
+  if(status.dataset.offline)status.dataset.offline="replaced";
   notice(message);
   // Closing the dialog can restore focus to Inbox well below the receipt.
   if(view==="activity"&&!document.hidden&&!selected&&!document.querySelector("dialog[open]"))
@@ -1008,20 +1023,22 @@ function expireReportedActivity(repaint=true){
   clearTimeout(activityTimer);
   if(retired||!owner()||!state||document.hidden)return;
   const now=performance.now();
-  let changed=false,next=Infinity;
+  let changed=false,next=Infinity,profile;
   for(const p of state.members){
     const deadline=reportDeadlines.get(p.id)?.end;
     if(p.activity_status?.source!=="reported"||!Number.isFinite(deadline))continue;
     if(deadline<=now){
       p.activity_status={state:"unknown"};changed=true;
-      if(repaint&&$("detail").open&&!thread&&p.id===selected)drawMemberDescription(p);
+      if(p.id===selected)profile=p;
     }else next=Math.min(next,deadline);
   }
-  if(changed&&repaint){
-    if(view==="team")render();
-    else renderWorkingCount();
-  }
+  if(changed&&repaint)repaintActivity(profile);
   if(Number.isFinite(next))activityTimer=setTimeout(expireReportedActivity,Math.min(2147483647,Math.ceil(next-now)));
+}
+function repaintActivity(profile){
+  if(profile&&profile.id===selected&&!thread&&$("detail").open)drawMemberDescription(profile);
+  if(view==="team")render();
+  else renderWorkingCount();
 }
 function reportedActivity(p){
   // A placement or an old report is not evidence of present activity.
@@ -1790,14 +1807,21 @@ function restoreSharedReaderFocus(anchor){
   }
 }
 function renderWorkingCount(){
-  if($("working-label").textContent!=="Working now")text("working-label","Working now");
-  const activeMembers=state.members.filter(workingNow);
-  if($("working").textContent!==String(activeMembers.length))text("working",activeMembers.length);
+  const members=state?.members||[],activeMembers=members.filter(workingNow);
+  // The public roster omits private activity. Missing signals cannot establish a zero.
+  const unavailable=$("alert").dataset.offline||!owner()&&!activeMembers.length;
+  const value=unavailable?"–":String(activeMembers.length);
+  if($("working").textContent!==value)text("working",value);
   // The roster distinguishes Studio-observed activity from self-reports.
   const reported=activeMembers.filter(p=>!p.working).length;
+  // The total includes independent self-reports, not just observations.
+  // Keep that distinction visible for touch readers, not only in a tooltip.
+  const caption=unavailable?"Activity unavailable":!reported?"Active now":
+    reported===activeMembers.length?"Reported working":"Active or reported working";
+  if($("working-label").textContent!==caption)text("working-label",caption);
   const counts=["idle","waiting","paused","unknown"].map(kind=>
-    state.members.filter(p=>!p.working&&reportedActivity(p)===kind).length+" "+kind);
-  const summary=state.members.some(p=>p.independent||p.activity_status)?activeMembers.length-reported+" observed · "+reported+
+    members.filter(p=>!p.working&&reportedActivity(p)===kind).length+" "+kind);
+  const summary=unavailable?caption:members.some(p=>p.independent||p.activity_status)?activeMembers.length-reported+" observed · "+reported+
     " reported working · "+counts.join(" · "):"Studio-observed activity";
   if($("working").title!==summary)$("working").title=summary;
   if($("working").ariaLabel!==summary)$("working").ariaLabel=summary;
@@ -2825,6 +2849,7 @@ function adoptRoster(next,readAt){
   recordReportDeadlines(readAt);
   if(teamTask&&!teamTaskAllowed())closeTeamTask();
   roster=new Map(state.members.map(p=>[p.id,p]));
+  for(const id of closedDuringSnapshot)if(roster.has(id))clearCallActivity(roster.get(id));
   rosterLabelProjection=projectMemberLabels(roster.values(),rosterLabelProjection);
   rosterLabels=rosterLabelProjection.labels;
   // A conversation read may have rendered before this authoritative roster.
@@ -4185,6 +4210,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     }
     const messages=overview||skipMessages?null:readChat(auth);
     sharedScroll=watchSharedScroll();
+    closedDuringSnapshot=new Set();
     const snapshotStarted=performance.now(),snapshot=read("snapshot");
     // A slow briefing needn't stall an explicitly requested section.
     const early=!state&&view==="activity"&&owner()&&Promise.all([auth,snapshot]).then(([user,next])=>{
@@ -4290,7 +4316,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
         memberStatus();
         chat.presence(roster,selected,thread,rosterLabels);
       }
-    }
+    }else renderWorkingCount();
     if(view==="activity"&&workReadPending()){
       // A failed page has no current cards. Offer the existing exact Retry
       // and a real earlier-page escape, without reviving stale actions.
@@ -4310,6 +4336,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     sharedScroll?.close();contactReader?.close();findReader?.close();
     pending=false;
     if(seq===refreshNumber&&!retired){
+      closedDuringSnapshot=null;
       retainAction?.();
       if(member)chat.showDelivery();
       const slower=stream.live()&&view!=="settings";

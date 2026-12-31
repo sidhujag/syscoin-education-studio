@@ -1050,7 +1050,7 @@ def exact_record(db,ident,agent=None,memo=None,*,current_work=False):
 
 # Full source pins and exact displayed-page pins serve different purposes.
 # A page binds each row's presentation even when a derived label is added later.
-_PRESENTATION_LABELS=("direction","claimed_sender","recalled_provenance","audience","supersedes","recipient","source_status",*_CONVERSATION,"source_context")
+_PRESENTATION_LABELS=("direction","claimed_sender","recalled_provenance","audience","supersedes","recipient","source_status",*_CONVERSATION)
 
 
 def _presentation_fields(record):
@@ -1066,9 +1066,6 @@ def _presentation_fields(record):
         return ("direction","recalled_provenance","audience")
     if record.get("source_kind")=="task_update":
         return ("direction","audience","source_status")
-    if record.get("source")=="work" and effect_observation_key(record.get("id")):
-        # This source label is derived from the already stamped text.
-        return ("direction","audience","source_context")
     if record.get("source") in ("note","practice","work"):
         return ("direction","audience")
     return _PRESENTATION_LABELS[:1]

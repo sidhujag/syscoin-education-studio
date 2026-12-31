@@ -325,7 +325,7 @@ class Reminders(TestCase):
 
     def test_same_live_and_work_effects_keep_typed_source_in_next_private_turn(self):
         from types import SimpleNamespace
-        from studio import agent_context, agent_inference, agent_recall, agent_store
+        from studio import agent_context, agent_inference, agent_recall
         from studio.agent_live import Grant
         self.approve()
         self.a.memory(enabled=True)
@@ -364,14 +364,10 @@ class Reminders(TestCase):
                     page,pin=agent_recall.capture_page(db,cold,selector)
                     self.assertEqual(agent_recall.restore_page(db,cold,selector,pin),page)
                     self.assertEqual(next(r for r in page["items"] if r["id"]==ident)["source_context"],effect["source_context"])
-                    # Simulate an earlier actually selected presentation
-                    # without the new derived label. Its exact source pin
-                    # and receipt remain unchanged and replay uses old labels.
-                    old=dict(page,items=[{k:v for k,v in r.items() if k!="source_context"} for r in page["items"]])
-                    with patch.object(agent_recall,"model_page",return_value=old):
-                        _,old_pin=agent_recall.capture_page(db,cold,selector)
-                    self.assertEqual(old_pin["rows"],pin["rows"])
-                    self.assertEqual(agent_recall.restore_page(db,cold,selector,old_pin),old)
+                exact=agent_recall.exact_record(db,ident,cold)
+                other=next(source for source in ("work","meet","private_call") if source!=effect["source_context"])
+                self.assertNotEqual(agent_recall.record_pin(db,ident,cold),
+                                    agent_recall._record_stamp(dict(exact,source_context=other)))
             self.assertNotIn(reason,json.dumps(agent_inference.export_state(db,cold.actor)))
         def later(route,prompt,**kw):
             packet=json.loads(prompt)

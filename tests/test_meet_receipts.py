@@ -30,7 +30,8 @@ def signed_meet(case,*,child=False,worker=False,now=None,room="fixture"):
     team.now=now
     email="invited@example.invalid"
     with org_store.database(team.path,write=True) as db:
-        db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at) VALUES(%s,'email','agentmail','member',%s,%s)""",(actor,email,now))
+        from tests.meet_fixtures import verified_guest
+        email=verified_guest(db,team.service,actor,email)
     invite=cloud_calendar.Invitation(actor,room,"https://meet.google.com/abc-defg-hij",now-10,now+120,email)
     return team.path,team.service,invite,now
 
@@ -1097,7 +1098,7 @@ class Departures(IsolatedAsyncioTestCase):
                 stop.set()
 
         events={actor:invite}
-        def poll(stamp, *, replies):
+        def poll(stamp):
             if not events:
                 if stamp<at:
                     return {actor:invite}  # poll started before the simulated edit
@@ -1224,7 +1225,7 @@ class Departures(IsolatedAsyncioTestCase):
         meet_fixtures.choose_join(service,invite)
         with patch.object(cloud_voice,"reserve",reserve):
             async with asyncio.timeout(5):
-                watcher=asyncio.create_task(meet.watch(service,Item(poll=lambda _, *, replies:{invite.actor:invite}),
+                watcher=asyncio.create_task(meet.watch(service,Item(poll=lambda _:{invite.actor:invite}),
                                                      None,None,stop,attend=attend))
                 try:
                     await stop.wait()
@@ -1278,10 +1279,9 @@ class ReturnWatch(IsolatedAsyncioTestCase):
         self.invite=cloud_calendar.Invitation(self.actor,"abc","https://meet.google.com/abc-defg-hij",
                                                self.now-15,self.now+420,email)
         with org_store.database(self.path,write=True) as db:
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at) VALUES(%s,'email','agentmail','member',%s,%s)""",
-                   (self.actor,email,self.now))
+            self.invite=meet_fixtures.verified_invitation(db,self.service,self.invite)
         self.stop=asyncio.Event()
-        self.calendar=Item(poll=lambda _, *, replies:{self.actor:self.invite})
+        self.calendar=Item(poll=lambda _:{self.actor:self.invite})
         self.visits=[]
         self.leaves=[]
         self.states={}
@@ -1375,7 +1375,7 @@ class ReturnWatch(IsolatedAsyncioTestCase):
     async def test_slow_poll_and_health_write_do_not_use_up_the_exit_grace(self):
         clock=[self.now]
         observed=[]
-        def deleted(_, *, replies):
+        def deleted(_):
             clock[0]+=6
             return {}
         def observe(ok):
@@ -1383,7 +1383,7 @@ class ReturnWatch(IsolatedAsyncioTestCase):
                 with org_store.database(self.path) as db:
                     observed.append(tuple(db.execute("SELECT live_seconds,usage_final,status FROM org_calls").fetchone()))
                 clock[0]+=2
-                self.calendar.poll=lambda _, *, replies:{}
+                self.calendar.poll=lambda _:{}
         self.service.calendar_checked=observe
         with patch("time.time",side_effect=lambda:clock[0]):
             async with self.worker():
@@ -1405,7 +1405,7 @@ class ReturnWatch(IsolatedAsyncioTestCase):
             self.service.calendar_checked=observe
             try:
                 self.assertTrue(await asyncio.to_thread(busy.wait,1))
-                self.calendar.poll=lambda _, *, replies:{}
+                self.calendar.poll=lambda _:{}
                 async with asyncio.timeout(2):
                     while not self.leaves:
                         await asyncio.sleep(.01)

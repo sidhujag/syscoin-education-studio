@@ -2,7 +2,7 @@
 import json
 from unittest import TestCase
 
-from studio import agent_arrival, cloud_voice, org_attendance, org_chat, org_invited, org_store as store
+from studio import agent_arrival, cloud_calendar, cloud_voice, org_attendance, org_chat, org_store as store
 from tests import test_org_attendance as meeting
 
 
@@ -30,15 +30,11 @@ class Calendar(TestCase):
         t.f.swarm.org_calendar=self.read
         return t
 
-    @staticmethod
-    def linked_calendar(db,actor,now):
-        return CHECKED if actor in org_invited.mailboxes(db) else None
-
     def active_mail_change(self,change,*,opening=False,reversal=False):
         t=self.fixture()
         f=t.f
         actor=t.actor
-        f.swarm.org_calendar=self.linked_calendar
+        f.swarm.org_calendar=lambda db,actor,now: CHECKED if actor in cloud_calendar.contacts(db,config=t.service.config) else None
         t.sync()
         t.action("join",actor)
         invite=t.sync()[actor]
@@ -51,15 +47,9 @@ class Calendar(TestCase):
         t.action("leave")
         if reversal:
             t.action("join")
-        if change=="verify":
-            f.update("UPDATE org_accounts SET issue='Recheck' WHERE member_id=%s",actor)
-        elif change=="disconnect":
-            # Simulate loss of the account binding during a live call.
-            f.update("UPDATE org_accounts SET issue='Disconnected' WHERE member_id=%s",actor)
-        else:
-            # A retained alias had lost its verification across an earlier
-            # revision. Seed that metadata; no ordinary provider is called.
-            f.update("UPDATE org_accounts SET issue='Recheck' WHERE member_id=%s",actor)
+        from tests.meet_fixtures import withdraw_guest
+        with t.db(True) as db:
+            withdraw_guest(db,actor)
         self.assertEqual(t.view()["state"],"return" if reversal else "leaving")
         with t.db() as db:
             self.assertFalse(org_attendance.allowed(db,ticket,f.now))
@@ -67,7 +57,9 @@ class Calendar(TestCase):
         f.restart()
         f.now+=6
         if change!="disconnect":
-            f.update("UPDATE org_accounts SET issue='',checked_at=%s WHERE member_id=%s",f.now,actor)
+            from tests.meet_fixtures import verified_guest
+            with t.db(True) as db:
+                verified_guest(db,t.service,actor,actor+"@example.invalid")
         self.assertNotIn(actor,t.sync())
         with t.db() as db:
             self.assertFalse(org_attendance.allowed(db,ticket,f.now))

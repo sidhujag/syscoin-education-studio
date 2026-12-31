@@ -9,6 +9,65 @@ def event(actor, now):
                       actor+"@example.invalid")
 
 
+def verified_guest(db, service, actor, address, *, expect=True):
+    """Install only synthetic completed email-proof evidence for a real signed seat.
+
+    Unlike the old central-account fixture, the actual Calendar reader verifies
+    the same placed applicant, identity, key, proof checksum, deadlines and
+    workspace tag used by enrollment. Full signed two-message onboarding is
+    exercised separately in test_calendar_guests.
+    """
+    from base64 import urlsafe_b64encode
+    from hmac import digest
+    from secrets import token_hex
+    from studio import cloud_calendar, cloud_email_invites, cloud_identity, cloud_vault, org_email_invites
+
+    config=service.config
+    if not getattr(config,"encryption",None):
+        config.encryption=urlsafe_b64encode(bytes(range(32))).decode().rstrip("=")
+    batch=cloud_email_invites._active(db)
+    assert batch, "A current signed workspace is required"
+    row=db.execute("""SELECT * FROM org_arrivals WHERE batch=%s AND member=%s
+        AND state='placed' AND sponsor=''""",(batch,actor)).fetchall()
+    assert len(row)==1, (actor,batch)
+    row=row[0]
+    assert row["submitted"] and row["submitted"]<=row["placed"] and row["submitted"]<row["expires"]
+    normalized=cloud_identity._email(address)
+    assert normalized
+    _,lookup=org_email_invites._keys(db,cloud_vault._material(config.encryption))
+    tag=digest(lookup,normalized.encode(),"sha256")
+    prior=db.execute("SELECT ref FROM org_email_invites WHERE reference=%s",(row["reference"],)).fetchone()
+    if prior:
+        db.execute("UPDATE org_email_invites SET tag=%s,state='claimed' WHERE ref=%s",(tag,prior[0]))
+        db.execute("UPDATE org_email_deliveries SET state='sent' WHERE ref=%s AND stage='proof'",(prior[0],))
+    else:
+        ref=token_hex(16)
+        db.execute("""INSERT INTO org_email_invites(ref,batch,revision,reference,tag,address,masked,state,created,expires)
+            VALUES(%s,%s,1,%s,%s,''::bytea,'fixture','claimed',%s,%s)""",
+            (ref,batch,row["reference"],tag,row["submitted"]-1,row["expires"]))
+        db.execute("""INSERT INTO org_email_deliveries(id,ref,reference,stage,identity,public_key,serial,
+            checksum,sealed,created,expires,state,started)
+            VALUES(%s,%s,%s,'proof',%s,%s,%s,%s,''::bytea,%s,%s,'sent',%s)""",
+            (token_hex(16),ref,row["reference"],row["identity"],row["public_key"],row["serial"],
+             row["invite_hash"],row["submitted"]-1,row["expires"],row["submitted"]))
+    token=cloud_calendar.contacts(db,config=config).get(actor)
+    if expect:
+        assert token and token.startswith("guest:"), (actor,batch)
+    else:
+        assert token is None, (actor,batch)
+    return token
+
+
+def verified_invitation(db, service, invite):
+    from dataclasses import replace
+    return replace(invite,address=verified_guest(db,service,invite.actor,invite.address))
+
+
+def withdraw_guest(db, actor):
+    db.execute("""UPDATE org_email_invites SET state='revoked'
+        WHERE reference IN (SELECT reference FROM org_arrivals WHERE member=%s AND state='placed')""",(actor,))
+
+
 def preload_sdk():
     """After the offline workspace guard, outside timed readiness checks."""
     from importlib import import_module

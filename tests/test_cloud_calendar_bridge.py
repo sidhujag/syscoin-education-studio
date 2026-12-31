@@ -15,7 +15,7 @@ from studio.agent_arrival import public_key
 from tests.test_pg_invitation_check import CONFIG
 from studio import (cloud_calendar, cloud_calendar_bridge as bridge, cloud_invitation_reader as display,
                     cloud_meet, cloud_meet_host as host, cloud_meet_link, cloud_operator_live,
-                    org_attendance, org_invited, org_store as store)
+                    org_attendance, org_store as store)
 
 
 class CalendarBridge(TestCase):
@@ -39,8 +39,8 @@ class CalendarBridge(TestCase):
         self.assertTrue(f.agents["engineering"].voice(enabled=True, worker=True, meet=True,
                             approver=f.agents["coordinator"])["enabled"])
         with store.database(self.path, write=True) as db:
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
-                VALUES(%s,'email','agentmail','inbox','engineering@example.org',%s)""", (self.actor,f.now))
+            from tests.meet_fixtures import verified_guest
+            verified_guest(db,self.api,self.actor,"engineering@example.org")
 
         def stamp(offset):
             return dict(dateTime=datetime.fromtimestamp(f.now+offset, timezone.utc).isoformat())
@@ -125,9 +125,11 @@ class CalendarBridge(TestCase):
             self.assertTrue(org_attendance.request(db,self.actor,now,current["reference"],"join")["accepted"])
         return self.poll()
 
-    def offers(self):
+    def current_visits(self):
         with store.database(self.path) as db:
-            return org_invited.offers(db, self.actor, int(time.time()))
+            return list(db.execute("""SELECT ticket,binding,expires FROM org_attendance
+                WHERE actor=%s AND checked>0 AND expires>%s ORDER BY ticket""",
+                (self.actor,int(time.time()))))
 
     def tick(self):
         self.worker.calendar_reader.tick(self.worker)
@@ -155,23 +157,24 @@ class CalendarBridge(TestCase):
         for absent in ("request-", "fixture-", "https://", "@example.org"):
             self.assertNotIn(absent, saved)
 
-    def test_approved_meet_round_trip_and_reply_then_cancel(self):
+    def test_approved_meet_round_trip_and_cancel(self):
         self.watch()
         actual = self.accept_poll()
-        expected = cloud_calendar.invitations([self.event], self.f.config.owner,
-            {self.actor:"engineering@example.org"}, self.f.now)
+        with store.database(self.path) as db:
+            contacts=cloud_calendar.contacts(db,config=self.api.config)
+        expected = cloud_calendar.invitations([self.event],self.f.config.owner,contacts,self.f.now)
         self.assertEqual(actual, expected)
         self.assertEqual(actual[self.actor].organizer, "Morgan Lane")
-        self.assertEqual(set(json.loads(self.wire)), {"binding","calendar","checked","visits","replies"})
+        self.assertEqual(set(json.loads(self.wire)), {"binding","calendar","checked","visits"})
         self.assertEqual(self.reads[0]["maxResults"], ["101"])
-        first, = self.offers()
-        self.assertEqual(first["sender"], self.f.config.owner)
-        self.assertEqual(first["title"], self.event["summary"])
+        first, = self.current_visits()
+        self.assertEqual(first["ticket"],actual[self.actor].ticket)
+        self.assertEqual(first["binding"],actual[self.actor].binding)
         self.poll()
-        self.assertEqual(self.offers(), [first])
+        self.assertEqual(self.current_visits(), [first])
         self.page["items"] = [dict(self.event, status="cancelled")]
         self.assertEqual(self.poll(), {})
-        self.assertEqual(self.offers(), [])
+        self.assertEqual(self.current_visits(), [])
         self.assertEqual(self.actions, ["meet"]*4)
         self.assertIsNone(self.api.calendar_reader.session)
 
@@ -198,8 +201,6 @@ class CalendarBridge(TestCase):
                 self.assertEqual(current.ticket,ticket)
                 self.assertEqual(current.scheduled,original.end)
                 self.assertEqual(current.end,stamp+org_attendance.FRESH)
-                if stamp>=original.end:
-                    self.assertFalse(self.offers())
                 self.assertNotIn(ticket,self.wire)
                 self.assertNotIn("participant_user_uuid",self.wire)
                 with store.database(self.path) as db:
@@ -235,30 +236,29 @@ class CalendarBridge(TestCase):
     def test_client_rechecks_approval_after_calendar(self):
         self.watch()
         self.poll()
-        self.assertTrue(self.offers())
+        self.assertTrue(self.current_visits())
         self.after = lambda:self.select("disable")
         with self.assertRaises(PermissionError):
             self.poll()
-        self.assertEqual(self.offers(), [])
+        self.assertEqual(self.current_visits(), [])
 
-    def test_mailbox_rebound_before_delivery(self):
+    def test_guest_proof_rebound_before_delivery(self):
         self.watch()
         def replace_mailbox():
             with store.database(self.path, write=True) as db:
-                db.execute("UPDATE org_accounts SET handle='changed@example.org' WHERE member_id=%s", (self.actor,))
+                from tests.meet_fixtures import verified_guest
+                verified_guest(db,self.api,self.actor,"changed@example.org")
         self.after = replace_mailbox
         self.assertEqual(self.poll(), {})
-        self.assertEqual(self.offers(), [])
+        self.assertEqual(self.current_visits(), [])
 
     def test_wrong_release_binding_and_old_snapshot(self):
         calendar = self.watch()
         page = self.request("meet")
         for change in (dict(binding="wrong"), dict(calendar="wrong"), dict(checked=self.f.now-org_attendance.FRESH)):
             self.worker.calendar_reader.request = Mock(return_value={**page, **change})
-            replies = [object()]
             with self.assertRaises(PermissionError):
-                calendar.poll(int(time.time()), replies=replies)
-            self.assertEqual(replies, [])
+                calendar.poll(int(time.time()))
 
     def test_denied_read_and_interrupted_bridge_do_not_use_local_google(self):
         self.watch()
@@ -296,10 +296,10 @@ class CalendarBridge(TestCase):
         self.assertEqual(item.organizer, "")
         self.page["items"].append(dict(id=self.event["id"], status="cancelled"))
         self.assertEqual(self.poll(), {})
-        self.assertEqual(self.offers(), [])
+        self.assertEqual(self.current_visits(), [])
         self.page["items"] = [dict(self.event, attendeesOmitted=True)]
         self.assertEqual(self.poll(), {})
-        self.assertEqual(self.offers(), [])
+        self.assertEqual(self.current_visits(), [])
 
     def test_stopped_link_never_leaves_a_local_session(self):
         self.select()
@@ -325,18 +325,20 @@ class CalendarBridge(TestCase):
         self.assertEqual(self.actions, ["meet"])
         self.assertIsNone(self.worker.calendar_reader.session)
 
-    def test_future_invite_only_has_reply_until_mailbox_changes(self):
+    def test_future_invite_is_display_only_until_guest_proof_changes(self):
         self.watch()
         self.event["start"] = dict(dateTime=datetime.fromtimestamp(self.f.now+300, timezone.utc).isoformat())
         self.assertEqual(self.poll(), {})
-        self.assertEqual(len(self.offers()), 1)
+        self.assertEqual(self.current_visits(), [])
         self.assertNotIn("meet.google.com", self.wire)
-        def replace_inbox():
-            with store.database(self.path, write=True) as db:
-                db.execute("UPDATE org_accounts SET account_id='other' WHERE member_id=%s", (self.actor,))
-        self.after = replace_inbox
+        self.assertEqual(self.tick()["invitations"][0]["title"],self.event["summary"])
+        with store.database(self.path,write=True) as db:
+            from tests.meet_fixtures import verified_guest
+            verified_guest(db,self.api,self.actor,"replacement@example.org")
+        with store.database(self.path) as db:
+            self.assertEqual(self.worker.swarm.org_calendar(db,self.actor,int(time.time())),{"state":"unavailable"})
         self.assertEqual(self.poll(), {})
-        self.assertEqual(self.offers(), [])
+        self.assertEqual(self.current_visits(), [])
 
     def test_older_success_cannot_revive_overlapping_cancellation(self):
         self.watch()
@@ -347,6 +349,6 @@ class CalendarBridge(TestCase):
             self.assertEqual(self.poll(), {})
         self.after = newer_poll
         self.assertEqual(self.poll(), {})
-        self.assertEqual(self.offers(), [])
+        self.assertEqual(self.current_visits(), [])
         with store.database(self.path) as db:
             self.assertEqual(db.execute("SELECT checked FROM org_attendance").fetchone()[0], 0)

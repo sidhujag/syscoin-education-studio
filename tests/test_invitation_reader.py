@@ -185,7 +185,7 @@ class ReadOnly(TestCase):
         events = reader._Events([first, second, event(id="unrelated", attendees=[])])
         events.zone = "UTC"
         with patch.object(reader, "_local", wraps=reader._local) as local, patch.object(
-                reader.org_invited, "display_title", wraps=reader.org_invited.display_title) as title:
+                reader, "display_title", wraps=reader.display_title) as title:
             found = reader._matches(events, OWNER, roster, NOW, track=True)
         self.assertEqual((local.call_count, title.call_count), (2, 2))
         metadata = []
@@ -214,7 +214,7 @@ class ReadOnly(TestCase):
             events = reader._Events([dict(item, attendees=attendees)])
             events.zone = "UTC"
             with patch.object(reader, "_local", wraps=reader._local) as local, patch.object(
-                    reader.org_invited, "display_title", wraps=reader.org_invited.display_title) as title:
+                    reader, "display_title", wraps=reader.display_title) as title:
                 found = reader._matches(events, OWNER, roster, NOW, track=True)
             self.assertEqual((local.call_count, title.call_count), (1, calls))
             expected=dict(time_zone="UTC", local_start=reader._stamp(NOW), local_end=reader._stamp(NOW+3600))

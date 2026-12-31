@@ -106,13 +106,13 @@ class Stream(IsolatedAsyncioTestCase):
         self.marketing=f.members["marketing"]
         self.names={"coordinator":NAMES["coordinator"],self.engineer:NAMES["engineering"]}
         self.service=f.worker
-        self.invites=cloud_calendar.invitations([event(f.now)],OWNER,self.names,f.now)
-        self.invite=self.invites["coordinator"]
+        from tests.meet_fixtures import verified_guest
         with store.database(self.service.swarm.db_path,write=True) as db:
-            db.executemany("""INSERT INTO org_accounts
-                (member_id,channel,provider,account_id,handle,checked_at)
-                VALUES(%s,'email','agentmail',%s,%s,%s)""",
-                [(actor,actor,email,f.now) for actor,email in self.names.items()])
+            for actor,email in self.names.items():
+                verified_guest(db,self.service,actor,email)
+            contacts=cloud_calendar.contacts(db,config=self.service.config)
+        self.invites=cloud_calendar.invitations([event(f.now)],OWNER,contacts,f.now)
+        self.invite=self.invites["coordinator"]
         self.frames=[]
         self.errors=[]
         self.addCleanup(self.assertEqual,self.errors,[])
@@ -122,6 +122,7 @@ class Stream(IsolatedAsyncioTestCase):
         calendar=object.__new__(cloud_calendar.Calendar)
         calendar.workspace=service.swarm.db_path
         calendar.owner=OWNER
+        calendar.config=service.config
         calendar.session=Mock()
         reply=calendar.session.get.return_value
         reply.status_code=200
@@ -130,20 +131,19 @@ class Stream(IsolatedAsyncioTestCase):
             dict(email="ETHEL@EXAMPLE.INVALID",responseStatus="accepted"),
             dict(email="engineering@example.invalid",responseStatus="needsAction")])]}
         with store.database(calendar.workspace,write=True) as db:
-            db.execute("DELETE FROM org_accounts")
+            from tests.meet_fixtures import withdraw_guest
+            for actor in self.names:
+                withdraw_guest(db,actor)
         self.assertEqual(calendar.poll(now),{})
         with store.database(calendar.workspace,write=True) as db:
-            db.executemany("""INSERT INTO org_accounts
-                (member_id,channel,provider,account_id,handle,checked_at)
-                VALUES(%s,'email','agentmail',%s,%s,%s)""",[
-                     (self.marketing,"one","ethel@example.invalid",now),
-                     (self.engineer,"two","engineering@example.invalid",None)])
+            from tests.meet_fixtures import verified_guest
+            verified_guest(db,service,self.marketing,"ethel@example.invalid")
         self.assertEqual(set(calendar.poll(now+20)),{self.marketing})
         with store.database(calendar.workspace,write=True) as db:
-            db.execute("UPDATE org_accounts SET checked_at=%s",(now+30,))
+            verified_guest(db,service,self.engineer,"engineering@example.invalid")
         self.assertEqual(set(calendar.poll(now+40)),{self.engineer,self.marketing})
         with store.database(calendar.workspace,write=True) as db:
-            db.execute("UPDATE org_accounts SET issue='Invalid address' WHERE member_id=%s",(self.engineer,))
+            withdraw_guest(db,self.engineer)
             store.retire(db,now+50,store.member(db,self.marketing),"Role ended",False,owner=True)
         self.assertEqual(calendar.poll(now+60),{})
         self.assertEqual(calendar.session.get.call_count,4)
@@ -163,7 +163,8 @@ class Stream(IsolatedAsyncioTestCase):
 
     async def test_stale_address_prevents_attendee_and_late_reassignment_stops_voice(self):
         with store.database(self.service.swarm.db_path,write=True) as db:
-            db.execute("UPDATE org_accounts SET issue='Address unavailable' WHERE member_id=%s",(self.engineer,))
+            from tests.meet_fixtures import withdraw_guest
+            withdraw_guest(db,self.engineer)
         api=Mock()
         with self.assertRaises(store.Conflict):
             await cloud_meet.visit(self.service,api,cloud_meet.Lobby("ws://127.0.0.1:8164"),
@@ -175,7 +176,8 @@ class Stream(IsolatedAsyncioTestCase):
         cloud_voice.reserve(self.service,invite.actor,invite.ticket,room=invite.room,expiry=invite.end,invitation=invite)
         cloud_voice.preflight(self.service,invite.ticket,address=invite.address)
         with store.database(self.service.swarm.db_path,write=True) as db:
-            db.execute("UPDATE org_accounts SET handle='changed@example.invalid' WHERE member_id='coordinator'")
+            from tests.meet_fixtures import verified_guest
+            verified_guest(db,self.service,"coordinator","changed@example.invalid")
         with self.assertRaises(store.Conflict):
             cloud_voice.preflight(self.service,invite.ticket,address=invite.address,admitted=True)
 
@@ -227,7 +229,7 @@ class Stream(IsolatedAsyncioTestCase):
                 from tests.meet_fixtures import choose_join
                 choose_join(self.service,first)
                 changed=replace(first,end=now+edited)
-                def poll(_, *, replies):
+                def poll(_):
                     turn=calendar.poll.call_count
                     if turn==3:
                         clock.time.return_value=now+400

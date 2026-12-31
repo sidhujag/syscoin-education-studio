@@ -24,8 +24,8 @@ class Attendance(TestCase):
         self.service=f.service
         self.events={a:event(a,f.now) for a in (self.actor,self.peer)}
         with self.db(True) as db:
-            db.executemany("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
-               VALUES(%s,'email','agentmail',%s,%s,%s)""",[(a,a,i.address,f.now) for a,i in self.events.items()])
+            from tests.meet_fixtures import verified_invitation
+            self.events={a:verified_invitation(db,self.service,i) for a,i in self.events.items()}
         self.sync()
 
     def db(self, write=False):
@@ -73,7 +73,7 @@ class Attendance(TestCase):
         ticket=self.join()
         self.events[self.actor]=replace(self.events[self.actor],end=self.f.now+6)
         self.f.now+=4
-        cloud_meet._poll(self.service,SimpleNamespace(poll=lambda _, *, replies:self.events),None,self.f.now,set())
+        cloud_meet._poll(self.service,SimpleNamespace(poll=lambda _:self.events),None,self.f.now,set())
         self.f.now+=3
         lines=[dict(id="before",role="assistant",text="Goodbye.",**{"from":5800,"to":5999}),
                dict(id="after",role="assistant",text="Late.",**{"from":6000,"to":6080})]
@@ -102,8 +102,8 @@ class Attendance(TestCase):
         from studio import cloud_meet
         now=self.f.now
         before=self.sync()
-        def poll(stamp, *, replies):
-            cloud_meet._poll(self.service,SimpleNamespace(poll=lambda _, *, replies:{}),None,stamp,set())
+        def poll(stamp):
+            cloud_meet._poll(self.service,SimpleNamespace(poll=lambda _:{}),None,stamp,set())
             return before
         self.assertFalse(cloud_meet._poll(self.service,SimpleNamespace(poll=poll),None,now,set()))
         self.assertIsNone(self.view())
@@ -120,7 +120,7 @@ class Attendance(TestCase):
         cloud_meet._name(self.service,pending[self.peer])
         self.f.restart()
         self.f.now+=355
-        events=cloud_meet._poll(self.service,SimpleNamespace(poll=lambda _, *, replies:self.events),None,self.f.now,set())
+        events=cloud_meet._poll(self.service,SimpleNamespace(poll=lambda _:self.events),None,self.f.now,set())
         self.assertEqual(list(events),[self.actor])
         self.assertNotEqual(events[self.actor].ticket,pending[self.actor].ticket)
         with self.assertRaises(store.Conflict):
@@ -215,7 +215,10 @@ class Attendance(TestCase):
 
 
     def test_all_active_roles_have_the_same_choices_and_no_calendar_link(self):
-        self.events={a:event(a,self.f.now) for a, in self.f.rows("SELECT id FROM org_members WHERE active=1")}
+        with self.db() as db:
+            contacts=cloud_calendar.contacts(db,config=self.service.config)
+            self.events={a:replace(event(a,self.f.now),address=contacts[a])
+                         for a, in db.execute("SELECT id FROM org_members WHERE active=1")}
         self.sync()
         with self.db(True) as db:
             self.assertEqual(set(self.events),{self.actor,self.peer})

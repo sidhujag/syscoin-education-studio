@@ -81,9 +81,8 @@ class LiveScreen(IsolatedAsyncioTestCase):
         invite=cloud_calendar.Invitation("coordinator","demo","https://meet.google.com/abc-defg-hij",
                                          NOW-30,NOW+900,"aster@example.invalid")
         with store.database(path,write=True) as db:
-            db.execute("""INSERT INTO org_accounts
-                (member_id,channel,provider,account_id,handle,checked_at)
-                VALUES(%s,'email','agentmail','example',%s,%s)""",(invite.actor,invite.address,NOW))
+            from tests.meet_fixtures import verified_invitation
+            invite = verified_invitation(db,service,invite)
         api=Attendee()
         lobby=cloud_meet.Lobby("ws://"+HOST)
         sessions=asyncio.Queue()

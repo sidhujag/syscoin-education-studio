@@ -325,8 +325,8 @@ class CrossProvider(TestCase):
         service, actor = self.call.service, "coordinator"
         invite = meet_fixtures.event(actor, self.call.clock)
         with self.f.db() as db:
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
-                VALUES(%s,'email','agentmail',%s,%s,%s)""", (actor, actor, invite.address, self.call.clock))
+            from tests.meet_fixtures import verified_invitation
+            invite = verified_invitation(db,service,invite)
         from tests.meet_fixtures import choose_join
         choose_join(service, invite)
         cloud_voice.reserve(service, actor, invite.ticket, room=invite.room, expiry=invite.end, invitation=invite)

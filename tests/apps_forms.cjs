@@ -1510,3 +1510,49 @@ for(const [role,width] of [["owner",1180],["participant",320]])test("Provider vi
  assert.deepEqual(log("call"),[]);await button(p,"Go back").click();await frame.getByText("Cancelled").waitFor();
  assert.deepEqual(log("call"),[]);assert.deepEqual(log("share"),[]);
 });
+
+// Returning before a hidden provider request settles keeps the already
+// mounted receipt and its exact exit control. A refusal retires that request
+// by the existing explicit refusal path, never an unrelated newer focus.
+for(const [role,width] of [["owner",1320],["participant",320]])for(const outcome of ["accepted","lost","refused"])for(const focus of ["Back","newer Close"])
+test("Hidden provider receipt settlement preserves "+focus+" "+role+" "+outcome,async t=>{
+ const {p,frame,log,start,state}=await interactive(t,role,width,true);
+ await start();await frame.locator("#ask").click();
+ let release;
+ state.wait="call";state.gate=new Promise(ok=>{release=ok;});t.after(release);
+ if(outcome==="lost")state.drop="call";
+ if(outcome==="refused"){state.fail="call";state.status=400;}
+ const outgoing=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON()?.action==="call");
+ const approve=button(p,"Run privately");await approve.waitFor();assert.ok(await approve.isEnabled());
+ await approve.click();const call=await outgoing,original=call.postDataJSON();
+ await visibility(p,true);await visibility(p,false);
+ const receipt=button(p,"Check receipt"),back=button(p,"Back to Studio"),close=button(p,"Close Apps");
+ await receipt.waitFor();assert.ok(await receipt.isDisabled());
+ const backNode=await back.elementHandle(),checkNode=await receipt.elementHandle();
+ const target=focus==="Back"?back:close,targetNode=await target.elementHandle();
+ await target.focus();assert.ok(await targetNode.evaluate(el=>el===document.activeElement));
+ assert.deepEqual(log("receipt"),[]);assert.deepEqual(log("share"),[]);
+ const settled=p.waitForEvent(outcome==="lost"?"requestfailed":"requestfinished",r=>r===call);
+ release();await settled;
+ if(outcome==="refused"){
+   await p.getByText(/Request declined/).waitFor();
+   assert.equal(await receipt.count(),0);
+   if(focus==="Back")assert.ok(await back.evaluate(el=>el===document.activeElement));
+   else assert.deepEqual(await targetNode.evaluate(el=>[el.isConnected,el===document.activeElement]),[true,true]);
+ }else{
+   await p.getByText("Check the receipt to see whether this request finished. This won’t run it again.",{exact:true}).waitFor();
+   await p.waitForSelector("[data-provider-receipt]:not(:disabled)");
+   assert.deepEqual(await targetNode.evaluate(el=>[el.isConnected,el===document.activeElement]),[true,true]);
+   if(focus==="Back"){
+     assert.ok(await backNode.evaluate(el=>el.isConnected));
+     assert.ok(await checkNode.evaluate(el=>el.isConnected&&!el.disabled));
+   }
+ }
+ assert.equal(log("call").length,1);assert.equal(log("view").length,1);
+ assert.deepEqual(log("receipt"),[]);assert.deepEqual(log("share"),[]);
+ if(outcome!=="refused"){
+   await receipt.click();await p.locator(".ap-answer").waitFor();
+   assert.deepEqual(log("receipt").map(r=>r.request_id),[original.request_id]);
+   assert.equal(log("call").length,1);assert.equal(log("view").length,1);assert.deepEqual(log("share"),[]);
+ }
+});

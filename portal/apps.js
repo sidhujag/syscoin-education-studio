@@ -3196,7 +3196,8 @@ export function createApps(host){
       if(live(token)&&!record.pending&&!record.refusal)showReceipt(v.provider,record.request_id,null,true);
     },"ap-primary");
     open.dataset.providerReceipt="";
-    const note=status("Check the receipt to see whether this request finished. This won’t run it again.");
+    const receiptCopy="Check the receipt to see whether this request finished. This won’t run it again.";
+    const note=status(receiptCopy);
     note.classList.add("ap-provider-recovery");
     replaceContent(div("identity",logo(v.provider.name),div("copy",node("strong","",appSource(v.provider)),
       hint(v.tool.title||label(v.tool.name)))),heading("Private request"),note);
@@ -3206,8 +3207,9 @@ export function createApps(host){
       progressInStatus(note,"Submitting…","Still waiting. Your request won’t be sent again.");
       record.resume=()=>{
         if(!live(token)||!bar.contains(open))return;
-        open.remove();
-        providerReceipt(v);
+        if(record.refusal){providerReceipt(v);return;}
+        note.textContent=receiptCopy;
+        open.disabled=false;
       };
     }
   }

@@ -66736,28 +66736,43 @@ test("Workspace and Resources · actual visible Tab retry origin "+width+" "+dir
 for(const width of [320,1180])for(const mode of ["same closed","new sole"])
 test("Community active project · manual read preserves exact disclosure "+width+" "+mode,async t=>{
  const {p,open,user,handlers,posts,reads}=await portal(t,{role:"viewer",width});user.community=true;
- const project=id=>({id,label:"Active feedback "+id,brief:"Review ordinary workflow feedback.",kind:"general",start:now-100,initial_end:now+604800,end:now+1209600,
-   members:[{id:id==="first"?9:10,revision:1,state:"active",credit:"",first_action:now-51,returned:null,posts:[]}],evidence:[]});
- let current=project("first");handlers.community=()=>({owner:false,can_invite:false,now,projects:[current]});
+ const first="11111111111141118111111111111111",second="22222222222242228222222222222222";
+ const question={id:31,kind:"question",body:"Which screen should I check first?",source:"",state:"pending",reply:"",ticket:27,created:now-51};
+ const answer="Start with the project list.";
+ const project=(id,start,member)=>({id,label:"Active feedback",brief:"Review ordinary workflow feedback.",kind:"general",
+   start,initial_end:start+604800,end:start+1209600,members:[{state:"active",credit:"",returned:null,...member}]});
+ const member={id:9,revision:3,first_action:question.created,posts:[question]};
+ let readAt=now,current=project(first,now-100,member);
+ handlers.community=()=>({owner:false,can_invite:false,now:readAt,projects:[current]});
  await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
- const panel=p.locator("#community-panel"),summary=panel.locator('[data-project="first"] > summary'),refresh=panel.getByRole("button",{name:"Refresh projects",exact:true});
+ const panel=p.locator("#community-panel"),summary=panel.locator('[data-project="'+first+'"] > summary'),refresh=panel.getByRole("button",{name:"Refresh projects",exact:true});
  const field=panel.locator('[data-key="post-9"] [name="body"]');
  assert.ok(await summary.evaluate(el=>el.parentElement.open));
  await field.fill("Keep local feedback draft");
  await summary.press("Enter");assert.ok(await summary.evaluate(el=>!el.parentElement.open));
- if(mode==="new sole")current=project("second");
- else current.brief="Review revised ordinary workflow feedback.";
+ if(mode==="new sole"){
+   // The first invitation was withdrawn and the reader joined a different project.
+   readAt=now+2;
+   current=project(second,now+1,{id:10,revision:2,first_action:null,posts:[]});
+ }else{
+   readAt=now+1;
+   current=project(first,current.start,{...member,revision:4,posts:[{...question,state:"replied",reply:answer}]});
+ }
  const count=reads.filter(op=>op==="community").length;
  const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="community");
  await refresh.press("Enter");await (await response).finished();
  await p.waitForFunction(()=>!document.querySelector("#community-panel").inert&&document.activeElement===document.querySelector("[data-community-refresh]"));
  const opened=await panel.locator(":scope > [data-project][open]").evaluateAll(rows=>rows.map(row=>row.dataset.project));
  console.log("PASS138_MANUAL_ACTIVE",JSON.stringify({width,mode,opened}));
- assert.deepEqual(opened,mode==="new sole"?["second"]:[]);
+ assert.deepEqual(opened,mode==="new sole"?[second]:[]);
  if(mode==="same closed"){
   assert.equal(await field.inputValue(),"Keep local feedback draft");
   await summary.press("Enter");assert.ok(await panel.getByText(current.brief,{exact:true}).isVisible());
+  assert.ok(await panel.getByText(answer,{exact:true}).isVisible());
   assert.equal(await field.inputValue(),"Keep local feedback draft");
+ }else{
+   assert.equal(await panel.locator('[data-key="post-10"] [name="body"]').inputValue(),"");
+   assert.equal(await field.count(),0);
  }
  assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
 });

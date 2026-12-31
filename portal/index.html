@@ -296,7 +296,8 @@
 <input id="inbox-token" type="file" accept=".token">
 </div>
 <label for="compute-key">Provider API key</label>
-<input id="compute-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+<input id="compute-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" required aria-describedby="compute-key-hint">
+<small id="compute-key-hint" aria-live="polite"></small>
 <div class="buttons"><button id="compute-save" type="submit">Save key</button>
 <button id="compute-check" type="button" hidden>Check access</button>
 <button id="compute-show" type="button" hidden>Reveal for 15s</button>

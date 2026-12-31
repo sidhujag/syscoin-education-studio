@@ -69356,3 +69356,58 @@ test("Knowledge · system colors keep the current command clear of its content "
  await trigger.press("Enter");await p.waitForSelector("#knowledge",{state:"hidden"});
  assert.equal(await trigger.getAttribute("aria-expanded"),"false");assert.deepEqual(posts,[]);
 });
+for(const width of [320,1180])test("Work linked historical discussion exact detail provenance at "+width,async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,width),base=handlers.worklog,conversation=handlers.conversation;
+ const room=conversation("group:7").group,original=conversation("group:7").items[0];
+ const old={...original,id:44,thread:"group:7",member_id:"owner",body:"Fictional earlier statement",title:"Fictional record",superseded:true};
+ const current={...original,id:45,thread:"group:8",member_id:"owner",body:"Fictional current statement",title:"Fictional record"};
+ const links=[old,current],requests=[];
+ handlers.worklog=(...args)=>{const page=base(...args);return page.card?{...page,links:{items:links}}:page;};
+ handlers.conversation=(thread,...args)=>{
+   const source=links.find(x=>x.thread===thread);
+   if(!source)return conversation(thread,...args);
+   requests.push(thread);return {thread,group:{...room,id:Number(thread.split(":")[1]),title:source.title},items:[source]};
+ };
+ await open();await p.click("#workspace-work");const root=p.locator("#directory-work"),card=root.locator(".task-card");
+ await card.waitFor();await card.press("Enter");
+ const controls=source=>root.locator('.task-conversation[data-source="'+source.thread+':'+source.id+'"]');
+ const cue="Amended · historical discussion",oldRow=controls(old),newRow=controls(current);
+ await oldRow.waitFor();assert.match(await oldRow.innerText(),/Amended · historical discussion/);
+ assert.doesNotMatch(await newRow.innerText(),/Amended/);
+ const observed=[];
+ const action=root.locator(".task-open"),target=root.locator(".task-target");
+ async function sample(source,stage){
+   await target.scrollIntoViewIfNeeded();
+   const state=await target.evaluate((e,body)=>{
+     const marker=[...e.querySelectorAll("small")].find(n=>n.innerText==="Amended · historical discussion"),glyphs=[];
+     if(marker){
+       const n=marker.firstChild;
+       for(let i=0;i<n.length;i++){
+         if(/\s/.test(n.data[i]))continue;const q=document.createRange();q.setStart(n,i);q.setEnd(n,i+1);
+         const r=q.getBoundingClientRect();glyphs.push(r.width>0&&r.height>0&&marker.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+       }
+     }
+     return {text:e.innerText,body:e.querySelector(".task-copy").innerText,marked:!!marker,glyphs:glyphs.filter(Boolean).length,total:glyphs.length};
+   },source.body);
+   observed.push({stage,...state,key:await action.getAttribute("data-work-control"),marker:await root.locator(".task-kicker").textContent(),
+     focus:await action.evaluate(e=>e===document.activeElement)});
+ }
+ await oldRow.press("Enter");await target.waitFor();await action.focus();await sample(old,"historical");
+ await root.locator(".task-back").press("Enter");await oldRow.waitFor();assert.ok(await oldRow.evaluate(e=>e===document.activeElement));
+ await newRow.press("Enter");await target.waitFor();await action.focus();await sample(current,"current");
+ // A subsequent passive read sees the exact same source become historical;
+ // the authored body and exact message ID are unchanged.
+ current.superseded_by=46;
+ const fresh=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="conversation");
+ await p.clock.fastForward(17000);await (await fresh).finished();
+ await p.waitForSelector("#directory-work:not([aria-busy])");
+ await sample(current,"newly historical");
+ await root.locator(".task-back").press("Enter");await newRow.waitFor();assert.ok(await newRow.evaluate(e=>e===document.activeElement));
+ assert.match(await newRow.innerText(),/Amended · historical discussion/);
+ console.log("WORK_LINKED_HISTORICAL",JSON.stringify({width,observed,requests}));
+ assert.deepEqual(observed.map(x=>x.marked),[true,false,true]);
+ assert.deepEqual(observed.map(x=>x.body),[old.body,current.body,current.body]);
+ assert.deepEqual(observed.map(x=>x.marker),["Linked message #44","Linked message #45","Linked message #45"]);
+ assert.ok(observed.every(x=>x.focus&&x.key.endsWith(":"+x.marker.split("#")[1])&&x.glyphs===x.total));
+ assert.deepEqual(requests,[old.thread,current.thread,current.thread]);assert.deepEqual(posts,[]);
+});

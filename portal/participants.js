@@ -1233,7 +1233,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const write=composer(entry);
     entry.watch=fields=>{
       write.watch(fields);fields.set(note,fitPendingFeed);
-      fields.set(feed,()=>distinguishPreviewPosts(feed.children));
+      fields.set(feed,()=>distinguishPreviewPosts(feed.children,feed));
     };
     let snapshot,appRevision,retryEarlier=false,headerVersion,position,serial=0,items=[],before,loading,people={},labels,displayFormat,displayPortraits,drawn=new Map(),memberScope;
     feed.tabIndex=0;feed.setAttribute("aria-label",thread?"Thread messages":"Channel messages");
@@ -1500,7 +1500,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       for(const {row,author} of drawn.values())
         if(author)paintPortrait(row.firstChild,portrait(author,entry.room));
     }
-    function distinguishPreviewPosts(rows){
+    function distinguishPreviewPosts(rows,reader){
       const groups=new Map(),updates=[];
       const captionPart=el=>visibleName(el.dataset.previewCaption??el.textContent);
       for(const row of rows){
@@ -1531,12 +1531,15 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           ids.add(row.source);row.ids=ids;updates.push(row);
         }
       }
+      // A new reference can wrap above the reader after the pane resize.
+      const restore=reader&&updates.some(({prior,ids})=>!!prior!==(ids.size>1))?rememberPosition(reader):null;
       for(const {source,meta,kind,prior,preview,ids} of updates){
         if(ids.size<2){prior?.remove();continue;}
         const label=(preview?"":"Thread · ")+"Message #"+source;
         if(prior){if(prior.textContent!==label)prior.textContent=label;continue;}
         const marker=node("small","ph-kind "+kind,label);marker.dir="ltr";meta.append(marker);
       }
+      restore?.();
     }
     function drawRows(shortTime,page){
       const rows=thread||items.length?[write.skip]:[],next=new Map();

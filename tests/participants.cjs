@@ -9074,3 +9074,53 @@ test("Participant thread · revisiting an open root by keyboard remembers the la
     .map(c=>new URLSearchParams(c.query).get("root")).filter(Boolean)),["43"]);
   await noParticipantWrites(p);
 });
+
+test("Participant thread · wrapping quote references preserve the channel reading position",async t=>{
+  const p=await mount(t,1040,"UTC",{mouse:true}),main=p.locator(".ph-main"),side=p.locator(".ph-side");
+  await p.evaluate(async()=>{
+    fixture.info.members.find(m=>m.id==="kai").name="María Fernanda García de la Cruz";
+    for(let id=43;id<55;id++)fixture.add(1,id,"ana","Please confirm the revised delivery schedule for the regional meeting in hall "+id);
+    for(let id=43;id<55;id++){
+      fixture.add(1,id+12,"kai","Confirmed.",id);
+      fixture.messages[1].at(-1).created_at=1800000060;
+    }
+    fixture.info.channels[0].updated_at++;await home.refresh();
+  });
+  const row=main.locator('article[data-message="59"]'),quote=row.locator("button.ph-quote");
+  const markers=main.locator(".ph-quote-source"),back=button(side,"Back");
+  const position=()=>row.evaluate(el=>el.getBoundingClientRect().top-el.closest(".ph-feed").getBoundingClientRect().top);
+  await quote.focus();
+  // Start partway through the reply, with earlier replies above it and room below.
+  await row.evaluate(el=>{
+    const feed=el.closest(".ph-feed");
+    feed.scrollTop+=el.getBoundingClientRect().top-feed.getBoundingClientRect().top+8;
+  });
+  const before=await position();
+  assert.ok(before<0&&before>-10);
+  assert.ok(await quote.evaluate(el=>el===document.activeElement&&el.scrollWidth<=el.clientWidth));
+  assert.equal(await markers.count(),0);
+  await p.keyboard.press("Enter");
+  await side.locator('.ph-original[data-message="47"]').waitFor();
+  await row.locator(".ph-quote-source").waitFor();
+  assert.ok(await back.evaluate(el=>el===document.activeElement));
+  assert.ok(await quote.evaluate(el=>el.scrollWidth>el.clientWidth));
+  assert.ok(await main.locator('article[data-message="58"] .ph-quote-source').evaluate(el=>
+    el.getBoundingClientRect().top>=el.parentElement.querySelector("time").getBoundingClientRect().bottom));
+  const narrow=await position();
+  assert.ok(Math.abs(narrow-before)<=1,JSON.stringify({before,narrow}));
+
+  // A passive thread read finishing after Back must leave the returned action alone.
+  await p.evaluate(()=>{
+    fixture.wait=fixture.waitForThread=true;fixture.info.channels[0].updated_at++;
+    fixture.pending=home.refresh();
+  });
+  await p.waitForFunction(()=>!!fixture.release);
+  await back.press("Enter");
+  await markers.first().waitFor({state:"detached"});
+  await p.evaluate(async()=>{fixture.release();await fixture.pending;});
+  assert.ok(await side.isHidden());
+  assert.ok(await quote.evaluate(el=>el===document.activeElement&&el.scrollWidth<=el.clientWidth));
+  const after=await position();
+  assert.ok(Math.abs(after-before)<=1,JSON.stringify({before,after}));
+  await noParticipantWrites(p);
+});

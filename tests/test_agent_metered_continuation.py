@@ -274,8 +274,9 @@ class MeteredContinuation(TestCase):
         self.assertEqual(self.step(goal,"services")["state"],"ready")
         self.assertEqual(self.step(goal)["state"],"ready")
         def answer(route,prompt,**kw):
-            methods=json.loads(prompt)["methods"].values()
-            self.assertCountEqual([method["name"] for method in methods],["attend","my_visit"])
+            # Other actions can still be available under the original grant.
+            names={method["name"] for method in json.loads(prompt)["methods"].values()}
+            self.assertTrue(names.isdisjoint({"preview_service","call_service"}),names)
             return json.dumps(dict(action="answer",text="Outside the approved price.",next="keep")),(30,8)
         self.model.side_effect=answer
         self.assertEqual(self.step(goal)["state"],"completed")

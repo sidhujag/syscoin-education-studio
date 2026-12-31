@@ -329,7 +329,10 @@ class CallMemory(IsolatedAsyncioTestCase):
              patch("studio.agent_arrival.https",return_value=self.f.f.send):
             await disabled.refresh_context()
             if video:
-                self.assertEqual(live.private_input_context("",set())[0],"")
+                context,_,admit=live.private_input_context("",set())
+                self.assertEqual(context,"")
+                self.assertEqual(admit(),(held.self_status(),set()))
+                self.assertNotIn(text,held.self_status())
             else:
                 live.send.assert_awaited_once()
                 packet,=live.send.await_args.args
@@ -455,14 +458,19 @@ class CallMemory(IsolatedAsyncioTestCase):
             complete=dict(partial,type=agent_call_memory.INPUT_COMPLETE,
                           delta=partial["delta"]+" now completed.")
             prior.remember_captions(sid,[complete],admitted=True)
-            self.assertEqual(live.private_input_context("",set())[0],current.self_status())
+            _,_,admit=live.private_input_context("",set())
+            self.assertEqual(admit(),(current.self_status(),set()))
             await relay.refresh_context()
             self.assertIn(complete["delta"],live.private_input_context("",set())[0])
             self.assertIn(item["id"],live.private_input_context("",set())[0])
+            # Withdraw between selecting the passage and actual model input.
+            _,_,pending=live.private_input_context("",set())
             self.agent.consume_observations([item["id"]],retain=False)
-            self.assertEqual(live.private_input_context("",set())[0],current.self_status())
+            self.assertEqual(pending(),(current.self_status(),set()))
             await relay.refresh_context()
-            self.assertEqual(live.private_input_context("",set())[0],current.self_status())
+            context,_,admit=live.private_input_context("",set())
+            self.assertEqual(context,"")
+            self.assertEqual(admit(),(current.self_status(),set()))
         live.send.assert_not_awaited()
         current.settle({"seconds":1},final=True)
         current.end_observer(current_sid,closed=True)

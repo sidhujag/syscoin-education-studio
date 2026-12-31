@@ -1,6 +1,4 @@
-"""Shared onboarding health and placement-bound reply contacts."""
-
-from . import org_roster, org_readers
+"""Shared onboarding health."""
 
 
 _STATES={"checked","unavailable","unconfigured","unknown","waiting","identity","denied","limited",
@@ -28,23 +26,3 @@ def service_status(service,db,now):
     elif not seen<=now<seen+90:
         state="stale"
     return {"calendar":_health(state),"meet":_health(meet or "unknown")}
-
-
-def _installed(db):
-    return db.table_exists("org_arrivals")
-
-
-def _placement(db,member):
-    if _installed(db):
-        return db.execute("""SELECT max(id) FROM org_arrivals WHERE member=%s AND state='placed'
-                           HAVING count(*)=1""",(member,)).fetchone()
-
-
-def reply_contact(db,who,incoming):
-    """A placed colleague can answer a coordinator handoff, without a new standing contact."""
-    if who["rank"]=="coordinator" or org_readers.reading(who):
-        return False
-    if not any(m.get("kind")=="handoff" and m.get("sender")==org_roster.coordinator(db)
-               and m.get("body") and not m.get("held_event") for m in incoming):
-        return False
-    return bool(_placement(db,who["id"]))

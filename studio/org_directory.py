@@ -45,11 +45,32 @@ def overview(db):
             "teams":[r["name"]+" · "+r["role"] for r in rows if r["name"]]}
 
 
+def _contacts(db, who):
+    """Return current reporting relationships without reading private activity."""
+    fields = "id,name,role,sector,rank"
+    contacts = {}
+    head_id = org_roster.coordinator(db)
+    parent = who["parent_id"]
+    if parent:
+        row = db.execute(f"SELECT {fields} FROM org_members WHERE active=1 AND id=%s", (parent,)).fetchone()
+        if row:
+            contacts[parent] = dict(row, relation="manager")
+    if who["rank"] != "staff":
+        for r in db.execute(f"SELECT {fields} FROM org_members WHERE active=1 AND parent_id=%s AND sector!='studio'", (head_id,)):
+            if r["id"] not in (parent, who["id"]):
+                contacts[r["id"]] = dict(r,relation="sector lead")
+        for r in db.execute("""SELECT m.id,m.name,m.role,m.sector,m.rank,m.region
+                 FROM org_members m WHERE m.parent_id=%s AND m.active=1""",
+                 (who["id"],)):
+            contacts[r["id"]] = dict(r,relation="direct report")
+    return contacts
+
+
 def orient(db,who,person,*,private):
-    """Same organizational facts when no work turn and contact packet are available."""
-    from . import org_brain, org_role_briefs
+    """Describe the current reporting relationships for a call."""
+    from . import org_role_briefs
     person.update(position(db,who["id"]))
-    person["contacts"]=[r["name"] for r in org_brain._contacts(db,who).values()]
+    person["contacts"]=[r["name"] for r in _contacts(db,who).values()]
     if not private:
         person["organization"]=overview(db)
     if private and not org_readers.reading(who):

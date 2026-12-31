@@ -11,7 +11,15 @@ import json
 from studio import org_roster as roster
 from studio import org_chat
 from studio.org_store import settings
-from studio.org_brain import _object, _choice, _contacts
+from studio.org_directory import _contacts
+
+
+def _object(**props):
+    return {"type":"object", "properties":props, "required":list(props), "additionalProperties":False}
+
+
+def _choice(*values):
+    return {"type":"string", "enum":list(values)}
 
 
 def _perspective_schema():
@@ -50,11 +58,33 @@ def schema(manager, reads):
     return spec
 
 
+def group_choices(context, spec):
+    """Expose only choices relevant to the current packet."""
+    chats = context.get("group_chats", ())
+    reviews = context.get("group_review", ())
+    votes = [c["id"] for c in chats if c.get("status", {}).get("can_agree")]
+    archives = [c["id"] for c in chats if c.get("status", {}).get("can_archive")]
+    archives.extend(r["group_id"] for r in reviews if r["action"] == "archive_group")
+    checks = [r for r in reviews if r["action"] == "check_group"]
+    options = []
+    if votes:
+        options.append(_object(action=_choice("conclude_group"), group_id={"type":"integer","enum":votes}))
+    if archives:
+        options.append(_object(action=_choice("archive_group"), group_id={"type":"integer","enum":sorted(set(archives))}))
+    if checks:
+        options.append(_object(action=_choice("check_group"),
+            group_id={"type":"integer","enum":sorted({r["group_id"] for r in checks})},
+            member_id=_choice(*sorted({r["member_id"] for r in checks}))))
+    if options:
+        messages = spec["properties"]["messages"]
+        items = messages["items"]
+        messages["items"] = {"anyOf":[*items.get("anyOf",[items]), *options]}
+
+
 def _group_replies(db, who, context, spec, *, now=None, reader=False, media=None, include_history=True):
     """Extend the role's private message choices only for groups included in this turn."""
     org_chat.prepare(db,who,context,now=now,reader=reader,media=media,include_history=include_history)
-    from studio import org_groups
-    org_groups.guidance(context,spec,_object,_choice)
+    group_choices(context,spec)
     if not context.get("group_chats"):
         return
     messages = spec["properties"]["messages"]
@@ -111,7 +141,7 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
     # keep their place until this member returns to ordinary work.
     incoming, attachments, projects = historical_delivery.packet(
         db, who["id"], now=now, media=media, reading=who["reading_project"] or None)
-    contacts = _contacts(db, who, incoming)
+    contacts = _contacts(db, who)
     reads = {}
     context = {
         "at":datetime.fromtimestamp(now,timezone.utc).isoformat(), "purpose":ctl["goal"],

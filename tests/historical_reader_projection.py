@@ -84,7 +84,7 @@ def _prototypes(work, actor, attached, invitations):
 
 def prepare(context, schema):
     """Replace the default staff context and instructions before any inference."""
-    from studio.org_brain import _choice, _object
+    from tests.historical_brain_fixture import _choice, _object
 
     person = context["you"]
     you = {"id": person["id"]}

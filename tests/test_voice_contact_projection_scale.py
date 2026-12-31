@@ -6,7 +6,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import (agent_arrival, agent_messages, cloud_voice, org_appearance,
-                    org_brain, org_directory, org_roster, org_spoken,
+                    org_directory, org_roster, org_spoken,
                     org_store as store, org_voice_access)
 from tests.borrowed_fixture import setup_fixture
 from tests import test_peer_tasks
@@ -111,7 +111,7 @@ class ContactOrientation(TestCase):
         for private in (False,True):
             with store.database(self.p.path) as db:
                 who = store.member(db,self.actor)
-                contacts = org_brain._contacts(db,who)
+                contacts = org_directory._contacts(db,who)
                 self.assertEqual(contacts[self.report]["relation"],"direct report")
                 self.assertTrue({"pending","signal","artifacts","turns","coached_at","last_at"}
                                 .isdisjoint(contacts[self.report]))

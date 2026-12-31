@@ -1,9 +1,9 @@
-"""Current onboarding health and placement-bound private reply contact."""
+"""Current onboarding health and reporting relationships."""
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import MagicMock
 
-from studio import org_roster, org_setup, org_store as store
+from studio import org_directory, org_roster, org_setup, org_store as store
 from tests.historical_workspace_fixture import History
 
 
@@ -50,21 +50,22 @@ class Onboarding(TestCase):
                        VALUES(%s,'invite',%s,'placed',%s,%s,%s,%s,'private qualifications','private introduction',%s)""",
                        ("ref-"+key,self.now+60,key,self.now,self.now,"identity-"+key,sponsor))
 
-    def test_placed_colleague_can_reply_to_current_coordinator_only(self):
-        def permits(body="Welcome.",kind="handoff",held=False,sender=None):
+    def test_placement_and_coordinator_handoff_do_not_change_reporting_relationships(self):
+        def orientation():
             with store.database(self.path) as db:
-                who=store.member(db,"rpc")
-                head=org_roster.coordinator(db)
-                incoming=[dict(sender=head if sender is None else sender,kind=kind,
-                               body=body,held_event=held)]
-                return org_setup.reply_contact(db,who,incoming)
+                person={}
+                org_directory.orient(db,store.member(db,"rpc"),person,private=False)
+                return person
 
-        self.assertFalse(permits())
+        before=orientation()
+        with store.database(self.path) as db:
+            manager=store.member(db,"engineering-team")
+            head=org_roster.coordinator(db)
+        self.assertEqual(before["contacts"],[manager["name"]])
         self.place()
-        self.assertTrue(permits())
-        for change in (dict(body=""),dict(kind="message"),dict(held=True),dict(sender="auxpow")):
-            with self.subTest(change=change):
-                self.assertFalse(permits(**change))
+        with store.database(self.path,write=True) as db:
+            store.event(db,self.now,head,"handoff","Welcome","Welcome.",peer="rpc",notify=True)
+        self.assertEqual(orientation(),before)
         with store.database(self.path,write=True) as db:
             db.execute("UPDATE org_arrivals SET state='withdrawn' WHERE member='rpc'")
-        self.assertFalse(permits())
+        self.assertEqual(orientation(),before)

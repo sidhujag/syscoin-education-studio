@@ -383,30 +383,3 @@ def dispatch(db, now, who, mail, context):
                 _record(db, now, g, actor, "checked", target, g["pending"][target]["event"])
                 return
     raise store.Conflict("Check the latest group, replies and reporting line before acting.")
-
-
-def guidance(context, spec, make_object, choice):
-    """Expose only choices relevant to the current packet."""
-    chats = context.get("group_chats", ())
-    reviews = context.get("group_review", ())
-    votes = [c["id"] for c in chats if c.get("status", {}).get("can_agree")]
-    archives = [c["id"] for c in chats if c.get("status", {}).get("can_archive")]
-    archives.extend(r["group_id"] for r in reviews if r["action"] == "archive_group")
-    checks = [r for r in reviews if r["action"] == "check_group"]
-    options, guide = [], []
-    if votes:
-        options.append(make_object(action=choice("conclude_group"), group_id={"type":"integer","enum":votes}))
-        guide.append("Use conclude_group in messages to vote only if business is finished. Silence is not agreement.")
-    if archives:
-        options.append(make_object(action=choice("archive_group"), group_id={"type":"integer","enum":sorted(set(archives))}))
-        guide.append("You may archive_group after agreement or everyone's departure. A new post reopens it.")
-    if checks:
-        options.append(make_object(action=choice("check_group"),
-            group_id={"type":"integer","enum":sorted({r["group_id"] for r in checks})},
-            member_id=choice(*sorted({r["member_id"] for r in checks}))))
-        guide.append("Review stale replies in group_review. If useful, check_group with that group_id and member_id asks for an update there once. Don't assume fault or start another group.")
-    if options:
-        messages = spec["properties"]["messages"]
-        items = messages["items"]
-        messages["items"] = {"anyOf":[*items.get("anyOf",[items]), *options]}
-    return "".join("\n"+line for line in guide)

@@ -1,4 +1,4 @@
-import { $, node, waitTime, showProgress, button, facts, elementPlacement, followFocus, restoreRetiredLauncher, memberLookup, watchReaderScroll, watchFocusedReader, localTimestamp as date, trimUnicodeWhitespace, identitySuffixes } from "./ui.js";
+import { $, node, waitTime, showProgress, button, facts, elementPlacement, restoreRetiredLauncher, memberLookup, watchReaderScroll, watchFocusedReader, localTimestamp as date, trimUnicodeWhitespace, identitySuffixes } from "./ui.js";
 
 export const operations={
   draft_pr:"Open a draft pull request",social_read:"Read social activity",publish:"Publish a post",
@@ -87,14 +87,14 @@ function confirmation(area,name,title){
   box.name=name;box.type="checkbox";wrap.append(box,title);area.append(wrap);
   return box;
 }
-const timedEditors=new WeakMap();
+const editors=new WeakMap();
 function editor(title,save,commit,build,period){
   const box=detail(title),form=node("form"),area=node("fieldset"),submit=node("button","primary",save);
   form.autocomplete="off";
-  const collect=build(area,submit);
+  const collect=build(area,submit),state={period,submit,valid,checking:false};
   function valid(parked=false){
     const request=collect(parked===true);
-    submit.disabled=!request;
+    submit.disabled=state.checking||!request;
     return request;
   }
   form.oninput=form.onchange=valid;
@@ -115,7 +115,7 @@ function editor(title,save,commit,build,period){
     const request=valid();
     if(request)commit(request[0],request[1],request[2],form);
   };
-  if(period)timedEditors.set(form,{start:period.start,end:period.end,submit,valid});
+  editors.set(form,state);
   area.append(submit);form.append(area);box.append(form);valid();
   return box;
 }
@@ -897,12 +897,12 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
   toolbar.append(asOf,refresh);box.append(toolbar,auth,body,pages,message,actions);
   let serial=0,loading=false,saving=false,pending=null,stale=false,dirty=false,blocked=false,keyboardRead=null;
   let team="",timer,offset=0,board,refreshOnReturn=false,sharing=false,draftReader,studyPage="",olderStudies="";
-  let grantDeadlines=new Map(),lockedEditor;
+  let grantDeadlines=new Map();
   const studyRead=before=>api("learning",null,before?"&study_before="+encodeURIComponent(before):"");
   const now=()=>Math.floor((Date.now()+offset)/1000);
   const here=()=>owner()&&!box.hidden&&box.open&&!document.hidden;
-  const fresh=()=>here()&&expires()>Date.now()&&!blocked;
-  const available=()=>fresh()&&!saving&&!loading&&!stale;
+  const editable=()=>here()&&expires()>Date.now()&&!saving&&!loading&&!stale;
+  const available=()=>editable()&&!blocked;
   const valid=data=>Number.isSafeInteger(data?.now)&&Array.isArray(data.studies)&&
     typeof data.scope==="string"&&data.scope.length&&Array.isArray(data.roster)&&
     data.roster.every(p=>p.id&&p.name&&typeof p.simulated==="boolean")&&
@@ -1045,12 +1045,15 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       if(owned)restoreRetiredLauncher(active,row.querySelector(":scope > summary"),reveal);
     }
     for(const form of body.querySelectorAll("form")){
-      const period=timedEditors.get(form);
-      if(!period)continue;
-      // The same draft reader also tracks the current timed editor's submit.
+      const state=editors.get(form);
+      if(!state)continue;
+      const checking=blocked==="checking";
+      if(!state.period&&state.checking===checking)continue;
+      state.checking=checking;
       if(parked===undefined)parked=reader.focused();
-      period.valid(parked===period.submit);
-      for(const at of [period.start,period.end]){
+      state.valid(parked===state.submit);
+      if(!state.period)continue;
+      for(const at of [state.period.start,state.period.end]){
         const delay=at*1000-offset-time;
         if(delay>0)next=Math.min(next,delay);
       }
@@ -1083,17 +1086,12 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     pages.hidden=access||!studyPage&&!olderStudies;
     latest.hidden=!studyPage;older.hidden=!olderStudies;
     latest.disabled=older.disabled=loading||saving||!!pending;
-    // A temporary workspace lock disables the fieldset. Some browsers
-    // blur its editor. Only the same untouched field can resume editing.
-    if(blocked&&remaining>0&&!lockedEditor&&draftControl(active)&&active.matches("input,textarea,select"))
-      lockedEditor={field:active,stayed:followFocus(active,true)};
-    for(const item of body.querySelectorAll("form>fieldset,.learn-change"))item.disabled=!available()||!!pending;
+    // A workspace recheck pauses dispatch. Keep local input, focus and
+    // selection intact until the draft itself loses its scope or expires.
+    for(const area of body.querySelectorAll("form>fieldset"))
+      area.disabled=!editable()||blocked==="locked"||!!pending;
+    for(const item of body.querySelectorAll(".learn-change"))item.disabled=!available()||!!pending;
     if(access)sharingControls();
-    if(lockedEditor&&(!blocked||remaining<=0)){
-      const {field,stayed}=lockedEditor;lockedEditor=null;
-      if(stayed()&&document.activeElement===document.body&&draftControl(field)&&field.getClientRects().length)
-        field.focus({preventScroll:true});
-    }
     if(expiredFocus?.matches(":disabled")&&[expiredFocus,document.body].includes(document.activeElement)){
       signIn.focus({preventScroll:true});
       if(document.activeElement===signIn)revealControl(signIn);
@@ -1691,7 +1689,6 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
   }
   function reset(){
     serial++;clearTimeout(timer);draftReader?.close();draftReader=null;
-    lockedEditor?.stayed();lockedEditor=null;
     loading=stale=dirty=refreshOnReturn=false;team=studyPage=olderStudies="";board=null;grantDeadlines.clear();asOf.textContent=message.textContent="";
     pages.hidden=true;body.replaceChildren();refresh.removeAttribute("aria-describedby");
   }
@@ -1717,7 +1714,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       if(refreshOnReturn&&here()){refreshOnReturn=false;read();}
       controls();
     },
-    lock(){blocked=true;controls();},
+    lock({checking=false}={}){blocked=checking?"checking":"locked";controls();},
     leave(clear){
       if(clear)pending=null;
       box.hidden=true;box.open=false;reset();
@@ -1736,6 +1733,6 @@ export function learningPanel(access){
     },
     leave(){work.leave();settings.leave();},
     clear(){work.leave(true);settings.leave(true);},
-    lock(){work.lock();settings.lock();}
+    lock(options){work.lock(options);settings.lock(options);}
   };
 }

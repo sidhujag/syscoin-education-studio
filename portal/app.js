@@ -4489,7 +4489,7 @@ document.addEventListener("visibilitychange",()=>{
   meetRead=null;chat.showDelivery();
   inbox.visibility();
   // Recheck known deadlines on return while the workspace read is pending.
-  learning.lock();
+  learning.lock({checking:true});
   if(document.hidden){
     board.cancel();
     if(taskDialog.open)teamReader.suspend();

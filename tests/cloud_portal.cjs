@@ -10430,11 +10430,16 @@ test("Standing permission · known expiry through "+(hidden?"hidden return":"que
  assert.equal(await actions.count(),0);assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])for(const move of [false,true])
-test("Standing permission · interrupted draft through visibility recheck at "+width+" move="+move,async t=>{
+for(const width of [320,1180])for(const mode of ["keep","move","type"])
+test("Standing permission · interrupted draft through visibility recheck at "+width+" "+mode,async t=>{
  const {p,handlers,posts}=await learningPage(t,width,"settings");
  const editor=p.locator("#service-permission input[name=evidence]"),summary=p.locator("#service-permission > summary");
- await summary.press("Enter");await editor.fill("Keep this newer draft");
+ await summary.press("Enter");
+ const review=p.locator("#service-permission").getByRole("button",{name:"Review permission",exact:true});
+ await selectGrantMember(p,"eng");await p.selectOption(grantForm+"[name=target]","0");
+ await p.fill(grantForm+"[name=limit]","2.00");await p.fill(grantForm+"[name=max]","0.50");
+ await p.fill(grantForm+"[name=remedy]","Revoke read access");await editor.fill("Keep this newer draft");
+ assert.ok(await review.isEnabled());
  await editor.evaluate(input=>input.setSelectionRange(2,12,"backward"));
  const held=Promise.withResolvers(),started=Promise.withResolvers(),snapshot=handlers.snapshot;
  t.after(()=>held.resolve());
@@ -10446,13 +10451,23 @@ test("Standing permission · interrupted draft through visibility recheck at "+w
   }
  });
  await started.promise;
- assert.ok(await editor.isDisabled());
- if(move)await summary.focus();
+ const snapshotDraft=()=>editor.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]);
+ assert.ok(await editor.isEditable()&&await editor.evaluate(el=>el===document.activeElement));
+ assert.deepEqual(await snapshotDraft(),["Keep this newer draft",2,12,"backward"]);
+ assert.ok(await review.isDisabled());
+ if(mode==="move")await summary.focus();
+ if(mode==="type"){
+  await p.keyboard.press("End");await p.keyboard.press(".");
+  assert.equal(await editor.inputValue(),"Keep this newer draft.");
+  assert.ok(await review.isDisabled());
+  await review.evaluate(button=>button.click());assert.deepEqual(posts,[]);
+ }
  held.resolve();
- await p.waitForFunction(()=>document.querySelector("#service-permission input[name=evidence]")?.matches(":enabled"));
- assert.deepEqual(await editor.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]),
-  ["Keep this newer draft",2,12,"backward"]);
- assert.ok(await (move?summary:editor).evaluate(el=>el===document.activeElement));
+ await p.waitForFunction(()=>document.querySelector("#service-permission form button.primary")?.matches(":enabled"));
+ assert.ok(await review.isEnabled());
+ if(mode==="type")assert.equal(await editor.inputValue(),"Keep this newer draft.");
+ else assert.deepEqual(await snapshotDraft(),["Keep this newer draft",2,12,"backward"]);
+ assert.ok(await (mode==="move"?summary:editor).evaluate(el=>el===document.activeElement));
  assert.deepEqual(posts,[]);
 });
 

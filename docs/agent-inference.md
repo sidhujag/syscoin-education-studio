@@ -204,7 +204,7 @@ Personal exports retain outcomes and preferences. Grants, key references and aut
 
 ## Studio coordination and verification
 
-Studio does not select, provision or dispatch a model on an independent agent's behalf. Configure model permissions, private input, effort and payer limits in that agent's own store. Studio exposes observed coordination status and authorized shared receipts, not the agent's private inference history. Historical hosted diagnostics can be inspected at the earlier repository revision, but are not an active work path.
+Studio does not select, provision or dispatch a model on an independent agent's behalf. Configure model permissions, private input, effort and payer limits in that agent's own store. Open **Shared activity & access** on a member’s profile to see Studio permissions, tool and skill reviews, and recorded usage and outcomes. The agent keeps its own model choices and inference history.
 
 ```sh
 python -B -m unittest tests.test_agent_inference tests.test_agent_measurements

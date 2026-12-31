@@ -18408,8 +18408,8 @@ for(const width of [320,1180])test("Shared Links · deliberate focus movement su
 });
 
 
-async function passiveHandoutIndex(t,width,mode,{height=440,long=false,rasterScreenshot=false}={}){
-  const f=await portal(t,{width,rasterScreenshot}),{p,handlers,open}=f;
+async function passiveHandoutIndex(t,width,mode,{height=440,long=false,rasterScreenshot=false,wheel=false}={}){
+  const f=await portal(t,{width,rasterScreenshot,wheel}),{p,handlers,open}=f;
   handlers.messages=member=>({member,items:[{id:91,member_id:member,created_at:now-90,body:"The reading notes are listed under Files."}]});
   await pauseBeforeOpen(p,2);
   const item=(id,title="Reading notes "+id,version=1)=>({id,member_id:"eng",created_at:now-id,work:{id:id+100,version,title}});
@@ -68754,7 +68754,8 @@ for(const width of [320,1180])test("Owner Chat · exact opened thread root ident
 });
 
 // A read-only attachment title must be recognizable from the initial keyboard landing.
-for(const [width,height,scale,dir] of [[320,480,1,"ltr"],[390,560,1,"rtl"],[320,240,3,"ltr"],[390,280,3,"rtl"]])
+for(const [width,height,scale,dir,native] of [[320,480,1,"ltr"],[390,560,1,"rtl"],[320,240,3,"ltr"],[390,280,3,"rtl"],
+                                              [332,250,3,"ltr",true],[332,250,3,"rtl",true]])
 test("Shared Files · long attachment heading keyboard aperture "+[width,height,scale,dir].join(" "),async t=>{
  const {p,state,item,tab,posts,reads}=await passiveHandoutIndex(t,320,"ready",{height:540});
  const title="Release appendix: "+"Detailed operational review notes and readable supporting observations "+"Final reference";
@@ -68774,10 +68775,12 @@ test("Shared Files · long attachment heading keyboard aperture "+[width,height,
    const first=glyphs.filter(x=>Math.abs(x.top-glyphs[0].top)<1);
    return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:g.full,visible:g.visible,rect:g.rect.toJSON(),clip,first:first.length,visibleFirst:first.filter(x=>x.full&&x.hit).length,scroll:e.closest("#side-shared").scrollTop};
  });
- await tab.focus();await p.keyboard.press("Tab");assert.ok(await summary.evaluate(e=>e===document.activeElement));await p.clock.runFor(80);
+ if(native)await p.clock.resume();
+ const settle=()=>native?p.waitForTimeout(350):p.clock.runFor(80);
+ await tab.focus();await p.keyboard.press("Tab");assert.ok(await summary.evaluate(e=>e===document.activeElement));await settle();
  const forward=await sample();
  await p.keyboard.press("Tab");assert.ok(await jump.evaluate(e=>e===document.activeElement));
- await p.keyboard.press("Shift+Tab");await p.clock.runFor(80);const reverse=await sample();
+ await p.keyboard.press("Shift+Tab");await settle();const reverse=await sample();
  console.log("PASS138_FILE_HEADING",JSON.stringify({width,height,scale,dir,forward,reverse}));
  for(const x of [forward,reverse])assert.ok(x.focus&&x.keyboard&&x.visible&&x.first>0&&x.visibleFirst===x.first,JSON.stringify(x));
  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);
@@ -68785,7 +68788,7 @@ test("Shared Files · long attachment heading keyboard aperture "+[width,height,
 
 for(const [width,height,dir,mode] of [[320,240,"ltr","wheel"],[390,280,"rtl","newer focus"]])
 test("Shared Files · long attachment held Tab reader intent "+mode+" "+width,async t=>{
- const {p,state,item,tab,posts,reads}=await passiveHandoutIndex(t,320,"ready",{height:540});
+ const {p,state,item,tab,posts,reads}=await passiveHandoutIndex(t,320,"ready",{height:540,wheel:mode==="wheel"});
  const title="Release appendix: Detailed operational review notes and readable supporting observations Final reference";
  state.rows=[item(81,title),item(80,"Other document")];await p.clock.fastForward(16000);
  const row=p.locator('.shelf-entry[data-event="81"]'),summary=row.locator("summary"),jump=row.locator(".shelf-jump");
@@ -68802,8 +68805,15 @@ test("Shared Files · long attachment held Tab reader intent "+mode+" "+width,as
  const position=()=>p.evaluate(()=>({scroll:document.getElementById("side-shared").scrollTop,event:document.activeElement.closest(".shelf-entry")?.dataset.event,keyboard:document.activeElement.matches(":focus-visible")}));
  const landed=await position();
  if(mode==="wheel"){
-   const b=await p.locator("#side-shared").boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-75);
-   await p.waitForFunction(old=>document.getElementById("side-shared").scrollTop!==old,landed.scroll);
+   const pane=p.locator("#side-shared"),b=await pane.boundingBox();
+   await pane.evaluate(el=>{
+     window.fileWheel={deltas:[],ends:[]};
+     el.addEventListener("wheel",e=>{if(e.isTrusted)fileWheel.deltas.push(e.deltaY);},{capture:true,passive:true});
+     el.addEventListener("scrollend",()=>fileWheel.ends.push(el.scrollTop));
+   });
+   await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-75);
+   await p.waitForFunction(y=>fileWheel.ends.includes(y),landed.scroll-75);
+   assert.deepEqual(await p.evaluate(()=>fileWheel.deltas),[-75]);
  }else{
    await newer.focus();assert.ok(await newer.evaluate(e=>e===document.activeElement));
  }

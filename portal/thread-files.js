@@ -228,10 +228,10 @@ export function threadFiles({root,api,name,jump}){
        !entryControl(control)||!control.matches(":focus-visible"))return;
     clearEntryVisit();
     const placement=elementPlacement(control);
-    if(fullyVisible(control)||!placement?.visible)return;
-    // A long file disclosure can exceed the aperture. Native Tab (especially
-    // backwards) may expose its middle or revision but hide the actual title.
-    // Only the original keyboard landing may reveal its first line.
+    if(fullyVisible(control)||!placement||placement.clip.bottom<=placement.clip.top)return;
+    // The browser can finish placing an oversized entry after Tab release.
+    // Reveal the exact focused heading even while it is still fully clipped.
+    // A newer focus or deliberate reader gesture always wins.
     if(control.matches(".shelf-work > summary")&&placement.rect.height>placement.clip.bottom-placement.clip.top){
       if(start.canceled||start.landing!==control)return;
       const text=control.querySelector("strong")?.firstChild;
@@ -246,6 +246,7 @@ export function threadFiles({root,api,name,jump}){
       entryVisit={control,reader:watchFocusedReader(control,{port:root,current:()=>entryVisit?.control===control})};
       return;
     }
+    if(!placement.visible)return;
     // Native Tab can focus a partial entry before its default scroll.
     // Finish only that unchanged keyboard placement before watching it.
     if(!start.moved&&root.scrollTop===start.scroll){

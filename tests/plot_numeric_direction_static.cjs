@@ -30,7 +30,7 @@ test('Plot finite number reading order '+width+'px '+scale+'× '+dir,async t=>{
         // must stay in physical left-to-right order on each wrapped line.
         const order=glyphs.slice().sort((a,b)=>Math.abs(a.y-b.y)>.5?a.y-b.y:a.x-b.x).map(g=>g.c).join('');
         const style=getComputedStyle(el);
-        return {text:n.data,order,count:glyphs.length,direction:style.direction,bidi:style.unicodeBidi,contained:glyphs.every(g=>g.w>0&&g.h>0&&g.x>=b.left-.6&&g.x+g.w<=b.right+.6)};
+        return {text:n.data,order,count:glyphs.length,direction:style.direction,bidi:style.unicodeBidi,contained:glyphs.every(g=>g.w>0&&g.h>0&&g.x>=b.left-.6&&g.x+g.w<=b.right+.6&&g.y>=b.top-.6&&g.y+g.h<=b.bottom+.6)};
       });
       const plot=document.querySelector('.ap-plot').getBoundingClientRect(),chart=document.querySelector('.ap-plot svg').getBoundingClientRect();
       return {labels,plot:plot.width,chart:chart.width,height:chart.height,doc:document.documentElement.scrollWidth};

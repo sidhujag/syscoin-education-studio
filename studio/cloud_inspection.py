@@ -6,7 +6,7 @@ must not create schemas, grant access, run a tool, wake a worker or dispatch a c
 import re
 
 from . import cloud_learning, org_decisions, org_grants
-from . import org_outcome_costs, org_pods
+from . import org_outcome_costs
 from . import org_peer_methods, org_store
 
 
@@ -159,13 +159,13 @@ def _attention(db, actor, now, view):
 def view(db, swarm, member, now):
     if not isinstance(member, str) or not re.fullmatch(r"[a-z0-9_-]{1,100}", member):
         raise ValueError("Choose one member.")
-    prefs = org_pods.preferences(db, member)
-    if prefs is None:
+    if not db.execute("""SELECT 1 FROM org_members m WHERE m.id=%s AND m.active=1
+        AND NOT EXISTS (SELECT 1 FROM org_reading r WHERE r.member_id=m.id)""", (member,)).fetchone():
         raise org_store.Conflict("Choose a current member.")
     result = dict(member=member, as_of=now, mode="independent",
                   model=dict(source="agent", route="Agent-managed",
                              reason="Model selection and credentials stay on the worker."),
-                  settings=dict(voice=prefs.speaker, recall=prefs.recall), decisions=_decisions(db, member),
+                  decisions=_decisions(db, member),
                   tools=_tools(db, member, now), permissions=_permissions(db, member, now,
                       deployment=getattr(swarm,"org_deployment","")),
                   usage=list(_usage(db, member, now)))

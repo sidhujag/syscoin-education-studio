@@ -8,7 +8,7 @@ import time
 
 from . import (cloud_tools, org_attendance, org_lineage,
                org_meet_memory, org_readers, org_shared_work, org_spoken, org_store as store)
-from . import call_media, client_live, org_pods, org_voice_access
+from . import call_media, client_live, org_voice_access
 from .client_live import LENGTH, MODEL, _offer
 
 FINAL_RECEIPT_GRACE = org_attendance.RECEIPT_GRACE
@@ -44,7 +44,9 @@ def _remote_encoder(index):
 
 
 def voice(actor):
-    return org_pods.default_voice(actor)
+    """Stable fallback for a call without a selected renderer."""
+    voices = client_live.VOICES
+    return voices[int(sha256(actor.encode()).hexdigest()[:8], 16) % len(voices)]
 
 
 def _opening(now):
@@ -152,10 +154,10 @@ def setup(db, who, now, model, *, shared=False, swarm=None, screen=False):
     backend=dict(model=model,instructions=instructions,parallel_tool_calls=False,reasoning=dict(effort="low"),
                  tools=tools)
     media=org_appearance.persona(db,actor)
-    voice=client_live.media_id(media) if media else org_pods.settings(db,actor).speaker
+    speaker=client_live.media_id(media) if media else voice(actor)
     config=dict(model=client_live.render_model(media) if media else MODEL,store=False,speech_eagerness="low" if shared else "medium",
                 instructions=guide,input=items,
-                audio={"output":{"voice":voice}},
+                audio={"output":{"voice":speaker}},
                 delegation=dict(type="responses",responses=backend,acknowledgement_delay_ms=600))
     if media and (style:=org_appearance.performance(db,actor)) is not None:
         config["performance"]=style

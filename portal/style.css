@@ -512,7 +512,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #cleanup-results button{display:block;margin-top:12px;white-space:normal}
 #cleanup-results small{display:block;margin-top:8px}
 #chat-filter{gap:3px;margin:15px 0}
-#chat-filter button,#conversations button{scroll-margin-block:8px}
+#chat-filter button,#conversations [data-thread]{scroll-margin-block:8px}
 #chat-filter button,#new-group,#manage-group,#pages button{font-size:13px;padding:7px 10px}
 /* Use the spare margin for an enlarged heading and one full editing
    line before the dialog reaches its viewport limit. */
@@ -2919,6 +2919,9 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 /* Conversation age is secondary; give the current title and preview room
    when the History list is narrow relative to the reader's text size. */
 #chat-history #conversations{container:history-rows / inline-size}
+#chat-history .lineitem{cursor:pointer;font-size:14px;line-height:1.4}
+#chat-history .lineitem:hover{border-color:#85bd9e;background:#233f34}
+#chat-history .lineitem .copy>small{cursor:text}
 #chat-history .lineitem .copy{min-width:0;text-align:start}
 #chat-history .lineitem .copy>small{unicode-bidi:plaintext;text-align:start}
 @container history-rows (max-width:14em){

@@ -2,25 +2,18 @@
 from unittest import TestCase, skipUnless
 import os
 
-from studio import org_chat as chat, org_discussions, org_groups, org_knowledge
+from studio import org_chat as chat, org_groups, org_knowledge
 from studio import org_replies as replies, org_store as store
 from tests.native_pg_fixture import native_workspace, reopen_workspace
 from tests.native_signed_checks import measured, relations, schema, stored_text
 
 
 NOW = 1800000000
-NEW = "org_chat_open_routes"
-OLD = "org_chat_pending"
+OPEN_ROUTES = "org_chat_open_routes"
 
 
 def indexes(db):
     return set(relations(db,"i"))
-
-
-def old_image(db):
-    db.execute("DROP INDEX IF EXISTS " + NEW)
-    db.execute("""CREATE INDEX IF NOT EXISTS org_chat_pending ON org_chat_routes(member,event)
-                  WHERE answer IS NULL OR report IS NULL""")
 
 
 def seed(db):
@@ -86,11 +79,9 @@ class ReplyQueueScale(TestCase):
 
     def test_active_queue_skips_settled_history_and_keeps_exact_scope(self):
         with store.database(self.path, write=True) as db:
-            self.assertTrue(replies._installed(db))
+            self.assertIn(OPEN_ROUTES, indexes(db))
             self.assertEqual(db.execute("SELECT count(*) FROM org_chat_routes").fetchone()[0],0)
             room, opening, origin, foreign, check, voice, note = seed(db)
-            self.assertIn(NEW, indexes(db))
-            self.assertNotIn(OLD, indexes(db))
             small, work = steps(db, room)
             self.assertEqual([[r["event"] for r in rows] for rows in small], [
                 [opening, origin, foreign, check, voice],
@@ -100,36 +91,19 @@ class ReplyQueueScale(TestCase):
                 [opening, origin, check],
             ])
             history(db, room)
-        # Commit only the synthetic seed before deliberately changing the
-        # optional test index. The native deferred row triggers must finish.
+        # Measure the unindexed control inside a rolled-back transaction.
         with store.database(self.path, write=True) as db:
-            old_image(db)
-        # Old images remain readable without a schema edit.
-        with store.database(self.path) as db:
-            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            db.execute("SAVEPOINT control")
+            db.execute("DROP INDEX " + OPEN_ROUTES)
+            self.assertNotIn(OPEN_ROUTES, indexes(db))
             before, old_work = steps(db, room)
             status = org_groups.groups(db, NOW)
             self.assertEqual(before, small)
-            self.assertNotIn(NEW, indexes(db))
-            self.assertIn(OLD, indexes(db))
-        with store.database(self.path, write=True) as db:
-            version=schema(db)
-            db.execute("SAVEPOINT upgrade")
-            org_discussions.upgrade(db)
-            self.assertIn(NEW, indexes(db))
-            self.assertNotIn(OLD, indexes(db))
-            db.execute("ROLLBACK TO upgrade")
-            db.execute("RELEASE upgrade")
-            self.assertNotIn(NEW, indexes(db))
-            self.assertIn(OLD, indexes(db))
-            self.assertEqual(schema(db),version)
-            org_discussions.upgrade(db)
-            version=schema(db)
-            org_discussions.upgrade(db)
-            self.assertEqual(schema(db),version)
-            self.assertNotIn(OLD, indexes(db))
+            db.execute("ROLLBACK TO control")
+            db.execute("RELEASE control")
         with store.database(self.path) as db:
             self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            self.assertIn(OPEN_ROUTES, indexes(db))
             after, new_work = steps(db, room)
             self.assertEqual(after, before)
             self.assertEqual(org_groups.groups(db, NOW), status)
@@ -146,13 +120,11 @@ class ReplyQueueScale(TestCase):
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires a disposable PostgreSQL workspace")
 class HostedReplyQueue(TestCase):
-    def test_cold_read_and_transactional_upgrade(self):
+    def test_cold_read_and_aborted_acknowledgement(self):
         initial=self.enterContext(native_workspace("demo",now=NOW))
         with initial.org_database(write=True) as db:
-            room,*_=seed(db)
+            room,opening,*_=seed(db)
             history(db,room,4000)
-        with initial.org_database(write=True) as db:
-            old_image(db)
         current=reopen_workspace(self,initial)
 
         def state(workspace):
@@ -160,38 +132,32 @@ class HostedReplyQueue(TestCase):
             with workspace.org_database() as db:
                 return revision,schema(db),sorted(stored_text(db).splitlines())
 
-        prior=state(current)
+        prior=state(initial)
+        self.assertEqual(state(current),prior)
         with current.org_database() as db:
             self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
-            before,old_work=steps(db,room)
-            self.assertNotIn(NEW,indexes(db))
-            self.assertIn(OLD,indexes(db))
+            self.assertIn(OPEN_ROUTES,indexes(db))
+            before,_=steps(db,room)
         self.assertEqual(state(current),prior)
-        # Ordinary native writers don't run unrelated DDL. Explicit repair
-        # operates transactionally on this deliberately indexless fixture.
         with self.assertRaisesRegex(RuntimeError,"abort"):
             with current.org_database(write=True) as db:
-                org_discussions.upgrade(db)
-                self.assertIn(NEW,indexes(db))
-                self.assertNotIn(OLD,indexes(db))
+                self.assertEqual(replies.acknowledge(db,opening,"engineering"),1)
+                self.assertNotEqual(read(db,room),before)
                 raise RuntimeError("abort")
         self.assertEqual(state(current),prior)
-        with current.org_database(write=True) as db:
-            org_discussions.upgrade(db)
-            self.assertIn(NEW,indexes(db))
-            self.assertNotIn(OLD,indexes(db))
         cold=reopen_workspace(self,current)
-        upgraded=state(cold)
-        # Native revisions describe committed coordination rows, not DDL.
-        self.assertEqual(upgraded[0],prior[0])
-        self.assertEqual(upgraded[2],prior[2])
-        self.assertIn((NEW,"i"),upgraded[1])
-        self.assertNotIn((OLD,"i"),upgraded[1])
+        self.assertEqual(state(cold),prior)
+        with cold.org_database(write=True) as db:
+            db.execute("SAVEPOINT control")
+            db.execute("DROP INDEX "+OPEN_ROUTES)
+            control,old_work=steps(db,room)
+            self.assertEqual(control,before)
+            db.execute("ROLLBACK TO control")
+            db.execute("RELEASE control")
         for write in (False,True):
             with cold.org_database(write=write) as db:
-                self.assertIn(NEW,indexes(db))
-                self.assertNotIn(OLD,indexes(db))
+                self.assertIn(OPEN_ROUTES,indexes(db))
                 after,new_work=steps(db,room)
                 self.assertEqual(after,before)
                 self.assertLess(new_work,old_work-500)
-        self.assertEqual(state(cold),upgraded)
+        self.assertEqual(state(cold),prior)

@@ -2750,16 +2750,24 @@ function adoptRoster(next){
   }
 }
 let returningWork,workIntent=false;
-let workReturning=false,workOrigin="team",returnHistory=null,focusHistory=null;
+let workReturning=false,workOrigin="team",returnHistory=null,focusHistory=null,historyWork=null;
 // Only this page's exact Work visit has an origin. A fresh link or reload
 // starts at Team; browser Back/Forward restores the original route label.
 const workDocument=crypto.randomUUID();
 const historyAllowed=()=>owner()&&!retired&&session?.briefing===true&&state&&!state.founder_pending&&Date.now()<session.expires_at*1000;
 function historyOpen(){return $("chat-history").open&&historyAllowed();}
-function closeHistory(refocus=true){
+function closeHistory(refocus=true,{preserveWork=refocus}={}){
   const dialog=$("chat-history");
   if(!dialog.open)return;
+  // A drag may extend into the title and filters, which survive a reopen.
+  const selection=document.getSelection();
+  if(selection&&dialog.contains(selection.anchorNode)&&dialog.contains(selection.focusNode))
+    selection.removeAllRanges();
   dialog.close();$("history-stale").hidden=true;$("conversations").replaceChildren();focusHistory=null;
+  // A pending History read does not retire the accepted Work page.
+  if(preserveWork&&historyAllowed()&&view==="activity"&&!briefing&&historyWork?.page===projectPage&&
+     !$("briefing").hidden&&!$("briefing").inert)briefing=historyWork.briefing;
+  historyWork=null;
   if(briefing)briefing={...briefing,threads:[]};
   revealChats=false;
   version++;
@@ -2784,7 +2792,7 @@ function historyStale(value){
   const wasVisible=prior?.full;
   // Preserve the current reading position only while the same dialog is
   // showing these rows. At the top, expose the new status immediately.
-  const marker=dialog.open&&dialog.scrollTop>0&&[...$("conversations").querySelectorAll("button[data-thread]")].find(row=>{
+  const marker=dialog.open&&dialog.scrollTop>0&&[...$("conversations").querySelectorAll("[data-thread]")].find(row=>{
     const {rect:r,clip}=elementPlacement(row)||{};
     if(!r)return false;
     const top=Math.max(r.top,clip.top),bottom=Math.min(r.bottom,clip.bottom),
@@ -2807,6 +2815,12 @@ function historyStale(value){
   }
 }
 function historyLoading(){
+  // Opening, paging and filtering History all replace the same read.
+  // Retain the last visible Work page across repeated requests and retries.
+  if(briefing){
+    historyWork=view==="activity"&&!$("briefing").hidden&&!$("briefing").inert?{briefing,page:projectPage}:null;
+    briefing=null;
+  }
   $("history-stale").hidden=true;
   historyProjection=undefined;
   const focused=document.activeElement;
@@ -2846,7 +2860,7 @@ function historyFailed(){
 function openHistory(key=null){
   if(!historyAllowed()||historyOpen())return;
   focusHistory=null;
-  revealChats=true;briefing=null;
+  revealChats=true;
   historyNotice("");
   for(const item of $("chat-filter").children)item.setAttribute("aria-pressed",String(chatKind===item.dataset.kind));
   historyLoading();
@@ -2937,6 +2951,7 @@ function drawBriefing(next){
   const prior=briefing;
   briefing=next;
   if(view==="activity"){
+    historyWork=null;
     $("initiatives").removeAttribute("aria-busy");
     const pagerHandoff=prior?captureWorkPager():null,attentionHandoff=prior?captureWorkAttention():null;
     reconcileWorkContacts(id=>roster.has(id));
@@ -3022,7 +3037,11 @@ function drawBriefing(next){
   // History can include channels outside the rail page. Keep identities
   // stable across local filters and carry the selected label into chat.
   const rows=presented.map(({row,identity,title})=>{
-    const btn=node("button","lineitem"),copy=node("span","copy");
+    // Native buttons suppress preview selection in some engines. Keep a
+    // single selectable row and keyboard stop for the whole conversation.
+    const btn=node("div","lineitem"),copy=node("span","copy");
+    btn.setAttribute("role","button");
+    btn.tabIndex=0;
     btn.dataset.thread=row.thread;
     historyRowMarks.set(btn,JSON.stringify([row,identity,title]));
     copy.append(node("strong","",title),node("small","",row.preview||"New conversation"));
@@ -3033,8 +3052,20 @@ function drawBriefing(next){
     const stamp=node("small","",row.created_at?elapsed(row.created_at):"New");
     if(row.created_at)stamp.dataset.workConversationAt=row.created_at;
     btn.append(copy,stamp);
+    // A press inside selected text can leave the old range intact. Only
+    // selecting new text consumes the click, regardless of pointer travel.
+    const selected=()=>{
+      const s=document.getSelection();
+      if(s?.rangeCount&&!s.isCollapsed&&(btn.contains(s.anchorNode)||btn.contains(s.focusNode)))
+        return s.getRangeAt(0);
+    };
+    let pressed;
+    btn.onpointerdown=()=>{pressed=selected()?.cloneRange();};
     btn.onclick=e=>{
       if(!historyOpen())return;
+      const range=e.detail&&selected();
+      if(range&&(!pressed||range.compareBoundaryPoints(Range.START_TO_START,pressed)||
+                           range.compareBoundaryPoints(Range.END_TO_END,pressed)))return;
       if(conversation()===row.thread){closeHistory();return;}
       const reason=switchReason();
       if(reason){historyNotice(reason);$("history-notice").scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});return;}
@@ -3128,6 +3159,7 @@ function changeProjectPage(next,passive=false,keyboard=false){
   // Explicit keyboard paging hides its own focused control too. Use the
   // same exact reader handoff as a passive page retirement.
   const pagerHandoff=passive||keyboard?captureWorkPager():null;
+  historyWork=null;
   projectPage=next;maxWork=6;version++;
   // A passive empty-page fallback is not a new page-navigation gesture.
   // Keep an earlier explicit request, but never give the refresh ownership.
@@ -3174,7 +3206,6 @@ $("show-more").onclick=e=>{
 };
 function changePage(next){
   chatPage=next;maxChats=12;version++;revealChats=true;
-  briefing=null;
   historyLoading();
   refresh(undefined,false,undefined,true);
 }
@@ -4223,7 +4254,8 @@ $("workspace-work").onclick=openWorkspaceWork;
 $("new-group").onclick=()=>{
   if(!historyOpen())return;
   const reason=createReason();if(reason){historyNotice(reason);return;}
-  closeHistory(false);picker.open(null);
+  // The picker remains in this workspace; preserve Work without refocusing History.
+  closeHistory(false,{preserveWork:true});picker.open(null);
 };
 $("work-attention-open").onclick=()=>{if(owner()&&!retired&&view==="activity"&&!$("work-attention").hidden)$("open-inbox").click();};
 $("profile-methods").onclick=()=>{

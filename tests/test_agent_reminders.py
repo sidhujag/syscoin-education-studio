@@ -323,6 +323,63 @@ class Reminders(TestCase):
             self.assertEqual(cold.history(phrase)["personal"]["items"],events)
         self.assertEqual(self.provider.call_count,2)
 
+    def test_same_live_and_work_effects_keep_typed_source_in_next_private_turn(self):
+        from types import SimpleNamespace
+        from studio import agent_context, agent_inference, agent_recall
+        from studio.agent_live import Grant
+        self.approve()
+        self.a.memory(enabled=True)
+        now=1800000000
+        reason="Revisit the same fictional check."
+        with patch.object(agent_local,"now",return_value=now):
+            goal=self.a.goal("Ordinary current work")
+            self.provider.return_value=agent_models.NativeTurn("I scheduled the work check.",self.call(now+60,reason)),(30,8)
+            self.assertEqual(self.a.run(goal=goal)["state"],"completed")
+        with self.a.store(write=True) as db:
+            generation,_=agent_reminders.approval(db,self.a.actor)
+            tools=agent_reminders.contract(db,self.a.actor,now,include_cancel=True)
+            for context in ("meet","private"):
+                db.execute("""INSERT INTO agent_model_runs(actor,request_id,kind,scope,started,state)
+                            VALUES(?,?,'live','private',?,'completed')""",
+                           (self.a.actor,"live:actual-effect-"+context,now))
+        for context in ("meet","private"):
+            request="live:actual-effect-"+context
+            grant=SimpleNamespace(_agent=self.a,_reminder_generation=generation,_reminder_tools=tools,
+                ticket="synthetic-"+context,context=context,current=lambda db=None:True,_cfg=None,_anam=None,
+                observer_current=lambda:True)
+            with (patch("studio.agent_live.time.time",return_value=now),patch("studio.agent_live._row",
+                    return_value={"request":request,"state":"open","session":"admitted"}),
+                    patch("studio.agent_live._private_keys",return_value=())):
+                result=Grant.local_reminder(grant,"schedule_reminder","callback",
+                    json.dumps(dict(at=now+60,reason=reason)))
+                self.assertEqual(result["result"]["at"],now+60)
+        cold=Agent(self.path)
+        with cold.store() as db:
+            rows,_=agent_context.recent(db,cold,("work",))
+            effects={r["id"]:agent_context.payload(r) for r in rows if r["body"].get("tool")=="schedule_reminder"}
+            self.assertCountEqual([r.get("source_context") for r in effects.values()],["work","meet","private_call"])
+            self.assertTrue(all(r["source"]=="work" and r["audience"]=="agent_private" for r in effects.values()))
+            for ident,effect in effects.items():
+                for selector in (dict(query="",cursor="",open=[ident]),dict(query=reason,cursor="",open=[])):
+                    page,pin=agent_recall.capture_page(db,cold,selector)
+                    self.assertEqual(agent_recall.restore_page(db,cold,selector,pin),page)
+                    self.assertEqual(next(r for r in page["items"] if r["id"]==ident)["source_context"],effect["source_context"])
+                exact=agent_recall.exact_record(db,ident,cold)
+                other=next(source for source in ("work","meet","private_call") if source!=effect["source_context"])
+                self.assertNotEqual(agent_recall.record_pin(db,ident,cold),
+                                    agent_recall._record_stamp(dict(exact,source_context=other)))
+            self.assertNotIn(reason,json.dumps(agent_inference.export_state(db,cold.actor)))
+        def later(route,prompt,**kw):
+            packet=json.loads(prompt)
+            recent={r["id"]:r.get("source_context") for r in packet["your_memory"]["recent_observations"] if r["id"] in effects}
+            self.assertEqual(recent,{key:r["source_context"] for key,r in effects.items()})
+            return agent_models.NativeTurn("I can distinguish where I scheduled each check."),(30,8)
+        with patch.object(agent_local,"now",return_value=now+1):
+            goal=cold.goal("Resume unrelated ordinary work.")
+            self.provider.side_effect=later
+            self.assertEqual(cold.run(goal=goal)["state"],"completed")
+        self.assertEqual(self.provider.call_count,2)
+
     def test_many_actual_local_effects_share_one_session_without_truncating_or_rearming(self):
         from studio import agent_inference, agent_local_effects, agent_recall
         self.approve()

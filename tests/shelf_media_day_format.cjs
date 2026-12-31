@@ -28,8 +28,11 @@ function fixture(category="media",Intl=globalThis.Intl){
     contains(n){return n===this||this.children.some(child=>child.contains(n));}
   }
   const list=new Element(),node=(_tag,_cls,value)=>new Element(value),button=(_cls,value)=>new Element(value);
-  const viewer={render(){changes.frame++;const frame=new Element(),opener=new Element();
-    frame.querySelector=selector=>{assert.equal(selector,".preview");return opener;};
+  const viewer={render(){changes.frame++;const frame=new Element();
+    frame.setOpenLabel=(value,name)=>{
+      if(name!==undefined)frame.filename=name;
+      frame.ariaLabel=value;
+    };
     frame.release=()=>{};frame.original=()=>{throw Error("No media reads in a pure fixture");};return frame;}};
   const save=(_title,_name,_original)=>new Element(),workFile=row=>row.append(new Element());
   const args={Intl,list,node,button,viewer,save,workFile,validMedia,category,name:id=>id,request:null,jump:null,
@@ -54,6 +57,11 @@ test("Media shelf prepares one day formatter only for new visible cards",()=>{
   try{
     f.run(items);
     assert.deepEqual([constructors,native],[1,0]);assert.equal(f.list.children.length,64);
+    for(const row of f.list.children){
+      const {open,filename}=row.mediaName;
+      assert.equal(row.firstElementChild.filename,filename);
+      assert.equal(row.firstElementChild.ariaLabel,open+" · "+filename);
+    }
     assert.deepEqual(visible(f).map(row=>row[1]),expected);
     const rows=[...f.list.children],before={...f.changes},shown=visible(f);
     f.run(items.map(item=>({...item,media:item.media.map(file=>({...file}))})));

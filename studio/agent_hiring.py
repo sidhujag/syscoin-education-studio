@@ -221,10 +221,11 @@ def _sponsored(db, cfg, row, transport):
     return wire._bound(transport, dict(workspace=workspace, reference=reference)), current
 
 
-def _slots(db):
+def _slots(db, *, placed_only=False):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='operator_hires'").fetchone():
         return []
-    return db.execute("SELECT * FROM operator_hires ORDER BY rowid").fetchall()
+    where = " WHERE state='placed'" if placed_only else ""
+    return db.execute("SELECT * FROM operator_hires"+where+" ORDER BY rowid").fetchall()
 
 
 def _slot(db, operation):
@@ -307,9 +308,12 @@ def _reserve_many(agent, cfg, people, current):
             identity TEXT DEFAULT '', public_key TEXT DEFAULT '', live_route TEXT DEFAULT '',
             self_start INTEGER NOT NULL DEFAULT 0, voice_socket INTEGER NOT NULL DEFAULT 0)""")
         workspace, reference, epoch = _authority(db, cfg)
-        reserved = {r["operation"]: r for r in _slots(db)}
+        reserved = {r["operation"]:r for r in db.execute(
+            "SELECT * FROM operator_hires WHERE operation IN (SELECT value FROM json_each(?))",
+            (encode(list(profiles)),))}
         new = profiles.keys() - reserved.keys()
-        if new and sum(r["state"] not in _UNUSED for r in reserved.values()) + len(new) > cfg.max_agents:
+        if new and db.execute("SELECT count(*) FROM operator_hires WHERE state NOT IN (?,?)",
+                              _UNUSED).fetchone()[0] + len(new) > cfg.max_agents:
             raise Capacity(_HELD)
         pins = _pins(cfg) if new else None
         for operation, profile in profiles.items():

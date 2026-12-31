@@ -29,9 +29,8 @@ class RecentReflections(TestCase):
         self.save("second", 4)
         self.save("late-import", 2, used=["early"])
         self.save("pointer", 5, insight="")
-        # Current learning is actor-local. Simulate the historical stored scope.
-        self.save("private-reply", 6, origins=dict(events={"3":"stamp"}))
-        self.db.execute("UPDATE agent_insights SET scope='owner:seat' WHERE id='private-reply'")
+        with self.assertRaisesRegex(ValueError, "belongs to the local actor"):
+            self.save("private-reply", 6, scope="owner:seat")
         before = self.db.total_changes
         cards = memory.recent_reflections(self.db)
         self.assertEqual([card["key"] for card in cards], ["second", "first"])

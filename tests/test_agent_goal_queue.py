@@ -1,7 +1,9 @@
 """The personal worker's candidate scan should not grow with finished goals."""
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 import os
 
 from tests.agent_fixture import operator_directory
@@ -30,7 +32,7 @@ class QueueChecks:
             db.set_progress_handler(None, 0)
         return row["id"] if row else None, len(work)
 
-    def test_archive_migration_preserves_fifo_and_bounds_poll_work(self):
+    def test_cold_queue_preserves_fifo_and_bounds_poll_work(self):
         with self.a.store(write=True) as db:
             db.execute("""WITH RECURSIVE history(n) AS (
                 SELECT 1 UNION ALL SELECT n+1 FROM history WHERE n<12000)
@@ -49,27 +51,11 @@ class QueueChecks:
             agent_store.reserve_goal(db, pilot)
             for index in ("agent_goal_queue", "agent_goal_fifo", "agent_goal_fifo_normal"):
                 self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (index,)).fetchone())
-                db.execute(f"DROP INDEX {index}")
-
-        # Legacy snapshots remain readable, without a write or a schema
-        # change just to preview the queue.
         with Agent(self.a.path).store() as db:
-            normal_before, work_before = self.candidate(db)
-            decide_before, _ = self.candidate(db, decide=True)
-            self.assertFalse(db.execute("""SELECT 1 FROM sqlite_master
-                WHERE name IN ('agent_goal_queue','agent_goal_fifo','agent_goal_fifo_normal')""").fetchone())
-        self.assertEqual((normal_before, decide_before), (route, retry))
-        self.assertGreater(work_before, 200)
-
-        # The next write, in either personal store implementation, makes
-        # the index durable without editing or reordering any goal.
-        with self.a.store(write=True):
-            pass
-        with Agent(self.a.path).store() as db:
-            normal_after, work_after = self.candidate(db)
-            decide_after, _ = self.candidate(db, decide=True)
-        self.assertEqual((normal_after, decide_after), (route, retry))
-        self.assertLess(work_after * 10, work_before)
+            for decide, expected in ((False, route), (True, retry)):
+                key, work = self.candidate(db, decide=decide)
+                self.assertEqual(key, expected)
+                self.assertLess(work, 20)
 
         # Exercise transitions across indexed and terminal states. The
         # original insertion order wins, not the order of individual states.
@@ -85,28 +71,30 @@ class QueueChecks:
             self.assertIsNone(self.candidate(db, decide=True)[0])
             idle, idle_work = self.candidate(db)
             self.assertIsNone(idle)
-            self.assertLess(idle_work * 10, work_before)
+            self.assertLess(idle_work, 20)
             self.assertEqual(db.execute("SELECT deadline FROM goals WHERE id=?", (future,)).fetchone()[0], 101)
             self.assertEqual(db.execute("SELECT state FROM goals WHERE id=?", (pilot,)).fetchone()[0], "ready")
 
-    def test_state_index_only_reads_then_migrates_without_changing_queue(self):
+    def test_reopening_for_writes_keeps_both_queues_without_schema_work(self):
         decision = self.goal("decision_retry")
         ordinary = self.goal("routing")
-        with self.a.store(write=True) as db:
-            db.execute("DROP INDEX agent_goal_fifo")
-            db.execute("DROP INDEX agent_goal_fifo_normal")
-        with Agent(self.a.path).store() as db:
-            self.assertEqual(self.candidate(db)[0], ordinary)
-            self.assertEqual(self.candidate(db, decide=True)[0], decision)
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name IN ('agent_goal_fifo','agent_goal_fifo_normal')").fetchone())
-            self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_goal_queue'").fetchone())
-        with self.a.store(write=True):
-            pass
-        with Agent(self.a.path).store() as db:
-            self.assertEqual(self.candidate(db)[0], ordinary)
-            self.assertEqual(self.candidate(db, decide=True)[0], decision)
-            self.assertEqual(db.execute("""SELECT count(*) FROM sqlite_master
-                WHERE name IN ('agent_goal_queue','agent_goal_fifo','agent_goal_fifo_normal')""").fetchone()[0], 3)
+        reopened = Agent(self.a.path)
+        database = agent_store.database
+        queries = []
+
+        @contextmanager
+        def traced(*args, **kwargs):
+            with database(*args, **kwargs) as db:
+                db.set_trace_callback(queries.append)
+                yield db
+
+        with patch.object(agent_store, "database", traced):
+            with reopened.store(write=True) as db:
+                self.assertEqual(self.candidate(db)[0], ordinary)
+                self.assertEqual(self.candidate(db, decide=True)[0], decision)
+        self.assertTrue(queries)
+        for sql in queries:
+            self.assertNotIn(sql.lstrip().split()[0].upper(), ("CREATE", "DROP", "ALTER"), sql)
 
     def suffix(self, db, state, deadline=0):
         db.execute("""WITH RECURSIVE pending(n) AS (

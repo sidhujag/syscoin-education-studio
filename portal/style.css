@@ -403,6 +403,9 @@ article p{white-space:pre-wrap;color:var(--fg)}
 /* Keep brand words intact at enlarged type, borrowing at most the existing
    22px panel padding only when the brand font grows beyond 40px. */
 .gate .brand{flex-wrap:wrap;margin-inline:clamp(-22px,calc(40px - 1em),0px)}
+@media(max-width:260px){
+  .gate .brand{margin-inline:clamp(-22px,calc(80px - 2em),0px)}
+}
 #google{margin:30px auto 8px;min-height:44px}
 #feedback{font-size:14px;color:var(--muted)}
 #retry{margin-top:12px}

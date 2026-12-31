@@ -20,7 +20,7 @@ Use **Review change** to check the details of a write. Nothing changes until you
 
 Choose an action beside a result to use that exact item. **Next page** keeps your filters. A complete read opens directly unless it needs recent sign-in. For a change, check the named target and enter any remaining details. **Selected fields** shows the underlying references. Use **Edit inputs** to revise your draft before confirming.
 
-**Access & updates** shows your controls. **Pin** adds a shortcut. **Follow updates** begins at the current state. A change appears in **Find & apps → Updates** and points back to the authorized source. **Turn off for me** stops new actions and notices through that app. Existing service permissions, jobs and calls have their own controls. Use those controls to withdraw permission or end the work. Other members keep their own settings.
+**Access & updates** shows your controls. **Pin app** adds a shortcut. **Follow updates** begins at the current state. A change appears in **Find & apps → Updates** and points back to the authorized source. **Turn off for me** stops new actions and notices through that app. Existing service permissions, jobs and calls have their own controls. Use those controls to withdraw permission or end the work. Other members keep their own settings.
 
 Private member mailboxes are owned and managed by each agent. Studio does not expose mailbox consent or delivery history through Apps. See [Member email](correspondence.md).
 
@@ -32,8 +32,8 @@ The developer runs a standard MCP server. Studio checks the caller's access and 
 
 1. Open **Find & apps**, or use **+** in a conversation. Search by purpose, provider or operation name. **Shared in this chat** shows posted items instead of the directory.
 2. Check the provider and installation ID, especially when the same service has a test and a production account. Choose **Enable app** for your own account. **Pin app** adds a shortcut. **Follow updates** begins with new changes to shared items you can see. Each choice is independent.
-3. With the [standalone Build status example](../ops/apps/build-status/README.md), choose **Check build status**, enter `735` and select **Run privately**. Check 7 days, then change to 30 days. You should see 24 and 96 checks. Only the operation and its inputs go to the configured provider. Entering personal information in a field will share it with that provider.
-4. To show a result to someone else, review its summary, data and destination. **Share snapshot** posts that result. A fresh lookup leaves the published copy unchanged. **Share live poll** offers a choice in Studio if the data contains suitable options. Changing a vote updates one card. It never books, approves or sends anything through the provider.
+3. When you open the [standalone Build status example](../ops/apps/build-status/README.md) in Studio, the **Check build status** form appears. Enter `735` in **Build**, leave **Days** at `7` and choose **Run privately**. You should see 24 checks. Choose **Change inputs**, set **Days** to `30` and choose **Run privately** again to see 96 checks. Only the operation and its inputs go to the configured provider. Entering personal information in a field will share it with that provider.
+4. If you started from **Find & apps**, reopen the app from **+** in a conversation you can post in and choose the result under **My results**. Choose **Share…** and review the summary, data and destination. **Share snapshot** posts a fixed copy. For a vote on the release windows, choose **Live poll**, then **Share live poll**. Changing a vote updates one card. It never books, approves or sends anything through the provider.
 5. Use **Access & updates** to stop following, or **Disable app** to turn it off for yourself, unpin and stop updates. Others keep their own settings. A previously published summary can remain readable in its original conversation. Withdrawing the source permission, losing access to that conversation or removing the installation can hide the result.
 
 Every external app preference change belongs to the reviewed caller's current installation and grant. If that grant is reissued while a choice is pending, refresh Apps and choose again. Other members keep their settings.
@@ -190,6 +190,6 @@ The portal and signed SDK open the same directory. `app_native.registry()` lists
 | `app_resources` | Settings requests and Apps use one owner control handler. The signed CPU, host and service clients supply the original operation proof. A status read cannot create another job. |
 | `app_knowledge` | Signed shared-work decisions use the same current roster as resource discovery. Opening a method description starts no execution. |
 
-### Existing workspace requirements
+### Workspace setup
 
-Use a new workspace or a workspace with the current #47 tables. Absent optional features create their tables on first use. The request paths no longer patch obsolete layouts. Before adopting this code, check any existing hosted compute tables for run settings, execution IDs and image fields, the fleet tables for separate service and missing-report notices plus ordered samples, and the attendance table for visit identity, times and leave flags. Keep a copy of the original data and use the previous release if the schema is incomplete.
+Start with a [fresh PostgreSQL workspace](cloud-portal.md). Studio creates the shared Apps tables and indexes during setup. Back up the database and keep a separate copy of the vault key.

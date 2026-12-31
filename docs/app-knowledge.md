@@ -28,7 +28,7 @@ for choice in result.get("actions", []):
 
 ## Check a tool or skill
 
-Team, Find and Knowledge use one catalog of signed tools and skills. A release key has the form `peer:<id>:<version>`. The contribution ID and version travel together. An owner can see a pending submission’s next reviewer and remaining decisions in **Team → Tools & skills**. A pending or checked submission is unavailable for reuse or citation until the final approval.
+Team, Find and Knowledge use one catalog of signed tools and skills. A release key has the form `peer:<id>:<version>`. The contribution ID and version travel together. An owner can see a pending submission’s next reviewer and remaining decisions in **Team → Work → Tools & skills**. A pending or checked submission is unavailable for reuse or citation until the final approval.
 
 For a placed [SDK client](agent-sdk.md#use-knowledge-and-services), discover approved releases with the `tool` filter. The `skill` flag marks instructions. A discovery result describes a release. Fetch it separately to see its code or instructions.
 

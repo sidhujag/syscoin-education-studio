@@ -478,17 +478,20 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(open!==view||view.verified===readNumber||!checkPreview())return;
     if(view.checking){view.again=true;return;}
     view.checking=true;
-    const {id,event,preview,slot,mime,revision}=view;
+    const {id,event,preview,slot,mime,revision}=view,started=readNumber;
+    // A newer accepted page can already confirm this exact open preview.
+    // Its current reader must not be retired by an obsolete separate check.
+    const current=()=>open===view&&!(view.verified>started);
     try{
       const result=await api("channel-read",null,"&member=group:"+id+"&before="+(event+1));
-      if(open!==view)return;
+      if(!current())return;
       const files=previews(result.items.find(m=>m.id===event));
       if(result.group?.id!==id||result.group.revision!==revision||
          !files.some(f=>f.slot===slot&&f.preview===preview&&f.mime===mime)){
         retirePreview(view);
       }
     }catch{
-      if(open===view)closePreview("Couldn’t verify access. Reopen the preview to try again.");
+      if(current())closePreview("Couldn’t verify access. Reopen the preview to try again.");
     }finally{
       view.checking=false;
       if(open===view&&view.again){view.again=false;verifyPreview(view);}

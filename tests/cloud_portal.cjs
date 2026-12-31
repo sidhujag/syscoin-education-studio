@@ -54221,6 +54221,50 @@ for(const width of [320,1180])test("Independent Work Inbox · reconnect preserve
  handlers.briefing=base;await p.clock.fastForward(16000);await stale.waitFor({state:"hidden"});const recovered=await inspect();assert.ok(recovered.hit&&Math.abs(recovered.top-before.top)<=1,JSON.stringify({before,recovered}));assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
 });
 
+// A fractional notice height must not move this reader a pixel on each
+// outage. The question can retire after recovery, while Inbox is still open.
+for(const width of [320,1180])test("Independent Work Inbox · repeated reconnect keeps the same visible head "+width,async t=>{
+ const {p,open,handlers,reads,posts}=await inboxFixture(t,width,{wheel:true});
+ const decision={category:"Decision",id:13,revision:18,lead_id:"eng",status:"needs_decision",title:"Release decision",
+   question:"Can we release the build?",recommendation:"Keep it internal.",updated_at:now,work_id:22,work_version:3};
+ const others=Array.from({length:30},(_,i)=>({thread:"group:"+(1+i),id:100-i,title:"Fixture channel "+(1+i),sender:"eng",count:1,kind:"mention"}));
+ let question=true,outage=false;
+ handlers.inbox=()=>{
+   const latest=question?[...others,{thread:"decision:13",id:18,kind:"decision",sender:"eng",title:decision.title,count:1}]:others;
+   return {unread:latest.length,latest};
+ };
+ handlers.briefing=()=>outage?{status:503,error:"Synthetic briefing unavailable"}:{
+   items:question?[decision]:[],threads:[],retired:[],
+   owner_wait:{open:Number(question),oldest_at:question?now:null,answered_30d:0,mean_seconds_30d:null,history:[]}};
+ await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await open("/#activity");
+ const attention=p.locator("#work-attention-open"),close=p.locator("#inbox-close"),list=p.locator("#inbox-items"),
+   row=list.locator('[data-thread="decision:13"]'),stale=p.locator("#inbox-stale");
+ await attention.waitFor();await p.locator("#open-inbox").focus();await p.keyboard.press("Tab");
+ assert.ok(await attention.evaluate(e=>e===document.activeElement));await p.keyboard.press("Enter");await row.waitFor();
+ const point=await list.evaluate(e=>{
+   const r=e.getBoundingClientRect(),d=e.closest("dialog").getBoundingClientRect();
+   e.addEventListener("scrollend",ev=>{if(ev.isTrusted&&e.scrollTop>100)window.inboxWheelDone=true;});
+   return {x:r.x+r.width/2,y:(Math.max(0,r.top,d.top)+Math.min(innerHeight,r.bottom,d.bottom))/2};
+ });
+ await p.mouse.move(point.x,point.y);await p.mouse.wheel(0,710);await p.waitForFunction(()=>window.inboxWheelDone);
+ const read=()=>list.evaluate((e,pt)=>{
+   const n=document.elementFromPoint(pt.x,pt.y)?.closest("[data-thread]");
+   return {thread:n?.dataset.thread,top:n?.getBoundingClientRect().top};
+ },point);
+ const initial=await read();assert.ok(initial.thread);
+ const check=async()=>{
+   const current=await read();
+   assert.ok(await close.evaluate(e=>e===document.activeElement));
+   assert.ok(current.thread===initial.thread&&Math.abs(current.top-initial.top)<=1,JSON.stringify({initial,current}));
+ };
+ for(let pass=0;pass<4;pass++){
+   outage=true;await p.clock.fastForward(16000);await stale.waitFor();await check();
+   outage=false;await p.clock.fastForward(16000);await stale.waitFor({state:"hidden"});await check();
+ }
+ question=false;await p.clock.fastForward(16000);await attention.waitFor({state:"hidden"});await row.waitFor({state:"detached"});await check();
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+});
+
 for(const width of [320,1180])for(const mode of ["top","closed","newer wheel"])test("Independent Work Inbox · reconnect reader control "+mode+" "+width,async t=>{
  const {p,open,handlers,posts,reads}=await inboxFixture(t,width,{wheel:true});await p.setViewportSize({width,height:340});
  const latest=Array.from({length:48},(_,i)=>({thread:"group:"+(i+1),id:150-i,title:"Fictional review "+(i+1),sender:"eng",count:1,kind:"mention"}));
@@ -63519,6 +63563,149 @@ for(const width of [320,1180])for(const mode of ["ordinary","collision","differe
    assert.deepEqual(current.map(r=>r.title),["North release records","Revised South release records"]);
    assert.ok(current.every(r=>r.name.startsWith(r.title+" · ")&&!r.name.includes("note:")&&!r.marker&&r.action===null));
  }
+});
+// Middle Files metadata page, no attachment or document activation.
+for(const [width,height,scale,dir] of [[320,180,3,"ltr"],[320,180,3,"rtl"],[568,180,3,"rtl"],[320,340,2,"rtl"],[1180,760,1,"ltr"]])
+test("Shared Files middle pager full text aperture "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,handlers,tab,page,item,posts,reads}=await passiveHandoutIndex(t,1180,"pager",{height:760});
+ const prior=handlers.thread_files;
+ handlers.thread_files=(thread,b,j,q)=>q.get("category")==="files"&&q.get("before")?page(thread,[item(50)],50):prior(thread,b,j,q);
+ const newer=p.locator(".shelf-newer"),older=p.locator(".shelf-older");
+ await older.press("Enter");await newer.waitFor();await older.waitFor();await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.setViewportSize({width,height});
+ if(scale!==1)await p.evaluate(scale=>{
+   const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
+   els.forEach((el,i)=>el.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },scale);
+ await tab.focus();
+ const records=[];
+ for(const control of [newer,older]){
+   for(let i=0;i<12&&!(await control.evaluate(e=>e===document.activeElement));i++)await p.keyboard.press("Tab");
+   const sample=()=>control.evaluate(async e=>{
+    const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=g?.rect,c=g?.clip,n=e.firstChild,glyphs=[];
+    for(const m of n.data.matchAll(/\S/gu)){const q=new Range();q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const b=q.getBoundingClientRect();
+      glyphs.push({ch:m[0],rect:b.toJSON(),full:b.width>0&&b.height>0&&b.left>=c.left-.5&&b.right<=c.right+.5&&b.top>=c.top-.5&&b.bottom<=c.bottom+.5,hit:e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))});}
+    const style=getComputedStyle(e);return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:g?.full,rect:r?.toJSON(),clip:c,glyphs,scroll:e.closest("#side-shared").scrollTop,outline:[style.outlineStyle,parseFloat(style.outlineWidth),parseFloat(style.outlineOffset)]};
+   });
+   const immediate=await sample();await p.clock.runFor(64);records.push({immediate,settled:await sample()});
+ }
+ console.log("FILES_MIDDLE_PAGER_APERTURE",JSON.stringify({width,height,scale,dir,records}));
+ for(const {settled:s} of records){assert.ok(s.focus&&s.keyboard&&s.full&&s.outline[0]!=="none"&&s.outline[1]>0&&s.outline[2]<=0&&s.glyphs.every(g=>g.full&&g.hit)&&new Set(s.glyphs.map(g=>g.rect.top)).size===1,JSON.stringify(s));}
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);
+});
+
+// The direct Ask launcher creates an unsent local draft. A passive sibling
+// update must not cancel the exact user's real held native press.
+for(const width of [320,1180])for(const press of ["Space","pointer"])for(const mode of ["same","changed title","removed","newer"])
+test("Work direct Ask · native held current action "+width+" "+press+" "+mode,async t=>{
+ const {p,open,user,handlers,posts,reads}=await chatDesk(t,width);user.conversations=user.briefing=true;
+ const card={id:7,category:"Project",lead_id:"eng",title:"Checkout",status:"done",updated_at:now,revision:3};
+ const sibling={id:8,category:"Case",lead_id:"eng",title:"Other fictional report A",status:"active",updated_at:now,revision:1};
+ const items=[card,sibling];handlers.briefing=(_a,_b,_c,q)=>q.has("item")?{...card,manager_id:"eng"}:{items,threads:[],retired:[]};
+ await p.setViewportSize({width,height:420});await open("/#activity");
+ const project=p.locator('#initiatives [data-key="Project-7"]'),other=p.locator('#initiatives [data-key="Case-8"]'),action=project.getByRole("button",{name:"Ask lead",exact:true});
+ await action.waitFor();await pauseAfterSetup(p);await project.locator("details > summary").focus();
+ for(let i=0;i<4&&!await action.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ const before=await initiativeActionGeometry(action);assert.ok(before.focus&&before.full&&before.hit&&await action.evaluate(e=>e.matches(":focus-visible")),JSON.stringify(before));
+ const old=await action.elementHandle(),oldSibling=await other.elementHandle();
+ const point=await action.evaluate(e=>{const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};});
+ const privateReads=()=>reads.filter(op=>["messages","conversation","channel-read"].includes(op)), prior=privateReads(),count=reads.filter(op=>op==="briefing").length;
+ await old.evaluate(e=>{window.heldAsk=[];for(const type of ["keydown","pointerdown","keyup","pointerup","click"])document.addEventListener(type,event=>heldAsk.push({type,trusted:event.isTrusted,key:event.key,old:event.target===e}),true);});
+ if(press==="Space")await p.keyboard.down("Space");else{await p.mouse.move(point.x,point.y);await p.mouse.down();}
+ const start=await p.evaluate(()=>heldAsk.slice());assert.ok(start.some(e=>e.trusted&&e.old&&e.type===(press==="Space"?"keydown":"pointerdown")),JSON.stringify(start));
+ assert.equal(await p.inputValue("#draft"),"");assert.deepEqual(posts,[]);
+ if(mode==="changed title")items[0]={...card,title:"Revised checkout",revision:4};
+ else if(mode==="removed")items.shift();else sibling.title="Other fictional report B";
+ if(mode==="newer"){
+   await p.locator("#work-back").focus();
+   if(press==="pointer"){const b=await p.locator("#work-back").boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);}
+ }
+ await passiveBriefingTick(p);
+ if(mode==="removed")await project.waitFor({state:"detached"});else if(mode==="changed title")await project.getByText("Revised checkout",{exact:true}).waitFor();else await other.getByText("Other fictional report B",{exact:true}).waitFor();
+ assert.equal(reads.filter(op=>op==="briefing").length,count+1);
+ assert.deepEqual(privateReads(),prior);assert.deepEqual(posts,[]);
+ if(mode==="same"||mode==="newer")assert.ok(!await oldSibling.evaluate(e=>e.isConnected));
+ const observation=await old.evaluate((e,{x,y})=>({connected:e.isConnected,focused:e===document.activeElement,hit:e.contains(document.elementFromPoint(x,y)),active:document.activeElement.id||document.activeElement.tagName}),point);
+ if(press==="Space")await p.keyboard.up("Space");else await p.mouse.up();
+ await p.clock.runFor(300);
+ const result={open:await p.locator("#detail").evaluate(e=>e.open),draft:await p.inputValue("#draft"),trace:await p.evaluate(()=>heldAsk.slice())};
+ console.log("WORK_DIRECT_HELD_ASK",JSON.stringify({width,press,mode,observation,result}));
+ if(mode==="same"){
+   assert.ok(observation.connected&&observation.focused&&observation.hit,JSON.stringify(observation));
+   assert.ok(result.open&&result.draft==="Catch me up on project #7 — Checkout.",JSON.stringify(result));
+   assert.equal(result.trace.filter(e=>e.type==="click"&&e.trusted&&e.old).length,1);
+   await p.waitForSelector("#messages:has-text('Hello from eng')");
+ }else{
+   assert.ok(!result.open&&result.draft==="",JSON.stringify(result));
+   assert.deepEqual(privateReads(),prior);
+   if(mode==="newer")assert.equal(observation.active,"work-back");else assert.ok(!observation.connected);
+   if(mode==="changed title"){
+     await action.press("Enter");await p.waitForSelector("#messages:has-text('Hello from eng')");
+     assert.equal(await p.inputValue("#draft"),"Catch me up on project #7 — Revised checkout.");
+   }
+ }
+ assert.deepEqual(posts,[]);
+});
+
+// The direct Ask launcher creates an unsent local draft. A passive sibling
+// update must not cancel the exact user's real held native press.
+for(const width of [320,1180])for(const press of ["Space","pointer"])for(const mode of ["open same","aged same"])
+test("Work direct Ask · native held current action "+width+" "+press+" "+mode,async t=>{
+ const {p,open,user,handlers,posts,reads}=await chatDesk(t,width);user.conversations=user.briefing=true;
+ const card={id:7,category:"Project",lead_id:"eng",title:"Checkout",status:"done",updated_at:now,revision:3};
+ const sibling={id:8,category:"Case",lead_id:"eng",title:"Other fictional report A",status:"active",updated_at:now,revision:1};
+ const items=[card,sibling];let detailReads=0;handlers.briefing=(_a,_b,_c,q)=>{if(q.has("item")){detailReads++;return {...card,manager_id:"eng",body:"Fictional current project brief."};}return {items,threads:[],retired:[]};};
+ const snapshot=handlers.snapshot,clock={now};handlers.snapshot=()=>({...snapshot(),now:clock.now});
+ await p.setViewportSize({width,height:420});await open("/#activity");
+ const project=p.locator('#initiatives [data-key="Project-7"]'),other=p.locator('#initiatives [data-key="Case-8"]'),action=project.getByRole("button",{name:"Ask lead",exact:true});
+ await action.waitFor();await pauseAfterSetup(p);const summary=project.locator("details > summary");await summary.focus();
+ let oldDetail;
+ if(mode==="open same"){await p.keyboard.press("Enter");await project.getByText("Fictional current project brief.",{exact:true}).waitFor();oldDetail=await project.locator("details").elementHandle();assert.equal(detailReads,1);}
+ const oldClock=await project.locator("[data-initiative-updated]").textContent();
+ for(let i=0;i<4&&!await action.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ const before=await initiativeActionGeometry(action);assert.ok(before.focus&&before.full&&before.hit&&await action.evaluate(e=>e.matches(":focus-visible")),JSON.stringify(before));
+ const old=await action.elementHandle(),oldSibling=await other.elementHandle();
+ const point=await action.evaluate(e=>{const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};});
+ const privateReads=()=>reads.filter(op=>["messages","conversation","channel-read"].includes(op)), prior=privateReads(),count=reads.filter(op=>op==="briefing").length;
+ await old.evaluate(e=>{window.heldAsk=[];for(const type of ["keydown","pointerdown","keyup","pointerup","click"])document.addEventListener(type,event=>heldAsk.push({type,trusted:event.isTrusted,key:event.key,old:event.target===e}),true);});
+ if(press==="Space")await p.keyboard.down("Space");else{await p.mouse.move(point.x,point.y);await p.mouse.down();}
+ const start=await p.evaluate(()=>heldAsk.slice());assert.ok(start.some(e=>e.trusted&&e.old&&e.type===(press==="Space"?"keydown":"pointerdown")),JSON.stringify(start));
+ assert.equal(await p.inputValue("#draft"),"");assert.deepEqual(posts,[]);
+ if(mode==="changed title")items[0]={...card,title:"Revised checkout",revision:4};
+ else if(mode==="removed")items.shift();else sibling.title="Other fictional report B";
+ if(mode==="aged same")clock.now=now+120;
+ if(mode==="newer"){
+   await p.locator("#work-back").focus();
+   if(press==="pointer"){const b=await p.locator("#work-back").boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);}
+ }
+ await passiveBriefingTick(p);
+ if(mode==="removed")await project.waitFor({state:"detached"});else if(mode==="changed title")await project.getByText("Revised checkout",{exact:true}).waitFor();else await other.getByText("Other fictional report B",{exact:true}).waitFor();
+ assert.equal(reads.filter(op=>op==="briefing").length,count+1);
+ assert.deepEqual(privateReads(),prior);assert.deepEqual(posts,[]);
+ if(mode==="same"||mode.endsWith(" same")||mode==="newer")assert.ok(!await oldSibling.evaluate(e=>e.isConnected));
+ if(mode==="open same"&&oldDetail){assert.ok(await oldDetail.evaluate(e=>e.isConnected&&e.open));assert.equal(detailReads,1);}
+ if(mode==="aged same")assert.notEqual(await project.locator("[data-initiative-updated]").textContent(),oldClock);
+ const observation=await old.evaluate((e,{x,y})=>({connected:e.isConnected,focused:e===document.activeElement,hit:e.contains(document.elementFromPoint(x,y)),active:document.activeElement.id||document.activeElement.tagName}),point);
+ if(press==="Space")await p.keyboard.up("Space");else await p.mouse.up();
+ await p.clock.runFor(300);
+ const result={open:await p.locator("#detail").evaluate(e=>e.open),draft:await p.inputValue("#draft"),trace:await p.evaluate(()=>heldAsk.slice())};
+ console.log("WORK_DIRECT_HELD_ASK",JSON.stringify({width,press,mode,observation,result}));
+ if(mode==="same"||mode.endsWith(" same")){
+   assert.ok(observation.connected&&observation.focused&&observation.hit,JSON.stringify(observation));
+   assert.ok(result.open&&result.draft==="Catch me up on project #7 — Checkout.",JSON.stringify(result));
+   assert.equal(result.trace.filter(e=>e.type==="click"&&e.trusted&&e.old).length,1);
+   await p.waitForSelector("#messages:has-text('Hello from eng')");
+ }else{
+   assert.ok(!result.open&&result.draft==="",JSON.stringify(result));
+   assert.deepEqual(privateReads(),prior);
+   if(mode==="newer")assert.equal(observation.active,"work-back");else assert.ok(!observation.connected);
+   if(mode==="changed title"){
+     await action.press("Enter");await p.waitForSelector("#messages:has-text('Hello from eng')");
+     assert.equal(await p.inputValue("#draft"),"Catch me up on project #7 — Revised checkout.");
+   }
+ }
+ assert.deepEqual(posts,[]);
 });
 
 // Returning from a linked task reloads the saved reference. A current

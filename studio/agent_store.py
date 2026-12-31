@@ -162,13 +162,17 @@ def install_queue(db):
             WHERE {predicate}""")
 
 
+def _unreserved(db):
+    return "AND NOT EXISTS (SELECT 1 FROM reserved_goals WHERE goal=goals.id)" if _reservations(db) else ""
+
+
 def next_goal(db, now, *, decide=False):
     """Choose unrelated runnable work even if a reserved goal was queued earlier."""
     states = _queue_states()
     index = "agent_goal_fifo" if decide else "agent_goal_fifo_normal"
     if not decide:
         states = states[:3]
-    free = "AND NOT EXISTS (SELECT 1 FROM reserved_goals WHERE goal=goals.id)" if _reservations(db) else ""
+    free = _unreserved(db)
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?", (index,)).fetchone():
         predicate = _queue_predicate(states)
         # SQLite needs both the partial-index predicate and equality on its

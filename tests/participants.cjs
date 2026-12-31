@@ -8860,3 +8860,23 @@ for(const width of [320,1280])test("Participant preview labels follow matching p
  assert.deepEqual(await markers(),[]);
  assert.deepEqual((await previewCalls(p)).map(({event,slot})=>[event,slot]),[[43,0]]);
 });
+
+for(const width of [320,1180])test("Participant portrait · current sharing guidance keeps the chosen radio "+width,async t=>{
+  const p=await mount(t,width,"UTC");
+  await p.evaluate(async()=>{fixture.info.portrait="p01";await home.refresh();});
+  await menu(p,width);await button(p,"Change your portrait").press("Enter");
+  const picker=p.locator(".portrait-picker[open]"),note=picker.locator(".portrait-note");
+  await picker.locator('input[value="p01"]').press("ArrowRight");
+  const chosen=await picker.locator('input[value="p02"]').elementHandle();
+  assert.equal(await note.textContent(),"Portrait 2");
+  await p.evaluate(async()=>{fixture.info.members[0].portrait="p02";await home.refresh();});
+  assert.equal(await note.textContent(),"Portrait 2 · Also used by Ana Cruz");
+  await p.evaluate(async()=>{fixture.info.members[1].portrait="p02";await home.refresh();});
+  assert.equal(await note.textContent(),"Portrait 2 · Also used by 2 agents");
+  await p.evaluate(async()=>{for(const m of fixture.info.members)m.portrait="p03";await home.refresh();});
+  assert.equal(await note.textContent(),"Portrait 2");
+  assert.ok(await chosen.evaluate(e=>e.isConnected&&e.checked&&e===document.activeElement));
+  assert.equal(await picker.locator(".portrait-preview").getAttribute("data-portrait"),"p02");
+  await p.keyboard.press("Escape");await picker.waitFor({state:"detached"});
+  await noParticipantWrites(p);
+});

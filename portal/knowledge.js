@@ -141,7 +141,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const link=document.activeElement;
     if(!valid()||!key||isDocked()||!detail.contains(link)||!link.matches(".kb-source a"))return null;
     const r=link.getBoundingClientRect(),bounds=detail.getBoundingClientRect();
-    return {link,width:innerWidth,height:innerHeight,offset:detail.scrollTop,
+    return {link,width:innerWidth,height:innerHeight,offset:detail.scrollTop,extent:detail.scrollHeight,
       top:Math.max(bounds.top,0),bottom:Math.min(bounds.bottom,innerHeight),
       start:r.top,end:r.bottom};
   }
@@ -177,21 +177,25 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const previous=sourceFocus;
     if(!previous||previous.width===innerWidth&&previous.height===innerHeight)return;
     const current=sourcePosition();
-    // Compare with the old position inside the new range. A native Tab may
-    // precede its scroll event, while a reader gesture owns its own movement.
     const moved=sourceReader.snapshot();
-    const shift=previous&&current?current.offset-Math.min(previous.offset,detail.scrollHeight-detail.clientHeight):0;
-    if(!moved&&current&&previous.link===current.link&&
-       previous.start-shift>=previous.top&&previous.end-shift<=previous.bottom){
-      // Reveal the same, formerly wholly visible source within this reader,
-      // never the page/draft behind the modal or a deliberately clipped link.
-      const {start,end,top,bottom}=current;
-      if(end-start<=bottom-top){
-        const delta=start<top?Math.floor(start-top):end>bottom?Math.ceil(end-bottom):0;
-        if(delta)detail.scrollTop+=delta;
-      }else if(end<=top||start>=bottom)detail.scrollTop+=Math.floor(start-top);
+    if(!moved&&current&&previous.link===current.link){
+      // When shorter content removes the old position, a browser can clamp
+      // during reflow before reaching its final range. Keep the last measured
+      // visibility in that case. Otherwise include pending focus or scroll.
+      const limit=current.extent-detail.clientHeight;
+      const reflowed=current.extent<previous.extent&&previous.offset>limit;
+      const shift=reflowed?0:current.offset-Math.min(previous.offset,limit);
+      if(previous.start-shift>=previous.top&&previous.end-shift<=previous.bottom)
+        revealSource(current);
     }
     rememberSourceFocus();
+  }
+  function revealSource({start,end,top,bottom}){
+    // Scroll only this reader, never the underlying page or draft.
+    if(end-start<=bottom-top){
+      const delta=start<top?Math.floor(start-top):end>bottom?Math.ceil(end-bottom):0;
+      if(delta)detail.scrollTop+=delta;
+    }else if(end<=top||start>=bottom)detail.scrollTop+=Math.floor(start-top);
   }
   // A pane may reflow before the browser sends window.resize. Handle the
   // first delivery for this viewport and leave subsequent reader motion alone.

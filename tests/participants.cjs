@@ -3433,7 +3433,7 @@ test("Mobile viewer navigation, channel people and explicit zero states",async t
   await p.waitForFunction(()=>document.querySelector("#participant-home").getBoundingClientRect().bottom<=innerHeight+1);
   await fits(p);
   assert.ok(await button(p,"Team").isVisible()&&await button(p,"Sign out").isVisible());
-  await button(p,"4 channel members").click();
+  await button(p,"People · 4 channel members").click();
   assert.equal(await p.locator(".ph-side .ph-member").count(),4);
   await button(p,"Back").click();
   await p.evaluate(async()=>{fixture.info.tasks=[];await home.refresh("work");});
@@ -5041,7 +5041,7 @@ for(const [width,mode] of [
     return {focus:el===document.activeElement,keyboard:el.matches(':focus-visible'),full:a.full,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
       top:r.top,bottom:r.bottom,label:el.ariaLabel};});
   const before=await geometry(),reads=await p.evaluate(()=>fixture.calls.filter(c=>c.op==='channel-read').length);
-  assert.ok(before.focus&&before.keyboard&&before.full&&before.hit,JSON.stringify(before));assert.equal(before.label,"4 channel members");
+  assert.ok(before.focus&&before.keyboard&&before.full&&before.hit,JSON.stringify(before));assert.equal(before.label,"People · 4 channel members");
   if(mode==="unchanged")await p.evaluate(()=>home.refresh());
   else if(mode==="earlier page"){
     await p.evaluate(()=>{fixture.wait=true;});await p.locator('.ph-main .ph-older').press("Enter");await p.waitForFunction(()=>fixture.release);await focusPeople();
@@ -5050,7 +5050,7 @@ for(const [width,mode] of [
     await p.evaluate(()=>{fixture.add(1,43,'ana','Old pending message');fixture.wait=true;fixture.oldRefresh=home.refresh();});await p.waitForFunction(()=>fixture.release);
     await p.evaluate(async()=>{fixture.info.channels.shift();await home.refresh();fixture.release();await fixture.oldRefresh;});
     await p.getByRole("heading",{name:"# Design",exact:true}).waitFor();
-    assert.ok(!(await original.evaluate(el=>el.isConnected)));assert.equal(await people.getAttribute("aria-label"),"2 channel members");
+    assert.ok(!(await original.evaluate(el=>el.isConnected)));assert.equal(await people.getAttribute("aria-label"),"People · 2 channel members");
     assert.equal(await p.getByText("Old pending message",{exact:true}).count(),0);assert.equal(await draft.inputValue(),"");assert.equal(await p.evaluate(()=>home.hasDraft()),false);
   }else if(["membership","role","title","unrelated roster"].includes(mode)){
     await p.evaluate(async mode=>{
@@ -5079,7 +5079,7 @@ for(const [width,mode] of [
   else if(!changed)assert.ok(after.focus&&after.keyboard&&after.full&&after.hit,JSON.stringify(after));
   if(mode!=="access")assert.equal(await draft.inputValue(),"Keep this exact channel draft"+(mode==="newer draft"?" updated":""));
   if(mode==="membership"){
-    assert.equal(after.label,"5 channel members");assert.ok(await p.locator('.ph-main [aria-label="Send message"]').isDisabled());
+    assert.equal(after.label,"People · 5 channel members");assert.ok(await p.locator('.ph-main [aria-label="Send message"]').isDisabled());
   }
   if(mode==="title")assert.equal(await p.locator('.ph-main .ph-heading h2').textContent(),"# Release review");
   if(!["newer draft","access"].includes(mode)){
@@ -8611,5 +8611,22 @@ test("Public task inner discussion held exact action · "+[width,driver,mode].jo
    if(mode==="newer focus")assert.ok(await back.evaluate(el=>el===document.activeElement));
  }
  assert.equal(await p.evaluate(()=>fixture.calls.filter(r=>r.op==="channel-list").length),1);
+ await noParticipantWrites(p);
+});
+
+for(const [width,dir] of [[320,"rtl"],[1180,"ltr"]])test("Participant People · visible label and exact current count "+width+" "+dir,async t=>{
+ const p=await mount(t,width,"UTC",{height:640}),people=p.locator(".ph-main .ph-people"),side=p.locator(".ph-side"),draft=p.locator(".ph-main textarea");
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await people.waitFor();assert.equal((await people.innerText()).trim(),"People");
+ await draft.fill("Keep this fictional channel draft");
+ await p.locator(".ph-main .ph-feed").focus();for(let i=0;i<14&&!await people.evaluate(el=>el===document.activeElement);i++)await nextAction(p,true);
+ await checkNavigationFocus(people);
+ const first=await people.ariaSnapshot();
+ assert.equal(await people.getAttribute("aria-label"),"People · 4 channel members",first);
+ assert.match(first,/button "People · 4 channel members"/u);
+ await p.keyboard.press("Enter");await side.getByRole("heading",{name:"People",exact:true}).waitFor();
+ assert.equal(await side.locator(".ph-member").count(),4);
+ await button(side,"Back").press("Enter");await people.waitFor();
+ assert.ok(await people.evaluate(el=>el===document.activeElement));assert.equal(await draft.inputValue(),"Keep this fictional channel draft");
  await noParticipantWrites(p);
 });

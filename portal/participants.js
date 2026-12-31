@@ -1356,7 +1356,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       headerVersion=stamp;
       if(room){
         const b=button("ph-people","People",()=>inspect(info("people")),"people");
-        b.setAttribute("aria-label",count(memberCount(),"channel member"));header.append(b);
+        b.setAttribute("aria-label","People · "+count(memberCount(),"channel member"));header.append(b);
       }
       if(header===prior)return;
       const active=document.activeElement,owned=prior.contains(active),reveal=owned&&elementPlacement(active)?.full;

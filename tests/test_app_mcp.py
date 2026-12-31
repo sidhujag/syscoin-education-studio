@@ -558,16 +558,19 @@ class Remote(unittest.TestCase):
         body = b""
         self.message = response
         for events in (False, True):
-            for raw, step, expected in [("9007199254740993.0", 2, None), ("9.007199254740993e15", 2, None),
-                                        ("9007199254740993.0", 3, 9007199254740993),
-                                        ("0.30000000000000001", 0.1, None), ("0.3", 0.1, 0.3),
-                                        ('3,"n":6', 3, None), ('6,"n":6', 3, None)]:
+            for raw, step, expected, refusal in [
+                    ("9007199254740993.0", 2, None, app_mcp.ResultUnavailable),
+                    ("9.007199254740993e15", 2, None, app_mcp.ResultUnavailable),
+                    ("9007199254740993.0", 3, 9007199254740993, None),
+                    ("0.30000000000000001", 0.1, None, RuntimeError),
+                    ("0.3", 0.1, 0.3, None),
+                    ('3,"n":6', 3, None, RuntimeError), ('6,"n":6', 3, None, RuntimeError)]:
                 with self.subTest(raw=raw, step=step, events=events):
                     self.pages[0][0]["outputSchema"] = {
                         "type": "object", "properties": {"n": {"type": "number", "multipleOf": step}}}
                     before, version = len(self.calls), self._version()
-                    if expected is None:
-                        self.assertRaises(app_mcp.Rejected, self._invoke, version)
+                    if refusal:
+                        self.assertRaises(refusal, self._invoke, version)
                     else:
                         self.assertEqual(self._invoke(version)["data"], {"n": expected})
                     self.assertEqual(len(self.calls), before + 1)
@@ -665,6 +668,23 @@ class Remote(unittest.TestCase):
         self.pages[0][0]["outputSchema"] = {"type":"object","required":["part"]}
         tool, = ui.client.tools(app)["items"]
         check("invalid_output","withheld",{"result":{"content":[],"structuredContent":{"other":"example-only"}}})
+
+        self.pages[0][0]["outputSchema"] = {
+            "type":"object","properties":{"part":{"type":"number"}},"required":["part"]}
+        tool, = ui.client.tools(app)["items"]
+
+        def wire(body):
+            def response(request):
+                envelope = {"jsonrpc":"2.0","id":json.loads(request.content)["id"]}
+                raw = json.dumps(envelope)[:-1] + ',"result":' + body + '}'
+                return httpx2.Response(200,headers={"content-type":"application/json"},content=raw.encode())
+            return response
+
+        complete = '{"resultType":"complete","content":[],"structuredContent":'
+        check("poisoned_number","unconfirmed",wire(complete+'{"part":0.30000000000000001}}'))
+        check("poisoned_field","unconfirmed",wire(complete+'{"part":1,"part":2}}'))
+        check("poisoned_disposition","unconfirmed",wire(
+            '{"resultType":"complete","isError":true,"isError":false,"content":[],"structuredContent":{"part":2}}'))
 
     def test_json_receipts_and_snapshot_survive_reopen_without_reissuing(self):
         ui, target, app, tool = self._app()

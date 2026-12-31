@@ -60,26 +60,25 @@ def pin(db, kind, ref, work_id):
                   SELECT %s,%s,id,version FROM org_work WHERE id=%s""",(kind,ref,work_id))
 
 
+_PIN_MATCH = """SELECT 1 FROM org_attachment_pins a JOIN org_work w
+        ON w.id=a.work_id AND w.version=a.version WHERE a.kind={kind} AND a.ref={ref} AND a.work_id={work}"""
+
+
 def pinned(db, kind, ref, work_id):
     if not work_id:
         return False
-    return bool(db.execute("""SELECT 1 FROM org_attachment_pins a JOIN org_work w
-        ON w.id=a.work_id AND w.version=a.version WHERE a.kind=%s AND a.ref=%s AND a.work_id=%s""",
-        (kind,ref,work_id)).fetchone())
+    return bool(db.execute(_PIN_MATCH.format(kind="%s",ref="%s",work="%s"),(kind,ref,work_id)).fetchone())
 
 
 def confirmed(db, key, work_id):
     """Only the latest explicit submission, never a newer private edit or a guessed ID."""
     if not work_id:
         return False
-    row = db.execute("""SELECT u.id,u.work_id FROM org_project_updates u
+    pin = _PIN_MATCH.format(kind="'update'",ref="u.id",work="u.work_id")
+    row = db.execute(f"""SELECT u.work_id,EXISTS({pin}) AS pinned FROM org_project_updates u
         JOIN org_projects p ON p.id=u.project_id WHERE p.id=%s AND p.work_id=%s
         AND u.work_id IS NOT NULL ORDER BY u.id DESC LIMIT 1""",(key,work_id)).fetchone()
-    if not row or row["work_id"]!=work_id:
-        return False
-    if pinned(db,"update",row["id"],work_id):
-        return True
-    return False
+    return bool(row and row["work_id"]==work_id and row["pinned"])
 
 
 def _lead(db, manager_id, lead_id, *, assigning=False):
@@ -253,10 +252,12 @@ def _item(row):
 def _history(db, item, before):
     # Use the append-only history, not the mutable card, to find the exact work
     # in scope when the manager signed off. Reviews don't count as new submissions.
+    pin = _PIN_MATCH.format(kind="'update'",ref="submission.id",work="review.id")
     rows = db.execute(f"""SELECT u.id,u.kind,coalesce(u.member_id,'studio') AS member_id,
         coalesce(m.name,'Studio') AS name,u.title,u.body,u.status,u.manager_id,u.lead_id,
         u.created_at,u.work_id,{_WORK},review.id AS reviewed_work_id,
         review.version AS reviewed_work_version,submission.id AS submitted_update,
+        EXISTS({pin}) AS confirmed_submission,
         u.status!='done' AND (SELECT prior.status FROM org_project_updates prior
             WHERE prior.project_id=u.project_id AND prior.id<u.id ORDER BY prior.id DESC LIMIT 1
         )='done' AS reopened
@@ -272,7 +273,8 @@ def _history(db, item, before):
     item["updates"] = [dict(_item(row),reopened=bool(row["reopened"])) for row in rows[:UPDATE_LIMIT]]
     for update in item["updates"]:
         marked = update.pop("submitted_update")
-        if marked and not pinned(db,"update",marked,update["reviewed_work_id"]):
+        confirmed_submission = update.pop("confirmed_submission")
+        if marked and not confirmed_submission:
             update.update(reviewed_work_id=None,reviewed_work_version=None,unconfirmed_work=True)
     item["next_update_before"] = rows[UPDATE_LIMIT-1]["id"] if len(rows)>UPDATE_LIMIT else None
 

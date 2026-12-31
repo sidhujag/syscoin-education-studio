@@ -83,11 +83,13 @@ class RetryCosts(TestCase):
     def test_withdrawn_private_input_keeps_its_charge_without_a_ranking_sample(self):
         def withdrawn(*args, **kwargs):
             self.a.memory(enabled=False)
-            return '{"text":"stdio"}', (9, 3)
+            return agent_models.NativeTurn("stdio"), (9, 3)
 
         self.a.memory(enabled=True, profile="Review the failing package.")
-        with patch.object(agent_models, "complete", side_effect=withdrawn):
+        with patch.object(agent_models, "complete", side_effect=withdrawn) as provider:
             result = self.a.run(goal=self.goal(None), route=paid.CHEAP)
+        provider.assert_called_once()
+        self.assertIn("remember_reflection", {f["name"] for f in provider.call_args.kwargs["functions"]})
         self.assertEqual(result["state"], "failed")
         self.assertIn("withdrawn", result["reason"])
         self.settle(40)

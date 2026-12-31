@@ -153,6 +153,48 @@ class Owner(TestCase):
             org_knowledge.withdraw(db,new,now=self.p.now)
         self.assertFalse(self.page()["items"])
 
+    def test_owner_link_projection_keeps_authored_words_without_rescreening_urls(self):
+        import json
+        from types import SimpleNamespace
+        from studio import cloud, org_agent_library as public
+        with self.p.db() as db:
+            ids = [self.f.note(db,
+                f"Read HTTPS://docs.example.org/check then https://example.org/restricted?opaqueMarker={i}. "
+                "See https://docs.example.org/check and https://meet.google.com/abc-defg-hij",
+                title=f"Reference {i}") for i in range(8)]
+            literal = self.f.note(db,"Read HTTPS://docs.example.org/check then https://example.org/restricted?opaqueMarker=9. "
+                                  "[link omitted] is a literal label.",title="Reference literal")
+        def read(data):
+            with patch.object(cloud,"time",SimpleNamespace(time=lambda:self.p.now)), patch.object(
+                    public,"_public",wraps=public._public) as urls:
+                response = cloud.Service.owner_action(self.p.service,"knowledge",data,"")
+            return json.loads(response.body),urls.call_count
+        before = self.p.path.revision()
+        counts = []
+        for query, total in (("Reference",9),("opaqueMarker",0),("link omitted",1),("",9)):
+            page, calls = read(dict(kind="note",search=query))
+            counts.append(calls)
+            self.assertEqual(page["total"],total)
+            self.assertNotIn("opaqueMarker",encode(page))
+            self.assertNotIn("abc-defg-hij",encode(page))
+            if query=="link omitted":
+                self.assertEqual([row["key"] for row in page["items"]],[f"knowledge:{literal}"])
+        detail, calls = read(dict(item=f"knowledge:{ids[0]}"))
+        self.assertEqual(detail["item"]["body"],"Read https://docs.example.org/check then [link omitted] "
+                         "See https://docs.example.org/check and [link omitted]")
+        self.assertNotIn("_search",detail["item"])
+        self.assertEqual(self.p.path.revision(),before)
+        reader = self.f.f.bob
+        args = dict(grant=reader.catalog()["resources"]["knowledge"],purpose="Read the reference.")
+        with patch.object(public,"_public",wraps=public._public) as urls:
+            note, = reader.knowledge(query="",ids=[ids[0]],**args)["notes"]
+        self.assertEqual(note["body"],detail["item"]["body"])
+        self.assertEqual(urls.call_count,5)
+        # Eight four-link bodies, one two-link body, and one source per row.
+        # The same raw matches need not be validated a second time to rank.
+        self.assertEqual(counts,[43]*4)
+        self.assertEqual(calls,5)
+
     def test_private_sources_and_split_caption_fragments_do_not_become_public_notes(self):
         with self.p.db() as db:
             note = self.f.note(db, "Work update", shared=False)

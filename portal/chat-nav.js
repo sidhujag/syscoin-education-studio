@@ -124,7 +124,10 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     // The outer rail also scrolls on short desktops. Reveal the new focus
     // without moving the list of conversations inside it.
     rail.scrollTop=0;
-    (touch?exit:query).focus({preventScroll:true});
+    const target=touch?exit:query;
+    target.focus({preventScroll:true});
+    if(document.activeElement===target&&!elementPlacement(target)?.full)
+      target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
   }
   function toggleList(value,keyboard=false){
     const log=$("messages"),pane=$("side-discussion");

@@ -8860,3 +8860,49 @@ for(const width of [320,1280])test("Participant preview labels follow matching p
  assert.deepEqual(await markers(),[]);
  assert.deepEqual((await previewCalls(p)).map(({event,slot})=>[event,slot]),[[43,0]]);
 });
+for(const width of [320,1280])test("Participant passive quote same-context exact thread source "+width,async t=>{
+ const p=await mount(t,width);
+ await p.evaluate(async()=>{
+   const f=fixture;
+   f.add(1,43,"ana","Fictional matching question.");
+   f.add(1,44,"kai","Fictional matching reply.",43);
+   f.add(1,45,"ana","Fictional matching question.");
+   f.add(1,46,"kai","Fictional matching reply.",45);
+   f.add(1,47,"kai","Fictional matching reply.",43);
+   f.add(1,48,"ana","Fictional matching question.");
+   f.add(1,49,"kai","Fictional distinct reply.",48);
+   for(const row of f.messages[1])if(row.id>=43)row.created_at=1800000043;
+   f.info.channels[0].updated_at++;await home.refresh("chat");
+ });
+ const panel=p.locator(".ph-main"),row=id=>panel.locator('[data-message="'+id+'"]');
+ const before=[];
+ for(const id of [44,46,47,49]){
+   const article=row(id),quote=article.locator("button.ph-quote");await quote.waitFor();await quote.scrollIntoViewIfNeeded();
+   const context=await article.innerText(),caption=await quote.innerText(),ax=(await quote.ariaSnapshot()).split("\n")[0];
+   const marker=await article.evaluate(e=>{
+     const m=e.querySelector(".ph-quote-source");if(!m)return null;
+     const n=m.firstChild,r=document.createRange(),glyph=[];
+     for(let i=0;i<n.length;i++){if(/\s/.test(n.data[i]))continue;r.setStart(n,i);r.setEnd(n,i+1);
+       for(const b of r.getClientRects())if(b.width&&b.height)glyph.push(e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)));}
+     return {text:m.textContent,count:glyph.length,all:glyph.every(Boolean)};
+   });
+   before.push({id,context,caption,ax,marker,exact:await quote.getAttribute("data-post-action")});
+ }
+ const [a,b,c,d]=before,clean=x=>x.context.replace(/Thread · Message #\d+\n?/u,"");
+ const old=await row(44).locator("button.ph-quote").elementHandle();await row(44).locator("button.ph-quote").focus();
+ await p.evaluate(async()=>{
+   const f=fixture,rows=f.messages[1];rows.splice(rows.findIndex(x=>x.id===46),1);
+   f.info.channels[0].updated_at++;await home.refresh("chat");
+ });
+ await row(46).waitFor({state:"detached"});
+ const settled=await panel.locator(".ph-quote-source").allTextContents();
+ console.log("PARTICIPANT_PASSIVE_QUOTE_SOURCE",JSON.stringify({width,before,settled}));
+ assert.equal(clean(a),clean(b));assert.equal(clean(a),clean(c));assert.notEqual(clean(a),clean(d));
+ assert.deepEqual(before.map(x=>x.exact),["ph-quote:43","ph-quote:45","ph-quote:43","ph-quote:48"]);
+ assert.ok(before.every(x=>x.ax.includes("View thread · Message #"+x.exact.split(":")[1])));
+ assert.equal(a.caption,b.caption);assert.equal(a.caption,c.caption);
+ assert.deepEqual([a,b,c].map(x=>x.marker?.text),["Thread · Message #43","Thread · Message #45","Thread · Message #43"]);
+ assert.ok([a,b,c].every(x=>x.marker?.count>=16&&x.marker.all));assert.equal(d.marker,null);
+ assert.deepEqual(settled,[]);assert.ok(await old.evaluate(e=>e.isConnected&&e===document.activeElement));
+ assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-list","channel-read"].includes(c.op)&&!new URLSearchParams(c.query).has("root"))));
+});

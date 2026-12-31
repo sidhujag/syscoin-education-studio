@@ -61,13 +61,15 @@ test("Chooser authored title · exact legal blank and visible controls "+width+"
   const state=await row.evaluate(el=>{
    const title=el.querySelector(":scope>strong"),provider=el.querySelector(":scope>small"),mark=el.querySelector(":scope>.apps-letter");
    const within=(a,b)=>a.left>=b.left-.6&&a.right<=b.right+.6;
-   const fit=e=>{const r=e.getBoundingClientRect(),q=new Range();q.selectNodeContents(e);
-    return r.width>0&&e.scrollWidth<=e.clientWidth+1&&[...q.getClientRects()].every(v=>within(v,r)&&within(v,el.getBoundingClientRect()))};
+   const fit=(e,hit=false)=>{const r=e.getBoundingClientRect(),q=new Range();q.selectNodeContents(e);
+    const parts=[...q.getClientRects()].filter(v=>v.width>0&&v.height>0);
+    return r.width>0&&e.scrollWidth<=e.clientWidth+1&&parts.length>0&&parts.every(v=>within(v,r)&&within(v,el.getBoundingClientRect())&&
+      (!hit||el.contains(document.elementFromPoint(v.x+v.width/2,v.y+v.height/2))))};
    return {key:el.dataset.app,title:title.textContent,provider:provider.textContent,tooltip:el.title,mark:mark.textContent,markHidden:mark.ariaHidden,
-    focus:el===document.activeElement&&el.matches(":focus-visible"),titleFit:fit(title),providerFit:fit(provider)};
+    focus:el===document.activeElement&&el.matches(":focus-visible"),titleFit:fit(title),providerFit:fit(provider,true)};
   });
-  const titleAX=await title.ariaSnapshot(),ax=await row.ariaSnapshot(),ink=await paint(title);
-  actual.push({...state,titleAX,ax,ink});
+  const titleAX=await title.ariaSnapshot(),ax=await row.ariaSnapshot(),ink=await paint(title),providerInk=await paint(provider);
+  actual.push({...state,titleAX,ax,ink,providerInk});
  }
  console.log("CHOOSER_PRIMARY_TITLE",JSON.stringify({engine:engine.name(),width,dir,actual}));
  assert.deepEqual(await p.evaluate(()=>rawTitles),rows);assert.equal(await p.evaluate(()=>activated),0);
@@ -82,5 +84,6 @@ test("Chooser authored title · exact legal blank and visible controls "+width+"
   assert.ok(x.titleAX.includes(i===5?"Café":expected[i]),x.titleAX);
   assert.ok(x.ax.includes(rows[i].provider)&&x.ax.includes(rows[i].id),x.ax);
   assert.ok(x.ink.sameSize&&x.ink.changed>3&&x.ink.maxRGB>=24,JSON.stringify(x));
+  assert.ok(x.providerInk.sameSize&&x.providerInk.changed>3&&x.providerInk.maxRGB>=24,JSON.stringify(x));
  }
 });

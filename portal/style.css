@@ -1527,7 +1527,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-past-report{display:block;margin-top:8px}
 .task-report{margin:8px 0 16px;padding:12px 16px;background:var(--surface);border-radius:10px}
 .task-reporter{font-size:13px;font-weight:550;color:var(--mint)}
-.task-reporter time{color:var(--muted);font-weight:400}
+.task-reporter time{color:var(--muted);font-weight:400;unicode-bidi:plaintext}
 .task-next{margin:0 0 8px;white-space:pre-wrap}
 .task-next dd{unicode-bidi:plaintext}
 .task-report-text{display:block;white-space:pre-wrap;unicode-bidi:plaintext;text-align:start}

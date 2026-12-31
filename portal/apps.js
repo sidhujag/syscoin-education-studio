@@ -2748,7 +2748,7 @@ export function createApps(host){
         ...formRef(invite),arguments:args,request_id:id()};
       const {request_id}=body,record={request_id,pending:true,formId},check=accessRead;
       if(change)view.submission=record;
-      if(app.native)record.again={body,tool,choice};
+      if(app.native)record.again={body,tool,choice,operationIdentity:view.operationIdentity===true};
       calls.set(key,record);
       if(!retry)draft.edited=false;
       for(const entry of form.elements)entry.disabled=true;
@@ -2905,9 +2905,9 @@ export function createApps(host){
       if(key!==callKey(app,{name,version}))return;
       const ready=()=>live(token)&&calls.get(key)===job&&!job.pending&&app.enabled&&app.permissions.invoke;
       if(job.again){
-        const {body,tool}=job.again;
+        const {body,tool,operationIdentity}=job.again;
         bar.append(div("actions",button("Review again",()=>{
-          if(ready()&&job.again)push({kind:"tool",title:"Review request",app,tool,review:body.arguments,retry:job},true);
+          if(ready()&&job.again)push({kind:"tool",title:"Review request",app,tool,review:body.arguments,retry:job,operationIdentity},true);
         },"ap-primary"),check));
       }else main.append(hint("Your inputs were cleared. Cancel this request to use the form again."));
       main.append(hint("Cancelling won’t undo a request Studio already received."),button("Cancel pending request",cancel));

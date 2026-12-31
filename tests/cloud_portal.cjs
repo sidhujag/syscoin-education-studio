@@ -60629,3 +60629,98 @@ test("Team People · exact held control across a roster change · "+width+" "+mo
  }
  assert.deepEqual(posts,[]);
 });
+
+for(const [mode,nativeClock] of [["unchanged poll",false],["owner profile",false],["owner task",false],["changed task",false],["owner task",true]])
+test("Team People · retain a scrolled exact held control across a roster change · 320 "+mode+(nativeClock?" normal clock":""),async t=>{
+ const {p,open,user,handlers,reads,posts}=await chatDesk(t,320,{wheel:true,nativeClock});user.team_board=true;
+ const profile=mode.endsWith("profile"),changed=mode==="changed task",quiet=mode==="unchanged poll";
+ const members=handlers.snapshot().members,other={id:"fictional-helper",sector:"engineering",manager_id:"eng",name:"Fictional reader",role:"Guide reviewer"};members.push(other);
+ const lead=members.find(m=>m.id==="eng"),requests=[],original=handlers.worklog;
+ handlers.worklog=(...args)=>{const result=original(...args),key=args[3].get("item");
+  if(key){requests.push(key);return {...result,card:{...result.card,key}};}return result;
+ };
+ await open();await p.locator("#team-people").press("Enter");
+ const person=p.locator('#people [data-member="eng"]'),target=profile?person:person.locator("xpath=following-sibling::button[@data-task-key][1]");await target.waitFor();
+ // A real wheel reaches the native end of this short page, not an
+ // artificial programmatic center. The exact control still fits there.
+ const beforeWheel=await p.evaluate(()=>scrollY);
+ if(nativeClock)await p.evaluate(()=>{window.peopleWheelEnd=false;document.addEventListener("scrollend",event=>{if(event.isTrusted)peopleWheelEnd=true;},{capture:true,once:true});});
+ await p.mouse.move(160,500);await p.mouse.wheel(0,120);
+ await p.waitForFunction(({y,native})=>(!native||peopleWheelEnd)&&scrollY>y&&Math.abs(scrollY-(document.scrollingElement.scrollHeight-innerHeight))<1,
+  {y:beforeWheel,native:nativeClock},{timeout:12000});
+ const frame=()=>p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ if(nativeClock)await frame();else await p.clock.runFor(180);
+ const originalTarget=await target.elementHandle(),priorOther=await p.locator('#people [data-member="fictional-helper"]').elementHandle();
+ const point=await target.evaluate(e=>{const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+  return {x,y,scroll:scrollY,full:r.top>=0&&r.bottom<=innerHeight,hit:e.contains(document.elementFromPoint(x,y))};});
+ assert.ok(point.scroll>beforeWheel&&point.full&&point.hit,JSON.stringify(point));
+ await p.mouse.move(point.x,point.y);assert.ok(await originalTarget.evaluate((e,point)=>e.contains(document.elementFromPoint(point.x,point.y)),point));
+ await originalTarget.evaluate(e=>{window.peoplePress=null;document.addEventListener("pointerdown",event=>{
+  peoplePress={trusted:event.isTrusted,exact:e.contains(event.target)};
+ },{capture:true,once:true});});
+ await p.mouse.down();assert.deepEqual(await p.evaluate(()=>peoplePress),{trusted:true,exact:true});
+ // No script coordinates are retargeted after the actual press. Observe
+ // explicit scroll APIs separately from the browser's native viewport.
+ await p.evaluate(()=>{window.peopleScrollWrites=[];const siv=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){peopleScrollWrites.push(["reveal",this.id||this.dataset.member||this.dataset.taskKey]);return siv.apply(this,args);};
+  for(const name of ["scrollTo","scrollBy"]){const original=window[name];window[name]=function(...args){peopleScrollWrites.push([name,args]);return original.apply(this,args);};}
+ });
+ if(changed)lead.assignment={...lead.assignment,key:"peer:32"};
+ const stamp=await p.textContent("#sync");if(!quiet)other.role="Index reviewer";
+ if(!nativeClock)await p.clock.fastForward(5200);
+ if(quiet||nativeClock)await p.waitForFunction(previous=>document.getElementById("sync").textContent!==previous,stamp,{timeout:12000});
+ if(!quiet)await p.locator('#people [data-member="fictional-helper"] .copy small').filter({hasText:"Index reviewer"}).waitFor({timeout:12000});
+ const observation=await originalTarget.evaluate((e,point)=>({scroll:scrollY,connected:e.isConnected,same:e===document.elementFromPoint(point.x,point.y)?.closest("button"),
+  hit:!!document.elementFromPoint(point.x,point.y)?.closest("#people button"),current:document.elementFromPoint(point.x,point.y)?.closest("button")?.dataset.taskKey}),point);
+ const writes=await p.evaluate(()=>peopleScrollWrites);assert.deepEqual(writes,[],"Passive roster change must not explicitly move the reader");
+ assert.equal(await priorOther.evaluate(e=>e.isConnected),quiet,"Only the unrelated changed row should retire.");
+ await p.mouse.up();if(nativeClock)await frame();else await p.clock.runFor(300);
+ console.log("PEOPLE_SCROLL_CLAMP",JSON.stringify({mode,nativeClock,beforeWheel,point,observation,writes,requests}));
+ assert.equal(observation.scroll,point.scroll,"The current valid raw offset must not be clamped by the unrelated projection");
+ if(changed){
+  assert.ok(!observation.connected&&observation.hit&&observation.current==="peer:32",JSON.stringify(observation));
+  assert.ok(await p.isHidden("#team-task"));assert.deepEqual(requests,[]);
+  await target.click();await p.waitForSelector("#team-task[open] .task-title");assert.deepEqual(requests,["peer:32"]);
+ }else{
+  const opened=profile?await p.isVisible("#detail[open]"):await p.isVisible("#team-task[open]");
+  assert.ok(observation.connected&&observation.same&&observation.hit&&opened,JSON.stringify({observation,opened,requests}));
+  if(profile)assert.equal(await p.textContent("#person"),"Sam");
+  else {await p.waitForSelector("#team-task .task-title");assert.deepEqual(requests,[lead.assignment.key]);}
+ }
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["parked reader","newer search"])
+test("Team People · passive scrolled owner control respects "+mode+" at "+width,async t=>{
+ const {p,open,user,handlers,reads,posts}=await chatDesk(t,width,{wheel:true});user.team_board=true;
+ const base=handlers.snapshot,members=base().members;
+ for(let i=0;i<36;i++)members.push({id:"reader-"+i,sector:"engineering",manager_id:"eng",name:"Fictional reader "+i,role:"Reviewer"});
+ const changed=members.at(-1);await p.setViewportSize({width,height:460});await open();await p.locator("#team-people").press("Enter");
+ const active=p.locator('#people button.person[data-member="eng"]');await active.focus();
+ const start=await p.evaluate(()=>scrollY);
+ // Use the same native wheel-settle helper as Team Work. A preceding
+ // focus scrollend can arrive before this wheel finishes in WebKit.
+ await p.mouse.move(width/2,300);await boardWheel(p,720);await p.clock.runFor(180);
+ assert.ok(await p.evaluate(y=>scrollY>y+50,start));
+ const sample=()=>p.evaluate(()=>{const rows=[...document.querySelectorAll('#people button.person[data-member]')];const active=document.activeElement;
+  const row=rows.find(e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
+  return {y:scrollY,focus:active.id||active.dataset.member,activeTop:active.getBoundingClientRect().top,marker:row&&[row.dataset.member,row.getBoundingClientRect().top]};});
+ const earlier=await sample();assert.ok(earlier.focus==="eng"&&earlier.activeTop<0&&earlier.marker,JSON.stringify(earlier));
+ if(mode==="parked reader"){
+  changed.role="Auditor";const old=await active.elementHandle();await p.clock.fastForward(5200);
+  await p.locator('#people [data-member="'+changed.id+'"] .copy small').filter({hasText:"Auditor"}).waitFor();
+  const later=await sample();const top=await p.locator('#people [data-member="'+earlier.marker[0]+'"]').evaluate(e=>e.getBoundingClientRect().top);
+  console.log("PEOPLE_RAW_PARKED",JSON.stringify({width,earlier,later,top}));
+  assert.ok(await old.evaluate(e=>e.isConnected&&e===document.activeElement));assert.equal(later.focus,"eng");
+  assert.ok(Math.abs(later.y-earlier.y)<=1&&Math.abs(top-earlier.marker[1])<=1&&later.activeTop<0,JSON.stringify({earlier,later,top}));
+ }else{
+  const pending=Promise.withResolvers(),begun=Promise.withResolvers();handlers.snapshot=()=>{begun.resolve();return pending.promise;};
+  t.after(()=>pending.resolve(base()));const tick=p.clock.fastForward(5200);await begun.promise;
+  const search=p.locator("#find");await search.fill("Sam");await search.focus();await search.evaluate(e=>e.setSelectionRange(0,2,"backward"));
+  const before=await search.evaluate(e=>({y:scrollY,value:e.value,start:e.selectionStart,end:e.selectionEnd,direction:e.selectionDirection,focus:e===document.activeElement}));
+  changed.role="Auditor";handlers.snapshot=base;pending.resolve(base());await tick;
+  const after=await search.evaluate(e=>({y:scrollY,value:e.value,start:e.selectionStart,end:e.selectionEnd,direction:e.selectionDirection,focus:e===document.activeElement}));
+  console.log("PEOPLE_RAW_NEWER",JSON.stringify({width,earlier,before,after}));
+  assert.deepEqual(after,before);assert.ok(after.focus);assert.deepEqual(await p.locator('#people button.person[data-member]').evaluateAll(es=>es.map(e=>e.dataset.member)),["eng"]);
+ }
+ assert.ok(!reads.some(op=>["messages","conversation","worklog"].includes(op)));assert.deepEqual(posts,[]);
+});

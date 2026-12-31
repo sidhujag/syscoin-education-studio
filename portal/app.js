@@ -1183,7 +1183,16 @@ function teamSummary(active,reported){
   const size=" · "+roster.size;
   if($("team-size").textContent!==size)text("team-size",size);
 }
-function directory(){
+// WebKit can clamp a scrolled document when pending layout and a row
+// replacement coincide. Settle the current page before changing rows, but
+// only for an already visible exact owner control in a passive People read.
+function settleOwnerPeopleLayout(list){
+  const active=document.activeElement,port=document.scrollingElement;
+  if(!operatingRoster()||view!=="team"||$("detail").open||taskDialog.open||!list.contains(active)||
+     !active.matches("button.person[data-member],button.task-jump[data-task-key]")||!port.scrollTop)return;
+  if(elementPlacement(active)?.full)void port.scrollHeight;
+}
+function directory(passive=false){
   const showing=teamEnabled&&rosterMode==="work";
   $("team-board").hidden=!showing;
   $("team-work").setAttribute("aria-pressed",String(showing));
@@ -1251,12 +1260,14 @@ function directory(){
   const list=$("people"),rows=people.length?people.map(p=>personCard(p)):[node("p","",empty)];
   // Each card action captures only the exact member and (when shown) task
   // key in its DOM. Leave equal rows attached during unrelated updates.
+  let settled=!passive;
+  const beforeChange=()=>{if(!settled){settled=true;settleOwnerPeopleLayout(list);}};
   for(const [i,row] of rows.entries()){
     const prior=list.children[i];
-    if(!prior)list.append(row);
-    else if(!prior.isEqualNode(row))prior.replaceWith(row);
+    if(!prior){beforeChange();list.append(row);}
+    else if(!prior.isEqualNode(row)){beforeChange();prior.replaceWith(row);}
   }
-  while(list.children.length>rows.length)list.lastElementChild.remove();
+  while(list.children.length>rows.length){beforeChange();list.lastElementChild.remove();}
   directoryRendered=visibleMark;
 }
 const narrowRoster=matchMedia("(max-width:959px)");
@@ -1694,7 +1705,7 @@ function render(scrollFocus=null,updatedAt=""){
   const teamChanged=view==="team"&&teamProjection!==teamRendered;
   if(teamChanged){
     departmentControls();
-    directory();
+    directory(true);
     teamRendered=teamProjection;
   }
   if(view==="activity"){

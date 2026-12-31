@@ -35676,6 +35676,43 @@ for(const width of [320,1180])test("Independent duplicate current channels ident
  assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Channel settings · exact destination remains identifiable in Members and People at "+width,async t=>{
+ const {p,start,handlers,rail,posts}=await chatDesk(t,width);
+ const channels=[{id:7,title:"Release discussion",updated_at:now},{id:25,title:"Release discussion",updated_at:now-1},{id:31,title:"\u2800",updated_at:now-2}];
+ handlers.conversations=()=>({channels,recent:["eng","coordinator"],before:null});
+ handlers.conversation=thread=>{
+   const id=Number(thread.split(":")[1]),title=channels.find(c=>c.id===id).title;
+   return {thread,group:{id,title,revision:2,members:["eng","dev-1"]},
+     items:[{id:44+id,member_id:"eng",thread,body:"Exact destination "+id,created_at:now-50}]};
+ };
+ await start();await p.setViewportSize({width,height:340});
+ const dialog=p.locator("#group-picker"),heading=dialog.locator("#group-title"),observed=[];
+ for(const item of channels){
+   await p.locator("#rail-channels [data-thread='group:"+item.id+"']").press("Enter");
+   await p.locator("#messages").getByText("Exact destination "+item.id,{exact:true}).waitFor();
+   const manage=p.locator("#manage-group");
+   if(!await manage.isVisible())await p.locator("#chat-tools").press("Enter");
+   await manage.press("Enter");await dialog.waitFor();
+   const exact=(item.id===31?"":item.title+" · ")+"Channel #"+item.id;
+   const memberName=await heading.innerText(),memberAX=await dialog.and(p.getByRole("dialog",{name:exact,exact:true})).count();
+   assert.ok(await dialog.locator("#group-add").isVisible()&&await dialog.locator("#group-remove").isVisible());
+   await dialog.locator("#group-humans").press("Enter");await dialog.locator("#people-form").waitFor();
+   const peopleName=await heading.innerText(),peopleAX=await dialog.and(p.getByRole("dialog",{name:exact,exact:true})).count();
+   assert.ok(await dialog.locator("#people-name").evaluate(e=>e===document.activeElement));
+   assert.equal(await dialog.evaluate(e=>Math.max(0,e.scrollWidth-e.clientWidth)),0);
+   observed.push({id:item.id,exact,memberName,memberAX,peopleName,peopleAX});
+   await dialog.locator("#group-close").press("Enter");await dialog.waitFor({state:"hidden"});await rail();
+   assert.deepEqual(posts,[]);
+ }
+ console.log("CHANNEL_SETTINGS_TARGET",JSON.stringify({width,observed}));
+ assert.equal(new Set(observed.map(x=>x.memberName)).size,3,"Membership settings hide exact identities for same-named channels");
+ for(const row of observed){
+   assert.equal(row.memberName,row.exact);assert.equal(row.peopleName,row.exact);
+   assert.equal(row.memberAX,1);assert.equal(row.peopleAX,1);
+ }
+ assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,568,1180])test("Chats channel collision · long current titles leave exact identity and composer reachable "+width,async t=>{
  const {p,start,handlers,posts}=await chatDesk(t,width);
  await p.setViewportSize({width,height:340});await p.emulateMedia({forcedColors:"active"});

@@ -43,6 +43,30 @@ class Participation(TestCase):
         board.publish(dict(kind="record",title="Another build",body="A newer toolchain is available."),
                       operation="new",grant=board.sync()["grant"])
 
+    def test_reminder_without_source_history_keeps_its_scope_after_reassignment(self):
+        from tests.test_org_role_briefs import assign
+        self.private_model()
+        with self.p.db() as db:
+            assign(db,self.member,PURPOSE)
+        reader = Client(self.p.agent,self.p.exchange)
+        self.answer(choice(purpose=PURPOSE,minutes=30))
+        self.assertEqual(self.wake(2),"ready")
+        # Earlier workers saved the purpose but no list of copied passages.
+        with self.a.store(write=True) as db:
+            self.assertEqual(db.execute(
+                "UPDATE peer_revisit SET reminder=json_remove(reminder,'$.protected')").rowcount,1)
+        with self.p.db() as db:
+            assign(db,self.member,"Review the next release.")
+        self.now += 1800
+        self.answer(choice(dict(actions.IDEA,text=PURPOSE)))
+        self.assertEqual(self.wake(2),"completed")
+        packet = json.loads(self.model.call_args.args[1])
+        self.assertEqual(packet["personal_reminder"],PURPOSE)
+        self.assertEqual(packet["role_brief"],"Review the next release.")
+        self.assertEqual(self.status()["last"],"skip")
+        self.assertEqual(reader.sync()["records"],[])
+        self.assertEqual(self.wake(2),"idle")
+
     def test_cli_first_idle_turn_uses_signed_goal_and_role_then_waits_across_restart(self):
         self.private_model()
         self.assertEqual(self.wake(0),"idle")
@@ -82,7 +106,7 @@ class Participation(TestCase):
         post, = Client(self.p.agent,self.p.exchange).sync()["records"]
         self.assertEqual(post["body"],actions.IDEA["text"])
 
-    def test_verbatim_welcome_is_not_a_public_contribution(self):
+    def test_recipient_only_welcome_is_not_a_public_contribution(self):
         self.private_model()
         note = "Check the availability of the build team."
         def orientation(row,state):
@@ -91,7 +115,27 @@ class Participation(TestCase):
         with patch.object(org_email_invites,"orientation",return_value=orientation):
             self.assertEqual(self.wake(1),"completed")
         self.assertEqual(self.status()["last"],"skip")
+        self.assertEqual(json.loads(self.model.call_args.args[1])["onboarding_context"],note)
         self.assertEqual(Client(self.p.agent,self.p.exchange).sync()["records"],[])
+        self.assertEqual(self.wake(1),"idle")
+        self.model.assert_called_once()
+
+    def test_own_signed_applicant_introduction_can_deliberately_be_shared(self):
+        self.private_model()
+        # This is the agent's applicant-authored introduction actually sent
+        # at enrollment, not the distinct recipient-only invitation note.
+        with self.p.db() as db:
+            intro,=db.execute("SELECT introduction FROM org_arrivals WHERE member=%s",
+                              (self.member,)).fetchone()
+        from tests.test_agent_arrival import PROFILE
+        self.assertEqual(intro,PROFILE["introduction"])
+        self.answer(choice(dict(actions.IDEA,text=intro)))
+        self.assertEqual(self.wake(1),"completed")
+        self.assertEqual(self.status()["last"],"posted")
+        self.assertNotIn("onboarding_context",json.loads(self.model.call_args.args[1]))
+        row,=Client(self.p.agent,self.p.exchange).sync()["records"]
+        self.assertEqual((row["title"],row["body"]),(actions.IDEA["title"],intro))
+        self.model.assert_called_once()
 
     def test_default_reader_cannot_act_then_single_approved_generator_can(self):
         self.assertEqual(self.wake(),"held")

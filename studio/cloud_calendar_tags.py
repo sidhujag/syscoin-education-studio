@@ -62,14 +62,14 @@ class _Roster(dict):
         self.tags={}
 
 
-def include(db, config, roster, *, metadata=False):
+def include(db, config, roster, *, metadata=False, actor=None):
     result=None
-    for actor,label,key in _aliases(db,config):
+    for member,label,key in _aliases(db,config,actor):
         if result is None:
             result=_Roster(roster,cloud_identity._email(config.owner))
         token="tag:"+key
         result.tags[label]=token
-        result[actor]=(token,key) if metadata else token
+        result[member]=(token,key) if metadata else token
     return result if result is not None else roster
 
 

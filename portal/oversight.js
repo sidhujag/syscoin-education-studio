@@ -17,6 +17,7 @@ function line(heading,...fields){
 }
 function group(label,rows){
   const area=node("details");
+  area.dataset.inspectionSection=label;
   area.append(node("summary","",label+" · "+rows.length));
   area.append(...rows);
   return area;
@@ -85,9 +86,10 @@ function report(data){
 export function memberInspection(api,member){
   const panel=$("member-inspection"),status=$("inspection-status");
   const body=$("inspection-report"),refresh=$("inspection-refresh"),pane=$("person-more");
-  let generation=0,releaseFocus=null;
+  let generation=0,releaseFocus=null,choiceMember="",expanded=new Set();
   function clear(){
-    releaseFocus?.();releaseFocus=null;generation++;panel.open=false;status.textContent="";body.replaceChildren();refresh.disabled=false;
+    releaseFocus?.();releaseFocus=null;generation++;choiceMember="";expanded.clear();
+    panel.open=false;status.textContent="";body.replaceChildren();refresh.disabled=false;
   }
   function reset(){clear();panel.hidden=true;}
   function show(id){
@@ -100,6 +102,12 @@ export function memberInspection(api,member){
     const key=++generation;
     const current=()=>generation===key&&actor===member()&&panel.open&&!panel.hidden;
     const reader=ownedReader(refresh,{port:pane,current});
+    // Remember only the native disclosure choices of this current profile,
+    // not any of the previous private report. Keep them through a failed
+    // read until the same member is refreshed or the visit ends.
+    if(choiceMember!==actor){choiceMember=actor;expanded.clear();}
+    else if(body.childElementCount)
+      expanded=new Set([...body.querySelectorAll(":scope > details[open][data-inspection-section]")].map(el=>el.dataset.inspectionSection));
     statusText(status,"Checking…");
     // The exact member read owns only its disabled keyboard launcher.
     const begin=()=>{refresh.disabled=true;body.replaceChildren();};
@@ -109,7 +117,12 @@ export function memberInspection(api,member){
       if(!current())return;
       if(data.member!==actor)throw Error();
       reader?.beforeApply();
-      body.replaceChildren(...report(data));
+      const sections=report(data),retained=new Set();
+      for(const el of sections)if(el.dataset.inspectionSection&&expanded.has(el.dataset.inspectionSection)){
+        el.open=true;retained.add(el.dataset.inspectionSection);
+      }
+      expanded=retained;
+      body.replaceChildren(...sections);
       statusText(status,"As of "+stamp(data.as_of));
     }catch{
       if(current()){reader?.beforeApply();statusText(status,"Couldn’t verify this profile. Refresh to retry.");}

@@ -44,6 +44,7 @@
 !studio/agent_live_command.py
 !studio/agent_live_sdk.py
 !studio/agent_local.py
+!studio/agent_local_effects.py
 !studio/agent_mail_archive.py
 !studio/agent_mail_context.py
 !studio/agent_mail_log.py
@@ -56,6 +57,7 @@
 !studio/agent_messages.py
 !studio/agent_model_pool.py
 !studio/agent_models.py
+!studio/agent_notepad.py
 !studio/agent_observation_turn.py
 !studio/agent_onboarding.py
 !studio/agent_online.py
@@ -76,6 +78,7 @@
 !studio/agent_reflection.py
 !studio/agent_relay.py
 !studio/agent_release.py
+!studio/agent_reminders.py
 !studio/agent_resource_turn.py
 !studio/agent_resources.py
 !studio/agent_session_controls.py

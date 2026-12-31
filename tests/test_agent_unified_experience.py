@@ -1919,7 +1919,10 @@ class UnifiedExperience(TestCase):
             for private in (DM,CAPTION,GROUP,CORRECTION,NOTE,LESSON):
                 self.assertNotIn(private,str((packet,fields)))
             self.assertEqual(fields["reply_email"]["properties"]["id"]["enum"],[row["id"]])
-            self.assertEqual(fields["manage_observations"]["properties"]["discard"]["items"]["enum"],[row["id"]])
+            self.assertEqual(fields["manage_observations"]["properties"]["discard"]["items"],{"type":"string"})
+            self.assertEqual(attention.managed_ids([row["id"]],[row["id"]],[]),([row["id"]],[]))
+            with self.assertRaises(ValueError):
+                attention.managed_ids([row["id"]],[ids[other]],[])
             for private in (other,titles[other],ids[other],*senders.values()):
                 self.assertNotIn(private,str((packet,fields)))
             answer="Use the Spruce example." if current==EMAIL else "Use the Willow example."

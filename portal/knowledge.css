@@ -121,6 +121,7 @@
 #knowledge .kb-actions{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:16px}
 #knowledge .kb-actions button{min-height:38px;padding:6px 10px;font-size:14px}
 #knowledge .kb-feedback:not(:empty){display:block;margin:-4px 0 14px;color:var(--accent)}
+#knowledge .kb-copy-reference{display:block;margin-top:6px;font-size:max(16px,1em);overflow-wrap:anywhere}
 #knowledge .kb-text{font-size:15px;line-height:1.6;white-space:pre-wrap;unicode-bidi:plaintext;overflow-wrap:anywhere;color:#e1ebe5}
 #knowledge .kb-example{font:14px/1.5 var(--mono);background:#0b1612;border-radius:10px;padding:14px;white-space:pre-wrap;overflow-wrap:anywhere}
 #knowledge .kb-source{display:flex;flex-wrap:wrap;gap:5px 12px;align-items:baseline;color:#cee0d7;margin-top:15px}
@@ -196,7 +197,7 @@
   #knowledge-filters button{min-height:36px}
 }
 @media(any-pointer:coarse){
-  #knowledge .kb-top button,#knowledge-filters button,#knowledge .kb-row button,#knowledge .kb-actions button,#knowledge-more,#knowledge-issues{min-width:44px;min-height:44px}
+  #knowledge .kb-top button,#knowledge-filters button,#knowledge .kb-row button,#knowledge .kb-actions button,#knowledge-results>button,#knowledge-status button,#knowledge-detail>button,#knowledge-issues{min-width:44px;min-height:44px}
   #knowledge #knowledge-close{min-height:max(44px,1.25em)}
   #knowledge-search{min-height:44px}
 }

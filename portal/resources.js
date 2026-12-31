@@ -12,7 +12,7 @@ function serverLabels(servers){
 export function resourcePanel({api,visible,expires}){
   const fresh=()=>expires()>Date.now();
   // Each resource has an independent revision. Never retry a pairing or reveal in the background.
-  let inventory=null, resourceEpoch=0, requesting=false, concealTimer, resourceTimer, readingSelector, readingRefresh;
+  let inventory=null, resourceEpoch=0, requesting=false, concealTimer, resourceTimer, readingControl, readingRefresh;
   const refresh=$("resource-refresh"),status=$("resource-status"),help=$("report-help").querySelector(":scope > summary"),serverControl=$("server");
   const tokenFile=()=>$("inbox-token").files[0];
   const keyEditing=()=>!!$("compute-key").value||!!tokenFile();
@@ -350,24 +350,31 @@ export function resourcePanel({api,visible,expires}){
     $("pairing").hidden=$("compute-secret").hidden=$("compute-hide").hidden=true;
     text("enrollment","");text("compute-secret","");
   }
-  function clearSelectorFocus(){
-    if(!readingSelector)return;
-    const {label,tabIndex,reader}=readingSelector;
+  function clearControlFocus(){
+    if(!readingControl)return;
+    const {label,tabIndex,reader}=readingControl;
     reader.close();
     if(tabIndex===null)label.removeAttribute("tabindex");else label.setAttribute("tabindex",tabIndex);
-    readingSelector=null;
+    readingControl=null;
   }
-  function captureSelectorFocus(poll,epoch){
+  function captureControlFocus(poll,epoch){
     const control=document.activeElement;
     if(!poll||control.disabled||!control.getClientRects().length)return;
-    const label=removal(control)?control.parentElement:[serverControl,$("provider")].includes(control)&&control.labels[0];
+    const selector=control===serverControl||control===$("provider");
+    const serverAction=["ssh-open","ssh-remove","pair","revoke","prepare-cpu"].includes(control.id);
+    const providerAction=["compute-check","compute-show","compute-key","inbox-token"].includes(control.id);
+    const label=removal(control)?control.parentElement:selector?control.labels[0]:control===refresh?$("resources").querySelector(":scope > p"):
+      serverAction?$("server-state"):providerAction?(control.id==="compute-key"?control.labels[0]:$("provider-state")):null;
     if(!label)return;
-    // A report disables the controls. Park beside the current selection.
-    // Retired rows have a distinct button per revision, but Remove key is reused.
-    const identity=control===removeKey?providerIdentity:()=>control.value;
+    // A report disables the controls. Park beside the exact current reader.
+    // Reused action buttons must not retarget a replacement server or key.
+    const identity=control===removeKey||providerAction?providerIdentity:serverAction?()=>{
+      const slot=serverControl.value,item=inventory?.servers[slot];
+      return JSON.stringify([slot,item?.revision,item?.mode]);
+    }:()=>control.value;
     const value=identity(),reader=ownedReader(control,{current:()=>resourceVisible()&&epoch===resourceEpoch});
-    if(reader)readingSelector={control,label,same:()=>identity()===value,tabIndex:label.getAttribute("tabindex"),reader};
-    return readingSelector;
+    if(reader)readingControl={control,label,same:()=>identity()===value,tabIndex:label.getAttribute("tabindex"),reader};
+    return readingControl;
   }
   function clearRefreshFocus(){
     readingRefresh?.close();readingRefresh=null;
@@ -404,9 +411,9 @@ export function resourcePanel({api,visible,expires}){
   }
   function resetResources(){
     // Reconfirmation can close an owned request while Settings stays open.
-    const pending=readingRefresh||readingSelector?.reader;
+    const pending=readingRefresh||readingControl?.reader;
     pending?.beforeApply();pending?.handoff(summary);
-    clearSelectorFocus();clearRefreshFocus();helpScroll.reset();
+    clearControlFocus();clearRefreshFocus();helpScroll.reset();
     resourceEpoch++;requesting=false;inventory=null;
     placeStatus();
     clearTimeout(resourceTimer);hideResources();closeLogin();
@@ -511,20 +518,20 @@ export function resourcePanel({api,visible,expires}){
     const epoch=++resourceEpoch;
     const readFocus=origin?ownedReader(origin,{current:()=>resourceVisible()&&epoch===resourceEpoch}):null;
     clearTimeout(resourceTimer);hideResources();
-    const parked=captureSelectorFocus(poll,epoch);
+    const parked=captureControlFocus(poll,epoch);
     const busy=()=>{requesting=true;resourceControls();};
     if(!poll){placeStatus(action==="check"?$("compute").querySelector(".buttons"):refresh);text("resource-status",action?"Checking…":"Refreshing…");}
     if(readFocus){
       readingRefresh=readFocus;readFocus.park(status,busy);
     }else if(parked)parked.reader.park(parked.label,busy);
     else busy();
-    let helpFocus,selectorFocused,revealCheck=false,reportRefused=false,reportMessage;
+    let helpFocus,parkedFocused,revealCheck=false,reportRefused=false,reportMessage;
     // Sample the reader's actual viewport before the response changes the
     // status or collapses/restores the resource body.
     const captureViewport=()=>{
       if(!reportRefused&&readFocus?.beforeApply()&&action==="check")revealCheck=true;
       parked?.reader.beforeApply();
-      selectorFocused??=parked&&document.activeElement===parked.label;
+      parkedFocused??=parked&&document.activeElement===parked.label;
       if(poll)helpFocus??=captureHelpFocus();
     };
     try{
@@ -606,7 +613,7 @@ export function resourcePanel({api,visible,expires}){
           if(readFocus){readFocus.relocate(apply);readFocus.beforeApply();}
           else apply();
         }else drawResources();
-        if(parked&&readingSelector===parked){
+        if(parked&&readingControl===parked){
           const same=parked.control.isConnected&&!parked.control.disabled&&parked.same()&&parked.control.getClientRects().length;
           // A removed server or failed read must never move focus to an
           // unrelated selected value. Use the visible, read-only retry.
@@ -614,10 +621,10 @@ export function resourcePanel({api,visible,expires}){
           parked.reader.handoff(next);
           // A deliberate later focus on this temporary label does not revive
           // its old reveal ownership, but removing tabindex must not lose it.
-          if(selectorFocused&&resourceVisible()&&[parked.label,document.body].includes(document.activeElement)&&
+          if(parkedFocused&&resourceVisible()&&[parked.label,document.body].includes(document.activeElement)&&
              (document.activeElement===parked.label||!parked.label.getClientRects().length)&&
              !next.disabled&&next.getClientRects().length)next.focus({preventScroll:true});
-          clearSelectorFocus();
+          clearControlFocus();
         }
         if(readingRefresh===readFocus){
           const same=action==="check"&&inventory&&current()===slot&&selectedProvider().revision===prev.revision&&

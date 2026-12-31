@@ -63,14 +63,25 @@ def control_id(design):
     return int(match[1]) if match else None
 
 
-def owner_pin(db, now, design, metric, *, actor=None, ancestors=True):
+def owner_pin(db, now, design, metric, *, actor=None, ancestors=True, controls=None):
     reference=design.get("baseline_ref","")
     if not reference.startswith("study:"):
         return
-    row=db.execute("SELECT * FROM org_studies WHERE id=%s",(control_id(design),)).fetchone()
-    from . import org_guides
-    audience=org_guides.study_audience(db,actor) if actor else None
-    found=_control(db,row,now,ancestors=ancestors,audience=audience)
+    key=control_id(design)
+    # Reuse only owner-control facts in one repeatable reporting snapshot.
+    # Each dependent design still has to match those facts below.
+    memo=controls if actor is None and not ancestors and db.repeatable_snapshot else None
+    cached=memo.get(key) if memo is not None else None
+    if cached is None:
+        row=db.execute("SELECT * FROM org_studies WHERE id=%s",(key,)).fetchone()
+        from . import org_guides
+        audience=org_guides.study_audience(db,actor) if actor else None
+        found=_control(db,row,now,ancestors=ancestors,audience=audience)
+        pin=None
+        if not found and memo is not None:
+            memo[key]=(None,None)
+    else:
+        found,pin=cached
     sample=design["baseline"]
     if (not found or (actor and not row["shared"] and actor not in (row["lead"],row["author"],org_roster.coordinator(db)))
             or found["subject"]!=design["subject"] or found["metric"]!=metric
@@ -82,8 +93,12 @@ def owner_pin(db, now, design, metric, *, actor=None, ancestors=True):
     if actor:
         sample.update(started_at=found["start"],ended_at=found["end"])
         design["baseline_cost_micros"]=found["cost_micros"]
-    rows=db.execute("SELECT * FROM org_study_samples WHERE study=%s ORDER BY observed,ref",(row["id"],))
-    return _digest([found,[tuple(r) for r in rows]])
+    if pin is None:
+        rows=db.execute("SELECT * FROM org_study_samples WHERE study=%s ORDER BY observed,ref",(key,))
+        pin=_digest([found,[tuple(r) for r in rows]])
+        if memo is not None:
+            memo[key]=(found,pin)
+    return pin
 
 
 def work_pin(db, now, artifact, *, actor=None):
@@ -176,11 +191,11 @@ def pin(db, now, actor, design, source, metric, evidence):
         design["work_pin"]=work_pin(db,now,design["artifact"],actor=None if design.get("adoption") else actor)
 
 
-def current(db, now, row, design, evidence):
+def current(db, now, row, design, evidence, *, controls=None):
     try:
         if design.get("control_pin"):
             if row["source"]=="owner":
-                control=owner_pin(db,now,design,row["metric"],ancestors=False)
+                control=owner_pin(db,now,design,row["metric"],ancestors=False,controls=controls)
             else:
                 control=evidence.get((design["baseline_subject"],row["metric"]),{}).get("id")
             if control!=design["control_pin"]:

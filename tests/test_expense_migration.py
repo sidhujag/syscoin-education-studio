@@ -179,6 +179,89 @@ class RetainedUsage(TestCase):
             self.assertEqual((obj["reported_micros"],obj["attempts"],obj["charges"]),(6,3,3))
             self.assertEqual(obj["kinds"],dict(ordinary=2,helper=1))
 
+    def test_manual_receipt_prices_only_the_exact_physical_attempt(self):
+        from tests.native_pg_metrics import measure_reads
+        case=self.fixture(scripted.History)
+        now=NOW+20
+        count=12000
+        with store.database(case.path,write=True) as db:
+            self.prior_turn(db,key=50000,pin=True)
+            self.prior_turn(db,key=50001,at=NOW+6)
+            db.execute("""CREATE TABLE IF NOT EXISTS org_route_uses(
+                turn BIGINT PRIMARY KEY REFERENCES org_turns(id),parent BIGINT NOT NULL REFERENCES org_turns(id),
+                route TEXT NOT NULL,revision TEXT NOT NULL)""")
+            db.execute("INSERT INTO org_route_uses VALUES(50001,50000,'prior-route','prior-revision')")
+            org_expenses.bind(db,NOW+6,"turn:50001","helper","engineering",parent_ref="turn:50000")
+            self.prior_turn(db,key=50002,charged=False,status="interrupted",pin=True)
+            self.prior_turn(db,key=50003,status="working",pin=True)
+            self.prior_turn(db,key=50004,status="interrupted")
+            voice=voice_usage(db,NOW)
+            unopened=voice_usage(db,NOW+1,opened=False)
+            org_expenses.bind(db,NOW+1,unopened,"voice","rpc")
+            pending=voice_usage(db,NOW+2)
+            expired=voice_usage(db,NOW+3)
+            priced=voice_usage(db,NOW+4)
+            org_expenses.settle(db,NOW+4,priced,0)
+            db.execute("""UPDATE org_calls SET status='live',finished=NULL,last_ping=%s,expires=%s
+                WHERE id=%s""",(now,now+60,int(pending.split(":")[1])))
+            db.execute("""UPDATE org_calls SET status='live',finished=NULL,last_ping=%s,expires=%s
+                WHERE id=%s""",(now-120,now,int(expired.split(":")[1])))
+            goal=org_expenses.current(db)
+            # Imported native history, including the physical response ledger.
+            db.execute("""INSERT INTO org_turns(id,member_id,epoch,started_at,deadline,model,status,
+                    sent_at,finished_at,input_tokens,output_tokens,charged)
+                SELECT i+10000,'engineering',1,%s-i,%s-i,'prior-fixture','completed',
+                    %s-i,%s-i,23,14,1 FROM generate_series(1,%s) i""",(NOW,NOW+60,NOW,NOW+1,count))
+            db.execute("""INSERT INTO org_calls(id,ticket,actor,channel,sector,start,expires,
+                    status,revision,remote,finished,deployment,live_seconds,usage_final)
+                SELECT i+10000,'archive-call-'||i,'rpc','Studio call','engineering',%s-i,%s-i,
+                    'ended',1,'opaque',%s-i,'prior',25,1 FROM generate_series(1,%s) i""",(NOW,NOW+60,NOW+1,count))
+            db.execute("""INSERT INTO org_voice_usage
+                SELECT c.id,'retained-'||r,r*2,r,0 FROM org_calls c CROSS JOIN generate_series(1,2) r
+                WHERE c.id BETWEEN 10001 AND %s""",(10000+count,))
+            db.execute("""INSERT INTO org_cost_usage(usage_ref,objective,kind,actor,charge_ref,started,state)
+                SELECT 'turn:'||id,%s,'ordinary',member_id,'turn:'||id,started_at,'native'
+                FROM org_turns WHERE id BETWEEN 10001 AND %s
+                UNION ALL
+                SELECT 'voice:'||id,%s,'voice',actor,'voice:'||id,start,'native'
+                FROM org_calls WHERE id BETWEEN 10001 AND %s""",(goal,10000+count,goal,10000+count))
+            db.execute("ANALYZE")
+
+            def selected(ref,accepted,amount=0):
+                data=dict(action="cost_receipt",usage_ref=ref,cost_micros=amount)
+                with db.transaction(force_rollback=True), measure_reads() as work:
+                    if accepted:
+                        self.assertEqual(org_cost_sources.confirm(db,now,data),
+                                         dict(usage_ref=ref,cost_micros=amount))
+                        self.assertEqual(db.execute("SELECT cost_micros FROM org_cost_receipts WHERE charge_ref=%s",
+                                                    (ref,)).fetchone()[0],amount)
+                    else:
+                        with self.assertRaises(store.Conflict):
+                            org_cost_sources.confirm(db,now,data)
+                self.assertLess(work.blocks,128)
+
+            for ref,amount in ((voice,0),(expired,5),("turn:50000",19),("turn:50001",23)):
+                selected(ref,True,amount)
+            for ref in (unopened,pending,priced,"turn:50002","turn:50003","turn:50004",
+                        "turn:500001","turn:050001","turn:50001.0","voice:0001","voice:1x",
+                        "operation:1","turn:"+("9"*40),"voice:\0","voice:\ud800","voice:１",
+                        "turn:+50001","voice:9223372036854775808",[],{}):
+                with self.subTest(ref=ref):
+                    selected(ref,False)
+
+            # A genuine owner decision still commits once, including zero.
+            self.price(db,voice,0)
+            self.price(db,"turn:50001",23)
+            with self.assertRaises(store.Conflict):
+                cloud_learning.decide(db,now,dict(action="cost_receipt",request_id="different-amount",
+                    usage_ref="turn:50001",cost_micros=24))
+        self.cold(case)
+        with store.database(case.path) as db:
+            self.assertEqual(dict(db.execute("SELECT charge_ref,cost_micros FROM org_cost_receipts")),
+                             {priced:0,voice:0,"turn:50001":23})
+            self.assertEqual(org_expenses.identities(db)["turn:50001"][:3],(goal,"helper",23))
+        case.request.assert_not_called()
+
     def test_only_opened_voice_receipts_can_be_priced(self):
         case=self.fixture(scripted.History)
         with store.database(case.path,write=True) as db:

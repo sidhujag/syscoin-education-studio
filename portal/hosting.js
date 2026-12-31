@@ -1,4 +1,4 @@
-import { $, node, text, ownedReader, elementPlacement, watchReaderScroll, followFocus, identitySuffixes, authoredDisplayName, line } from "./ui.js";
+import { $, node, text, ownedReader, elementPlacement, restoreRetiredLauncher, watchReaderScroll, followFocus, identitySuffixes, authoredDisplayName, line } from "./ui.js";
 import { peerCompute } from "./peer-compute.js";
 
 const states={
@@ -590,7 +590,11 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     toggle.disabled=inFlight||!host||(!assigned&&(!fresh()||!host.reader||!selected()?.proof));
     refresh.disabled=inFlight;
     $("jump-goal").disabled=$("jump-invite").disabled=inFlight;
-    $("hosting-confirm").hidden=fresh();
+    const auth=$("hosting-confirm"),confirmation=auth.querySelector("a"),renewed=fresh();
+    const retiring=renewed&&!auth.hidden&&document.activeElement===confirmation;
+    const reveal=retiring&&elementPlacement(confirmation)?.full;
+    auth.hidden=renewed;
+    if(retiring)restoreRetiredLauncher(confirmation,$("sharing-title"),reveal);
     goalChanged(goalState());
   };
   function reset(){
@@ -893,7 +897,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     }
     const choice=selected();
     if(!choice?.proof||!fresh())return;
-    if(confirm("Connect Meet on "+choice.label+"? Invited agents will request admission automatically, even when "+pauseState()+". Agents use their own approved media provider and may inspect shared presentations. Studio does not save meeting transcripts; provider retention settings still apply. Confirm you have permission from the participants."))
+    if(confirm("Connect Meet on "+choice.label+"? Invited agents may choose to request admission, even when "+pauseState()+". Agents use their own approved media provider and may inspect shared presentations. Studio does not save meeting transcripts; provider retention settings still apply. Confirm you have permission from the participants."))
       request("set-meet-host",{action:"auto",revision:host.revision,slot:choice.slot,proof:choice.proof});
   };
   panel.ontoggle=()=>{if(!panel.open){setupEntry="";preserveGoal();}reset();if(active())request();};

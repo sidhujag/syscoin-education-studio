@@ -30,7 +30,7 @@ class OperationContext(TestCase):
         row,=[r for r in rows if r["id"]==source]
         self.assertEqual((row["source"],row["audience"],row["direction"]),
                          ("studio_calls","private_call","incoming"))
-        self.assertEqual(set(actual_functions(kw)),{operation,"remember_reflection"})
+        self.assertEqual(set(actual_functions(kw)),{operation,"remember_reflection","write_notepad"})
         self.assertEqual(prompt.count("Review the Marigold controller calibration."),1)
 
     def native_resource(self,withdraw,aged=False,revoked=False):

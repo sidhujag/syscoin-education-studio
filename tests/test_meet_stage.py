@@ -92,6 +92,8 @@ class Visit(IsolatedAsyncioTestCase):
                     loop.call_soon_threadsafe(self.lobby.slots[url[url.index("/studio-stage/"):]].set_result,self.feed)
             return result
         self.api.side_effect = arrival
+        from tests.meet_fixtures import choose_join
+        choose_join(f.service,f.invite)
         task = asyncio.create_task(meet.visit(f.service,self.api,self.lobby,f.invite,meet.Floor()))
         async with asyncio.timeout(10):
             try:
@@ -234,6 +236,8 @@ class Visit(IsolatedAsyncioTestCase):
         async with asyncio.timeout(15):
             try:
                 for i,invite in enumerate((f.invite,second)):
+                    from tests.meet_fixtures import choose_join
+                    choose_join(f.service,invite)
                     task = asyncio.create_task(meet.visit(f.service,self.api,self.lobby,invite,floor))
                     tasks.append(task)
                     waiter = asyncio.create_task(f.started.get())

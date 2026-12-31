@@ -151,6 +151,82 @@ class Activity(TestCase):
         self.assertNotIn("project:1", self.keys("auxpow"))
         self.assertEqual(self.keys()[0], "project:1")
 
+    def test_read_snapshot_batches_selected_owner_project_and_case_cards(self):
+        from studio import org_worklog
+        from studio.org_agent_library import title_key
+        from tests.native_pg_metrics import trace_statements
+        from tests.native_signed_checks import assert_read_only
+
+        p=self.p
+        projects=[]
+        for i in range(24):
+            p.now+=1
+            projects.append(org_projects.apply(self.db,p.person("protocol"),p.now,
+                dict(action="create",id=0,title=f"Scope project {i} – café",body="Read both.",
+                     status="active",lead_id="auxpow" if i%2 else "zk-research")))
+            if i%2==0:
+                org_cases.act(self.db,p.now,dict(cases.BRIEF,action="case_create",
+                    url=f"https://github.com/syscoin/syscoin/issues/{1000+i}",
+                    title=f"Scope case {i} – café",due_at=p.now+3600))
+        retired=p.work("engineering")
+        archived.owner_update(self.db,p.now,p.person("engineering"),{},
+            dict(to="owner",subject="Results",body="Earlier submission.",attach_work=-1),retired)
+        current=p.work("engineering",previous=retired)
+        archived.owner_update(self.db,p.now,p.person("engineering"),{},
+            dict(to="owner",subject="Results",body="Current submission.",attach_work=-1),current)
+        hidden=org_projects.apply(self.db,p.person("community"),p.now,
+            dict(action="create",id=0,title="Private exercise café",body="Private.",
+                 status="active",lead_id="community"))
+        self.db.execute("INSERT INTO org_reading VALUES(%s,%s)",("community",hidden))
+        # A private support row without a current public source thread must
+        # still be excluded by the same point-card rule.
+        private_case=self.db.execute("SELECT max(id) FROM org_cases").fetchone()[0]
+        self.db.execute("DELETE FROM org_case_sources WHERE thread IN (SELECT thread FROM org_case_threads WHERE case_id=%s)",(private_case,))
+        self.db.execute("DELETE FROM org_case_threads WHERE case_id=%s",(private_case,))
+
+        def read(db, **filters):
+            with trace_statements() as statements:
+                items=activity.cards(db,p.now,**filters)
+            assert_read_only(statements)
+            lookups=sum("FROM org_projects p WHERE" in q or
+                        ("FROM org_cases" in q and "criteria,next_action,status" in q) for q in statements)
+            return items,lookups
+
+        self.assertFalse(self.db.repeatable_snapshot)
+        expected,writer=read(self.db,limit=200)
+        self.assertGreater(writer,30)
+        keys={card["key"] for card in expected}
+        self.assertIn(f"work:{current}",keys)
+        self.assertFalse(keys & {f"work:{retired}",f"project:{hidden}",f"case:{private_case}"})
+        member,_=read(self.db,member="auxpow",limit=200)
+        search=title_key("cafe\u0301")
+        matches,_=read(self.db,search=search,limit=200)
+        self.assertGreater(len(matches),30)
+        desk=org_worklog.View(self.db,p.now,"owner").read({})
+        retained={key:activity.detail(self.db,p.now,key) for key in (f"project:{projects[0]}","case:1",f"work:{current}")}
+        p.checkpoint(write=False)
+        with store.database(p.path) as db:
+            self.assertTrue(db.repeatable_snapshot)
+            items,queries=read(db,limit=200)
+            self.assertEqual(items,expected)
+            self.assertLessEqual(queries,4)  # Two types, at most two selected batches.
+            first,queries=read(db,limit=17)
+            self.assertEqual(first,expected[:17])
+            self.assertLessEqual(queries,4)
+            next_page,_=read(db,limit=17,before=(first[-1]["updated"],first[-1]["key"]))
+            self.assertEqual(next_page,expected[17:34])
+            self.assertEqual(read(db,member="auxpow",limit=200)[0],member)
+            self.assertEqual(read(db,search=search,limit=200)[0],matches)
+            self.assertEqual(org_worklog.View(db,p.now,"owner").read({}),desk)
+            for key,detail in retained.items():
+                self.assertEqual(activity.detail(db,p.now,key),detail)
+        p.begin()
+        p.decide("protocol",projects[-1],lead="auxpow")
+        p.checkpoint(write=False)
+        with store.database(p.path) as db:
+            items,_=read(db,member="auxpow",limit=17)
+            self.assertIn(f"project:{projects[-1]}",[card["key"] for card in items])
+
     def test_history_cursor_and_read_only_snapshot(self):
         self.p.decide("protocol", title="Rollout", lead="auxpow")
         for i in range(28):

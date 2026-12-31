@@ -197,6 +197,59 @@ class OrganizationProjects(TestCase):
         self.assertEqual(self.context("protocol")[0]["status"],"active")
         self.assertTrue(self.board()[0]["updates"][0]["reopened"])
 
+    def test_project_board_checks_exact_attachment_pins_in_existing_reads(self):
+        from tests.native_pg_metrics import trace_statements
+        keys, versions = [], []
+        for index in range(projects.BOARD_LIMIT):
+            key = self.decide("protocol", title=f"Project {index}", lead="auxpow", status="active")
+            keys.append(key)
+            previous, works = 0, []
+            for step in range(3):
+                previous = self.work("auxpow", previous=previous, ok=True)
+                works.append(previous)
+                self.decide("auxpow", key, work=previous, body=f"Measured {index}-{step}")
+                self.decide("protocol", key, status="done", body=f"Approved {index}-{step}")
+            versions.append(works)
+        self.decide("marketing", title="Outside branch", lead="design", status="active")
+        private = self.work("auxpow", previous=versions[3][-1], ok=True)
+        def submission(key, work):
+            return self.db.execute("SELECT id FROM org_project_updates WHERE project_id=%s AND work_id=%s", (key,work)).fetchone()[0]
+        self.db.execute("DELETE FROM org_attachment_pins WHERE kind='update' AND ref=%s",
+                        (submission(keys[0],versions[0][0]),))
+        self.db.execute("UPDATE org_attachment_pins SET version=version+1 WHERE kind='update' AND ref=%s",
+                        (submission(keys[1],versions[1][-1]),))
+        self.db.execute("UPDATE org_attachment_pins SET work_id=%s WHERE kind='update' AND ref=%s",
+                        (versions[2][1],submission(keys[2],versions[2][0])))
+        self.checkpoint(write=False)
+        with store.database(self.path) as db:
+            before = self.path.revision()
+            with trace_statements() as statements:
+                page = projects.board(db,"protocol")
+            self.assertEqual(page["total"],projects.BOARD_LIMIT)
+            self.assertEqual(page["counts"]["done"],projects.BOARD_LIMIT)
+            cards = {item["id"]:item for item in page["items"]}
+            self.assertEqual(set(cards),set(keys))
+            self.assertTrue(cards[keys[1]]["unconfirmed_work"])
+            self.assertEqual(cards[keys[3]]["work_id"],versions[3][-1])
+            for project in keys[:3]:
+                unconfirmed = [u for u in cards[project]["updates"] if u.get("unconfirmed_work")]
+                self.assertEqual(len(unconfirmed),1)
+                self.assertIsNone(unconfirmed[0]["reviewed_work_id"])
+                self.assertIsNone(unconfirmed[0]["reviewed_work_version"])
+            self.assertFalse(any(u.get("unconfirmed_work") for u in cards[keys[3]]["updates"]))
+            self.assertTrue(projects.confirmed(db,keys[0],versions[0][-1]))
+            self.assertFalse(projects.confirmed(db,keys[1],versions[1][-1]))
+            self.assertFalse(projects.confirmed(db,keys[3],private))
+            self.assertEqual(projects.board(db,"marketing",project_id=keys[0])["items"],[])
+            context = projects.context(db,store.member(db,"protocol"),keys[1])[0]
+            self.assertEqual(context["id"],keys[1])
+            self.assertIsNone(context["work_id"])
+            self.assertTrue(context["unconfirmed_work"])
+            self.assertEqual(self.path.revision(),before)
+            # One latest pin check and one history read per card; no second
+            # statement for each of the three distinct manager approvals.
+            self.assertLessEqual(len(statements),2*projects.BOARD_LIMIT+3)
+
     def test_recent_limits_preserve_counts_and_work_and_keep_direct_context_useful(self):
         assigned = self.decide("engineering",title="Priority",lead="protocol")
         for index in range(projects.BOARD_LIMIT+1):

@@ -102,11 +102,14 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const open=new Promise(resolve=>{releaseLock=resolve;});
     navigator.locks.request("studio-reading-"+key,{mode:"shared"},()=>open).catch(()=>{});
   }
-  function announce(rows){
-    if(!rows.length||!enabled())return;
+  function announce(){
+    if(!current.length||!enabled())return;
     const work=async()=>{
       const active=await navigator.locks?.query?.().catch(()=>null);
-      if(!owner()||!enabled())return;
+      if(!owner()||!enabled()||!current.length)return;
+      // A queued browser lock can outlive the unread projection that
+      // requested it. Only announce the latest accepted current heads.
+      const rows=current;
       const previous=Number(localStorage.getItem(mark)||0);
       if(rows[0].id<=previous)return;
       localStorage.setItem(mark,String(rows[0].id));
@@ -395,7 +398,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     current=inbox.latest.filter(r=>r.id>(reads.get(r.thread)||0));
     for(const [thread,alert] of alerts)if(!current.some(r=>r.thread===thread))alert.close();
     render(inbox.unread-inbox.latest.filter(r=>r.id<=(reads.get(r.thread)||0)).reduce((s,r)=>s+r.count,0));
-    if(ready)announce(current);
+    if(ready)announce();
     else if(enabled()){
       try{localStorage.setItem(mark,String(Math.max(current[0]?.id||0,Number(localStorage.getItem(mark)||0))));}catch{}
     }
@@ -428,7 +431,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     railReturn=$("rail-priority").contains(active)?active:null;
     workReturn=active===$("open-inbox");
     permissions();
-    dialog.showModal();
+    dialog.showModal();release();
   };
   function closeInbox(){
     const opener=railReturn;railReturn=null;workReturn=false;

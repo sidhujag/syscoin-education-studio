@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from studio import agent_arrival, cloud_calendar, cloud_invitation_reader as reader, cloud_meet, cloud_operator_live, cloud_voice
-from studio import org_attendance, org_invited, org_store as store
+from studio import org_attendance, org_invited, org_store as store, org_voice_access
 from studio.agent import Agent
 from tests import test_calendar_guests as verified, test_invitation_reader as source
 from tests.test_agent_arrival import PROFILE
@@ -72,6 +72,19 @@ class CalendarTags(TestCase):
         self.api.assert_not_called()
         return result
 
+    def accept_watch(self, *events, actor=ACTOR):
+        # An actual Calendar poll must first publish an offer; the test
+        # explicitly chooses that actor's occurrence before admission.
+        initial = self.watch(*events)
+        self.assertNotIn(actor, initial)
+        with self.team.db(True) as db:
+            current = org_attendance.view(db, actor, self.team.now)
+            self.assertIsNotNone(current)
+            self.assertIn("join", current["actions"])
+            self.assertTrue(org_attendance.request(db, actor, self.team.now,
+                                                   current["reference"], "join")["accepted"])
+        return self.watch(*events)
+
     def publish(self, events, previous=None):
         # Only Calendar transport is synthetic. Reopen the real claim window
         # without sleeping, and compare the previous committed receipt if supplied.
@@ -102,7 +115,7 @@ class CalendarTags(TestCase):
         member=self.messages()
         self.assertNotIn("email",member)
         self.assertEqual(member["calendar"]["invitations"][0]["title"],"Google Meet")
-        invite=self.watch(item)[ACTOR]
+        invite=self.accept_watch(item)[ACTOR]
         self.verify(invite)
         for session in (self.session,self.reader.session):
             request=session.get.call_args
@@ -246,8 +259,28 @@ class CalendarTags(TestCase):
         self.assertEqual(set(self.poll(event(second))),{who})
         item=event(first+" "+second)
         self.assertEqual(set(self.poll(item)),{ACTOR,who})
+        self.publish([item])
+        with t.db() as db:
+            self.assertEqual(self.reader.status(db,t.now)["matched"],2)
+            before=self.reader.changes(db,t.now)
+            for actor in (ACTOR,who,"missing"):
+                with patch.object(org_voice_access,"_grant",wraps=org_voice_access._grant) as checked:
+                    current=self.reader.member(db,actor,t.now)
+                self.assertEqual([call.args[1] for call in checked.call_args_list],
+                                 [] if actor=="missing" else [actor])
+                if actor=="missing":
+                    self.assertIsNone(current)
+                else:
+                    self.assertEqual(len(current["invitations"]),1)
+                    self.assertEqual(current["invitations"][0]["title"],"Google Meet")
+            self.assertEqual(self.reader.changes(db,t.now),before)
         agent_arrival.call(member,"leave",{},t.send)
         self.assertEqual(set(self.poll(item)),{ACTOR})
+        with t.db() as db:
+            self.assertIsNone(self.reader.member(db,who,t.now))
+            self.assertEqual(len(self.reader.member(db,ACTOR,t.now)["invitations"]),1)
+            self.assertEqual(self.reader.status(db,t.now)["matched"],1)
+        t.smtp.assert_not_called()
 
     letter=verified.CalendarGuests.letter
 
@@ -262,6 +295,18 @@ class CalendarTags(TestCase):
         self.assertNotIn(tag,str(snapshot))
         self.assertNotIn("Confidential meeting",str(snapshot))
         self.assertEqual(self.messages(actor)["calendar"]["invitations"][0]["title"],"Invitation")
+        with self.team.db(True) as db:
+            # An unrelated current mailbox can make this selected proof ambiguous.
+            # Neither the prior cached invitation nor the previous tag can revive.
+            db.execute("SAVEPOINT conflicting_mailbox")
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
+                VALUES(%s,'email','agentmail','synthetic-duplicate',%s,'fake',%s)""",
+                (ACTOR,verified.GUEST.upper(),self.team.now))
+            self.assertIsNone(self.reader.member(db,actor,self.team.now))
+            self.assertIsNone(self.reader.member(db,ACTOR,self.team.now))
+            self.assertEqual(self.reader.status(db,self.team.now)["matched"],0)
+            db.execute("ROLLBACK TO conflicting_mailbox")
+            db.execute("RELEASE conflicting_mailbox")
         self.team.now+=30
         item["attendees"][0]["responseStatus"]="declined"
         self.assertEqual(set(self.poll(item)),{ACTOR})
@@ -312,6 +357,9 @@ class CalendarTags(TestCase):
         tag=self.ready()
         item=event(tag)
         self.session.get.return_value=source.page(items=[item])
+        # Real read offers this occurrence; explicit actor choice precedes
+        # the watcher whose subsequent Calendar edit must stop the visit.
+        self.accept_watch(item)
         seen=[]
         async def run():
             stopped=asyncio.Event()
@@ -343,7 +391,7 @@ class CalendarTags(TestCase):
         self.enterContext(patch.object(operator,"operator",return_value=public))
         self.consent()
         tag=self.messages()["calendar_tag"]
-        invite=self.watch(event(tag))[ACTOR]
+        invite=self.accept_watch(event(tag))[ACTOR]
         cloud_voice.reserve(t.service,ACTOR,invite.ticket,room=invite.room,expiry=invite.end,invitation=invite)
         identity=cloud_voice.credential(t.service,invite.ticket,address=invite.address)
         self.assertTrue(cloud_voice.operator_binding(identity))

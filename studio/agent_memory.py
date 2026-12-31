@@ -100,7 +100,7 @@ def progress(db, scope):
 
 
 def advice(db):
-    """One optional public introduction, signed for this agent's present seat."""
+    """One optional recipient-only invitation note, signed for this agent's present seat."""
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_guidance'").fetchone():
         row = db.execute("SELECT note FROM arrival_guidance WHERE scope=?", (owner(db),)).fetchone()
         if row:
@@ -1866,14 +1866,21 @@ def conversation(db, prompt, now, *, opportunities="", exclude_events=()):
     return conversation_query(db,"\n".join(labels),now,exclude_events=exclude_events)
 
 
+def _without_working_pad(origins):
+    """A mutable own scratch note is observed context, not retained authority."""
+    from .agent_notepad import ID
+    return {k:({key:p for key,p in v.items() if key!=ID}
+               if k in ("notes","local_records","recent") else v) for k,v in origins.items()}
+
+
 def _exposure(frame):
-    """Every supplied card may affect the paid answer, even without a lesson."""
-    pins=[dict(origins=card["origins"],**(dict(key=card["key"],scope=card.get("scope",frame.scope))
+    """Every supplied immutable source may affect the paid answer."""
+    pins=[dict(origins=_without_working_pad(card["origins"]),**(dict(key=card["key"],scope=card.get("scope",frame.scope))
           if card.get("key") else {})) for card in frame.cards]
     if frame.recent_pins:
-        pins.append(dict(origins=dict(local_records=frame.recent_pins)))
+        pins.append(dict(origins=_without_working_pad(dict(local_records=frame.recent_pins))))
     if frame.event and frame.source:
-        pins.append(dict(origins=json.loads(frame.source)))
+        pins.append(dict(origins=_without_working_pad(json.loads(frame.source))))
     return pins
 
 
@@ -2095,6 +2102,7 @@ def _context_sources(db, cards, recent):
         source["local_records"]=local_records
     if studio_reads:
         source["studio_reads"]=studio_reads
+    source=_without_working_pad(source)
     if sum(map(len, source.values())) <= ITERATION_CONTEXT_REFERENCES:
         return source
 
@@ -2312,7 +2320,7 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration="", bind_con
     if direct:
         context["direct_observations"]=direct
     if frame.recent_pins:
-        context["local_records"]=frame.recent_pins
+        context["local_records"]=_without_working_pad(dict(local_records=frame.recent_pins))["local_records"]
     if pin:
         context["iteration_context"]=pin
     context.update(_reflection_cues(db,draft))

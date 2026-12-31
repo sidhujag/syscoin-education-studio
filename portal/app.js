@@ -463,7 +463,8 @@ const inbox=inboxPanel({api,name:id=>roster.has(id)?rosterContact(roster.get(id)
     const side=tools.reading();
     if(side&&latest)return null;
     const box=side||$("messages");
-    if(!selected||!$("detail").open||$("chat-history").open||$("chat-inbox").open||apps?.obscured()||document.hidden||!document.hasFocus()||
+    // A native overlay makes the chat inert even when its last row still fits.
+    if(!selected||!$("detail").open||$("chat-history").open||$("chat-inbox").open||document.querySelector("dialog:modal:not(#detail)")||apps?.obscured()||document.hidden||!document.hasFocus()||
        waitingRoster||!box.clientHeight)return null;
     if(latest&&(messageCursor||box.scrollHeight-box.scrollTop-box.clientHeight>=40))return null;
     return conversation();
@@ -676,7 +677,7 @@ function decisionNotice(message){
 function portalStream(){
   const pending=new Map();
   let socket,ready=false,retry,deadline,id=0,delay=500;
-  let chatTimer,workTimer,postTimer,reading=false,again=false;
+  let chatTimer,workTimer,postTimer,reading=false,again=false,workReading=false,workAgain=false;
   const allowed=()=>!retired&&!document.hidden&&(owner()||channelsOnly())&&session.realtime===true&&
     Date.now()<session.expires_at*1000&&location.protocol==="https:";
   const live=()=>ready&&allowed()&&socket?.readyState===WebSocket.OPEN;
@@ -686,7 +687,7 @@ function portalStream(){
     clearTimeout(retry);clearTimeout(deadline);clearTimeout(chatTimer);clearTimeout(workTimer);
     clearTimeout(postTimer);
     retry=chatTimer=workTimer=postTimer=null;
-    reading=again=false;
+    reading=again=workReading=workAgain=false;
     previous?.close();
     // A write might have committed. Leave the exact request ID and draft
     // with the existing confirmation UI. Never replay it on a new pipe.
@@ -730,17 +731,30 @@ function portalStream(){
       if(member===selected)changed("chat");
     },200);
   }
+  function scheduleWork(){
+    if(workReading){workAgain=true;return;}
+    workTimer??=setTimeout(async()=>{
+      workTimer=null;
+      if(!live()||channelsOnly()||busy)return;
+      if(!tick){scheduleWork();return;}
+      const current=socket;
+      // A newer stream hint needs a fresh snapshot after the accepted read,
+      // not another overlapping overview that invalidates its response.
+      workReading=true;
+      try{await refresh(session,true);}
+      finally{
+        if(current===socket){
+          workReading=false;
+          if(workAgain){workAgain=false;scheduleWork();}
+        }
+      }
+    },400);
+  }
   function changed(area){
     if(!live())return;
     const channels=channelsOnly();
     if(!channels){
-      if(!selected||area!=="chat"){
-        workTimer??=setTimeout(()=>{
-          workTimer=null;
-          if(!live()||busy)return;
-          if(tick)refresh(session,true);else changed("work");
-        },400);
-      }
+      if(!selected||area!=="chat")scheduleWork();
       if(!selected||area==="work")return;
     }
     if(reading){again=true;return;}
@@ -1004,8 +1018,8 @@ function cardState(p){
     assignment:p.assignment&&{key:p.assignment.key,title:p.assignment.title,stage:assignmentStage(p.assignment),
       active:p.assignment.active,when:elapsed(p.assignment.at)}};
 }
-function personCard(p,cls="",depth=0){
-  const card=cardState(p),b=node("button","person "+cls);
+function personCard(p,cls="",depth=0,card=cardState(p)){
+  const b=node("button","person "+cls);
   const taskKey=hasRail()&&card.assignment?.key;
   const compact=operatingRoster();
   b.dataset.member=card.id; b.dataset.sector=card.sector;
@@ -1283,15 +1297,21 @@ function directory(passive=false){
   const visibleMark=filtered&&!owner()&&!hasRail()?JSON.stringify([people.map(cardState),empty]):null;
   if(visibleMark!==null&&visibleMark===directoryRendered&&$("people").childElementCount)return;
   directoryRendered=null;
-  const list=$("people"),rows=people.length?people.map(p=>personCard(p)):[node("p","",empty)];
+  const list=$("people"),rows=people.length?people:[null];
   // Each card action captures only the exact member and (when shown) task
-  // key in its DOM. Leave equal rows attached during unrelated updates.
+  // key in its DOM. Skip detached construction when all current display
+  // inputs, including the compact contact title, agree at this position.
+  const compact=!!operatingRoster(),rail=!!hasRail();
   let settled=!passive;
   const beforeChange=()=>{if(!settled){settled=true;settleOwnerPeopleLayout(list);}};
-  for(const [i,row] of rows.entries()){
-    const prior=list.children[i];
+  for(const [i,p] of rows.entries()){
+    const prior=list.children[i],card=p&&cardState(p);
+    const mark=JSON.stringify([compact,rail,card,p?(compact?rosterContact(p):null):empty]);
+    if(prior&&personDirectoryVersions.get(prior)===mark)continue;
+    const row=p?personCard(p,"",0,card):node("p","",empty);
     if(!prior){beforeChange();list.append(row);}
     else if(!prior.isEqualNode(row)){beforeChange();prior.replaceWith(row);}
+    personDirectoryVersions.set(list.children[i],mark);
   }
   while(list.children.length>rows.length){beforeChange();list.lastElementChild.remove();}
   directoryRendered=visibleMark;
@@ -1474,6 +1494,7 @@ function sharedRows(id,rows,empty){
 // A refresh can replace the member buttons. The same person can appear in
 // the org chart, directory and shared Work, so restore the original row too.
 let returnMemberFocus=null,teamRendered=null,directoryRendered=null;
+const personDirectoryVersions=new WeakMap();
 function memberFocus(button=document.activeElement){
   const workContact=tools.workContactFocus();if(workContact)return {workContact};
   const section=button?.closest("#root,#branches,#people,#filters,#timeline,#jobs");
@@ -4119,6 +4140,9 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       "Connection interrupted before the first workspace update. Reconnecting…",copy=$("workspace-notice");
     if(copy.childNodes.length!==1||copy.firstChild.nodeType!==Node.TEXT_NODE||copy.firstChild.data!==reconnect)notice(reconnect);
     else updateNotices();
+    // The accepted offline projection retires administration authority.
+    // Reconcile its actual controls after the settings guard has changed.
+    if(view==="settings")hosting.update();
     if(state&&(operatingRoster()||owner()&&state.members.some(hasActivitySignal))){
       expireRosterActivity();
       render();
@@ -4340,8 +4364,14 @@ $("send").onsubmit=e=>{
   const fields={...draft.fields,...(thread?{group_id:audience.id,revision:audience.revision}:{member_id:member})};
   let signature=JSON.stringify(fields);
   if(pendingPost?.signature!==signature){
-    if(fields.media?.some(unconfirmedFile)){
-      if(!pendingPost.fileRemoved&&!confirm("Your message may have arrived. Send these changes as a new message?"))return;
+    // Editing the restored unconfirmed message is not an ordinary new
+    // draft. The first delivery may already have committed. A separately
+    // composed next draft has its original copy parked and identified.
+    const reusedFile=fields.media?.some(unconfirmedFile);
+    if(pendingPost?.uncertain&&!pendingPost.fileRemoved&&
+       (reusedFile||!pendingPost.draft.separateDraft())&&
+       !confirm("Your message may have arrived. Send these changes as a new message?"))return;
+    if(reusedFile){
       // A delivered attachment is bound to its original message.
       fields.media=draft.freshMedia(unconfirmedFile);
       signature=JSON.stringify(fields);

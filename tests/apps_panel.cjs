@@ -3012,3 +3012,49 @@ test("App preferences · delayed disable acknowledgment and current draft "+widt
  }
  assert.equal((await calls(p,"call")).length,0);
 });
+
+for(const [width,view,mode] of [[320,"inline","success"],[1180,"full","success"],[320,"full","lost"],[1180,"inline","lost"],[320,"inline","newer"],[1180,"full","newer"],[1180,"inline","withdraw"]])
+test("Poll exact Retry keyboard reader · "+width+" "+view+" "+mode,async t=>{
+ const p=await mount(t,width,640);
+ await p.evaluate(mode=>{
+   const slot=document.querySelector("#chat"),input=document.createElement("input");input.id="newer-draft";slot.after(input);
+   const card={event:39,app:"build",name:"Updates",provider:"Lab",author:"Ari",choice:mode==="withdraw"?1:null,mode:"live",summary:"Fictional release",
+     destination:fx.ctx.destination,audience:"Release · 6 people",stamp:"s1",updated:1800000000,choices:["Monday","Thursday"],counts:[0,1]};
+   fx.shared.push(card);fx.panel.card(slot,card);
+   fx.hook=d=>d.action==="vote"?Promise.reject(Error("Fictional delivery unconfirmed")):null;
+ },mode);
+ if(view==="full"){await click(p,"Open");await p.locator(".apps-host .ap-choice").first().waitFor();}
+ const pane=p.locator(view==="full"?".apps-host":"#chat"),choices=pane.locator(".ap-choice");
+ await choices.nth(1).focus();await p.keyboard.press("Enter");
+ const retry=pane.getByRole("button",{name:"Retry same vote",exact:true});await retry.waitFor();
+ await p.evaluate(()=>{
+   fx.hook=d=>d.action==="vote"?new Promise((done,fail)=>{fx.finish=outcome=>{
+     if(outcome==="lost")fail(Error("Fictional retry unconfirmed"));
+     else done({item:{...fx.shared[0],choice:d.choice,counts:[0,d.choice===null?0:2],stamp:"s2",updated:1800000001}});
+   };}):null;
+ });
+ await retry.focus();await retry.scrollIntoViewIfNeeded();await p.keyboard.press("Enter");await p.waitForFunction(()=>typeof fx.finish==="function");
+ const status=pane.locator("[role=status]").filter({hasText:"Saving vote…"});await status.waitFor();
+ const pending=await status.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();
+   return {active:e===document.activeElement,label:document.activeElement.textContent?.slice(0,80),full:elementPlacement(e)?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ let newer;
+ if(mode==="newer"){
+   newer=p.locator("#newer-draft");
+   // Model a separate visible composer, independent of the minimal shell's
+   // document flow when both the inline and full poll change height.
+   await newer.evaluate(e=>{e.style.cssText="position:fixed;left:8px;bottom:8px;width:180px;z-index:100";});
+   await newer.fill("Fictional newer input");await newer.evaluate(e=>e.setSelectionRange(3,9,"backward"));
+ }
+ await p.evaluate(outcome=>fx.finish(outcome),mode);
+ const target=mode==="lost"?retry:mode==="newer"?newer:choices.nth(1);
+ if(mode==="lost")await retry.waitFor();else await choices.nth(1).waitFor();
+ if(mode!=="lost")await p.waitForFunction(({selector,pressed})=>document.querySelector(selector)?.querySelectorAll(".ap-choice")[1]?.ariaPressed===pressed,
+   {selector:view==="full"?".apps-host":"#chat",pressed:String(mode!=="withdraw")});
+ const after=await target.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();
+   return {active:e===document.activeElement,label:document.activeElement.textContent?.slice(0,80),full:elementPlacement(e)?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ console.log("VOTE_RETRY_READER",JSON.stringify({width,view,mode,pending,after}));
+ assert.ok(pending.active&&pending.full&&pending.hit);
+ assert.ok(after.active&&after.full&&after.hit);
+ if(mode==="newer")assert.deepEqual(await newer.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),["Fictional newer input",3,9,"backward"]);
+ const attempts=await calls(p,"vote");assert.equal(attempts.length,2);assert.deepEqual(attempts[0],attempts[1]);assert.equal(attempts[0].choice,mode==="withdraw"?null:1);
+});

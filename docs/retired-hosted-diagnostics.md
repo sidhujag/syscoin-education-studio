@@ -148,9 +148,9 @@ The hosted placement planning turn (`org_assembly_review.py`) and its only
 remaining caller, the uncalled central invitation proposal generator
 (`cloud_email_invites.offer/propose`), are removed. Signed independent founder
 placement and recruitment continue to use the same current graph, permission
-and receipt validators. Owner-authorized SMTP invitations and existing exact
-invitation proposal inspection/dismissal remain available; no stored records,
-schema or live invitation settings are changed.
+and receipt validators. The former suggestion picker, dismissal action and
+proposal table are retired with their producer. Owners can still enter a
+recipient and optional note in [Invite by email](email-delivery.md).
 
 The centrally hosted model-driven private account and note offer/commit
 handlers (`org_personal.offer/apply/private_reply` and

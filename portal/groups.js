@@ -15,7 +15,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
   const panel=$("people-form"),humans=$("group-humans"),person=$("people-name"),email=$("people-email");
   const confirm=$("people-confirm"),copy=$("people-copy"),roster=$("people-list");
   const selected=new Set(),expanded=new Set();
-  let group,mode,pending,version,epoch=0,saving=false,people=[],reports,labelProjection,teamLabels;
+  let group,mode,pending,version,epoch=0,saving=false,people=[],reports,labelProjection,teamLabels,listProjection;
   const controls=()=>Array.from($("group-form").querySelectorAll("input,button"));
   const editing=()=>panel&&!panel.hidden;
   // A lost creation receipt may follow a commit. Keep this reviewed draft
@@ -40,11 +40,12 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     return members.map(p=>({id:p.id,label:line(authoredDisplayName(p.name),marks.get(p.id))}));
   }
   function showPeople(message="",renew=expired(),members=namedPeople()){
-    const archived=!!group.status?.archived;
+    const archived=!!group.status?.archived,actions=new Map();
     const rows=members.map(p=>{
       const row=node("div","contact"),remove=node("button","sub","Remove");
       remove.type="button";remove.ariaLabel="Remove "+p.label;
       remove.onclick=()=>{if(remove.isConnected)savePerson(p);};
+      actions.set(p.id,remove);
       row.append(setMemberName(node("strong","copy"),p.label),remove);
       return row;
     });
@@ -54,6 +55,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     panel.querySelectorAll("input,button").forEach(el=>el.disabled=el!==copy&&el!==confirm&&(archived||renew));
     text("people-status",archived?"Restore the channel to add people.":
       renew?"Confirm with Google before changing access.":message);
+    return actions;
   }
   function openPeople(){
     if(!panel||!group||!allowed()||saving||editing())return;
@@ -177,8 +179,19 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     if(verified&&!confirmed)note="Membership changed again. Check the current list.";
     if(confirmed&&remove&&!saved)note=remove.label+" no longer has access to this channel.";
     if(saved&&!remove)note=saved.label+" added. Share the Studio link so they can sign in.";
-    showPeople(note,expired(),members);
-    handoff.finish(!confirm.hidden?confirm:saved&&!remove&&!copy.hidden?copy:person);
+    const present=remove&&members.find(p=>p.id===remove.id);
+    if(remove&&!confirmed&&(!verified||present)){
+      const target=remove.label;
+      note=(verified?"Membership changed again. ":status===409?"Membership changed. ":"Removal unconfirmed. ")+
+        (present?"Review "+target+" in the current list before removing access.":"The selected membership ("+target+") is no longer in the current list.");
+    }
+    const actions=showPeople(note,expired(),members);
+    // Read-back may keep the original removal target at a different row,
+    // or retire it altogether. Never return an uncertain removal to the
+    // unrelated Add person editor or another namesake's removal control.
+    const removal=remove&&!confirmed?actions.get(remove.id):null;
+    const recovery=remove&&!confirmed?(removal&&!removal.disabled?removal:$("people-status")):person;
+    handoff.finish(!confirm.hidden?confirm:saved&&!remove&&!copy.hidden?copy:recovery);
     updated();
   }
   // Follow an actual text field visit or edit immediately. A later Tab
@@ -243,7 +256,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     else $("group-save").removeAttribute("aria-label");
     text("group-total",create&&!n?"":n+" "+(n===1?"person":"people"));
   }
-  function list(){
+  function list(retain=false){
     const term=search.value.trim(),members=new Set(group?.members);
     const peopleShown=people.filter(p=>mode==="remove"?members.has(p.id):
       !members.has(p.id)||reports.has(p.id)).filter(memberMatcher(term));
@@ -257,7 +270,13 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
       const marks=identitySuffixes(teams,p=>p.label,p=>p.id,{reserved:people.map(p=>[p.id,primary(p)])});
       teamLabels=new Map(teams.map(p=>[p.id,line(p.label,marks.get(p.id))]));
     }
-    const content=peopleShown.slice(0,100).map(p=>{
+    const visible=peopleShown.slice(0,100),more=peopleShown.length>visible.length;
+    const key=JSON.stringify([mode,visible.map(p=>[p.id,members.has(p.id)]),more]);
+    // Typing can leave the same ordered native choices on screen. Keep
+    // their exact controls and handlers; explicit mode or group changes
+    // still rebuild, and any changed roster projection retires old rows.
+    if(retain&&prior===labelProjection&&key===listProjection)return count(members);
+    const content=visible.map(p=>{
       const row=node("div","contact"),label=node("label"),pick=node("input"),copy=node("span","copy");
       row.dataset.member=p.id;
       pick.type="checkbox";pick.checked=selected.has(p.id);
@@ -283,8 +302,8 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
       return row;
     });
     if(!content.length)content.push(node("p","empty","No matching members."));
-    if(peopleShown.length>content.length)content.push(node("small","","Search by name to see more people."));
-    $("group-people").replaceChildren(...content);
+    if(more)content.push(node("small","","Search by name to see more people."));
+    $("group-people").replaceChildren(...content);listProjection=key;
     count(members);
   }
   function setMode(value){
@@ -305,7 +324,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     epoch++;dialog.close();saving=false;
     clearPeople();switchPanel(false);
     $("group-people").replaceChildren();title.value=search.value="";boundedName(title,72);
-    people=[];labelProjection=undefined;teamLabels=undefined;selected.clear();expanded.clear();group=pending=reports=null;
+    people=[];labelProjection=undefined;teamLabels=undefined;listProjection=undefined;selected.clear();expanded.clear();group=pending=reports=null;
   }
   function open(current,section){
     if(!allowed()||!state()||dialog.open)return;
@@ -328,7 +347,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     if(section==="people"&&current)openPeople();
     else (current?search:title).focus();
   }
-  search.oninput=list;
+  search.oninput=()=>list(true);
   title.oninput=()=>{boundedName(title,72);if(mode==="create")$("group-save").disabled=saving||!trimUnicodeWhitespace(title.value);else count();};
   $("group-add").onclick=()=>setMode("add");$("group-remove").onclick=()=>setMode("remove");
   $("group-close").onclick=close;

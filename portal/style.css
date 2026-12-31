@@ -244,6 +244,8 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 .pin:empty{display:none}
 .consent{align-items:flex-start;color:var(--muted);font-size:14px;margin-bottom:20px}
 .pill{padding:5px 10px;border:1px solid #375244;border-radius:24px;white-space:nowrap;font-size:10px}
+/* A missing authoritative setting must remain legible at enlarged type. */
+:is(#shared-state,#assembly-state){max-width:100%;padding-inline:clamp(2px,calc(50% - 4em),10px);white-space:normal;overflow-wrap:anywhere;text-align:center}
 .alert,#alert{background:#2c392a;color:#e5edce;padding:16px;border-radius:10px;margin-bottom:20px}
 /* Use the shell gutter as the last bit of room for enlarged notice actions. */
 .row.alert{--inset:calc(50% - 5ch);padding-inline:clamp(6px,var(--inset),16px);margin-inline:clamp(-3vw,var(--inset),0px)}
@@ -332,17 +334,10 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #assembly .buttons{flex-wrap:wrap}
 #email-joining{margin-block:18px}
 #email-joining label{margin-block:10px 5px}
-#email-invite,.invite-entry{max-width:42rem}
-#invite-selected-role{overflow-wrap:anywhere}
+#email-invite{max-width:42rem}
 #email-invite :is(input,button){scroll-margin-block:8px}
 #invite-message-hint,#compute-key-hint:not(:empty){display:block;margin:5px 0 12px}
 #invite-message[aria-invalid="true"]+#invite-message-hint,#compute-key-hint{color:#eccb85}
-.invite-entry{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-/* Keep native option ink inside its sized control; the complete role is below. */
-.invite-entry .invite-choice{flex:1 1 16rem;overflow:clip;min-width:0}
-.invite-entry select{display:block;max-width:100%}
-.invite-entry select:focus-visible{outline-offset:-3px}
-.invite-entry button{max-width:100%}
 #email-invitations:not(:empty){margin-top:18px;max-height:24rem;overflow:auto}
 #email-invitations article{padding-block:12px;border-top:1px solid var(--hair);display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 #email-invitations article>div:first-child{flex:1 1 20rem}
@@ -557,6 +552,8 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #role-note{flex:1 1 110px}
 #role-conflict{padding:9px 0}
 #role-current{margin:5px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+#member-inspection>.row{flex-wrap:wrap}
+#inspection-status{flex:1 1 min-content;max-width:max-content;overflow-wrap:break-word}
 #inspection-refresh{padding:8px 12px;flex:none}
 #inspection-report .inspection-model{padding:8px 0}
 #inspection-report strong,#inspection-report small{display:block;overflow-wrap:anywhere}
@@ -640,6 +637,8 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .message-actions svg{color:var(--muted)}
 .message-actions button:is(:hover,:focus-visible){color:var(--fg);background:#263f35;outline-offset:-2px}
 .correction-reference{background:none;border:0;color:var(--mint);padding:4px 0;font-size:12px;text-decoration:underline;text-underline-offset:3px;white-space:nowrap}
+/* At enlarged type, keep the exact message reference inside its byline. */
+.correction-reference:not(.edit-history){max-width:100%;white-space:normal;overflow-wrap:anywhere}
 .edit-history{color:var(--muted);text-decoration:none}
 .edit-history:is(:hover,:focus-visible){color:var(--mint);text-decoration:underline}
 dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);
@@ -1465,7 +1464,8 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  color:var(--mint);background:#17362b;margin-top:5px;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :is(#messages,.discussion-list) .linked-task-identity{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:baseline;text-align:start;white-space:normal}
 .linked-task-identity::before{grid-column:1;grid-row:1}
-.linked-task-title{grid-column:2;grid-row:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Leave room for the first glyph's ink at the clipped inline edge. */
+.linked-task-title{grid-column:2;grid-row:1;min-width:0;padding-inline-start:.125em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .linked-task-key{grid-column:2;grid-row:2;white-space:normal;overflow-wrap:anywhere;color:inherit;font:inherit;text-align:end}
 :is(#messages,.discussion-list) .linked-task::before{content:"↗ ";margin-right:3px}
 :is(#messages,.discussion-list) .mine .linked-task{margin-left:auto}
@@ -2151,6 +2151,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #detail #chat{container:conversation / inline-size}
 /* Keep message actions clear of overlay scrollbars, including on desktop. */
 #detail #messages{padding:14px 6px 6px;padding-inline-end:16px;scrollbar-color:#395047 transparent;overflow-anchor:none;min-height:75px}
+@media not (forced-colors:active){#detail #messages{scrollbar-color:#668478 transparent}}
 @media(min-width:860px){
  #detail[open][data-side=knowledge] #chat{padding-inline:18px}
 }

@@ -1937,8 +1937,9 @@ export function createApps(host){
         if(!live(token)||number!==seq)return;
         const restore=preservePending();
         rememberScroll();
-        const active=filter&&definite(e)&&out.contains(document.activeElement)?document.activeElement:null;
-        if(filter&&definite(e)){out.replaceChildren();more.hidden=true;v.pages=1;append=false;}
+        const retire=filter&&definite(e)||v.kind==="shared"&&(e?.status===401||e?.status===403);
+        const active=retire&&out.contains(document.activeElement)?document.activeElement:null;
+        if(retire){out.replaceChildren();more.hidden=true;v.pages=1;append=false;}
         notice.replaceChildren(message(e)+" ",button("Try again",event=>retryRead(append,event),"ap-link"));
         retireResultFocus(active,notice.querySelector("button"));
         restore();
@@ -3416,6 +3417,7 @@ export function createApps(host){
   // A private delivery receipt can change independently of the signed
   // question. Every other field must match before keeping an answer.
   function responseProjection({sent,...card}){return JSON.stringify(card);}
+  function pollProjection({counts,updated,...card}){return JSON.stringify(card);}
   const cardUnavailable=e=>[401,403,404,409,410].includes(e?.status);
   // An event number alone is not permission to display a question. Keep
   // only ordering and destination here. A projection can be reused only
@@ -3690,7 +3692,9 @@ export function createApps(host){
         pruning=false;
       });
     }
-    const entry=session,observed=votes.get(c.event);
+    if(!full&&c.mode==="live"&&cards.get(slot)?.refresh?.(c))return;
+    const entry=session;
+    let observed=votes.get(c.event);
     slot.dataset.appEvent=String(c.event);
     slot.dataset.appStamp=c.stamp;
     slot.dataset.appFull=String(full);
@@ -3733,10 +3737,25 @@ export function createApps(host){
       else box.append(div("foot",time,open));
     }
     box.append(notice);slot.replaceChildren(box);
+    // Reader ownership belongs to this mounted poll. A peer's tally update
+    // changes neither our choice nor the status our keyboard visit is on.
+    if(!full&&options.length)renderVote.refresh=next=>{
+      if(entry!==session||box.parentNode!==slot||pollProjection(next)!==pollProjection(c))return false;
+      c=next;observed=votes.get(c.event);
+      time.textContent=when(c.updated);
+      showCounts();
+      return true;
+    };
     cards.set(slot,renderVote);
     renderVote();
     // Each mounted surface owns its latest authorized projection. Finishing
     // an operation releases its controls even if that projection changed.
+    function showCounts(){
+      for(const [index,b] of options.entries()){
+        b.lastChild.textContent=c.counts[index];
+        b.ariaLabel=line(pollLabel(index),String(c.counts[index])+" votes",c.choice===index?"Withdraw vote":"Vote",source);
+      }
+    }
     function renderVote(attempt,item,error){
       if(!options.length)return;
       const same=attempt?.body.stamp===c.stamp;
@@ -3753,6 +3772,7 @@ export function createApps(host){
         c={...c,counts,choice:item.choice,stamp:item.stamp,updated:Math.max(c.updated||0,item.updated||0)};
         slot.dataset.appStamp=c.stamp;time.textContent=when(c.updated);
       }
+      showCounts();
       const job=votes.get(c.event),changed=job&&job.body.stamp!==c.stamp;
       const disabled=!!job&&(job.pending||!changed);
       for(const [index,b] of options.entries()){
@@ -3760,23 +3780,21 @@ export function createApps(host){
         // A press started while saving cannot become a new vote or
         // withdrawal when the acknowledgement enables this same button.
         setButtonDestination(b,JSON.stringify([c.stamp,selected,disabled]));
-        b.lastChild.textContent=c.counts[index];
         b.ariaPressed=String(selected);
-        b.ariaLabel=line(pollLabel(index),String(c.counts[index])+" votes",selected?"Withdraw vote":"Vote",source);
         b.ariaDisabled=String(disabled);
       }
       notice.textContent="";
       if(job?.pending)notice.textContent="Saving vote…";
       else if(changed)notice.textContent="Poll changed. "+(c.choice==null?"No vote is selected.":"Your current choice is "+pollLabel(c.choice)+".");
       else if(job){
-        const retry=button("Retry same vote",()=>vote(job.body.choice,job),"ap-link");
+        const retry=button("Retry same vote",e=>vote(job.body.choice,job,e.currentTarget),"ap-link");
         retry.ariaDescription=source;
         retry.dataset.returnKey="retry-vote:"+c.event;
         notice.append("Vote unconfirmed. ",retry);
       }else if(same&&error)notice.textContent=error;
       else if(c.choice!=null)notice.textContent="Select your choice again to withdraw your vote.";
     }
-    async function vote(choice,retry){
+    async function vote(choice,retry,trigger){
       const context=host.origin(slot),stamp=c.stamp;
       const prior=votes.get(c.event);
       if(entry!==session||!slot.isConnected||cards.get(slot)!==renderVote||prior?.pending||!valid(context))return;
@@ -3790,21 +3808,43 @@ export function createApps(host){
         }
         return false;
       }
-      votes.set(c.event,job);updateVotes(job);
+      const index=choice??c.choice;
+      const reader=trigger&&ownedReader(trigger,{
+        port:notice.closest(".ap-scroll,#messages,.discussion-list,.ph-feed")||document.scrollingElement,
+        current:()=>entry===session&&slot.isConnected&&cards.get(slot)===renderVote&&valid(context)
+      });
+      const begin=()=>{votes.set(c.event,job);updateVotes(job);};
+      // Retry is removed when the status changes to Saving vote. Park only
+      // this keyboard visit, not another copy of the poll or a newer draft.
+      if(reader)reader.park(notice,begin);else begin();
+      const currentPoll=()=>slot.dataset.appEvent===String(c.event)&&slot.dataset.appStamp===stamp;
+      function settleReader(same,target){
+        if(!reader)return;
+        const next=same&&target?.isConnected?target:slot.querySelector('[data-return-key="open-card"]')||box;
+        if(next===box)box.tabIndex=-1;
+        reader.handoff(next);
+      }
       try{
         const {item}=await host.api(job.body);
         if(votes.get(c.event)!==job)return;
+        const same=currentPoll(),authorized=mounted();
+        reader?.beforeApply();
         votes.delete(c.event);
-        const authorized=mounted();
         updateVotes(job,authorized?item:null);
+        settleReader(same&&authorized&&!!item?.choices?.length,options[index]);
         if(authorized)host.changed?.(item);
       }catch(e){
         if(votes.get(c.event)!==job)return;
+        const same=currentPoll();
+        reader?.beforeApply();
         job.pending=false;
         if(definite(e))votes.delete(c.event);
         updateVotes(job,null,definite(e)&&mounted()?message(e):"");
-        if(slot.dataset.appEvent===String(c.event)&&slot.dataset.appStamp===stamp)
-          recoverFocus(slot.querySelector("[role=status] button")||slot.querySelector(".ap-choice"));
+        if(reader)settleReader(same,notice.querySelector("button")||options[index]);
+        else if(same)recoverFocus(slot.querySelector("[role=status] button")||slot.querySelector(".ap-choice"));
+      }finally{
+        reader?.close();
+        if(reader)notice.removeAttribute("tabindex");
       }
     }
   }

@@ -93,6 +93,8 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 #participant-home .ph-search input{padding:9px 8px 9px 38px;background:#111917;border-color:#374942;font-size:14px}
 #participant-home :is(textarea,input)::placeholder{color:#95a99f;opacity:1}
 #participant-home .ph-list{padding:0 13px 20px;overflow-anchor:none}
+/* Keep the public directory thumb distinguishable from its dark track. */
+@media not (forced-colors:active){#participant-home .ph-list{scrollbar-color:#668478 transparent}}
 #participant-home .ph-pages{
   display:flex;flex-wrap:wrap;gap:3px 8px;justify-content:space-between;flex:none;
   padding:8px;border-top:1px solid var(--hair);

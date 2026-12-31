@@ -69356,3 +69356,63 @@ test("Knowledge · system colors keep the current command clear of its content "
  await trigger.press("Enter");await p.waitForSelector("#knowledge",{state:"hidden"});
  assert.equal(await trigger.getAttribute("aria-expanded"),"false");assert.deepEqual(posts,[]);
 });
+for(const width of [320,1180])test("Work pending marked task exact selected identity and temporary refusal at "+width,async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,width);
+ const base=handlers.worklog,existing=base(null,null,null,new URLSearchParams("item=peer:31")).card;
+ const A={...existing,key:"peer:101",title:"Fictional parallel review"},
+   B={...existing,key:"peer:102",title:A.title},items=[A,B];
+ const enteredA=Promise.withResolvers(),heldA=Promise.withResolvers(),enteredB=Promise.withResolvers(),heldB=Promise.withResolvers();
+ const requests=[];let mode="held";
+ handlers.worklog=async(...args)=>{
+   const data=base(...args),key=args[3].get("item");
+   if(!key)return {...data,items};
+   requests.push(key);
+   if(mode==="held"&&key===A.key){enteredA.resolve();return heldA.promise;}
+   if(mode==="held"&&key===B.key){enteredB.resolve();return heldB.promise;}
+   if(mode==="terminal")return {status:404,error:"Task unavailable."};
+   return {...data,card:items.find(c=>c.key===key),summary:"Exact selected detail "+key};
+ };
+ t.after(()=>{heldA.resolve({status:503,error:"Earlier refusal"});heldB.resolve({status:503,error:"Current temporary refusal"});});
+ await open();await p.click("#workspace-work");
+ const root=p.locator("#directory-work"),cards=root.locator(".task-card"),status=root.locator("p.task-caption");
+ await cards.nth(1).waitFor();
+ const keys=await cards.evaluateAll(els=>els.map(e=>e.querySelector(".task-byline > span").innerText));
+ assert.deepEqual(keys,["Shared task · peer:101","Shared task · peer:102"]);
+ await cards.first().press("Enter");await enteredA.promise;
+ const first=await status.innerText();
+ // The explicit departure must retire A, including its late refusal.
+ await p.click("#work-back");await p.click("#workspace-work");await cards.nth(1).waitFor();
+ await cards.nth(1).press("Enter");await enteredB.promise;
+ heldA.resolve({status:503,error:"Earlier refusal"});
+ const pending=await status.innerText();
+ heldB.resolve({status:503,error:"Current temporary refusal"});
+ const retry=root.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();
+ await status.scrollIntoViewIfNeeded();
+ const error=await status.evaluate(e=>{
+   const walker=document.createTreeWalker(e,NodeFilter.SHOW_TEXT),glyphs=[];
+   for(let n;n=walker.nextNode();)for(let i=0;i<n.length;i++){
+     if(/\s/.test(n.data[i]))continue;const q=document.createRange();q.setStart(n,i);q.setEnd(n,i+1);
+     const r=q.getBoundingClientRect();glyphs.push(r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+   }
+   return {text:e.innerText,glyphs:glyphs.filter(Boolean).length,total:glyphs.length};
+ });
+ let ax=await retry.evaluate(e=>document.getElementById(e.getAttribute("aria-describedby"))?.innerText);
+ if(p.context().browser().browserType().name()==="chromium"){
+   const cdp=await p.context().newCDPSession(p),{root:doc}=await cdp.send("DOM.getDocument");
+   const {nodeId}=await cdp.send("DOM.querySelector",{nodeId:doc.nodeId,selector:'#directory-work [data-work-control="retry"]'});
+   const {nodes}=await cdp.send("Accessibility.getPartialAXTree",{nodeId,fetchRelatives:false});
+   ax=nodes[0].description?.value||"";await cdp.detach();
+ }
+ const focused=await retry.evaluate(e=>e===document.activeElement);
+ mode="success";await retry.press("Enter");await root.locator(".task-title").waitFor();
+ assert.match(await root.innerText(),/Exact selected detail peer:102/);
+ await root.locator(".task-back").press("Enter");await cards.nth(1).waitFor();
+ mode="terminal";await cards.first().press("Enter");await retry.waitFor();
+ const terminal=await status.innerText();
+ console.log("WORK_PENDING_IDENTITY",JSON.stringify({width,first,pending,error,ax,focused,terminal,requests}));
+ assert.match(first,/Fictional parallel review.*peer:101/s);
+ assert.match(pending,/Fictional parallel review.*peer:102/s);assert.doesNotMatch(pending,/peer:101|Earlier refusal/);
+ assert.match(error.text,/Fictional parallel review.*peer:102/s);assert.doesNotMatch(error.text,/peer:101|Earlier refusal/);
+ assert.equal(error.glyphs,error.total);assert.ok(focused);assert.match(ax,/peer:102/);
+ assert.equal(terminal,"Task unavailable.");assert.deepEqual(requests,[A.key,B.key,B.key,A.key]);assert.deepEqual(posts,[]);
+});

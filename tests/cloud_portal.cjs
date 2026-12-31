@@ -69019,3 +69019,54 @@ test("Inbox held exact current head · "+[width,driver,mode].join(" "),async t=>
  }
  assert.deepEqual(posts,[]);
 });
+
+// Returning to a result during Show more owns its position on screen,
+// including the scrolling search header above the list.
+for(const [width,height,px,dir] of [[336,294,31.5,"ltr"],[372,318,35,"rtl"]])
+for(const retry of [false,true])
+test("Knowledge · focused result stays in place through "+(retry?"retry":"append")+" "+dir,async t=>{
+ const {p,item,handlers,posts}=await libraryDesk(t,width),pages=[];
+ const entered=Promise.withResolvers(),release=Promise.withResolvers();
+ t.after(()=>release.resolve());
+ const row=i=>({...item,key:"method:"+i,title:"Field observations "+i+" after reviewing the latest changes",
+   summary:"Compare both records after the latest review. Keep the original reference open."});
+ const batch=Array.from({length:20},(_,i)=>row(40-i)),cursor="next:method:21";
+ handlers.knowledge=async(_member,before,_job,q)=>{
+   pages.push(Object.fromEntries(q));
+   if(!before)return {items:batch,before:cursor,total:21,disputed:0};
+   if(retry&&pages.length===2)return {status:503,error:"Temporarily unavailable"};
+   entered.resolve();await release.promise;
+   return {items:[row(20)],before:"",total:21,disputed:0};
+ };
+ await p.fill("#draft","Keep my place.");await pauseAfterSetup(p);
+ await resizeViewport(p,width,height);await p.clock.runFor(96);
+ if(await p.isVisible("#chat-tools"))await p.locator("#chat-tools").press("Enter");
+ await p.locator("#top-knowledge").press("Enter");
+ const card=p.locator('#knowledge-list [data-item="method:21"]'),more=p.locator("#knowledge-more");
+ await card.waitFor();
+ await p.evaluate(({px,dir})=>{
+   document.documentElement.dir=dir;
+   document.styleSheets[0].insertRule("#knowledge,#knowledge *{font-size:"+px+"px!important}");
+ },{px,dir});
+ await more.press("Enter");
+ if(retry)await p.locator("#knowledge-status").getByRole("button",{name:"Try again"}).press("Enter");
+ await within(entered.promise,"Knowledge page read did not start");await p.waitForSelector("#knowledge-status:focus");
+ for(let i=0;i<8&&!await card.evaluate(e=>e===document.activeElement);i++)await nextAction(p,true);
+ await p.clock.runFor(144);
+ const sample=()=>card.evaluate(e=>{
+   const title=e.querySelector("strong"),r=new Range();r.selectNodeContents(title);
+   const first=r.getClientRects()[0],results=e.closest("#knowledge-results"),outer=e.closest(".kb-browser");
+   return {active:e===document.activeElement&&e.matches(":focus-visible"),px:parseFloat(getComputedStyle(title).fontSize),
+     hit:title.contains(document.elementFromPoint(first.x+first.width/2,first.y+first.height/2)),
+     y:first.y,scroll:[results.scrollTop,outer.scrollTop,e.closest("#knowledge").scrollTop,scrollY]};
+ });
+ const parked=await sample();
+ assert.ok(parked.active&&parked.px===px&&parked.hit&&parked.scroll[0]>0&&parked.scroll[1]>0,JSON.stringify(parked));
+ release.resolve();await p.locator('#knowledge-list [data-item="method:20"]').waitFor({state:"attached"});
+ await p.clock.runFor(144);
+ assert.deepEqual(await sample(),parked);
+ await p.waitForTimeout(245);assert.deepEqual(await sample(),parked);
+ await p.keyboard.press("Escape");await p.waitForSelector("#knowledge",{state:"hidden"});
+ assert.deepEqual(pages,[{op:"knowledge"},...Array(retry?2:1).fill({op:"knowledge",before:cursor})]);
+ assert.equal(await p.inputValue("#draft"),"Keep my place.");assert.deepEqual(posts,[]);
+});

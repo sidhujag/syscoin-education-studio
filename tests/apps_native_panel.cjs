@@ -2704,3 +2704,11 @@ test("Shared chat page read denial retires only unauthorized projection "+width+
  assert.deepEqual((await calls(p,"shared")).map(d=>[d.cursor,d.destination]),[0,94,93,retire?0:93].map(c=>[c,{thread:"group:2",root:77}]));
  assert.ok((await p.evaluate(()=>fx.calls)).every(d=>d.action==="shared"));
 });
+
+for(const width of [320,1180])test("Private native saved receipt still describes status-only current view "+width,async t=>{
+ const p=await mount(t,width,640),id="a".repeat(32);
+ await p.evaluate(id=>{fx.receipts.set(id,{app:fx.app.id,revision:fx.app.revision,request_id:id,native:true,present:false,effect:"read",tool:fx.read.name,version:fx.read.version,updated:1800000000,state:"succeeded",summary:"Request processed."});fx.open();},id);
+ await click(p,"My receipts");const selected=p.locator('.ap-row[data-return-key="'+id+'"]');await selected.press("Enter");await p.getByText("Private receipt",{exact:true}).waitFor();
+ const visible=await p.innerText(".ap-panel");assert.match(visible,/This receipt contains status only. Open a fresh view for current details./);assert.doesNotMatch(visible,/Saved result/);
+ await click(p,"Back");await selected.waitFor();assert.deepEqual((await calls(p,"receipt")).map(d=>d.request_id),[id]);assert.deepEqual(await calls(p,"call"),[]);
+});

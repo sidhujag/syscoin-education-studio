@@ -325,6 +325,7 @@ def _sources_current(db, now, row, design, evidence, *, lineage=None):
     # twice. Each report checks its own pins against its direct inputs.
     pending=[(row,design)]
     checked={}
+    coordinator=None
     while pending:
         study,data=pending.pop()
         origin=data.get("adoption")
@@ -340,7 +341,12 @@ def _sources_current(db, now, row, design, evidence, *, lineage=None):
                     prior=db.execute("SELECT * FROM org_studies WHERE id=%s",(key,)).fetchone()
                     if not prior:
                         return False
-                    report=_report(db,now,prior,evidence,org_roster.coordinator(db),ancestors=False)
+                    if coordinator is None or not db.repeatable_snapshot:
+                        coordinator=org_roster.coordinator(db)
+                    # Internal lineage facts do not need a second roster check
+                    # for the same already-resolved coordinator's presentation.
+                    report=_report(db,now,prior,evidence,coordinator,ancestors=False,
+                                   known_coordinator=coordinator)
                     entry=prior,report
                     if lineage is not None:
                         # Only direct lineage facts are needed by another study.
@@ -516,7 +522,7 @@ def _reviews(db, row):
             AND h.action IN ('challenge','resolve','review') ORDER BY h.revision""",(row["id"],))]
 
 
-def _report(db, now, row, evidence, actor, *, ancestors=True,lineage=None):
+def _report(db, now, row, evidence, actor, *, ancestors=True,lineage=None,known_coordinator=None):
     design=json.loads(row["design"])
     result=_measure(db,row,design,evidence,now,ancestors=ancestors,lineage=lineage)
     transition=_transition(row,now,design,result)
@@ -556,7 +562,7 @@ def _report(db, now, row, evidence, actor, *, ancestors=True,lineage=None):
             result["change_pp"]=None
     fields={k:row[k] for k in ("id","revision","metric","source","status","decision","reason","lesson",
                                 "receipt","started","created","updated")}
-    if actor!="owner" and not (row["shared"] and verified) and actor not in (org_roster.coordinator(db),row["lead"],row["author"],
+    if actor!="owner" and not (row["shared"] and verified) and actor not in (known_coordinator if known_coordinator is not None else org_roster.coordinator(db),row["lead"],row["author"],
             *design["collaborators"],*json.loads(row["assigned"])):
         fields["lesson"]=""
     conflicts=[r["id"] for r in _conflicts(db,row,now)] if status in ("proposed","running") else []

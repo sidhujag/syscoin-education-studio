@@ -1,4 +1,4 @@
-import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
+import { setAriaDisabled, setButtonDestination, buttonAction, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines, line } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { communityPanel } from "./community.js";
 import { chatPanel, roleGuidance, messageSize, checkChannelButton, draftReader } from "./chat.js";
@@ -907,7 +907,8 @@ async function api(op, body, query="", keepalive=false,signal){
     signal:signal&&AbortSignal.any?AbortSignal.any([signal,timeout]):timeout});
   if(res.status===401){signedOut();throw Error("Session expired.");}
   if(res.status===428){
-    pool.reset();hosting.suspend();learning.lock();$("reauth").hidden=false;
+    $("reauth").hidden=false;
+    pool.reset();hosting.suspend($("reauth").querySelector("a"));learning.lock();
     notice("You’re signed in. Confirm with Google for this change.");
   }
   const item=sent?res.data:["apps","messages","conversation","channel-read"].includes(op)?
@@ -1315,11 +1316,25 @@ document.addEventListener("keydown",event=>{
   filters.addEventListener("focusin",reveal,{once:true});
   setTimeout(()=>filters.removeEventListener("focusin",reveal),0);
 });
+// An exact focused filter owns a breakpoint handoff unless the reader
+// moved away. Do not depend on a visible sample before native resize.
+let filterBreakpoint=narrowRoster.matches,parkedFilter=null;
+document.addEventListener("focusin",()=>{parkedFilter=null;});
+document.addEventListener("scrollend",event=>{
+  // A queued media-query event can still report the old breakpoint.
+  // Only a settled offscreen position in the old viewport is reader motion.
+  if(!event.isTrusted||(innerWidth<=959)!==filterBreakpoint||
+     event.target!==document&&event.target!==$("filters"))return;
+  const focused=directoryReaderControl();
+  parkedFilter=focused?.closest("#filters")&&!directoryFocusVisible(focused)?focused:null;
+},{capture:true,passive:true});
 narrowRoster.addEventListener("change",()=>{
-  if(!teamEnabled||!state)return;
+  if(!teamEnabled||!state){filterBreakpoint=narrowRoster.matches;parkedFilter=null;return;}
   const anchor=teamDirectoryFocus();
+  if(anchor?.group!=null&&!anchor.moved&&anchor.focused!==parkedFilter)anchor.visible=true;
   departmentControls();
   if(anchor)restoreTeamDirectoryFocus(anchor);
+  filterBreakpoint=narrowRoster.matches;
 });
 function selectDepartment(group){
   filter=group;
@@ -1503,7 +1518,9 @@ function restoreTeamDirectoryFocus(anchor){
   const fallback=anchor.group!=null?$("filters").querySelector('select,[data-group=""]'):$("find");
   const target=available(same)?same:available(fallback)?fallback:$("find");
   if(!available(target))return;
+  const rawParked=anchor.focused===parkedFilter&&target===same;
   if(document.activeElement!==target)target.focus({preventScroll:true});
+  if(rawParked&&document.activeElement===target)parkedFilter=target;
   // A passive redraw of the same filter is not a new reader choice. Only
   // the exact surviving control inherits confirmed motion until native blur.
   if(anchor.moved&&target===same&&target!==anchor.focused&&document.activeElement===target){
@@ -1609,7 +1626,7 @@ function render(scrollFocus=null,updatedAt=""){
   const enabled=!!operatingRoster();
   teamLayout(enabled);
   const savedGoal=owner()&&!onboarding&&(outside||enabled)&&(view==="team"||compact)&&typeof state.shared_work?.goal==="string"
-    ?state.shared_work.goal.trim():"";
+    ?state.shared_work.goal:"";
   $("workspace-goal").hidden=!savedGoal;
   $("workspace-goal-link").hidden=sharedPaused();
   if(enabled)text("workspace-goal-link",view==="team"?"Shared goal":"View goal");
@@ -2716,7 +2733,9 @@ function openHistory(key=null){
   $("new-group").hidden=hasRail();
   text("history-close",conversation()?"Back to chat":$("detail").open?"Back to Chats":view==="activity"?"Back to Work":"Back to Team");
   $("chat-history").showModal();$("chat-history").scrollTop=0;
-  $("history-close").focus({preventScroll:true});
+  const close=$("history-close");
+  close.focus({preventScroll:true});
+  if(!elementPlacement(close)?.full)close.scrollIntoView({block:"nearest",behavior:"instant"});
   focusHistory=typeof key==="string"?key:null;
   version++;refresh(undefined,false,undefined,true);
 }
@@ -2836,11 +2855,20 @@ function drawBriefing(next){
   for(const row of next.threads)if(row.thread.startsWith("group:"))
     channels.set(row.thread,{id:row.thread.slice(6),title:row.title||""});
   const labels=channelDisambiguators(channels.values());
+  // Exact direct and paired conversations can have the same readable
+  // title. Reserve the actual History captions before local filtering.
+  const privateRows=new Map(next.threads.filter(row=>!channels.has(row.thread))
+    .map(row=>[row.thread,{id:row.thread,title:threadTitle(row)}]));
+  const privateMarks=identitySuffixes(privateRows.values(),item=>item.title,item=>"Conversation "+item.id,{
+    reserved:[...channels].map(([id,c])=>[id,channelTitle(c.title,c.id,"# ",labels.get(c.id))]),
+    labels:(item,mark)=>[line((item.id.startsWith("pair:")?"↔ ":"")+item.title,mark)]
+  });
   const filtered=next.threads.filter(row=>!chatKind||row.thread.startsWith(chatKind+":")||
     ((chatKind==="stale"||chatKind==="archived")&&row[chatKind]));
   const presented=filtered.slice(0,maxChats).map(row=>{
     const channel=channels.get(row.thread),identity=channel&&labels.get(channel.id);
-    return {row,identity,title:channel?channelTitle(channel.title,channel.id,"# ",identity):threadTitle(row)};
+    return {row,identity,title:channel?channelTitle(channel.title,channel.id,"# ",identity):
+      line(privateRows.get(row.thread).title,privateMarks.get(row.thread))};
   });
   // Only the current History projection can invalidate its selectable rows.
   // An unrelated Work update must not detach a reader's native selection.
@@ -3396,7 +3424,7 @@ function setFormer(value){
     chat.closePickers();
     guidance.reset();inspection.reset();portraits.show(null);
     clearSchedule();
-    drawMeet();
+    drawMeet(undefined,false,true);
   }
 }
 function refreshComposer(){
@@ -3437,10 +3465,50 @@ function clearMeetActions(){
     button.onclick=null;
   }
 }
-function drawMeet(meet,stale=false){
+function drawMeet(meet,stale=false,passive=false){
   // A fresh server observation supersedes the operation on the old visit.
   // A late response must neither redraw it nor unlock the next operation.
-  const person=selected;
+  const person=selected,bar=$("meet-bar"),leave=$("meet-leave"),back=$("meet-return"),status=$("meet-status"),modal=$("detail");
+  const active=document.activeElement;
+  const prior=passive&&document.hasFocus()&&modal.open&&owner()&&!thread&&[leave,back,status].includes(active)?active:null;
+  const reveal=prior&&elementPlacement(prior)?.full;
+  const destination=prior&&prior!==status?buttonAction(prior):null;
+  const notice=$("meet-notice"),noticeWasHidden=notice.hidden;
+  const readerOwned=prior&&tools.readerMotion()===prior;
+  const endGap=readerOwned?Math.max(0,modal.scrollHeight-modal.clientHeight-modal.scrollTop):null;
+  const warningEnd=endGap!==null&&endGap<=1?endGap:null;
+  const warningReveal=reveal&&!readerOwned;
+  function retireMeetFocus(){
+    const changed=prior&&prior!==status&&buttonAction(prior)!==destination;
+    if(!prior||!bar.hidden&&!prior.hidden&&!prior.disabled&&!changed||
+       ![prior,document.body,modal].includes(document.activeElement))return;
+    // A passive read may retire a focused action. Do not select another
+    // meeting operation or reclaim a newer reader's keyboard position.
+    if(!bar.hidden){
+      status.tabIndex=-1;status.focus({preventScroll:true});
+      if(reveal&&document.activeElement===status&&!elementPlacement(status)?.full)
+        status.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+      return;
+    }
+    // Losing an unconfirmed visit can produce a new reader above the
+    // composer. Keep its warning as the neutral keyboard stop.
+    if(noticeWasHidden&&!notice.hidden){
+      const warning=$("meet-warning");warning.tabIndex=-1;
+      if(warningReveal)warning.focus({preventScroll:true});
+      else tools.parkReaderFocus(warning,warningEnd);
+      if(document.activeElement===warning){
+        if(warningReveal&&!elementPlacement(warning)?.full)
+          warning.scrollIntoView({block:"start",inline:"nearest",behavior:"instant"});
+        return;
+      }
+    }
+    const draft=$("draft");
+    if(!retired&&!draft.readOnly&&!draft.disabled&&draft.getClientRects().length){
+      if(reveal)chat.focusComposer();
+      else draft.focus({preventScroll:true});
+    }
+    if([prior,document.body,modal].includes(document.activeElement))$("close").focus({preventScroll:true});
+  }
   clearTimeout(meetTimer);
   if(meetRequest?.person!==person)meetRequest=null;
   if(retired||!roster.has(person))meet=null;
@@ -3457,7 +3525,7 @@ function drawMeet(meet,stale=false){
   const expired=()=>!!meet?.ends&&Date.now()>=meet.ends*1000;
   meetStale=stale||expired();
   if(meet?.ends&&!expired()){
-    meetTimer=setTimeout(()=>drawMeet(meet,true),meet.ends*1000-Date.now());
+    meetTimer=setTimeout(()=>drawMeet(meet,true,true),meet.ends*1000-Date.now());
   }
   if(meetRequest&&meetRequest.reference!==meet.reference){
     if(meetRequest.choice!=="leave"||!meet.actions.includes("leave"))meetRequest=null;
@@ -3466,12 +3534,12 @@ function drawMeet(meet,stale=false){
   const transferring=meetRequest&&!meetRequest.failed&&meetRequest.choice!=="leave";
   if(transferring||["return","connected","connecting"].includes(meet?.state))voice.prepareTransfer();
   voice.meeting(meetStale?"loading":transferring?"return":meet?.state);
-  const bar=$("meet-bar"),leave=$("meet-leave"),back=$("meet-return");
   bar.hidden=!meet;
   chat.showDelivery();
   if(!meet){
     clearMeetActions();
     text("meet-status","");
+    retireMeetFocus();
     return;
   }
   const waiting=voice.active()&&["ready","return"].includes(meet.state);
@@ -3518,6 +3586,7 @@ function drawMeet(meet,stale=false){
     setButtonDestination(button,available?JSON.stringify([person,meet.reference,choice]):null);
     button.onclick=available?()=>send(choice):null;
   }
+  retireMeetFocus();
 }
 function stoppedReceipt(ids){
   workReceipt(workKind(ids));
@@ -3557,7 +3626,7 @@ function drawMessages(list,auth=session){
       voice.select(voiceAllowed()?{...person,avatar,voiceProvider,voiceTransport:list.voice_transport}:null);
     memberStatus();
   }
-  if(!thread)drawMeet(list.meet);
+  if(!thread)drawMeet(list.meet,false,true);
   chat.previews(person?.independent&&list.media_previews);
   refreshComposer();
   chat.presence(roster,selected,thread,rosterLabels);
@@ -3664,7 +3733,7 @@ function staleMember(){
     if(voice.active())voice.meeting("loading");else voice.select(null);
     chat.presence(roster,selected,thread,rosterLabels);
   }
-  if(lastMeet)drawMeet(lastMeet,true);
+  if(lastMeet)drawMeet(lastMeet,true,true);
 }
 async function readChat(user,signal){
   if(!owner()||!selected)return;
@@ -4083,7 +4152,10 @@ $("team-working").onclick=()=>{
   if(!operatingRoster())return;
   onlyWorking=!$("alert").dataset.offline&&state.members.some(workingNow);
   rosterMode="people";$("find").value="";selectDepartment("");
-  $("team-people").focus({preventScroll:true});
+  const people=$("team-people");
+  people.focus({preventScroll:true});
+  if(document.activeElement===people&&!elementPlacement(people)?.full)
+    people.scrollIntoView({block:"nearest",behavior:"instant"});
 };
 $("team-hierarchy").onclick=()=>{
   rosterMode="hierarchy";onlyWorking=false;

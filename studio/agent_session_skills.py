@@ -6,7 +6,7 @@ Only a pinned, tested private tool in the worker's own slot can run here.
 """
 import re
 
-from . import agent_tools as registry, agent_wasm as wasm
+from . import agent_tools as registry, agent_wasm as wasm, text_rules
 from .agent_store import digest, encode, text
 
 TOOL = "managed_skills"
@@ -39,7 +39,7 @@ def _inventory(db, actor, *, ids=None):
 
 
 def _topics(value):
-    return {t for t in re.findall(r"[^\W_]+", value.casefold()) if 2<=len(t)<=40}
+    return {t for t in re.findall(r"[^\W_]+", text_rules.canonical_casefold(value)) if 2<=len(t)<=40}
 
 
 def _entry(card, words):

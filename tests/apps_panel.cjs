@@ -2275,3 +2275,71 @@ for(const width of [320,1180])for(const mode of ["same","changed","stamp","newer
  if(mode==="stamp"){assert.equal(after.focus,"ap-heading");assert.equal(after.scroll,0);assert.equal(after.audience,"To "+audience);}
  if(mode.startsWith("newer"))assert.equal(after.focus,"Expand app");
 });
+
+// A transient read failure remains a safe exit screen. After a new exact
+// catalog read succeeds, that screen must explain the current recovery;
+// it must never reopen the app or restore old controls by itself.
+for(const width of [320,1180])for(const mode of ["stationary","newer","repeated-failure","definite"])
+test("Apps overview recovery · actual accepted lookup "+width+" "+mode,async t=>{
+ const p=await mount(t,width,640);
+ await p.evaluate(()=>{
+   fx.app.view_stamp="fixture-view";
+   fx.hook=d=>d.action==="tools"?{items:[fx.tool,{...fx.tool,name:"build_checks",title:"Inspect other checks"}],next:null}:null;
+   fx.open();
+ });
+ await byName(p,"Check build status Inspect checks and available release windows.").waitFor();
+ const overview=await p.locator(".ap-description").elementHandle(),beforeCalls=await calls(p,"tools");
+ assert.equal(beforeCalls.length,1);
+ await p.evaluate(mode=>{
+   fx.hook=d=>{if(d.action==="catalog")throw Object.assign(Error(mode==="definite"?"This app is unavailable.":"Fictional transient failure"),{status:mode==="definite"?403:503});};
+   return fx.panel.refresh("temporary-failure");
+ },mode);
+ const browse=byName(p,"Browse apps"),notice=p.locator(".ap-content [role=status]");
+ await browse.waitFor();const oldBrowse=await browse.elementHandle(),oldNotice=await notice.elementHandle();
+ const failureText=mode==="definite"?"This app is unavailable.":"Couldn’t load this right now. Check your connection and try again.";
+ assert.equal(await notice.textContent(),failureText);assert.equal(await overview.evaluate(e=>e.isConnected),false);
+ await browse.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ assert.ok(await browse.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ if(mode==="newer")await byName(p,"Expand app").focus();
+ const before=await p.evaluate(()=>document.activeElement.getAttribute("aria-label")||document.activeElement.textContent);
+ const readsBefore=(await calls(p,"catalog")).length;
+ await p.evaluate(mode=>{
+   fx.hook=mode==="repeated-failure"?d=>{if(d.action==="catalog")throw Object.assign(Error("Still unavailable"),{status:503});}:null;
+   return fx.panel.refresh("second-current-read");
+ },mode);
+ assert.equal((await calls(p,"catalog")).length,readsBefore+1);
+ const actual=await p.evaluate(()=>({text:document.querySelector(".ap-content [role=status]")?.textContent,
+   focus:document.activeElement.getAttribute("aria-label")||document.activeElement.textContent,body:document.querySelector(".ap-content")?.innerText}));
+ console.log("APP_OVERVIEW_RECOVERY",JSON.stringify({width,mode,before,actual}));
+ const success=mode==="stationary"||mode==="newer";
+ assert.equal(actual.text,success?"App lookup is available again. Browse apps to reopen it.":failureText);
+ assert.equal(await overview.evaluate(e=>e.isConnected),false);
+ assert.equal(await p.locator(".ap-description").count(),0);
+ if(mode!=="repeated-failure"){
+   assert.ok(await oldBrowse.evaluate(e=>e.isConnected));assert.ok(await oldNotice.evaluate(e=>e.isConnected));
+   assert.equal(actual.focus,before);
+ }
+ if(mode==="newer")assert.equal(actual.focus,"Expand app");
+ assert.ok(await browse.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();
+   return elementPlacement(e)?.full&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+ }));
+ if(mode==="stationary"){
+   // Another successful check must not churn the settled status, and a
+   // later outage must still be represented truthfully on this exit view.
+   const settled=await notice.elementHandle();
+   await p.evaluate(()=>fx.panel.refresh("still-current"));
+   assert.ok(await settled.evaluate(e=>e.isConnected));
+   assert.equal(await notice.textContent(),"App lookup is available again. Browse apps to reopen it.");
+   await p.evaluate(()=>{
+     fx.hook=d=>{if(d.action==="catalog")throw Object.assign(Error("Next outage"),{status:503});};
+     return fx.panel.refresh("another-failure");
+   });
+   assert.equal(await notice.textContent(),failureText);
+   await p.evaluate(()=>{fx.hook=null;return fx.panel.refresh("another-recovery");});
+   assert.equal(await notice.textContent(),"App lookup is available again. Browse apps to reopen it.");
+   assert.equal((await calls(p,"catalog")).length,readsBefore+4);
+ }
+ assert.equal((await calls(p,"tools")).length,1);
+ for(const op of ["call","describe","preferences","share","vote","acknowledge"])assert.deepEqual(await calls(p,op),[]);
+});

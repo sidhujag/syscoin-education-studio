@@ -1937,6 +1937,45 @@ test("Apps chooser · Search again keeps the query reachable for "+role+" after 
   assert.deepEqual(writes,[]);assert.ok(!requests.some(r=>["call","share","vote"].includes(r.action)));
 });
 
+for(const [role,width] of [["owner",320],["participant",1180]])
+test("Apps chooser · exact Unicode query and recovery for "+role,async t=>{
+  const {p,dm,writes,requests,app,state}=await mount(t,{role,width,height:640});
+  const owner=role==="owner";if(owner)await dm();
+  const draft=p.locator(owner?"#draft":".ph-main textarea"),menu=p.locator(".apps-chooser");
+  await draft.fill("Keep this draft.");
+  await p.locator((owner?"#send":".ph-main")+" .apps-add").click();
+  await menu.locator(".apps-result").first().waitFor();
+  const search=menu.getByRole("searchbox"),rows=menu.locator(".apps-result");
+  const prefix=String.fromCodePoint(0x20000).repeat(80),north=prefix+"X",south=prefix+"Y";
+  const choices=[{...app,id:"north",name:"North build",description:north},
+                 {...app,id:"south",name:"South build",description:south}];
+  const queries=[];
+  state.hook=d=>{
+    if(d.action!=="catalog")return;
+    queries.push(d.query);
+    return {items:choices.filter(a=>a.description.includes(d.query)),pins:[],next:null};
+  };
+  const type=async raw=>{
+    await search.focus();await search.selectText();await p.keyboard.insertText(raw);
+    await p.clock.fastForward(160);
+    assert.equal(await search.inputValue(),raw);
+  };
+  await type(north);await rows.first().waitFor();
+  assert.deepEqual(await rows.locator("strong").allTextContents(),["North build"]);
+  const before=requests.length;
+  await type(prefix.repeat(2)+"Z");
+  await menu.getByText("Use up to 160 characters.",{exact:true}).waitFor();
+  await search.press("ArrowDown");
+  assert.ok(await search.evaluate(el=>el===document.activeElement));
+  assert.equal(await rows.count(),0);assert.equal(requests.length,before);
+  await type(prefix.repeat(2));await menu.getByText("No matching apps.",{exact:true}).waitFor();
+  await type(south);await rows.first().waitFor();
+  assert.deepEqual(await rows.locator("strong").allTextContents(),["South build"]);
+  assert.deepEqual(queries,[north,prefix.repeat(2),south]);
+  await search.press("ArrowDown");assert.ok(await rows.evaluate(el=>el===document.activeElement));
+  assert.equal(await draft.inputValue(),"Keep this draft.");assert.deepEqual(writes,[]);
+});
+
 for(const role of ["owner","participant"])
 test("Apps chooser · retry a typed search after 503 for "+role,async t=>{
   const {p,dm,writes,requests,app}=await mount(t,{role,width:320,height:180});
@@ -6778,5 +6817,45 @@ test("Apps Manage header · delayed catalog focus retirement "+width+" "+mode,as
  assert.equal(await search.inputValue(),"Build");
  if(mode==="newer")assert.deepEqual(await search.evaluate(el=>[el.selectionStart,el.selectionEnd,el.selectionDirection]),[1,4,"backward"]);
  assert.equal(requests.slice(count).filter(r=>r.action==="catalog"&&r.query==="Build").length,1);
+ assert.ok(requests.every(r=>r.action==="catalog"));assert.deepEqual(writes,[]);
+});
+
+// A catalog-only directory still accepts the same Unicode code-point
+// boundary as discovery. Do not truncate two otherwise different searches.
+for(const width of [320,1180])test("Apps catalog-only · exact native Unicode search "+width,async t=>{
+ const {p,app,state,requests,writes}=await mount(t,{width,height:640});
+ const prefix=String.fromCodePoint(0x20000).repeat(80),north=prefix+"X",south=prefix+"Y";
+ const rows=[{...app,id:"north",name:"North build",description:north},{...app,id:"south",name:"South build",description:south}];
+ state.hook=data=>{
+  if(data.action!=="catalog")return null;
+  return {items:rows.filter(row=>!data.query||row.description.includes(data.query)),pins:[],next:null,discover:false};
+ };
+ await button(p,"Find & apps").click();
+ const host=p.locator(".apps-host[open]"),search=host.getByRole("searchbox"),results=host.locator(".ap-row");
+ await results.nth(1).waitFor();assert.equal(await search.getAttribute("placeholder"),"Search apps");
+ await search.evaluate(el=>{window.catalogUnicodeInput=[];el.addEventListener("input",e=>catalogUnicodeInput.push({trusted:e.isTrusted,type:e.inputType}));});
+ for(const [raw,label] of [[north,"North build"],[south,"South build"]]){
+  await search.fill("");await search.focus();const n=requests.length;
+  await p.keyboard.insertText(raw);const actual=await search.inputValue();
+  await p.clock.fastForward(260);await p.waitForFunction(n=>document.querySelectorAll('.apps-host .ap-row').length>0,n);
+  const query=requests.slice(n).filter(r=>r.action==="catalog"),names=await results.locator("strong").allTextContents();
+  console.log("CATALOG_NATIVE_UNICODE",JSON.stringify({width,rawPoints:[...raw].length,rawUnits:raw.length,actualPoints:[...actual].length,actualUnits:actual.length,query:query.map(r=>r.query),names}));
+  assert.equal(await p.evaluate(()=>catalogUnicodeInput.at(-1).trusted),true);
+  assert.equal(actual,raw);assert.deepEqual(query.map(r=>r.query),[raw]);assert.deepEqual(names,[label]);
+  await p.keyboard.press("ArrowDown");assert.ok(await results.first().evaluate(el=>el===document.activeElement||el.contains(document.activeElement)));
+ }
+ // The actual existing code-point guard must announce the rejected value
+ // and leave it editable, not quietly issue a truncated search.
+ const boundary=String.fromCodePoint(0x20000).repeat(160),over=boundary+"Z";
+ await search.fill("");await search.focus();const n=requests.length;
+ await p.keyboard.insertText(over);assert.equal(await search.inputValue(),over);
+ await p.clock.fastForward(260);
+ const error=host.getByText("Use up to 160 characters.",{exact:true});await error.waitFor();
+ assert.equal(await error.getAttribute("role"),"status");assert.ok(await error.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();return elementPlacement(el)?.full&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+ assert.equal(await results.count(),0);assert.equal(requests.length,n);assert.ok(await search.evaluate(el=>el===document.activeElement));
+ await p.keyboard.press("ArrowDown");assert.ok(await search.evaluate(el=>el===document.activeElement));
+ await search.press("End");await search.press("Backspace");assert.equal(await search.inputValue(),boundary);
+ await p.clock.fastForward(260);await host.getByText("No matches. Try a different search.",{exact:true}).waitFor();
+ assert.deepEqual(requests.slice(n).map(r=>[r.action,r.query]),[["catalog",boundary]]);assert.equal(await error.count(),0);
  assert.ok(requests.every(r=>r.action==="catalog"));assert.deepEqual(writes,[]);
 });

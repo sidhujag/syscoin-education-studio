@@ -1471,10 +1471,11 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #detail .side-trigger svg{fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
 #detail .side-trigger[aria-expanded=true],#detail #expand-chat[data-maximized=true]{color:var(--mint);background:#244236}
 @media(forced-colors:active){
-  /* Keep the opened reader's mark separate from the keyboard outline. */
+  /* Keep the mark above the leading icon, clear of an enlarged label. */
   #detail .side-trigger[aria-expanded=true]{position:relative}
   #detail .side-trigger[aria-expanded=true]::before{
-    content:"";position:absolute;inset:5px;border:1px solid ButtonText;border-radius:inherit;pointer-events:none
+    content:"";position:absolute;inset-block-start:4px;inset-inline-start:8px;
+    box-sizing:border-box;inline-size:12px;block-size:2px;border:1px solid ButtonText;pointer-events:none
   }
 }
 #detail #open-work{display:flex;gap:5px;align-items:center;justify-content:center;width:auto;
@@ -2593,6 +2594,14 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
    & #chat-actions button{
     place-content:center;align-items:center;flex-direction:column;gap:3px;grid-template-rows:20px auto;
     width:auto;height:auto;min-height:max(50px,calc(1lh + 24px));line-height:1.1;padding:0 4px;border-radius:8px;font-size:12px;font-weight:500;overflow-wrap:anywhere}
+   /* A stacked icon needs the mark beside it. Keep both lines clear of
+      the inset focus ring, including before opening the reader. */
+   @media(forced-colors:active){
+    &:not([data-tools-fit="row"]) #chat-actions .side-trigger{
+     padding-block:4px;
+     &[aria-expanded=true]::before{inline-size:2px;block-size:14px}
+    }
+   }
    & #chat-actions button::after{content:attr(aria-label)}
    & #chat-actions button[data-tool]::after{content:attr(data-tool)}
    /* In a very short dialog the icon and full-size label can share a

@@ -31,8 +31,8 @@ for(const width of [320,1180])for(const [mode,returned,expected] of cases)test("
     // Evaluate the exact actual helper module in this detached page. WebKit
     // cannot import a blob module from its opaque about:blank origin.
     // Strip only the export declarations; keep every helper and strict mode.
-    const {$,elementPlacement,ownedReader}=new Function('"use strict";\n'+ui.replace(/^export /gm,"")+'\nreturn {$,elementPlacement,ownedReader};')();
-    const create=new Function("$","elementPlacement","ownedReader","api","member",renderer+";return meetVideoSettings(api,member)");
+    const {$,elementPlacement,ownedReader,watchFocusedReader}=new Function('"use strict";\n'+ui.replace(/^export /gm,"")+'\nreturn {$,elementPlacement,ownedReader,watchFocusedReader};')();
+    const create=new Function("$","elementPlacement","ownedReader","watchFocusedReader","api","member",renderer+";return meetVideoSettings(api,member)");
     window.calls=[];window.readCount=0;window.fixtureMember="fixture-agent";
     const api=async(op,body)=>{
       calls.push({op,body:structuredClone(body)});
@@ -44,7 +44,7 @@ for(const width of [320,1180])for(const [mode,returned,expected] of cases)test("
       if(n===2||n===3&&!["closed and reopened","different member"].includes(mode))return fail();
       return returned;
     };
-    window.settings=create($,elementPlacement,ownedReader,api,()=>fixtureMember);
+    window.settings=create($,elementPlacement,ownedReader,watchFocusedReader,api,()=>fixtureMember);
     settings.show({id:"fixture-agent",role:"staff",manager_id:"manager"},true);
   },{renderer,ui,mode,initial,returned});
   const summary=page.locator("#meet-video summary"),camera=page.locator("#meet-camera"),present=page.locator("#meet-present"),save=page.locator("#meet-video-save"),retry=page.locator("#meet-video-retry"),status=page.locator("#meet-video-status");

@@ -69364,3 +69364,48 @@ for(const [width,mode] of [[320,"stationary"],[320,"wheel return"],[1180,"statio
  if(mode==="stationary")assert.ok(after.scroll>parked.scroll,JSON.stringify({parked,after}));
  else assert.equal(after.scroll,parked.scroll,JSON.stringify({parked,after}));
 });
+
+// An enlarged command label can be taller than its icon. Measure their
+// separate rectangles so the empty space over the book is usable.
+for(const dir of ["ltr","rtl"])for(const [width,scale] of [[1140,1],[1920,3]])
+test("Knowledge · system colors keep the current command clear of its content "+dir+" "+scale+"×",async t=>{
+ const {rasterChange}=require("./support/static_raster.cjs");
+ const {p,start,channel,handlers,posts}=await chatDesk(t,width,{rasterScreenshot:true});
+ handlers.knowledge=()=>({items:[],total:0,disputed:0});
+ await start();await p.locator(channel).press("Enter");await p.waitForSelector("#messages article");
+ await p.emulateMedia({forcedColors:"active",colorScheme:dir==="rtl"?"light":"dark"});
+ await p.evaluate(({dir,scale})=>{
+   document.documentElement.dir=dir;
+   const header=document.querySelector("#detail .chat-head"),els=[header,...header.querySelectorAll("*")].filter(e=>e instanceof HTMLElement);
+   const sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
+   els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },{dir,scale});
+ const trigger=p.locator("#top-knowledge");
+ await trigger.press("Enter");await p.waitForSelector("#side-knowledge #knowledge-search");
+ await trigger.focus();
+ const content=await trigger.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),box=e.getBoundingClientRect(),icon=e.querySelector("svg").getBoundingClientRect(),range=new Range();
+   range.selectNodeContents(e.querySelector("span"));
+   const label=range.getBoundingClientRect(),s=getComputedStyle(e);
+   const region=r=>({left:Math.floor(r.left)-Math.floor(box.left),right:Math.ceil(r.right)-Math.floor(box.left),
+     top:Math.floor(r.top)-Math.floor(box.top),bottom:Math.ceil(r.bottom)-Math.floor(box.top)});
+   return {expanded:e.ariaExpanded,dir:s.direction,focus:e.matches(":focus-visible")&&parseFloat(s.outlineWidth)>=2,
+     full:elementPlacement(e).full,hit:e.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)),
+     readable:[icon,label].every(r=>r.width>0&&r.height>0&&r.left>=box.left&&r.right<=box.right),
+     contained:[icon,label].every(r=>r.top>=box.top&&r.bottom<=box.bottom),
+     regions:[region(icon),region(label)],clip:{x:Math.floor(box.x),y:Math.floor(box.y),
+       width:Math.ceil(box.right)-Math.floor(box.x),height:Math.ceil(box.bottom)-Math.floor(box.y)}};
+ });
+ assert.ok(content.expanded==="true"&&content.dir===dir&&content.focus&&content.full&&content.hit&&content.readable,JSON.stringify(content));
+ if(scale===1)assert.ok(content.contained,JSON.stringify(content));
+ const shot=()=>p.screenshot({clip:content.clip,scale:"css",animations:"disabled",caret:"hide"}),marked=await shot();
+ const rule=await p.evaluate(()=>document.styleSheets[0].insertRule("#top-knowledge::before{visibility:hidden!important}"));
+ let bare;
+ try{bare=await shot();}finally{await p.evaluate(i=>document.styleSheets[0].deleteRule(i),rule);}
+ for(const region of content.regions){
+   const paint=await rasterChange(p,bare,marked,region);
+   assert.ok(paint.sameSize&&paint.changed>=8&&paint.outsideMaxRGB>=20&&paint.insideMaxRGB<=2,JSON.stringify({content,region,paint}));
+ }
+ await trigger.press("Enter");await p.waitForSelector("#knowledge",{state:"hidden"});
+ assert.equal(await trigger.getAttribute("aria-expanded"),"false");assert.deepEqual(posts,[]);
+});

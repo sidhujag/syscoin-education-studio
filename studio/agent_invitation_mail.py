@@ -80,19 +80,14 @@ def _content(body, *, stage, address, sender, origin, now, observed, sequence, e
     note = next((part.removeprefix(invites.NOTE_PREFIX) for part in parts
                  if part.startswith(invites.NOTE_PREFIX)), "")
     delivery = invites.Delivery("","",stage,address,token,mark,expires,invites.orientation_note(note))
-    # Messages already in flight may contain the prior invitation wording.
-    # Accept those exact bytes only. Never use an emailed hint as approval.
-    for starter in (None, True, False):
-        if text==invites._body(workspace,delivery,starter=starter):
-            break
-    else:
+    if text!=invites._body(workspace,delivery):
         return
     # IMAP supplies the original bytes. BotsInbox supplies decoded plain text.
     if encoding is not None:
-        if encoding!=invites._encoding(delivery,starter):
+        if encoding!=invites._encoding(delivery):
             return
         if encoding=="quoted-printable":
-            canonical = invites._message(SimpleNamespace(address=sender),workspace,delivery,now,starter=starter)
+            canonical = invites._message(SimpleNamespace(address=sender),workspace,delivery,now)
             if body!=canonical.replace(b"\r\n",b"\n").split(b"\n\n",1)[1]:
                 return
     return dict(stage=stage,token=token,fingerprint=mark,expires=expires,sequence=sequence)

@@ -209,6 +209,70 @@ class Screen(_Placement):
             self.frame()
 
 
+    async def _inflight_visual(self, replacement=False):
+        from contextlib import contextmanager
+        from concurrent.futures import ThreadPoolExecutor
+        from studio import cloud_ring
+
+        await self.decide({"screen": True})
+        sender = "11"*16
+        scope, audience = cloud_screen._claim(self.host, self.link, sender)
+        self.assertEqual(audience, "private")
+        self.addCleanup(cloud_screen._clear, self.host, scope, sender)
+        cloud_screen._update(self.host, self.link, scope, sender, video.grey())
+        self.assertEqual(self.frame(), video.PHOTO)
+        original=cloud_ring._db
+        transitions=[]
+
+        def transition():
+            stopped=cloud_voice.process(self.caller, ring.TICKET, dict(tools=[media.request({}, "stop-race")]))
+            if replacement:
+                return stopped, cloud_voice.process(self.caller, ring.TICKET,
+                    dict(tools=[media.request({"screen": True}, "new-race")]))
+            return stopped, None
+
+        @contextmanager
+        def interpose(service, **kwargs):
+            if not transitions:
+                # The real first workspace read has already closed. A
+                # separately executing API commits the current visual change
+                # before the actual volatile encrypted frame SELECT.
+                transitions.append(None)
+                with ThreadPoolExecutor(1) as worker:
+                    transitions[0]=worker.submit(transition).result(timeout=5)
+                with original(service,**kwargs) as pg:
+                    row=pg.execute("SELECT frame,updated>clock_timestamp()-interval '2 seconds' FROM studio_screen WHERE scope=%s",(scope,)).fetchone()
+                    self.assertTrue(row and row[0] and row[1], "Old encrypted frame must still be fresh after committed change")
+                    self.assertNotIn(video.grey(),bytes(row[0]))
+                    yield pg
+            else:
+                with original(service,**kwargs) as pg:
+                    yield pg
+
+        with patch.object(cloud_ring,"_db",side_effect=interpose):
+            with self.assertRaises(ValueError):
+                self.frame()
+        self.assertEqual(len(transitions),1)
+        with self.assertRaises(ValueError):
+            self.frame()
+        if replacement:
+            new=await self.f.agent.screen_request()
+            self.assertNotEqual(new["scope"],scope)
+            self.assertEqual(new["scope"],media.output(transitions[0][1])["screen"])
+            current, _ = cloud_screen._claim(self.host,self.link,"12"*16)
+            self.addCleanup(cloud_screen._clear,self.host,current,"12"*16)
+            cloud_screen._update(self.host,self.link,current,"12"*16,video.grey(18))
+            self.assertEqual(cloud_screen.read(self.caller,ring.TICKET,"new-race"),b64encode(video.grey(18)).decode())
+        else:
+            self.assertIsNone(await self.f.agent.screen_request())
+
+    async def test_inflight_screen_frame_cannot_cross_committed_stop(self):
+        await self._inflight_visual()
+
+    async def test_inflight_screen_frame_cannot_cross_committed_replacement(self):
+        await self._inflight_visual(replacement=True)
+
+
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Needs the disposable PostgreSQL fixture.")
 class Meeting(TestCase):
     def setUp(self):
@@ -265,3 +329,49 @@ class Meeting(TestCase):
             cloud_screen._update(self.service, self.link, scope, sender, video.grey())
         with self.assertRaises(ValueError):
             cloud_screen.read(self.service, ticket, "view_1", meeting=True)
+
+
+    def test_inflight_screen_frame_cannot_cross_meet_regrant(self):
+        from contextlib import contextmanager
+        from concurrent.futures import ThreadPoolExecutor
+        from studio import cloud_ring
+
+        ticket=self.visit.ticket
+        self.m.change(True)
+        shown=cloud_voice.process(self.service,ticket,dict(tools=[media.request({"screen":True})]),
+                                 meeting=True,stage_ready=True)
+        self.assertEqual(shown["presentation"],{"screen":True})
+        sender="13"*16
+        scope,audience=cloud_screen._claim(self.service,self.link,sender)
+        self.assertEqual(audience,"meeting")
+        self.addCleanup(cloud_screen._clear,self.service,scope,sender)
+        cloud_screen._update(self.service,self.link,scope,sender,video.grey())
+        self.assertEqual(cloud_screen.read(self.service,ticket,"view_1",meeting=True),video.PHOTO)
+        original=cloud_ring._db
+        changes=[]
+
+        def regrant():
+            self.m.change(False)
+            self.m.change(True)
+
+        @contextmanager
+        def interpose(service,**kwargs):
+            if not changes:
+                changes.append(True)
+                with ThreadPoolExecutor(1) as worker:
+                    worker.submit(regrant).result(timeout=5)
+                with original(service,**kwargs) as pg:
+                    row=pg.execute("SELECT frame,updated>clock_timestamp()-interval '2 seconds' FROM studio_screen WHERE scope=%s",(scope,)).fetchone()
+                    self.assertTrue(row and row[0] and row[1], "Old encrypted frame must still be fresh after committed regrant")
+                    self.assertNotIn(video.grey(),bytes(row[0]))
+                    yield pg
+            else:
+                with original(service,**kwargs) as pg:
+                    yield pg
+
+        with patch.object(cloud_ring,"_db",side_effect=interpose):
+            with self.assertRaises(ValueError):
+                cloud_screen.read(self.service,ticket,"view_1",meeting=True)
+        self.assertEqual(changes,[True])
+        with self.assertRaises(ValueError):
+            cloud_screen.read(self.service,ticket,"view_1",meeting=True)

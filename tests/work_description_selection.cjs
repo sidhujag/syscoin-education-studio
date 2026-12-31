@@ -54,13 +54,24 @@ async function mount(t,width,caseTask=false){
 }
 async function select(p,locator,backward=false){
  await locator.scrollIntoViewIfNeeded();
- const before=await locator.evaluate((e,backward)=>{
-  const n=e.firstChild,s=document.getSelection();
-  s.setBaseAndExtent(n,backward?15:2,n,backward?2:15);
-  window.beforeAnchor=s.anchorNode;window.beforeFocus=s.focusNode;
-  return {text:s.toString(),anchor:s.anchorOffset,focus:s.focusOffset,inside:e.contains(s.anchorNode)&&e.contains(s.focusNode)};
+ const points=await locator.evaluate((e,backward)=>{
+  const n=e.firstChild,r=document.createRange();
+  const at=i=>{r.setStart(n,i);r.collapse(true);const g=r.getBoundingClientRect();return {x:g.x,y:g.y+g.height/2};};
+  window.selectionGesture=[];
+  for(const type of ["mousedown","mouseup"])document.addEventListener(type,ev=>selectionGesture.push({type,trusted:ev.isTrusted}),{once:true,capture:true});
+  return {start:at(backward?15:2),end:at(backward?2:15),length:n.length};
  },backward);
- assert.ok(before.text.length>5&&before.inside,JSON.stringify(before));return before;
+ await p.mouse.move(points.start.x,points.start.y);await p.mouse.down();
+ await p.mouse.move(points.end.x,points.end.y,{steps:8});await p.mouse.up();
+ const before=await locator.evaluate(e=>{
+  const s=document.getSelection(),n=e.firstChild;
+  window.beforeAnchor=s.anchorNode;window.beforeFocus=s.focusNode;
+  return {text:s.toString(),anchor:s.anchorOffset,focus:s.focusOffset,inside:s.anchorNode===n&&s.focusNode===n,gesture:selectionGesture};
+ });
+ assert.ok(before.text.length>5&&before.text.length<points.length&&before.inside,JSON.stringify({points,before}));
+ assert.ok(backward?before.anchor>before.focus:before.anchor<before.focus,JSON.stringify({points,before}));
+ assert.deepEqual(before.gesture,[{type:"mousedown",trusted:true},{type:"mouseup",trusted:true}]);
+ return before;
 }
 for(const width of [320,1180])for(const mode of ["summary forward","summary backward","expected forward","expected backward","newer expected","outside newer","changed case","removed current"])
 test("Work task description native selection "+width+" "+mode,async t=>{

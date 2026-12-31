@@ -6,7 +6,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 from tests.native_pg_metrics import measure_reads,trace_statements,index_exists
 
-from studio import agent_arrival, agent_resources, cloud, org_knowledge, org_peer_resources, org_store, org_team_plan
+from studio import agent_arrival, agent_resources, cloud, org_arrivals, org_knowledge, org_peer_resources, org_store, org_team_plan
 from studio.agent import Agent
 from studio.agent_peer_compute import Client as Compute
 from studio.agent_resources import Client
@@ -143,6 +143,79 @@ class Resources(TestCase):
         self.assertTrue(all(not r["allowed"] for r in self.board()["events"]))
         with self.assertRaises(ValueError):
             self.manager.overview()
+
+    def test_owner_receipt_page_reuses_current_actor_category_facts(self):
+        from studio.app_resources import owner_uses
+        from tests.independent_fixtures import current
+        f=self.f
+        # A full page of actual signed users, not synthetic authority rows.
+        agents=[]
+        for i in range(15):
+            name=f"Resource reviewer {i}"
+            with f.db(True) as db:
+                token=org_arrivals.invite(db,f.now,batch=self.batch)
+            agent=Agent.create(f.root/name,name)
+            self.assertEqual(agent_arrival.join(agent,token,dict(PROFILE,name=name),f.send)["state"],"submitted")
+            agents.append(agent)
+        preview=agent_arrival.call(f.agent,"placement",dict(action="preview"),f.send)["result"]
+        receipt=agent_arrival.call(f.agent,"placement",dict(action="apply",operation="owner-page-users",
+            grant=preview["grant"],stamp=preview["stamp"],plan=chart(preview["packet"])),f.send)["result"]
+        self.assertEqual(receipt["placed"],15)
+        uses={}
+        for agent in agents:
+            client=Client(agent,f.send)
+            actor=agent_arrival.call(agent,"status",{},f.send)["member"]
+            uses[actor]=client.knowledge(grant=client.catalog()["resources"]["knowledge"],
+                purpose="Check public reference",query="Compiler")["use"]
+        knowledge=self.read()["use"]
+        peer=self.reader.sync()["grant"]
+        task=self.reader.publish(need(),grant=peer,operation="owner-page-need")
+        item=self.manager.publish(recipe(task["id"]),grant=self.manager.sync()["grant"],operation="owner-page-recipe")
+        self.reader.fetch(item["id"],grant=peer,purpose="Compare parsing methods")
+        with f.db() as db,patch.object(org_peer_resources,"_limits",wraps=org_peer_resources._limits) as batch:
+            with trace_statements() as sql:
+                page=owner_uses(db,f.now)
+            self.assertEqual(len(page["events"]),16)
+            self.assertEqual(len({(r["actor"],r["resource"]) for r in page["events"]}),16)
+            self.assertTrue(all(r["allowed"] for r in page["events"]))
+            self.assertEqual(batch.call_count,1)
+            self.assertEqual(set(batch.call_args.args[1]),{r["actor"] for r in page["events"]})
+            self.assertFalse(any("SELECT * FROM org_peer_limits WHERE actor=%s AND resource=%s" in q for q in sql))
+            self.assertLess(len(sql),20)
+        self.assertEqual(self.board(),page)
+        with f.db() as db,patch.object(org_peer_resources,"_limits",wraps=org_peer_resources._limits) as batch:
+            earlier=owner_uses(db,f.now,before=page["before"])
+            self.assertEqual([r["id"] for r in earlier["events"]],[next(iter(uses.values()))])
+            self.assertNotIn(earlier["events"][0]["actor"],{r["actor"] for r in page["events"]})
+            batch.assert_not_called()  # One current pair keeps its original seek.
+        with org_store.database(f.path,write=True,scoped=True) as db:
+            self.assertFalse(db.repeatable_snapshot)
+            with trace_statements() as sql:
+                self.assertEqual(owner_uses(db,f.now),page)
+            self.assertEqual(sum("SELECT * FROM org_peer_limits WHERE actor=%s AND resource=%s" in q for q in sql),16)
+        request=dict(action="resource_restrict",batch=self.batch,id=knowledge,operation="owner-page-hold",reason="Recheck exact source")
+        f.api(request)
+        event=next(r for r in self.board()["events"] if r["id"]==knowledge)
+        self.assertTrue(event["blocked"])
+        self.assertFalse(event["allowed"])
+        self.assertEqual(event["reason"],request["reason"])
+        self.assertTrue(next(r for r in self.board()["events"] if r["resource"]=="tools")["allowed"])
+        f.api(dict(request,action="resource_restore",operation="owner-page-restore",reason="Corrected"))
+        fresh=self.read()["use"]
+        self.assertEqual(self.board()["events"][0]["id"],fresh)
+        self.assertFalse(next(r for r in self.board()["events"] if r["id"]==knowledge)["allowed"])
+        # A later signed role change does not transfer or revive history.
+        moved=agents[-1]
+        actor=agent_arrival.call(moved,"status",{},f.send)["member"]
+        preview=agent_arrival.call(f.agent,"placement",dict(action="preview"),f.send)["result"]
+        plan=current(preview["packet"])
+        plan[moved.name]["role"]="Revised reviewer"
+        agent_arrival.call(f.agent,"placement",dict(action="apply",operation="owner-page-new-role",
+            grant=preview["grant"],stamp=preview["stamp"],plan=dict(placements=list(plan.values()))),f.send)
+        self.assertFalse(next(r for r in self.board()["events"] if r["id"]==uses[actor])["allowed"])
+        f.api(dict(action="access",enabled=False,goal="Read a build log",preview=f.api()["access"]["preview"]))
+        self.assertFalse(any(r["allowed"] for r in self.board()["events"]))
+        f.smtp.assert_not_called()
 
     def test_older_use_pages_seek_before_newer_receipts(self):
         from studio.app_resources import owner_uses

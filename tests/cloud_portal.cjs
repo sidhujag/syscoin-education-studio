@@ -60663,17 +60663,32 @@ for(const width of [320,1180])for(const mode of ["continuous","rebound"])test("W
   return {focus:a.dataset.workControl,activeBottom:b.bottom,scroll:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,rows};
  });
  const initial=await sample();assert.ok(initial.focus?.startsWith("detail:source:"));
- await p.evaluate(()=>{window.workEvidenceWheel=false;window.workEvidenceEnd=false;window.addEventListener("wheel",e=>{if(e.isTrusted)window.workEvidenceWheel=true;},{once:true,capture:true,passive:true});document.addEventListener("scrollend",()=>{if(workEvidenceWheel)workEvidenceEnd=true;},{once:true});});
- await p.mouse.move(width/2,300);await p.mouse.wheel(0,350);
- await p.waitForFunction(()=>window.workEvidenceEnd&&window.workEvidenceWheel);const parked=await sample();
+ // A passive prepend or the initial reveal can still emit its own
+ // scrollend. Only the new trusted gesture can finish this step.
+ async function settledWheel(delta){
+   await p.evaluate(delta=>{
+     const start=scrollY,sign=Math.sign(delta);
+     window.workEvidenceEnd=null;
+     window.addEventListener("wheel",event=>{
+       if(!event.isTrusted||Math.sign(event.deltaY)!==sign)return;
+       document.addEventListener("scrollend",function settled(e){
+         if(!e.isTrusted||e.target!==document||sign*(scrollY-start)<=0)return;
+         window.workEvidenceEnd=scrollY;
+         document.removeEventListener("scrollend",settled);
+       });
+     },{once:true,capture:true,passive:true});
+   },delta);
+   await p.mouse.wheel(0,delta);
+   await p.waitForFunction(()=>window.workEvidenceEnd===scrollY,null,{polling:20});
+ }
+ await p.mouse.move(width/2,300);await settledWheel(350);const parked=await sample();
  assert.ok(parked.scroll>initial.scroll&&parked.activeBottom<0&&parked.focus===initial.focus,JSON.stringify({initial,parked}));
  const marker=parked.rows.find(row=>row.visible&&row.title.startsWith("Extra evidence"));assert.ok(marker,JSON.stringify(parked));
  const start=reads.filter(op=>op==="worklog").length,steps=[];
  let desired=marker.y;
  async function wheel(delta){
    const old=await sample();
-   await p.evaluate(()=>{window.workEvidenceWheel=false;window.workEvidenceEnd=false;window.addEventListener("wheel",e=>{if(e.isTrusted)window.workEvidenceWheel=true;},{once:true,capture:true,passive:true});document.addEventListener("scrollend",()=>{if(workEvidenceWheel)workEvidenceEnd=true;},{once:true});});
-   await p.mouse.wheel(0,delta);await p.waitForFunction(()=>window.workEvidenceEnd&&window.workEvidenceWheel);
+   await settledWheel(delta);
    const moved=await sample();assert.equal(moved.scroll,old.scroll+delta);assert.equal(moved.focus,initial.focus);return moved;
  }
  for(let cycle=0;cycle<3;cycle++){
@@ -60894,6 +60909,104 @@ test("Community historical owner redraw uses bounded exact project lookups",asyn
  const work=await p.evaluate(()=>restoreCommunityDataset());
  assert.equal(reads.filter(x=>x==="community").length,prior+1);assert.deepEqual(posts,[]);
  assert.ok(work<=20*size,`Expected linear project lookup work, got ${work} reads for ${size} projects`);
+});
+
+async function knowledgeCopyDesk(t,width,where,compact=false){
+  const desk=await libraryDesk(t,width,false,{nativeClock:true}),{p,row,item,posts}=desk;
+  await p.evaluate(()=>{window.kbCopyCalls=[];window.kbCopySettlers=[];
+    Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:value=>{
+      kbCopyCalls.push(value);return new Promise((resolve,reject)=>kbCopySettlers.push(ok=>ok?resolve():reject(Error("Denied"))));
+    }}});});
+  if(where==="inline"){
+    await p.locator("#close").press("Enter");await p.locator("#workspace-work").press("Enter");
+    await p.waitForSelector("#briefing:visible");await p.locator("#open-knowledge").press("Enter");await row.waitFor();
+  }else{
+    await p.fill("#draft","Keep this draft while copying.");
+    await p.locator("#top-knowledge").press("Enter");await row.waitFor();await row.locator(".kb-card").press("Enter");
+    await p.locator("#knowledge-detail").getByRole("heading",{name:item.title,exact:true}).waitFor();
+  }
+  if(compact){
+    await resizeViewport(p,320,340);
+    await p.locator("#knowledge").evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+      nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+    await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  }
+  const reader=where==="inline"?row:p.locator("#knowledge-detail");
+  const copy=reader.getByRole("button",{name:where==="inline"?"Copy":"Copy reference",exact:true});
+  const feedback=reader.locator(where==="inline"?".kb-inline":".kb-feedback");
+  async function settle(index,ok){
+    await p.waitForFunction(i=>kbCopyCalls.length===i+1,index);
+    await p.evaluate(([i,value])=>kbCopySettlers[i](value),[index,ok]);
+    await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  }
+  return {...desk,reader,copy,feedback,settle};
+}
+
+for(const [width,where,compact] of [[320,"detail",false],[1180,"detail",false],[320,"inline",false],[1180,"inline",false],[320,"detail",true]])
+test(`Knowledge copy fallback keyboard ${width} ${where} ${compact}`,async t=>{
+  const {p,copy,feedback,settle,item,posts}=await knowledgeCopyDesk(t,width,where,compact);
+  await copy.press("Enter");await settle(0,false);
+  assert.match(await feedback.textContent(),/copy/i);
+  assert.ok(await copy.evaluate(e=>document.activeElement===e));
+  await p.keyboard.press("Tab");
+  const state=await p.evaluate(async()=>{const e=document.activeElement,{elementPlacement}=await import("/ui.js");
+    const place=()=>elementPlacement(e),initial=place();
+    // Native WebKit focus scrolling can settle after the Tab event. Wait
+    // only while this exact focused field remains current; never scroll it
+    // or set its selection from the fixture.
+    for(let frame=0;e.tagName==="TEXTAREA"&&document.activeElement===e&&!place()?.full&&frame<30;frame++)
+      await new Promise(resolve=>requestAnimationFrame(resolve));
+    const at=place();
+    return {tag:e.tagName,label:e.getAttribute("aria-label"),readOnly:e.readOnly,value:e.value,keyboard:e===document.activeElement&&e.matches(":focus-visible"),visible:at?.visible,full:at?.full,initial:initial?.full,rect:at?.rect?.toJSON(),clip:at?.clip};});
+  console.log("KNOWLEDGE_COPY_FALLBACK",JSON.stringify({width,where,compact,state,text:await feedback.textContent()}));
+  assert.equal(state.tag,"TEXTAREA");assert.equal(state.label,"Reference text");assert.equal(state.readOnly,true);
+  assert.equal(state.value,item.citation);assert.ok(state.keyboard&&state.full,JSON.stringify(state));
+  const range=()=>p.evaluate(()=>[document.activeElement.selectionStart,document.activeElement.selectionEnd]);
+  const before=await range();await p.keyboard.press("Control+Enter");assert.deepEqual(await range(),before);
+  await p.keyboard.press("Enter");
+  const selection=await range();
+  assert.deepEqual(selection,[0,item.citation.length]);
+  assert.deepEqual(await p.evaluate(()=>kbCopyCalls),[item.citation]);assert.deepEqual(posts,[]);
+  if(where==="detail")assert.equal(await p.inputValue("#draft"),"Keep this draft while copying.");
+});
+
+for(const width of [320,1180])for(const ok of [true,false])
+test(`Knowledge copy superseded inline receipt ${width} ${ok}`,async t=>{
+  const {p,row,copy,feedback,settle,item,posts,terms}=await knowledgeCopyDesk(t,width,"inline");
+  await copy.press("Enter");await p.waitForFunction(()=>kbCopyCalls.length===1);
+  const evidence=row.getByRole("button",{name:"Evidence",exact:true});await evidence.press("Enter");
+  await feedback.getByText("Android report",{exact:true}).waitFor();
+  const expected=await feedback.innerText();await settle(0,ok);
+  const actual=await feedback.innerText();console.log("KNOWLEDGE_COPY_SUPERSEDED",JSON.stringify({width,ok,expected,actual}));
+  assert.equal(actual,expected);assert.equal(await feedback.getByRole("textbox",{name:"Reference text"}).count(),0);
+  assert.ok(await evidence.evaluate(e=>document.activeElement===e));
+  assert.deepEqual(await p.evaluate(()=>kbCopyCalls),[item.citation]);assert.equal(terms.filter(q=>q.item).length,2);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])
+test(`Knowledge copy retry preserves newer manual selection ${width}`,async t=>{
+  const {p,copy,feedback,settle,item,posts}=await knowledgeCopyDesk(t,width,"detail");
+  await copy.press("Enter");await settle(0,false);await p.keyboard.press("Tab");
+  const field=feedback.getByRole("textbox",{name:"Reference text"});await field.waitFor();
+  const original=await field.elementHandle();assert.ok(await field.evaluate(e=>document.activeElement===e));
+  await p.keyboard.press("Enter");await p.keyboard.press("Shift+Tab");assert.ok(await copy.evaluate(e=>document.activeElement===e));
+  await p.keyboard.press("Enter");await p.waitForFunction(()=>kbCopyCalls.length===2);await p.keyboard.press("Tab");
+  assert.ok(await original.evaluate(e=>e===document.activeElement));await p.keyboard.press("Enter");
+  await settle(1,true);
+  assert.ok(await original.evaluate(e=>e.isConnected&&e===document.activeElement));
+  assert.deepEqual(await field.evaluate(e=>[e.selectionStart,e.selectionEnd,e.value]),[0,item.citation.length,item.citation]);
+  assert.match(await feedback.textContent(),/Reference copied/);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])
+test(`Knowledge copy normal receipt and newer focus ${width}`,async t=>{
+  const {p,copy,feedback,settle,item,posts}=await knowledgeCopyDesk(t,width,"detail");
+  await copy.press("Enter");await settle(0,true);assert.equal(await feedback.textContent(),"Reference copied.");
+  assert.equal(await feedback.getByRole("textbox").count(),0);assert.ok(await copy.evaluate(e=>document.activeElement===e));
+  await copy.press("Enter");await p.waitForFunction(()=>kbCopyCalls.length===2);
+  const close=p.locator("#knowledge-close");await close.focus();await settle(1,false);
+  assert.ok(await close.evaluate(e=>document.activeElement===e));assert.equal(await feedback.getByRole("textbox",{name:"Reference text"}).inputValue(),item.citation);
+  assert.deepEqual(await p.evaluate(()=>kbCopyCalls),[item.citation,item.citation]);assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])test("Community repeated question control identity "+width,async t=>{

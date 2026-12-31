@@ -199,8 +199,9 @@ does not travel with an exported goal.
 The database checks a one-use lease claim for iterative execution. The current
 portable archive format is `studio.agent/2` for both ordinary and iterative
 goals. A restored copy preserves recorded results and checkpoints, but portable
-copies never carry external inference authority. Unfinished iterative goals
-cannot resume with the original device's allowance and remain held. Composite
+copies never carry external inference authority. Runnable iterative goals are
+held rather than resumed with the original device's allowance. Unresolved
+receipts stay unknown for reconciliation. Composite
 attempts are recorded under an iteration task, separate from single-model
 decisions.
 

@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 import json
 
-from . import agent_iterative as loop, agent_store
+from . import agent_iterative as loop, agent_outcomes, agent_store
 
 PREFIX = "reminder:"
 FUNCTIONS = ("schedule_reminder", "cancel_reminder")
@@ -18,13 +18,23 @@ def approval(db, actor):
     return saved["generation"], base
 
 
-def pending(db):
+def _unstarted(db):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='goal_operations'").fetchone():
+        return ""
+    query = """FROM goals g JOIN goal_operations o ON o.goal=g.id
+        WHERE o.operation GLOB 'reminder:*' AND g.state=? AND g.step=0 AND g.lease=''"""
+    # A pause can release the first lease before a reserved turn checkpoints.
+    if agent_outcomes.installed(db):
+        query += """ AND NOT EXISTS(SELECT 1 FROM agent_model_steps s
+            WHERE s.actor=(SELECT actor FROM person) AND s.goal=g.id)"""
+    return query
+
+
+def pending(db):
+    if not (query := _unstarted(db)):
         return []
-    return [dict(r) for r in db.execute("""SELECT g.id,g.objective AS reason,g.deadline AS at
-        FROM goals g JOIN goal_operations o ON o.goal=g.id
-        WHERE o.operation GLOB 'reminder:*' AND g.state=? AND g.step=0 AND g.lease=''
-        ORDER BY g.deadline,g.rowid LIMIT 12""", (loop.READY,))]
+    return [dict(r) for r in db.execute(f"""SELECT g.id,g.objective AS reason,g.deadline AS at
+        {query} ORDER BY g.deadline,g.rowid LIMIT 12""", (loop.READY,))]
 
 
 def contract(db, actor, now, *, approved=None, include_cancel=False):
@@ -118,9 +128,7 @@ def cancel(db, actor, generation, args):
         return False
     if not isinstance(args, dict) or set(args) != {"id"} or not isinstance(args["id"], str):
         return False
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='goal_operations'").fetchone():
+    if not (query := _unstarted(db)):
         return False
-    return bool(db.execute("""UPDATE goals SET state='failed',reason='Reminder canceled.',deadline=0
-        WHERE id=? AND state=? AND step=0 AND lease=''
-        AND EXISTS(SELECT 1 FROM goal_operations WHERE goal=goals.id AND operation GLOB 'reminder:*')""",
-        (args["id"],loop.READY)).rowcount)
+    return bool(db.execute(f"""UPDATE goals SET state='failed',reason='Reminder canceled.',deadline=0
+        WHERE id=(SELECT g.id {query} AND g.id=?)""", (loop.READY,args["id"])).rowcount)

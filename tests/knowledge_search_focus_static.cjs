@@ -9,10 +9,20 @@ const source=name=>fs.readFileSync(path.join(root,"portal",name),"utf8");
 const markup=source("index.html").match(/<dialog id="knowledge"[\s\S]*?<\/dialog>/)[0];
 const styles=["style.css","knowledge.css"].map(source).join("\n");
 const ui=source("ui.js");
-const helpers=withReaderClientLeft(ui,["searchResultFocus","elementPlacement"].map(name=>
+const helpers=withReaderClientLeft(ui,["searchResultFocus","elementPlacement","watchFreshTabLanding"].map(name=>
   ui.match(new RegExp("export function "+name+"[\\s\\S]*?\\n}\\n"))[0].replace("export ","")).join("\n"));
-const knowledge=source("knowledge.js");
-const binding=knowledge.slice(knowledge.indexOf("  const firstResult=()=>"),knowledge.indexOf("  search.onkeydown=e=>"));
+const knowledge=source("knowledge.js"),app=source("app.js");
+// Bind the same access and conversation checks as an open, standalone owner search.
+const binding=[
+  "const {allowed,thread}=(()=>{",
+  'const session={role:"owner",conversations:true,expires_at:Number.MAX_SAFE_INTEGER},retired=false,state={},selected=null,thread=null;',
+  app.match(/^const owner=.*$/m)[0],app.match(/^const conversation=.*$/m)[0],
+  app.match(/^function hasRail\([\s\S]*?^\}/m)[0],
+  "return {allowed:hasRail,thread:conversation};})();",
+  "const session=thread();",knowledge.match(/^  const valid=.*$/m)[0],
+  knowledge.match(/^  function revealSearch\([\s\S]*?^  \}/m)[0],
+  knowledge.slice(knowledge.indexOf("  const firstResult=()=>"),knowledge.indexOf("  search.onkeydown=e=>"))
+].join("\n");
 assert.ok(binding.includes("const resultFocus=searchResultFocus"));
 let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});

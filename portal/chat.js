@@ -1769,13 +1769,15 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       lines.splice(position<0?rows.length:position,0,marker);
     }
     const entries=[];
-    let index=0,day;
+    // One changed history page can span many days. Keep the current local
+    // date format for this synchronous draw instead of constructing it per day.
+    let index=0,day,dayFormat;
     for(const line of lines){
       if(line.tagName==="ARTICLE"){
         const date=new Date(rows[index++].created_at*1000);
         if(Number.isFinite(date.getTime())&&date.toDateString()!==day){
           day=date.toDateString();
-          entries.push(passiveMarker("message-day",day,date.toLocaleDateString([],{month:"short",day:"numeric",year:"numeric"})));
+          entries.push(passiveMarker("message-day",day,(dayFormat??=new Intl.DateTimeFormat([],{month:"short",day:"numeric",year:"numeric"})).format(date)));
         }
       }
       entries.push(line);

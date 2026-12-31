@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, channelLabel, showProgress, memberRole, channelDisambiguators, authoredDisplayName, memberDisplayName, setMemberName, memberMatcher, avatarInitials, avatarHue, rememberPosition, pathIcon, elementPlacement, searchResultFocus, trimUnicodeWhitespace, watchFocusedReader, statusText } from "./ui.js";
+import { $, node, text, channelLabel, showProgress, memberRole, channelDisambiguators, authoredDisplayName, memberDisplayName, setMemberName, memberMatcher, avatarInitials, avatarHue, rememberPosition, pathIcon, elementPlacement, watchFreshTabLanding, searchResultFocus, trimUnicodeWhitespace, watchFocusedReader, statusText } from "./ui.js";
 import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
@@ -257,15 +257,16 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     const desired=[];
     function add(key,create){
       const el=previous.get(key)||create();
-      rowKeys.set(el,key);desired.push(el);
+      rowKeys.set(el,key);desired.push(el);return el;
     }
     function line(label,tag="h4"){
       add(tag+label,()=>node(tag,"",label));
     }
+    const directLabel=!narrow&&attention?.messages?attention.directLabels(attention.rows).directLabel:null;
     function entry(row,sender,title,info,recent=false){
       const person=people.get(row.sender);
       const key=JSON.stringify([row.thread,row.id,row.kind,row.sender,person?.portrait,title,info]);
-      add(key,()=>{
+      const button=add(key,()=>{
         const b=node("button","inbox-entry"),copy=node("span","copy");
         b.type="button";b.dataset.inbox=row.thread;
         if(!recent)b.dataset.head=row.id;
@@ -283,6 +284,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
         };
         return b;
       });
+      if(row.kind==="dm")directLabel(button.querySelector(".copy small"),row,true);
     }
     if(!attention){
       line("Inbox unavailable. You can still find a channel or person.","p");
@@ -314,8 +316,8 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
           const sender=name(row.sender),direct=row.kind==="dm";
           const room=row.title&&authoredDisplayName(row.title);
           const title=direct?sender:[channelLabel(room),roomKeys.get(row.thread.slice(6))].filter(Boolean).join(" · ");
-          const why=direct?"Direct message":sender+(row.kind==="mention"?" mentioned you":" replied to you");
-          entry(row,sender,title,why+" · "+row.count+" unread");
+          const info=direct?"":sender+(row.kind==="mention"?" mentioned you":" replied to you")+" · "+row.count+" unread";
+          entry(row,sender,title,info);
         }
         if(offpage)line(offpage+" more unread message"+(offpage===1?"":"s")+" in other conversations.","p");
       }
@@ -578,40 +580,20 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
   // A reverse Tab can show only the unread badge of a channel taller
   // than the current rail aperture. Reveal its name only for that native
   // landing; later focus or deliberate reader movement always wins.
-  let channelTitleVisit;
-  function cancelChannelTitleVisit(){channelTitleVisit?.abort();channelTitleVisit=null;}
-  document.addEventListener("keydown",event=>{
-    cancelChannelTitleVisit();
-    if(!visible()||!event.isTrusted||event.key!=="Tab"||event.altKey||event.ctrlKey||event.metaKey)return;
-    const from=event.target,visit=channelTitleVisit=new AbortController(),options={capture:true,passive:true,signal:visit.signal};
-    let entered;
-    function cancel(){cancelChannelTitleVisit();}
-    for(const type of ["wheel","touchstart","pointerdown"])
-      document.addEventListener(type,e=>{if(e.isTrusted)cancel();},options);
-    window.addEventListener("blur",cancel,{signal:visit.signal});
-    document.addEventListener("focusin",e=>{
-      if(entered&&entered!==e.target||!rail.contains(e.target))cancel();
-      else if(e.target!==from)entered=e.target;
-    },options);
-    document.addEventListener("focusout",e=>{if(e.target===entered)cancel();},options);
-    document.addEventListener("keyup",release=>{
-      if(release.key!=="Tab")return;
-      const target=document.activeElement;cancel();
-      if(!release.isTrusted||event.defaultPrevented||target!==entered||target===from||!visible()||
-         target!==release.target||!target.matches("#rail-channels .rail-link:focus-visible"))return;
-      const title=target.querySelector(".rail-name"),place=elementPlacement(target);
-      if(!title||!place||place.rect.height<=place.clip.bottom-place.clip.top)return;
-      const range=new Range();range.selectNodeContents(title);
-      const first=()=>[...range.getClientRects()].find(r=>r.width>0&&r.height>0);
-      const line=first();
-      if(!line||line.top>=place.clip.top-.5&&line.bottom<=place.clip.bottom+.5)return;
-      // Follow only the two rail scrollports, never the page behind Chats.
-      scroller.scrollBy({top:Math.floor(line.top-place.clip.top),behavior:"instant"});
-      const next=first(),shown=elementPlacement(target);
-      if(next&&shown&&(next.top<shown.clip.top-.5||next.bottom>shown.clip.bottom+.5))
-        rail.scrollBy({top:Math.floor(next.top-shown.clip.top),behavior:"instant"});
-    },options);
-  },true);
+  watchFreshTabLanding(document,{start:visible,current:visible,within:target=>rail.contains(target),
+    capture:true,trustedMotion:true,accept:target=>target.matches("#rail-channels .rail-link:focus-visible")},target=>{
+    const title=target.querySelector(".rail-name"),place=elementPlacement(target);
+    if(!title||!place||place.rect.height<=place.clip.bottom-place.clip.top)return;
+    const range=new Range();range.selectNodeContents(title);
+    const first=()=>[...range.getClientRects()].find(r=>r.width>0&&r.height>0);
+    const line=first();
+    if(!line||line.top>=place.clip.top-.5&&line.bottom<=place.clip.bottom+.5)return;
+    // Follow only the two rail scrollports, never the page behind Chats.
+    scroller.scrollBy({top:Math.floor(line.top-place.clip.top),behavior:"instant"});
+    const next=first(),shown=elementPlacement(target);
+    if(next&&shown&&(next.top<shown.clip.top-.5||next.bottom>shown.clip.bottom+.5))
+      rail.scrollBy({top:Math.floor(next.top-shown.clip.top),behavior:"instant"});
+  });
   modal.addEventListener("focusin",preferPane);
   modal.addEventListener("pointerdown",preferPane);
   phone.addEventListener("change",()=>{

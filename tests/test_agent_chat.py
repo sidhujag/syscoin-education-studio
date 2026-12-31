@@ -1400,8 +1400,17 @@ class Scenarios:
             def compare():
                 all_routes=org_replies.pending(db,now,include_waiting=True,group_status=True)
                 expected=[r for r in all_routes if room in (r["room"],r["return_room"])]
-                actual=org_replies.pending(db,now,include_waiting=True,group_status=True,rooms=[room])
+                from tests.native_pg_metrics import measure_reads
+                with measure_reads() as work:
+                    actual=org_replies.pending(db,now,include_waiting=True,group_status=True,rooms=[room])
                 self.assertEqual([dict(r) for r in actual],[dict(r) for r in expected])
+                def cte(plan):
+                    if plan.get("Subplan Name")=="CTE open_routes":
+                        yield plan["Actual Rows"]
+                    for part in plan.get("Plans",[]):
+                        yield from cte(part)
+                large=[n for plan in work.plans for n in cte(plan)]
+                self.assertEqual(large,[2],"Selected room materialized unrelated standalone open routes")
                 full=org_groups.groups(db,now)
                 with patch.object(org_replies,"authorities",wraps=org_replies.authorities) as ancestry:
                     scoped=org_groups.groups(db,now,[room])

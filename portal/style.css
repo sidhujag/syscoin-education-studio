@@ -2909,10 +2909,15 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 
 #rail-board:empty,#rail-board:not(:empty)+#rail-summary{display:none}
 #rail-summary{flex:1;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;overflow-anchor:none;padding:0 24px 24px}
-/* Keep room to read a focused inbox entry when its heading would fill the pane. */
+/* Keep room to read inbox entries or the current Tasks board when the
+   enlarged heading would fill the pane. Keep the task reader's own scrollport. */
 @container chat (height < 9em){
- #rail-start:has(#rail-board:empty){overflow:auto;overscroll-behavior:contain;overflow-anchor:none}
+ #rail-start:has(>#rail-board){overflow:auto;overscroll-behavior:contain;overflow-anchor:none}
  #rail-summary{flex:none;overflow:visible}
+ #rail-start:has(>#rail-board:not(:empty))>.row{flex:none;flex-wrap:wrap}
+ #rail-start:has(>#rail-board:not(:empty)) #rail-back{flex:none;max-width:100%}
+ #rail-start:has(>#rail-board:not(:empty)) #rail-close{max-width:100%;height:auto;white-space:normal}
+ #rail-start #rail-board:not(:empty){min-height:min(100dvh,max(44px,calc(2.3em + 36px)));overscroll-behavior:auto}
 }
 #rail-summary h4{margin:24px 0 8px;font-size:13px;color:var(--muted);font-weight:500}
 #rail-summary p{margin-top:16px}

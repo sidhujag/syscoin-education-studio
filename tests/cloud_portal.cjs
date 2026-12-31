@@ -7557,20 +7557,23 @@ test("An unreadable provider token or lost key receipt cannot be retried implici
   assert.equal(await p.inputValue("#inbox-token"),"");
   assert.ok(await p.isDisabled("#compute-save"));
 });
-test("A member's invite address appears in their private chat only",async t=>{
+test("Private profile · latest report is visible without an address",async t=>{
   const {p,handlers,open,posts}=await portal(t,{width:390});
-  handlers.messages=member=>({member,email:member+"@example.invalid",items:[]});
+  const title="Current review evidence";
+  handlers.messages=member=>({member,items:[],reports:[{id:70,title,kind:"progress",created_at:now-90}],
+    email:"untrusted@example.invalid"});
   await open();
   await p.click("#root button");
   await p.click("#profile-toggle");
-  await p.waitForSelector("#recent .member-email");
-  assert.equal(await p.textContent("#recent .member-email"),"coordinator@example.invalid");
+  await p.waitForSelector("#recent > p");
+  assert.equal(await p.textContent("#recent > p"),title);
+  assert.doesNotMatch(await p.textContent("#recent"),/@example\.invalid/);
   assert.equal(await p.inputValue("#draft"),"");
   await p.keyboard.press("Escape");
-  await p.waitForSelector("#recent .member-email",{state:"hidden"});
+  await p.waitForSelector("#recent > p",{state:"hidden"});
   assert.ok(await p.isVisible("#draft"));
   await p.keyboard.press("Escape");
-  await p.waitForSelector("#recent .member-email",{state:"detached"});
+  await p.waitForSelector("#recent > p",{state:"detached"});
   assert.equal(posts.length,0);
 });
 
@@ -13262,7 +13265,7 @@ for(const width of [320,1180])test("Calendar tag · copy the current private tag
   await p.waitForSelector("#copy-calendar-tag");
   assert.equal(await p.textContent("#calendar-tag"),tag);
   assert.match(await p.innerText("#calendar-invite"),/Google Calendar.*Meet.*organize.*guest editing.*title.*one space/);
-  assert.equal(await p.locator(".member-email").count(),0);
+  assert.equal(await p.locator("#recent > p").count(),0);
   for(const id of ["#call","#member-calendar","#member-meet","#meet-bar"])assert.ok(await p.isHidden(id));
   assert.ok(await p.locator("#person-more").evaluate(el=>el.scrollWidth<=el.clientWidth));
   await p.fill("#draft","Keep my question");
@@ -13336,13 +13339,14 @@ for(const width of [320,1180])for(const mode of ["Space changed","pointer change
  assert.deepEqual(posts,[]);
 });
 
-test("Calendar tag · reject stale confirmations and preserve verified addresses without hosted preferences",async t=>{
+test("Calendar tag · reject stale confirmations and preserve the current profile without hosted preferences",async t=>{
   const {p,user,handlers,open,posts}=await portal(t,{width:390});
   user.voice=true;handlers.snapshot().members[1].independent=true;
   const first="[Studio:Sam-1679f0929e36d47df34c]",second="[Studio:Sam-56dcf14544c10af8732a]";
   let tag=first;
   const read=handlers.messages=member=>member==="eng"?{member,items:[],voice:true,voice_transport:"worker_relay",calendar_tag:tag}:
-    {member,items:[],email:"aster@example.invalid",preferences:memberChoices(member,1,"ash",3)};
+    {member,items:[],reports:[{id:71,title:"Aster review",kind:"progress",created_at:now-90}],
+      preferences:memberChoices(member,1,"ash",3)};
   await p.addInitScript(()=>{
     window.copies=[];
     Object.defineProperty(navigator,"clipboard",{value:{writeText:async v=>{
@@ -13364,8 +13368,8 @@ test("Calendar tag · reject stale confirmations and preserve verified addresses
   handlers.messages=read;await p.clock.fastForward(4100);await p.waitForSelector("#copy-calendar-tag");
   tag=undefined;await p.clock.fastForward(4100);await p.waitForSelector("#calendar-invite",{state:"hidden"});
   await p.click("#close");await p.click("#ask-aster");await p.click("#profile-toggle");
-  await p.waitForSelector("#recent .member-email");
-  assert.equal(await p.textContent("#recent .member-email"),"aster@example.invalid");
+  await p.waitForSelector("#recent > p");
+  assert.equal(await p.textContent("#recent > p"),"Aster review");
   assert.ok(await p.isHidden("#calendar-invite"));
   assert.ok(await p.isHidden("#member-preferences"));
   assert.equal(await p.locator("#member-voice,#member-recall").count(),0);
@@ -13435,7 +13439,7 @@ for(const width of [320,1180])test("Independent voice · a Calendar match alone 
   handlers.message=()=>({event_id:17});
   await open();await p.click("#branches button");await p.click("#profile-toggle");
   await p.waitForSelector("#member-calendar:has-text('Parks review')");
-  assert.equal(await p.locator(".member-email").count(),0);
+  assert.equal(await p.locator("#recent > p").count(),0);
   for(const id of ["#call","#meet-bar","#member-preferences","#direct-mode","#attach"])
     assert.ok(await p.isHidden(id),id);
   voice=true;await p.clock.fastForward(4100);await p.waitForSelector("#call:enabled");
@@ -68690,7 +68694,7 @@ test("Profile latest report · native selected title "+width+" "+mode,async t=>{
  handlers.messages=member=>({member,items:rows,reports});
  await start();await p.click('#rail-dms [data-thread="dm:eng"]');await p.waitForSelector('#messages [data-message="78"]');
  await p.click("#profile-toggle");await pauseAfterSetup(p);
- const report=p.locator("#recent > p:not(.member-email)"),description=p.locator("#description");
+ const report=p.locator("#recent > p"),description=p.locator("#description");
  await report.filter({hasText:reports[0].title}).waitFor();assert.equal(await report.textContent(),reports[0].title);
  await p.evaluate(()=>{window.latestReportDoubles=[];document.addEventListener("dblclick",e=>{if(e.isTrusted)latestReportDoubles.push(e.target.closest("#recent,#description")?.id);},true);});
  async function selectWord(target,key){
@@ -68740,10 +68744,10 @@ test("Profile latest report · native selected title "+width+" "+mode,async t=>{
  if(mode==="removed report")assert.equal(await report.count(),0);else assert.equal(await report.textContent(),reports[0].title);
  const after=await p.evaluate(()=>{
    const s=getSelection(),old=savedLatestReport,next=window.savedLatestNewer;
-   return {selected:s.toString(),oldConnected:old.el.isConnected,oldSame:old.el===document.querySelector("#recent > p:not(.member-email)"),
+   return {selected:s.toString(),oldConnected:old.el.isConnected,oldSame:old.el===document.querySelector("#recent > p"),
      oldOwned:old.el.contains(s.anchorNode)&&old.el.contains(s.focusNode),sameEndpoints:old.anchor===s.anchorNode&&old.focus===s.focusNode&&old.a===s.anchorOffset&&old.f===s.focusOffset,
      newerSame:next?next.anchor===s.anchorNode&&next.focus===s.focusNode&&next.a===s.anchorOffset&&next.f===s.focusOffset&&next.el.isConnected:false,
-     current:document.querySelector("#recent > p:not(.member-email)")?.textContent};
+     current:document.querySelector("#recent > p")?.textContent};
  });
  console.log("PROFILE_REPORT_NATIVE_SELECTION",JSON.stringify({width,mode,original,newer,after}));
  if(mode==="identical"||mode==="sibling message")assert.ok(after.oldConnected&&after.oldSame&&after.oldOwned&&after.sameEndpoints&&after.selected===original,JSON.stringify(after));

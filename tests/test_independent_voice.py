@@ -132,8 +132,8 @@ class IndependentVoice(TestCase):
     def account(self):
         visit=attendance.event(ACTOR,self.team.now)
         with self.team.db() as db:
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
-                VALUES(%s,'email','agentmail',%s,%s,%s)""",(ACTOR,ACTOR,visit.address,self.team.now))
+            from tests.meet_fixtures import verified_invitation
+            visit = verified_invitation(db,self.service,visit)
         return visit
 
     def private(self):
@@ -439,7 +439,7 @@ class IndependentVoice(TestCase):
         t=self.team
         visit=self.account()
         def poll(v):
-            calendar=SimpleNamespace(poll=lambda now, *, replies:{ACTOR:v})
+            calendar=SimpleNamespace(poll=lambda now:{ACTOR:v})
             return cloud_meet._poll(self.service,calendar,None,t.now,{})
         self.assertFalse(poll(visit))
         self.consent(True)

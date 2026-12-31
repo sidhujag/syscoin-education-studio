@@ -6,7 +6,7 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import Mock, patch
 
 from studio import cloud_calendar, cloud_captions, cloud_invitation_reader, cloud_live_chat, cloud_meet
-from tests import test_org_invited as fixtures
+from tests import calendar_event_fixture as fixtures
 
 
 OWNER="studio@example.invalid"
@@ -24,14 +24,15 @@ class Organizer(IsolatedAsyncioTestCase):
         self.room=cloud_captions.Captions(None,"bot_synthetic",0)
 
     def test_hosted_calendar_checks_owner_not_impersonated_reader(self):
-        f=fixtures.Invited()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
-        f.service.config=SimpleNamespace(owner=OWNER,deployment="build")
-        f.service.pool=None
+        from tests.meet_fixtures import signed_workspace, verified_guest
+        f,member=signed_workspace(self,child=True)
+        f.now=fixtures.NOW
+        f.service.config.owner=OWNER
+        with f.db() as db:
+            verified_guest(db,f.service,member,fixtures.guest(member)["email"])
         reader=cloud_invitation_reader.Reader(f.service,READER,"provider")
         with patch.object(cloud_invitation_reader,"_session") as issue:
-            calendar=cloud_calendar.Calendar(OWNER,f.path,reader=reader)
+            calendar=cloud_calendar.Calendar(OWNER,f.path,reader=reader,config=f.service.config)
         issue.assert_called_once_with(READER,"provider")
         request=calendar.session.get
         request.return_value.status_code=200
@@ -39,15 +40,15 @@ class Organizer(IsolatedAsyncioTestCase):
         request.return_value.json.return_value=page
 
         def poll(address,**extra):
-            page["items"]=[fixtures.event(organizer=dict(email=address,**extra))]
+            page["items"]=[fixtures.event(organizer=dict(email=address,**extra),attendees=[fixtures.guest(member)])]
             return calendar.poll(f.now)
-        invite=poll(OWNER.upper(),displayName=NAME)[fixtures.MEMBER]
+        invite=poll(OWNER.upper(),displayName=NAME)[member]
         self.assertEqual(invite.organizer,NAME)
         args,kw=request.call_args
         self.assertTrue(args[0].endswith("/calendars/studio%40example.invalid/events"))
         self.assertIn("organizer(email,displayName)",kw["params"]["fields"])
         self.assertNotIn(NAME,repr(invite))
-        unnamed=poll(OWNER)[fixtures.MEMBER]
+        unnamed=poll(OWNER)[member]
         self.assertEqual(unnamed.organizer,"")
         self.assertEqual((invite,invite.binding,invite.ticket),(unnamed,unnamed.binding,unnamed.ticket))
         for other in (READER,"guest@example.invalid","ſtudio@example.invalid","studio+x@example.invalid"):

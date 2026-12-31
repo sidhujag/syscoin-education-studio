@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from studio import agent_arrival, cloud_calendar, cloud_invitation_reader as reader, cloud_meet, cloud_operator_live, cloud_voice
-from studio import org_attendance, org_invited, org_store as store, org_voice_access
+from studio import org_attendance, org_store as store, org_voice_access
 from studio.agent import Agent
 from tests import test_calendar_guests as verified, test_invitation_reader as source
 from tests.test_agent_arrival import PROFILE
@@ -126,8 +126,8 @@ class CalendarTags(TestCase):
             self.assertNotIn("description",fields)
         with t.db() as db:
             self.assertFalse(cloud_calendar.contacts(db))
-            self.assertFalse(org_invited.mailboxes(db))
-            self.assertFalse(org_invited.offers(db,ACTOR,t.now))
+            self.assertFalse(db.table_exists("org_accounts"))
+            self.assertFalse(db.table_exists("org_invited"))
         cloud_voice.reserve(t.service,ACTOR,invite.ticket,room=invite.room,expiry=invite.end,invitation=invite)
         setup=cloud_voice.preflight(t.service,invite.ticket,address=invite.address,admitted=True)
         cloud_voice.mark_live(t.service,invite.ticket,"synthetic_only")
@@ -296,12 +296,11 @@ class CalendarTags(TestCase):
         self.assertNotIn("Confidential meeting",str(snapshot))
         self.assertEqual(self.messages(actor)["calendar"]["invitations"][0]["title"],"Invitation")
         with self.team.db(True) as db:
-            # An unrelated current mailbox can make this selected proof ambiguous.
+            # An overlapping current proved inbox makes this identity ambiguous.
             # Neither the prior cached invitation nor the previous tag can revive.
             db.execute("SAVEPOINT conflicting_mailbox")
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
-                VALUES(%s,'email','agentmail','synthetic-duplicate',%s,%s)""",
-                (ACTOR,verified.GUEST.upper(),self.team.now))
+            from tests.meet_fixtures import verified_guest
+            verified_guest(db,self.team.service,ACTOR,verified.GUEST.upper(),expect=False)
             self.assertIsNone(self.reader.member(db,actor,self.team.now))
             self.assertIsNone(self.reader.member(db,ACTOR,self.team.now))
             self.assertEqual(self.reader.status(db,self.team.now)["matched"],0)

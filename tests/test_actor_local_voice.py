@@ -124,8 +124,8 @@ class ActorLocalCalls(TestCase):
         client.ready(client.status()["canonical"],media_id=cloud_voice.client_live.media_id(self.media[actor]))
         visit=meet_fixtures.event(actor,self.team.now)
         with self.team.db() as db:
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
-                 VALUES(%s,'email','agentmail',%s,%s,%s)""",(actor,actor,visit.address,self.team.now))
+            from tests.meet_fixtures import verified_invitation
+            visit = verified_invitation(db,self.service,visit)
             self.assertNotIn(actor,org_attendance.sync(db,{actor:visit},self.team.now))
         self.assertFalse(cloud_ice.available())
         observed=page()
@@ -567,8 +567,8 @@ class ActorLocalCalls(TestCase):
             client.ready(client.status()["canonical"],media_id=client_live.media_id(expected))
             visit=meet_fixtures.event(actor,self.team.now)
             with self.team.db() as db:
-                db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
-                     VALUES(%s,'email','agentmail',%s,%s,%s)""",(actor,actor,visit.address,self.team.now))
+                from tests.meet_fixtures import verified_invitation
+                visit = verified_invitation(db,self.service,visit)
                 self.assertNotIn(actor,org_attendance.sync(db,{actor:visit},self.team.now))
             opts=call_media.settings(self.service,dict(action="visuals",member=actor),authorize=lambda:True)
             call_media.settings(self.service,dict(action="visuals",member=actor,revision=opts["revision"],

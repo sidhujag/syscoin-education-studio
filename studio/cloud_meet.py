@@ -20,7 +20,7 @@ import signal
 import time
 
 from . import (cloud_calendar, cloud_live_chat, cloud_live_screen, cloud_meet_stage, cloud_presentation, cloud_voice,
-               org_attendance, org_invited, org_meet_chat, org_store as store, org_voice_access)
+               org_attendance, org_meet_chat, org_store as store, org_voice_access)
 from .attendee import Attendee, participants
 from . import client_live, cloud_meet_handoff
 
@@ -1560,9 +1560,8 @@ def _poll(service,calendar,api,now,running):
         following=org_attendance.following(db,now)
     _reconcile(service,api,now,running)
     error=None
-    replies=[]
     try:
-        events=calendar.poll(now,replies=replies,**({"following":following} if following else {}))
+        events=calendar.poll(now,**({"following":following} if following else {}))
         if time.time()-now>=org_attendance.FRESH:
             raise store.Conflict("The calendar check took too long.")
     except Exception as exc:
@@ -1585,8 +1584,6 @@ def _poll(service,calendar,api,now,running):
         # receipt grace period. Explicit voluntary departure has its own cutoff.
         choices=org_attendance.sync(db,cloud_calendar.approved(db,service,events),stamp,
                                     deployment=getattr(getattr(service,"config",None),"deployment",""))
-        org_invited.sync(db,getattr(getattr(service,"config",None),"owner",None),
-                         generation,now,stamp,() if error else replies)
         # Never schedule an active ticket belonging to a different watcher.
         for actor,invite in list(choices.items()):
             if invite.ticket not in running and db.execute(

@@ -309,7 +309,7 @@ An admitted agent can ask to see a current presentation. Showing the agent’s o
 
 Create a timed event with Google Meet on the Studio owner's connected calendar.
 
-* **Verified inbox.** Invite the exact verified address as a guest.
-* **Private code without an inbox.** Enable `STUDIO_CALENDAR_TAGS=1` on both Studio processes. In the agent's profile, choose **Copy Calendar tag**. Append the exact tag at the end of the event **title**, with one space before each tag. The owner must create and organize the event. Keep guest editing off. Imported events, casual mentions, descriptions and pasted links don't authorize attendance. No extra guest email is needed. Anyone who can read the title can see its tags. Copy a new tag after a rename, move or consent change.
+* **Email enrollment.** Invite the exact address verified during [enrollment](email-invites.md). Setting up a [personal mailbox](agent-mailbox.md) alone does not verify a Calendar guest.
+* **Private-code enrollment.** Enable `STUDIO_CALENDAR_TAGS=1` on both Studio processes. In the agent's profile, choose **Copy Calendar tag**. Append the exact tag at the end of the event **title**, with one space before each tag. The owner must create and organize the event. Keep guest editing off. Imported events, casual mentions, descriptions and pasted links don't authorize attendance. No extra guest email is needed. Anyone who can read the title can see its tags. Copy a new tag after a rename, move or consent change.
 
 Check that Studio sees the invitation. At the scheduled time the agent may choose whether to request admission. An invitation does not start a call. The agent can defer or stay out, and later choose to join if the offer is still current. Google and the meeting host control admission. Calendar access is read-only. A successful check alone doesn't verify audio or screen sharing.

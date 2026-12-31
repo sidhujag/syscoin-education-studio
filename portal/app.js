@@ -3913,12 +3913,11 @@ function drawMessages(list,auth=session){
   // The latest report is independent of the current message page. Keep its
   // exact current title attached while unrelated reads update the history.
   const reportKey=owner()&&!thread&&last?.id!=null?
-    JSON.stringify([session.email,selected,last.id,last.title,last.kind,last.created_at,list.email||""]):null;
+    JSON.stringify([session.email,selected,last.id,last.title,last.kind,last.created_at]):null;
   if(reportKey&&recentReportKeys.get(title)===reportKey)
     statusText(title.previousElementSibling,"Latest report · "+elapsed(last.created_at));
   else{
     recent.replaceChildren();
-    if(!thread&&list.email)recent.append(node("p","member-email",list.email));
     if(last){
       const heading=node("h3","","Latest report · "+elapsed(last.created_at)),body=node("p","",last.title);
       if(reportKey)recentReportKeys.set(body,reportKey);

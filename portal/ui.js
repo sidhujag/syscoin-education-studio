@@ -1,5 +1,14 @@
 export const $ = id => document.getElementById(id);
 export const text = (id,value) => { $(id).textContent=value; };
+// Invitation addresses have a raw ASCII length limit on the server; do not
+// let native maxlength silently turn a pasted address into another target.
+export const emailLengthError=value=>value.length>254?"Use up to 254 characters.":"";
+export function validateEmailLength(input){
+  const error=emailLengthError(input.value);
+  input.setCustomValidity(error);
+  if(error)input.setAttribute("aria-invalid","true");
+  else input.removeAttribute("aria-invalid");
+}
 // Match Python strip for supported plain text (raw forbidden controls are
 // validated by the caller). Only scan the two edges: an interior run of
 // spaces can be arbitrarily long and must not backtrack as a suffix.

@@ -21,7 +21,7 @@ class ExportProjection(TestCase):
         return {table: [{k: row[k] for k in row.keys() if k != "id"} for row in db.execute(
             f"SELECT * FROM {table} WHERE actor=? ORDER BY rowid", (actor,))] for table in tables}
 
-    def _portable(self, hosted=False, *, legacy=False):
+    def _portable(self, hosted=False, *, minimal=False):
         root = Path(self.enterContext(TemporaryDirectory()))
         path = root / "worker"
         if hosted:
@@ -36,28 +36,20 @@ class ExportProjection(TestCase):
         agent.evaluate(goal, reviewer="synthetic-reviewer", check_id="check:one", expected="Build Café completed.")
         result = agent.run(goal=goal, route="local:extractive", steps=3)
         self.assertEqual(result["state"], "completed")
-        if not legacy:
+        if not minimal:
             with agent_store.database(path, detached=True) as db:
                 for i in range(64):
                     receipt = inference.infer(db, agent.actor, f"Which build passed?\nBuild Café-{i} passed.",
                         objective=f"archive:{i//8}", request_id=f"archive:{i}", now=1_800_000_000+i*3600,
                         route="local:extractive", allow_external=False, context="private")
                     self.assertEqual(receipt["state"], "completed")
-        else:
-            # Optional additive columns did not exist in a portable older
-            # store. A read must project precisely the columns it has.
-            with agent.store(write=True) as db:
-                db.execute("ALTER TABLE agent_model_runs DROP COLUMN plan_digest")
-                db.execute("ALTER TABLE agent_model_runs DROP COLUMN dispatches")
         with agent.store() as db:
             db.execute("PRAGMA query_only=ON")
             expected = self.reference(db, agent.actor)
             self.assertTrue(expected["agent_model_checks"])
             self.assertTrue(expected["agent_model_steps"])
             self.assertNotIn("id", expected["agent_model_preferences"][0])
-            if legacy:
-                self.assertNotIn("dispatches", expected["agent_model_runs"][0])
-                self.assertNotIn("plan_digest", expected["agent_model_runs"][0])
+            self.assertTrue({"dispatches","plan_digest","peer_reply"} <= expected["agent_model_runs"][0].keys())
             named, keys, positional = [], [], []
 
             class Metered:
@@ -100,9 +92,19 @@ class ExportProjection(TestCase):
         self.assertEqual(before.read_bytes(), after.read_bytes())
         target = Slot(directory, "restored", os.urandom(32)) if hosted else root / "restored"
         restored = Agent.restore(target, after)
-        if legacy:
-            expected["agent_model_runs"] = [dict(row, plan_digest=None, dispatches=1)
-                                            for row in expected["agent_model_runs"]]
+        # A partial account record must not silently turn two dispatches
+        # into one or invent a peer allowance on import.
+        if minimal:
+            for missing in ("dispatches","peer_reply","plan_digest"):
+                with self.subTest(missing=missing):
+                    incomplete=json.loads(json.dumps(expected))
+                    del incomplete["agent_model_runs"][0][missing]
+                    fresh=Agent.create(Slot(directory, missing, os.urandom(32)) if hosted else root/missing, "Receiver")
+                    with self.assertRaisesRegex(ValueError,"Invalid model history"):
+                        with fresh.store(write=True) as db:
+                            inference.restore_state(db, agent.actor, incomplete)
+                    with fresh.store() as db:
+                        self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0], 0)
         with restored.store() as db:
             self.assertEqual(inference.export_state(db, restored.actor), expected)
         with patch.object(agent_models, "complete", side_effect=AssertionError("No repeated local inference")):
@@ -114,8 +116,8 @@ class ExportProjection(TestCase):
     def test_portable_history_hosted(self):
         self._portable(hosted=True)
 
-    def test_legacy_portable_history(self):
-        self._portable(legacy=True)
+    def test_minimal_portable_history(self):
+        self._portable(minimal=True)
 
-    def test_legacy_portable_history_hosted(self):
-        self._portable(hosted=True, legacy=True)
+    def test_minimal_portable_history_hosted(self):
+        self._portable(hosted=True, minimal=True)

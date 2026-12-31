@@ -108,10 +108,10 @@ class Personal(TestCase):
         self.assertNotEqual(old_host["host"],new_host["host"])
         self.assertIn("introduce themselves",str(new_host))
 
-    def test_earlier_silent_seat_keeps_its_grant_and_skips_new_path(self):
+    def test_silent_seat_keeps_its_grant_when_later_hires_self_start(self):
         child = self.f.invite(self.config(self_start=False))
-        with self.f.agent.store(write=True) as db:
-            db.execute("ALTER TABLE operator_hires DROP COLUMN self_start")
+        with self.f.agent.store() as db:
+            self.assertEqual(db.execute("SELECT self_start FROM operator_hires").fetchone()[0],0)
         self.f.place()
         self.assertEqual(self.team(),["idle"])
         before = self.stamp(child)

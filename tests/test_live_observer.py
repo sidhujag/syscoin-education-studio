@@ -375,3 +375,172 @@ class EndedObserver(IsolatedAsyncioTestCase):
         self.assertEqual([(r["action"],r["serial"]) for r in self.requests],
                          [("voice",10),*allocated,("voice",serial),("poll",serial+1)])
         self.assertEqual(sent,[])
+
+    async def test_prior_native_read_regrant(self):
+        from collections import deque
+        from unittest.mock import AsyncMock
+        from studio import agent_anam, agent_store, client_json
+        MARKER = 'fictional-native-provider"new\\pin'
+        HEALTHY = "Independent healthy native result."
+        APP, REVISION = "studio.measurement", "a"*64
+        SCHEMA = dict(type="object", properties={}, required=[], additionalProperties=False)
+        for method in ("socket.socket.connect", "socket.getaddrinfo", "socket.create_connection"):
+            self.enterContext(patch(method, side_effect=AssertionError("Offline only.")))
+        pools = json.loads(os.environ["AGENT_MODEL_POOLS"])
+        pools["independent-review-pool"] = dict(provider="anthropic", accounts=["FIXTURE_REGRANTED"])
+        self.enterContext(patch.dict(os.environ, AGENT_MODEL_POOLS=json.dumps(pools), FIXTURE_REGRANTED=MARKER))
+        self.agent.continuation(dict(route=self.grant._cfg.live_route, effort="low", steps=15,
+                                     budget_micros=100000, studio_actions=["apps"]))
+        self.assertFalse(client_json.contains_key(MARKER, self.grant.private_keys()))
+        app = dict(id=APP, revision=REVISION, native=True, enabled=True,
+                   name="Measurement", description="Neutral bounded reads.", permissions=dict(invoke=True))
+        tools = {name:dict(name=name, title=name, description="Read an exact measurement.",
+                           version=agent_store.digest(name), inputSchema=SCHEMA, effect="read",
+                           fresh=False, protocol={}, native=True, source_check=True)
+                 for name in ("measure", "safe_measure")}
+        receipts, effects, proofs = {}, [], []
+        def exchange(request):
+            wire._verify(self.grant._record["public_key"], b"request", request)
+            data = request["data"]
+            if request["action"] == "voice":
+                self.assertTrue(data["observer"])
+                self.assertEqual(data["ticket"], self.grant.ticket)
+                result = dict(state="open", seconds=0, final=False, authorized=True)
+                if "sources" in data:
+                    checks = data["sources"]
+                    self.assertEqual(checks["events"], [])
+                    self.assertEqual(checks["authored"], [])
+                    valid = []
+                    for check in checks["native"]:
+                        prior = receipts[check["request_id"]]
+                        self.assertEqual(check, {k:prior[k] for k in
+                            ("app","revision","tool","version","request_id","source_stamp")})
+                        valid.append(check["request_id"])
+                    proofs.append(tuple(valid))
+                    result["sources"] = dict(events={}, authored={}, native=valid)
+            else:
+                self.assertEqual(request["action"], "apps")
+                action = data["action"]
+                if action == "catalog":
+                    result = dict(items=[app], next=None)
+                elif action == "tools":
+                    self.assertEqual((data["app"],data["revision"]), (APP,REVISION))
+                    result = dict(items=list(tools.values()), next=None)
+                elif action == "describe":
+                    self.assertIs(data["source_check"], True)
+                    result = dict(item=tools[data["tool"]])
+                elif action == "call":
+                    self.assertIs(data["source_check"], True)
+                    self.assertEqual(data["arguments"], {})
+                    name = data["tool"]
+                    self.assertNotIn(name,effects)
+                    effects.append(name)
+                    body = dict(reading="Previously ordinary native value " + MARKER if name=="measure" else HEALTHY)
+                    value = dict(app=APP,revision=REVISION,tool=name,version=tools[name]["version"],
+                                 request_id=data["request_id"],state="succeeded",summary="Measurement ready.",
+                                 data=body,source_stamp=agent_store.digest(body))
+                    receipts[value["request_id"]] = value
+                    result=dict(item=value)
+                elif action == "receipt":
+                    result=dict(item=receipts[data["request_id"]])
+                elif action == "check_source":
+                    self.assertEqual(data["source_stamp"],receipts[data["request_id"]]["source_stamp"])
+                    result=dict(current=True)
+                else:
+                    self.fail("Unexpected synthetic workspace action: "+action)
+            return wire._signed(self.workspace,b"reply",dict(request=agent_store.digest(request),id=1,
+                                     state="placed",member="coordinator",result=result))
+        exchange.studio_origin=self.grant._cfg.origin
+        self.enterContext(patch.object(wire,"https",return_value=exchange))
+        self.assertTrue(self.grant.current())
+        native=self.grant.native_reader()
+        self.assertIsNotNone(native)
+        captured=[]
+        class Stream:
+            async def __aenter__(inner): return inner
+            async def __aexit__(inner,*args): pass
+            def __aiter__(inner): return inner
+            async def __anext__(inner):
+                return SimpleNamespace(type="response.completed",response=SimpleNamespace(id="fixture",usage=None))
+        async def create(**kwargs):
+            captured.append(kwargs)
+            return Stream()
+        live=object.__new__(agent_anam.Conversation)
+        live.client=SimpleNamespace(responses=SimpleNamespace(create=create))
+        live.config=dict(input=[],instructions="Identity",delegation=dict(responses=dict(model="synthetic",instructions="Guide")))
+        live.history=deque(maxlen=96)
+        live.turn=0; live.closing=False; live.speaker=None; live.image=None
+        live.directed=False; live.runtime="fixture"; live.private_tools=set()
+        live.stream=live.heard=live.onset=live.continue_turn=live.reply=None
+        live.calls={}; live._enqueue=AsyncMock(); live._history_cut=False; live._request=None
+        live.question=""
+        # Schedule the actual bounded provider call explicitly below; the real
+        # send_current_tool, history pairing, and renderer admission all run.
+        live.answer=lambda:None
+        relay=agent_live_sdk._Relay(self.grant,live,None,{"studio_native"},"s1",native=native)
+        live.private_input_context=relay.current_renderer_context
+        async def ask(choice,call):
+            raw=json.dumps(dict(choice=choice,arguments=""))
+            item=dict(type="function_call",name="studio_native",call_id=call,arguments=raw)
+            live.calls[call]=(live.turn,item)
+            await relay._native_read(item)
+            self.assertIn(call,live.private_tools)
+            output=next(r["output"] for group in live.history for r in group if r.get("type")=="function_call_output" and r["call_id"]==call)
+            value=json.loads(output)
+            self.assertEqual(value["state"],"read",value)
+            return value
+        def choice(value,name,operation=None):
+            names=[c["id"] for c in value["choices"] if c["name"]==name and
+                   (operation is None or c.get("operation")==operation)]
+            self.assertEqual(len(names),1,(name,operation,value["choices"]))
+            return names[0]
+        catalog=await ask("catalog","catalog")
+        described=await ask(choice(catalog,"inspect_app"),"tools")
+        contract=await ask(choice(described,"inspect_operation","measure"),"schema")
+        first=await ask(choice(contract,"measure"),"old")
+        self.assertTrue(client_json.contains_key(first,[MARKER]))
+        safe_contract=await ask(choice(first,"inspect_operation","safe_measure"),"safe-schema")
+        safe=await ask(choice(safe_contract,"safe_measure"),"safe")
+        self.assertIn(HEALTHY,str(safe))
+        self.assertEqual(effects,["measure","safe_measure"])
+        self.assertEqual(native.current_results({"old","safe"}),{"old","safe"})
+        await live._reply(0)
+        self.assertTrue(client_json.contains_key(captured[-1]["input"],[MARKER]))
+        self.assertIn(HEALTHY,str(captured[-1]["input"]))
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route="anthropic:claude-sonnet-5-5",
+                key_env=agent_model_pool.reference("independent-review-pool"),private=True,
+                provider_managed=True,input_rate=1,output_rate=2,efforts=["low"])
+        self.assertTrue(self.grant.current())
+        self.assertTrue(client_json.contains_key(MARKER,self.grant.private_keys()))
+        # Native source and standing permission stay valid. Only the newly
+        # known actor-local credential must suppress the old raw output.
+        self.assertEqual(native.current_results({"old","safe"}),{"old","safe"})
+        await live._reply(0)
+        self.assertEqual(len(captured),2)
+        self.assertEqual(effects,["measure","safe_measure"])
+        self.assertIn(HEALTHY,str(captured[-1]["input"]))
+        leaked=client_json.contains_key(captured[-1]["input"],[MARKER])
+        print("NATIVE_REGRANT",json.dumps(dict(initial=True,after=leaked,healthy=True,
+            signed_native_proofs=len(proofs),effects=len(effects))))
+        self.assertFalse(leaked,"Previously ordinary native read output became a protected actor-local credential.")
+        # The initial signed proof can complete before a newly protected key
+        # is admitted. The exact final local snapshot must screen it again.
+        with self.agent.store(write=True) as db:
+            agent_inference.revoke(db,self.agent.actor,"anthropic:claude-sonnet-5-5")
+        self.assertFalse(client_json.contains_key(MARKER,self.grant.private_keys()))
+        def late(*args,**kwargs):
+            result=relay.current_renderer_context(*args,**kwargs)
+            self.assertIn("old",result[1])
+            with self.agent.store(write=True) as db:
+                agent_inference.grant(db,self.agent.actor,route="anthropic:claude-sonnet-5-5",
+                    key_env=agent_model_pool.reference("independent-review-pool"),private=True,
+                    provider_managed=True,input_rate=1,output_rate=2,efforts=["low"])
+            return result
+        live.private_input_context=late
+        await live._reply(0)
+        self.assertEqual(len(captured),3)
+        self.assertEqual(effects,["measure","safe_measure"])
+        self.assertIn(HEALTHY,str(captured[-1]["input"]))
+        self.assertFalse(client_json.contains_key(captured[-1]["input"],[MARKER]))
+        print("NATIVE_REGRANT_LATE",json.dumps(dict(after=False,healthy=True,signed_native_proofs=len(proofs),effects=len(effects))))

@@ -246,10 +246,10 @@ class OperatorChildren(TestCase):
         self.assertNotEqual(old, new)
         self.assertEqual(new, agent_host._offer(client, self.cfg)[0])
 
-    def test_older_reservation_and_schema_keep_text_without_a_new_socket(self):
+    def test_text_only_reservation_stays_text_only_after_socket_opt_in(self):
         child = self.f.invite(self.t.cfg)
-        with self.t.agent.store(write=True) as db:
-            db.execute("ALTER TABLE operator_hires DROP COLUMN voice_socket")
+        with self.t.agent.store() as db:
+            self.assertEqual([r["voice_socket"] for r in hiring._slots(db)], [0])
         self.f.place()
         self.assertEqual(self.f.sweep(self.cfg), ["idle"])
         self.assertFalse(wire.voice(child, self.f.send)["enabled"])

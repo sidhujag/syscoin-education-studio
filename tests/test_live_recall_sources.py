@@ -578,7 +578,12 @@ class RemoteConsent(TestCase):
                 asyncio.run(relay.refresh_context())
             self.assertEqual(withdrawn,[len(self.requests)])
             self.assertFalse(grant.context_access({"studio_chat"},pins={original["id"]:original["body_stamp"]}))
-            self.assertEqual(frames,[])
+            from studio import agent_context
+            # Status is independently authorized private context; the
+            # withdrawn source and all its frames must still be absent.
+            status=agent_context.activity_change(grant.self_status())
+            self.assertTrue(status)
+            self.assertEqual("".join(frames),status)
             self.assertEqual(relay.context_seen,{})
             # The refusal cannot poison a new independent observation.
             self.action("message",member_id="coordinator",body="The new date is Thursday.")

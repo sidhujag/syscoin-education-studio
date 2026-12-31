@@ -56,6 +56,39 @@ class StatusContext(TestCase):
             team.share(False)
             self.assertNotIn("direction",wire.call(actor,"status",{},team.transport)["result"])
 
+    def test_current_roster_reads_required_relations_directly(self):
+        from tests.native_pg_metrics import trace_statements
+        with peer_workspace() as team, team.db() as db:
+            expected=org_peer_access._roster_projection(db)
+            actor=team.agents[0]
+            request=wire._request(actor,"status",{},invitation="")
+            member=db.execute("SELECT member FROM org_arrivals WHERE reference=%s",
+                              (request["reference"],)).fetchone()[0]
+            self.assertIn(member,expected[0])
+            wanted={member}
+            with trace_statements() as statements:
+                full=org_peer_access._roster_projection(db)
+                narrow=org_peer_access._roster_projection(db,wanted)
+            self.assertEqual(full,expected)
+            self.assertEqual(narrow,tuple({k:v for k,v in d.items() if k in wanted}
+                                         for d in expected[:4])+(expected[4]&wanted,))
+            self.assertEqual(len(statements),2,statements)
+            self.assertTrue(all("org_peer_operators" in sql and "org_peer_positions" in sql
+                                and "pg_catalog.pg_class" not in sql for sql in statements))
+
+    def test_missing_required_roster_relation_does_not_supply_fallback_authority(self):
+        from psycopg.errors import UndefinedTable
+        with peer_workspace() as team, team.db(write=True) as db:
+            baseline=org_peer_access._roster_projection(db)
+            for table in ("org_peer_operators","org_peer_positions"):
+                with self.subTest(table=table):
+                    with db.transaction(force_rollback=True):
+                        db.execute("ALTER TABLE "+table+" RENAME TO fixture_hidden_"+table)
+                        with self.assertRaises(UndefinedTable):
+                            with db.transaction():
+                                org_peer_access._roster_projection(db)
+                    self.assertEqual(org_peer_access._roster_projection(db),baseline)
+
     def test_native_status_projection_is_bounded_and_exact(self):
         self._exercise(24000)
 

@@ -60,13 +60,10 @@ def _roster_projection(db, actors=None):
     non-placed arrivals alike, select the latest row before interpreting its
     state, sponsorship or operator. All facts belong to this native statement.
     """
-    tables = db.existing_tables("org_peer_operators", "org_peer_positions")
-    operator = ("""(SELECT operator FROM org_peer_operators
+    operator = """(SELECT operator FROM org_peer_operators
                     WHERE identity=a.identity LIMIT 1)"""
-                if "org_peer_operators" in tables else "NULL::text")
-    revision = ("""(SELECT revision FROM org_peer_positions
+    revision = """(SELECT revision FROM org_peer_positions
                     WHERE actor=m.id LIMIT 1)"""
-                if "org_peer_positions" in tables else "NULL::bigint")
     fields = ("id","name","rank","role","parent_id","sector","created_at")
     members, placed, changes, readers = {}, [], {}, set()
     if actors is None:

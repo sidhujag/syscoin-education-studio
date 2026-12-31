@@ -7271,3 +7271,64 @@ test("Inline poll retry survives a peer tally · "+role+" "+width+" "+outcome,as
   assert.equal(votes.length,2);assert.deepEqual(votes[1],votes[0]);assert.equal(votes[0].choice,0);
   assert.deepEqual(writes,[]);
 });
+
+// A refused Pin is a real status in the header, outside the normal App
+// reader. Keep the full refusal and both header/control destinations visible.
+for(const [width,height,scale] of [[320,118,3],[568,118,3],[320,180,3],[320,640,1],[1180,640,1]])for(const dir of ["ltr","rtl"])
+test("App pin refusal · native header status reader "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,app,requests,writes}=await mount(t,{width,height:640});
+ const panel=p.locator(".apps-host"),message="Pin change refused. Refresh the app before trying again.";
+ app.preference_stamp="reviewed";
+ await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
+ const pin=button(panel,"Pin app"),close=button(panel,"Close Apps"),note=panel.locator(".ap-top>.ap-setting-status");
+ const held=Promise.withResolvers(),started=Promise.withResolvers(),saves=[];t.after(()=>held.resolve());
+ await p.route("**/api/studio?op=apps",async route=>{
+  const body=route.request().postDataJSON();if(body.action!=="preferences")return route.fallback();
+  saves.push(body);started.resolve();await held.promise;
+  return route.fulfill({status:403,json:{error:message}});
+ });
+ await pin.press("Enter");await started.promise;await note.waitFor();
+ await p.setViewportSize({width,height});
+ await p.evaluate(({scale,dir})=>{
+  document.documentElement.dir=dir;
+  const root=document.querySelector(".apps-host .ap-panel"),els=[root,...root.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
+  if(scale!==1)els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+  window.pinWheels=[];root.addEventListener("wheel",e=>pinWheels.push({trusted:e.isTrusted,delta:e.deltaY}),{passive:true,capture:true});
+ },{scale,dir});
+ held.resolve();await note.filter({hasText:message}).waitFor();assert.equal(await note.textContent(),message);
+ const settle=()=>p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ await settle();
+ const sample=()=>note.evaluate(e=>{
+  const frame=e.closest(".ap-panel"),host=e.closest(".apps-host"),head=e.parentElement;
+  const box=n=>{const r=n.getBoundingClientRect();return {left:r.left+n.clientLeft,right:r.left+n.clientLeft+n.clientWidth,top:r.top+n.clientTop,bottom:r.top+n.clientTop+n.clientHeight}};
+  const p=box(frame),h=box(host),n=box(e),clip={left:Math.max(0,p.left,h.left),right:Math.min(innerWidth,p.right,h.right),top:Math.max(0,p.top,h.top),bottom:Math.min(innerHeight,p.bottom,h.bottom)};
+  const text=e.firstChild,seen=[],rows=[];
+  for(const m of text.data.matchAll(/\S/gu)){const r=new Range();r.setStart(text,m.index);r.setEnd(text,m.index+m[0].length);const g=r.getBoundingClientRect();
+   rows.push({i:m.index,y:g.y+g.height/2,h:g.height});
+   if(g.width>0&&g.height>0&&g.left>=clip.left-.5&&g.right<=clip.right+.5&&g.top>=clip.top-.5&&g.bottom<=clip.bottom+.5&&e.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)))seen.push(m.index);
+  }
+  const control=el=>{const r=el.getBoundingClientRect();return {rect:r.toJSON(),hit:r.top>=clip.top-.5&&r.bottom<=clip.bottom+.5&&r.left>=clip.left-.5&&r.right<=clip.right+.5&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),focus:el===document.activeElement}};
+  const c=head.querySelector('[data-panel-control="pin"]'),close=head.querySelector('[data-panel-control="close"]');
+  return {clip,note:n,frame:{scroll:frame.scrollTop,max:frame.scrollHeight-frame.clientHeight,client:frame.clientHeight},host:{scroll:host.scrollTop,max:host.scrollHeight-host.clientHeight},head:{scroll:head.scrollTop,max:head.scrollHeight-head.clientHeight},local:{scroll:e.scrollTop,max:e.scrollHeight-e.clientHeight},pin:control(c),close:control(close),rows,seen};
+ });
+ let current=await sample(),initial=current,seen=new Set(current.seen);
+ // Follow remaining glyph lines by real wheel only, from inside the host.
+ for(let i=0;i<50&&seen.size<current.rows.length;i++){
+   const target=current.rows.find(r=>!seen.has(r.i)),room=current.clip.bottom-current.clip.top;
+   if(!target||target.h>room+.5)break;
+   const x=(current.clip.left+current.clip.right)/2,y=(current.clip.top+current.clip.bottom)/2,move=Math.round(target.y-y);
+   if(!move)break;
+   const prior=[current.frame.scroll,current.host.scroll,current.head.scroll,current.local.scroll];
+   await p.mouse.move(x,y);await p.mouse.wheel(0,move);
+   try{await p.waitForFunction(old=>{const frame=document.querySelector(".apps-host .ap-panel"),host=frame.closest(".apps-host"),head=frame.querySelector(".ap-top"),note=head.querySelector(".ap-setting-status");return [frame.scrollTop,host.scrollTop,head.scrollTop,note.scrollTop].some((v,i)=>Math.abs(v-old[i])>.5);},prior,{timeout:1300});}catch{break;}
+   await settle();current=await sample();current.seen.forEach(i=>seen.add(i));
+ }
+ console.log("PIN_REFUSAL_APERTURE",JSON.stringify({width,height,scale,dir,initial:{...initial,rows:undefined},tail:{...current,rows:undefined},ink:seen.size,total:current.rows.length}));
+ assert.equal(seen.size,current.rows.length,"Every refusal glyph is reachable by native reading");
+ assert.ok(initial.pin.focus&&initial.pin.hit,"Original Pin remains the visible keyboard recovery target: "+JSON.stringify(initial.pin));
+ for(let i=0;i<3&&!await close.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ const after=await sample();assert.ok(after.close.focus&&after.close.hit,"Close remains reachable after reading the refusal: "+JSON.stringify(after.close));
+ assert.ok(await p.evaluate(()=>pinWheels.every(e=>e.trusted)));
+ assert.deepEqual(saves,[{action:"preferences",app:app.id,revision:app.revision,preference_stamp:"reviewed",pinned:true}]);
+ assert.equal(app.pinned,false);assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","vote","respond"].includes(d.action)));
+});

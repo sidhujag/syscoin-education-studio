@@ -28,8 +28,10 @@ const geometry=p=>p.evaluate(()=>{
     const f=a.firstElementChild,c=a.lastElementChild,strong=c.firstElementChild,role=c.lastElementChild,R=rect(c);
     const tail=document.createRange(),facts=document.createRange();tail.selectNodeContents(strong);facts.selectNodeContents(role);
     if(strong.textContent.endsWith(" Name"))tail.setStart(strong.firstChild,strong.textContent.length-4);
-    const glyphs=[...tail.getClientRects(),...facts.getClientRects()].filter(g=>g.width&&g.height);
+    const positive=range=>[...range.getClientRects()].filter(g=>g.width&&g.height);
+    const nameGlyphs=positive(tail),roleGlyphs=positive(facts),glyphs=[...nameGlyphs,...roleGlyphs];
     return {row:rect(a).toJSON(),face:rect(f).toJSON(),copy:R.toJSON(),nameBox:rect(strong).toJSON(),name:strong.textContent,mark:f.textContent,
+      nameCount:nameGlyphs.length,roleCount:roleGlyphs.length,
       contained:glyphs.every(g=>g.left>=R.left-1&&g.right<=R.right+1),
       hit:glyphs.every(g=>a.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)))};
   })};
@@ -100,6 +102,14 @@ test("Participant mark bounds and ordinary artwork "+[width,scale,dir].join(" ")
   const giant=await geometry(p),g=giant.rows[0];
   assert.equal(g.name,name);assert.equal(g.mark,initials(name));
   assert.equal(giant.list[0],giant.list[1],JSON.stringify(giant));
-  assert.ok(g.copy.width>=80&&g.contained&&g.hit&&g.face.width<g.row.width/2,JSON.stringify(giant));
+  const readable=g=>g.nameCount>0&&g.roleCount>0&&g.contained&&g.hit;
+  assert.ok(g.copy.width>=80&&readable(g)&&g.face.width<g.row.width/2,JSON.stringify(giant));
+  // A visible role alone (or name alone) is not proof that both are readable.
+  if(width===320&&scale===3)for(const [selector,missing,surviving] of [["strong","nameCount","roleCount"],["small","roleCount","nameCount"]]){
+    const label=p.locator(".ph-text>"+selector),prior=await label.evaluate(e=>{const old=e.style.cssText;e.style.setProperty("display","none","important");return old;});
+    try{const absent=(await geometry(p)).rows[0];assert.equal(absent.name,name);assert.equal(absent[missing],0);assert.ok(absent[surviving]>0&&!readable(absent),JSON.stringify(absent));}
+    finally{await label.evaluate((e,style)=>e.style.cssText=style,prior);}
+    assert.deepEqual(await geometry(p),giant);
+  }
   assert.deepEqual(requests,[]);
 });

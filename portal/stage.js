@@ -189,10 +189,10 @@ function live(container,name,read,retireFocus){
   const canvas=document.createElement("canvas");
   canvas.width=1280;canvas.height=720;
   const viewport=view(canvas,name);
-  let timer,expiry;
+  let timer,expiry,reading=false,denied=false,frameUntil=0;
   function clear(text){
     if(session.signal.aborted)return;
-    clearTimeout(expiry);
+    clearTimeout(expiry);frameUntil=0;
     if(container.firstChild!==notice){
       const focused=document.hasFocus()&&viewport.contains(document.activeElement);
       container.replaceChildren(notice);
@@ -201,21 +201,25 @@ function live(container,name,read,retireFocus){
     if(notice.textContent!==text)notice.textContent=text;
   }
   async function refresh(){
+    if(session.signal.aborted||document.hidden||reading||denied)return;
+    reading=true;
     const start=performance.now();
     try{
       const {frame}=await read(session.signal);
-      if(session.signal.aborted)return;
+      // A background tab has no visible screen reader. Keep the existing
+      // call and any live frame request, but skip decoding unseen images.
+      if(session.signal.aborted||document.hidden)return;
       if(performance.now()-start>=2000)clear("Screen paused.");
       else if(!frame)clear("Waiting for "+name+"’s screen…");
       else{
         const bytes=Uint8Array.from(atob(frame),x=>x.charCodeAt(0));
         const picture=await createImageBitmap(new Blob([bytes],{type:"image/jpeg"}));
         try{
-          if(session.signal.aborted)return;
+          if(session.signal.aborted||document.hidden)return;
           if(performance.now()-start<2000&&picture.width===1280&&picture.height===720){
             canvas.getContext("2d").drawImage(picture,0,0);
             if(container.firstChild!==viewport)container.replaceChildren(viewport);
-            clearTimeout(expiry);
+            clearTimeout(expiry);frameUntil=performance.now()+2000;
             expiry=setTimeout(()=>clear("Screen paused."),2000);
           }
         }finally{picture.close();}
@@ -223,10 +227,22 @@ function live(container,name,read,retireFocus){
     }catch(error){
       if(session.signal.aborted)return;
       clear("Screen unavailable.");
-      if(error.status>=400&&error.status<500)return;
+      if(error.status>=400&&error.status<500)denied=true;
+    }finally{
+      reading=false;
+      if(!session.signal.aborted&&!document.hidden&&!denied)
+        timer=setTimeout(refresh,Math.max(0,200-(performance.now()-start)));
     }
-    timer=setTimeout(refresh,Math.max(0,200-(performance.now()-start)));
   }
+  function visibility(){
+    clearTimeout(timer);
+    if(!document.hidden){
+      // Visibility can return before a throttled expiry timer runs.
+      if(frameUntil&&performance.now()>=frameUntil)clear("Screen paused.");
+      refresh();
+    }
+  }
+  document.addEventListener("visibilitychange",visibility,{signal:session.signal});
   clear("Waiting for "+name+"’s screen…");
   refresh();
   return ()=>{session.abort();clearTimeout(timer);clearTimeout(expiry);canvas.width=0;};

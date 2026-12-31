@@ -33,10 +33,11 @@ class WindowChecks:
         return ai.choose(db, self.agent.actor, route=ROUTE, objective="build",
                          input_bound=1000, now=now)
 
-    def expected(self, db, payer, now):
+    def expected(self, db, payer, now, *, paid_peers=False):
+        peer = " AND peer_reply=1" if paid_peers else ""
         return tuple(db.execute(f"""SELECT {ai._dispatches(db)},coalesce(sum(coalesce(cost,reserve)),0),
             count(*) FILTER (WHERE state='unknown' AND reserve>0) FROM agent_model_runs
-            WHERE payer=? AND (max(started,coalesce(ended,started))>? OR state='unknown')""",
+            WHERE payer=? AND (max(started,coalesce(ended,started))>? OR state='unknown'){peer}""",
             (payer, now-86400)).fetchone())
 
     def expiry(self, db, payer, now, calls):
@@ -179,6 +180,51 @@ class WindowChecks:
         recent_new=self.read()
         self.assertEqual(recent_new[0],recent_old[0])
         self.assertLessEqual(recent_new[1],recent_old[1]+40)
+
+    def test_settled_only_payer_windows_remain_bounded_after_analyze(self):
+        with self.agent.store(write=True) as db:
+            self.archive(db,12000)
+            db.execute("UPDATE agent_model_runs SET peer_reply=1 WHERE request_id GLOB 'older-*[02468]'")
+
+        def check(*, sparse):
+            with Agent(self.agent.path).store() as db:
+                db.execute("PRAGMA query_only=ON")
+                before = db.total_changes
+                for payer in ("self", "retired", "absent"):
+                    for peer in (False, True):
+                        with self.subTest(payer=payer, peer=peer, sparse=sparse):
+                            actual, work = self.sample(db, lambda: tuple(ai._window(db,payer,NOW,paid_peers=peer)))
+                            fallback, dense_work = self.sample(db, lambda:
+                                tuple(ai._window(db,payer,NOW,indexed=False,paid_peers=peer)))
+                            self.assertEqual(actual, self.expected(db,payer,NOW,paid_peers=peer))
+                            self.assertEqual(actual, fallback)
+                            self.assertLessEqual(work, 40 if sparse else dense_work+40)
+                self.assertEqual(db.total_changes, before)
+
+        # The original OR planner can scan the complete analyzed payer when
+        # all archived receipts have settled, even on a fresh indexed store.
+        check(sparse=True)
+        with self.agent.store(write=True) as db:
+            db.execute("ANALYZE")
+        check(sparse=True)
+
+        # Preserve every original receipt rule, including a zero-reserve
+        # unresolved cross-actor receipt and paid-peer accounting.
+        with self.agent.store(write=True) as db:
+            self.mixed(db)
+            db.execute("""INSERT INTO agent_model_runs(actor,request_id,payer,started,ended,state,
+                       reserve,cost,dispatches,peer_reply)
+                       VALUES('other-actor','zero-unresolved','self',?,NULL,'unknown',0,NULL,2,1)""",
+                       (BOUNDARY-10,))
+            db.execute("""UPDATE agent_model_runs SET peer_reply=1
+                       WHERE request_id IN ('old-unresolved','recent-null-state','late','other-payer')""")
+            db.execute("ANALYZE")
+        check(sparse=True)
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE agent_model_runs SET started=?, ended=? WHERE request_id GLOB 'older-*'",
+                       (NOW-100,NOW-99))
+            db.execute("ANALYZE")
+        check(sparse=False)
 
     def test_late_reconciled_real_receipt_keeps_exact_standing_window(self):
         with patch.object(agent_models,"complete",side_effect=TimeoutError("Synthetic local interruption")) as attempt:

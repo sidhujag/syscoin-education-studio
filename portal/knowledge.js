@@ -234,13 +234,17 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(kind!=="contested"||item.status==="contested")return false;
     // The result and its details may disappear, but an intentional move to
     // a surviving control (such as Close) must still belong to the reader.
-    const focused=document.activeElement;
+    const focused=document.activeElement,selected=key===item.key;
     const losesFocus=b?.closest(".kb-entry")?.contains(focused)||
-      activeRow?.inline.contains(focused)||(key&&(focused===back||detail.contains(focused)))||
+      activeRow?.inline.contains(focused)||(selected&&(focused===back||detail.contains(focused)))||
       (!b&&(list.contains(focused)||[first,more,issues].includes(focused)));
     resetInline();
-    if(key)resetDetail();
-    present(b,null);target=null;
+    // An alternate result can be reviewed beside an existing selected
+    // reference. Its resolution retires only that exact reader, not the
+    // different selection (which may still be opening).
+    if(selected)resetDetail();
+    present(b,null);
+    if(!key||selected)target=null;
     status.textContent=total?"This entry is no longer disputed.":"No disputed entries.";
     if(!b){
       // Returning from a task may re-read the reference after it has left

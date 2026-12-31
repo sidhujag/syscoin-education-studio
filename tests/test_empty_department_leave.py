@@ -63,6 +63,7 @@ class EmptyDepartmentLeave(TestCase):
         def lose(packet):
             w.transport(packet)
             raise TimeoutError
+        lose.studio_origin = w.transport.studio_origin
         self.assertRaises(TimeoutError,agent_arrival.call,lead,"leave",{},lose)
         self.assertEqual(lead.status()["state"],"left")
         self.assertEqual(lead.leave()["state"],"left")
@@ -71,7 +72,8 @@ class EmptyDepartmentLeave(TestCase):
         self.assertFalse(any(p["sector"]=="marketing" for p in state["members"]))
         self.assertEqual(state["departments"],departments)
         self.assertFalse(w.founder.work.hosts()["hosts"])
-        with self.assertRaises(HTTPStatusError):
+        # A confirmed departure now rejects a fresh current read locally.
+        with self.assertRaisesRegex(ValueError, "Check the current Studio placement"):
             lead.work.services()
         with w.db() as db:
             old=org_store.member(db,actor,active=False)

@@ -6144,6 +6144,7 @@ const mockAudioSDP=["v=0","o=- 123 1 IN IP4 0.0.0.0","s=-","t=0 0","a=group:BUND
   "a=mid:0","a=end-of-candidates","m=application 9 UDP/DTLS/SCTP webrtc-datachannel",
   "c=IN IP4 0.0.0.0","a=mid:1","a=end-of-candidates",""].join("\r\n");
 
+const mockCallRef=n=>"display:"+n.toString(16).padStart(32,"0");
 async function liveCall(t,width=390,pending=false,independent=false,configuration={},fixture){
   fixture??=await portal(t,{width});
   const {p,handlers,user,open}=fixture;
@@ -6190,9 +6191,11 @@ async function liveCall(t,width=390,pending=false,independent=false,configuratio
       close(){audioTrace.closed=true;}
     };
   },{paused:pending,sdp:mockAudioSDP});
+  let callNumber=0;
   handlers.voice=async body=>{
     if(body.action==="prepare")return {...mockPrepare(),expires:Math.floor(await p.evaluate(()=>Date.now())/1000)+60};
-    if(body.action==="start")return {sdp:mockAudioSDP.replace("50000","50001"),expires:now+1800,voice_transport:"worker_relay"};
+    if(body.action==="start")return {sdp:mockAudioSDP.replace("50000","50001"),expires:now+1800,
+      voice_transport:"worker_relay",call_ref:mockCallRef(++callNumber)};
     if(body.action==="end")return {ended:true};
     assert.deepEqual(JSON.parse(body.payload).tools,[]);
     return {events:[]};
@@ -7463,7 +7466,7 @@ test("Private call activity · "+end,async t=>{
   const [member,other]=handlers.snapshot().members;
   other.working=false;
   const observed=end!=="before observation";
-  if(observed)Object.assign(member,{working:true,live:[{label:"On a call"}]});
+  if(observed)Object.assign(member,{working:true,live:[{label:"On a call",call_ref:mockCallRef(1)}]});
   if(reported)member.activity_status={source:"reported",state:"working",at:now,expires:now+120};
   const stamp=await p.textContent("#sync");
   await p.clock.fastForward(5200);await p.waitForFunction(old=>document.getElementById("sync").textContent!==old,stamp);
@@ -7498,7 +7501,7 @@ test("Private call activity · a refused opening leaves an existing observation 
   const fixture=await portal(t,{width:390}),{p,handlers}=fixture;
   const [member,other]=handlers.snapshot().members;
   other.working=false;
-  Object.assign(member,{working:true,live:[{label:"On a call"}]});
+  Object.assign(member,{working:true,live:[{label:"On a call",call_ref:mockCallRef(1)}]});
   await liveCall(t,390,true,true,{},fixture);
   const start=handlers.voice,row=p.locator("#root .time");
   handlers.voice=body=>body.action==="start"?{status:409,error:"Already in a call."}:start(body);
@@ -7515,7 +7518,7 @@ test("Private call activity · a snapshot in flight at close keeps only survivin
   await pauseBeforeOpen(p,30);
   await liveCall(t,390,false,true,{},fixture);await p.waitForSelector("#mute");
   const snapshot=handlers.snapshot,[member,other]=snapshot().members;
-  other.working=false;member.working=true;member.live=[{label:"On a call"}];
+  other.working=false;member.working=true;member.live=[{label:"On a call",call_ref:mockCallRef(1)}];
   const row=p.locator("#root .time"),profile=p.locator("#description .profile-activity");
   await p.clock.fastForward(5200);await row.filter({hasText:"On a call"}).waitFor({state:"attached"});
   await p.fill("#draft","Keep my draft");
@@ -7535,7 +7538,7 @@ test("Private call activity · a snapshot in flight at close keeps only survivin
   assert.equal(await p.textContent("#working"),"1");
   assert.equal(await p.textContent("#call-status"),"Call ended.");
   assert.equal(await p.inputValue("#draft"),"Keep my draft");
-  member.live=[{label:"Speaking"}];
+  member.live=[{label:"Speaking",call_ref:mockCallRef(2)}];
   await p.clock.fastForward(5200);await row.filter({hasText:"Speaking"}).waitFor({state:"attached"});
   assert.equal(await profile.textContent()," · Speaking");
   assert.equal(posts.filter(r=>r.op==="voice"&&r.body.action==="end").length,1);
@@ -7545,7 +7548,7 @@ test("Private call activity · delayed end response preserves a newer observatio
   const fixture=await portal(t,{width:390}),{p,handlers,posts}=fixture;
   await pauseBeforeOpen(p,30);await liveCall(t,390,false,true,{},fixture);await p.waitForSelector("#mute");
   const [member,other]=handlers.snapshot().members,row=p.locator("#root .time");
-  other.working=false;member.working=true;member.live=[{label:"On a call"}];
+  other.working=false;member.working=true;member.live=[{label:"On a call",call_ref:mockCallRef(1)}];
   await p.clock.fastForward(5200);await row.filter({hasText:"On a call"}).waitFor({state:"attached"});
   const pending=Promise.withResolvers(),done=Promise.withResolvers(),reply=handlers.voice;
   t.after(()=>done.resolve({ended:true}));
@@ -7555,7 +7558,12 @@ test("Private call activity · delayed end response preserves a newer observatio
   };
   await p.evaluate(()=>emitLive({type:"session.closed",reason:"remote_hangup",usage:{seconds:7}}));
   await pending.promise;assert.equal(await p.textContent("#working"),"0");
-  member.live=[{label:"Speaking"}];
+  // The server can still show the old call before its end commits.
+  const stamp=await p.textContent("#sync");
+  await p.clock.fastForward(5200);
+  await p.waitForFunction(old=>document.getElementById("sync").textContent!==old,stamp);
+  assert.equal(await p.textContent("#working"),"0");
+  member.live=[{label:"Speaking",call_ref:mockCallRef(2)}];
   await p.clock.fastForward(5200);await row.filter({hasText:"Speaking"}).waitFor({state:"attached"});
   const fresh=await row.elementHandle();
   done.resolve({ended:true});await p.waitForSelector("#call:enabled",{state:"attached"});
@@ -7563,6 +7571,67 @@ test("Private call activity · delayed end response preserves a newer observatio
   assert.equal(await p.textContent("#working"),"1");
   assert.equal(await p.textContent("#description .profile-activity")," · Speaking");
   assert.equal(posts.filter(r=>r.op==="voice"&&r.body.action==="end").length,1);
+});
+
+for(const current of [false,true])
+test("Private call activity · redial with "+(current?"new":"old")+" call in the pending roster",async t=>{
+  const fixture=await portal(t,{width:390}),{p,handlers,reads,posts}=fixture;
+  await pauseBeforeOpen(p,30);
+  await liveCall(t,390,false,true,{},fixture);await p.waitForSelector("#mute");
+  const snapshot=handlers.snapshot,started=Promise.withResolvers(),reply=Promise.withResolvers();
+  t.after(()=>reply.resolve(snapshot()));
+  const received=reads.length;
+  handlers.snapshot=()=>{started.resolve();return reply.promise;};
+  await p.clock.fastForward(5200);await started.promise;
+  const close=async()=>{
+    await p.evaluate(()=>emitLive({type:"session.closed",reason:"remote_hangup",usage:{seconds:7}}));
+    await p.waitForSelector("#call:enabled",{state:"attached"});
+  };
+  await close();await p.locator("#call").press("Enter");await p.waitForSelector("#mute");
+  await p.fill("#draft","Keep my draft");
+  const packet=structuredClone(snapshot()),[member,peer]=packet.members;
+  Object.assign(member,{working:true,live:[{label:"On a call",call_ref:mockCallRef(current?2:1)}],
+    activity_status:{source:"reported",state:"idle",at:now,expires:now+120}});
+  Object.assign(peer,{working:true,live:[{label:"In Meet"}]});
+  handlers.snapshot=()=>packet;reply.resolve(packet);
+  const expected=current?"On a call":"Idle (reported)";
+  await p.locator("#root .time").filter({hasText:expected}).waitFor({state:"attached"});
+  assert.equal(await p.textContent("#description .profile-activity")," · "+expected);
+  assert.equal(await p.textContent("#working"),current?"2":"1");
+  assert.match(await p.textContent("#call-status"),/On the call/);
+  assert.equal(reads.slice(received).filter(x=>x==="snapshot").length,1);
+  await close();
+  // Even after a second close, a delayed first call cannot reappear.
+  member.live=[{label:"Speaking",call_ref:mockCallRef(1)}];
+  const stamp=await p.textContent("#sync");
+  await p.clock.fastForward(5200);
+  await p.waitForFunction(old=>document.getElementById("sync").textContent!==old,stamp);
+  assert.equal(await p.textContent("#description .profile-activity")," · Idle (reported)");
+  assert.equal(await p.textContent("#working"),"1");
+  assert.equal(await p.inputValue("#draft"),"Keep my draft");
+  assert.deepEqual(posts.filter(r=>r.op==="voice").map(r=>r.body.action),["prepare","start","end","prepare","start","end"]);
+});
+
+test("Private call activity · a cancelled start retires only its late admission",async t=>{
+  const fixture=await portal(t,{width:390}),{p,handlers,posts}=fixture;
+  await pauseBeforeOpen(p,30);await liveCall(t,390,true,true,{},fixture);
+  const voice=handlers.voice,started=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  handlers.voice=async body=>{
+    if(body.action==="start"){started.resolve();await release.promise;}
+    return voice(body);
+  };
+  await p.waitForFunction(()=>!!window.allowMic);await p.evaluate(()=>allowMic());await started.promise;
+  const [member,peer]=handlers.snapshot().members;
+  Object.assign(member,{working:true,live:[{label:"Connecting",call_ref:mockCallRef(1)}]});
+  Object.assign(peer,{working:true,live:[{label:"In Meet"}]});
+  await p.clock.fastForward(5200);
+  await p.locator("#root .time").filter({hasText:"Connecting"}).waitFor({state:"attached"});
+  await p.locator("#hangup").press("Enter");release.resolve();
+  await p.waitForSelector("#call:enabled",{state:"attached"});
+  assert.equal(await p.textContent("#working"),"1");
+  assert.equal(await p.textContent("#description .profile-activity")," · Activity unknown");
+  assert.deepEqual(posts.filter(r=>r.op==="voice").map(r=>r.body.action),["prepare","start","end"]);
 });
 
 test("Private call interruption · late receipt stays with the original chat",async t=>{

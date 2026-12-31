@@ -62,7 +62,7 @@ def snapshot(swarm, now=None, *, owner=False):
                 elif apps.native:
                     from . import org_apps
                     app_revision = org_apps.owner_preferences_stamp(db)
-            signals = cloud_presence.read(db,now)
+            signals = cloud_presence.read(db,now,namespace=swarm.db_path.record_namespace)
             reports = cloud_presence.reported(db,now)
             for person in members:
                 if person["id"] in tasks:

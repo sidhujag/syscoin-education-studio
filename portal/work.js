@@ -96,7 +96,7 @@ function workStatus(item){
 }
 
 // Only open details awaiting their current storyboard read can carry a choice.
-const pendingStoryboardSelections=new WeakMap();
+const pendingStoryboardSelections=new WeakMap(),decisionSources=new WeakMap();
 function brief(item,load,memberName,storyboard,ask,available,selection){
   const detail=node("details","trace"),body=node("div");
   detail.append(node("summary","","Details · "+item.category+" #"+item.id),body);
@@ -216,9 +216,13 @@ function focusedWorkPager(){
   const active=document.activeElement;
   return active===$("project-back")||active===$("show-more")?active:null;
 }
+function focusedWorkAttention(){
+  const active=document.activeElement;
+  return active===$("work-attention-open")&&!$("work-attention").hidden?active:null;
+}
 function watchWorkReader(){
   return initiativeReader??=watchReaderScroll({events:document,scrollEvents:window,
-    focused:()=>focusedInitiativeAction()||focusedStoryboardChoice()||focusedInitiativeTitle()||focusedInitiativeSummary()||focusedDecisionSummary()||focusedWorkPager(),
+    focused:()=>focusedInitiativeAction()||focusedStoryboardChoice()||focusedInitiativeTitle()||focusedInitiativeSummary()||focusedDecisionSummary()||focusedWorkPager()||focusedWorkAttention(),
     position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
 }
 // A passive read can retire either page control. Capture its ownership
@@ -231,6 +235,22 @@ export function captureWorkPager(){
     if(!pager.hidden||![pager,document.body].includes(document.activeElement))return;
     const title=$("initiatives-title");title.tabIndex=-1;
     focusWorkRead(title,reveal);
+  };
+}
+
+// The direct question launcher retires when the accepted count reaches
+// zero. This is independent of an Inbox dialog's own return visit.
+export function captureWorkAttention(){
+  const control=focusedWorkAttention();
+  if(!control)return;
+  const reveal=visibleWorkRead(control)&&watchWorkReader().snapshot()!==control;
+  return ()=>{
+    if(!$("work-attention").hidden||![control,document.body].includes(document.activeElement))return;
+    const inbox=$("open-inbox"),heading=$("work-tools-heading");
+    const target=!inbox.hidden&&!inbox.disabled&&inbox.getClientRects().length?inbox:heading;
+    if(!target.getClientRects().length)return;
+    if(target===heading)heading.tabIndex=-1;
+    focusWorkRead(target,reveal);
   };
 }
 
@@ -252,6 +272,7 @@ function initiative(item,{memberName,elapsed,ask,available,details,decide,storyb
     const answer=node("button","primary","Answer");
     if(decisionMark)answer.ariaLabel=line("Answer",title,memberName(item.lead_id));
     identifyAction(answer,"answer",item.lead_id,item.revision,item.work_id,item.work_version,item.route);
+    decisionSources.set(card,JSON.stringify(item));
     answer.onclick=()=>decide(item);
     buttons.append(answer);
     card.append(buttons);
@@ -369,7 +390,28 @@ export function drawWork(items,actions,previous=expandedWork()){
     for(const child of [...root.children])if(child!==anchor)child.remove();
     const at=cards.indexOf(anchor);
     cards.forEach((card,i)=>{if(card!==anchor)root.insertBefore(card,i<at?anchor:null);});
-  }else root.replaceChildren(...(cards.length?cards:[node("p","empty","Team initiatives will appear here.")]));
+  }else{
+    const old=[...root.children];
+    let retained=false;
+    // Preserve a held Answer on the exact current decision when only a
+    // sibling changes. Its displayed identity and full source must agree.
+    for(const [i,card] of cards.entries()){
+      const key=decisionSources.get(card),previous=old[i];
+      if(!key||decisionSources.get(previous)!==key)continue;
+      // The waiting clock is refreshed separately from the card identity.
+      const clock=card.querySelector("[data-wait]"),label=clock.textContent;
+      clock.textContent=previous.querySelector("[data-wait]").textContent;
+      if(previous.isEqualNode(card)){cards[i]=previous;retained=true;}
+      else clock.textContent=label;
+    }
+    if(retained){
+      for(const [i,card] of cards.entries()){
+        if(old[i]===card)continue;
+        if(old[i])old[i].replaceWith(card);else root.append(card);
+      }
+      while(root.children.length>cards.length)root.lastElementChild.remove();
+    }else root.replaceChildren(...(cards.length?cards:[node("p","empty","Team initiatives will appear here.")]));
+  }
   if(prior&&(document.activeElement===document.body||document.activeElement===active)){
     const matches=cards.filter(item=>item.dataset.key===prior.dataset.key),card=matches[0];
     const equivalent=action&&uniquePrior&&matches.length===1?[...card.querySelectorAll(":scope > .buttons > button")]

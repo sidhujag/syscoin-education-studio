@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft,guardChatActions} from "./chat.js";
-import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,memberMatcher,memberSearchText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace,selectedChildRange} from "./ui.js";
+import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,recipientLines,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,memberMatcher,memberDiscoveryText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace,selectedChildRange} from "./ui.js";
 
 const paths={
   mention:"M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8",
@@ -770,7 +770,17 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // The drawer's Back button survives changes to the displayed profile.
     let mine=face(overview.name,overview.id,overview.portrait);
     if(editable){
-      const edit=button("portrait-self","",()=>portraits.open(overview.id));
+      const edit=button("portrait-self","",()=>{
+        const id=overview.id,visit=epoch,fromMain=main,fromDetail=detail;
+        portraits.open(id,{opener:edit,restore(){
+          // A modal owns focus outside the sidebar when rotation hides it.
+          // Only the same current editable directory visit may reopen it.
+          if(!isCurrent(visit)||overview?.id!==id||main!==fromMain||detail!==fromDetail||
+             !edit.isConnected||typeof overview.portrait!=="string")return;
+          if(compact.matches&&sidebar.hidden){menu=true;layout();}
+          focusNavigation(edit);
+        }});
+      });
       edit.title=edit.ariaLabel="Change your portrait";
       edit.append(mine);
       mine=edit;
@@ -784,8 +794,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
   }
   function directory(){
-    const term=input.value.trim(),q=memberSearchText(term),match=(...texts)=>memberSearchText(texts.join(" ")).includes(q);
-    const channels=overview.channels.filter(g=>match(g.title)),members=overview.members.filter(memberMatcher(term));
+    const term=trimUnicodeWhitespace(input.value),fold=value=>trimUnicodeWhitespace(memberDiscoveryText(value)).replace(/\p{White_Space}+/gu," ");
+    const q=fold(term),match=(...texts)=>fold(texts.join(" ")).includes(q);
+    const channels=overview.channels.filter(g=>match(g.title)),members=overview.members.filter(memberMatcher(term,{unicodeWhitespace:true}));
     const tasks=q?(overview.tasks||[]).filter(t=>match(t.title,t.state,taskState(t.state))):[];
     // A filtered-out namesake can affect a visible label. Include names of
     // workers on matching tasks even when those members are themselves hidden.
@@ -917,7 +928,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       return;
     }
     this.version=signature;
-    const content=node("div","ph-content"),append=(rows,empty)=>{
+    let content=node("div","ph-content");
+    const append=(rows,empty)=>{
       if(rows.length)content.append(...rows);
       else content.append(node("p","ph-empty",empty));
     };
@@ -1039,9 +1051,19 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       restoreHeading();watchInfoReaders();
       return;
     }
-    const anchors=captureTaskAnchor(previousContent,focusedRow&&(type==="task"&&activeBefore.matches(".ph-member")||
-      type==="person"&&activeBefore.matches(".ph-task"))?activeBefore:null,[...content.children],offset,revealRow);
-    el.replaceChildren(head,content);
+    const rows=[...content.children],same=type==="people"&&focusedRow&&activeBefore.parentElement===previousContent&&activeBefore.matches("button.ph-member")&&
+      [...previousContent.children].filter(row=>row.dataset.anchor===focusedRow).length===1&&
+      rows.filter(row=>row.dataset.anchor===focusedRow).length===1&&rows.find(row=>row.dataset.anchor===focusedRow)?.isEqualNode(activeBefore);
+    // Preserve the exact unchanged contact's native key/pointer activation.
+    // All other rows and the heading still come from the current roster.
+    const currentRows=same?rows.map(row=>row.dataset.anchor===focusedRow?activeBefore:row):rows;
+    const anchors=captureTaskAnchor(previousContent,focusedRow&&((type==="task"||type==="people")&&activeBefore.matches(".ph-member")||
+      type==="person"&&activeBefore.matches(".ph-task"))?activeBefore:null,currentRows,offset,revealRow);
+    if(same){
+      el.firstElementChild.replaceWith(head);
+      updateRows(previousContent,currentRows);
+      content=previousContent;
+    }else el.replaceChildren(head,content);
     if(nextPager)el.append(nextPager);
     content.scrollTop=offset||0;
     restoreTaskAnchor(content,anchors);
@@ -1447,15 +1469,15 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
     function readError(unavailable,...content){
       const interrupted=position,reveal=followPendingFeed(feed);
-      const pager=unavailable&&drawn.get("older")?.row;
-      const owned=pager&&document.activeElement===pager&&el.getClientRects().length;
+      const active=document.activeElement;
+      const owned=unavailable&&active!==feed&&feed.contains(active)&&el.getClientRects().length;
       if(unavailable)reset();
       note.replaceChildren(...content);
       interrupted?.reveal(note);
-      // A refused earlier page retires its actual pager. Keep that keyboard
-      // stop in the empty named message reader, without revealing a new
-      // position or taking focus from a later workspace choice.
-      if(owned&&!pager.isConnected&&[pager,document.body].includes(document.activeElement))
+      // A terminal read retires the current message actions, including
+      // the Earlier pager. Keep that exact keyboard stop in the empty
+      // named reader, without taking focus from a later workspace choice.
+      if(owned&&!active.isConnected&&[active,document.body].includes(document.activeElement))
         focusNavigation(feed,false);
       if(reveal&&document.activeElement===feed)fitPendingFeed();
     }
@@ -1658,7 +1680,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const [previous,row]=note.children;
       const heading=compact.matches?"Who can see this":"Channel members changed.";
       const same=typeof text==="string"?previous?.textContent===text:
-        previous?.contains(reviewList)&&reviewList.isEqualNode(text);
+        previous?.contains(reviewList)&&reviewList.childElementCount===text.length&&
+        text.every((label,i)=>reviewList.children[i].textContent===recipientLines([label]));
       if(same&&row?.childElementCount===actions.length&&
          actions.every((el,i)=>sameAction(row.children[i],el))){
         if(typeof text!=="string"&&message.firstChild.data!==heading)message.firstChild.data=heading;
@@ -1668,7 +1691,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       place=layout=null;
       if(typeof text==="string")message.textContent=text;
       else{
-        reviewList.replaceChildren(...text.childNodes);
+        reviewList.replaceChildren(...recipientList(text).childNodes);
         message.replaceChildren(heading,reviewList);
       }
       const buttons=node("div","ph-options");
@@ -1924,7 +1947,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         approve.onmousedown=e=>{if(e.button===0&&document.activeElement===draft)e.preventDefault();};
         // Keep a disclosed list open through edits, new posts and rotation.
         // Checking a different membership revision clears the notice in reset.
-        const show=()=>promptAction(recipientList(names),approve);
+        const show=()=>promptAction(names,approve);
         if(compact.matches&&!note.contains(reviewList)){
           const review=action("Review",()=>{
             if(panel.room!==group)return;

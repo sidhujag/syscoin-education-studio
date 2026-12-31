@@ -302,7 +302,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       const group=row.thread.startsWith("group:")?channelTitle(row.title,row.thread.slice(6),"",groups.get(row.thread.slice(6))):
         row.title||"channel #"+row.thread.slice(6);
       const decision=row.kind==="decision"?line(decisionLabel(row.title),decisionMarks.get(row.thread)):null;
-      readingMarks.set(button,JSON.stringify([row.thread,row.id,row.sender,name(row.sender),row.kind,decision||group,row.count]));
+      readingMarks.set(button,JSON.stringify([row.thread,row.id,row.sender,name(row.sender),row.kind,row.title,decision||group,row.count]));
       copy.append(setMemberName(node("strong"),name(row.sender)),node("small","",
         row.kind==="decision"?decision:
           row.kind==="dm"?"Direct message":(row.kind==="mention"?"Mentioned you in ":"Replied in ")+group));
@@ -312,21 +312,30 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       return button;
     });
     const owned=focused&&document.activeElement===prior;
-    list.replaceChildren(...(rows.length?rows:[node("p","empty",offpage?"No unread conversations in this list.":"You’re caught up.")]));
+    const next=rows.length?rows:[node("p","empty",offpage?"No unread conversations in this list.":"You’re caught up.")];
+    // A held Inbox action belongs to its exact head. Keep unchanged rows
+    // attached while another conversation changes; a new head or decision
+    // revision still retires the old button and requires a fresh press.
+    for(const [i,row] of next.entries()){
+      const old=list.children[i];
+      if(old&&readingMarks.get(old)===readingMarks.get(row)&&old.isEqualNode(row))next[i]=old;
+      else if(old)old.replaceWith(row);else list.append(row);
+    }
+    while(list.children.length>next.length)list.lastElementChild.remove();
     if(dialog.open){
       list.scrollTop=scroll;dialog.scrollTop=outer;
     }
-    if(owned&&document.activeElement===document.body){
-      const equivalent=rows.find(b=>b.dataset.thread===focused&&b.dataset.decisionIdentity===decision);
-      const target=equivalent||$("inbox-close");
-      target.focus({preventScroll:true});
+    if(owned&&(document.activeElement===prior||document.activeElement===document.body)){
+      const equivalent=rows.includes(prior)?prior:rows.find(b=>b.dataset.thread===focused&&b.dataset.decisionIdentity===decision);
+      const target=equivalent||$("inbox-close"),refocus=document.activeElement!==target;
+      if(refocus)target.focus({preventScroll:true});
       if(document.activeElement===target){
         if(wasVisible||partlyVisible&&(target===$("inbox-close")||!elementPlacement(target)?.visible))reveal(target);
         else restoreReadingMarker(rows,markers);
       }
       // A passive replacement of the same row does not end its reader motion.
       // A real later focus change does.
-      if(moved&&target===equivalent&&document.activeElement===target){
+      if(moved&&target===equivalent&&refocus&&document.activeElement===target){
         rowMotion.add(target);
         target.addEventListener("blur",()=>rowMotion.delete(target),{once:true});
       }

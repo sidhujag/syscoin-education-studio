@@ -137,6 +137,39 @@ class Queue(TestCase):
                 self.assertTrue(cpu.owner(db,NOW+2,deployment="fixture")["actors"])
             self.assertTrue(any(len(c.args)==1 for c in roster.call_args_list))
 
+    def test_signed_status_with_other_worker_and_old_receipt(self):
+        from studio import org_peer_access
+        self.grant()
+        with self.write() as db:
+            other=Applicant(db,NOW,"spanish-glossary")
+            authorize(db,NOW,actor=other.actor,operation="other-permission")
+            own={self.member.actor,"protocol","engineering","coordinator"}
+            theirs={other.actor,"community-spanish","community","coordinator"}
+            def status(now):
+                expected=cpu._status(cpu._View(db,now,"fixture"),self.member.actor)
+                packet=self.member.sign(action="status")
+                with patch.object(org_peer_access,"_roster_projection",wraps=org_peer_access._roster_projection) as reads:
+                    reply=org_arrivals.exchange(db,now,packet,handler=True,deployment="fixture")
+                result=wire._verify(self.member.workspace,b"reply",reply)["result"]
+                self.assertEqual(result,expected)
+                self.assertEqual(result["jobs"],[])
+                return [set(c.args[1]) if len(c.args)>1 else None for c in reads.call_args_list]
+
+            queued=other.submit(db,NOW,operation="other-job")
+            pending=status(NOW)
+            task=self.claim(db)
+            self.assertEqual(task["job"],queued["id"])
+            claimed=status(NOW)
+            self.assertTrue(self.start(db,task))
+            running=status(NOW)
+            self.assertTrue(cpu.finish(db,NOW+1,SLOT,1,task,"[10,4]"))
+            completed=status(NOW+2)
+            for state,reads,needed in (("running",running,own),("completed",completed,own),
+                                       ("queued",pending,own|theirs),("claimed",claimed,own|theirs)):
+                with self.subTest(state=state):
+                    self.assertNotIn(None,reads,"A single unsettled job opened every unrelated member")
+                    self.assertEqual(set().union(*reads),needed)
+
     def test_empty_claim_skips_roster_but_still_expires_other_jobs(self):
         with self.write() as db:
             with patch.object(cpu,"_View",wraps=cpu._View) as view, measure_reads() as work:

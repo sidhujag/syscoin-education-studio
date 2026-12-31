@@ -16,13 +16,24 @@ function videoSection(sdp,answer=false,avatar=false,sharing=true){
   return attributes.some(a=>payloads.includes(a.match(/^a=rtpmap:(\d+)\s+H264\/90000$/i)?.[1]));
 }
 
+// A short call notice can be an independent scrollport. Keep its live
+// status semantics and add a keyboard stop only when it actually scrolls.
+function fitCallStatusReader(label){
+  const overflow=label.clientHeight>0&&label.scrollHeight>label.clientHeight&&
+    /^(auto|scroll)$/.test(getComputedStyle(label).overflowY);
+  const next=overflow?0:-1;
+  if(label.tabIndex!==next)label.tabIndex=next;
+}
+
 // WebRTC carries the caller’s sound and optional camera/screen. A worker can return a
 // separate view over the authorized call. A device request may outlive this dialog.
 export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=()=>null) {
   let member, active, inMeet=false;
   const finishing=new Map();
   const caller=$("call"),bar=$("call-bar"),hangup=$("hangup"),label=$("call-status");
-  const status=value=>text("call-status",value);
+  const status=value=>{text("call-status",value);fitCallStatusReader(label);};
+  const statusSize=new ResizeObserver(()=>fitCallStatusReader(label));
+  statusSize.observe(label);statusSize.observe(bar);
   const focus=target=>target.focus({preventScroll:true});
   // A short chat closes its tools before dispatching the call action.
   // Resolve the visible launcher again after a rotation or a late receipt.

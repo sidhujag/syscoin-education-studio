@@ -226,15 +226,16 @@ export function rememberPosition(box,{requireAnchor=false}={}){
   const active=!requireAnchor&&focusedPostControl(box);
   const focus=active&&elementPlacement(active);
   if(end&&!focus?.full)return ()=>{box.scrollTop=box.scrollHeight;};
-  const bounds=box.getBoundingClientRect(),scroll=box.scrollTop,anchors=new Map();
+  const bounds=box.getBoundingClientRect(),scroll=box.scrollTop,anchors=new Map(),clip=elementPlacement(box)?.clip;
+  const visibleTop=Math.max(bounds.top,clip?.top??bounds.top),visibleBottom=Math.min(bounds.bottom,clip?.bottom??bounds.bottom);
   // Membership markers have no message ID. Use the first readable post
   // still on the page after a poll, even if earlier rows rolled off.
   for(const row of box.children){
     const id=row.dataset.message||row.dataset.threadRoot;
     if(!id)continue;
     const rect=row.getBoundingClientRect();
-    if(rect.bottom<=bounds.top)continue;
-    if(rect.top>=bounds.bottom)break;
+    if(rect.bottom<=visibleTop)continue;
+    if(visibleBottom<=visibleTop||rect.top>=visibleBottom)break;
     anchors.set(id,rect.top-bounds.top);
   }
   return ()=>{

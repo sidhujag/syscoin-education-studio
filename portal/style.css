@@ -1307,16 +1307,16 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .learn-facts dd{margin:0;white-space:pre-wrap;max-width:68ch}
 /* Read each supplied fact or message in its own paragraph direction. */
 .learn-facts dd,.learn-message{unicode-bidi:plaintext}
-/* Saved Studies, decision progress and peer reports need reading space at
-   enlarged text sizes, not a fixed narrow label column. */
-:is(#experiments :is([data-study-id],.learn-progress),#peer-records>.learn-item){container:learning-facts/inline-size}
+/* Saved Studies, decision progress, peer reports and signed CPU receipts
+   need reading space at enlarged text sizes, not a fixed narrow label column. */
+:is(#experiments :is([data-study-id],.learn-progress),#peer-records>.learn-item,#peer-inspection){container:learning-facts/inline-size}
 @media(min-width:521px){
-  :is(#experiments :is([data-study-id],.learn-progress),#peer-records>.learn-item)>.learn-facts{
+  :is(#experiments :is([data-study-id],.learn-progress),#peer-records>.learn-item,#peer-inspection)>.learn-facts{
     grid-template-columns:minmax(max(7rem,6.5em),20%) minmax(0,1fr)
   }
   @container learning-facts (max-width:20em){
-    :is(#experiments :is([data-study-id],.learn-progress),#peer-records>.learn-item)>.learn-facts{display:block}
-    :is(#experiments :is([data-study-id],.learn-progress),#peer-records>.learn-item)>.learn-facts dt{margin-top:9px}
+    :is(#experiments :is([data-study-id],.learn-progress),#peer-records>.learn-item,#peer-inspection)>.learn-facts{display:block}
+    :is(#experiments :is([data-study-id],.learn-progress),#peer-records>.learn-item,#peer-inspection)>.learn-facts dt{margin-top:9px}
   }
 }
 .learn fieldset{border:0;padding:0;margin:12px 0 0;max-width:42rem;display:grid;gap:14px}

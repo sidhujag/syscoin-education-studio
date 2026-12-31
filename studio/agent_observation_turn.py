@@ -456,11 +456,13 @@ def _affordable_pages(db,agent,config,*,byte_limit=_MAX_BYTES):
     if saved and placement:
         scope_key=agent_store.encode(list(placement))
         considered=bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_attention_considered'").fetchone())
+        # Only unfinished goals can hold an unspent oversized page.
         oversized={row[0] for row in db.execute("""SELECT json_extract(l.config,'$.attention_page')
             FROM agent_goal_loops l JOIN goals g ON g.id=l.goal
             WHERE json_extract(l.config,'$.local_attention')=1
               AND json_extract(l.config,'$.standing')=?
               AND json_extract(l.config,'$.attention_scope')=?
+              AND g.state NOT IN ('completed','failed')
               AND g.state='help' AND g.step=0 AND g.reason=?""",
             (saved["generation"],scope_key,BUDGET_REASON))}
         # A model reservation is an unresolved exposure, even at zero

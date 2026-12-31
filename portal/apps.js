@@ -1950,7 +1950,7 @@ export function createApps(host){
       }
       const result=await catalog({cursor,query,filter:options.includes(filter)?filter:"all"});
       // The first catalog may finish while someone is already typing.
-      if(live(token)&&discovery&&query&&filter==="all"&&query===trimUnicodeWhitespace(v.query||"")&&v.filter===filter)
+      if(live(token)&&discovery&&query&&filter==="all"&&!appQueryError(v.query)&&query===trimUnicodeWhitespace(v.query||"")&&v.filter===filter)
         return find(query,filter,0);
       if(!query&&!result.items.length&&result.next==null&&!result.prompt){
         if(options.includes(filter))return {...result,prompt:{

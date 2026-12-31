@@ -15,7 +15,7 @@ const chooser=take(chooserBody,"      const raw=","      if(error)") + take(choo
 assert.ok(submit&&local&&shell.includes("const page=await panel.catalog({query});"));
 const project=Function("v",`${helper}\n${submit}\n${local}\nreturn {key:submitKey(),local:filterText()};`);
 const choose=Function("search",`${helper}\n${queryError}\nlet serial=0;${chooser}\nreturn {query,error,turn};`);
-const make=Function("v","initialDiscovery","catalogHook",`${helper}\n${findKinds}\nconst options=["enabled","pinned","subscribed"],authorKinds=["method","tool","note"],token=1,calls=[];let discovery=initialDiscovery;const live=()=>true,findLabel=k=>k;
+const make=Function("v","initialDiscovery","catalogHook",`${helper}\n${queryError}\n${findKinds}\nconst options=["enabled","pinned","subscribed"],authorKinds=["method","tool","note"],token=1,calls=[];let discovery=initialDiscovery;const live=()=>true,findLabel=k=>k;
 const host={owner:true,api:async request=>{calls.push(request);return {items:[],next:null};}};
 const catalog=async request=>{calls.push({action:"catalog",...request});return catalogHook?catalogHook(()=>{discovery=true}):{items:[],next:null};};
 ${find}\n${browseRead}\nreturn {read,calls};`);
@@ -48,4 +48,9 @@ test("An older catalogue read cannot start discovery for a different exact FEFF 
  const same={kind:"directory",query:"\u0085Review",filter:"all"},again=Promise.withResolvers(),valid=make(same,false,async discovered=>{discovered();await again.promise;return {items:[],next:null};});
  const samePending=valid.read(0);same.query="Review";again.resolve();await samePending;
  assert.deepEqual(valid.calls,[{action:"catalog",cursor:0,query:"Review",filter:"all"},{action:"discover",query:"Review",cursor:0}]);
+ for(const raw of ["\x0bReview","Review\x0c"," ".repeat(160)+"Review"]){
+  const invalid={kind:"directory",query:"Review",filter:"all"},deferred=Promise.withResolvers(),wire=make(invalid,false,async discovered=>{discovered();await deferred.promise;return {items:[],next:null};});
+  const request=wire.read(0);invalid.query=raw;assert.notEqual(choose({value:raw}).error,"");deferred.resolve();await request;
+  assert.deepEqual(wire.calls,[{action:"catalog",cursor:0,query:"Review",filter:"all"}]);
+ }
 });

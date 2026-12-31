@@ -3843,6 +3843,48 @@ for(const width of [390,1180])test("Private response · returning from People ke
   assert.equal(await draft.inputValue(),"Separate chat draft");assert.deepEqual(writes,[]);
 });
 
+for(const [role,width] of [["owner",320],["owner",1180],["participant",390],["participant",1180]])
+test("Private response · rate limited retry preserves original "+role+" "+width,async t=>{
+ const {p,dm,card,history,channel,writes}=await mount(t,{role,width,height:720});
+ if(role==="participant"){
+   await p.locator('.ph-main [data-message="39"] .ap-card').waitFor();
+   signedPrivateCard(card,history);card.audience="#Infrastructure · 3 people";
+   channel.app_revision++;await p.clock.fastForward(6100);
+ }else{signedPrivateCard(card,history);await dm();}
+ const row=p.locator((role==="owner"?"#messages":".ph-main")+' [data-message="39"]');
+ const choose=button(row,"Choose build"),field=row.getByLabel("Build",{exact:true}),retry=button(row,"Retry same response");
+ const attempts=[],delivered=new Map();
+ await p.route("**/api/studio?op=apps",async route=>{
+   const body=route.request().postDataJSON();
+   if(body.action!=="respond")return route.fallback();
+   attempts.push(body);
+   if(attempts.length===2)return route.fulfill({status:429,json:{error:"Too many requests. Try again later."}});
+   if(!delivered.has(body.request_id))delivered.set(body.request_id,body);
+   if(attempts.length===1)return route.abort("failed");
+   return route.fulfill({json:{event:card.event,submitted:true}});
+ });
+ await choose.press("Enter");await field.selectOption({label:"B"});
+ await button(row,"Send privately").press("Enter");await retry.waitFor();
+ await retry.press("Enter");
+ await row.getByText(/Try again later/i).waitFor();
+ const kept=await retry.isVisible(),choiceDisabled=await choose.isDisabled();
+ const notice=await row.locator(".ap-card>[role=status]").innerText();
+ if(!kept){
+   // The previous response committed, but a throttled retry did not look
+   // it up. Old UI offers a new answer instead of this exact receipt.
+   await choose.press("Enter");await field.selectOption({label:"A"});
+   await button(row,"Send privately").press("Enter");await row.getByText("Sent privately.",{exact:true}).waitFor();
+ }else{
+   assert.ok(await retry.evaluate(el=>el===document.activeElement));
+   await retry.press("Enter");await row.getByText("Sent privately.",{exact:true}).waitFor();
+ }
+ console.log("RATE_LIMITED_PRIVATE_RECEIPT",JSON.stringify({role,width,kept,choiceDisabled,notice,attempts,delivered:[...delivered.keys()]}));
+ assert.ok(kept&&choiceDisabled);assert.match(notice,/Delivery unconfirmed.*Rate limited/i);
+ assert.equal(attempts.length,3);assert.deepEqual(attempts[0],attempts[1]);assert.deepEqual(attempts[0],attempts[2]);
+ assert.deepEqual(attempts[0].values,{build:"B"});assert.equal(delivered.size,1);
+ assert.equal(await field.count(),0);assert.deepEqual(writes,[]);
+});
+
 for(const [width,code,visit] of [[390,400,false],[390,400,true],[390,422,false],[1180,422,true]])
 test("Private response · refused retry keeps the answer for correction · "+code+(visit?" after People":"")+" at "+width,async t=>{
   const {p,card,history,channel,writes}=await mount(t,{role:"participant",width,height:width<600?720:760});

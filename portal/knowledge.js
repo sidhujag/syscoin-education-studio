@@ -120,7 +120,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const valid=()=>box.open&&allowed()&&session===thread();
   const isDocked=()=>box.parentElement===side;
   let peek,activeRow,total=0,disputes=0,anchor,disputeOrigin=null,returnVisible=false;
-  let sourceFocus,readerTransfer,authorContact,displayed;
+  let sourceFocus,readerTransfer,authorContact,displayed,failedReturn;
   function sourcePosition(){
     const link=document.activeElement;
     if(!valid()||!key||isDocked()||!detail.contains(link)||!link.matches(".kb-source a"))return null;
@@ -281,6 +281,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     list.querySelector("[aria-current]")?.removeAttribute("aria-current");
   }
   function reset(){
+    failedReturn?.();
     clearTimeout(timer);timer=null;read?.abort();read=null;resultFocus.cancel();
     resetDetail();list.replaceChildren();
     status.textContent="";more.hidden=first.hidden=counts.hidden=true;before="";target=null;anchor=undefined;cursors=[];
@@ -681,9 +682,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       status.addEventListener("blur",releasePaging,{signal:request.signal});
     }
     const ownsFocus=()=>pagingFocus&&oldKey===key&&document.activeElement===status;
-    // Refresh can restore a selected detail, but the temporarily visible
+    // A saved return or Refresh can restore a selected detail, but the temporarily visible
     // results browser may become a newer keyboard reader while it loads.
-    const refreshOwner=saved?.refresh&&!saved.abandoned?document.activeElement:null;
+    const refreshOwner=saved?.key&&!saved.abandoned?document.activeElement:null;
     let relocatingRefresh=false;
     // The same saved page survives Retry; its abandoned detail cannot be
     // restored by a later successful read after the reader moved elsewhere.
@@ -856,6 +857,32 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         const retry=button("Try again",()=>load(append,saved,retry,returnIssues));
         status.textContent="Couldn’t load results. ";status.append(retry);
         if(handoff)retry.focus({preventScroll:preservePosition});
+        // A settled failure still offers the same saved return. Direct Retry
+        // keeps it, but a newer reader must not revive the old selection.
+        if(refreshOwner&&!saved.abandoned){
+          let moving=false;
+          const transfer={target:document.activeElement,move:setup=>{
+            moving=true;
+            try{return setup();}
+            finally{
+              moving=false;
+              if(document.activeElement!==transfer.target)abandon();
+            }
+          }};
+          const stop=()=>{
+            document.removeEventListener("focusin",moved);
+            if(readerTransfer===transfer)readerTransfer=null;
+            if(failedReturn===stop)failedReturn=null;
+          };
+          const abandon=()=>{saved.abandoned=true;stop();};
+          const moved=event=>{
+            if(moving)return;
+            if(event.target===retry)transfer.target=retry;
+            else abandon();
+          };
+          failedReturn=stop;readerTransfer=transfer;
+          document.addEventListener("focusin",moved);
+        }
       }
     }finally{
       if(request===read){read=null;resultFocus.cancel();}

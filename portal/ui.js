@@ -1524,7 +1524,8 @@ export function answerWithSources(answer){
   let offset=0;
   // Same ASCII scheme-prefix boundary as the Shared Links reader. A URL
   // may directly follow a word in multilingual prose, but not another scheme.
-  for(const match of answer.matchAll(/(^|[^A-Za-z0-9_+.-])(https?:\/\/[^\s<>"\x60]+)/gi)){
+  // Include NEL, which Python treats as whitespace but JavaScript does not.
+  for(const match of answer.matchAll(/(^|[^A-Za-z0-9_+.-])(https?:\/\/[^\s\u0085<>"\x60]+)/gi)){
     // A matched <…> marks the exact destination. Only infer where bare prose ends.
     const explicit=match[1]==="<"&&answer[match.index+match[0].length]===">";
     const raw=explicit?match[2]:linkEnd(match[2]);

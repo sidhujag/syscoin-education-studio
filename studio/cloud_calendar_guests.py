@@ -2,7 +2,7 @@
 
 Claiming an invitation erases its address. Compare addresses already on a
 Calendar event to the retained workspace-specific tag, only during this read.
-Never create a mailbox or give a guest an email reply target.
+Never create or access an agent's mailbox.
 """
 from collections import Counter
 from hmac import digest
@@ -24,8 +24,9 @@ class Guests(dict):
         return self._tags.get(tag, normalized)
 
 
-def include(db, config, roster, *, owners=None, metadata=False):
-    """Overlay only current, unambiguous proofs. Keep legacy mailboxes unchanged."""
+def include(db, config, *, metadata=False):
+    """Only current, unambiguous proofs establish Calendar identity."""
+    roster={}
     if not config or not db.table_exists("org_email_invites"):
         return roster
     from . import cloud_email_invites, cloud_vault, org_email_invites
@@ -52,25 +53,11 @@ def include(db, config, roster, *, owners=None, metadata=False):
         _, lookup = org_email_invites._keys(db, key)
     except ValueError:
         return roster
-    # Count even ambiguous existing addresses so a third claimant cannot
-    # turn a duplicate into an apparently unique invitation.
-    if owners is None:
-        from . import cloud_calendar
-        owners = cloud_calendar._owners(db)
-    existing = {digest(lookup, address.encode(), "sha256"): actor
-                for address, actor in owners.items()}
     actors = Counter(row[0] for row in proofs)
     addresses = Counter(row[1] for row in proofs)
-    # Classify against the original roster, independent of the order in which
-    # conflicting rows are removed. Never choose between two different addresses.
-    confirmed = set(roster)
     tags = {}
     for actor, tag, reference, identity, public, proof in proofs:
-        ambiguous = actors[actor] != 1 or addresses[tag] != 1
-        if ambiguous or tag in existing or actor in confirmed:
-            if ambiguous or existing.get(tag) != actor:
-                roster.pop(existing.get(tag), None)
-                roster.pop(actor, None)
+        if actors[actor] != 1 or addresses[tag] != 1:
             continue
         # The opaque identity replaces the address in Meet's existing binding
         # and the reader's cached receipt. A new claim cannot inherit either.

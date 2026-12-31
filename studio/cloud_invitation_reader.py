@@ -3,11 +3,12 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import os
 import re
+from unicodedata import normalize
 import secrets
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from . import cloud_calendar, cloud_identity, org_invited, cloud_service_authority as authority, org_store
+from . import cloud_calendar, cloud_identity, cloud_service_authority as authority, org_store
 from . import cloud_calendar_tags as tags
 
 _CHANGE_WINDOW=3600
@@ -96,14 +97,19 @@ def _local(event,zone):
     return dict(time_zone=zone,local_start=start,local_end=end)
 
 
+def display_title(label, fallback="Google Meet"):
+    title=" ".join(normalize("NFKC",label).split()) if isinstance(label,str) else ""
+    if (not re.fullmatch(r"[\w '’:,?!()+–—-]{1,96}",title)
+            or re.search(r"\b[a-z]{3}-[a-z]{4}-[a-z]{3}\b",title,re.I)):
+        return fallback
+    return title
+
+
+
 def _roster(db,config=None,*,tag_actor=None):
-    # Bind both the current person and the verified provider account. Changing
-    # either invalidates an earlier observation, even if an address is reused.
-    roster={actor:(email,sha256(f"{actor}\n{mailbox}".encode()).hexdigest())
-            for actor,(email,mailbox) in org_invited.mailboxes(db).items()}
     from . import cloud_calendar_guests
-    roster=cloud_calendar_guests.include(db,config,roster,metadata=True)
-    # Mailbox and guest ambiguity still needs the complete roster. A tag
+    roster=cloud_calendar_guests.include(db,config,metadata=True)
+    # Guest ambiguity still needs the complete roster. A tag
     # belongs to one exact actor, so a single-member cache read needs just that tag.
     return tags.include(db,config,roster,metadata=True,actor=tag_actor)
 
@@ -156,7 +162,7 @@ def _matches(events, owner, roster, now, *, track=False):
         accepted=[email for email,guest in emails.items() if guest and email in addresses]
         if not accepted and not tagged:
             continue
-        email_title=org_invited.display_title(event.get("summary"),"Invitation") if accepted else ""
+        email_title=display_title(event.get("summary"),"Invitation") if accepted else ""
         local=_local(event,zone) if zone else None
         for recipient in (*accepted,*tagged):
             title="Google Meet" if recipient in tagged else email_title

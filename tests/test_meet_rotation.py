@@ -90,8 +90,8 @@ class Rotation(IsolatedAsyncioTestCase):
         self.assertTrue(agent_arrival.voice(candidate,self.team.exchange,enabled=True,approver=self.team.agent)["enabled"])
         email="pending@example.invalid"
         with store.database(self.path,write=True) as db:
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at) VALUES(%s,'email','agentmail','pending-member',%s,%s)""",
-                       (actor,email,self.now))
+            from tests.meet_fixtures import verified_guest
+            email=verified_guest(db,self.service,actor,email)
         invite=cloud_calendar.Invitation(actor,"elsewhere","https://meet.google.com/xyz-efgh-hij",
                                          self.now-10,self.now+120,email)
         opening=invite.ticket

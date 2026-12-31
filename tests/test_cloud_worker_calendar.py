@@ -13,7 +13,7 @@ from tests.independent_pg_fixture import IndependentService
 from studio.agent_arrival import public_key
 from tests.test_pg_invitation_check import CONFIG
 from studio import (cloud, cloud_invitation_reader as display, cloud_meet, cloud_meet_host as host,
-                    cloud_operator_live, cloud_worker, org_attendance, org_invited, org_store as store, pg_tls)
+                    cloud_operator_live, cloud_worker, org_attendance, org_store as store, pg_tls)
 
 
 class WorkerCalendar(TestCase):
@@ -59,8 +59,8 @@ class WorkerCalendar(TestCase):
         self.assertTrue(f.agents["engineering"].voice(enabled=True, worker=True, meet=True,
                             approver=f.agents["coordinator"])["enabled"])
         with store.database(self.path, write=True) as db:
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
-                VALUES(%s,'email','agentmail','inbox','engineering@example.org',%s)""", (self.actor,f.now))
+            from tests.meet_fixtures import verified_guest
+            verified_guest(db,self.api,self.actor,"engineering@example.org")
 
     def send(self, req, options):
         from requests import Response
@@ -151,9 +151,11 @@ class WorkerCalendar(TestCase):
             self.assertTrue(org_attendance.request(db,self.actor,now,current["reference"],"join")["accepted"])
         return self.poll()
 
-    def offers(self):
+    def current_visits(self):
         with store.database(self.path) as db:
-            return org_invited.offers(db, self.actor, int(time.time()))
+            return list(db.execute("""SELECT ticket,binding,expires FROM org_attendance
+                WHERE actor=%s AND checked>0 AND expires>%s ORDER BY ticket""",
+                (self.actor,int(time.time()))))
 
     def test_profile_display_and_admission_are_separate(self):
         self.assertEqual(self.worker.calendar_reader.binding, self.api.calendar_reader.binding)
@@ -163,11 +165,11 @@ class WorkerCalendar(TestCase):
         with store.database(self.path) as db:
             row = self.api.swarm.org_calendar(db, self.actor, int(time.time()))
             self.assertEqual(row["invitations"][0]["title"], "Design meeting")
-        self.assertEqual(self.offers(), [])
+        self.assertEqual(self.current_visits(), [])
         self.oidc = ["fixture-platform-two"]
         self.watch()
         self.assertIn(self.actor, self.accept_poll())
-        self.assertEqual(self.offers()[0]["title"], "Design meeting")
+        self.assertEqual(len(self.current_visits()),1)
         self.assertEqual(self.actions, ["profile","invitations","meet","meet"])
         self.assertEqual(self.google, ["exchange","reader","events"]*3)
         self.assertIsNone(self.worker.calendar_reader.session)
@@ -191,7 +193,7 @@ class WorkerCalendar(TestCase):
         with self.assertRaises(PermissionError):
             self.poll()
         self.assertEqual(self.status[-1], 403)
-        self.assertEqual(self.offers(), [])
+        self.assertEqual(self.current_visits(), [])
 
     def test_withdraw_after_http_success(self):
         self.watch()
@@ -200,7 +202,7 @@ class WorkerCalendar(TestCase):
         with self.assertRaises(PermissionError):
             self.poll()
         self.assertEqual(self.status[-1], 200)
-        self.assertEqual(self.offers(), [])
+        self.assertEqual(self.current_visits(), [])
 
     def test_actor_leave_after_http_success_stays_out(self):
         self.watch()
@@ -223,7 +225,7 @@ class WorkerCalendar(TestCase):
         with self.assertRaises(PermissionError):
             self.poll()
         self.assertEqual(self.status[-1], 503)
-        self.assertEqual(self.offers(), [])
+        self.assertEqual(self.current_visits(), [])
         self.worker.calendar_reader.tick(self.worker)
         with store.database(self.path) as db:
             self.assertEqual(self.api.calendar_reader.status(db, int(time.time()))["state"], "denied")
@@ -243,7 +245,7 @@ class WorkerCalendar(TestCase):
                         self.worker.calendar_reader.tick(self.worker)
         self.assertEqual(self.status[-2:], [403,403])
         self.assertEqual(self.google, ["exchange","reader","events"]*2)
-        self.assertEqual(self.offers(), [])
+        self.assertEqual(self.current_visits(), [])
         with store.database(self.path, write=True) as db:
             with self.assertRaises(store.Conflict):
                 org_attendance.claim(db, prior, int(time.time()))
@@ -251,12 +253,12 @@ class WorkerCalendar(TestCase):
     def test_late_or_malformed_response_does_not_let_stale_join_through(self):
         self.watch()
         prior = self.accept_poll()[self.actor]
-        for invalid in (dict(checked=self.f.now-60), dict(calendar="other"), dict(replies=42)):
+        for invalid in (dict(checked=self.f.now-60), dict(calendar="other"), dict(visits=42)):
             self.override = invalid
             with self.assertRaises((PermissionError,TypeError,ValueError)):
                 self.poll()
             self.assertEqual(self.status[-1], 200)
-            self.assertEqual(self.offers(), [])
+            self.assertEqual(self.current_visits(), [])
             with store.database(self.path, write=True) as db:
                 with self.assertRaises(store.Conflict):
                     org_attendance.claim(db, prior, int(time.time()))
@@ -266,7 +268,7 @@ class WorkerCalendar(TestCase):
         prior = self.accept_poll()[self.actor]
         self.page["items"].append(dict(id=self.event["id"], status="cancelled"))
         self.assertEqual(self.poll(), {})
-        self.assertEqual(self.offers(), [])
+        self.assertEqual(self.current_visits(), [])
         with store.database(self.path, write=True) as db:
             with self.assertRaises(store.Conflict):
                 org_attendance.claim(db, prior, int(time.time()))
@@ -280,7 +282,7 @@ class WorkerCalendar(TestCase):
             self.poll()
         self.assertEqual(self.status[-1], 403)
         self.assertEqual(self.google, ["exchange","reader","events"]*2)
-        self.assertEqual(self.offers(), [])
+        self.assertEqual(self.current_visits(), [])
         # The independent display read still works.
         self.worker.calendar_reader.tick(self.worker)
         with store.database(self.path) as db:

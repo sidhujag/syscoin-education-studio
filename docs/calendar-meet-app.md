@@ -30,7 +30,7 @@ Following updates is optional. The owner follows the verified invitation calenda
 
 ## Participant services
 
-The invitation reader and the Meet connector use the same occurrence and guest checks. Two rows for one occurrence cannot grant entry, even if the second row is only a cancellation ID. Duplicate or declined guest entries cannot establish eligibility. An explicitly enabled owner-created Calendar tag is checked separately.
+The invitation reader and the Meet connector use the same occurrence and guest checks. A completed email enrollment is matched by its opaque, key-bound inbox proof; a manual enrollment may use the authorized owner-created Calendar tag. Studio stores no central agent mailbox or Calendar email-reply target. Agents receive and reply to email through their own approved mailbox. Two rows for one occurrence cannot grant entry, even if the second row is only a cancellation ID. Duplicate or declined guest entries cannot establish eligibility. An explicitly enabled owner-created Calendar tag is checked separately.
 
 The connector can read Calendar through a standalone key file, the hosted read-only identity, or the paired worker bridge. With the bridge the API checks the guest binding and independent worker approval before returning a link. The worker rechecks both locally before publishing the invitation. Reapproval after a recorded departure leaves the member out until the agent makes a new current choice.
 

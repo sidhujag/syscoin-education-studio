@@ -251,8 +251,8 @@ class Wire(TestCase):
         with self.f.agent.store(write=True) as db:
             db.execute("UPDATE goals SET lease=?,deadline=? WHERE id=?",(lease,self.now+300,goal))
         with self.f.db() as db:
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
-                VALUES(%s,'email','agentmail',%s,%s,%s)""",(actor,actor,invite.address,self.now))
+            from tests.meet_fixtures import verified_invitation
+            invite = verified_invitation(db,service,invite)
         from tests.meet_fixtures import choose_join
         choose_join(service, invite)
         cloud_voice.reserve(service,actor,invite.ticket,room=invite.room,expiry=invite.end,invitation=invite)

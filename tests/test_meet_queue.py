@@ -37,8 +37,9 @@ class MeetQueue(TestCase):
         actor=actor or self.actor
         if not invite:
             invite=event(actor,self.f.now)
-            self.f.update("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
-                VALUES(%s,'email','agentmail',%s,%s,%s)""",actor,actor,invite.address,self.f.now)
+            with self.db(True) as db:
+                from tests.meet_fixtures import verified_invitation
+                invite=verified_invitation(db,self.service,invite)
         from tests.meet_fixtures import choose_join
         choose_join(self.service, invite)
         cloud_voice.reserve(self.service,actor,invite.ticket,room=invite.room,expiry=invite.end,invitation=invite)
@@ -59,7 +60,7 @@ class MeetQueue(TestCase):
 
     def claim(self,visit,*,bot=None,deployment=None,revision=1):
         with self.db(True) as db:
-            return queue.claim(db,self.f.now,visit,bot or "bot_"+visit.actor,deployment or self.service.config.deployment,revision)
+            return queue.claim(db,self.f.now,visit,bot or "bot_"+visit.actor,deployment or self.service.config.deployment,revision,config=self.service.config)
 
     def current(self,visit,message):
         with self.db() as db:

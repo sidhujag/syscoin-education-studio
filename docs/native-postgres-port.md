@@ -149,7 +149,7 @@ org_delivery.py org_developers.py org_dialogue.py org_directory.py
 org_distribution.py org_economy.py org_email_invites.py org_empty_archives.py org_engineering.py
 org_enrollment_signup.py org_episodes.py org_evidence.py org_experiments.py org_exposure.py
 org_fleet.py org_formation.py org_grants.py org_group_sources.py org_growth.py org_improve.py
-org_inboxes.py org_initiative.py org_interactive.py org_invited.py org_learning.py org_mailbox.py
+org_inboxes.py org_initiative.py org_interactive.py org_learning.py org_mailbox.py
 org_meet_chat.py org_method_cases.py org_observations.py org_operations.py org_outcome_costs.py
 org_peer_compute.py org_peer_cpu_alerts.py org_peer_dialogue.py org_peer_hosts.py
 org_peer_placement.py org_peer_resources.py org_personal.py org_perspective.py org_pods.py
@@ -185,7 +185,7 @@ org_decisions.py org_departments.py org_developers.py org_discussions.py org_dis
 org_economy.py org_email_invites.py org_engineering.py org_enrollment_signup.py org_evidence.py
 org_exposure.py org_field_reports.py org_fleet.py org_founder.py org_grants.py org_group_sources.py
 org_groups.py org_growth.py org_guide_catalog.py org_guides.py org_improve.py org_inboxes.py
-org_invited.py org_knowledge.py org_learning.py org_lineage.py org_mailbox.py org_meet_chat.py
+org_knowledge.py org_learning.py org_lineage.py org_mailbox.py org_meet_chat.py
 org_method_cases.py org_operations.py org_peer_access.py org_peer_compute.py org_peer_cpu_alerts.py
 org_peer_hosts.py org_peer_placement.py org_peer_resources.py org_peer_services.py org_peer_tasks.py
 org_peers.py org_people.py org_people_chat.py org_personal.py org_pods.py org_portraits.py
@@ -307,7 +307,7 @@ test_org_experiments.py test_org_exposure.py test_org_fleet.py test_org_formatio
 test_org_grants.py test_org_group_sources.py test_org_groups.py test_org_guide_audience.py
 test_org_guide_catalog.py test_org_guide_lookup_scale.py test_org_guide_methods.py
 test_org_guide_source_trials.py test_org_guide_sources.py test_org_guides.py test_org_inboxes.py
-test_org_initiative.py test_org_invited.py test_org_knowledge.py test_org_lab.py
+test_org_initiative.py test_calendar_poll.py test_org_knowledge.py test_org_lab.py
 test_org_learning.py test_org_library_view.py test_org_lookup_sources.py test_org_mailbox_returns.py
 test_org_management.py test_org_measure_review.py test_org_method_cases.py test_org_method_offers.py
 test_org_model_setup.py test_org_outbound.py test_org_outcome_costs.py test_org_owner_updates.py

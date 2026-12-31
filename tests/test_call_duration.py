@@ -103,9 +103,9 @@ class QuietVisit(IsolatedAsyncioTestCase):
         f.calendar.poll=self.poll
         f.invite=self.invite
 
-    def poll(self, now, *, replies=None, following=None):
+    def poll(self, now, *, following=None):
         return calendar.invitations([self.event],self.owner,self.contacts,now,
-                                    replies=replies,following=following)
+                                    following=following)
 
     def join(self):
         f=self.f

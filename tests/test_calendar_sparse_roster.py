@@ -32,11 +32,9 @@ class CalendarSparseRoster(TestCase):
         accounts={f"actor-{i}":Address(f"guest{i}@example.invalid") for i in range(1000)}
         events=[occurrence(i,[str(accounts[f"actor-{2*i+1}"]),str(accounts[f"actor-{2*i}"])])
                 for i in range(100)]
-        replies=[]
-        visits=cloud_calendar.invitations(events,OWNER,accounts,NOW,replies=replies)
+        visits=cloud_calendar.invitations(events,OWNER,accounts,NOW)
         expected=[f"actor-{i}" for i in range(200)]
         self.assertEqual(list(visits),expected)
-        self.assertEqual([target["actor"] for target in replies],expected)
         self.assertLess(Address.calls,4000)
         self.assertEqual(len({v.ticket for v in visits.values()}),200)
         Address.calls=0
@@ -68,10 +66,8 @@ class CalendarSparseRoster(TestCase):
         early=[occurrence(i,[]) for i in range(1,6)]
         current=occurrence(6,["upper@example.invalid"],tag=tag)
         future=occurrence(7,["real@example.invalid"],start=NOW+100,end=NOW+200,tag=tag)
-        replies=[]
-        visits=cloud_calendar.invitations([*early,current,future],OWNER,actors,NOW,replies=replies)
+        visits=cloud_calendar.invitations([*early,current,future],OWNER,actors,NOW)
         self.assertEqual(list(visits),["a","b","d"])
-        self.assertEqual([target["actor"] for target in replies],["a","b","c"])
         self.assertEqual(Uninvited.calls,36)
         duplicate=occurrence(8,["UPPER@example.invalid","upper@example.invalid"],tag=tag)
         self.assertEqual(list(cloud_calendar.invitations([*early,duplicate],OWNER,actors,NOW)),["d"])

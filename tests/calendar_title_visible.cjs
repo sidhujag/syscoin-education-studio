@@ -24,7 +24,7 @@ fn=next(n for n in source.body if isinstance(n,ast.FunctionDef) and n.name=="dis
 ns={"re":re,"normalize":unicodedata.normalize}
 exec(compile(ast.Module(body=[fn],type_ignores=[]),"<fictional display title>","exec"),ns)
 print(json.dumps([ns["display_title"](x,"Invitation") for x in json.load(sys.stdin)]))`;
-  const result=spawnSync(process.env.PYTHON||"python3",["-c",python,path.join(__dirname,"../studio/org_invited.py")],{
+  const result=spawnSync(process.env.PYTHON||"python3",["-c",python,path.join(__dirname,"../studio/cloud_invitation_reader.py")],{
     input:JSON.stringify(input),encoding:"utf8"
   });
   assert.equal(result.status,0,result.stderr||String(result.error||""));

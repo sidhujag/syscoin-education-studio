@@ -673,11 +673,12 @@ class Grant:
             try:
                 row,keys=_source(db,self._agent,self._cfg)
             except ValueError:
-                keys=(self.api_key,)
+                row,keys=None,(self.api_key,)
             account=agent_anam_account.current(db)
             render_keys=tuple(a.key for a in (self._anam,account) if a)
+            protected=ai._disclosure_keys(db,row,(*keys,self.api_key,*render_keys),actor=self._agent.actor)
             agent_call_memory.remember(db,self._record,session,events,now=int(time.time()),
-                                       keys=(*keys,self.api_key,*render_keys),admitted=admitted,observed_times=observed_times)
+                                       keys=protected,admitted=admitted,observed_times=observed_times)
 
     def begin_observer(self,session):
         from . import agent_call_memory

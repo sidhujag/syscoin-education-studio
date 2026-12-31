@@ -64,6 +64,7 @@ def end_direct(db,record,session,*,closed):
 
 def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=None):
     from . import agent_live
+    from .client_json import contains_key
     channel=record["channel"]
     if channel not in _CHANNELS or not isinstance(events,list) or len(events)>16:
         raise ValueError("Check the original local call.")
@@ -110,7 +111,7 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
         except ValueError:
             # Never retain raw credentials or malformed transcript material.
             continue
-        if any(key in body for key in keys):
+        if contains_key(body,keys):
             continue
         # The call receipt supplies the source compartment. Independent
         # provider caption IDs and forwarded client event IDs cannot collide.

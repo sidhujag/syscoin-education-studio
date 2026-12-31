@@ -553,11 +553,16 @@ class Service:
             receipt={}
             if op=="learning_action":
                 try:
-                    with org_store.database(self.swarm.db_path,write=True) as db:
-                        if auth.validate(session,fresh=True)!=user:
-                            return error(428, "You’re signed in. Confirm with Google for this change.")
-                        receipt=cloud_learning.decide(db,int(time.time()),data,
-                            deployment=getattr(self.config,"deployment",""))
+                    with controls(self.pool) if isinstance(self.swarm.db_path,Workspace) else nullcontext() as pg:
+                        with org_store.database(self.swarm.db_path,write=True) as db:
+                            if auth.validate(session,fresh=True)!=user:
+                                raise cloud_identity.Denied()
+                            receipt=cloud_learning.decide(db,int(time.time()),data,
+                                deployment=getattr(self.config,"deployment",""))
+                        if pg is not None and not auth.confirm_owner_commit(session,user,pg):
+                            raise cloud_identity.Denied()
+                except cloud_identity.Denied:
+                    return error(428, "You’re signed in. Confirm with Google for this change.")
                 except PermissionError:
                     return error(403, "This experiment does not accept owner observations.")
             # A failed dashboard refresh must not roll back a confirmed revocation.

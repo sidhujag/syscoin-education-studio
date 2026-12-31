@@ -13582,6 +13582,47 @@ for(const width of [320,1180])test("Calendar invitations · first private page s
   assert.equal(await p.inputValue("#draft"),"Keep my question");
   assert.deepEqual(posts,[]);
 });
+for(const width of [320,1180])test("Calendar invitations · known occurrence expires while current reads are queued at "+width,async t=>{
+  const {p,user,handlers,open,posts,reads}=await portal(t,{width});
+  user.voice=true;handlers.snapshot().members[1].independent=true;
+  const at=offset=>new Date((now+offset)*1000).toISOString();
+  const first={title:"First scheduled event",start:at(-5),end:at(8)};
+  const next={title:"Next scheduled event",start:at(12),end:at(14)};
+  const calendar={state:"checked",meet_connector:"checked",invitations:[first,next]};
+  handlers.messages=member=>({member,items:[{id:1,member_id:member,body:"Private note",created_at:now}],
+    voice:true,voice_transport:"worker_relay",meet_voice:true,calendar});
+  await pauseBeforeOpen(p,30);await open();await p.click("#branches button");
+  await p.waitForSelector("#messages article");await p.click("#profile-toggle");
+  const line=p.locator("#member-calendar"),meet=p.locator("#member-meet");
+  assert.match(await line.innerText(),/First scheduled event/);
+  assert.match(await meet.innerText(),/No current Meet invitation/);
+  await p.fill("#draft","Keep my question");
+  const focus=await p.evaluateHandle(()=>document.activeElement);
+  const stamp=await p.textContent("#sync");
+  const snapshot=handlers.snapshot,held=Promise.withResolvers(),started=Promise.withResolvers();
+  t.after(()=>held.resolve());
+  handlers.snapshot=async()=>{started.resolve();await held.promise;return snapshot();};
+  const messages=handlers.messages;
+  handlers.messages=async(member)=>{await held.promise;return messages(member);};
+  await p.clock.fastForward(4100);await started.promise;
+  await p.clock.runFor(3899);assert.match(await line.innerText(),/First scheduled event/);
+  const count=reads.length;
+  await p.clock.runFor(1);assert.match(await line.innerText(),/Next scheduled event/);
+  assert.match(await meet.innerText(),/request to join/);
+  assert.equal(reads.length,count);
+  await p.clock.runFor(3999);assert.match(await meet.innerText(),/request to join/);
+  await p.clock.runFor(1);assert.match(await meet.innerText(),/No current Meet invitation/);
+  await p.clock.runFor(1999);assert.match(await line.innerText(),/Next scheduled event/);
+  await p.clock.runFor(1);assert.match(await line.innerText(),/No eligible invitations/);
+  assert.ok(await meet.isHidden());assert.equal(reads.length,count);
+  assert.equal(await p.inputValue("#draft"),"Keep my question");
+  assert.ok(await focus.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(posts,[]);
+  // A delayed sample of the same old schedule cannot rewind its known dates.
+  held.resolve();await p.waitForFunction(old=>document.getElementById("sync").textContent!==old,stamp);
+  assert.match(await line.innerText(),/No eligible invitations/);
+});
+
 for(const width of [320,1180])test("Calendar invitations · private connector health and attendance "+width,async t=>{
   const {p,user,handlers,open,posts,reads}=await portal(t,{width});
   user.voice=true;handlers.snapshot().members[1].independent=true;
@@ -20917,6 +20958,67 @@ for(const width of [320,1180])test("Chats rail · Down during search moves focus
     const expected=step==="immediate"||step==="loading"?match:field;
     assert.ok(await expected.evaluate(el=>el===document.activeElement),step);
   }
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["all","search"])test("Chats rail · identical empty packets retire the older cursor at "+width+" "+mode,async t=>{
+  const {p,start,handlers,queries,channel,reads,posts}=await chatDesk(t,width);
+  const original=handlers.conversations,term=mode==="search"?"Café":"";
+  // A full first page and a real matching lookahead are required for a cursor.
+  const channels=[{id:7,title:"Wallet beta",updated_at:now-50},{id:25,title:"Café & QA",updated_at:now-90},
+    ...Array.from({length:48},(_,i)=>({id:100+i,title:"Café group "+i,updated_at:now-100-i}))];
+  const cursorFor=(row,search)=>{
+    const data=Buffer.alloc(17);
+    data.writeBigInt64BE(BigInt(row.updated_at));data[8]=1;data.writeBigInt64BE(BigInt(row.id),9);
+    const folded=search.normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase();
+    const check=require("node:crypto").createHash("sha256").update(data).update(folded).digest().subarray(0,8);
+    return Buffer.concat([data,check]).toString("base64url");
+  };
+  const cursor=cursorFor(channels.filter(row=>!term||row.title.includes(term))[47],term);
+  let empty=false;
+  handlers.conversations=(...args)=>{
+    const result=original(...args);
+    if(empty)return {channels:[],recent:result.recent,before:null};
+    const search=args[3]?.get("search")||"";
+    const eligible=channels.filter(row=>!search||row.title.includes(search));
+    return {...result,channels:eligible.slice(0,48),before:eligible.length>48?cursorFor(eligible[47],search):null};
+  };
+  await start();await pauseAfterSetup(p);
+  const field=p.locator("#rail-search"),older=p.locator("#rail-more"),newer=p.locator("#rail-newer"),status=p.locator("#rail-channels .rail-empty");
+  const idle=()=>p.waitForFunction(()=>!document.getElementById("rail-channels").hasAttribute("aria-busy"));
+  if(term){
+    await field.fill(term);await p.clock.fastForward(151);
+    await p.waitForSelector('#rail-channels [data-thread="group:25"]');await idle();
+  }else {
+    await p.waitForSelector(channel);await idle();
+    // The unfiltered directory initially shows six of the legal 48 rows.
+    // Explicitly expand it just as a reader must before paging.
+    const expand=p.locator("#rail-expand");
+    assert.equal(await expand.getAttribute("aria-expanded"),"false");
+    assert.equal(await expand.innerText(),"Show 42 more");
+    assert.ok(await older.isHidden());
+    await expand.press("Enter");
+    assert.equal(await expand.getAttribute("aria-expanded"),"true");
+    assert.equal(await p.locator("#rail-channels [data-thread]").count(),48);
+  }
+  const count=queries.length;
+  assert.ok(await older.isVisible());
+  empty=true;await older.focus();await p.keyboard.press("Enter");await status.waitFor();await idle();
+  const pageEmpty=await status.innerText(),live=p.locator("#rail-search-status"),olderLive=await live.textContent();
+  assert.ok(await newer.isVisible());assert.ok(await older.isHidden());
+  await newer.focus();await p.keyboard.press("Enter");await idle();
+  // The response packet is identical, but Newer returned to page one.
+  assert.deepEqual(queries.slice(count),[{before:cursor,search:term},{before:null,search:term}]);
+  assert.ok(await newer.isHidden(),"Page-one Newer must retire even when its rows are unchanged");
+  assert.ok(await older.isHidden());
+  assert.equal(pageEmpty,term?"No matching channels on this page":"No channels on this page");
+  assert.equal(await status.innerText(),term?"No matching channels":"No channels yet");
+  if(term){
+    assert.match(olderLive,/^0 matching channels on this page\./);
+    assert.match(await live.textContent(),/^0 matching channels\./);
+  }else assert.deepEqual([olderLive,await live.textContent()],["",""]);
+  assert.equal(await field.inputValue(),term);
+  assert.ok(await p.evaluate(()=>!document.activeElement.hidden&&document.activeElement!==document.body));
   assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
 });
 
@@ -66387,6 +66489,49 @@ test("Owner composer · identical independent draft and original retry "+surface
   assert.equal(receipts.size,2,"Restoring the earlier draft must replay, not create a third message.");
 });
 
+// A recent activity prepend changes row positions while a keyboard reader
+// is parked farther down. No row is activated or conversation opened.
+for(const [width,scale,dir] of [[320,1,"ltr"],[390,2,"rtl"]])for(const role of ["owner","viewer"])test("Recent activity parked prepend "+[role,width,scale,dir].join(" "),async t=>{
+ const {p,open,handlers,posts,reads}=await portal(t,{role,width,wheel:true}),snapshot=handlers.snapshot();
+ snapshot.activity=Array.from({length:24},(_,i)=>({id:527-i,member_id:i%2?"eng":"dev-1",kind:"work",at:now-i-10}));
+ snapshot.projects=[];snapshot.cases=[];handlers.snapshot=()=>snapshot;
+ await pauseBeforeOpen(p,2);await p.setViewportSize({width,height:340});await open("/#activity");
+ await p.locator('#timeline [data-shared-row="event:504"]').waitFor({state:"attached"});
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ // Use a stylesheet for dynamically rebuilt rows, not test-only old inline geometry.
+ if(scale!==1)await p.evaluate(scale=>{const root=document.getElementById("shared-activity"),sample=root.querySelector(".lineitem"),copy=sample.querySelector(".copy"),strong=copy.querySelector("strong"),small=copy.querySelector("small"),age=sample.querySelector(":scope>small"),avatar=sample.querySelector(".avatar");const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/style.css")),rules=[["#shared-activity",root],["#shared-activity .lineitem",sample],["#shared-activity .copy",copy],["#shared-activity .copy strong",strong],["#shared-activity .copy small",small],["#shared-activity .lineitem>small",age],["#shared-activity .avatar",avatar]];const sizes=rules.map(([selector,e])=>[selector,parseFloat(getComputedStyle(e).fontSize)]);for(const [selector,size] of sizes)sheet.insertRule(selector+"{font-size:"+size*scale+"px!important}",sheet.cssRules.length);},scale);
+ const focused=p.locator('#timeline [data-shared-row="event:525"]');
+ await focused.evaluate(e=>{e.scrollIntoView({block:"center",behavior:"instant"});e.focus({preventScroll:true});});
+ const geo=el=>el.evaluate(e=>{const r=e.getBoundingClientRect();return {focus:e===document.activeElement,top:r.top,bottom:r.bottom,y:scrollY,full:r.top>=0&&r.bottom<=innerHeight,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),w:r.width,h:r.height};});
+ const initial=await geo(focused);assert.ok(initial.focus&&initial.full&&initial.hit,JSON.stringify(initial));
+ const box=await focused.boundingBox();await p.mouse.move(box.x+box.width/2,box.y+box.height/2);
+ const target=await p.evaluate(()=>Math.min(scrollY+620,document.scrollingElement.scrollHeight-innerHeight));
+ // Snapshot only after the native wheel has stopped, including its last pixel.
+ await p.evaluate(target=>{
+   let wheeled=false;
+   window.addEventListener("wheel",e=>{wheeled=e.isTrusted&&e.deltaY===620;},{capture:true,once:true,passive:true});
+   document.addEventListener("scrollend",function end(e){
+     if(!wheeled||!e.isTrusted||e.target!==document||Math.abs(scrollY-target)>1)return;
+     window.activityWheelEnd=scrollY;
+     document.removeEventListener("scrollend",end);
+   });
+ },target);
+ await p.mouse.wheel(0,620);
+ await p.waitForFunction(y=>window.activityWheelEnd===scrollY&&Math.abs(scrollY-y)<=1,target,{polling:20});
+ await p.clock.runFor(64);
+ const parked=await geo(focused);assert.ok(parked.focus&&parked.bottom<=0);
+ const point=await p.evaluate(()=>{for(const e of document.querySelectorAll("#timeline [data-shared-row]")){const r=e.getBoundingClientRect();if(r.top>=0&&r.bottom<=innerHeight&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))return {key:e.dataset.sharedRow,top:r.top};}});
+ assert.ok(point);const marker=p.locator('#timeline [data-shared-row="'+point.key+'"]'),count=reads.filter(op=>op==="snapshot").length;
+ snapshot.activity.unshift({id:900,member_id:"eng",kind:"progress",at:now});
+ assert.equal(snapshot.activity.pop().id,504);
+ await passiveReadingPulse(p);await p.locator('#timeline [data-shared-row="event:900"]').waitFor({state:"attached"});
+ assert.equal(await p.locator('#timeline [data-shared-row="event:504"]').count(),0);
+ const after=await geo(focused),visible=await geo(marker);
+ console.log("RECENT_ACTIVITY_PARKED_PREPEND",JSON.stringify({role,width,scale,dir,initial,parked,point,after,visible}));
+ assert.ok(after.focus&&after.bottom<=0&&visible.full&&visible.hit&&Math.abs(visible.top-point.top)<=1,JSON.stringify({after,visible,point}));
+ assert.equal(reads.filter(op=>op==="snapshot").length,count+1);assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+});
+
 // A selected disputed result may resolve while a distinct inline reader is
 // already active. Retire the resolved result without clearing that reader.
 for(const width of [1180,1320])for(const mode of ["rendered","pending"])
@@ -66661,6 +66806,81 @@ test("Standing permission · visibility check preserves existing workspace lock 
  assert.ok(await editor.isEditable()&&await review.isEnabled());
  assert.equal(await editor.inputValue(),"Keep this newer draft"+(mode==="healthy"?".":""));
  assert.ok(await original.evaluate(el=>el.isConnected));assert.deepEqual(posts,[]);
+});
+
+// The conversation index projects at most 140 preview characters. Group
+// names may contain up to 72, including identical names from two creators.
+const savedPreview="We have the draft for this week’s post. Please check the links and the setup steps before we share the guide with the rest of the community.";
+const savedGroupName="Engineering and Marketing review the latest community workshop proposals";
+// Read only saved list metadata; a keyboard visit must show the identity
+// of the current oversized row before its lengthy secondary preview.
+for(const [width,height,scale,dir] of [[320,600,1,"ltr"],[390,640,1,"rtl"],[320,240,2,"ltr"],[390,280,3,"rtl"]])for(const surface of ["History","Inbox"])test("Saved conversation row keyboard title aperture "+[surface,width,height,scale,dir].join(" "),async t=>{
+ const f=surface==="Inbox"?await inboxFixture(t,width):await portal(t,{width,wheel:true}),{p,open,handlers,posts,reads}=f;
+ await p.setViewportSize({width,height});
+ if(surface==="Inbox")handlers.inbox=()=>({unread:1,latest:[{thread:"group:1",id:21,title:savedGroupName,sender:"eng",count:1,kind:"mention"}]});
+ else {f.user.briefing=true;handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:1",title:"Release review",preview:savedPreview,created_at:now}],more_threads:false});}
+ await open("/#activity");
+ if(surface==="Inbox")await p.click("#open-inbox");else await enterHistory(p);
+ const dialog=p.locator(surface==="Inbox"?"#chat-inbox":"#chat-history"),row=dialog.locator(".lineitem[data-thread]").first();
+ await row.waitFor();await pauseAfterSetup(p);
+ await dialog.evaluate((d,{scale,dir})=>{d.dir=dir;const es=[d,...d.querySelectorAll("*")],sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));if(scale!==1)es.forEach((e,i)=>e.style.fontSize=sizes[i]*scale+"px");},{scale,dir});
+ const previous=surface==="Inbox"?dialog.locator("#inbox-close"):dialog.locator("#chat-filter button:visible").last();
+ await previous.focus();await p.keyboard.press("Tab");await p.clock.runFor(64);
+ const sample=await row.evaluate(async e=>{
+  const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=g.rect,title=e.querySelector(".copy strong"),range=new Range(),glyphs=[];
+  const walker=document.createTreeWalker(title,NodeFilter.SHOW_TEXT);while(walker.nextNode()){const n=walker.currentNode;for(const m of n.textContent.matchAll(/\S/gu)){range.setStart(n,m.index);range.setEnd(n,m.index+m[0].length);const b=range.getBoundingClientRect();glyphs.push({ch:m[0],top:b.top,full:b.width>0&&b.height>0&&b.left>=g.clip.left-.5&&b.right<=g.clip.right+.5&&b.top>=g.clip.top-.5&&b.bottom<=g.clip.bottom+.5,hit:e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))});}}
+  const first=glyphs.filter(x=>Math.abs(x.top-Math.min(...glyphs.map(g=>g.top)))<1);
+  return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),key:e.dataset.thread,title:title.textContent,rect:r.toJSON(),clip:g.clip,glyphs,first,full:g.full,scroll:e.closest("dialog").scrollTop,body:document.documentElement.scrollWidth};
+ });
+ console.log("SAVED_CONVERSATION_TITLE_APERTURE",JSON.stringify({surface,width,height,scale,dir,sample}));
+ assert.ok(sample.focus&&sample.keyboard&&sample.key==="group:1"&&sample.first.length&&sample.first.every(g=>g.full&&g.hit)&&sample.body<=width+1,JSON.stringify(sample));
+ await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+});
+
+for(const [width,height,scale,dir] of [[320,240,2,"ltr"],[390,280,3,"rtl"]])for(const surface of ["History","Inbox"])test("Saved conversation reverse keyboard title aperture "+[surface,width,height,scale,dir].join(" "),async t=>{
+ const f=surface==="Inbox"?await inboxFixture(t,width):await portal(t,{width,wheel:true}),{p,open,handlers,posts,reads}=f;
+ await p.setViewportSize({width,height});
+ if(surface==="Inbox")handlers.inbox=()=>({unread:2,latest:[{thread:"group:1",id:21,title:savedGroupName,sender:"eng",count:1,kind:"mention"},{thread:"group:2",id:20,title:savedGroupName,sender:"dev-1",count:1,kind:"mention"}]});
+ else {f.user.briefing=true;handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:1",title:"Release review",preview:savedPreview,created_at:now},{thread:"group:2",title:"Design review",preview:savedPreview,created_at:now-1}],more_threads:false});}
+ await open("/#activity");
+ if(surface==="Inbox")await p.click("#open-inbox");else await enterHistory(p);
+ const dialog=p.locator(surface==="Inbox"?"#chat-inbox":"#chat-history"),first=dialog.locator('[data-thread="group:1"]'),second=dialog.locator('[data-thread="group:2"]');
+ await second.waitFor();await pauseAfterSetup(p);
+ await dialog.evaluate((d,{scale,dir})=>{d.dir=dir;const es=[d,...d.querySelectorAll("*")],sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));es.forEach((e,i)=>e.style.fontSize=sizes[i]*scale+"px");},{scale,dir});
+ const previous=surface==="Inbox"?dialog.locator("#inbox-close"):dialog.locator("#chat-filter button:visible").last();
+ await previous.focus();await p.keyboard.press("Tab");await p.keyboard.press("Tab");assert.ok(await second.evaluate(e=>e===document.activeElement));
+ await p.keyboard.press("Shift+Tab");await p.clock.runFor(64);
+ const sample=await first.evaluate(async e=>{
+  const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=g.rect,title=e.querySelector(".copy strong"),range=new Range(),glyphs=[];
+  const walker=document.createTreeWalker(title,NodeFilter.SHOW_TEXT);while(walker.nextNode()){const n=walker.currentNode;for(const m of n.textContent.matchAll(/\S/gu)){range.setStart(n,m.index);range.setEnd(n,m.index+m[0].length);const b=range.getBoundingClientRect();glyphs.push({ch:m[0],top:b.top,full:b.width>0&&b.height>0&&b.left>=g.clip.left-.5&&b.right<=g.clip.right+.5&&b.top>=g.clip.top-.5&&b.bottom<=g.clip.bottom+.5,hit:e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))});}}
+  const first=glyphs.filter(x=>Math.abs(x.top-Math.min(...glyphs.map(g=>g.top)))<1);
+  return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),key:e.dataset.thread,title:title.textContent,rect:r.toJSON(),clip:g.clip,glyphs,first,full:g.full,scroll:e.closest("dialog").scrollTop};
+ });
+ console.log("SAVED_CONVERSATION_REVERSE_APERTURE",JSON.stringify({surface,width,height,scale,dir,sample}));
+ assert.ok(sample.focus&&sample.keyboard&&sample.key==="group:1"&&sample.first.length&&sample.first.every(g=>g.full&&g.hit),JSON.stringify(sample));
+ await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+});
+
+for(const [width,height,scale,dir,mode] of [[320,240,2,"ltr","wheel"],[390,280,3,"rtl","newer focus"]])test("History oversized reverse held Tab preserves reader intent "+[width,dir,mode].join(" "),async t=>{
+ const {p,open,handlers,user,posts,reads}=await portal(t,{width,wheel:true});user.briefing=true;
+ handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:1",title:"Release review",preview:savedPreview,created_at:now},{thread:"group:2",title:"Design review",preview:savedPreview,created_at:now-1}],more_threads:false});
+ await p.setViewportSize({width,height});await open("/#activity");await enterHistory(p);const dialog=p.locator("#chat-history"),first=dialog.locator('[data-thread="group:1"]'),second=dialog.locator('[data-thread="group:2"]');await second.waitFor();await pauseAfterSetup(p);
+ await dialog.evaluate((d,{scale,dir})=>{d.dir=dir;const es=[d,...d.querySelectorAll("*")],sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));es.forEach((e,i)=>e.style.fontSize=sizes[i]*scale+"px");},{scale,dir});
+ await dialog.locator("#chat-filter button:visible").last().focus();await p.keyboard.press("Tab");await p.keyboard.press("Tab");assert.ok(await second.evaluate(e=>document.activeElement===e));
+ await p.keyboard.down("Shift");await p.keyboard.down("Tab");await p.keyboard.up("Shift");assert.ok(await first.evaluate(e=>document.activeElement===e));
+ const measure=()=>dialog.evaluate(d=>{const e=document.activeElement,name=e.querySelector(".copy strong"),r=name?.getBoundingClientRect();return {key:e.dataset.thread,id:e.id,scroll:d.scrollTop,top:r?.top,keyboard:e.matches(":focus-visible")};});
+ const landed=await measure();let parked;
+ if(mode==="wheel"){
+   await dialog.evaluate(d=>{window.historyHeldWheel=false;d.addEventListener("wheel",e=>{if(e.isTrusted)historyHeldWheel=true;},{once:true,passive:true});});
+   await p.clock.resume();const box=await dialog.boundingBox();await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,100);
+   await p.waitForFunction(y=>historyHeldWheel&&document.getElementById("chat-history").scrollTop!==y,landed.scroll);
+   let prior=-1,stable=0;for(let i=0;i<90&&stable<4;i++){await p.clock.runFor(16);await p.waitForTimeout(16);const y=await dialog.evaluate(d=>d.scrollTop);stable=y===prior?stable+1:0;prior=y;}assert.equal(stable,4,"Wheel did not settle");
+ }else{await second.focus();await second.evaluate(e=>{const d=e.closest("dialog"),r=e.querySelector(".copy strong").getBoundingClientRect(),b=d.getBoundingClientRect();d.scrollTop+=r.bottom-b.top+30;});}
+ parked=await measure();assert.equal(parked.key,mode==="wheel"?"group:1":"group:2");assert.notDeepEqual(parked,landed);
+ await p.keyboard.up("Tab");const after=await measure();
+ console.log("HISTORY_HELD_REVERSE_TAB",JSON.stringify({width,mode,landed,parked,after}));
+ assert.deepEqual(after,parked);await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
 });
 
 // A read-only Resources failure is actionable even when the current

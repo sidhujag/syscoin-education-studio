@@ -1,0 +1,72 @@
+const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict"),{test}=require("node:test");
+const root=path.join(__dirname,"../portal"),source=fs.readFileSync(path.join(root,process.env.STUDIO_HISTORY_SOURCE||"app.js"),"utf8"),ui=fs.readFileSync(path.join(root,"ui.js"),"utf8");
+const start=source.indexOf("function drawBriefing(next){"),end=source.indexOf("\n}\nfor(const b of",start);assert.ok(start>=0&&end>start);
+const shared=import("data:text/javascript;base64,"+Buffer.from(ui).toString("base64"));
+async function fixture(){
+ const {channelDisambiguators,channelTitle,identitySuffixes,line}=await shared;
+ let made=0,rows=0,age="Now";const visits=[];
+ class El{
+  constructor(tag,cls="",value=""){this.tagName=tag;this.className=cls;this.own=String(value??"");this.children=[];this.dataset={};this.parent=null;this.hidden=false;this.scrollTop=0;this.id="";}
+  append(...nodes){for(const n of nodes){n.parent=this;this.children.push(n);}}
+  prepend(value){this.own=value+this.own;}
+  get firstChild(){return this.children[0];}
+  get lastElementChild(){return this.children.at(-1);}
+  get childElementCount(){return this.children.length;}
+  get textContent(){return this.own+this.children.map(n=>n.textContent).join("");}
+  set textContent(v){this.replaceChildren();this.own=String(v);}
+  setAttribute(k,v){this[k]=v;}
+  remove(){if(this.parent){if(this.contains(document.activeElement))document.activeElement=document.body;this.parent.children.splice(this.parent.children.indexOf(this),1);this.parent=null;}}
+  replaceWith(n){const p=this.parent,i=p.children.indexOf(this);if(this.contains(document.activeElement))document.activeElement=document.body;p.children[i]=n;n.parent=p;this.parent=null;}
+  replaceChildren(...nodes){for(const child of [...this.children])child.remove();this.own="";this.append(...nodes);}
+  contains(n){return n===this||!!n?.parent&&this.contains(n.parent);}
+  get isConnected(){return this===dialog||!!this.parent&&this.parent.isConnected;}
+  focus(){document.activeElement=this;}
+  scrollIntoView(){}
+  getBoundingClientRect(){return {top:0,bottom:40,height:40};}
+  querySelector(){return filterControl;}
+  querySelectorAll(){return this.children.map(row=>row.lastElementChild).filter(row=>row?.dataset.workConversationAt);}
+ }
+ const dialog=new El("dialog"),list=new El("div"),body=new El("body"),filterControl=new El("button"),document={body,activeElement:body,getSelection:()=>null};
+ const fields={"chat-history":dialog,"conversations":list,"chat-filter":new El("div")};
+ fields["chat-filter"].append(filterControl);dialog.append(list,fields["chat-filter"]);
+ for(const id of ["stale-filter","archived-filter","chat-back","chat-more","history-close","work-history-title"]){const el=fields[id]=new El("button");el.id=id;dialog.append(el);}
+ const $=id=>fields[id];
+ const node=(tag,cls,value)=>{made++;if(tag==="div"&&cls==="lineitem")rows++;return new El(tag,cls,value);};
+ const build=Function("document","$","node","channelDisambiguators","channelTitle","identitySuffixes","line","elapsed","visit",`
+   const historyRowMarks=new WeakMap();let historyProjection,briefing=null,view="history",chatPage=1,projectPage=1,maxChats=66,chatKind="",filterRemote=false,revealChats=false,focusHistory=null,returnHistory;
+   const historyOpen=()=>true,coordinatorId=()=>"agent",roster=new Map(),threadTitle=row=>row.title,innerHeight=800;
+   const conversation=()=>null,switchReason=()=>null,canLeaveChat=()=>true,closeHistory=()=>{},showConversation=visit,chat={focusComposer(){}},text=(id,v)=>$(id).textContent=v;
+   const captureHistoryFocus=()=>{const dialog=$("chat-history"),focused=document.activeElement,rect=focused.getBoundingClientRect(),bounds=dialog.getBoundingClientRect();return {dialog,focused,rect,bounds,visible:true,restoreHistoryFocus:target=>target?.focus()};};
+   ${source.slice(start,end+2)}
+   return (threads,explicit=false)=>{if(explicit){briefing=null;revealChats=true;}drawBriefing({items:[],threads,more_threads:false});};`);
+ const draw=build(document,$,node,channelDisambiguators,channelTitle,identitySuffixes,line,()=>ageRow(),row=>visits.push(row));
+ function ageRow(){return age;}
+ filterControl.focus();
+ return {draw,list,document,filterControl,visits,counts:()=>({made,rows}),age:value=>age=value};
+}
+const heads=()=>Array.from({length:64},(_,i)=>({
+ thread:"group:"+(64-i),title:"Fictional conversation "+(64-i),preview:"Fictional preview",
+ created_at:2000-i*10,last:9000-i*10,archived:false
+}));
+test("Passive History sibling change allocates only its changed row",async()=>{
+ const f=await fixture(),items=heads();f.draw(items);const old=[...f.list.children],count=f.counts();
+ old[30].focus();f.age("Later");items[41]={...items[41],preview:"Changed preview",last:9001};f.draw(items);
+ const after=f.counts();console.log("HISTORY_ALLOCATIONS",{rows:after.rows-count.rows,nodes:after.made-count.made});
+ assert.equal(after.rows-count.rows,1);assert.equal(after.made-count.made,5);
+ assert.equal(f.document.activeElement,old[30]);assert.equal(old[30].lastElementChild.textContent,"Later");
+ for(let i=0;i<64;i++)assert.equal(f.list.children[i]===old[i],i!==41);
+ f.list.children[41].onclick({detail:0});assert.equal(f.visits[0].preview,"Changed preview");
+ old[30].onclick({detail:0});assert.equal(f.visits[1].thread,"group:34");
+});
+test("Changed focused row, explicit page restore and order retain original replacement semantics",async()=>{
+ const f=await fixture(),items=heads().slice(0,3).map(row=>({...row,created_at:2000}));f.draw(items);const old=[...f.list.children];old[0].focus();
+ items[0]={...items[0],preview:"Updated exact row",last:9001};f.draw(items);
+ assert.notEqual(f.list.children[0],old[0]);assert.notEqual(f.list.children[1],old[1]);assert.equal(f.document.activeElement,f.list.children[0]);
+ const second=[...f.list.children];f.filterControl.focus();
+ // With equal creation times the newest event brings this group to the front.
+ items[1]={...items[1],last:9002};
+ f.draw([items[1],items[0],items[2]]);
+ assert.notEqual(f.list.children[0],second[0]);assert.notEqual(f.list.children[1],second[1]);assert.equal(f.list.children[2],second[2]);
+ const third=[...f.list.children];f.draw([items[1],items[0],items[2]],true);
+ for(let i=0;i<3;i++)assert.notEqual(f.list.children[i],third[i]);
+});

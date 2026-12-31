@@ -142,9 +142,15 @@ export function resourcePanel({api,visible,expires}){
   }
   function syncServers(selected=$("server").value){
     const control=$("server");
-    const labels=serverLabels(inventory.servers),options=[...labels].map(([id,label])=>new Option(label,id));
-    control.replaceChildren(...options,new Option(addServerLabel,"new"));
+    const labels=[...serverLabels(inventory.servers),["new",addServerLabel]],options=control.options;
+    // A capacity report does not change a current server choice. Retain the
+    // exact native choices only while the complete projected inventory agrees.
+    if(options.length!==labels.length||labels.some(([id,label],i)=>{
+      const option=options[i];
+      return option.value!==id||option.textContent!==label||option.disabled||option.defaultSelected||option.hasAttribute("label");
+    }))control.replaceChildren(...labels.map(([id,label])=>new Option(label,id)));
     if(selected==="new"||Object.hasOwn(inventory.servers,selected))control.value=selected;
+    else control.selectedIndex=0;
   }
   const saveOrigin=target=>target?.matches("#ssh :is(input,#ssh-save):focus-visible");
   // Keyboard submission can arrive before the browser scrolls a newly
@@ -218,7 +224,7 @@ export function resourcePanel({api,visible,expires}){
           result.servers[result.selected].mode!=="reporter"||
           result.servers[result.selected].label!==payload.label||
           !/^sr_[A-Za-z0-9_-]{43}$/.test(result.token)))throw Error();
-      inventory={servers:result.servers,providers:result.providers,compute:result.compute};
+      inventory={servers:result.servers,providers:result.providers};
       close=true;selected=result.selected;
       if(reporter)pairing=result.token;
       outcome=reporter?"Paired. Waiting for a report.":"SSH login verified. Server saved.";
@@ -589,7 +595,7 @@ export function resourcePanel({api,visible,expires}){
       captureViewport();
       if(retired){if(!result.providers||Object.hasOwn(result.providers,slot))throw Error();}
       else if(action&&!(action==="revoke"&&!result[area][slot])&&result[area][slot].revision!==prev.revision+(["check","reveal"].includes(action)?0:1))throw Error();
-      inventory={servers:result.servers,providers:result.providers,compute:result.compute};
+      inventory={servers:result.servers,providers:result.providers};
       if(poll&&prev?.revision!==selectedProvider().revision)text("resource-status","");
       syncServers();
       let message=({pair:"Paired. Waiting for a report.",revoke:prev?.mode==="ssh"?"Server disconnected.":"Pairing revoked.",save:"Key saved.",

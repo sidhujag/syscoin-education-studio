@@ -9,6 +9,18 @@ export function validateEmailLength(input){
   if(error)input.setAttribute("aria-invalid","true");
   else input.removeAttribute("aria-invalid");
 }
+// Compare the entered digits with the JSON spelling, allowing equivalent
+// exponents and trailing zeroes. valueAsNumber can round a fraction to an ID.
+export function decimalKey(text){
+  const [base,power="0"]=text.toLowerCase().split("e");
+  const [whole,fraction=""]=base.replace(/^-/,"").split(".");
+  const digits=(whole+fraction).replace(/^0+/,"");
+  if(!digits)return "0";
+  let end=digits.length;
+  while(digits[end-1]==="0")end--;
+  const significant=digits.slice(0,end);
+  return (base.startsWith("-")?"-":"")+significant+"e"+(Number(power)-fraction.length+digits.length-significant.length);
+}
 // Match Python strip for supported plain text (raw forbidden controls are
 // validated by the caller). Only scan the two edges: an interior run of
 // spaces can be arbitrarily long and must not backtrack as a suffix.
@@ -48,7 +60,9 @@ export function setButtonDestination(button,key){
 export const buttonAction=button=>destinations.get(button)??button?.textContent;
 function cancelSpace(){heldSpace.delete(this);}
 function releaseSpace(e){
-  if(e.key===" "&&!e.isComposing&&e.keyCode!==229&&!heldSpace.delete(this))e.preventDefault();
+  if(e.key!==" "||e.isComposing||e.keyCode===229)return;
+  const button=e.target;
+  if((button.tagName==="BUTTON"||button.tagName==="SUMMARY")&&!heldSpace.delete(button))e.preventDefault();
 }
 // An unavailable action can keep focus while another request is checked.
 export function setAriaDisabled(button,disabled){
@@ -68,13 +82,14 @@ function preventRepeatedActivation(e){
     heldSpace.add(button);
     button.addEventListener("blur",cancelSpace);
     button.addEventListener("click",cancelSpace);
-    button.addEventListener("keyup",releaseSpace);
   }
 }
 
 // A single key press can move focus between panels, dialogs and forms.
 // Guard the destination even if the first control has already gone.
 globalThis.document?.addEventListener("keydown",preventRepeatedActivation,true);
+// A new focus target may receive Space up without ever seeing Space down.
+globalThis.document?.addEventListener("keyup",releaseSpace,true);
 
 // Replacing a live status can briefly empty its row. WebKit may clamp
 // the reader to that shorter height before the new text appears.

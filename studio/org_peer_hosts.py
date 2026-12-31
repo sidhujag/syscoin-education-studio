@@ -101,14 +101,23 @@ def _grant(offer, row, binding, *, audience=None):
         return digest([offer["host"],row["reference"],binding])
 
 
-def offers(scope, row, binding):
+def offers(scope, row, binding, *, complete=False):
     """Resolve all live providers against the requester's transaction snapshot."""
-    if not seats.installed(scope.db, "org_peer_hosts"):
+    db=scope.db
+    if not seats.installed(db, "org_peer_hosts"):
         return
-    rows = scope.db.execute(_PROVIDERS + " AND h.expires>%s ORDER BY h.provider", (scope.now,))
-    for offer in rows:
-        grant = _grant(offer, row, binding)
-        if grant and uses._token(scope.db, scope, "services", actor=offer["member"]) == offer["binding"]:
+    rows = db.execute(_PROVIDERS + " AND h.expires>%s ORDER BY h.provider", (scope.now,))
+    candidates=((offer,grant) for offer in rows if (grant:=_grant(offer,row,binding)))
+    current=None
+    if complete and (db.repeatable_snapshot or db.write and not db.scoped):
+        # A complete page already selects every matching offer. Reuse only
+        # those candidate limits within this snapshot; a lazy existence probe
+        # still stops at its first current host without materializing others.
+        candidates=list(candidates)
+        if len(candidates)>1:
+            current=uses._limits(db,{offer["member"] for offer,_ in candidates}) if seats.installed(db,"org_peer_limits") else {}
+    for offer,grant in candidates:
+        if uses._token(db, scope, "services", actor=offer["member"],current=current) == offer["binding"]:
             yield dict(host=offer["host"], label=offer["label"], methods=json.loads(offer["methods"]), grant=grant)
 
 
@@ -365,7 +374,7 @@ def exchange(db, now, row, data, signed):
                     and next(jobs, None) is None)
             return dict(idle=idle)
     if action=="hosts":
-        return uses.inventory_page(list(offers(scope,row,binding)),binding,"peer-hosts",data,"hosts")
+        return uses.inventory_page(list(offers(scope,row,binding,complete=True)),binding,"peer-hosts",data,"hosts")
     if action=="host_pull":
         if not offer or offer["provider"]!=row["id"]:
             raise store.Conflict(_CHANGED)

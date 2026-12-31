@@ -7392,3 +7392,368 @@ for(const width of [320,1180])test("Participant open nested thread cannot restor
  const calls=await p.evaluate(()=>fixture.calls.map(({op,query})=>[op,query]));
  assert.deepEqual(calls,width===320?[["channel-list",""],["channel-read","&member=group:1&root=40"]]:[["channel-list",""],["channel-read","&member=group:1"],["channel-read","&member=group:1&root=40"]]);await noParticipantWrites(p);
 });
+
+for(const width of [320,1180])for(const mode of ["parked","same","visible","newer","changed","removed","refocus"])test("Participant People reader across current role expansion · "+mode+" "+width,async t=>{
+ const p=await mount(t,width,"UTC",{height:480,mouse:true}),main=p.locator(".ph-main"),side=p.locator(".ph-side"),pane=side.locator(".ph-content");
+ const longRole="Educational research and cross-team review coordinator for learning and operational evidence",id=i=>"member-"+(i+1).toString(16).padStart(32,"0");
+ assert.ok(longRole.length<=100);
+ await p.evaluate(async()=>{
+   const additions=Array.from({length:26},(_,i)=>({id:"member-"+(i+1).toString(16).padStart(32,"0"),name:"Reading member "+i,role:"Reviewer"}));
+   fixture.info.members.push(...additions);fixture.groupMembers=fixture.info.members.map(m=>m.id);fixture.info.channels[0].revision++;
+   await home.refresh();
+ });
+ await main.locator(".ph-people").press("Enter");
+ const target=side.locator('[data-anchor="member:'+id(2)+'"]');await target.waitFor();await target.scrollIntoViewIfNeeded();await target.focus();
+ const position=el=>el.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect(),pane=e.closest(".ph-content"),pr=pane.getBoundingClientRect();return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),visible:elementPlacement(e)?.visible,full:elementPlacement(e)?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,paneTop:pr.top,paneBottom:pr.bottom,scroll:pane.scrollTop};});
+ const before=await position(target);assert.ok(before.focus&&before.keyboard&&before.full&&before.hit,JSON.stringify(before));
+ let parked=before,marker;
+ if(mode!=="visible"){
+   await pane.evaluate(e=>{window.peopleWheel=[];window.peopleEnd=[];e.addEventListener("wheel",ev=>peopleWheel.push([ev.isTrusted,ev.deltaY]),{capture:true,passive:true});e.addEventListener("scrollend",ev=>peopleEnd.push([ev.isTrusted,e.scrollTop]));});
+   const box=await pane.boundingBox();await p.mouse.move(box.x+box.width/2,box.y+Math.min(box.height/2,100));await p.mouse.wheel(0,760);
+   await p.waitForFunction(()=>peopleEnd.some(([trusted,y])=>trusted&&y>0)&&peopleWheel.some(([trusted,d])=>trusted&&d===760));
+   parked=await position(target);assert.ok(parked.focus&&parked.keyboard&&!parked.visible&&parked.bottom<=parked.paneTop,JSON.stringify(parked));
+   marker=await pane.evaluate(e=>{const b=e.getBoundingClientRect();return [...e.querySelectorAll("button[data-anchor]")].map(el=>({el,r:el.getBoundingClientRect()})).filter(({el,r})=>/^member:member-[0-9a-f]{32}$/.test(el.dataset.anchor)&&parseInt(el.dataset.anchor.split("-").at(-1),16)>=13&&r.top>=b.top&&r.bottom<=Math.min(innerHeight,b.bottom)&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))).map(({el,r})=>({key:el.dataset.anchor,top:r.top,text:el.textContent}))[0];});
+   assert.ok(marker,JSON.stringify(marker));
+ }
+ if(mode==="refocus"){
+   await p.keyboard.press("Tab");assert.ok(await side.locator('[data-anchor="member:'+id(3)+'"]').evaluate(e=>e===document.activeElement));
+   await p.keyboard.press("Shift+Tab");const current=await position(target);assert.ok(current.focus&&current.keyboard&&current.full&&current.hit,JSON.stringify(current));
+ }
+ const old=await target.elementHandle(),revision=await p.evaluate(()=>fixture.info.channels[0].revision);
+ await p.evaluate(async ({role,mode})=>{
+   const id=i=>"member-"+(i+1).toString(16).padStart(32,"0");
+   fixture.calls.length=0;
+   if(mode!=="same")for(let i=0;i<12;i++)if(i!==2||mode==="changed")fixture.info.members.find(m=>m.id===id(i)).role=role;
+   if(mode==="removed"){fixture.groupMembers=fixture.groupMembers.filter(key=>key!==id(2));fixture.info.channels[0].revision++;}
+   if(mode==="newer"){fixture.holdDirectory=true;fixture.pending=home.refresh();}
+   else await home.refresh();
+ },{role:longRole,mode});
+ const back=side.getByRole("button",{name:"Back",exact:true});
+ if(mode==="newer"){
+   await p.waitForFunction(()=>fixture.releaseDirectory);await back.focus();assert.ok(await back.evaluate(e=>e===document.activeElement));
+   await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pending;});
+ }
+ if(mode==="removed"){
+   await side.waitFor({state:"hidden"});const heading=main.locator("#ph-current");assert.ok(await heading.evaluate(e=>e===document.activeElement));assert.ok(!await old.evaluate(e=>e.isConnected));
+   assert.equal(await p.evaluate(()=>fixture.info.channels[0].revision),revision+1);
+   assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list","channel-read"]);
+ }else{
+   assert.equal(await p.evaluate(()=>fixture.info.channels[0].revision),revision);assert.equal(await side.locator("h2").textContent(),"People");
+   assert.equal(await side.locator('[data-anchor="member:'+id(0)+'"] small').textContent(),mode==="same"?"Reviewer":longRole);
+   const after=await position(target),current=marker&&await pane.locator('[data-anchor="'+marker.key+'"]').evaluate(e=>{const r=e.getBoundingClientRect();return {top:r.top,text:e.textContent,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+   console.log("PEOPLE_PARKED_ROLE",JSON.stringify({width,mode,before,parked,marker,after,current}));
+   if(mode==="parked"||mode==="same")assert.ok(after.focus&&after.keyboard&&!after.visible&&current.text===marker.text&&current.hit&&Math.abs(current.top-marker.top)<=1,JSON.stringify({parked,marker,after,current}));
+   else if(mode==="visible"||mode==="refocus")assert.ok(after.focus&&after.keyboard&&after.full&&after.hit,JSON.stringify(after));
+   else if(mode==="changed"){assert.ok(after.focus&&after.keyboard&&!after.visible&&after.scroll===parked.scroll);assert.equal(await target.locator("small").textContent(),longRole);}
+   else assert.ok(await back.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+   assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+ }
+ await noParticipantWrites(p);
+});
+
+for(const width of [320,1180])for(const mode of ["stationary","other role","self role","removed","newer focus"])
+test("Participant People held native Space after a role update · "+width+" "+mode,async t=>{
+ const p=await mount(t,width),side=p.locator(".ph-side"),draft=p.locator(".ph-main textarea");
+ await draft.fill("Keep this channel draft");
+ await p.locator(".ph-main .ph-people").click();
+ const contact=side.locator('[data-anchor="member:ana"]'),other=side.locator('[data-anchor="member:kai"]'),back=button(side,"Back");
+ await contact.focus();const old=await contact.elementHandle(),before=await contact.innerText();
+ await p.evaluate(()=>fixture.calls.length=0);
+ await p.keyboard.down("Space");
+ if(mode!=="stationary")await p.evaluate(async mode=>{
+   if(mode==="removed"){fixture.groupMembers=["kai"];fixture.info.channels[0].revision++;}
+   else fixture.info.members.find(m=>m.id===(mode==="self role"?"ana":"kai")).role="Updated educational reviewer";
+   if(mode==="newer focus"){fixture.holdDirectory=true;fixture.pending=home.refresh();}
+   else await home.refresh();
+ },mode);
+ if(mode==="newer focus"){
+  await p.waitForFunction(()=>!!fixture.releaseDirectory);await back.focus();assert.ok(await back.evaluate(e=>e===document.activeElement));
+  await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pending;});
+ }
+ if(mode==="removed")await side.waitFor({state:"hidden"});
+ else if(mode==="self role")assert.match(await contact.innerText(),/Updated educational reviewer/);
+ else if(mode!=="stationary")assert.match(await other.innerText(),/Updated educational reviewer/);
+ if(mode!=="self role"&&mode!=="removed")assert.equal(await contact.innerText(),before);
+ const observed=await old.evaluate(e=>({connected:e.isConnected,active:e===document.activeElement}));
+ console.log("PEOPLE_HELD_ROLE",JSON.stringify({width,mode,observed}));
+ await p.keyboard.up("Space");
+ const opened=["stationary","other role"].includes(mode);
+ if(opened)await side.getByRole("heading",{name:"Ana Cruz",exact:true}).waitFor({timeout:1000});
+ else if(mode==="removed"){
+   assert.equal(await side.locator(".ph-panel").count(),0);
+   assert.ok(await p.locator(".ph-main #ph-current").evaluate(e=>e===document.activeElement));
+ }else{
+   assert.equal(await side.getByRole("heading",{name:"People",exact:true}).count(),1);
+   if(mode==="newer focus")assert.ok(await back.evaluate(e=>e===document.activeElement));
+ }
+ if(opened)assert.ok(observed.connected&&observed.active);
+ if(["self role","removed"].includes(mode))assert.ok(!observed.connected);
+ assert.equal(await draft.inputValue(),"Keep this channel draft");
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),mode==="stationary"?[]:mode==="removed"?["channel-list","channel-read"]:["channel-list"]);
+ await noParticipantWrites(p);
+});
+
+for(const width of [320,1180])test("Participant workspace · significant Unicode search markers "+width,async t=>{
+ const p=await mount(t,width,undefined,{height:760,passiveDirectory:true});
+ const marker="\ufeff",nel="\u0085";
+ await p.evaluate(marker=>{
+  fixture.info.channels=[{id:71,title:marker+"Review",latest:0,revision:1,updated_at:0},{id:72,title:"Review",latest:0,revision:1,updated_at:0},{id:73,title:"Alex Reed",latest:0,revision:1,updated_at:0}];
+  fixture.info.tasks=[{key:"peer:11",title:marker+"Review",state:"working",workers:[],links:[]},{key:"peer:12",title:"Review",state:"open",workers:[],links:[]},{key:"peer:13",title:"Alex Reed notes",state:"open",workers:[],links:[]}];
+  fixture.info.members=[{id:"ana",name:"Alex Reed",role:"Engineer"},{id:"kai",name:"Kai Lee",role:"Coordinator"}];
+  return home.refresh();
+ },marker);
+ await menu(p,width);
+ await p.evaluate(()=>fixture.calls.length=0);
+ const field=p.getByRole("searchbox"),rows=p.locator(".ph-list button[data-anchor]");
+ const cases=[
+  [marker+"Review",["channel:71","task:peer:11"]],
+  [marker,["channel:71","task:peer:11"]],
+  [nel+"Review"+nel,["channel:71","channel:72","task:peer:11","task:peer:12"]],
+  ["Alex"+nel+"Reed",["channel:73","member:ana","task:peer:13"]],
+  [nel,["tasks","channel:71","channel:72","channel:73","member:ana","member:kai"]],
+  ["  Review  ",["channel:71","channel:72","task:peer:11","task:peer:12"]],
+  ["Alex Reed",["channel:73","member:ana","task:peer:13"]]
+ ];
+ const results=[];
+ for(const [raw,expected] of cases){
+  await field.fill("");await field.focus();await p.keyboard.insertText(raw);
+  assert.equal(await field.inputValue(),raw);
+  const actual=await rows.evaluateAll(es=>es.map(e=>e.dataset.anchor));
+  console.log("PARTICIPANT_SEARCH_MARKERS",JSON.stringify({width,raw:[...raw].map(c=>c.codePointAt(0)),actual,expected}));
+  results.push({raw,actual,expected});assert.ok(await field.evaluate(e=>e===document.activeElement));
+ }
+ assert.deepEqual(await p.evaluate(()=>fixture.calls),[]);
+ for(const {raw,actual,expected} of results)assert.deepEqual(actual,expected,JSON.stringify([...raw].map(c=>c.codePointAt(0))));
+});
+
+for(const width of [320,1180])for(const [title,query,expected] of [["Straße","STRASSE",true],["οσ","ΟΣ",true],["ᲂ","О",true],["Café","CAFE",true],["ı","I",false]])test("Participant single workspace search treats channel member and task names consistently · "+title+" at "+width,async t=>{
+ const p=await mount(t,width,"UTC"),main=p.locator(".ph-main"),list=p.locator(".ph-list"),search=p.getByRole("searchbox");
+ await p.evaluate(async title=>{
+   fixture.info.channels[0].title=title;
+   Object.assign(fixture.info.members.find(m=>m.id==="ana"),{name:title,role:"Lead"});
+   Object.assign(fixture.info.tasks[0],{title,state:"open"});
+   await home.refresh();fixture.calls.length=0;
+ },title);
+ await menu(p,width);
+ const keys=["channel:1","member:ana","task:peer:3"],read=()=>list.locator("button[data-anchor]").evaluateAll(rows=>rows.map(r=>({key:r.dataset.anchor,text:r.textContent})));
+ // The authored raw query finds the same exact three identities.
+ await search.fill(title);let literal=await read();for(const key of keys)assert.ok(literal.some(r=>r.key===key&&r.text.includes(title)),JSON.stringify(literal));
+ await search.fill(query);const observed=await read(),found=keys.map(key=>observed.some(r=>r.key===key&&r.text.includes(title)));
+ console.log("PARTICIPANT_CROSS_SEARCH_FOLD",JSON.stringify({width,title,query,found}));
+ assert.equal(await search.inputValue(),query);
+ assert.deepEqual(await p.evaluate(()=>fixture.calls),[]);await noParticipantWrites(p);
+ assert.deepEqual(found,keys.map(()=>expected),JSON.stringify(observed));
+ if(expected){
+   const side=p.locator(".ph-side");
+   await list.locator('[data-anchor="member:ana"]').press("Enter");assert.equal(await side.locator("h2").textContent(),title);
+   await side.getByRole("button",{name:"Back",exact:true}).press("Enter");
+   await menu(p,width);
+   await list.locator('[data-anchor="task:peer:3"]').press("Enter");assert.equal(await side.locator(".ph-title").textContent(),title);
+   await side.getByRole("button",{name:"Back",exact:true}).press("Enter");
+   await menu(p,width);
+   await list.locator('[data-anchor="channel:1"]').press("Enter");assert.ok((await main.locator("#ph-current").textContent()).includes(title));
+   assert.equal(await p.locator(".ph-sidebar input[type=search]").inputValue(),query);await noParticipantWrites(p);
+ }
+});
+
+// A passive latest-page response can retire a current reader action even
+// when the previous accepted channel directory still contains the channel.
+for(const width of [320,1180])for(const mode of ["404 author","409 reply","newer search","success","503"])
+test("Participant latest read · terminal post focus "+width+" "+mode,async t=>{
+ const p=await mount(t,width,"UTC",{height:600,mouse:true}),main=p.locator(".ph-main"),feed=main.locator(".ph-feed");
+ const notice=main.locator(".ph-chat > .ph-notice"),row=feed.locator('[data-message="42"]');
+ const control=row.locator(mode==="409 reply"?".ph-reply":".ph-author");
+ await control.waitFor();const original=await control.elementHandle();
+ await control.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ const placement=locator=>locator.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect(),g=elementPlacement(el);
+   return {focused:el===document.activeElement,keyboard:el.matches(":focus-visible"),full:g?.full,visible:g?.visible,
+     hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+ });
+ const before=await placement(control);
+ assert.ok(before.focused&&before.keyboard&&before.full&&before.hit,JSON.stringify(before));
+ await p.evaluate(()=>{fixture.calls.length=0;fixture.add(1,43,"kai","Fictional later status");
+   fixture.wait=true;fixture.release=null;fixture.pendingTerminal=home.refresh();});
+ await p.waitForFunction(()=>typeof fixture.release==="function");
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+ let search;
+ if(mode==="newer search"){
+   await menu(p,width);search=p.getByRole("searchbox");
+   await search.fill("Release");await search.evaluate(el=>el.setSelectionRange(1,5,"backward"));
+   const newer=await placement(search);assert.ok(newer.focused&&newer.full&&newer.hit,JSON.stringify(newer));
+ }
+ await p.evaluate(async mode=>{
+   fixture.channelError=mode==="success"?null:mode==="409 reply"?409:mode==="503"?503:404;
+   fixture.release();await fixture.pendingTerminal;
+ },mode);
+ const actual=await p.evaluate(()=>({active:document.activeElement.className||document.activeElement.tagName,
+   label:document.activeElement.getAttribute("aria-label")||""}));
+ console.log("PARTICIPANT_LATEST_TERMINAL_POST",JSON.stringify({width,mode,before,actual}));
+ if(mode==="success"||mode==="503"){
+   if(mode==="success")await feed.getByText("Fictional later status",{exact:true}).waitFor();
+   else await notice.getByText("Messages couldn’t load.",{exact:false}).waitFor();
+   assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+ }else{
+   await notice.getByText("This conversation is no longer available.",{exact:true}).waitFor({state:mode==="newer search"&&width===320?"attached":"visible"});
+   assert.equal(await original.evaluate(el=>el.isConnected),false);
+   assert.equal(await feed.locator("[data-message]").count(),0);
+   assert.ok(await main.locator("textarea").isHidden());
+   if(mode==="newer search"){
+     assert.deepEqual(await search.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection,el===document.activeElement]),["Release",1,5,"backward",true]);
+   }else{
+     assert.equal(actual.label,"Channel messages");
+     assert.ok(await feed.evaluate(el=>el===document.activeElement));
+     const read=await placement(notice);assert.ok(read.full&&read.hit,JSON.stringify(read));
+     await p.keyboard.press("Enter");assert.ok(await feed.evaluate(el=>el===document.activeElement));
+   }
+ }
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null,c.query])),[["channel-list",null,""],["channel-read",null,"&member=group:1"]]);
+ await noParticipantWrites(p);
+});
+
+for(const width of [320,1180])for(const mode of ["author","reply","parked","newer"])
+test("Participant current message keyboard stop during terminal channel read · "+width+" "+mode,async t=>{
+ const p=await mount(t,width,"UTC",{height:480,mouse:true}),main=p.locator(".ph-main"),feed=main.locator(".ph-feed"),note=main.locator(".ph-chat > .ph-notice");
+ const draft=main.locator("textarea");await draft.fill("Keep this channel draft until authority is checked");
+ const action=feed.locator('[data-message="40"] '+(mode==="author"?".ph-author":".ph-reply"));
+ const geometry=loc=>loc.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect(),g=elementPlacement(e);return {focused:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:g?.full,visible:g?.visible,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),outer:scrollY,inner:e.closest(".ph-feed")?.scrollTop};});
+ await action.focus();await action.scrollIntoViewIfNeeded();const initial=await geometry(action);
+ assert.ok(initial.focused&&initial.keyboard&&initial.full&&initial.hit,JSON.stringify(initial));
+ const old=await action.elementHandle();let parked;
+ if(mode==="parked"){
+   await feed.evaluate(e=>{window.terminalWheel=[];window.terminalEnd=[];e.addEventListener("wheel",ev=>terminalWheel.push([ev.isTrusted,ev.deltaY]),{capture:true,passive:true});e.addEventListener("scrollend",ev=>{if(ev.target===e&&terminalWheel.some(([trusted,d])=>trusted&&d===-760))terminalEnd.push([ev.isTrusted,e.scrollTop]);});});
+   const box=await feed.boundingBox();await p.mouse.move(box.x+box.width/2,box.y+Math.min(box.height/2,100));await p.mouse.wheel(0,-760);
+   await p.waitForFunction(start=>terminalEnd.some(([trusted,y])=>trusted&&y<start&&y===document.querySelector(".ph-main .ph-feed").scrollTop)&&terminalWheel.some(([trusted,d])=>trusted&&d===-760),initial.inner);
+   parked=await geometry(action);assert.ok(parked.focused&&parked.keyboard&&!parked.visible&&parked.inner<initial.inner,JSON.stringify(parked));
+ }
+ await p.evaluate(()=>{fixture.calls.length=0;fixture.wait=true;fixture.release=null;fixture.add(1,43,"kai","A new current message.");fixture.pendingTerminal=home.refresh();});
+ await p.waitForFunction(()=>typeof fixture.release==="function");
+ assert.ok(await old.evaluate(e=>e.isConnected&&e===document.activeElement));
+ let search;
+ if(mode==="newer"){
+   await menu(p,width);search=p.getByRole("searchbox");await search.fill("Release");await search.evaluate(e=>e.setSelectionRange(1,5,"backward"));
+   assert.ok((await geometry(search)).focused);
+ }
+ // The list was authorized when captured; the human's grant to room 1 is
+ // withdrawn before the separate read. Room 2 preserves the same session.
+ await p.evaluate(async()=>{
+   fixture.info.channels.splice(0,1);fixture.channelError=403;
+   fixture.release();await fixture.pendingTerminal;
+ });
+ await note.getByText("This conversation is no longer available.",{exact:true}).waitFor({state:mode==="newer"&&width===320?"attached":"visible"});
+   assert.ok(await draft.isHidden());assert.equal(await feed.locator("[data-message]").count(),0);assert.ok(!await old.evaluate(e=>e.isConnected));
+   const active=await p.evaluate(()=>({tag:document.activeElement.tagName,label:document.activeElement.getAttribute("aria-label"),text:document.activeElement===document.body?"":document.activeElement.textContent}));
+   console.log("PARTICIPANT_READ_RETIRE",JSON.stringify({width,mode,initial,parked,active}));
+   if(mode==="newer")assert.deepEqual(await search.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection,e===document.activeElement]),["Release",1,5,"backward",true]);
+   else{
+     assert.equal(active.label,"Channel messages");assert.ok(await feed.evaluate(e=>e===document.activeElement));
+     if(mode!=="parked"){const status=await geometry(note);assert.ok(status.full&&status.hit,JSON.stringify(status));}
+     await p.keyboard.press("Enter");assert.ok(await feed.evaluate(e=>e===document.activeElement));
+   }
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null,c.query])),[["channel-list",null,""],["channel-read",null,"&member=group:1"]]);await noParticipantWrites(p);
+});
+
+for(const [width,size] of [[320,100],[1180,300]])test("Participant open audience review reuses unchanged recipient projection · "+width+" "+size,async t=>{
+ const p=await mount(t,width,"UTC",{height:600}),main=p.locator(".ph-main"),draft=main.locator("textarea"),prompt=main.locator(".ph-prompt");
+ const text="Review current exact audience without sending.";
+ await p.evaluate(async size=>{
+   const people=Array.from({length:size},(_,i)=>({id:"member-"+(i+1).toString(16).padStart(32,"0"),name:"Reviewer "+(i+1),role:"Educational reviewer"}));
+   fixture.info.members.push(...people);fixture.groupMembers=fixture.info.members.map(m=>m.id);fixture.info.channels[0].revision++;
+   await home.refresh();
+ },size);
+ await draft.fill(text);
+ await p.evaluate(async()=>{
+   const newcomer={id:"member-"+"f".repeat(32),name:"New reviewer",role:"Educational reviewer"};
+   fixture.info.members.push(newcomer);fixture.groupMembers.push(newcomer.id);fixture.info.channels[0].revision++;
+   await home.refresh();
+ });
+ const approve=await reviewRecipients(main),list=prompt.locator(".recipient-list"),rows=list.getByRole("listitem");
+ await prompt.focus();await p.keyboard.press("End");
+ const original=await list.elementHandle(),last=await rows.last().elementHandle(),before=await rows.allTextContents();
+ assert.equal(before.length,size+5);assert.equal(before.at(-1),"New reviewer");assert.ok(before.includes("Reviewer 1")&&before.includes("Reviewer "+size));
+ const reading=()=>prompt.evaluate(e=>({focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),end:e.scrollTop+e.clientHeight>=e.scrollHeight-1}));
+ assert.deepEqual(await reading(),{focus:true,keyboard:true,end:true});
+ const receipt=await p.evaluate(async()=>{
+   let entries=0,lists=new Set();
+   const append=Element.prototype.append;
+   Element.prototype.append=function(...nodes){
+     if(!this.isConnected&&this.classList.contains("recipient-list"))for(const n of nodes)if(n?.role==="listitem"){entries++;lists.add(this);}
+     return append.apply(this,nodes);
+   };
+   fixture.calls.length=0;
+   const started=performance.now();
+   try{for(let i=0;i<4;i++){fixture.add(1,43+i,"kai","Unrelated current report "+i);await home.refresh();}}
+   finally{Element.prototype.append=append;}
+   return {entries,lists:lists.size,elapsed:performance.now()-started,calls:fixture.calls.map(c=>[c.op,c.body??null])};
+ });
+ assert.deepEqual(await rows.allTextContents(),before);
+ assert.ok(await original.evaluate(e=>e.isConnected&&e===document.querySelector(".ph-main .recipient-list")));
+ assert.ok(await last.evaluate(e=>e.isConnected&&e===document.querySelector(".ph-main .recipient-list").lastElementChild));
+ assert.deepEqual(await reading(),{focus:true,keyboard:true,end:true});assert.equal(await draft.inputValue(),text);
+ assert.deepEqual(receipt.calls,Array.from({length:4},()=>[["channel-list",null],["channel-read",null]]).flat());
+ console.log("PARTICIPANT_REVIEW_ALLOC",JSON.stringify({width,size,...receipt,recipients:before.length}));
+ // The current owner then changes the real ordered membership: a removal and
+ // a remove/re-add move to the last ordinal. The prior same labels cannot
+ // authorize this different current audience.
+ await p.evaluate(async()=>{
+   const first=fixture.groupMembers[2],removed=fixture.groupMembers.at(-1);
+   fixture.groupMembers=fixture.groupMembers.filter(id=>id!==first&&id!==removed);fixture.groupMembers.push(first);
+   fixture.info.channels[0].revision+=3;await home.refresh();
+ });
+ const nowApprove=await reviewRecipients(main),after=await rows.allTextContents();
+ assert.deepEqual(after,[...before.filter(name=>name!=="Reviewer 1"&&name!=="New reviewer"),"Reviewer 1"]);
+ assert.ok(!await last.evaluate(e=>e.isConnected));assert.equal(await draft.inputValue(),text);
+ await nowApprove.press("Enter");assert.ok(await main.getByRole("button",{name:"Send message",exact:true}).isEnabled());
+ assert.equal(await draft.inputValue(),text);await noParticipantWrites(p);
+ assert.equal(receipt.entries,0);assert.equal(receipt.lists,0);
+});
+
+test("Participant audience label comparison preserves literal row boundaries",async t=>{
+ const p=await mount(t,1180);
+ const results=await p.evaluate(async()=>{
+   const {recipientList,recipientLines}=await import("/ui.js");
+   // A helper-only adversarial projection, not a fabricated server roster.
+   const sets=[["Review · One","Review | Two"],["Review | Two","Review · One"],["Review · One","Review · One"],["Review · One"],["A B","C"],["A","B C"],["A\nB","C"],["A","B","C"],["",""],[""],[]];
+   return sets.flatMap(a=>sets.map(b=>{
+     const list=recipientList(a),next=recipientList(b);
+     const equal=list.childElementCount===b.length&&b.every((label,i)=>list.children[i].textContent===recipientLines([label]));
+     return {a,b,equal,expected:list.isEqualNode(next)};
+   }));
+ });
+ assert.equal(results.length,121);
+ for(const row of results)assert.equal(row.equal,row.expected,JSON.stringify(row));
+ await noParticipantWrites(p);
+});
+
+for(const width of [320,1180])test("Participant open audience review rebuilds current collision-qualified label · "+width,async t=>{
+ const p=await mount(t,width,"UTC",{height:600}),main=p.locator(".ph-main"),draft=main.locator("textarea"),list=main.locator(".recipient-list");
+ const raw="Review · Analyst",memberId="member-"+"1".repeat(32),otherId="member-"+"2".repeat(32),text="Review the current exact audience.";
+ await p.evaluate(async ({raw,memberId})=>{
+   fixture.info.members.push({id:memberId,name:raw,role:"Educational reviewer"});
+   fixture.groupMembers=["ana",memberId];fixture.info.channels[0].revision++;await home.refresh();
+ },{raw,memberId});
+ await draft.fill(text);
+ await p.evaluate(async()=>{fixture.groupMembers.push("kai");fixture.info.channels[0].revision++;await home.refresh();});
+ await reviewRecipients(main);
+ const before=await list.getByRole("listitem").allTextContents(),old=await list.getByRole("listitem").filter({hasText:raw}).elementHandle();
+ assert.ok(before.includes(raw));assert.equal(before.length,5);
+ const receipt=await p.evaluate(async ({otherId})=>{
+   const original=Element.prototype.append;let entries=0;
+   Element.prototype.append=function(...nodes){if(!this.isConnected&&this.classList.contains("recipient-list"))entries+=nodes.filter(n=>n?.role==="listitem").length;return original.apply(this,nodes);};
+   fixture.calls.length=0;const revision=fixture.info.channels[0].revision,ids=[...fixture.groupMembers];
+   try{
+     // A current directory arrival is not a change of the room's grant.
+     // U+2800 is printable and has a distinct backend name key from space.
+     fixture.info.members.push({id:otherId,name:"Review\u2800·\u2800Analyst",role:"Educational reviewer"});
+     await home.refresh();
+   }finally{Element.prototype.append=original;}
+   return {entries,revision,afterRevision:fixture.info.channels[0].revision,ids,afterIds:fixture.groupMembers,calls:fixture.calls.map(c=>[c.op,c.body??null])};
+ },{otherId});
+ const after=await list.getByRole("listitem").allTextContents();
+ console.log("PARTICIPANT_AUDIENCE_COLLISION",JSON.stringify({width,before,after,receipt}));
+ assert.deepEqual(after,before.map(label=>label===raw?raw+" · "+memberId:label));
+ assert.equal(receipt.entries,after.length);assert.equal(receipt.revision,receipt.afterRevision);assert.deepEqual(receipt.ids,receipt.afterIds);
+ assert.deepEqual(receipt.calls,[["channel-list",null],["channel-read",null]]);assert.ok(!await old.evaluate(e=>e.isConnected));
+ await button(main,"Confirm recipients").press("Enter");assert.equal(await draft.inputValue(),text);
+ assert.ok(await main.getByRole("button",{name:"Send message",exact:true}).isEnabled());await noParticipantWrites(p);
+});

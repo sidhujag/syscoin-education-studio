@@ -144,12 +144,23 @@ def _queue_predicate(states=None):
     return " OR ".join(f"state={state!r}" for state in (_queue_states() if states is None else states))
 
 
+def install_offer_index(db):
+    # Only a pinned, still-unclosed attention offer can carry an unresolved
+    # exposure. Retired ordinary and completed attention history is not polled.
+    db.execute("""CREATE INDEX IF NOT EXISTS agent_attention_offer ON agent_goal_loops(goal)
+        WHERE json_extract(config,'$.local_attention')=1 AND offer!=''""")
+
+
 def install_queue(db):
     # Exact private history and work receipts check withdrawals by source,
     # independent of the operation or workspace that selected that source.
     db.execute("CREATE INDEX IF NOT EXISTS agent_selected_ref ON selected(ref,kind,state)")
     # SQLite appends the rowid, breaking ties between same-second completions.
     db.execute("CREATE INDEX IF NOT EXISTS agent_checkpoint_time ON checkpoints(recorded)")
+    # Existing workers can wake indefinitely without creating another loop.
+    # Upgrade on the normal write path and leave unused loop tables absent.
+    if db.execute("PRAGMA table_info(agent_goal_loops)").fetchone():
+        install_offer_index(db)
     states = _queue_states()
     db.execute(f"""CREATE INDEX IF NOT EXISTS agent_goal_queue ON goals(state)
         WHERE {_queue_predicate(states)}""")

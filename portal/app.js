@@ -6,7 +6,7 @@ import { messageEdits, messageAt } from "./message-edits.js";
 import { inboxPanel } from "./inbox.js";
 import { memberInspection } from "./oversight.js";
 import { groups } from "./groups.js";
-import { drawWork, reconcileWorkContacts, expandedWork, refreshWorkTimes, visibleWorkRead, focusWorkRead, returnDecisionFocus, decisionWait, decisionPrompt, captureWorkPager } from "./work.js";
+import { drawWork, reconcileWorkContacts, expandedWork, refreshWorkTimes, visibleWorkRead, focusWorkRead, returnDecisionFocus, decisionWait, decisionPrompt, captureWorkPager, captureWorkAttention } from "./work.js";
 import { voicePanel } from "./voice.js";
 import { meetVideoSettings } from "./call-media.js";
 import { learningPanel } from "./learning.js";
@@ -1182,7 +1182,16 @@ function teamSummary(active,reported){
   const size=" · "+roster.size;
   if($("team-size").textContent!==size)text("team-size",size);
 }
-function directory(){
+// WebKit can clamp a scrolled document when pending layout and a row
+// replacement coincide. Settle the current page before changing rows, but
+// only for an already visible exact owner control in a passive People read.
+function settleOwnerPeopleLayout(list){
+  const active=document.activeElement,port=document.scrollingElement;
+  if(!operatingRoster()||view!=="team"||$("detail").open||taskDialog.open||!list.contains(active)||
+     !active.matches("button.person[data-member],button.task-jump[data-task-key]")||!port.scrollTop)return;
+  if(elementPlacement(active)?.full)void port.scrollHeight;
+}
+function directory(passive=false){
   const showing=teamEnabled&&rosterMode==="work";
   $("team-board").hidden=!showing;
   $("team-work").setAttribute("aria-pressed",String(showing));
@@ -1247,8 +1256,17 @@ function directory(){
   const visibleMark=filtered&&!owner()&&!hasRail()?JSON.stringify([people.map(cardState),empty]):null;
   if(visibleMark!==null&&visibleMark===directoryRendered&&$("people").childElementCount)return;
   directoryRendered=null;
-  $("people").replaceChildren(...people.map(p=>personCard(p)));
-  if(!people.length)$("people").append(node("p","",empty));
+  const list=$("people"),rows=people.length?people.map(p=>personCard(p)):[node("p","",empty)];
+  // Each card action captures only the exact member and (when shown) task
+  // key in its DOM. Leave equal rows attached during unrelated updates.
+  let settled=!passive;
+  const beforeChange=()=>{if(!settled){settled=true;settleOwnerPeopleLayout(list);}};
+  for(const [i,row] of rows.entries()){
+    const prior=list.children[i];
+    if(!prior){beforeChange();list.append(row);}
+    else if(!prior.isEqualNode(row)){beforeChange();prior.replaceWith(row);}
+  }
+  while(list.children.length>rows.length){beforeChange();list.lastElementChild.remove();}
   directoryRendered=visibleMark;
 }
 const narrowRoster=matchMedia("(max-width:959px)");
@@ -1483,12 +1501,44 @@ function directoryReaderControl(){
   return focused.matches("#filters > [data-group],#directory-clear,#people button.person[data-member]")?focused:null;
 }
 let directoryReaders;
-const directoryMotion=new WeakSet();
+const directoryMotion=new WeakSet(),directoryReading=new WeakMap();
+// Equal visible member controls can remain mounted during a read. A real
+// blur still ends that exact visit and its fractional landmark.
+$("people").addEventListener("focusout",e=>directoryReading.delete(e.target));
+// A parked viewer reading a different card owns the visible card, not the
+// numeric page offset. Keep its original top through native pixel rounding
+// only while the same focus, scope, viewport and actual offset survive.
+function directoryReadingMarker(focused){
+  const scope=JSON.stringify([filter,$("find").value,onlyWorking,rosterMode,innerWidth,innerHeight]);
+  const prior=directoryReading.get(focused);
+  const rows=[...$("people").querySelectorAll("button.person[data-member]")];
+  const visible=row=>{
+    const r=row.getBoundingClientRect();
+    return directoryFocusVisible(row)&&row.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  };
+  const retained=prior&&prior.scope===scope&&prior.scroll===scrollY&&rows.find(row=>row.dataset.member===prior.id&&row.textContent===prior.label&&visible(row));
+  const marker=retained||rows.find(row=>row!==focused&&visible(row));
+  if(!marker||rows.filter(row=>row.dataset.member===marker.dataset.member).length!==1){directoryReading.delete(focused);return;}
+  return {id:marker.dataset.member,label:marker.textContent,scope,top:retained?prior.top:marker.getBoundingClientRect().top};
+}
+function restoreDirectoryReading(target,reading){
+  directoryReading.delete(target);
+  if(owner()||hasRail()||document.activeElement!==target||reading.scope!==JSON.stringify([filter,$("find").value,onlyWorking,rosterMode,innerWidth,innerHeight]))return;
+  const matches=[...$("people").querySelectorAll("button.person[data-member]")].filter(row=>row.dataset.member===reading.id);
+  if(matches.length!==1||matches[0].textContent!==reading.label)return;
+  const marker=matches[0],ideal=scrollY+marker.getBoundingClientRect().top-reading.top;
+  const max=document.scrollingElement.scrollHeight-innerHeight;
+  if(ideal<0||ideal>max)return;
+  if(Math.abs(ideal-scrollY)>.5)scrollTo({top:Math.round(ideal),behavior:"instant"});
+  if(Math.abs(marker.getBoundingClientRect().top-reading.top)<=1)
+    directoryReading.set(target,{...reading,scroll:scrollY});
+}
 function watchDirectoryReaders(){
   const filters=$("filters");
   return [
     watchReaderScroll({events:document,scrollEvents:window,focused:directoryReaderControl,
-      position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)}),
+      position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight),
+      sampled:()=>{const row=directoryReaderControl(),reading=directoryReading.get(row);if(reading&&reading.scroll!==scrollY)directoryReading.delete(row);}}),
     watchReaderScroll({events:document,scrollEvents:filters,focused:()=>{
       const focused=directoryReaderControl();return filters.contains(focused)?focused:null;
     },position:()=>filters.scrollLeft,limit:()=>Math.max(0,filters.scrollWidth-filters.clientWidth),horizontal:true})
@@ -1505,7 +1555,8 @@ function teamDirectoryFocus(){
   const clear=focused===$("directory-clear");
   if(group==null&&!id&&!clear)return;
   const moved=directoryReaders.map(reader=>reader.snapshot()).includes(focused)||directoryMotion.has(focused);
-  return {focused,group,id,clear,moved,visible:directoryFocusVisible(focused)&&!moved};
+  return {focused,group,id,clear,moved,visible:directoryFocusVisible(focused)&&!moved,
+    reading:!owner()&&!hasRail()&&id&&moved?directoryReadingMarker(focused):null};
 }
 function restoreTeamDirectoryFocus(anchor){
   if(view!=="team"||$("directory").hidden||$("detail").open)return;
@@ -1524,8 +1575,9 @@ function restoreTeamDirectoryFocus(anchor){
   // the exact surviving control inherits confirmed motion until native blur.
   if(anchor.moved&&target===same&&target!==anchor.focused&&document.activeElement===target){
     directoryMotion.add(target);
-    target.addEventListener("blur",()=>directoryMotion.delete(target),{once:true});
+    target.addEventListener("blur",()=>{directoryMotion.delete(target);directoryReading.delete(target);},{once:true});
   }
+  if(anchor.reading&&target===same)restoreDirectoryReading(target,anchor.reading);
   if(anchor.visible&&!directoryFocusVisible(target)){
     target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     const b=target.getBoundingClientRect(),delta=b.top<0?Math.floor(b.top):b.bottom>innerHeight?Math.ceil(b.bottom-innerHeight):0;
@@ -1599,8 +1651,8 @@ function restoreViewerSharedFocus(anchor){
     }
   }
 }
-function render(scrollFocus=null,updatedAt=""){
-  const directoryFocus=teamDirectoryFocus(),sharedFocus=viewerSharedFocus(scrollFocus),active=memberFocus();
+function render(scrollFocus=null,updatedAt="",directoryFocus=teamDirectoryFocus()){
+  const sharedFocus=viewerSharedFocus(scrollFocus),active=memberFocus();
   if(updatedAt)text("sync","Updated "+updatedAt);
   const onboarding=owner()&&state.founder_pending===true;
   if($("members").textContent!==String(roster.size))text("members",roster.size);
@@ -1676,7 +1728,7 @@ function render(scrollFocus=null,updatedAt=""){
   const teamChanged=view==="team"&&teamProjection!==teamRendered;
   if(teamChanged){
     departmentControls();
-    directory();
+    directory(true);
     teamRendered=teamProjection;
   }
   if(view==="activity"){
@@ -1953,6 +2005,9 @@ function requestHistory(fresh=false){
 function showConversation(row,fresh=false,cursor=null){
   returnHistory=null;
   const [kind,id]=row.thread.split(":");
+  // A pending People return belongs to this exact channel visit, not to
+  // another conversation chosen while its initial reader was still pending.
+  if(returnChannel!==row.thread)returnChannel=null;
   if(row.people&&kind==="group")returnChannel=row.thread;
   if(kind==="dm"&&roster.has(id)){inspect(id,cursor);return;}
   resetThread();thread=row.thread;selected=thread;version++;
@@ -2190,11 +2245,20 @@ function revealChannelAction(target){
   const block=at.rect.height>at.clip.bottom-at.clip.top?"start":
     target===$("profile-work")?"center":"nearest";
   target.scrollIntoView({block,inline:"nearest",behavior:"instant"});
+  // WebKit can round the last fitting Copy border just outside the pane.
+  if(target===$("copy-calendar-tag")&&document.activeElement===target){
+    const next=elementPlacement(target);
+    if(next&&!next.full){
+      const {rect,clip}=next,delta=rect.top<clip.top?rect.top-clip.top:rect.bottom>clip.bottom?rect.bottom-clip.bottom:0;
+      if(rect.height<=clip.bottom-clip.top&&delta&&Math.abs(delta)<1)
+        channelReader.scrollBy({top:Math.sign(delta),behavior:"instant"});
+    }
+  }
 }
 const channelReader=$("person-more"),profileWork=$("profile-work");
 function profileAction(){
   const action=document.activeElement;
-  return action===profileWork||$("group-status").contains(action)||action?.matches("#person-more summary,#reports button[data-report]")?action:null;
+  return action===profileWork||$("group-status").contains(action)||action?.matches("#person-more summary,#reports button[data-report],#copy-calendar-tag,#calendar-tag")?action:null;
 }
 // Keep a selected edge through reflow until the reader moves or focus leaves.
 let profileEdge=null,profilePointer=false;
@@ -2251,7 +2315,7 @@ window.addEventListener("resize",resizeChannelAction);
 window.visualViewport?.addEventListener("resize",resizeChannelAction);
 function profileButton(){
   const button=document.activeElement;
-  return button?.matches("#person-more details button")?button:null;
+  return button?.matches("#person-more details button,#copy-calendar-tag")?button:null;
 }
 let profileOffset=null;
 function fitProfileControl(resized=false){
@@ -2267,8 +2331,10 @@ function fitProfileControl(resized=false){
   if(side.style.getPropertyValue("--profile-control")!==height)
     side.style.setProperty("--profile-control",height);
   if(follow&&(resized||before!==channelReader.clientHeight)&&button.matches(":focus-visible")&&
-     !(profilePointer&&button.matches(":active"))&&!channelMotion.focused())
-    button.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+     !(profilePointer&&button.matches(":active"))&&!channelMotion.focused()){
+    if(button===$("copy-calendar-tag"))revealChannelAction(button);
+    else button.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  }
   profileOffset=follow?channelReader.scrollTop:null;
 }
 channelReader.addEventListener("focusin",()=>fitProfileControl());
@@ -2283,7 +2349,7 @@ channelReader.addEventListener("keyup",event=>{
 const profileControlSize=new ResizeObserver(()=>{
   if(profileButton())requestAnimationFrame(()=>fitProfileControl());
 });
-for(const button of channelReader.querySelectorAll("details button"))profileControlSize.observe(button);
+for(const button of channelReader.querySelectorAll("details button,#copy-calendar-tag"))profileControlSize.observe(button);
 const channelSize=new ResizeObserver(()=>{
   followChannelAction();
   // Fit on the next frame because the label can resize the observed button.
@@ -2814,7 +2880,7 @@ function drawBriefing(next){
   const prior=briefing;
   briefing=next;
   if(view==="activity"){
-    const pagerHandoff=prior?captureWorkPager():null;
+    const pagerHandoff=prior?captureWorkPager():null,attentionHandoff=prior?captureWorkAttention():null;
     reconcileWorkContacts(id=>roster.has(id));
     const visible=cards.slice(0,maxWork);
     // Only the displayed Work cards and their current labels/actions can
@@ -2847,7 +2913,7 @@ function drawBriefing(next){
     $("show-more").hidden=maxWork>=cards.length&&!next.more_projects;
     const more=maxWork>=cards.length&&next.more_projects?"More projects":"Show more";
     if($("show-more").textContent!==more)text("show-more",more);
-    pagerHandoff?.();
+    pagerHandoff?.();attentionHandoff?.();
     if(revealProjects){
       revealProjects=false;
       const title=$("initiatives-title"),owner=projectRevealFocus;
@@ -3055,6 +3121,7 @@ function calendarTag(value=""){
   setButtonDestination(button,value?JSON.stringify([person,value]):null);
   if(tag.textContent===value)return;
   const focused=document.activeElement===status||!value&&(document.activeElement===button||document.activeElement===tag);
+  const parked=value&&document.activeElement===status&&calendarCopyReader&&!calendarCopyReader.beforeApply();
   calendarCopyReader?.close();calendarCopyReader=null;
   clearCalendarTagSelection(tag);
   tag.textContent=value;
@@ -3063,7 +3130,10 @@ function calendarTag(value=""){
   button.disabled=!value;
   if(focused){
     const next=value?button:$("side-close");
-    if(next.getClientRects().length)next.focus({preventScroll:true});
+    if(next.getClientRects().length){
+      const focus=()=>next.focus({preventScroll:true});
+      if(parked)channelMotion.park(next,focus);else focus();
+    }
   }
   button.onclick=!value?null:async function copy(){
     const current=()=>button.onclick===copy&&currentMember()===person&&!document.hidden&&$("detail").open&&
@@ -3082,7 +3152,12 @@ function calendarTag(value=""){
     status.textContent=receipt;
     const returning=document.activeElement===status;
     let preserve=false;
-    reader?.handoff(button,()=>{preserve=true;});reader?.close();
+    reader?.handoff(button,()=>{
+      preserve=true;
+      // The returned Copy control now shares the profile resize watcher.
+      // A parked receipt remains the same parked reading visit.
+      channelMotion.park(button,()=>{});
+    });reader?.close();
     // Keep the existing whole-tag reveal when it fits the stationary
     // reader, never at the expense of a later deliberate focus or scroll.
     if(returning&&document.activeElement===button&&!preserve){
@@ -3315,7 +3390,7 @@ function drawReports(id){
 }
 function inspect(id,cursor=null){
   const p=roster.get(id);if(!p)return;
-  returnHistory=null;
+  returnChannel=null;returnHistory=null;
   resetThread();
   selected=id; version++;pendingPost=null;messageCursor=cursor;$("pages").hidden=true;
   chat.begin({title:p.name,sub:rosterRole(p),person:true,owner:owner(),independent:p.independent});
@@ -3862,12 +3937,15 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     showWorkspace(user);
     const retryFocus=takeWorkRetry();
     if($("alert").querySelector(".opening-workspace"))notice();
+    // The warning and the roster can both change height in one refresh.
+    // Keep one reading position across both layout changes.
+    const directoryFocus=teamDirectoryFocus();
     clearOfflineNotice();
     // Local redraws also expire stale activity; only a successful current
     // snapshot may advance the workspace freshness clock. Stamp within the
     // existing render capture order so recovery keeps the reader anchored.
     const updatedAt=new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"});
-    render(scrollFocus,updatedAt);
+    render(scrollFocus,updatedAt,directoryFocus);
     lastWorkspaceUpdate=updatedAt;
     board.refresh();
     if(!owner()||!session.voice||!roster.has(selected))voice.select(null);
@@ -3955,7 +4033,7 @@ function navigate(verified){
   const entry=history.state?.workDocument===workDocument?history.state:null;
   const outgoingFocus=target!==view&&$(view).contains(prior);
   if(target!=="activity")workIntent=false;
-  if(target!==view){portraits.close();closeTeamTask(false);}
+  if(target!==view){returnChannel=null;portraits.close();closeTeamTask(false);}
   if(channelsOnly()&&target!==view)closeChannels();
   version++;
   if(target!=="settings")clearSharing();

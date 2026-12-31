@@ -87,14 +87,14 @@ function confirmation(area,name,title){
   box.name=name;box.type="checkbox";wrap.append(box,title);area.append(wrap);
   return box;
 }
-const timedEditors=new WeakMap();
+const editors=new WeakMap();
 function editor(title,save,commit,build,period){
   const box=detail(title),form=node("form"),area=node("fieldset"),submit=node("button","primary",save);
   form.autocomplete="off";
-  const collect=build(area,submit);
+  const collect=build(area,submit),state={period,submit,valid,checking:false};
   function valid(parked=false){
     const request=collect(parked===true);
-    submit.disabled=!request;
+    submit.disabled=state.checking||!request;
     return request;
   }
   form.oninput=form.onchange=valid;
@@ -115,7 +115,7 @@ function editor(title,save,commit,build,period){
     const request=valid();
     if(request)commit(request[0],request[1],request[2],form);
   };
-  if(period)timedEditors.set(form,{start:period.start,end:period.end,submit,valid});
+  editors.set(form,state);
   area.append(submit);form.append(area);box.append(form);valid();
   return box;
 }
@@ -766,6 +766,7 @@ function retainServiceReceipt(body,next){
   return true;
 }
 
+const grantExpiryRows=new WeakMap();
 function permissions(body,data,people,commit,now,_ask,plan,retainReceipt=false){
   const next=document.createDocumentFragment();
   const targets=grantTargets(data,people,now());
@@ -776,7 +777,8 @@ function permissions(body,data,people,commit,now,_ask,plan,retainReceipt=false){
     const status=g.expires_at<=now()&&g.status!=="revoked"?"expired":g.status;
     const saved=audience(g.members),target=targets.find(t=>t.target===g.target&&t.action===g.action);
     const title=target?.label||spec?.repo||(email(g.action)?"":g.target);
-    const box=detail("#"+g.id+" · "+op,status+(g.available?"":" · Target unavailable")+" · "+actor+(title?" · "+title:""));
+    const caption=state=>state+(g.available?"":" · Target unavailable")+" · "+actor+(title?" · "+title:"");
+    const box=detail("#"+g.id+" · "+op,caption(status));
     if(Number.isSafeInteger(g.id))box.dataset.standingPermissionId=String(g.id);
     const address=spec?spec.repo+" · "+spec.base:g.target;
     const limits=spec?[["Category",spec.category],["Goal",spec.goal],["Testing",spec.terms],["Proposals",spec.used+" of "+spec.proposals],
@@ -788,7 +790,8 @@ function permissions(body,data,people,commit,now,_ask,plan,retainReceipt=false){
     if(g.team)box.append(note("Only the approved reporting paths qualify. Later hires are excluded."));
     if(email(g.action)&&g.included)box.append(note("Included email pricing confirmed."));
     if(g.pause)box.append(note(identity(people,g.pause.actor)+" paused this permission on "+date(g.pause.at)+" for "+g.pause.cause+"."));
-    if(status==="paused")box.append(note("To re-enable access, revoke this permission and create a new one."));
+    const paused=status==="paused"?note("To re-enable access, revoke this permission and create a new one."):null;
+    if(paused)box.append(paused);
     const buttons=node("div","buttons");
     for(const action of status==="active"?["pause","revoke"]:status==="paused"?["revoke"]:[]){
       const title=action==="pause"?"Pause":"Revoke";
@@ -797,7 +800,13 @@ function permissions(body,data,people,commit,now,_ask,plan,retainReceipt=false){
       control.ariaLabel=title+" permission #"+g.id+" for "+actor;
       buttons.append(control);
     }
-    if(buttons.childElementCount)box.append(buttons);
+    if(buttons.childElementCount){
+      box.append(buttons);
+      grantExpiryRows.set(box,{buttons,retire(row){
+        row.querySelector(":scope > summary > small").textContent=caption("expired");
+        paused?.remove();buttons.remove();grantExpiryRows.delete(row);
+      }});
+    }
     next.append(box);
   }
   const offered=targets.filter(t=>managedService(t.action)&&!Object.hasOwn(t,"operator"));
@@ -810,9 +819,15 @@ function permissions(body,data,people,commit,now,_ask,plan,retainReceipt=false){
   if(offered.length)next.append(node("p","sharing-needed"));
   serviceReviews(next,data.service_reviews,people,commit);
   if(retainReceipt&&retainServiceReceipt(body,next))return;
-  const rows=[...next.children],anchor=retainReceipt&&retainSummary(body,rows,plan?.permission,"standingPermissionId");
-  if(anchor)reconcileRowsAround(body,rows,anchor);
-  else body.replaceChildren(next);
+  const rows=[...next.children],fresh=rows.find(row=>row.dataset.standingPermissionId===plan?.permission?.dataset.standingPermissionId&&row.hasAttribute("data-standing-permission-id"));
+  const anchor=retainReceipt&&retainSummary(body,rows,plan?.permission,"standingPermissionId");
+  if(anchor){
+    // retainSummary moves the fresh children onto the original focused
+    // disclosure. The new action retirement record must follow them too.
+    const metadata=grantExpiryRows.get(fresh);
+    if(metadata)grantExpiryRows.set(anchor,metadata);else grantExpiryRows.delete(anchor);
+    reconcileRowsAround(body,rows,anchor);
+  }else body.replaceChildren(next);
 }
 
 function matchesGrant(grant,intent){
@@ -882,11 +897,12 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
   toolbar.append(asOf,refresh);box.append(toolbar,auth,body,pages,message,actions);
   let serial=0,loading=false,saving=false,pending=null,stale=false,dirty=false,blocked=false,keyboardRead=null;
   let team="",timer,offset=0,board,refreshOnReturn=false,sharing=false,draftReader,studyPage="",olderStudies="";
+  let grantDeadlines=new Map();
   const studyRead=before=>api("learning",null,before?"&study_before="+encodeURIComponent(before):"");
   const now=()=>Math.floor((Date.now()+offset)/1000);
   const here=()=>owner()&&!box.hidden&&box.open&&!document.hidden;
-  const fresh=()=>here()&&expires()>Date.now()&&!blocked;
-  const available=()=>fresh()&&!saving&&!loading&&!stale;
+  const editable=()=>here()&&expires()>Date.now()&&!saving&&!loading&&!stale;
+  const available=()=>editable()&&!blocked;
   const valid=data=>Number.isSafeInteger(data?.now)&&Array.isArray(data.studies)&&
     typeof data.scope==="string"&&data.scope.length&&Array.isArray(data.roster)&&
     data.roster.every(p=>p.id&&p.name&&typeof p.simulated==="boolean")&&
@@ -986,6 +1002,29 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       return here()&&(draftControl(target)||body.querySelector(".sharing-needed button")===target)?target:null;
     },position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
   }
+  // An exact standing permission ends on the server's declared deadline,
+  // independently of recent account confirmation or the next manual read.
+  // Map each expiry once. A queued refresh can observe a later server
+  // clock, so subtracting its remaining life at dispatch can also cut it short.
+  function recordGrantDeadlines(data,readAt){
+    const next=new Map();
+    for(const g of data.grants){
+      if(g.status!=="active"&&g.status!=="paused"||!Number.isSafeInteger(g.expires_at))continue;
+      if(g.expires_at<=data.now)continue;
+      const old=grantDeadlines.get(g.id);
+      next.set(g.id,old?.expires===g.expires_at?old:
+        {expires:g.expires_at,end:readAt+(g.expires_at-data.now)*1000});
+    }
+    grantDeadlines=next;
+  }
+  function grantDeadline(row){return grantDeadlines.get(Number(row.dataset.standingPermissionId))?.end;}
+  function canStart(intent){
+    const {action,id,revision}=intent.body;
+    if(action!=="pause"&&action!=="revoke")return true;
+    const g=board?.grants.find(row=>row.id===id&&row.revision===revision);
+    return !!g&&(g.status==="active"||action==="revoke"&&g.status==="paused")&&
+      grantDeadlines.get(id)?.end>performance.now();
+  }
   function controls(){
     clearTimeout(timer);
     if(!here())return;
@@ -994,20 +1033,33 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     // only the visible draft control that still owns its reading position.
     const expiredFocus=remaining<=0&&auth.hidden&&draftControl(active)&&
       elementPlacement(active)?.full&&!reader.snapshot()?active:null;
-    // One section timer for confirmation expiry and observation windows.
-    let next=remaining>0?remaining:Infinity,parked;
+    // One section timer for confirmation, permission and observation deadlines.
+    let next=remaining>0?remaining:Infinity,parked,grantDelay=Infinity;
+    const monotonic=performance.now();
+    if(access)for(const row of body.querySelectorAll(":scope > details[data-standing-permission-id]")){
+      const item=grantExpiryRows.get(row),deadline=grantDeadline(row);
+      if(!item||!Number.isFinite(deadline))continue;
+      if(deadline>monotonic){grantDelay=Math.min(grantDelay,deadline-monotonic);continue;}
+      const owned=item.buttons.contains(active),reveal=owned&&elementPlacement(active)?.full&&!reader.snapshot();
+      item.retire(row);
+      if(owned)restoreRetiredLauncher(active,row.querySelector(":scope > summary"),reveal);
+    }
     for(const form of body.querySelectorAll("form")){
-      const period=timedEditors.get(form);
-      if(!period)continue;
-      // The same draft reader also tracks the current timed editor's submit.
+      const state=editors.get(form);
+      if(!state)continue;
+      const checking=blocked==="checking";
+      if(!state.period&&state.checking===checking)continue;
+      state.checking=checking;
       if(parked===undefined)parked=reader.focused();
-      period.valid(parked===period.submit);
-      for(const at of [period.start,period.end]){
+      state.valid(parked===state.submit);
+      if(!state.period)continue;
+      for(const at of [state.period.start,state.period.end]){
         const delay=at*1000-offset-time;
         if(delay>0)next=Math.min(next,delay);
       }
     }
-    if(Number.isFinite(next))timer=setTimeout(controls,Math.min(next+1,2147483647));
+    const delay=Math.min(next+1,grantDelay);
+    if(Number.isFinite(delay))timer=setTimeout(controls,Math.min(Math.ceil(delay),2147483647));
     const renewedFocus=remaining>0&&!auth.hidden&&active===signIn;
     const renewalReveal=renewedFocus&&elementPlacement(signIn)?.full;
     auth.hidden=remaining>0;
@@ -1034,7 +1086,11 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     pages.hidden=access||!studyPage&&!olderStudies;
     latest.hidden=!studyPage;older.hidden=!olderStudies;
     latest.disabled=older.disabled=loading||saving||!!pending;
-    for(const item of body.querySelectorAll("form>fieldset,.learn-change"))item.disabled=!available()||!!pending;
+    // A workspace recheck pauses dispatch. Keep local input, focus and
+    // selection intact until the draft itself loses its scope or expires.
+    for(const area of body.querySelectorAll("form>fieldset"))
+      area.disabled=!editable()||blocked==="locked"||!!pending;
+    for(const item of body.querySelectorAll(".learn-change"))item.disabled=!available()||!!pending;
     if(access)sharingControls();
     if(expiredFocus?.matches(":disabled")&&[expiredFocus,document.body].includes(document.activeElement)){
       signIn.focus({preventScroll:true});
@@ -1151,7 +1207,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       if(reportKeys.has(row))return active;
     return null;
   }
-  function show(data,saved=null,scrollOwner=null,nestedReveal=false,partialStudyVisit=null){
+  function show(data,saved=null,scrollOwner=null,nestedReveal=false,partialStudyVisit=null,readAt=performance.now()){
     if(!valid(data))throw Error();
     // A file picker cannot be restored from text. Keep the existing editor
     // only while the server still offers exactly that independent attempt.
@@ -1164,6 +1220,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     board=data;
     const people=roster(data);
     team=signature(people);offset=data.now*1000-Date.now();
+    if(access)recordGrantDeadlines(data,readAt);
     asOf.textContent="Updated "+date(data.now);
     // Restore only the reader's study disclosures within this section. Do not
     // keep the old evidence or reopen nested editors after a new snapshot.
@@ -1324,7 +1381,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     // action controls. A settled write remains settled.
     const active=document.activeElement,focus=body.contains(active)||pages.contains(active)||actions.contains(active)?
       {control:active,reveal:elementPlacement(active)?.full}:null;
-    stale=true;board=pending=null;team=studyPage=olderStudies="";dirty=false;
+    stale=true;board=pending=null;team=studyPage=olderStudies="";dirty=false;grantDeadlines.clear();
     asOf.textContent="";body.replaceChildren();message.textContent=notice;
     return focus;
   }
@@ -1459,7 +1516,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     controls();if(!progress)showProgress(message,"Loading…",slow);
     let clearMessage=false,deniedRead=false,readingY,serviceVisit,summaryVisit,retiredReadFocus;const readingAnchors=[];
     try{
-      const data=await studyRead(before);
+      const readAt=performance.now(),data=await studyRead(before);
       if(seq!==serial)return;
       if(!here()){refreshOnReturn=true;return;}
       if(!valid(data))throw Error();
@@ -1490,7 +1547,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       const summaryRow=access?(permission!==undefined?row:null):studyDisclosure(active);
       const placement=summaryRow&&active.parentElement===summaryRow&&motion!==active&&scrollOwner!==active&&elementPlacement(active);
       if(placement?.full)summaryVisit={control:active,top:placement.rect.top,width:innerWidth,height:innerHeight};
-      show(data,null,motion||scrollOwner,nestedReader?.reveal(),partial);
+      show(data,null,motion||scrollOwner,nestedReader?.reveal(),partial,readAt);
       serviceVisit=visit;
       // A successful read hides the empty status. Hand focus back before
       // hiding it so a disabled Refresh never loses the keyboard to BODY.
@@ -1566,7 +1623,10 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     send({body:{...payload,request_id:crypto.randomUUID()},question,team,ids,withdraw});
   }
   async function send(intent){
-    if(!intent||!available()||!sameScope(intent)||!confirm(intent.question)||!available())return;
+    if(!intent||!available()||!sameScope(intent))return;
+    if(!pending&&!canStart(intent)){controls();return;}
+    if(!confirm(intent.question)||!available())return;
+    if(!pending&&!canStart(intent)){controls();return;}
     const seq=++serial,request=intent.body,wasUnknown=!!pending;
     pending=intent;saving=true;
     const active=document.activeElement,action=active===retry||body.contains(active)&&active.matches("form button,.learn-change")?active:null;
@@ -1574,6 +1634,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     let deniedRead=false,retiredReadFocus;
     controls();
     try{
+      const readAt=performance.now();
       let data=await api("learning_action",request);
       if(!valid(data))throw Error();
       let copy=receipt(data,intent);
@@ -1605,15 +1666,19 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
         if(!here()){refreshOnReturn=true;return;}
       }
       olderStudies=typeof data.older_studies==="string"?data.older_studies:"";
-      progress.beforeApply();show(data,request);
+      progress.beforeApply();show(data,request,null,false,null,readAt);
       message.textContent=copy;
     }catch(error){
       if(pending!==intent)return;
-      const certain=!wasUnknown&&error.status>=400&&error.status<500&&error.status!==408;
+      const limited=error.status===429;
+      // A rate limit is transient, not a validation refusal. Keep the same
+      // immutable reviewed request for a deliberate retry and receipt check.
+      const certain=!wasUnknown&&error.status>=400&&error.status<500&&error.status!==408&&!limited;
       if(certain)pending=null;
       if(seq!==serial||!here())return;
       progress.beforeApply();stale=error.status===409||error.status===428;
-      message.textContent=!certain?"No confirmation. Retry sends the same request.":stale?
+      message.textContent=!certain?(limited?"No confirmation. Rate limited. Wait before retrying the same request.":
+        "No confirmation. Retry sends the same request."):stale?
         "Access or the record changed. Refresh and review it again.":"Could not save. Check the selected scope and values.";
     }finally{
       saving=false;
@@ -1624,7 +1689,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
   }
   function reset(){
     serial++;clearTimeout(timer);draftReader?.close();draftReader=null;
-    loading=stale=dirty=refreshOnReturn=false;team=studyPage=olderStudies="";board=null;asOf.textContent=message.textContent="";
+    loading=stale=dirty=refreshOnReturn=false;team=studyPage=olderStudies="";board=null;grantDeadlines.clear();asOf.textContent=message.textContent="";
     pages.hidden=true;body.replaceChildren();refresh.removeAttribute("aria-describedby");
   }
   body.oninput=event=>{
@@ -1649,7 +1714,12 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       if(refreshOnReturn&&here()){refreshOnReturn=false;read();}
       controls();
     },
-    lock(){blocked=true;controls();},
+    lock({checking=false}={}){
+      // Returning to a tab cannot reopen a draft already locked by a
+      // failed workspace read. Only a successful update can unlock it.
+      blocked=checking&&blocked!=="locked"?"checking":"locked";
+      controls();
+    },
     leave(clear){
       if(clear)pending=null;
       box.hidden=true;box.open=false;reset();
@@ -1668,6 +1738,6 @@ export function learningPanel(access){
     },
     leave(){work.leave();settings.leave();},
     clear(){work.leave(true);settings.leave(true);},
-    lock(){work.lock();settings.lock();}
+    lock(options){work.lock(options);settings.lock(options);}
   };
 }

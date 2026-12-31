@@ -853,6 +853,16 @@ export function identitySuffixes(items,nameOf,identityOf,{initial=new Map(),rese
     }
   }
 }
+// Keep readable schema keys verbatim. Only blank or visibly colliding keys
+// need a quoted, escaped identity; spaces must survive visual whitespace folding.
+export function exactKeyLabels(keys){
+  const items=[...new Set(keys)].map(id=>({id}));
+  const marks=identitySuffixes(items,item=>item.id,item=>
+    JSON.stringify(item.id).replace(/[^\x21-\x7e]/gu,c=>"\\u{"+c.codePointAt(0).toString(16)+"}"),{
+    labels:(item,mark)=>[mark??item.id]
+  });
+  return new Map(items.map(item=>[item.id,marks.get(item.id)??item.id]));
+}
 // Equivalence is not a rendering transform: joiners, variation selectors
 // and decomposed script text can be meaningful. Omit only a wholly blank
 // visual name when an exact identity is available beside it.

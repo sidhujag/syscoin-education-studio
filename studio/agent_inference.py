@@ -150,6 +150,22 @@ def _credentials(db, env, route):
     return (key,), _digest([route, key])
 
 
+def _disclosure_keys(db, selected, keys):
+    """Only this actor's currently pinned credentials, for local disclosure checks."""
+    result=set(keys)
+    seen={(selected["route"].partition(":")[0],selected["key_env"])}
+    for row in db.execute("""SELECT route,key_env,pin FROM agent_model_grants
+            WHERE actor=? AND key_env!=''""",(selected["actor"],)):
+        source=row["route"].partition(":")[0],row["key_env"]
+        if source in seen:
+            continue
+        values,pin=_credentials(db,row["key_env"],row["route"])
+        if pin and hmac.compare_digest(pin,row["pin"]):
+            result.update(values)
+            seen.add(source)
+    return tuple(result)
+
+
 def peer_terms(private, paid, calls, budget, peer_calls, peer_budget_micros):
     """An optional restriction within the existing model grant."""
     if peer_calls is not None and (type(peer_calls) is not int or not 0 <= peer_calls <= 10**12):
@@ -1029,16 +1045,23 @@ def _compose_context(db,actor,now,plain,base_functions,base_native,*,memory_rout
     return prompt,instructions,schema,functions,frame,base_native or bool(functions),private_totals
 
 
-def _ordinary_route_pricing(db,actor,now,prompt,instructions,contract,frame,*,goal,peer_reply=False,
-                            payer_windows=None,starting=False,prior=None,preview_count=0):
+def _route_pricing(db,actor,now,prepared,*,goal,personal=None,peer_reply=False,payer_windows=None,
+                   starting=False,prior=None,preview_count=0,forecast=None):
     """Each route is sized once, including exactly the private guidance it will receive."""
     priced={}
     def price(route,anchor):
-        guide,totals=_guidance(db,actor,now,instructions,None,own=True,goal=goal,route=route,
-                               peer_reply=peer_reply,payer_windows=payer_windows,starting=starting,
-                               allowance_anchor=anchor)
-        priced[route]=(guide,totals)
-        return _bound(prompt,guide,contract,frame=frame,prior=prior,preview_count=preview_count)
+        def present(body):
+            prompt,instructions,schema,functions,frame,native,_=body
+            guide,totals=_guidance(db,actor,now,instructions,personal,own=True,goal=goal,route=route,
+                                   peer_reply=peer_reply,payer_windows=payer_windows,starting=starting,
+                                   allowance_anchor=anchor)
+            return prompt,guide,schema,functions,frame,native,totals
+        body=present(prepared)
+        if forecast:
+            body=forecast(body,present)
+        priced[route]=body
+        prompt,guide,schema,functions,frame,_,_=body
+        return _bound(prompt,guide,functions or schema,frame=frame,prior=prior,preview_count=preview_count)
     return price,priced.__getitem__
 
 
@@ -1051,12 +1074,12 @@ def ordinary_offer(db,actor,now,prompt,*,goal,context,objective,allow_external,l
     payer_windows={}
     route,_,local_tools=_context_menu(db,actor,now,options,context=context,goal=goal,
                                      allow_external=allow_external,payer_windows=payer_windows)
-    prompt,instructions,schema,functions,frame,_,_=_compose_context(db,actor,now,(prompt,"",None),(),False,
+    prepared=_compose_context(db,actor,now,(prompt,"",None),(),False,
         memory_route=route,local_tools=local_tools,goal=goal,payer_windows=payer_windows,preview=True,guidance=not route)
     if route:
-        size,_=_ordinary_route_pricing(db,actor,now,prompt,instructions,functions or schema,frame,
-                                       goal=goal,payer_windows=payer_windows,starting=True)
+        size,_=_route_pricing(db,actor,now,prepared,goal=goal,payer_windows=payer_windows,starting=True)
     else:
+        prompt,instructions,schema,functions,frame,_,_=prepared
         size=_bound(prompt,instructions,functions or schema,frame=frame)
     return choose(db,actor,**options,allow_external=allow_external,now=now,input_bound=size,_payer_windows=payer_windows)
 
@@ -1276,15 +1299,16 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             plan_digest=plan_digest,kind=kind,task=task,allow_external=allow_external,release=release,
             payer_windows=payer_windows)
 
-        route_pricing=bool(memory_route and personal is None)
+        route_pricing=bool(memory_route and (personal is None or replan and personal.preferences and not release))
         def compose(byte_limit=PROMPT_BYTES, *, refresh=False):
             return _compose_context(db,actor,now,plain,base_functions,base_native,
                 memory_route=memory_route,local_tools=local_tools,goal=goal,memory=memory,personal=personal,
                 peer_reply=peer_reply,payer_windows=payer_windows,preview=refresh,guidance=not route_pricing,
                 byte_limit=byte_limit)
 
-        prompt,instructions,schema,functions,frame,native_mode,private_totals=compose()
+        prepared=compose()
         selection = options
+        forecast=None
         # Dynamic statistics are attached only to a new send, after matching
         # the stable request identity. A replay never needs yesterday's balance.
         if personal is not None and personal.preferences and not release:
@@ -1295,24 +1319,30 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                     remaining = agent_iterative.remaining(db, actor, goal)
                     if remaining is not None:
                         goal_allowance = route, remaining
-            before=len(prompt.encode())
-            prompt, instructions = _forecast(db, actor, prompt, instructions, functions or schema, personal,
-                                               objective, now, output_limit, goal_allowance=goal_allowance,frame=frame,prior=prior,payer_windows=payer_windows)
-            if len(prompt.encode()) > PROMPT_BYTES and frame and memory_route:
-                # The actual forecast fields consume input bytes too. Fit
-                # optional context around their observed size, not a guessed
-                # reserve, then price and fill the flags for the final body.
-                overhead=len(prompt.encode())-before
-                prompt,instructions,schema,functions,frame,native_mode,private_totals=compose(
-                    PROMPT_BYTES-overhead,refresh=True)
-                prompt,instructions=_forecast(db,actor,prompt,instructions,functions or schema,personal,
-                    objective,now,output_limit,goal_allowance=goal_allowance,frame=frame,prior=prior,payer_windows=payer_windows)
-            if len(prompt.encode()) > PROMPT_BYTES:
-                return _hold(route, "Shorten the decision brief or run this goal directly.")
+
+            def forecast(body, present=lambda body:body):
+                def apply(body):
+                    prompt,instructions,schema,functions,frame,native,totals=body
+                    prompt,instructions=_forecast(db,actor,prompt,instructions,functions or schema,personal,
+                        objective,now,output_limit,goal_allowance=goal_allowance,frame=frame,prior=prior,payer_windows=payer_windows)
+                    return prompt,instructions,schema,functions,frame,native,totals
+                projected=apply(body)
+                if len(projected[0].encode())>PROMPT_BYTES and body[4] and memory_route:
+                    # Price the actual forecast after fitting optional context.
+                    # Compaction happened once, before this read-only re-fit.
+                    overhead=len(projected[0].encode())-len(body[0].encode())
+                    projected=apply(present(compose(PROMPT_BYTES-overhead,refresh=True)))
+                return projected
+
+            if not route_pricing:
+                prepared=forecast(prepared)
+                if len(prepared[0].encode())>PROMPT_BYTES:
+                    return _hold(route, "Shorten the decision brief or run this goal directly.")
             if replan:
                 # Re-read the policy under the dispatch lock. Its evidence
                 # or remaining allowance could have changed since the offer.
                 selection = dict(options, route="")
+        prompt,instructions,schema,functions,frame,native_mode,private_totals=prepared
         if previews and not media_allowed(db, actor, route):
             return _hold(route, "Check the operator's current preview grant.")
         if public_visuals:
@@ -1320,9 +1350,9 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             if not current_grant or "public_visuals" not in json.loads(current_grant["tools"]) or not _ready(db,current_grant):
                 return _hold(route,"Check the current public visual grant.")
         if route_pricing:
-            size,selected_guide=_ordinary_route_pricing(db,actor,now,prompt,instructions,functions or schema,frame,
+            size,selected_payload=_route_pricing(db,actor,now,prepared,personal=personal,
                 goal=goal,peer_reply=peer_reply,payer_windows=payer_windows,prior=prior,
-                preview_count=len(previews)+len(public_visuals))
+                preview_count=len(previews)+len(public_visuals),forecast=forecast)
         else:
             size = _bound(prompt, instructions, functions or schema, preview_count=len(previews) + len(public_visuals),frame=frame,prior=prior)
         decision = choose(db, actor, **selection, allow_external=allow_external, now=now, task=task,
@@ -1337,7 +1367,9 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 hold["input_too_large"]=True
             return hold
         if route_pricing:
-            instructions,private_totals=selected_guide(target)
+            prompt,instructions,schema,functions,frame,native_mode,private_totals=selected_payload(target)
+            if len(prompt.encode())>PROMPT_BYTES:
+                return _hold(target, "Shorten the decision brief or run this goal directly.")
         if (frame or memory_route) and personal is None and not decision["structured"]:
             # A local extractive method can win a price comparison after
             # pricing the augmented prompt. It returns verbatim input lines.
@@ -1367,7 +1399,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         contract = _json(functions or schema) if (functions or schema) and keys else ""
         guide=_presented_history(prompt,instructions,frame,prior)
         if (not hmac.compare_digest(pin, row["pin"])
-                or keys and contains_key((prompt,guide,contract,functions or schema),keys)):
+                or keys and contains_key((prompt,guide,contract,functions or schema),
+                    _disclosure_keys(db,row,keys) if memory_route or local_tools else keys)):
             return _hold(target, "Check the approved provider settings.")
         reserve = decision["reserve_micros"]
         if goal:

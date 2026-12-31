@@ -117,14 +117,14 @@ class Community(TestCase):
             self.assertEqual(len(posts),count)
             member_reads=[q for q in statements if "FROM org_community_members" in q]
             if user.role=="owner":
-                self.assertEqual(len(member_reads),2,"Each owner project member list is read once")
-                self.assertTrue(all("AND (%s OR identity=%s)" in q for q in member_reads))
+                self.assertEqual(len(member_reads),1,"The current owner projects share a member read")
+                self.assertIn("project=ANY(%s::text[])",member_reads[0])
             else:
                 self.assertEqual(len(member_reads),1,"One exact viewer membership lookup")
                 self.assertIn("m.project=wanted.project AND m.identity=wanted.identity",member_reads[0])
                 self.assertIn("m.state IN ('active','invited')",member_reads[0])
             return result
-        report={p["id"]:p for p in read(self.a,2)}
+        report={p["id"]:p for p in read(self.a,1)}
         self.assertEqual(set(report),{project,other})
         # Standalone evidence batches exact aggregate fields in its snapshot.
         with trace_statements() as statements, store.database(self.path) as db:
@@ -188,6 +188,11 @@ class Community(TestCase):
             with trace_statements() as old_queries:
                 expected=human.evidence(db,self.now)
             self.assertGreater(len(expected),128)
+            # The existing live writer path projects each selected project
+            # independently. It is also an exact complete owner read oracle.
+            viewers=frozenset(self.s.config.viewers)
+            with trace_statements() as writer_query:
+                owner=human._view(db,self.now,self.a,True,viewers)
         with trace_statements() as statements, store.database(self.path) as db:
             self.assertTrue(db.repeatable_snapshot)
             self.assertEqual(human.evidence(db,self.now),expected)
@@ -199,6 +204,23 @@ class Community(TestCase):
         self.assertTrue(all("project=ANY(%s::text[])" in q for q in members+questions))
         self.assertTrue(all("SELECT m.project,q.author,q.decided,q.confirmed,q.repeated" in q for q in questions))
         self.assertGreater(len(old_queries),250)
+        with trace_statements() as owner_query:
+            current=human.route(self.s,self.a,now=self.now)
+        assert_read_only(writer_query);assert_read_only(owner_query)
+        self.assertEqual(current,owner)
+        self.assertEqual(len(current["projects"]),130)
+        self.assertEqual(sum("FROM org_community_members" in q for q in writer_query),130)
+        self.assertEqual(sum("FROM org_community_members" in q for q in owner_query),2)
+        self.assertEqual(sum("FROM org_community_posts WHERE author" in q for q in writer_query),130)
+        self.assertEqual(sum("FROM org_community_posts WHERE author" in q for q in owner_query),4)
+        self.assertGreater(sum("FROM org_community_posts q JOIN" in q for q in writer_query),120)
+        self.assertFalse(any("FROM org_community_posts q JOIN" in q for q in owner_query))
+        self.assertEqual(sum("FROM org_community_projects" in q for q in owner_query),1)
+        for project in current["projects"]:
+            for member in project["members"]:
+                self.assertNotIn("identity",member)
+                for post in member["posts"]:
+                    self.assertEqual(set(post),{"id","kind","body","source","state","reply","ticket","created"})
 
     def test_viewer_membership_reads_do_not_scale_with_unrelated_projects(self):
         from tests.native_pg_metrics import trace_statements

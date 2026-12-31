@@ -26,17 +26,28 @@ class PrivateStatusCredentials(TestCase):
             self.enterContext(patch(method, side_effect=AssertionError("Offline only.")))
         self.now = int(time.time())
 
-    def actor(self, key):
+    def actor(self, key, *, other_grant=False):
         root = Path(self.enterContext(TemporaryDirectory()))
         pool = "synthetic-review-pool"
+        pools={pool:dict(provider="openai",accounts=["PERSONAL_FIXTURE_A","PERSONAL_FIXTURE_B"])}
+        if other_grant:
+            pools["independent-review-pool"]=dict(provider="anthropic",accounts=["PERSONAL_FIXTURE_OTHER"])
         self.enterContext(patch.dict(os.environ, dict(
-            AGENT_MODEL_POOLS=json.dumps({pool: dict(provider="openai",
-                accounts=["PERSONAL_FIXTURE_A","PERSONAL_FIXTURE_B"])}),
-            PERSONAL_FIXTURE_A=key, PERSONAL_FIXTURE_B=OTHER,
+            AGENT_MODEL_POOLS=json.dumps(pools),
+            PERSONAL_FIXTURE_A=PLAIN if other_grant else key, PERSONAL_FIXTURE_B=OTHER,
+            PERSONAL_FIXTURE_OTHER=key,
             OPENAI_ORG_ID="", OPENAI_PROJECT_ID="", OPENAI_CUSTOM_HEADERS="")))
         actor = Agent.create(agent_cloud.Fleet(root,b"a"*32).slot("worker"),"Synthetic reviewer")
         agent_cloud.grant_pool(actor,pool,route=ROUTE,private=True,
             provider_managed=True,input_rate=1,output_rate=2,efforts=["low"])
+        if other_grant:
+            route="anthropic:claude-sonnet-5-5"
+            agent_cloud.grant_pool(actor,"independent-review-pool",route=route,private=True,
+                provider_managed=True,input_rate=1,output_rate=2,efforts=["low"])
+            with actor.store() as db:
+                row=db.execute("SELECT * FROM agent_model_grants WHERE route=?",(route,)).fetchone()
+                keys,pin=agent_inference._credentials(db,row["key_env"],route)
+                self.assertEqual((keys,pin),((key,),row["pin"]))
         return actor
 
     @staticmethod
@@ -53,9 +64,10 @@ class PrivateStatusCredentials(TestCase):
         return result,calls
 
     def test_status_stream_and_final_renderer_admission_omit_configured_key(self):
-        for key,unsafe in ((ESCAPED,False),(PLAIN,True),(ESCAPED,True)):
-            with self.subTest(escaped=key==ESCAPED,unsafe=unsafe):
-                actor=self.actor(key)
+        for key,unsafe,other in ((ESCAPED,False,False),(PLAIN,True,False),(ESCAPED,True,False),
+                                 (ESCAPED,False,True),(ESCAPED,True,True)):
+            with self.subTest(escaped=key==ESCAPED,unsafe=unsafe,other_grant=other):
+                actor=self.actor(key,other_grant=other)
                 objective="Compare "+key if unsafe else "Continue independent build review"
                 goal=actor.goal(objective)
                 cfg=SimpleNamespace(voice=True,live_route=ROUTE)
@@ -63,7 +75,7 @@ class PrivateStatusCredentials(TestCase):
                     db.execute("UPDATE goals SET lease=?,deadline=? WHERE id=?",
                         ("fixture-active-lease",self.now+600,goal))
                     _,keys=agent_live._source(db,actor,cfg)
-                    self.assertIn(key,keys)  # Actual accepted pinned pool.
+                    self.assertEqual(key in keys,not other)  # Actual selected pinned pool.
                     self.assertEqual(agent_context.self_status(db,actor.actor,self.now)["active_objectives"],
                         [{"text":objective}])
                 grant=SimpleNamespace(_agent=actor,context="meet",media=None,_cfg=cfg,
@@ -112,9 +124,10 @@ class PrivateStatusCredentials(TestCase):
                     self.assertIn(objective,calls[0][1]["instructions"])
 
     def test_prior_local_timer_description_has_same_credential_fence(self):
-        for key,unsafe in ((ESCAPED,True),(PLAIN,True),(ESCAPED,False)):
-            with self.subTest(escaped=key==ESCAPED,unsafe=unsafe):
-                actor=self.actor(key)
+        for key,unsafe,other in ((ESCAPED,True,False),(PLAIN,True,False),(ESCAPED,False,False),
+                                 (ESCAPED,True,True),(ESCAPED,False,True)):
+            with self.subTest(escaped=key==ESCAPED,unsafe=unsafe,other_grant=other):
+                actor=self.actor(key,other_grant=other)
                 other=actor.goal("Unrelated ordinary work before standing approval")
                 with actor.store(write=True) as db:
                     agent_inference.grant(db,actor.actor,route="llama:timer-review",private=True,calls=20)
@@ -129,3 +142,34 @@ class PrivateStatusCredentials(TestCase):
                 self.assertFalse(client_json.contains_key(calls,[key]))
                 if not unsafe:
                     self.assertIn(reason,str(calls[0][1]["functions"]))
+
+    def test_cross_grant_status_is_private_in_both_memory_modes_and_cold_replay(self):
+        for enabled in (False,True):
+            with self.subTest(memory=enabled):
+                actor=self.actor(ESCAPED,other_grant=True)
+                actor.memory(enabled=enabled)
+                active=actor.goal("Compare "+ESCAPED)
+                with actor.store(write=True) as db:
+                    db.execute("UPDATE goals SET lease=?,deadline=? WHERE id=?",
+                               ("fixture-active-lease",self.now+600,active))
+                result,calls=self.ordinary(actor,actor.goal("A separate safe task"))
+                self.assertEqual((result["state"],calls),("held",[]))
+                with actor.store(write=True) as db:
+                    self.assertFalse(db.execute("SELECT 1 FROM agent_model_runs").fetchone())
+                    db.execute("UPDATE goals SET lease='',deadline=0 WHERE id=?",(active,))
+                healthy=actor.goal("Another safe task")
+                result,calls=self.ordinary(actor,healthy)
+                self.assertEqual((result["state"],len(calls)),("completed",1))
+                self.assertFalse(client_json.contains_key(calls,[ESCAPED,PLAIN,OTHER]))
+                self.assertIn(ROUTE,calls[0][1]["instructions"])
+                with actor.store() as db:
+                    original=[tuple(row) for row in db.execute(
+                        "SELECT request_id,route,state,reserve,dispatches FROM agent_model_runs")]
+                self.assertEqual(len(original),1)
+                self.assertEqual((original[0][1],original[0][2],original[0][4]),(ROUTE,"completed",1))
+                cold=Agent(actor.path)
+                result,calls=self.ordinary(cold,healthy)
+                self.assertEqual((result["state"],calls),("completed",[]))
+                with cold.store() as db:
+                    self.assertEqual([tuple(row) for row in db.execute(
+                        "SELECT request_id,route,state,reserve,dispatches FROM agent_model_runs")],original)

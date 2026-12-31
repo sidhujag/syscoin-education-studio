@@ -144,6 +144,90 @@ class Learning(TestCase):
         self.finish_write()
         read(True)
 
+    def test_read_snapshot_reuses_shared_control_pins_without_hiding_withdrawal(self):
+        from copy import deepcopy
+        import json
+        from studio import cloud_learning, org_study_evidence as pins
+        from tests.native_pg_metrics import trace_statements
+
+        designs=[with_control(self.db,self.now,design) for design in (
+            DESIGN,dict(DESIGN,subject="French zkSYS onboarding",
+                   baseline=dict(numerator=2,denominator=10,cost_micros=1_000_000)))]
+        control_ids=[pins.control_id(design) for design in designs]
+        groups=[[ident] for ident in control_ids]
+        for i in range(12):
+            running=self.call(self.propose(**dict(designs[i%2],minimum=20,end=self.now+10)),"start")
+            self.now+=1
+            self.observe(running,source_ref=f"retained owner sibling {i}")
+            self.now=running["end"]
+            studies.tick(self.db,self.now)
+            item=self.read(running)
+            self.assertEqual(item["status"],"inconclusive")
+            self.assertFalse(item["withdrawn"])
+            groups[i%2].append(item["id"])
+        self.finish_write()
+        ids=[key for group in groups for key in group]
+
+        def counts(statements):
+            return (sum("SELECT sum(numerator),sum(denominator),sum(missing)" in q for q in statements),
+                    sum("SELECT * FROM org_study_samples WHERE study=%s ORDER BY observed,ref" in q for q in statements))
+
+        def read(withdrawn,expected_count):
+            with store.database(self.path) as db:
+                self.assertTrue(db.repeatable_snapshot)
+                expected={key:studies.get(db,self.now,key) for key in ids}
+                with trace_statements() as query:
+                    rows=studies.view(db,self.now)
+                self.assertEqual(counts(query),(expected_count,expected_count))
+                self.assertEqual({r["id"]:r for r in rows},expected)
+                self.assertEqual({r["id"] for r in rows if r["withdrawn"]},set(withdrawn))
+                reports=[]
+                with trace_statements() as query:
+                    summary=studies.summary(db,self.now,on_started=reports.append)
+                self.assertEqual(counts(query),(expected_count,expected_count))
+                self.assertEqual({r["id"]:r for r in reports},expected)
+                self.assertEqual(summary,studies.summary(db,self.now,owner_page=rows))
+                with trace_statements() as query:
+                    desk=cloud_learning.view(db,self.now)
+                self.assertEqual(counts(query),(expected_count,expected_count))
+                self.assertEqual(desk["studies"],[cloud_learning._study(r,db) for r in rows])
+                for actor in ("rpc","developers"):
+                    visible={}
+                    for ident in ids:
+                        try:
+                            visible[ident]=studies.get(db,self.now,ident,actor)
+                        except store.Conflict:
+                            pass
+                    self.assertEqual({r["id"]:r for r in studies.view(db,self.now,actor)},visible)
+                if not withdrawn:
+                    # A valid control's cached facts never authorize a different
+                    # design, or a caller who cannot select the private control.
+                    row=db.execute("SELECT * FROM org_studies WHERE id=%s",(groups[0][1],)).fetchone()
+                    design=json.loads(row["design"])
+                    memo={}
+                    evidence=studies._evidence(db,self.now)
+                    self.assertTrue(pins.current(db,self.now,row,design,evidence,controls=memo))
+                    for field,value in (("subject","Different"),("direction","bogus"),("baseline_cost_micros",1)):
+                        self.assertFalse(pins.current(db,self.now,row,{**design,field:value},evidence,controls=memo))
+                    for field in ("numerator","denominator","missing","started_at","ended_at"):
+                        invalid=deepcopy(design)
+                        invalid["baseline"][field]=invalid["baseline"].get(field,0)+1
+                        self.assertFalse(pins.current(db,self.now,row,invalid,evidence,controls=memo))
+                    with self.assertRaises(store.Conflict):
+                        pins.owner_pin(db,self.now,deepcopy(design),row["metric"],actor="developers",
+                                       ancestors=False,controls=memo)
+                    self.assertTrue(pins.current(db,self.now,row,design,evidence,controls=memo))
+        read([],2)
+        self.start_write()
+        self.assertFalse(self.db.repeatable_snapshot)
+        with trace_statements() as query:
+            studies.view(self.db,self.now)
+        self.assertEqual(counts(query),(12,12))
+        first=studies.get(self.db,self.now,control_ids[0])
+        self.call(first,"stop_study","owner",reason="The first owner control is withdrawn.")
+        self.finish_write()
+        read(groups[0],1)
+
     def test_empty_get_and_replay_never_write_or_award(self):
         self.assertEqual(studies.view(self.db,NOW),[])
         self.assertTrue(studies.installed(self.db))

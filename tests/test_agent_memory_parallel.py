@@ -286,6 +286,50 @@ class ParallelMemory(TestCase):
     def test_selected_route_allowance_keeps_tighter_original_anchor(self):
         self.check_selected_route_allowance(enabled=True,parallel=True,anchor_tighter=True)
 
+    def check_personal_replan_allowance(self,*,enabled,anchor_tighter=False):
+        self.a.memory(enabled=enabled)
+        self.pool.grant(self.a,MODEL,private=True,input_rate=1000,budget_micros=150,
+                        calls=4 if anchor_tighter else 23)
+        self.pool.grant(self.a,OTHER,private=True,budget_micros=1000 if anchor_tighter else 150,
+                        calls=23 if anchor_tighter else 6)
+        self.a.prefer(MODEL)
+        self.goal=self.a.goal(PROMPT,text=BRIEF)
+        self.client.request.assert_not_called()
+        self.client.getresponse.return_value=accounts.success()
+        result=self.a.run(goal=self.goal,decide=True)
+        self.assertEqual(result["state"],"completed")
+        self.client.request.assert_called_once()
+        packet=json.loads(self.client.request.call_args.kwargs["body"])
+        self.assertEqual(packet["model"],OTHER.partition(":")[2])
+        line=next(x for x in packet["instructions"].splitlines() if x.startswith("Current own local activity: "))
+        status,_=json.JSONDecoder().raw_decode(line.removeprefix("Current own local activity: "))
+        self.assertEqual(status["allowance"],{OTHER:dict(remaining_calls=4 if anchor_tighter else 6,
+                                                        remaining_micros=150,state="ready")})
+        self.assertEqual(status["status"],"working")
+        body=json.loads(packet["input"])
+        self.assertEqual(body["affordable_now"],{MODEL:0,OTHER:1})
+        self.assertEqual(body["price_rank"],{MODEL:2,OTHER:1})
+        self.assertEqual(NOTE in packet["input"],enabled)
+        names=("prefer_next_model","request_input","stop_goal")
+        if enabled:names+=("write_notepad","remember_reflection")
+        with self.a.store() as db:
+            rates=db.execute("SELECT * FROM agent_model_grants WHERE route=?",(OTHER,)).fetchone()
+            reserve=ai._price(rates,bound(packet,names),packet["max_output_tokens"])
+        run,=self.runs()
+        self.assertEqual((run["route"],run["reserve"],run["dispatches"]),(OTHER,reserve,1))
+        self.assertLessEqual(reserve,150)
+        self.assertEqual(Agent(self.a.path).run(goal=self.goal,decide=True)["state"],"completed")
+        self.client.request.assert_called_once()
+
+    def test_personal_replan_allowance_memory_enabled(self):
+        self.check_personal_replan_allowance(enabled=True)
+
+    def test_personal_replan_allowance_memory_disabled(self):
+        self.check_personal_replan_allowance(enabled=False)
+
+    def test_personal_replan_allowance_keeps_tighter_original_anchor(self):
+        self.check_personal_replan_allowance(enabled=True,anchor_tighter=True)
+
     def test_actual_reminder_menu_and_other_own_lease_are_priced_before_dispatch(self):
         from studio import agent_reminders
         self.grant(budget=500)

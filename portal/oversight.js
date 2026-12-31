@@ -6,8 +6,7 @@ const names={...operations,private_patch:"Prepare a private patch",ordinary:"Ord
   voice:"Voice",studies:"Experiments",compute:"Compute",rentals:"Rentals"};
 const state={active:"Granted",paused:"Needs new approval",daily_limit:"Daily limit reached",budget_limit:"Budget limited",
   unavailable:"Target unavailable"};
-const decision={next:"Next turn",objective:"Objective",measured:"Based on checks",
-  checked:"Checked",rejected:"Check failed",reject:"Rejected",endorse:"Signed off",approve:"Approved for Studio"};
+const decision={checked:"Checked",rejected:"Check failed",reject:"Rejected",endorse:"Signed off",approve:"Approved for Studio"};
 const money=n=>n==null?"Price unknown":dollars(n);
 
 function line(heading,...fields){
@@ -33,9 +32,7 @@ function review(t){
 }
 function choice(item){
   const label=decision[item.action]||item.action;
-  const title=item.kind==="model"?label+" · "+item.route:
-    item.kind==="tool"?label+" · "+release(item.tool,item.version):"Team assessment · "+label;
-  return line(title,stamp(item.at));
+  return line(label+" · "+release(item.tool,item.version),stamp(item.at));
 }
 function permission(p){
   return line("#"+p.id+" · "+names[p.action],state[p.status],p.team?"Team":"Individual",
@@ -68,11 +65,7 @@ function report(data){
       "Under $0.000001 per outcome":dollars(r.per_outcome_micros)+" per outcome")));
   const costs=usage.length?group("Recorded usage and outcomes",usage):null;
   if(costs)costs.querySelector("summary").after(node("p","","Studio-recorded attempts only. Categories can overlap."));
-  const calls=m.recent.map(r=>line("#"+r.turn+" · "+r.route,r.at&&stamp(r.at),r.status,r.effort+" effort",
-    r.input_tokens==null||r.output_tokens==null?"Token count unknown":r.input_tokens+" in / "+r.output_tokens+" out",
-    r.elapsed_ms!=null&&r.elapsed_ms+" ms",money(r.cost_micros)));
   const sections=[head,...data.attention.map(note=>node("p","inspection-note",note))];
-  if(calls.length)sections.push(group("Historical hosted model receipts",calls));
   if(data.decisions.length)sections.push(group("Recorded decisions",data.decisions.map(choice)));
   if(data.tools.length)sections.push(group("Assigned tool and skill reviews",data.tools.map(review)));
   sections.push(permissions.length?group("Studio operation grants",permissions):

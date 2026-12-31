@@ -10,47 +10,15 @@ from . import org_outcome_costs, org_pods
 from . import org_peer_methods, org_store
 
 
-def _inference(db, actor):
-    # Only already recorded hosted receipts, never a reference worker's
-    # credentials, private inference history or prospective model choice.
-    tables={name for name in ("org_primary_uses","org_cost_receipts","org_route_uses") if db.table_exists(name)}
-    route,joins=[],[]
-    if "org_primary_uses" in tables:
-        joins.append("LEFT JOIN org_primary_uses p ON p.turn=t.id")
-        route.append("p.route")
-    if "org_route_uses" in tables:
-        joins.append("LEFT JOIN org_route_uses c ON c.turn=t.id")
-        route.append("c.route")
-    cost="NULL"
-    if "org_cost_receipts" in tables:
-        joins.append("LEFT JOIN org_cost_receipts e ON e.charge_ref='turn:'||t.id")
-        cost="e.cost_micros"
-    display="'openai:'||t.model"
-    if route:
-        display=f"coalesce({','.join(route)},{display})"
-    recent=[dict(row) for row in db.execute(f"""SELECT t.id AS turn,{display} AS route,
-        r.effort,t.status,t.sent_at AS at,t.input_tokens,t.output_tokens,
-        (t.finished_at-t.sent_at)*1000 AS elapsed_ms,{cost} AS cost_micros
-        FROM org_turns t JOIN org_reasoning r ON r.turn_id=t.id {' '.join(joins)}
-        WHERE t.member_id=%s AND t.charged=1 ORDER BY t.id DESC LIMIT 8""",(actor,))]
-    return dict(source="agent",route="Agent-managed",
-                reason="Model selection and credentials stay on the worker.",
-                recent=recent,tools=[],choices=[],checks=[])
-
-
 def _decisions(db, actor):
-    """Only typed choices. Reasons, questions, evidence and answers can be private."""
-    decisions = []
-    if db.table_exists("org_primary_preferences"):
-        decisions.extend(dict(row) for row in db.execute("""SELECT at,'model' kind,scope action,route
-            FROM org_primary_preferences WHERE actor=%s AND scope IN ('next','objective','measured')
-            ORDER BY id DESC LIMIT 6""", (actor,)))
-    if db.table_exists("agent_tool_decisions"):
-        decisions.extend(dict(row) for row in db.execute("""SELECT created at,'tool' kind,decision action,
-            tool,version FROM agent_tool_decisions WHERE actor=%s
-            AND decision IN ('checked','rejected','reject','endorse','approve')
-            ORDER BY id DESC LIMIT 6""", (actor,)))
-    return sorted(decisions, key=lambda d: d["at"], reverse=True)[:6]
+    """Only team review actions. Reasons and evidence can be private."""
+    if not db.table_exists("agent_tool_decisions"):
+        return []
+    actions = [dict(row) for row in db.execute("""SELECT created at,'tool' kind,decision action,
+        tool,version FROM agent_tool_decisions WHERE actor=%s
+        AND decision IN ('checked','rejected','reject','endorse','approve')
+        ORDER BY id DESC LIMIT 6""", (actor,))]
+    return sorted(actions, key=lambda action: action["at"], reverse=True)
 
 
 def _tools(db, actor, now):
@@ -194,7 +162,9 @@ def view(db, swarm, member, now):
     prefs = org_pods.preferences(db, member)
     if prefs is None:
         raise org_store.Conflict("Choose a current member.")
-    result = dict(member=member, as_of=now, mode="independent", model=_inference(db,member),
+    result = dict(member=member, as_of=now, mode="independent",
+                  model=dict(source="agent", route="Agent-managed",
+                             reason="Model selection and credentials stay on the worker."),
                   settings=dict(voice=prefs.speaker, recall=prefs.recall), decisions=_decisions(db, member),
                   tools=_tools(db, member, now), permissions=_permissions(db, member, now,
                       deployment=getattr(swarm,"org_deployment","")),

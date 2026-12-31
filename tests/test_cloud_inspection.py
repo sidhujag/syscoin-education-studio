@@ -27,22 +27,14 @@ class ReadOnlyProfile(TestCase):
             assert_read_only(queries)
             return view
 
-    def test_only_archived_receipt_fields_and_not_agent_private_model_choice(self):
+    def test_inspection_identifies_the_agent_without_a_model_history_or_private_choice(self):
         swarm=self.fixture(web.PortalRequests).service.swarm
-        with store.database(swarm.db_path,write=True) as db:
-            turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,
-                sent_at,finished_at,result,charged,input_tokens,output_tokens)
-                VALUES('coordinator',1,10,30,'archived-model','completed',11,20,'Private old response',1,47,32) RETURNING id""").fetchone()[0]
-            db.execute("INSERT INTO org_reasoning VALUES(%s,%s,%s)",(turn,"low","Private old reasoning"))
-        view=self.read(swarm,"coordinator")
-        self.assertEqual(view["mode"],"independent")
-        self.assertEqual(view["model"]["route"],"Agent-managed")
-        self.assertEqual(view["model"]["choices"],[])
-        last,=view["model"]["recent"]
-        self.assertEqual((last["route"],last["input_tokens"],last["output_tokens"],last["cost_micros"]),
-                         ("openai:archived-model",47,32,None))
-        self.assertNotIn("Private old",str(view))
-        self.assertFalse(self.read(swarm,"engineering")["model"]["recent"])
+        for member in ("coordinator","engineering"):
+            view=self.read(swarm,member)
+            self.assertEqual(view["mode"],"independent")
+            self.assertEqual(view["model"],dict(source="agent", route="Agent-managed",
+                             reason="Model selection and credentials stay on the worker."))
+            self.assertEqual(view["decisions"],[])
 
     def test_negative_measurement_counts_as_outcome_without_exposing_the_findings(self):
         case = self.fixture(studies.Learning)

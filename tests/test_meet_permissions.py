@@ -17,7 +17,7 @@ class MeetPermissions(TestCase):
         self.service = f.team.service
         f.voice.consent(True)
         visit = f.voice.account()
-        calendar = SimpleNamespace(poll=lambda now, *, replies: {visit.actor: visit})
+        calendar = SimpleNamespace(poll=lambda now: {visit.actor: visit})
         self.assertFalse(cloud_meet._poll(self.service,calendar,None,f.team.now,{}))
 
     def test_worker_and_api_both_require_the_current_approval(self):

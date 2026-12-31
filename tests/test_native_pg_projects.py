@@ -78,16 +78,11 @@ class ProjectSpine(TestCase):
             self.assertEqual(list(org_decisions.owner_requests(db,105,key)),[])
             self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE reply_to=%s",(key,)).fetchone()[0],1)
 
-    def test_mailbox_metadata_counts_and_native_case_unique(self):
+    def test_fresh_project_roster_does_not_create_central_mail_tables(self):
         with self.workspace.org_database(write=True) as db:
             first=self.member(db,"Nia")
             second=self.member(db,"İpek")
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
-                VALUES(%s,'email','agentmail','a','Mailbox@example.invalid',100)""",(first["id"],))
-            contacts={first["id"]:"mailbox@example.invalid"}
-            self.assertEqual(cloud_calendar.contacts(db),contacts)
-            with self.assertRaises(errors.UniqueViolation):
-                with db.transaction():
-                    db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle)
-                        VALUES(%s,'email','agentmail','b','mailbox@example.invalid')""",(second["id"],))
-            self.assertEqual(cloud_calendar.contacts(db),contacts)
+            self.assertNotEqual(first["id"],second["id"])
+            self.assertFalse(cloud_calendar.contacts(db))
+            self.assertFalse(db.table_exists("org_accounts"))
+            self.assertFalse(db.table_exists("org_invited"))

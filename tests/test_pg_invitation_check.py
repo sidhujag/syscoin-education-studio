@@ -30,10 +30,9 @@ class InvitationCheck(TestCase):
         self.enterContext(patch("socket.getaddrinfo", side_effect=AssertionError("Offline only")))
         self.deploy("dpl_one")
         with store.database(f.owner.swarm.db_path, write=True) as db:
-            db.executemany("""INSERT INTO org_accounts
-                (member_id,channel,provider,account_id,handle,checked_at)
-                VALUES(%s,'email','agentmail',%s,%s,%s)""",
-                [(f.members[key],key,key+"@example.org",f.now) for key in ("engineering","coordinator")])
+            from tests.meet_fixtures import verified_guest
+            for key in ("engineering","coordinator"):
+                verified_guest(db,f.owner,f.members[key],key+"@example.org")
 
     def deploy(self, deployment):
         f = self.f
@@ -188,7 +187,9 @@ class InvitationCheck(TestCase):
         self.tick()
         self.assertTrue(self.member()["invitations"])
         with store.database(self.f.owner.swarm.db_path,write=True) as db:
-            db.execute("UPDATE org_accounts SET member_id=%s WHERE member_id=%s",(self.f.members["marketing"],self.f.members["engineering"]))
+            from tests.meet_fixtures import verified_guest, withdraw_guest
+            withdraw_guest(db,self.f.members["engineering"])
+            verified_guest(db,self.f.owner,self.f.members["marketing"],"engineering@example.org")
         self.assertIsNone(self.member())
         self.assertNotIn("calendar",self.page("engineering"))
         self.assertEqual(self.member("marketing"),{"state":"unavailable"})
@@ -197,7 +198,8 @@ class InvitationCheck(TestCase):
     def test_mailbox_replaced_while_fetching_invalidates_the_result(self):
         def change(_,now):
             with store.database(self.f.owner.swarm.db_path,write=True) as db:
-                db.execute("UPDATE org_accounts SET account_id='other' WHERE member_id=%s",(self.f.members["engineering"],))
+                from tests.meet_fixtures import verified_guest
+                verified_guest(db,self.f.owner,self.f.members["engineering"],"replacement@example.org")
             return [self.event()]
         self.fetch.side_effect = change
         self.tick()
@@ -363,7 +365,8 @@ class InvitationCheck(TestCase):
         # follow projection. Connector health alone cannot signal private
         # former guests or a member with an empty authorized Calendar.
         with store.database(service.swarm.db_path,write=True) as db:
-            db.execute("DELETE FROM org_accounts WHERE member_id=%s AND channel='email'",(actor,))
+            from tests.meet_fixtures import withdraw_guest
+            withdraw_guest(db,actor)
         self.assertIsNone(calendar())
         acknowledge()
         f.owner.calendar_checked(False)

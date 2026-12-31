@@ -31,14 +31,13 @@ def _reader(service):
 
 def owner_context(db, service, member, now, *, latest):
     """Meet status stays current on older DM pages. Only the latest page reads invitations."""
-    from . import cloud_calendar, cloud_calendar_tags
+    from . import cloud_calendar_tags
     config = getattr(service, "config", None)
-    contact = cloud_calendar.contacts(db).get(member)
     tag = cloud_calendar_tags.tag(db, config, member)
     visit = org_voice_access.meet_view(db, member, now, getattr(config, "deployment", ""))
     read = _reader(service)
     calendar = read(db, member, now) if latest and read else None
-    fields = dict(email=contact, calendar_tag=tag, meet=visit, calendar=calendar)
+    fields = dict(calendar_tag=tag, meet=visit, calendar=calendar)
     return {key: value for key, value in fields.items() if value}
 
 

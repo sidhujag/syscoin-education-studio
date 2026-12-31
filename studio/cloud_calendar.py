@@ -45,7 +45,7 @@ def _time(value):
 
 
 def occurrences(events):
-    """Resolve the complete snapshot before display, admission or a reply.
+    """Resolve the complete snapshot before display or admission.
 
     A second row, even an ID-only cancellation, makes the occurrence ambiguous.
     """
@@ -69,7 +69,7 @@ def guests(attendees, resolve):
     return listed
 
 
-def invitations(events, owner, accounts, now, *, replies=None, following=None):
+def invitations(events, owner, accounts, now, *, following=None):
     """Admit confirmed occurrences only. Two simultaneous invitations require a choice."""
     if not accounts:
         return {}
@@ -79,7 +79,6 @@ def invitations(events, owner, accounts, now, *, replies=None, following=None):
     from . import org_attendance
     found={}
     ongoing={}
-    eligible=[]
     for event in rows:
         ident=event["id"]
         organizer=event.get("organizer")
@@ -95,7 +94,7 @@ def invitations(events, owner, accounts, now, *, replies=None, following=None):
             end=min(start+org_store.DAY,_time(event["end"]["dateTime"]))
         except (TypeError,ValueError,KeyError):
             continue
-        if end<=start or (end<=now and not following) or (start>now and (replies is None or start>=now+org_store.DAY)):
+        if end<=start or (end<=now and not following) or start>now:
             continue
         attendees=event.get("attendees",[])
         if not isinstance(attendees,(list,tuple)):
@@ -129,47 +128,21 @@ def invitations(events, owner, accounts, now, *, replies=None, following=None):
                                             end=min(lease["ceiling"],now+org_attendance.FRESH))
                 if end<=now:
                     continue
-                if start<=now:
-                    found.setdefault(invite.actor,set()).add(invite)
-                # A signed guest proof is a Calendar identity, never a mailbox.
-                if replies is not None and guest and "@" in email and guest["email"].isascii():
-                    eligible.append((invite,event))
+                found.setdefault(invite.actor,set()).add(invite)
     current={a:next(iter(rows)) for a,rows in found.items() if len(rows)==1}
     for actor,invite in ongoing.items():
         # Do not use the continuation path to bypass a collision during the
         # original appointment. A running overrun, however, keeps its seat.
         if actor not in found or actor in current or now>=invite.scheduled:
             current[actor]=invite
-    if replies is not None:
-        from . import org_invited
-        for invite,event in eligible:
-            if invite.actor not in found or invite.actor in current:
-                if target:=org_invited.target(invite,event,owner):
-                    replies.append(target)
     return current
 
 
-def _owners(db):
-    owners={}
-    for actor,email in db.execute("""SELECT a.member_id,a.handle FROM org_accounts a
-            JOIN org_members m ON a.member_id=m.id
-            WHERE m.active=1 AND a.channel='email' AND a.checked_at IS NOT NULL AND a.issue=''"""):
-        if not re.fullmatch(r"[^@\s]+@[^@\s]+",email):
-            continue
-        key=email.casefold()
-        owners[key]=None if key in owners else actor
-    return owners
-
-
 def contacts(db, *, config=None):
-    """Only a Calendar read may add opaque inbox proofs to verified mailboxes."""
-    owners=_owners(db)
-    accounts={actor:email for email,actor in owners.items() if actor}
-    if config is not None:
-        from . import cloud_calendar_guests
-        accounts=cloud_calendar_guests.include(db,config,accounts,owners=owners)
-        return tags.include(db,config,accounts)
-    return accounts
+    """Current opaque email-enrollment proofs and explicit owner tags."""
+    from . import cloud_calendar_guests
+    accounts=cloud_calendar_guests.include(db,config)
+    return tags.include(db,config,accounts) if config is not None else accounts
 
 
 def approved(db, service, visits, *, exporting=False):
@@ -216,26 +189,21 @@ class Calendar:
             self.session=AuthorizedSession(Credentials.from_service_account_file(keyfile,scopes=[scope]))
         self.owner,self.workspace=owner,workspace
 
-    def poll(self, now, *, replies=None, following=None):
+    def poll(self, now, *, following=None):
         def stamp(t):
             return datetime.fromtimestamp(t,timezone.utc).isoformat()
         url="https://www.googleapis.com/calendar/v3/calendars/"+quote(self.owner,safe="")+"/events"
         aliases=tags.enabled(getattr(self,"config",None))
-        detail="summary,recurringEventId,originalStartTime/dateTime," if replies is not None or aliases else ""
+        detail="summary,recurringEventId,originalStartTime/dateTime," if aliases else ""
         organizer="email,displayName,self" if aliases else "email,displayName"
         if aliases:
             detail+=tags.FIELDS
         earliest=min([now-1800]+[r["scheduled"]-1 for r in (following or {}).values()])
         params=dict(singleEvents="true",timeMin=stamp(earliest),timeMax=stamp(now+1),
-                    maxResults=100,fields=f"nextPageToken,items({detail}id,status,organizer({organizer}),start/dateTime,"
+                    orderBy="startTime",maxResults=101,fields=f"nextPageToken,items({detail}id,status,organizer({organizer}),start/dateTime,"
                     "end/dateTime,hangoutLink,attendeesOmitted,attendees(email,responseStatus))")
         if self._hosted:
             params["fields"]="kind,accessRole,"+params["fields"]
-        if replies is not None:
-            replies.clear()
-            # Single expanded occurrences in time order. Future items must
-            # neither enter a call nor crowd current invitations off the page.
-            params.update(timeMax=stamp(now+org_store.DAY),orderBy="startTime",maxResults=101)
         r=self.session.get(url,params=params,timeout=6,allow_redirects=False)
         if r.status_code!=200:
             raise RuntimeError("Calendar read unavailable.")
@@ -244,15 +212,13 @@ class Calendar:
             raise RuntimeError("Read-only Calendar access unavailable.")
         items=page.get("items",[])
         if page.get("nextPageToken") or len(items)>100:
-            # Without a timed future boundary the current set may be incomplete.
-            # Never grant email authority from a partial snapshot.
-            if replies is None or not items or not _later(items[-1],now):
+            # With ordered occurrences, a timed future boundary proves the
+            # complete current set. Otherwise fail closed.
+            if not items or not _later(items[-1],now):
                 raise RuntimeError("Invitation list is ambiguous.")
-            if page.get("nextPageToken"):
-                replies=None
         with org_store.database(self.workspace) as db:
             accounts=contacts(db,config=getattr(self,"config",None))
-        return invitations(items,self.owner,accounts,now,replies=replies,following=following)
+        return invitations(items,self.owner,accounts,now,following=following)
 
 
 def _later(event, now):

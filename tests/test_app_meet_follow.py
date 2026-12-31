@@ -26,8 +26,8 @@ class DepartureFollow(TestCase):
             self.assertTrue(agent_arrival.voice(agent, w.transport, enabled=True)["enabled"])
             invite = event(actor, w.now)
             with w.db(write=True) as db:
-                db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
-                    VALUES(%s,'email','agentmail',%s,%s,%s)""", (actor, actor, invite.address, w.now))
+                from tests.meet_fixtures import verified_invitation
+                invite = verified_invitation(db,service,invite)
 
             def unresolved(visit):
                 # A named participant was admitted, but its departure was not
@@ -44,7 +44,7 @@ class DepartureFollow(TestCase):
 
             unrelated = replace(invite, room="unrelated-prior", link="https://meet.google.com/qrs-tuvw-xyz")
             unresolved(unrelated)
-            old = event(actor, w.now)
+            old = replace(event(actor,w.now),address=invite.address)
             unresolved(old)
             current = replace(old, room="replacement", start=w.now-3)
             with w.db(write=True) as db:

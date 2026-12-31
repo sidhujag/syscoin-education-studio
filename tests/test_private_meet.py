@@ -18,9 +18,8 @@ class Privacy(IsolatedAsyncioTestCase):
         invite=meet_fixtures.event(self.actor,int(time.time()))
         self.ticket=invite.ticket
         with org_store.database(self.path,write=True) as db:
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
-                       VALUES(%s,'email','agentmail','fixture',%s,%s)""",
-                       (self.actor,invite.address,int(time.time())))
+            from tests.meet_fixtures import verified_invitation
+            invite = verified_invitation(db,self.service,invite)
         from tests.meet_fixtures import choose_join
         choose_join(self.service, invite)
         cloud_voice.reserve(self.service,self.actor,self.ticket,room=invite.room,invitation=invite)

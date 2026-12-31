@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from studio import cloud_calendar, cloud_invitation_reader, cloud_meet, cloud_meet_link as link
 from tests.borrowed_fixture import drain_fixture_executor
-from tests import test_org_invited as fixtures
+from tests import calendar_event_fixture as fixtures
 from tests.meet_fixtures import preload_sdk, signed_workspace
 from studio import agent_arrival, org_store as store
 
@@ -220,9 +220,9 @@ class Linked(IsolatedAsyncioTestCase):
         self.service.calendar_reader=Obj(owner=fixtures.OWNER,reader="only-reader",provider="wif")
         self.service.config.owner=fixtures.OWNER
         with self.f.db(True) as db:
-            db.executemany("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
-              VALUES(%s,'email','agentmail',%s,%s,%s)""",[(actor,actor,fixtures.guest(actor)["email"],team.now)
-                for actor in (self.member,self.other)])
+            from tests.meet_fixtures import verified_guest
+            for actor in (self.member,self.other):
+                verified_guest(db,self.service,actor,fixtures.guest(actor)["email"])
         self.status=[]
         self.service.calendar_checked=Mock()
         self.addCleanup(self.service.calendar_checked.assert_not_called)
@@ -302,7 +302,7 @@ class Linked(IsolatedAsyncioTestCase):
         self.assertFalse(self.lobby.slots)
 
     def test_separate_read_only_identity_and_owner_scope(self):
-        calendar=cloud_calendar.Calendar(fixtures.OWNER,self.f.path,reader=self.service.calendar_reader)
+        calendar=cloud_calendar.Calendar(fixtures.OWNER,self.f.path,reader=self.service.calendar_reader,config=self.service.config)
         self.issue.assert_called_once_with("only-reader","wif")
         self.assertEqual(set(calendar.poll(self.f.now)),{self.member,self.other})
         _,kwargs=self.session.get.call_args
@@ -320,7 +320,7 @@ class Linked(IsolatedAsyncioTestCase):
                 calendar.poll(self.f.now)
         self.service.calendar_reader.owner="changed@example.invalid"
         with self.assertRaises(ValueError):
-            cloud_calendar.Calendar(fixtures.OWNER,self.f.path,reader=self.service.calendar_reader)
+            cloud_calendar.Calendar(fixtures.OWNER,self.f.path,reader=self.service.calendar_reader,config=self.service.config)
         self.issue.assert_called_once()
 
     async def test_recovery_without_reacquiring_host(self):
@@ -358,9 +358,8 @@ class Linked(IsolatedAsyncioTestCase):
         from urllib.parse import parse_qs
         self.capacity=2
         with self.f.db(True) as db:
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
-                        VALUES(%s,'email','agentmail',%s,%s,%s)""",
-                       (self.third,self.third,fixtures.guest(self.third)["email"],self.f.now))
+            from tests.meet_fixtures import verified_guest
+            verified_guest(db,self.service,self.third,fixtures.guest(self.third)["email"])
         self.page["items"][0]["attendees"].append(fixtures.guest(self.third))
         bots={}
         checks=[]

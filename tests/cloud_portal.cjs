@@ -58930,3 +58930,85 @@ for(const width of [320,1180])for(const role of ["owner","viewer"])test("Communi
  }else{assert.equal(await rows.getByRole("button",{name:/Share reply/}).count(),0);}
  assert.equal(reads.filter(x=>x==="community").length,before+1);assert.deepEqual(posts,[]);
 });
+
+// An explicit trusted keyboard page turn retires its own pager while the
+// next read is pending. Reuse the existing named Work title handoff; do not
+// take focus for a pointer turn or from a later keyboard choice.
+for(const width of [320,1180])for(const mode of ["forward","previous","newer","pointer","wheel"])
+test("Work project page · explicit keyboard reader "+width+" "+mode,async t=>{
+ const {p,items,data,handlers,reads,posts}=await passiveCurrentBriefing(t,width,{wheel:mode==="wheel"});
+ await p.setViewportSize({width,height:480});
+ const currentPage={...data,more_projects:true},older={...data,items:[{...items[0],id:99,title:"Older fictional project"}],more_projects:false};
+ let held=false;const gate=Promise.withResolvers(),started=Promise.withResolvers();
+ handlers.briefing=(_,before,job,q)=>{
+   const page=Number(q.get("project_page")||1),response=page===2?older:currentPage;
+   if(held){started.resolve(page);return gate.promise;}
+   return response;
+ };
+ await passiveBriefingTick(p);
+ const more=p.locator("#show-more"),back=p.locator("#project-back"),title=p.locator("#initiatives-title");
+ await more.getByText("More projects",{exact:true}).waitFor();
+ if(mode==="previous"){
+   await more.click();await p.locator('#initiatives [data-key="Project-99"]').waitFor();await back.waitFor();
+ }
+ const pager=mode==="previous"?back:more,targetPage=mode==="previous"?1:2;
+ const geo=locator=>locator.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect(),g=elementPlacement(el);
+   return {focus:el===document.activeElement,keyboard:el.matches(":focus-visible"),full:g?.full,
+     hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),hidden:el.hidden,outer:scrollY,top:r.top};
+ });
+ if(mode!=="pointer"){
+   await pager.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+   const before=await geo(pager);assert.ok(before.focus&&before.keyboard&&before.full&&before.hit,JSON.stringify(before));
+ }
+ const count=reads.filter(op=>op==="briefing").length;held=true;
+ try{
+   if(mode==="pointer")await pager.click();else await p.keyboard.press("Enter");
+   assert.equal(await started.promise,targetPage);
+   await pager.waitFor({state:"hidden"});await p.locator("#initiatives").getByText("Loading…",{exact:true}).waitFor();
+   const pending=await geo(title);
+   console.log("WORK_PROJECT_PAGER_PENDING",JSON.stringify({width,mode,pending,active:await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName)}));
+   if(mode==="pointer")assert.equal(pending.focus,false);
+   else if(mode!=="newer")assert.ok(pending.focus&&pending.full&&pending.hit,JSON.stringify(pending));
+   let chosen;
+   if(mode==="wheel"){
+     const delta=-120,target=pending.outer+delta;
+     assert.ok(target>=0);
+     await p.evaluate(({delta,target})=>{
+       window.projectReaderWheel=[];window.projectReaderEnd=[];
+       window.addEventListener("wheel",e=>projectReaderWheel.push([e.isTrusted,e.deltaY]),{once:true,capture:true,passive:true});
+       document.addEventListener("scrollend",function settled(e){
+         if(e.isTrusted&&e.target===document&&Math.abs(scrollY-target)<=1&&projectReaderWheel.some(([trust,dy])=>trust&&dy===delta)){
+           projectReaderEnd.push([e.isTrusted,scrollY]);document.removeEventListener("scrollend",settled,true);
+         }
+       },{capture:true,passive:true});
+     },{delta,target});
+     const rect=await title.boundingBox();await p.mouse.move(rect.x+rect.width/2,rect.y+rect.height/2);await p.mouse.wheel(0,delta);
+     await p.waitForFunction(target=>Math.abs(scrollY-target)<=1&&projectReaderEnd.some(([trust,at])=>trust&&Math.abs(at-target)<=1),target);
+     assert.deepEqual(await p.evaluate(()=>projectReaderWheel),[[true,delta]]);
+     chosen=await geo(title);
+     assert.ok(chosen.focus&&chosen.keyboard&&chosen.full&&chosen.hit&&Math.abs(chosen.outer-target)<=1,JSON.stringify({pending,chosen,target}));
+   }
+   if(mode==="newer"){
+     const newer=p.locator("#work-back");await newer.focus();
+     chosen=await geo(newer);assert.ok(chosen.focus&&chosen.full&&chosen.hit,JSON.stringify(chosen));
+   }
+   held=false;gate.resolve(targetPage===2?older:currentPage);
+   await p.locator('#initiatives [data-key="Project-'+(targetPage===2?99:17)+'"]').waitFor();
+   const after=await geo(title);
+   console.log("WORK_PROJECT_PAGER_RESOLVED",JSON.stringify({width,mode,after,active:await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName)}));
+   assert.equal(await title.textContent(),targetPage===2?"Work updates · page 2":"Work updates");
+   if(mode==="newer"){
+     const newerAfter=await geo(p.locator("#work-back"));
+     console.log("WORK_PROJECT_PAGER_NEWER",JSON.stringify({width,chosen,newerAfter}));
+     assert.ok(newerAfter.focus&&newerAfter.full&&newerAfter.hit&&newerAfter.outer===chosen.outer,JSON.stringify({chosen,newerAfter}));
+   }
+   else if(mode==="pointer")assert.equal(after.focus,false);
+   else if(mode==="wheel"){
+     console.log("WORK_PROJECT_PAGER_WHEEL",JSON.stringify({width,pending,chosen,after}));
+     assert.ok(after.focus&&after.full&&after.hit&&after.outer===chosen.outer&&Math.abs(after.top-chosen.top)<=1,JSON.stringify({chosen,after}));
+   }else {assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));
+     await p.keyboard.press("Enter");assert.ok(await title.evaluate(el=>el===document.activeElement));}
+   assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.deepEqual(posts,[]);
+ }finally{held=false;gate.resolve(targetPage===2?older:currentPage);}
+});

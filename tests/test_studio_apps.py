@@ -19,6 +19,19 @@ REQ = "request_abcdefghijkl"
 CALL = dict(action="call", request_id=REQ, tool=TOOL["name"], version=TOOL["version"], arguments={"floor":2})
 
 
+def commit_identity(service, validate):
+    """Use the fixture's ordinary session authority at the same commit boundary."""
+    def current(token, expected, pg):
+        return (validate(token)==expected and pg is service.swarm.db_path.pool.local.connection
+                and not pg.autocommit)
+    def owner(token, expected, pg, *, fresh=True):
+        return (expected.role=="owner" and current(token,expected,pg)
+                and (not fresh or validate(token,fresh=True)==expected))
+    def human(token, expected, pg):
+        return expected.role in ("participant","viewer") and current(token,expected,pg)
+    return SimpleNamespace(validate=validate, confirm_owner_commit=owner, confirm_current_commit=human)
+
+
 def reviewed_preference(api, target, token="owner", **changes):
     """An intentional current preference choice, never a stale replay."""
     item = next(a for a in api(dict(action="catalog"), token)["items"] if a["id"] == target["app"])
@@ -45,7 +58,7 @@ class Apps(TestCase):
         self.guest = cloud_identity.Principal(room.actor,"participant",2**60,0)
         self.show = {"owner": self.owner, "guest": self.guest}
         self.service.config.model = ""
-        self.service.identity = SimpleNamespace(validate=self.show.get)
+        self.service.identity = commit_identity(self.service,self.show.get)
         self.calls = []
         self.discovery = self.enterContext(patch.object(app_mcp, "discovery",
             return_value=[TOOL,dict(TOOL,name="hidden",description="Hidden tool details")]))
@@ -441,6 +454,31 @@ class Apps(TestCase):
                         self.assertRaises(PermissionError,self.api,body,"guest")
                 self.assertEqual(waited,[i])
                 self.assertEqual(len(self.calls),int(i=="current"))
+
+    def test_external_reservation_requires_current_commit_authority(self):
+        for token, hook in (("owner","confirm_owner_commit"),("guest","confirm_current_commit")):
+            with self.subTest(token=token):
+                target = self.open(token)
+                body = dict(CALL, **target, request_id=REQ+token)
+                principal = self.show[token]
+                prior = len(self.calls)
+                def canceled(selected, expected, pg, **kwargs):
+                    self.assertEqual((selected,expected),(token,principal))
+                    self.assertIs(pg,self.service.swarm.db_path.pool.local.connection)
+                    self.assertFalse(pg.autocommit)
+                    self.assertEqual(kwargs,{"fresh":False} if token=="owner" else {})
+                    return False
+                with patch.object(self.service.identity,hook,side_effect=canceled) as check:
+                    with self.assertRaises(PermissionError):
+                        self.api(body,token)
+                    check.assert_called_once()
+                self.assertEqual(len(self.calls),prior)
+                with store.database(self.service.swarm.db_path) as db:
+                    self.assertIsNone(db.execute("SELECT 1 FROM org_app_results WHERE request=%s",(body["request_id"],)).fetchone())
+                result=self.api(body,token)["item"]
+                self.assertEqual(result["state"],"succeeded")
+                self.assertEqual(self.api(body,token)["item"],result)
+                self.assertEqual(len(self.calls),prior+1)
 
     def test_enable_from_shared_result_checks_that_exact_operation_at_save(self):
         target = self.open()

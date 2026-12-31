@@ -12,6 +12,7 @@ from studio import (app_mcp, cloud_apps, cloud_identity, org_app_chat, org_app_f
 from studio.agent_store import digest
 from studio.text_rules import canonical_casefold
 from tests.native_pg_fixture import native_workspace
+from tests.test_studio_apps import commit_identity
 from tests.native_pg_metrics import trace_statements
 
 
@@ -38,8 +39,8 @@ class NativeApps(TestCase):
         self.save_config()
         self.service=SimpleNamespace(pool=self.pool,swarm=SimpleNamespace(db_path=self.workspace),
                                      config=SimpleNamespace(deployment="fixture"),
-                                     apps=org_apps.Hub(self.path,owner="fixture"),
-                                     identity=SimpleNamespace(validate=lambda token,**_:self.users.get(token)))
+                                     apps=org_apps.Hub(self.path,owner="fixture"))
+        self.service.identity=commit_identity(self.service,lambda token,**_:self.users.get(token))
         with self.workspace.org_database(write=True) as db:
             self.room=db.execute("INSERT INTO org_chat_groups(title,creator,created_at) VALUES(%s,%s,%s) RETURNING id",
                                  ("Fixture room","owner",100)).fetchone()[0]

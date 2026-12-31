@@ -150,11 +150,12 @@ def check_delivery(service, db, now, row, msg, evidence):
 
 class _Session:
     """Pin the original caller from admission to dispatch and disclosure."""
-    def __init__(self, service, actor, authorize, *, fresh=None, fields=None):
+    def __init__(self, service, actor, authorize, *, fresh=None, fields=None, confirm_commit=None):
         if not actor or not getattr(service, "apps", None):
             raise PermissionError()
         self.service, self.actor, self.authorize = service, actor, authorize
         self.fresh, self.fields, self.intent = fresh, fields, None
+        self.confirm_commit = confirm_commit
         self.controls = self.requires_fresh = False
         self.response_changed = False
         self.identity = None
@@ -297,14 +298,19 @@ def portal(service, token, user, data):
         return service.identity.validate(token) == user and int(time.time()) < user.expires_at
     def fresh():
         return service.identity.validate(token, fresh=True) == user and int(time.time()) < user.expires_at
-    session = _Session(service, actor, active, fresh=fresh)
+    def confirm_commit(pg):
+        if actor == "owner":
+            return service.identity.confirm_owner_commit(token, user, pg, fresh=False)
+        return service.identity.confirm_current_commit(token, user, pg)
+    session = _Session(service, actor, active, fresh=fresh, confirm_commit=confirm_commit)
     call = None
     if data.get("action") == "call" and isinstance(data.get("app"), str):
         call = service.apps.native.get(data["app"])
     write = bool(call) or data.get("action") in (
         "preferences", "share", "vote", "respond", "acknowledge", "install_change", "cancel_pending")
     session.controls = bool(call and call.controls and actor == "owner")
-    lock = controls(service.pool) if session.controls else nullcontext()
+    owner_install = actor == "owner" and data.get("action") == "install_change"
+    lock = controls(service.pool) if session.controls or owner_install else nullcontext()
     with lock as pg, store.database(service.swarm.db_path, write=write) as db:
         if not active():
             raise PermissionError()

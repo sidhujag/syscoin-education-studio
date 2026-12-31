@@ -8,7 +8,7 @@ from studio import agent_apps, agent_arrival, app_mcp, cloud_apps, cloud_identit
 from studio import org_app_chat, org_apps, org_chat, org_people
 from tests.peer_workspace import peer_workspace
 from tests.app_pg_observe import measured_read, indexes, advance_identity
-from tests.test_studio_apps import ANSWER, CALL, GRANT, REQ, TOOL, reviewed_preference
+from tests.test_studio_apps import ANSWER, CALL, GRANT, REQ, TOOL, reviewed_preference, commit_identity
 
 
 class Refresh:
@@ -126,7 +126,7 @@ class Refresh:
             service = w.service
             identities = dict(owner=cloud_identity.Principal("owner@example.invalid","owner",2**60,0),
                               guest=cloud_identity.Principal(guest,"participant",2**60,0))
-            service.identity = SimpleNamespace(validate=lambda token, **kw: identities.get(token))
+            service.identity = commit_identity(service,lambda token, **kw: identities.get(token))
             worker = w.agents[0]
             key = "agent:" + agent_arrival.public_key(worker)
             config = w.root/"apps.json"
@@ -222,7 +222,7 @@ class Refresh:
             owner = cloud_identity.Principal("owner@example.org", "owner", 2**60, 0)
             guest = cloud_identity.Principal(guest_id, "participant", 2**60, 0)
             identities = dict(owner=owner, guest=guest)
-            service.identity = SimpleNamespace(validate=lambda token, **kw: identities.get(token))
+            service.identity = commit_identity(service,lambda token, **kw: identities.get(token))
             key = "agent:" + agent_arrival.public_key(w.agents[0])
             config = w.root / "apps.json"
             long_name, long_title = "a"*128, "😀"*200

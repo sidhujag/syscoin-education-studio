@@ -22,8 +22,9 @@ class SharedApps(TestCase):
     def setUp(self):
         room = self.t = setup_fixture(self,setup.Apps())
         self.p, self.service = room.p, room.service
+        self.service.pool = self.service.swarm.db_path.pool
         self.fresh = True
-        self.service.identity = SimpleNamespace(validate=self.validate)
+        self.service.identity = setup.commit_identity(self.service,self.validate)
         self.entry = room.entry
         self.entry.update(managed=True, coordinator=True)
         self.t.install()
@@ -304,6 +305,46 @@ class SharedApps(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM org_app_installations").fetchone()[0],2)
             self.assertFalse(db.table_exists("org_turns"))
         self.t.transport.assert_not_called()
+
+    def _owner_install_commit_refusal(self, installing):
+        if not installing:
+            self.api(self.plan(request=_REQUEST+"setup"))
+        plan=self.plan(installing,request=_REQUEST+"fenced")
+        self.t.show["alternate"]=self.t.owner
+        workspace=self.service.swarm.db_path
+        def rows():
+            with store.database(workspace) as db:
+                return [tuple(row) for row in db.execute("SELECT * FROM org_app_installations ORDER BY id")]
+        before,revision=rows(),workspace.revision()
+        def canceled(token,expected,pg,*,fresh=True):
+            self.assertEqual((token,expected),("owner",self.t.owner))
+            self.assertIs(pg,self.service.pool.local.connection)
+            self.assertFalse(pg.autocommit)
+            self.assertTrue(fresh)
+            return False
+        with patch.object(self.service.identity,"confirm_owner_commit",side_effect=canceled) as check:
+            with self.assertRaises(app_native.ConfirmAccount):
+                self.api(plan)
+            check.assert_called_once()
+        self.assertEqual(rows(),before)
+        self.assertEqual(workspace.revision(),revision)
+        receipt=self.api(plan,"alternate")
+        self.assertEqual(receipt["receipt"]["installed"],installing)
+        committed=rows()
+        self.assertEqual(len(committed),len(before)+1)
+        self.assertEqual(workspace.revision(),revision+1)
+        self.assertEqual(self.api(plan,"alternate"),receipt)
+        self.assertEqual(rows(),committed)
+        self.assertEqual(workspace.revision(),revision+1)
+        self.assertRaises(_DENIED,self.api,dict(plan,installed=not installing),"alternate")
+        self.assertEqual(rows(),committed)
+        self.t.transport.assert_not_called()
+
+    def test_owner_install_requires_fresh_commit_authority(self):
+        self._owner_install_commit_refusal(True)
+
+    def test_owner_removal_requires_fresh_commit_authority(self):
+        self._owner_install_commit_refusal(False)
 
     def test_concurrent_confirmations_resolve_one_commit(self):
         plan = self.plan()

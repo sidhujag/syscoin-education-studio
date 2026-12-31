@@ -24435,7 +24435,7 @@ for(const width of [320,1180])test("Pass27 passive Knowledge evidence cues disti
 });
 
 for(const width of [320,568])for(const mode of ["alternate visible","alternate clipped","newer detail","newer header","wide only","mobile rotation","closed before rotation"])test("Knowledge selected reader · exact alternate result rotation "+mode+" to "+width,async t=>{
- const {p,open,handlers,user,posts}=await portal(t,{width:mode==="mobile rotation"?320:1180});await p.setViewportSize({width:1180,height:700});
+ const {p,open,handlers,user,posts}=await portal(t,{width:mode==="mobile rotation"?320:1180,wheel:true});await p.setViewportSize({width:1180,height:700});
  if(mode==="mobile rotation")await p.emulateMedia({forcedColors:"active",reducedMotion:"reduce"});
  Object.assign(user,{conversations:true,briefing:true});handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
  const rows=Array.from({length:8},(_,i)=>({key:"starter:"+String(i+1).repeat(24),kind:"guide",title:"Synthetic guide "+(i+1),byline:"Starter library",timestamp:now-120,summary:"Reference context",scope:"Public guide",status:"reference",version:"2026-12",body:Array.from({length:100},(_,n)=>"Public reading line "+String(n).padStart(2,"0")+".").join("\n"),checks:0,uses:0,evidence:[]}));
@@ -24561,7 +24561,7 @@ for(const [width,mode] of [[320,"selected"],[568,"selected"],[320,"selected enla
    // Repeat after an actual change of reading position. A delayed browser
    // adjustment must not undo a newer wheel movement or change focus.
    await p.mouse.move(pane.x+pane.width/2,pane.y+pane.height/2);await p.mouse.wheel(0,105);
-   await p.waitForFunction(y=>document.getElementById("knowledge-detail").scrollTop>y,before.y);
+   await p.waitForFunction(y=>document.getElementById("knowledge-detail").scrollTop>=y,before.y+105);
    const settle=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
    await settle();
    const moved=await read(null);assert.ok(moved.visible&&moved.mark!==null&&moved.y>before.y);
@@ -37348,6 +37348,31 @@ for(const width of [320,1180])for(const mode of ["standalone","first blur return
  await p.waitForSelector("#messages:has-text('Hello from eng')");assert.ok(await p.locator("#draft").evaluate(e=>e===document.activeElement));assert.deepEqual(posts,[]);
  await p.locator("#close").press("Enter");await detail.getByRole("heading",{name:item.title}).waitFor();
  assert.ok(await action.isVisible());assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Knowledge passive author removal holds the line being read "+width,async t=>{
+ const {p,row,item,handlers,posts,terms}=await libraryDesk(t,width);
+ Object.assign(item,{version:"1",author:"eng",byline:"Sam",citation:"",body:Array.from({length:100},(_,i)=>"Note "+i).join("\n")});
+ delete item.task_key;
+ await p.click("#top-knowledge");await row.waitFor();await row.locator(".kb-card").press("Enter");
+ const detail=p.locator("#knowledge-detail"),action=detail.getByRole("button",{name:"Message Sam",exact:true});
+ await action.waitFor();await detail.focus();
+ const line=()=>detail.evaluate(el=>{
+   const text=el.querySelector(".kb-text").firstChild,offset=text.data.indexOf("Note 36"),range=new Range();
+   range.setStart(text,offset);range.setEnd(text,offset+7);
+   const r=range.getBoundingClientRect(),b=el.getBoundingClientRect();
+   return {top:r.top-b.top,visible:r.top>=b.top&&r.bottom<=b.bottom,y:el.scrollTop,focused:el===document.activeElement};
+ });
+ await detail.evaluate((el,y)=>{el.scrollTop+=y-60;},(await line()).top);
+ const before=await line(),count=terms.length;
+ assert.ok(before.visible&&before.focused&&before.y>0);
+ const snap=handlers.snapshot();handlers.snapshot=()=>snap;snap.members=snap.members.filter(person=>person.id!=="eng");
+ const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+ await p.clock.fastForward(16000);await(await response).finished();await action.waitFor({state:"hidden"});await p.clock.fastForward(100);
+ const after=await line();
+ assert.ok(after.visible&&after.focused&&after.y<before.y,JSON.stringify({before,after}));
+ assert.ok(Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+ assert.equal(terms.length,count);assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])test("Knowledge direct author collision updates exact current label "+width,async t=>{

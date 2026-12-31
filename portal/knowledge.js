@@ -498,22 +498,26 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         },
         refresh(reader){
           if(!current()||message.hidden)return;
-          const name=eligible(),focused=document.activeElement===message;
+          const name=eligible(),caption=name&&"Message "+memberDisplayName(name);
+          if(name&&message.textContent===caption)return;
+          const focused=document.activeElement===message;
           const visible=focused&&reader?.reveal()&&elementPlacement(message)?.full;
-          if(name){
-            const caption="Message "+memberDisplayName(name);
-            if(message.textContent!==caption){
-              message.textContent=caption;
-              if(visible)revealAuthor(message);
+          // The reader keeps its offset through width changes. When controls
+          // above the viewport reflow instead, keep the text in the same place.
+          // Use the mounted paragraph, including a retained native selection.
+          const body=feedback.nextElementSibling,place=elementPlacement(actions);
+          const reading=place&&place.rect.bottom<=place.clip.top;
+          const top=reading&&body.getBoundingClientRect().top;
+          if(name)message.textContent=caption;
+          else{
+            if(focused){
+              feedback.textContent="This person is no longer available. Refresh this reference.";
+              feedback.tabIndex=-1;feedback.focus({preventScroll:true});
             }
-            return;
+            message.hidden=true;
           }
-          if(focused){
-            feedback.textContent="This person is no longer available. Refresh this reference.";
-            feedback.tabIndex=-1;feedback.focus({preventScroll:true});
-          }
-          message.hidden=true;
-          if(visible&&document.activeElement===feedback)revealAuthor(feedback);
+          if(reading)detail.scrollTop+=body.getBoundingClientRect().top-top;
+          else if(visible&&(name||document.activeElement===feedback))revealAuthor(name?message:feedback);
         }
       };
       actions.append(message);

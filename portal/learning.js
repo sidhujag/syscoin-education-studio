@@ -708,6 +708,7 @@ function permissions(body,data,people,commit,now){
     const saved=audience(g.members),target=targets.find(t=>t.target===g.target&&t.action===g.action);
     const title=target?.label||spec?.repo||(email(g.action)?"":g.target);
     const box=detail("#"+g.id+" · "+op,status+(g.available?"":" · Target unavailable")+" · "+actor+(title?" · "+title:""));
+    if(Number.isSafeInteger(g.id))box.dataset.standingPermissionId=String(g.id);
     const address=spec?spec.repo+" · "+spec.base:g.target;
     const limits=spec?[["Category",spec.category],["Goal",spec.goal],["Testing",spec.terms],["Proposals",spec.used+" of "+spec.proposals],
       ["Attempts per job",spec.attempts],["Latest",spec.latest]]:
@@ -1000,17 +1001,28 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       target.focus({preventScroll:true});if(reveal&&document.activeElement===target)revealControl(target);
     }
   }
+  function permissionReaders(id){
+    return [...body.querySelectorAll(":scope > details[data-standing-permission-id]")]
+      .filter(row=>row.dataset.standingPermissionId===id);
+  }
   function serviceDisclosure(control){
-    const list=body.querySelector(":scope > details[data-service-requests]");
     const row=control?.tagName==="SUMMARY"?control.parentElement:null;
-    if(!list||!row||control!==row.querySelector(":scope > summary"))return null;
-    return row===list||row.parentElement===list&&row.hasAttribute("data-service-request-id")?row:null;
+    if(!row||control!==row.querySelector(":scope > summary"))return null;
+    if(row.parentElement===body&&row.hasAttribute("data-standing-permission-id"))return row;
+    const list=body.querySelector(":scope > details[data-service-requests]");
+    return list&&(row===list||row.parentElement===list&&row.hasAttribute("data-service-request-id"))?row:null;
   }
   function restoreServiceReader(visit){
     if(!visit||document.activeElement!==document.body)return;
     const list=body.querySelector(":scope > details[data-service-requests]");
     let row=list;
-    if(list){
+    if(visit.permission!==undefined){
+      // Only the exact unique current permission's fresh disclosure may
+      // inherit the reader. All its displayed facts and controls are new.
+      const matches=permissionReaders(visit.permission);
+      row=matches.length===1?matches[0]:null;
+      if(row)row.open=visit.open;
+    }else if(list){
       if(visit.id===undefined)list.open=visit.open;
       else{
         list.open=true;
@@ -1364,8 +1376,10 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
         !readerScroll?.focused()&&scrollX===readerX&&scrollY===readerY&&readerFullyVisible();
       const partial=partialStudy?.reader.reveal()&&elementPlacement(partialStudy.control)?.visible?partialStudy.control:null;
       const motion=disclosureReader.snapshot(),active=document.activeElement,row=access&&serviceDisclosure(active);
-      const visit=row?{id:row.dataset.serviceRequestId,open:row.open,y:scrollY,
-        reveal:motion!==active&&elementPlacement(active)?.full}:null;
+      const permission=row?.dataset?.standingPermissionId;
+      const visit=row?{id:row.dataset.serviceRequestId,
+        permission:permission===undefined?undefined:permissionReaders(permission).length===1?permission:null,
+        open:row.open,y:scrollY,reveal:motion!==active&&elementPlacement(active)?.full}:null;
       show(data,null,motion||scrollOwner,nestedReader?.reveal(),partial);
       serviceVisit=visit;
       // A successful read hides the empty status. Hand focus back before

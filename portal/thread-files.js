@@ -161,8 +161,8 @@ export function threadFiles({root,api,name,jump}){
     if(readerFocus?.release===start&&control===panel){readerFocus.reveal=true;return;}
     if(entryVisit?.release===start){
       const visit=entryVisit;clearEntryVisit();
-      if(visit.control===control&&visit.scroll===root.scrollTop&&control.matches(":focus-visible")&&!fullyVisible(control))
-        control.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+      if(visit.control===control&&visit.scroll===root.scrollTop&&control.matches(":focus-visible"))
+        revealReaderControl(control);
       return;
     }
     if(!tabbedEntry(start,control))return;
@@ -294,6 +294,21 @@ export function threadFiles({root,api,name,jump}){
     if(readerFocus.reader.snapshot())readerFocus.readerMoved=true;
     rememberPanePosition(readerFocus);
   }
+  function revealReaderControl(target){
+    // Both immediate restoration and a held Tab release own this scroll.
+    if(fullyVisible(target)&&(!pagerControl(target)||elementPlacement(target)?.full))return;
+    target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    if(!pagerControl(target)||document.activeElement!==target)return;
+    // Nearest can round a fitting button past the pane or a clipping ancestor.
+    const placement=elementPlacement(target);
+    if(!placement)return;
+    const {rect:r,clip:{top,bottom}}=placement;
+    const delta=r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
+    if(r.height<=bottom-top&&delta&&Math.abs(delta)<=1)root.scrollTop+=delta;
+    // Keep our own landing as the origin for an oversized Retry.
+    // Only a subsequent reader move should abandon the next reveal.
+    if(placement.visible)pagerView=pagerPosition(target);
+  }
   function restoreReaderFocus(){
     const parked=readerFocus,owned=parked&&category===parked.category&&document.activeElement===panel&&panel.isConnected;
     clearReaderFocus();if(!owned)return;
@@ -308,21 +323,8 @@ export function threadFiles({root,api,name,jump}){
     // only the same pager's intent when the reader left it out of view.
     if(pagerView&&!parked.reveal&&!fullyVisible(target))
       pagerView.reveal=target===control&&parked.followPager;
-    // The shelf records reader movement. The landing button must also
-    // fit the visible viewport and any ancestors that clip the shelf.
-    if(parked.reveal&&(!fullyVisible(target)||pagerControl(target)&&!elementPlacement(target)?.full)){
-      target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
-      if(!pagerControl(target)||document.activeElement!==target)return;
-      // Nearest can round a fitting button past the pane or a clipping ancestor.
-      const placement=elementPlacement(target);
-      if(!placement)return;
-      const {rect:r,clip:{top,bottom}}=placement;
-      const delta=r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
-      if(r.height<=bottom-top&&delta&&Math.abs(delta)<=1)root.scrollTop+=delta;
-      // Keep our own landing as the origin for an oversized Retry.
-      // Only a subsequent reader move should abandon the next reveal.
-      if(placement.visible)pagerView=pagerPosition(target);
-    }else if(!parked.reveal&&!parked.readerMoved&&!parked.anchored&&root.scrollTop!==parked.scroll)root.scrollTop=parked.scroll;
+    if(parked.reveal)revealReaderControl(target);
+    else if(!parked.readerMoved&&!parked.anchored&&root.scrollTop!==parked.scroll)root.scrollTop=parked.scroll;
     if(parked.release&&parked.release===entryTab&&!parked.readerMoved&&document.activeElement===target)
       entryVisit={control:target,scroll:root.scrollTop,release:entryTab};
   }

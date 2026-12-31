@@ -34708,7 +34708,7 @@ async function mediaPagerFocus(p){
      hit:el===hit||el.contains(hit),scroll:document.querySelector("#side-shared").scrollTop};
  });
 }
-test("Shared Media pager · oversized keyboard Retry keeps the selected tab visible on success",async t=>{
+async function oversizedMediaRetry(t,held){
   const {p,posts,state,queries,reads}=await sharedMediaPage(t,1180,1,"success");
   await p.setViewportSize({width:1180,height:180});
   const pane=p.locator("#side-shared"),tab=pane.locator('.shelf-tab[data-category="media"]');
@@ -34716,11 +34716,13 @@ test("Shared Media pager · oversized keyboard Retry keeps the selected tab visi
     const nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
     nodes.forEach((el,i)=>el.style.setProperty("font-size",sizes[i]*3+"px","important"));
   });
-  await tab.focus();await p.keyboard.press("Tab");
+  await tab.focus();
+  if(held)await p.keyboard.down("Tab");else await p.keyboard.press("Tab");
   const before=await mediaPagerFocus(p),count=queries.length;
   assert.ok(before.cls.includes("preview")&&!before.full,JSON.stringify(before));
   state.fail=true;
   await p.clock.fastForward(16000);await pane.locator(".shelf-retry").waitFor();
+  if(held)await p.keyboard.up("Tab");
   const retry=await mediaPagerFocus(p);
   assert.ok(retry.cls==="shelf-retry"&&retry.hit,JSON.stringify(retry));
   state.fail=false;await p.keyboard.press("Enter");
@@ -34730,7 +34732,7 @@ test("Shared Media pager · oversized keyboard Retry keeps the selected tab visi
   assert.equal(await tab.getAttribute("aria-selected"),"true");
   assert.equal(queries.length,count+2);
   assert.deepEqual(reads.filter(op=>op==="media"||op==="briefing"),[]);assert.deepEqual(posts,[]);
-});
+}
 
 for(const [width,scale] of [[320,1],[320,2],[1180,1]])for(const mode of ["success","failure","retry","unchanged","newer focus","wheel"])
  test("Shared Media pager · "+mode+" at "+width+" text="+scale,async t=>{
@@ -34771,6 +34773,9 @@ for(const [width,scale] of [[320,1],[320,2],[1180,1]])for(const mode of ["succes
      assert.ok((after.cls===desired||after.category===desired)&&after.full&&after.hit,JSON.stringify({before,during,after}));
    }
  });
+
+test("Shared Media pager · oversized keyboard Retry keeps the selected tab visible on success",t=>oversizedMediaRetry(t,false));
+test("Shared Media pager · held Tab on oversized Retry keeps the selected tab visible on success",t=>oversizedMediaRetry(t,true));
 
 // Returning to the original scroll offset is still deliberate reader motion.
 // Preserve the native clamp or the same attachment, including without native scroll anchoring.

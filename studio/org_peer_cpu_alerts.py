@@ -31,23 +31,60 @@ def observe(db, slot, revision, now, metrics):
                (slot,revision,now,*starts))
 
 
-def alert(db, grant, now):
-    """Called only for an in-scope active grant. Never enqueue an event or wake a worker."""
+def _sharing(db):
     ctl=org_store.settings(db)
     if ctl["enabled"]:
-        return None  # The sponsored fleet already handles its own incident delivery.
+        return False  # The sponsored fleet already handles its own incident delivery.
     sharing=org_shared_work.access(db,ctl)
-    if (not sharing["explicit"] or not sharing["enabled"] or grant["revoked"]
-            or not grant["created"]<=now<grant["expires"] or not org_fleet.installed(db)
-            or not org_peer_access.installed(db,"org_peer_cpu_pressure")):
-        return None
-    row=db.execute("""SELECT memory_since,cpu_since,seen FROM org_servers
-                      JOIN org_peer_cpu_pressure USING(slot,revision,seen)
-                      WHERE slot=%s AND revision=%s AND job_mode=1 AND issue<>''""",
-                   (grant["slot"],grant["revision"])).fetchone()
+    return sharing["explicit"] and sharing["enabled"]
+
+
+def _current(grant,now):
+    return not grant["revoked"] and grant["created"]<=now<grant["expires"]
+
+
+def _available(db):
+    return org_fleet.installed(db) and org_peer_access.installed(db,"org_peer_cpu_pressure")
+
+
+def _sample(db,slot,revision):
+    return db.execute("""SELECT memory_since,cpu_since,seen FROM org_servers
+                         JOIN org_peer_cpu_pressure USING(slot,revision,seen)
+                         WHERE slot=%s AND revision=%s AND job_mode=1 AND issue<>''""",
+                      (slot,revision)).fetchone()
+
+
+def _project(grant,now,row):
     if not row or not now-90<row["seen"]<=now:
         return None
     issues={issue:since for issue,since in zip(_ISSUES,row)
             if since is not None and grant["created"]<=since<=now-25}
     if issues:
         return dict(issue=", ".join(issues),since=max(issues.values()),checked=row["seen"])
+
+
+def alert(db, grant, now):
+    """Called only for an in-scope active grant. Never enqueue an event or wake a worker."""
+    if _sharing(db) and _current(grant,now) and _available(db):
+        return _project(grant,now,_sample(db,grant["slot"],grant["revision"]))
+
+
+def reader(db,now):
+    """Reuse raw host pressure, never another grant's alert, within one read snapshot."""
+    if not db.repeatable_snapshot:
+        return lambda grant:alert(db,grant,now)
+    enabled=None
+    samples={}
+    def read(grant):
+        nonlocal enabled
+        if not _current(grant,now):
+            return None
+        if enabled is None:
+            enabled=_sharing(db) and _available(db)
+        if not enabled:
+            return None
+        key=(grant["slot"],grant["revision"])
+        if key not in samples:
+            samples[key]=_sample(db,*key)
+        return _project(grant,now,samples[key])
+    return read

@@ -69670,3 +69670,34 @@ for(const width of [320,1180])for(const dir of ["ltr","rtl"])test("Work submissi
  assert.equal(reads.length,before);assert.deepEqual(posts,[]);
  assert.ok(observed.every(r=>artifactTitleCorrect(r.glyphs,authored)),JSON.stringify(observed));
 });
+for(const mode of ["rotated Close","rotated Escape","unchanged desktop","newer composer"])test("Knowledge exact owner top opener return "+mode,async t=>{
+ const {p,row,posts,reads}=await libraryDesk(t,1180);
+ const box=p.locator("#knowledge"),top=p.locator("#top-knowledge"),more=p.locator("#chat-tools"),draft=p.locator("#draft");
+ await draft.fill("Fictional unsent independent draft");
+ await draft.evaluate(e=>e.setSelectionRange(4,12,"backward"));
+ await top.focus();assert.ok(await top.evaluate(e=>e===document.activeElement));
+ await top.press("Enter");await row.waitFor();assert.ok(await box.evaluate(e=>!e.matches(":modal")&&e.parentElement.id==="side-knowledge"));
+ const close=box.locator("#knowledge-close");
+ if(mode==="newer composer"){
+   await draft.focus();await draft.press("Escape");
+ }else{
+   await close.focus();
+   if(mode.startsWith("rotated")){
+     await p.setViewportSize({width:320,height:280});
+     await p.waitForFunction(()=>document.querySelector("#knowledge").matches(":modal"));
+     await more.waitFor({state:"visible"});assert.ok(await top.isHidden());
+     assert.ok(await close.evaluate(e=>e===document.activeElement));
+   }
+   await close.press(mode.endsWith("Escape")?"Escape":"Enter");
+ }
+ await box.waitFor({state:"hidden"});
+ const observed=await p.evaluate(()=>{
+   const a=document.activeElement,r=a.getBoundingClientRect(),hit=r.width>0&&r.height>0&&a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+   return {focus:a.id||a.tagName,hit,rect:[r.x,r.y,r.width,r.height],detail:document.querySelector("#detail").open};
+ });
+ console.log("KNOWLEDGE_OWNER_RETURN",JSON.stringify({mode,observed}));
+ const expected=mode.startsWith("rotated")?"chat-tools":mode==="newer composer"?"draft":"top-knowledge";
+ assert.equal(observed.focus,expected);assert.ok(observed.hit&&observed.detail);
+ assert.deepEqual(await draft.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),["Fictional unsent independent draft",4,12,"backward"]);
+ assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);
+});

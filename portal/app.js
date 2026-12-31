@@ -1313,12 +1313,19 @@ function directory(passive=false){
   if(hierarchy){
     directoryRendered=null;
     $("people").replaceChildren();
+    const sameRoot=$("root").querySelector("[data-member]")?.dataset.member===first.id;
     const replace=(id,rows)=>{
       const target=$(id);
-      // Keep equivalent visible viewer hierarchy controls attached. A
-      // collapsed branch reads its current reports when it is opened.
-      if(owner()||hasRail()||rows.length!==target.childNodes.length||
-         rows.some((row,i)=>!row.isEqualNode(target.childNodes[i])))target.replaceChildren(...rows);
+      // The exact current member and task keys own these actions. Keep
+      // equivalent branches attached when another branch changes; a
+      // different coordinator must rebuild the captured ancestor paths.
+      if(!sameRoot){target.replaceChildren(...rows);return;}
+      for(const [i,row] of rows.entries()){
+        const prior=target.childNodes[i];
+        if(!prior)target.append(row);
+        else if(!row.isEqualNode(prior))prior.replaceWith(row);
+      }
+      while(target.childNodes.length>rows.length)target.lastChild.remove();
     };
     replace("root",[personCard(first,"leader")]);
     replace("branches",directReports(first.id).map(p=>reportBranch(p,new Set([first.id]),true)));

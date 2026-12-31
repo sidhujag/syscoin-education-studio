@@ -4019,15 +4019,16 @@ for(const width of [320,1180])test("Team hierarchy · wide and deep reporting wi
   await p.waitForSelector('#branches [data-report-branch="deep"]',{state:"detached"});
   await disclosure("lead-0").click();await p.waitForSelector('#branches [data-member="deeper"]');
   assert.equal(await p.locator('#branches [data-member="deeper"]').count(),1);
-  // A fresh roster can replace the card while its conversation opens.
+  // A changed visible branch can replace the card while its conversation opens.
   const original=await member("deeper").elementHandle();
-  roster[1].name="Updated lead";
+  roster.find(p=>p.id==="lead-0").role="Updated lead role";
   if(width===320)await member("deeper").tap();
   else{
     await disclosure("lead-0").focus();await nextAction(p);
     await p.keyboard.press("Enter");
   }
   await p.waitForSelector('#person:text-is("Senior individual contributor")');
+  await p.waitForFunction(()=>document.querySelector('#branches [data-member="lead-0"] .copy small')?.textContent.includes("Updated lead role"));
   await p.waitForFunction(el=>!el.isConnected,original);
   await p.keyboard.press("Escape");await p.waitForSelector("#detail",{state:"hidden"});
   assert.ok(await member("deeper").evaluate(el=>document.activeElement===el));
@@ -70768,4 +70769,62 @@ test("Knowledge return after rotation from "+from+" via "+key,async t=>{
  assert.ok(await target.evaluate(e=>{const r=e.getBoundingClientRect();
    return e===document.activeElement&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
  assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Owner hierarchy · unchanged held task survives an unrelated branch update "+width,async t=>{
+ const {p,open,handlers,posts,reads}=await chatDesk(t,width);
+ const members=handlers.snapshot().members;
+ for(let i=0;i<32;i++)members.push({id:"lead-"+i,manager_id:"coordinator",sector:"engineering",name:"Fictional manager "+i,role:"Lead",independent:true,working:false});
+ await open();
+ const target=p.getByRole("button",{name:"Assigned to Sam · Check the wallet upgrade",exact:true});
+ const changed=p.locator('#branches [data-member="lead-31"] .time');
+ await target.waitFor();await changed.waitFor();
+ const original=await target.elementHandle();
+ await target.scrollIntoViewIfNeeded();await target.focus();
+ const before=await p.evaluate(()=>{
+   const root=document.getElementById("branches"),active=document.activeElement;
+   window.hierarchyProbe={added:0,removed:0,clicks:[]};
+   const observer=new MutationObserver(records=>{for(const r of records){hierarchyProbe.added+=r.addedNodes.length;hierarchyProbe.removed+=r.removedNodes.length;}});
+   observer.observe(root,{childList:true});
+   document.addEventListener("click",e=>{const b=e.target.closest?.("[data-task-key]");if(b)hierarchyProbe.clicks.push({key:b.dataset.taskKey,trusted:e.isTrusted});},true);
+   return {rows:root.childNodes.length,full:active.contains(document.elementFromPoint(active.getBoundingClientRect().x+active.clientWidth/2,active.getBoundingClientRect().y+active.clientHeight/2))};
+ });
+ assert.ok(before.rows>=33&&before.full);
+ await p.keyboard.down("Space");
+ members.find(m=>m.id==="lead-31").working=true;
+ await p.clock.fastForward(5200);
+ await p.waitForFunction(()=>document.querySelector('#branches [data-member="lead-31"] .time')?.dataset.state==="working");
+ const held=await original.evaluate(el=>({connected:el.isConnected,focused:el===document.activeElement}));
+ const changes=await p.evaluate(()=>({added:hierarchyProbe.added,removed:hierarchyProbe.removed}));
+ await p.keyboard.up("Space");await p.clock.runFor(120);
+ const clicks=await p.evaluate(()=>hierarchyProbe.clicks);
+ console.log("HIERARCHY_HELD_CURRENT",JSON.stringify({width,before,held,changes,clicks}));
+ assert.deepEqual({held,changes,clicks},{held:{connected:true,focused:true},changes:{added:1,removed:1},clicks:[{key:"peer:31",trusted:true}]});
+ await p.waitForSelector("#team-task .task-title:has-text('Check the wallet upgrade')");
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Owner hierarchy · held retired assignment does not activate its replacement "+width,async t=>{
+ const {p,open,handlers,posts,reads}=await chatDesk(t,width);
+ const member=handlers.snapshot().members.find(m=>m.id==="eng"),work=handlers.worklog;
+ handlers.worklog=(...args)=>{
+   const data=work(...args);
+   return args[3].get("item")==="peer:32"?{...data,card:{...data.card,key:"peer:32",title:"Read the new assignment"}}:data;
+ };
+ await open();
+ const prior=p.locator('#branches [data-task-key="peer:31"]'),next=p.locator('#branches [data-task-key="peer:32"]');
+ await prior.waitFor();await prior.scrollIntoViewIfNeeded();await prior.focus();
+ const original=await prior.elementHandle(),before=reads.filter(op=>op==="worklog").length;
+ await p.evaluate(()=>{
+  window.hierarchyClicks=[];
+  document.addEventListener("click",e=>{const b=e.target.closest?.("[data-task-key]");if(b)hierarchyClicks.push({key:b.dataset.taskKey,trusted:e.isTrusted});},true);
+ });
+ await p.keyboard.down("Space");member.assignment={...member.assignment,key:"peer:32",title:"Read the new assignment"};
+ await p.clock.fastForward(5200);await next.waitFor();
+ assert.equal(await original.evaluate(el=>el.isConnected),false);
+ await p.keyboard.up("Space");await p.clock.runFor(120);
+ assert.deepEqual(await p.evaluate(()=>hierarchyClicks),[]);
+ assert.equal(reads.filter(op=>op==="worklog").length,before);assert.equal(await p.locator("#team-task").isVisible(),false);
+ await next.press("Enter");await p.waitForSelector("#team-task .task-title:has-text('Read the new assignment')");
+ assert.deepEqual(await p.evaluate(()=>hierarchyClicks),[{key:"peer:32",trusted:true}]);assert.deepEqual(posts,[]);
 });

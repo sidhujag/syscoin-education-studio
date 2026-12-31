@@ -9,6 +9,18 @@ export function validateEmailLength(input){
   if(error)input.setAttribute("aria-invalid","true");
   else input.removeAttribute("aria-invalid");
 }
+// Compare the entered digits with the JSON spelling, allowing equivalent
+// exponents and trailing zeroes. valueAsNumber can round a fraction to an ID.
+export function decimalKey(text){
+  const [base,power="0"]=text.toLowerCase().split("e");
+  const [whole,fraction=""]=base.replace(/^-/,"").split(".");
+  const digits=(whole+fraction).replace(/^0+/,"");
+  if(!digits)return "0";
+  let end=digits.length;
+  while(digits[end-1]==="0")end--;
+  const significant=digits.slice(0,end);
+  return (base.startsWith("-")?"-":"")+significant+"e"+(Number(power)-fraction.length+digits.length-significant.length);
+}
 // Match Python strip for supported plain text (raw forbidden controls are
 // validated by the caller). Only scan the two edges: an interior run of
 // spaces can be arbitrarily long and must not backtrack as a suffix.

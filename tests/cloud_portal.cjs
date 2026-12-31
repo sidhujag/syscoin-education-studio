@@ -3,7 +3,7 @@ const {after,before,test}=require("node:test");
 const assert=require("node:assert/strict");
 const path=require("node:path");
 const {chromium}=require("playwright-core");
-const {headers}=require("../vercel.json");
+const {portalHeaders}=require("./support/portal_headers.cjs");
 
 const origin="https://studio.example.invalid";
 const now=1800000000;
@@ -149,17 +149,7 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativ
       assert.equal(url.origin,origin);
       if(url.pathname!=="/api/studio"){
         assert.match(url.pathname,/^\/(index\.html|signin\.html|apps-shell\.js|apps-shell\.css|apps\.js|apps\.css|app-view\.js|app\.js|worklog\.js|team-board\.js|team-board\.css|chat-nav\.js|chat-size\.js|knowledge\.css|knowledge\.js|participants\.js|participants\.css|thread-files\.js|peer-compute\.js|chat\.js|message-edits\.js|oversight\.js|hosting\.js|research\.js|community\.js|inbox\.js|learning\.js|peers\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|turn\.js|portraits\.js|portraits\.css|portrait-image\.js|p01\.png|team\.png|call-media\.js|call-media\.css|stage\.js|stage\.css|presence\.js|resources\.js|signin\.js|style\.css|syscoin\.svg)?$/);
-        const rules=headers.filter(rule=>new RegExp("^"+rule.source+"$").test(url.pathname));
-        const responseHeaders=Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])));
-        if(rasterScreenshot&&engine.browserType().name()==="webkit"&&(url.pathname==="/"||url.pathname==="/index.html")){
-          // WebKit Playwright screenshots synchronize painting by injecting
-          // the literal no-op stylesheet "body {}". Permit only its hash in
-          // these synthetic raster cases; retain every console CSP assertion.
-          const csp=responseHeaders["Content-Security-Policy"];
-          assert.ok(csp.includes("style-src 'self';"));
-          responseHeaders["Content-Security-Policy"]=csp.replace("style-src 'self';",
-            "style-src 'self' 'sha256-YjaKGiklmzC6wjXA513HAMmzus8VE61XCOT+SmwNZWA=';");
-        }
+        const responseHeaders=portalHeaders(url.pathname,{engine:engine.browserType().name(),rasterScreenshot});
         return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),headers:responseHeaders});
       }
       const op=url.searchParams.get("op"),member=url.searchParams.get("member");
@@ -63075,4 +63065,63 @@ for(const width of [320,1180])for(const mode of ["exact","invalid"])test("Learni
   assert.equal(prompts.length,count);assert.deepEqual(posts,[]);
  }
  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const [label,raw,correct,expected] of [
+ ["Job limit","3.00000000000000001","8.00",8],["Job limit","3.00000001","3e0",3],
+ ["Minutes","10.00000000000000001","60.00",60],["Minutes","10.00000001","1e1",10]
+])test("Independent CPU · exact whole-number permission "+width+" "+label+" "+raw,async t=>{
+ const f=await independentCPU(t,{width}),{p,box,pick,posts,team,actor,server}=f;
+ // The synthetic route refuses every request. No CPU permission is created.
+ const seen=Promise.withResolvers();
+ f.submit=()=>{seen.resolve();return {status:400,error:"Fictional CPU permission fixture never grants access"};};
+ await pick();const field=box.getByLabel(label),allow=box.getByRole("button",{name:"Grant CPU access"});
+ await field.fill(raw);assert.equal(await field.inputValue(),raw);
+ const actual=await field.evaluate(el=>({number:el.valueAsNumber,valid:el.validity.valid,custom:el.validity.customError}));
+ const enabled=await allow.isEnabled();
+ // Observe the old error through the true mounted action/confirmation.
+ // Even a defective path is intercepted and rejected, never executed.
+ await p.evaluate(()=>{window.cpuNumberPrompts=[];window.confirm=question=>{cpuNumberPrompts.push(question);return true;};});
+ if(enabled)await allow.click();
+ // Direct form dispatch must recheck the exact current values, even when
+ // custom validity is artificially cleared without another input event.
+ if(!posts.length)await field.evaluate(el=>{el.setCustomValidity("");el.form.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true}));});
+ await p.waitForTimeout(100);
+ const prompts=await p.evaluate(()=>cpuNumberPrompts.slice());
+ console.log("CPU_EXACT_INTEGER",JSON.stringify({width,label,raw,actual,enabled,prompts:prompts.length,payload:posts.map(x=>({limit:x.body.limit,minutes:x.body.minutes}))}));
+ assert.ok(!actual.valid&&actual.custom,"Retain the exact fractional draft, with validation");
+ assert.equal(enabled,false);assert.deepEqual(prompts,[]);assert.deepEqual(posts,[]);assert.equal(await field.inputValue(),raw);
+ await field.fill(correct);assert.equal(await field.inputValue(),correct);
+ assert.ok(await field.evaluate(el=>el.validity.valid&&Number.isSafeInteger(el.valueAsNumber)));
+ assert.ok(await allow.isEnabled());
+ await allow.click();await seen.promise;
+ assert.equal(await p.evaluate(()=>cpuNumberPrompts.length),1);
+ assert.deepEqual(posts.map(row=>({op:row.op,...row.body,operation:typeof row.body.operation})),[
+  {op:"assembly",action:"compute_grant",batch:team.batch,operation:"string",actor:actor.actor,scope:actor.scope,
+   slot:server.slot,revision:server.revision,limit:label==="Job limit"?expected:3,minutes:label==="Minutes"?expected:10}
+ ]);
+});
+
+for(const width of [320,1180])test("Independent CPU · long exact whole-number draft "+width,async t=>{
+ const {p,box,pick,posts}=await independentCPU(t,{width});
+ await pick();
+ const field=box.getByLabel("Job limit"),allow=box.getByRole("button",{name:"Grant CPU access"});
+ const digits=16000,invalid="3"+"0".repeat(digits)+"1e-"+(digits+1),mantissa="8"+"0".repeat(digits)+"e-"+digits;
+ await p.evaluate(()=>{window.cpuLongNumberPrompts=[];window.confirm=question=>{cpuLongNumberPrompts.push(question);return false;};});
+ await field.fill(invalid);
+ assert.equal(await field.inputValue(),invalid);assert.equal(await field.evaluate(el=>el.valueAsNumber),3);
+ assert.ok(await field.evaluate(el=>el.validity.customError));assert.ok(await allow.isDisabled());
+ await field.evaluate(el=>{el.setCustomValidity("");el.form.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true}));});
+ assert.deepEqual(await p.evaluate(()=>cpuLongNumberPrompts),[]);assert.deepEqual(posts,[]);
+ // Preserve the engine's own range constraints: Chromium computes a
+ // native rangeUnderflow for this giant mantissa despite valueAsNumber 8.
+ await field.fill(mantissa);assert.equal(await field.inputValue(),mantissa);assert.equal(await field.evaluate(el=>el.valueAsNumber),8);
+ const native=await field.evaluate(el=>{const probe=el.cloneNode();probe.value=el.value;return {valid:probe.validity.valid,under:probe.validity.rangeUnderflow,currentUnder:el.validity.rangeUnderflow,custom:el.validity.customError};});
+ assert.equal(native.custom,false);assert.equal(native.currentUnder,native.under);assert.equal(await allow.isEnabled(),native.valid);
+ for(const valid of ["8e"+"0".repeat(digits),"8"+"0".repeat(1000)+"e-1000"]){
+  await field.fill(valid);assert.equal(await field.inputValue(),valid);assert.equal(await field.evaluate(el=>el.valueAsNumber),8);
+  assert.ok(await allow.isEnabled());await allow.click();
+ }
+ const prompts=await p.evaluate(()=>cpuLongNumberPrompts);
+ assert.equal(prompts.length,2);for(const prompt of prompts)assert.match(prompt,/8 numeric jobs.*10 minutes/);assert.deepEqual(posts,[]);
 });

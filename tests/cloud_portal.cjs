@@ -66009,14 +66009,17 @@ test("Standing permission · visibility check preserves existing workspace lock 
  assert.ok(await original.evaluate(el=>el.isConnected));assert.deepEqual(posts,[]);
 });
 
+// The conversation index projects at most 140 preview characters. Group
+// names may contain up to 72, including identical names from two creators.
+const savedPreview="We have the draft for this week’s post. Please check the links and the setup steps before we share the guide with the rest of the community.";
+const savedGroupName="Engineering and Marketing review the latest community workshop proposals";
 // Read only saved list metadata; a keyboard visit must show the identity
 // of the current oversized row before its lengthy secondary preview.
 for(const [width,height,scale,dir] of [[320,600,1,"ltr"],[390,640,1,"rtl"],[320,240,2,"ltr"],[390,280,3,"rtl"]])for(const surface of ["History","Inbox"])test("Saved conversation row keyboard title aperture "+[surface,width,height,scale,dir].join(" "),async t=>{
  const f=surface==="Inbox"?await inboxFixture(t,width):await portal(t,{width,wheel:true}),{p,open,handlers,posts,reads}=f;
- const preview="Long fictional review context for comparison and verification. ".repeat(9);
  await p.setViewportSize({width,height});
- if(surface==="Inbox")handlers.inbox=()=>({unread:1,latest:[{thread:"group:1",id:21,title:preview,sender:"eng",count:1,kind:"mention"}]});
- else {f.user.briefing=true;handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:1",title:"Release review",preview,created_at:now}],more_threads:false});}
+ if(surface==="Inbox")handlers.inbox=()=>({unread:1,latest:[{thread:"group:1",id:21,title:savedGroupName,sender:"eng",count:1,kind:"mention"}]});
+ else {f.user.briefing=true;handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:1",title:"Release review",preview:savedPreview,created_at:now}],more_threads:false});}
  await open("/#activity");
  if(surface==="Inbox")await p.click("#open-inbox");else await enterHistory(p);
  const dialog=p.locator(surface==="Inbox"?"#chat-inbox":"#chat-history"),row=dialog.locator(".lineitem[data-thread]").first();
@@ -66037,10 +66040,9 @@ for(const [width,height,scale,dir] of [[320,600,1,"ltr"],[390,640,1,"rtl"],[320,
 
 for(const [width,height,scale,dir] of [[320,240,2,"ltr"],[390,280,3,"rtl"]])for(const surface of ["History","Inbox"])test("Saved conversation reverse keyboard title aperture "+[surface,width,height,scale,dir].join(" "),async t=>{
  const f=surface==="Inbox"?await inboxFixture(t,width):await portal(t,{width,wheel:true}),{p,open,handlers,posts,reads}=f;
- const preview="Long fictional review context for comparison and verification. ".repeat(9);
  await p.setViewportSize({width,height});
- if(surface==="Inbox")handlers.inbox=()=>({unread:2,latest:[{thread:"group:1",id:21,title:preview,sender:"eng",count:1,kind:"mention"},{thread:"group:2",id:20,title:preview,sender:"dev-1",count:1,kind:"mention"}]});
- else {f.user.briefing=true;handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:1",title:"Release review",preview,created_at:now},{thread:"group:2",title:"Design review",preview,created_at:now-1}],more_threads:false});}
+ if(surface==="Inbox")handlers.inbox=()=>({unread:2,latest:[{thread:"group:1",id:21,title:savedGroupName,sender:"eng",count:1,kind:"mention"},{thread:"group:2",id:20,title:savedGroupName,sender:"dev-1",count:1,kind:"mention"}]});
+ else {f.user.briefing=true;handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:1",title:"Release review",preview:savedPreview,created_at:now},{thread:"group:2",title:"Design review",preview:savedPreview,created_at:now-1}],more_threads:false});}
  await open("/#activity");
  if(surface==="Inbox")await p.click("#open-inbox");else await enterHistory(p);
  const dialog=p.locator(surface==="Inbox"?"#chat-inbox":"#chat-history"),first=dialog.locator('[data-thread="group:1"]'),second=dialog.locator('[data-thread="group:2"]');
@@ -66062,8 +66064,7 @@ for(const [width,height,scale,dir] of [[320,240,2,"ltr"],[390,280,3,"rtl"]])for(
 
 for(const [width,height,scale,dir,mode] of [[320,240,2,"ltr","wheel"],[390,280,3,"rtl","newer focus"]])test("History oversized reverse held Tab preserves reader intent "+[width,dir,mode].join(" "),async t=>{
  const {p,open,handlers,user,posts,reads}=await portal(t,{width,wheel:true});user.briefing=true;
- const preview="Long fictional review context for comparison and verification. ".repeat(9);
- handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:1",title:"Release review",preview,created_at:now},{thread:"group:2",title:"Design review",preview,created_at:now-1}],more_threads:false});
+ handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:1",title:"Release review",preview:savedPreview,created_at:now},{thread:"group:2",title:"Design review",preview:savedPreview,created_at:now-1}],more_threads:false});
  await p.setViewportSize({width,height});await open("/#activity");await enterHistory(p);const dialog=p.locator("#chat-history"),first=dialog.locator('[data-thread="group:1"]'),second=dialog.locator('[data-thread="group:2"]');await second.waitFor();await pauseAfterSetup(p);
  await dialog.evaluate((d,{scale,dir})=>{d.dir=dir;const es=[d,...d.querySelectorAll("*")],sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));es.forEach((e,i)=>e.style.fontSize=sizes[i]*scale+"px");},{scale,dir});
  await dialog.locator("#chat-filter button:visible").last().focus();await p.keyboard.press("Tab");await p.keyboard.press("Tab");assert.ok(await second.evaluate(e=>document.activeElement===e));

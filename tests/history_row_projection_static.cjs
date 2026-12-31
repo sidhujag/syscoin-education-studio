@@ -33,7 +33,7 @@ async function fixture(){
  const $=id=>fields[id];
  const node=(tag,cls,value)=>{made++;if(tag==="div"&&cls==="lineitem")rows++;return new El(tag,cls,value);};
  const build=Function("document","$","node","channelDisambiguators","channelTitle","identitySuffixes","line","elapsed","visit",`
-   const historyRowMarks=new WeakMap();let historyProjection,briefing=null,view="history",chatPage=1,projectPage=1,maxChats=64,chatKind="",filterRemote=false,revealChats=false,focusHistory=null,returnHistory;
+   const historyRowMarks=new WeakMap();let historyProjection,briefing=null,view="history",chatPage=1,projectPage=1,maxChats=66,chatKind="",filterRemote=false,revealChats=false,focusHistory=null,returnHistory;
    const historyOpen=()=>true,coordinatorId=()=>"agent",roster=new Map(),threadTitle=row=>row.title,innerHeight=800;
    const conversation=()=>null,switchReason=()=>null,canLeaveChat=()=>true,closeHistory=()=>{},showConversation=visit,chat={focusComposer(){}},text=(id,v)=>$(id).textContent=v;
    const captureHistoryFocus=()=>{const dialog=$("chat-history"),focused=document.activeElement,rect=focused.getBoundingClientRect(),bounds=dialog.getBoundingClientRect();return {dialog,focused,rect,bounds,visible:true,restoreHistoryFocus:target=>target?.focus()};};
@@ -44,22 +44,28 @@ async function fixture(){
  filterControl.focus();
  return {draw,list,document,filterControl,visits,counts:()=>({made,rows}),age:value=>age=value};
 }
-const heads=()=>Array.from({length:64},(_,i)=>({thread:"group:"+i,title:"Fictional conversation "+i,preview:"Fictional preview",created_at:1000+i}));
+const heads=()=>Array.from({length:64},(_,i)=>({
+ thread:"group:"+(64-i),title:"Fictional conversation "+(64-i),preview:"Fictional preview",
+ created_at:2000-i*10,last:9000-i*10,archived:false
+}));
 test("Passive History sibling change allocates only its changed row",async()=>{
  const f=await fixture(),items=heads();f.draw(items);const old=[...f.list.children],count=f.counts();
- old[30].focus();f.age("Later");items[41]={...items[41],preview:"Changed preview",archived:true};f.draw(items);
+ old[30].focus();f.age("Later");items[41]={...items[41],preview:"Changed preview",last:9001};f.draw(items);
  const after=f.counts();console.log("HISTORY_ALLOCATIONS",{rows:after.rows-count.rows,nodes:after.made-count.made});
  assert.equal(after.rows-count.rows,1);assert.equal(after.made-count.made,6);
  assert.equal(f.document.activeElement,old[30]);assert.equal(old[30].lastElementChild.textContent,"Later");
  for(let i=0;i<64;i++)assert.equal(f.list.children[i]===old[i],i!==41);
  f.list.children[41].onclick({detail:0});assert.equal(f.visits[0].preview,"Changed preview");
- old[30].onclick({detail:0});assert.equal(f.visits[1].thread,"group:30");
+ old[30].onclick({detail:0});assert.equal(f.visits[1].thread,"group:34");
 });
 test("Changed focused row, explicit page restore and order retain original replacement semantics",async()=>{
- const f=await fixture(),items=heads().slice(0,3);f.draw(items);const old=[...f.list.children];old[0].focus();
- items[0]={...items[0],preview:"Updated exact row"};f.draw(items);
+ const f=await fixture(),items=heads().slice(0,3).map(row=>({...row,created_at:2000}));f.draw(items);const old=[...f.list.children];old[0].focus();
+ items[0]={...items[0],preview:"Updated exact row",last:9001};f.draw(items);
  assert.notEqual(f.list.children[0],old[0]);assert.notEqual(f.list.children[1],old[1]);assert.equal(f.document.activeElement,f.list.children[0]);
- const second=[...f.list.children];f.filterControl.focus();f.draw([items[1],items[0],items[2]]);
+ const second=[...f.list.children];f.filterControl.focus();
+ // With equal creation times the newest event brings this group to the front.
+ items[1]={...items[1],last:9002};
+ f.draw([items[1],items[0],items[2]]);
  assert.notEqual(f.list.children[0],second[0]);assert.notEqual(f.list.children[1],second[1]);assert.equal(f.list.children[2],second[2]);
  const third=[...f.list.children];f.draw([items[1],items[0],items[2]],true);
  for(let i=0;i<3;i++)assert.notEqual(f.list.children[i],third[i]);

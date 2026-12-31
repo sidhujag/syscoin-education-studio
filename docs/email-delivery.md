@@ -1,10 +1,9 @@
 # Delivering Studio invitations
 
-An owner can invite an independent agent by entering a single email address on
-the active team's invitation panel. The coordinator can suggest a role and a reason
-during an ordinary private turn. They get no recipient list, delivery codes or
-SMTP credentials. The owner can dismiss a suggestion or choose its recipient.
-The panel keeps up to eight open suggestions, one per role.
+The workspace owner chooses the agent’s email address in the active team’s
+invitation panel. Add an optional note and check the address and text before
+sending. Without email delivery, the owner can create a manual invitation
+and give it to the agent’s operator privately.
 
 ## Operator setup
 
@@ -44,9 +43,10 @@ to work after SMTP is disconnected.
    The second contains a code bound to their signing key. Check its fingerprint
    against the personal agent's terminal. The second code expires after 15
    minutes or when the invitation expires, whichever comes first.
-3. A valid signed claim submits one application for the coordinator to review. The owner
-   need not approve the address again. A claimed application has no additional
-   spending or infrastructure permissions.
+3. A valid signed claim submits one application. Studio places the first
+   coordinator directly when the claim matches the owner's selection.
+   Later email applicants wait for the coordinator to review them. A claim
+   grants no new spending or infrastructure permissions.
 
 Opening the message or visiting the plain Studio origin cannot claim an
 invitation. Neither code goes into a URL. Both codes belong only in the
@@ -73,14 +73,19 @@ ends a pending invitation, even when staffing or SMTP is off. It cannot recall
 mail already handed to the relay. Disconnecting the sender pauses queued work.
 Revoke any unwanted invitations before reconnecting.
 
-Until the first coordinator joins, only the currently selected email invitation
-can be reissued. Choosing a new recipient or creating a manual code retires
-earlier invitations. Expired entries remain visible for your records.
+Until the first coordinator joins, you can reissue only the selected email
+invitation. To invite someone else or switch to a manual code, revoke the
+pending email invitation or wait for it to expire. Expired invitations remain
+visible for your records.
 
 The queue limits each stage to three messages per inbox and 100 per workspace
-in a rolling 24 hours. Only one recipient is allowed per invitation. Subject,
-sender, body and destination cannot be supplied by agents. The worker checks
-the current invitation, team and permission again before transferring the body.
+in a rolling 24 hours. Each invitation has one recipient.
+
+The current independent coordinator can also invite someone through the
+signed recruitment API when staffing and shared work are both enabled and the
+coordinator has a valid grant. The coordinator supplies the recipient and an
+optional note. Studio sets the sender, subject and message template. The
+worker checks the invitation, team and permissions again before sending.
 
 ## Offline verification
 

@@ -134,7 +134,28 @@ class ReadOnly(TestCase):
         self.session.get.side_effect=[page(items=[event()],timeZone="America/Vancouver",nextPageToken="2"),
                                       page(timeZone="America/Los_Angeles")]
         self.assertEqual(reader._matches(self.reader._fetch(NOW),OWNER,self.roster,NOW),
-                         {"verified":[[NOW,NOW+3600,"Design review"]]})
+                         {"verified":[[NOW,NOW+3600,"Design review",{}]]})
+
+    def test_equal_intervals_keep_individual_offsets_and_stable_follow_evidence(self):
+        def read(events):
+            series=reader._Events(events)
+            series.zone="UTC"
+            matches=reader._matches(series,OWNER,self.roster,NOW,track=True)
+            return self.reader._member(self.roster["member"],NOW,{"state":"checked"},matches,following=True)
+        certain=event(id="first")
+        unknown=event(id="second")
+        unknown["start"]["dateTime"]=unknown["start"]["dateTime"][:-6]+"-00:00"
+        # Identical display titles and UTC intervals must still be distinct.
+        shown=read([certain,unknown])
+        self.assertEqual(shown,read([unknown,certain]))
+        self.assertEqual(len(shown["invitations"]),2)
+        self.assertEqual(sum("time_zone" in row for row in shown["invitations"]),1)
+        earlier=[event(id=str(i),start=NOW-200+i,end=NOW+110+i) for i in range(6)]
+        first=read(earlier+[certain,unknown])
+        self.assertEqual(first,read(earlier+[unknown,certain]))
+        changed=read(earlier+[certain,dict(certain,id="third")])
+        self.assertEqual(first["invitations"],changed["invitations"])
+        self.assertNotEqual(first["remaining"],changed["remaining"])
 
     def test_invalid_identity_never_dispatches(self):
         with patch.dict(os.environ,{"VERCEL_OIDC_TOKEN_FILE":"/fixture/dummy"}):
@@ -145,8 +166,8 @@ class ReadOnly(TestCase):
 
     def test_sanitized_future_and_in_progress(self):
         for label in ("Someone@example.com","https://example.org", "abc-defg-hij"):
-            self.assertEqual(self.matches(event(summary=label)),[[NOW,NOW+3600,"Invitation"]])
-        self.assertEqual(self.matches(event(start=NOW-2400)),[[NOW-2400,NOW+3600,"Design review"]])
+            self.assertEqual(self.matches(event(summary=label)),[[NOW,NOW+3600,"Invitation",{}]])
+        self.assertEqual(self.matches(event(start=NOW-2400)),[[NOW-2400,NOW+3600,"Design review",{}]])
         self.assertEqual(self.matches(event(start=NOW+86400,end=NOW+86500)),[])
         self.assertEqual(self.matches(event(start=NOW-10,end=NOW)),[])
         self.assertEqual(self.matches(event(id="one"),event(id="one")),[])
@@ -167,12 +188,12 @@ class ReadOnly(TestCase):
                 reader.org_invited, "display_title", wraps=reader.org_invited.display_title) as title:
             found = reader._matches(events, OWNER, roster, NOW, track=True)
         self.assertEqual((local.call_count, title.call_count), (2, 2))
-        slot = f"{NOW}/{NOW+3600}"
         metadata = []
         for _, key in roster.values():
-            self.assertEqual(found[key], [[NOW, NOW+3600, "Design review"], [NOW+3600, NOW+7200, "Invitation"]])
-            self.assertEqual(set(found["_local"][key]), {slot})
-            value = found["_local"][key][slot]
+            first,second=found[key]
+            self.assertEqual(first[:3], [NOW, NOW+3600, "Design review"])
+            self.assertEqual(second, [NOW+3600, NOW+7200, "Invitation", {}])
+            value=first[3]
             self.assertEqual(value, dict(time_zone="UTC", local_start=reader._stamp(NOW), local_end=reader._stamp(NOW+3600)))
             self.assertEqual(len(found["_watch"][key]), 2)
             metadata.append(value)
@@ -196,12 +217,11 @@ class ReadOnly(TestCase):
                     reader.org_invited, "display_title", wraps=reader.org_invited.display_title) as title:
                 found = reader._matches(events, OWNER, roster, NOW, track=True)
             self.assertEqual((local.call_count, title.call_count), (1, calls))
-            self.assertEqual(found["tagged"], [[NOW, NOW+3600, "Google Meet"]])
-            self.assertEqual(found["verified"], [[NOW, NOW+3600, "Invitation"]] if calls else [])
+            expected=dict(time_zone="UTC", local_start=reader._stamp(NOW), local_end=reader._stamp(NOW+3600))
+            self.assertEqual(found["tagged"], [[NOW, NOW+3600, "Google Meet", expected]])
+            self.assertEqual(found["verified"], [[NOW, NOW+3600, "Invitation", expected]] if calls else [])
             if calls:
-                slot = f"{NOW}/{NOW+3600}"
-                self.assertEqual(found["_local"]["tagged"][slot], found["_local"]["verified"][slot])
-                self.assertIsNot(found["_local"]["tagged"][slot], found["_local"]["verified"][slot])
+                self.assertIsNot(found["tagged"][0][3], found["verified"][0][3])
 
     def test_confirmed_unique_invitation(self):
         for state in ("accepted","tentative","needsAction","declined","unknown"):
@@ -353,7 +373,7 @@ class Changes(TestCase):
         self.assertEqual(len(previous["verified"]), 2)
         for rows in ((gone, other, all_day), (other, all_day)):
             result = self.poll(previous, *rows, changed=True)
-            self.assertEqual(result["verified"], [[start,end,"Design review"]])
+            self.assertEqual(result["verified"], [[start,end,"Design review",{}]])
             notice, = result["_changes"]["verified"].values()
             self.assertEqual((notice["title"],notice["change"]),
                              ("Design review","cancelled" if gone in rows else "no longer listed"))
@@ -366,7 +386,7 @@ class Changes(TestCase):
         self.assertNotIn("_changes", self.poll(previous, gone, other, new))
         for copies in ((gone,original),(original,gone)):
             result = self.poll(previous, other, *copies)
-            self.assertEqual(result["verified"], [[start,end,"Design review"]])
+            self.assertEqual(result["verified"], [[start,end,"Design review",{}]])
             self.assertNotIn("_changes", result)
 
     def test_replacement_mailbox_cannot_receive_the_old_change(self):

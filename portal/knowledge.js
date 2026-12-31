@@ -289,10 +289,11 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     activeRow?.inline.replaceChildren();
     activeRow=null;
   }
-  function resetDetail(){
+  function resetDetail(preserveInline=false){
     returnVisible=false;
     sourceFocus=authorContact=displayed=null;
-    resetInline();pick?.abort();key="";detail.replaceChildren();detail.scrollTop=0;
+    if(!preserveInline)resetInline();
+    pick?.abort();key="";detail.replaceChildren();detail.scrollTop=0;
     back.hidden=true;box.classList.remove("kb-selected");
     list.querySelector("[aria-current]")?.removeAttribute("aria-current");
   }
@@ -463,9 +464,17 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
             document.activeElement===feedback?"Author checked. Choose Message again to open the chat.":"";
         }catch(e){
           if(current()){
-            const lost=[403,404,409].includes(e.status);
-            feedback.textContent=lost?"This reference is no longer available.":"Couldn’t check the author. Try again.";
-            if(lost)message.hidden=true;
+            if([403,404,409].includes(e.status)){
+              const focused=document.activeElement,card=target;
+              const restoreFocus=detail.contains(focused)||focused===back||card?.closest(".kb-entry")?.contains(focused);
+              const independentInline=activeRow&&!card?.closest(".kb-entry")?.contains(activeRow.control);
+              resetDetail(independentInline);target=null;present(card,null);
+              status.textContent="This reference is no longer available.";
+              if(restoreFocus){
+                const refresh=$("knowledge-refresh");
+                refresh.focus({preventScroll:true});refresh.scrollIntoView({block:"nearest"});
+              }
+            }else feedback.textContent="Couldn’t check the author. Try again.";
           }
         }finally{
           if(readerTransfer===transfer)readerTransfer=null;
@@ -537,12 +546,23 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   async function inspect(id,from,top,loaded){
     if(!valid())return;
     anchor=top??offsetOf(from);
+    const entering=!box.classList.contains("kb-selected");
     resetDetail();key=id;target=from;back.hidden=false;
     const request=pick=new AbortController(),sourceVersion=loaded?loaded.sourceVersion:contact?.version();
     target?.setAttribute("aria-current","true");
     box.classList.add("kb-selected");
     detail.replaceChildren(showProgress(node("p","kb-info"),"Opening…","Still opening this record…"));
     detail.focus({preventScroll:true});
+    // A fresh selection can enlarge the short dock's header. Reveal its
+    // reader within that dock only, leaving an existing Retry position and
+    // a standalone modal unchanged.
+    if(entering&&isDocked()&&document.activeElement===detail&&box.scrollHeight>box.clientHeight){
+      const p=elementPlacement(detail);
+      if(p&&!p.full){
+        const {rect,clip}=p,delta=rect.top<clip.top?Math.floor(rect.top-clip.top):Math.ceil(rect.bottom-clip.bottom);
+        if(delta)box.scrollBy({top:delta,behavior:"instant"});
+      }
+    }
     try{
       const {item}=loaded||await get({item:id},request);
       if(!valid()||request!==pick||request.signal.aborted)return;

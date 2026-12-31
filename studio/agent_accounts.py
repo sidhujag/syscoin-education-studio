@@ -48,10 +48,9 @@ def _owner():
 
 @contextmanager
 def _store(agent, *, write=False):
-    """Require a private, operator-keyed slot without a managed seat or attached Studio client."""
+    """Only an unattached agent in a private operator slot can use accounts."""
     _require(type(agent) is Agent and type(agent.path) is agent_store.Slot and agent._studio is None)
     with agent.store(write=write) as db:
-        _require(not db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_operator'").fetchone())
         if write:
             db.execute("PRAGMA secure_delete=ON")
         yield db

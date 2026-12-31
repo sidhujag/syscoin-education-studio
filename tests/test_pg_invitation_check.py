@@ -138,7 +138,7 @@ class InvitationCheck(TestCase):
             self.assertNotIn(private,saved)
         self.assertEqual(f.owner.swarm.db_path.revision(),revision)
 
-    def test_cold_readers_preserve_google_offsets_and_legacy_utc_rows(self):
+    def test_cold_readers_preserve_each_invitation_offset_even_at_the_same_time(self):
         f=self.f
         self.fetch.side_effect=self.read_pages
         session=f.worker.calendar_reader.session=Mock()
@@ -146,22 +146,21 @@ class InvitationCheck(TestCase):
         for part in ("start","end"):
             dt=datetime.fromisoformat(item[part]["dateTime"])
             item[part]["dateTime"]=dt.astimezone(timezone(-timedelta(hours=7))).isoformat()
+        other=self.event(title="No local offset")
+        other["id"]="same-time"
+        other["start"]["dateTime"]=other["start"]["dateTime"][:-6]+"-00:00"
         session.get.return_value.status_code=200
         session.get.return_value.json.return_value=dict(kind="calendar#events",accessRole="reader",
-            timeZone="America/Vancouver",items=[item])
+            timeZone="America/Vancouver",items=[item,other])
         self.tick()
         f.owner=f.cold()
-        row,=self.page("engineering")["calendar"]["invitations"]
+        row,utc=self.page("engineering")["calendar"]["invitations"]
         self.assertEqual((row["time_zone"],row["local_start"],row["local_end"]),
                          ("America/Vancouver",item["start"]["dateTime"],item["end"]["dateTime"]))
-        self.assertEqual(self.status("checked")["matched"],1)
+        self.assertEqual(utc,dict(title=other["summary"],start=row["start"],end=row["end"]))
+        self.assertEqual(self.status("checked")["matched"],2)
         self.assertFalse(self.member("coordinator")["invitations"])
-        with f.pool.connection() as pg:
-            pg.execute("UPDATE studio_invitation_check SET matches=matches-'_local'")
-        f.owner=f.cold()
-        legacy,=self.member()["invitations"]
-        self.assertEqual(legacy,{k:row[k] for k in ("title","start","end")})
-        self.assertEqual(self.status("checked")["matched"],1)
+        self.assertEqual(self.member()["invitations"],[row,utc])
         session.get.assert_called_once()
 
     def test_stale_and_failed_checks_are_not_empty_successes(self):
@@ -407,8 +406,8 @@ class InvitationCheck(TestCase):
             key=account[1]
             status,projected=calendar._read(seen,key,following=True)
             self.assertEqual(status,full_status)
-            self.assertEqual(set(projected),{key,"_local","_changes","_changes_limited"})
-            for family in ("_local","_changes","_changes_limited"):
+            self.assertEqual(set(projected),{key,"_changes","_changes_limited"})
+            for family in ("_changes","_changes_limited"):
                 self.assertEqual(set(projected[family]),{key})
             for following in (False,True):
                 self.assertEqual(calendar._member(account,seen,status,projected,following=following),

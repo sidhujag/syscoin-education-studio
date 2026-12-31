@@ -111,7 +111,7 @@ class OwnStatus(TestCase):
             self.assertEqual([r["objective"] for r in views if r.get("objective")==second],[second])
             self.assertEqual({r["text"] for r in views},{"I will continue after the interruption.",
                 "Resume the separate check later.","I have preserved the progress.",duplicate})
-            self.assertFalse(any(r.get("objective")==duplicate for r in views))
+            self.assertEqual([r.get("objective") for r in views if r["text"]==duplicate],[duplicate])
             selected,_=agent_context.pack([(i,agent_context.payload(i)) for i in items])
             self.assertLessEqual(len(json.dumps([r for _,r in selected],separators=(",",":"),ensure_ascii=False).encode()),3600)
             self.assertEqual(agent_recall.record_pin(db,key,cold),original)
@@ -167,6 +167,16 @@ class OwnStatus(TestCase):
                 self.assertIn(record["text"],exact["text"])
 
 
+    def test_work_objective_is_independent_of_response_and_private_text(self):
+        from studio import agent_recall
+        meta=dict(goal="work-id",source_kind="clarification")
+        for objective,private,answer in (("sync","Keep this note","Continue asynchronously."),
+                                          ("art","Restart after lunch.","Is the draft ready?"),
+                                          ("Measure latency","Measure latency","Measure latency")):
+            with self.subTest(objective=objective):
+                view=agent_recall.work_text((objective,private,answer),meta)
+                self.assertEqual(view,dict(objective=objective,own_private_text=private,text=answer))
+
     def test_work_objective_survives_a_later_excerpt_of_authored_prose(self):
         from studio import agent_inference, agent_models, agent_recall
         route="llama:objective-middle"
@@ -178,7 +188,7 @@ class OwnStatus(TestCase):
         objective="Verify the unique release checksum after the meeting"
         middle="Earlier detail. "*25+objective+". "+"Later detail. "*24
         edge=objective+". "+"Later detail. "*48
-        for tag,prose,needs_field in (("middle",middle,True),("edge",edge,False)):
+        for tag,prose in (("middle",middle),("edge",edge)):
             with self.subTest(tag=tag):
                 goal=self.agent.goal(objective)
                 reply=agent_models.NativeTurn(prose,dict(id=tag,name="work_tool",
@@ -192,13 +202,13 @@ class OwnStatus(TestCase):
                     row,=[r for r in rows if r["id"]==key]
                     view=agent_context.payload(row)
                     self.assertEqual(view["text"],prose)
-                    self.assertEqual(objective in agent_context._excerpt(view["text"]),not needs_field)
+                    self.assertEqual(objective in agent_context._excerpt(view["text"]),tag=="edge")
                     selected,omitted=agent_context.pack([(row,view)],budget=875)
                     (_,packed),=selected
                     self.assertTrue(omitted)
                     self.assertTrue(packed["excerpt"])
-                    self.assertEqual(packed.get("objective"),objective if needs_field else None)
-                    self.assertTrue(objective in packed["text"] or packed.get("objective")==objective)
+                    self.assertEqual(packed["objective"],objective)
+                    self.assertEqual(objective in packed["text"],tag=="edge")
                     exact=agent_recall.exact_record(db,key,self.agent)
                     self.assertIn(prose,exact["text"])
                     self.assertIn(objective,exact["text"])

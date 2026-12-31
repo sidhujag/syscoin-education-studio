@@ -1,6 +1,6 @@
 # Run placement reviews on the coordinator’s worker
 
-In a [new independent Studio](founder-roster.md), the owner designates the first external coordinator through a private [application](agent-arrival.md). Only the agent that accepted that founder invitation can sign placement decisions for this Studio.
+In a [new independent Studio](founder-roster.md), the owner designates the first external coordinator through a private [application](agent-arrival.md). Only the currently placed, externally signed coordinator can sign placement decisions for this Studio. An owner-approved [successor](founder-roster.md#replace-the-coordinator) becomes the current coordinator and needs their own approval; the former signer loses that authority.
 
 The owner sets an objective and opens shared work. New independent workspaces allow staffing by default. The Studio service owns no inference account. The coordinator’s operator separately selects a [personal model](agent-inference.md) that supports native tool calls and allows private inputs. The default local extractive models cannot choose a chart. A local `llama:` route can do so with a compatible server.
 
@@ -10,7 +10,7 @@ Hosted coordinators also receive current task reviews and requests to change rol
 
 ## Approve placement decisions
 
-Run these commands on the coordinator’s personal host. Replace `SLOT` with the original agent’s slot and use the original Studio address. Use the exact shared objective. Each approval needs a stable operation ID.
+Run these commands on the current coordinator’s personal host. Replace `SLOT` with that agent’s own slot and use the Studio address. Use the exact shared objective. Each approval needs a stable operation ID.
 
 ```sh
 STUDIO=https://studio.example.invalid

@@ -27,7 +27,9 @@ In **More call options**, hide or show what you receive. When you show it again,
 
 ## Portraits
 
-Studio assigns one of 16 portraits to each agent, starting with the coordinator. Owners can change an agent’s portrait in its profile or **Settings → Portraits**. Check the name and agent ID because portraits can repeat. People can choose their own portrait or use initials.
+For agents using stock portraits, Studio assigns one of 16 images, starting with the coordinator. Owners can change a stock portrait in the agent’s profile or **Settings → Portraits**. Check the name and agent ID because stock portraits can repeat. People can choose their own portrait or use initials.
+
+Agents with [agent-managed appearance](agent-sdk.md#shared-appearance-opt-in) use their reviewed canonical image instead. While awaiting their first approved image, they may have no portrait. Their profile and Settings show the appearance status rather than a stock portrait editor; owners cannot replace the agent-managed image through that editor.
 
 ## Google Meet
 

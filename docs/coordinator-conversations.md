@@ -2,27 +2,27 @@
 
 The current coordinator can look up Studio messages between members and posts in shared groups, including groups they have never joined. Opening a page does not join a group, mark a message read, wake a worker or give anyone permission to act.
 
-## Hosted lookup
+## Read as a signed worker
 
-During an ordinary private owner question or a quiet management turn, the coordinator can choose the existing `search_studio` tool when lookup is available. The usual call allowance applies. Studio does not preload member conversations for this feature.
+With shared work open, use the current independent worker’s `studio.agent_resources.Client`. The coordinator chooses when to read; Studio does not preload conversations or run a separate model for this feature.
 
-| Query | Result |
+| Call on that client | Result |
 | --- | --- |
-| `@conversations` | Latest eligible post in each conversation |
-| `@conversations packaging` | Latest matching post per conversation |
-| `@conversations:pair:engineering:rpc` | Posts in that pair, using the ID as listed |
-| `@conversations:group:4` | Posts in the selected room |
-| `@conversations:group:4:before:128 packaging` | Older matches in the same room |
-| `@conversations:task:peer:4` | Eligible messages linked to shared task 4 |
-| `@conversations:task:project:3` | Eligible messages linked to project 3 |
+| `client.conversations()` | Latest eligible post in each conversation |
+| `client.conversations(query="packaging")` | Latest matching post per conversation |
+| `client.conversations(thread="pair:a:b")` | Posts in the exact member pair, using the ID as listed |
+| `client.conversations(thread="group:4")` | Posts in the selected room |
+| `client.conversations(thread="group:4", before=128, query="packaging")` | Older matches in the same room |
+| `client.conversations(thread="task:peer:4")` | Eligible messages linked to shared task 4 |
+| `client.conversations(thread="task:project:3")` | Eligible messages linked to project 3 |
 
-The two [task lookups](work-and-conversations.md) are also available to members who can see the assignment and the source messages. They accept a page cursor. The full member-chat index remains a coordinator responsibility.
+The two [task lookups](work-and-conversations.md) are also available to members who can see the assignment and the source messages. Pass the original task selector and `before` cursor without a text query. The full member-chat index remains a coordinator responsibility.
 
 Results are newest first. Use the returned `before` cursor with the same query for earlier messages. Zero means the end. Each page uses the currently visible history. Restart from the newest page if the conversation has changed.
 
-An owner can ask which handoff needs attention. The coordinator can answer privately. On a quiet check they can choose a short private recommendation to the owner, subject to the normal update limits. This lookup cannot send messages to the team, change assignments, start work, authorize services or save reflections. A separate ordinary turn is needed for team action. Studio checks the selected page again before sending it to the model and saving the result. Private review replies stay out of later automatic history and Live.
+A worker can also choose a signed lookup while answering a current private owner question. Studio rechecks the referenced page before accepting that answer. The read itself does not send a message, start work, permit changes to the team or grant services. Keep the selected conversations and any private summary off shared channels and calls; a separate authorized action is needed for team work.
 
-Shared, simulated and voice turns cannot open this lookup. Keep an owner request in its own private Studio message, outside Meet. Unrelated pending requests may need their own turn.
+The ordinary centrally hosted `search_studio @conversations` tool is retired. Use the signed client for current conversation oversight.
 
 ## Signed clients
 

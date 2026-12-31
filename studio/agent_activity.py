@@ -36,8 +36,11 @@ def _state(result):
 
 
 def _waiting(db,actor):
-    # Preserve the reporter's existing waiting facts including settled declines.
-    return bool(db.execute("""SELECT 1 FROM goals g
+    # Every queued state is an ordinary waiting fact. Seek that sparse index
+    # before checking the remaining unfinished states, including settled declines.
+    from .agent_store import _queue_predicate
+    return bool(db.execute(f"""SELECT 1 FROM goals WHERE {_queue_predicate()}
+        UNION ALL SELECT 1 FROM goals g
         WHERE g.state NOT IN ('completed','failed')
         AND NOT (g.state='help' AND EXISTS (
             SELECT 1 FROM checkpoints c WHERE c.goal=g.id AND c.step=g.step-1

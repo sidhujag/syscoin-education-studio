@@ -590,9 +590,11 @@ export function threadFiles({root,api,name,jump}){
       thread=id;root.append(shell);
       return select("media");
     },
-    refresh(){
+    refresh(passive=false){
       if(!thread)return;
-      if(busy){again=true;return;}
+      // A timer is not evidence that the in-flight page became invalid.
+      // Do not starve slow reads; known changes still force fresh metadata.
+      if(busy){if(!passive)again=true;return;}
       return load(pages,true);
     }
   };

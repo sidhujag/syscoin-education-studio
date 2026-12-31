@@ -16540,6 +16540,46 @@ for(const width of [320,1180])test("Shared resources · owner pages through publ
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const blocked of [false,true])
+test("Shared resource identity · duplicate names "+(blocked?"restore":"restrict")+" at "+width,async t=>{
+  const f=await sharedUsePage(t,{width}),{p,cards,first,tool,posts,queries}=f;
+  await p.setViewportSize({width,height:340});
+  for(const r of [first,tool])Object.assign(r,{resource:"knowledge",name:"Ren",allowed:!blocked,blocked,reason:blocked?"Synthetic review":""});
+  tool.actor="other-peer";
+  await p.click("#uses-refresh");
+  await p.waitForFunction(()=>document.querySelectorAll("#uses-records details").length===2&&
+    [...document.querySelectorAll("#uses-records details summary strong")].every(e=>e.textContent==="Ren · Shared knowledge")&&!document.getElementById("uses-refresh").disabled);
+  const prompts=[],identities=[],observed=[],caption=blocked?"Restore":"Restrict";
+  for(const [i,row] of [first,tool].entries()){
+    const entry=cards.locator("details").nth(i),summary=entry.locator("summary"),action=entry.locator("button");
+    await summary.scrollIntoViewIfNeeded();await summary.focus();await p.keyboard.press("Enter");
+    assert.ok(await entry.evaluate(e=>e.open));await p.keyboard.press("Tab");
+    const before=await receiptFocus(action);
+    assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+    assert.equal(await action.innerText(),caption);assert.ok(await action.isEnabled());
+    const label=caption+" · Shared knowledge · Ren · Receipt #"+row.id;
+    identities.push({name:await entry.getByRole("button",{name:label,exact:true}).count(),description:await action.getAttribute("aria-description")});
+    const dialog=Promise.withResolvers();
+    p.once("dialog",async d=>{const message=d.message();await d.dismiss();dialog.resolve({type:d.type(),message});});
+    await p.keyboard.press("Enter");const native=await dialog.promise;
+    assert.equal(native.type,"prompt");prompts.push(native.message);
+    observed.push({id:row.id,actor:row.actor});
+    assert.ok(await action.evaluate(e=>e===document.activeElement));
+    assert.deepEqual(posts,[]);
+    await summary.focus();await p.keyboard.press("Enter");assert.ok(!await entry.evaluate(e=>e.open));
+  }
+  console.log("SHARED_RECEIPT_IDENTITY",JSON.stringify({width,blocked,observed,identities,prompts}));
+  assert.deepEqual(queries,[null,null]);assert.deepEqual(posts,[]);
+  assert.equal(new Set(prompts).size,2,"distinct exact native targets have indistinguishable confirmation prompts");
+  for(const [i,row] of [first,tool].entries()){
+    assert.ok(prompts[i].includes(caption+" access to shared knowledge for Ren?"));
+    assert.ok(prompts[i].includes("Receipt #"+row.id+"\nMember ID: "+row.actor+"\n"));
+    assert.match(prompts[i],blocked?/new request is required.*no permission.*no work.*does not reauthorize/:/blocks future use of this resource by this agent/);
+    assert.match(prompts[i],/Enter a reason to confirm \(1–240 characters\)/);
+    assert.deepEqual(identities[i],{name:1,description:"Member ID: "+row.actor});
+  }
+});
+
 test("Shared resources · restrict and restore a service with a reason, never dispatch it",async t=>{
   const f=await sharedUsePage(t),{p,cards,queries,posts,last,page}=f;
   f.decide=body=>{
@@ -16548,7 +16588,7 @@ test("Shared resources · restrict and restore a service with a reason, never di
     return {batch:page.batch,state:"active",inspection:{program:"hidden team response"}};
   };
   await p.click("#uses-older");await cards.getByText(/Shared services/).click();
-  const restrict=cards.getByRole("button",{name:"Restrict"});
+  const restrict=cards.getByRole("button",{name:"Restrict · Shared services · Ren · Receipt #11",exact:true});
   p.once("dialog",d=>d.dismiss());await restrict.click();
   for(const reason of ["  ","x".repeat(241)]){
     p.once("dialog",d=>d.accept(reason));await restrict.click();
@@ -16556,7 +16596,7 @@ test("Shared resources · restrict and restore a service with a reason, never di
   }
   assert.deepEqual(posts,[]);
   p.once("dialog",d=>d.accept("Review the request."));await restrict.click();
-  const restore=cards.getByRole("button",{name:"Restore"});
+  const restore=cards.getByRole("button",{name:"Restore · Shared services · Ren · Receipt #11",exact:true});
   await restore.waitFor();assert.match(await cards.innerText(),/Review the request/);
   let prompt="";
   p.once("dialog",d=>{prompt=d.message();return d.accept("Reviewed scope.");});
@@ -16576,18 +16616,18 @@ test("Shared resources · lost response requires a manual read with no second mu
   f.decide=body=>{Object.assign(first,{allowed:false,blocked:true,reason:body.reason});return "drop";};
   await cards.locator("summary").first().click();
   p.once("dialog",d=>d.accept("Check scope."));
-  await cards.getByRole("button",{name:"Restrict"}).click();
+  await cards.getByRole("button",{name:"Restrict · Shared knowledge · Ren · Receipt #14",exact:true}).click();
   await p.locator("#uses-status").filter({hasText:/check the decision/}).waitFor();
   await p.clock.fastForward(16000);assert.deepEqual(queries,[null]);
   await p.click("#uses-refresh");await cards.getByText(/Ren · Shared knowledge/).click();
-  await cards.getByRole("button",{name:"Restore"}).waitFor();
+  await cards.getByRole("button",{name:"Restore · Shared knowledge · Ren · Receipt #14",exact:true}).waitFor();
   assert.deepEqual(queries,[null,null]);assert.equal(posts.length,1);
 });
 
 test("Shared resources · old owner or expired approval cannot change access",async t=>{
   const {p,cards,user,handlers,posts}=await sharedUsePage(t,{fresh:14});
   await cards.locator("summary").first().click();
-  const action=cards.getByRole("button",{name:"Restrict"});
+  const action=cards.getByRole("button",{name:"Restrict · Shared knowledge · Ren · Receipt #14",exact:true});
   assert.ok(await action.isEnabled());
   await p.clock.fastForward(15000);assert.ok(await action.isDisabled());
   assert.ok(await p.isVisible("#uses-confirm"));
@@ -22909,6 +22949,50 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["repeat fa
  assert.deepEqual(queries.map(q=>[q.search||"",q.kind||"",q.before||"",q.item||""]),[["","","",""],["","writing","",""],["release","writing","",""],["release","writing","",""],...(mode==="repeat failure then success"?[["release","writing","",""]]:[])]);
  assert.deepEqual(posts,[]);
 });
+for(const [width,dir] of [[980,"ltr"],[1180,"rtl"]])
+test("Knowledge dock returns the full search field after an empty Retry "+dir,async t=>{
+  const {p,item,handlers,posts}=await libraryDesk(t,width,false,{nativeClock:true}),queries=[];
+  handlers.knowledge=(_a,_b,_c,q)=>{
+    const term=q.get("search")||"";
+    queries.push(term);
+    if(term&&queries.length===2)return {status:503,error:"Temporary failure"};
+    const items=term?[]:[item];
+    return {items,total:items.length,before:"",disputed:0};
+  };
+  await p.fill("#draft","Keep this draft.");
+  await p.click("#top-knowledge");
+  const box=p.locator("#side-knowledge #knowledge[open]"),field=box.locator("#knowledge-search");
+  await box.locator("[data-item]").first().waitFor();
+  await p.setViewportSize({width,height:250});
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  await p.locator("#detail .chat-size").press("ArrowUp");
+  await p.keyboard.press("ArrowUp");
+  await p.locator("#detail.sized #side-knowledge > #knowledge[open]").waitFor();
+  // The dock scrolls both its header and its nested reader with large type.
+  const enlarge=el=>el.evaluate(root=>{
+    const nodes=[root,...root.querySelectorAll("*")].filter(e=>e instanceof HTMLElement);
+    const sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+    nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));
+  });
+  await enlarge(box);
+  await box.locator("#knowledge-close").focus();await p.keyboard.press("Tab");
+  await p.keyboard.type("x");
+  const retry=box.getByRole("button",{name:"Try again",exact:true});
+  await retry.waitFor();await enlarge(retry);
+  for(let i=0;i<12&&!await retry.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+  assert.ok(await retry.evaluate(e=>e===document.activeElement));
+  await p.keyboard.press("Enter");
+  await box.getByText("No matches. Try a shorter search.",{exact:true}).waitFor();
+  const visible=await field.evaluate(async e=>{
+    await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done())));
+    const r=e.getBoundingClientRect(),b=e.closest(".kb-browser").getBoundingClientRect(),d=e.closest("#knowledge").getBoundingClientRect();
+    return e===document.activeElement&&r.top>=Math.max(b.top,d.top,0)-.5&&r.bottom<=Math.min(b.bottom,d.bottom,innerHeight)+.5&&
+      e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  });
+  assert.ok(visible);assert.deepEqual(queries,["","x","x"]);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
+});
+
 for(const [width,height,mode] of [[320,220,"result"],[568,220,"result"],[320,220,"failure"],[568,220,"failure"],[568,247,"boundary"],[568,231,"small motion"],[568,220,"compact motion"]])test("Pass26 Knowledge first-page Retry keyboard reader wheel "+mode+" at "+width,async t=>{
  const {p,open,handlers,user,posts}=await portal(t,{width:width===568?390:width,wheel:true});await p.setViewportSize({width,height});
  Object.assign(user,{conversations:true,briefing:true});handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
@@ -31081,7 +31165,7 @@ for(const width of [320,1180])for(const mode of ["refresh","failure","empty","ol
 
 for(const width of [320,1180])for(const mode of ["confirmed","uncertain"])test("Shared resource keyboard · decision "+mode+" at "+width,async t=>{
  const f=await sharedUsePage(t,{width}),{p,cards,posts,page,first,queries}=f;await p.setViewportSize({width,height:340});
- await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict",exact:true}),status=p.locator("#uses-status");
+ await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict · Shared knowledge · Ren · Receipt #14",exact:true}),status=p.locator("#uses-status");
  await focusReceipt(action);const before=await receiptFocus(action);assert.ok(before.focus&&before.full&&before.hit&&(width!==320||before.height>=44),JSON.stringify(before));
  const ready=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve({status:503,error:"Synthetic decision receipt unavailable"}));f.decide=body=>{ready.resolve(body);return held.promise;};
  p.once("dialog",d=>d.accept("Review exact receipt."));await p.keyboard.press("Enter");const request=await ready.promise,pending=await receiptFocus(status);
@@ -31095,13 +31179,13 @@ for(const width of [320,1180])for(const mode of ["confirmed","uncertain"])test("
  assert.ok(after.focus&&!after.disabled&&after.full&&after.hit&&(width!==320||after.height>=44),JSON.stringify(after));
  await p.keyboard.press("Enter");
  if(mode==="confirmed")assert.ok(!await cards.locator("details").first().evaluate(el=>el.open));
- else{await cards.getByText(/Ren · Shared knowledge/).waitFor();await cards.locator("summary").first().click();await cards.getByRole("button",{name:"Restore",exact:true}).waitFor();}
+ else{await cards.getByText(/Ren · Shared knowledge/).waitFor();await cards.locator("summary").first().click();await cards.getByRole("button",{name:"Restore · Shared knowledge · Ren · Receipt #14",exact:true}).waitFor();}
  assert.equal(posts.length,1);assert.deepEqual(queries,[null,null]);
 });
 
 for(const width of [320,1180])test("Shared resource keyboard · approval expiry retains safe focus at "+width,async t=>{
  const {p,cards,posts,queries}=await sharedUsePage(t,{width,fresh:14});await p.setViewportSize({width,height:340});
- await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict",exact:true}),confirm=p.locator("#uses-confirm a");
+ await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict · Shared knowledge · Ren · Receipt #14",exact:true}),confirm=p.locator("#uses-confirm a");
  await cards.locator("summary").first().focus();await p.keyboard.press("Tab");await focusReceipt(action);const before=await receiptFocus(action);assert.ok(before.focus&&before.full&&before.hit&&(width!==320||before.height>=44),JSON.stringify(before));
  await p.clock.fastForward(15000);await confirm.waitFor();assert.ok(await action.isDisabled());
  const after=await receiptFocus(confirm);
@@ -31170,7 +31254,7 @@ for(const height of [240,340])for(const mode of ["stationary","wheel return"])te
 
 for(const width of [320,1180])test("Shared resource keyboard · expired authorization before decision at "+width,async t=>{
  const f=await sharedUsePage(t,{width}),{p,cards,user,handlers,posts,queries}=f;await p.setViewportSize({width,height:340});
- await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict",exact:true}),confirm=p.locator("#uses-confirm a");
+ await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict · Shared knowledge · Ren · Receipt #14",exact:true}),confirm=p.locator("#uses-confirm a");
  await focusReceipt(action);const before=await receiptFocus(action);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
  handlers.session=()=>({...user,fresh_until:now-1});
  p.once("dialog",d=>d.accept("Fixture reason."));await p.keyboard.press("Enter");
@@ -31181,7 +31265,7 @@ for(const width of [320,1180])test("Shared resource keyboard · expired authoriz
 
 for(const width of [320,1180])for(const newer of ["wheel","focus"])test("Shared resource keyboard guard · pending decision respects newer "+newer+" at "+width,async t=>{
  const f=await sharedUsePage(t,{width}),{p,cards,posts,first,page,queries}=f;await p.setViewportSize({width,height:340});
- await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict",exact:true}),status=p.locator("#uses-status"),outside=p.locator("#work-back");
+ await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict · Shared knowledge · Ren · Receipt #14",exact:true}),status=p.locator("#uses-status"),outside=p.locator("#work-back");
  await focusReceipt(action);const before=await receiptFocus(action);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
  const ready=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve({status:503,error:"Synthetic"}));f.decide=body=>{ready.resolve(body);return held.promise;};
  p.once("dialog",d=>d.accept("Fixture review."));await p.keyboard.press("Enter");const request=await ready.promise,pending=await receiptFocus(status);
@@ -31202,7 +31286,7 @@ for(const width of [320,1180])for(const newer of ["wheel","focus"])test("Shared 
 
 for(const width of [320,1180])for(const newer of ["wheel","focus"])test("Shared resource keyboard guard · expiry respects newer "+newer+" at "+width,async t=>{
  const {p,cards,posts,queries}=await sharedUsePage(t,{width,fresh:14,wheel:newer==="wheel"});await p.setViewportSize({width,height:340});
- await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict",exact:true}),confirm=p.locator("#uses-confirm a"),outside=p.locator("#work-back");
+ await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict · Shared knowledge · Ren · Receipt #14",exact:true}),confirm=p.locator("#uses-confirm a"),outside=p.locator("#work-back");
  await cards.locator("summary").first().focus();await p.keyboard.press("Tab");await focusReceipt(action);
  const before=await receiptFocus(action);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
  if(newer==="wheel"){
@@ -51537,6 +51621,50 @@ for(const width of [320,1180])test("Shared resources · new server mode reversal
  await p.clock.fastForward(61000);assert.equal(posts.length,1);
 });
 
+for(const width of [320,1180])for(const failure of [503,408,429,422])test("Shared resources · uncertain new server receipt requires authoritative inventory "+width+" "+failure,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width});
+ const info={revision:0,configured:false},inventory={servers:{},providers:{clore:{...info},runpod:{...info}}};
+ const id="server-1023456789abcdef",second="server-2123456789abcdef",token="sr_"+"x".repeat(43);
+ let reads=0,writes=0;
+ handlers.resources=()=>{reads++;return inventory;};
+ handlers.resource=body=>{
+   writes++;
+   if(writes===1){
+     assert.deepEqual(body,{action:"pair",slot:"new",revision:0,label:"Workshop host"});
+     if(failure!==422)inventory.servers[id]={revision:1,label:body.label,mode:"reporter",configured:true,online:false};
+     return {status:failure,error:failure===422?"Server label refused.":"Temporary response failure."};
+   }
+   inventory.servers[second]={revision:1,label:body.label,mode:"reporter",configured:true,online:false};
+   return {...inventory,selected:second,token};
+ };
+ await open("/#settings");await p.click("#resources summary");await p.waitForSelector("#resource-body");
+ const before=reads;
+ await p.locator("#ssh-open").press("Enter");await p.waitForSelector("#ssh");
+ await p.fill("#ssh-label","Workshop host");await p.selectOption("#server-mode","reporter");
+ await p.locator("#ssh-save").press("Enter");await p.waitForFunction(()=>document.getElementById("resource-status").textContent.includes("refused")||document.getElementById("resource-status").textContent.includes("Refresh")||document.getElementById("resource-status").textContent.includes("Temporary"));
+ const outcome=await p.evaluate(()=>({notice:document.getElementById("resource-status").textContent,editorHidden:document.getElementById("ssh").hidden,bodyHidden:document.getElementById("resource-body").hidden,active:document.activeElement.id,token:document.getElementById("enrollment").textContent}));
+ if(failure===422){
+   assert.equal(outcome.editorHidden,false);assert.equal(outcome.bodyHidden,false);
+   assert.equal(outcome.notice,"Server label refused.");assert.equal(await p.inputValue("#ssh-label"),"Workshop host");
+   assert.equal(await p.locator("#ssh-label").isEditable(),true);
+ }else if(!outcome.editorHidden){
+   // Demonstrate the old UI offered a fresh enrollment with stale inventory.
+   await p.fill("#ssh-label","Changed workshop");await p.locator("#ssh-save").press("Enter");
+   await p.waitForSelector("#pairing");
+ }
+ console.log("NEW_SERVER_RECEIPT",JSON.stringify({width,failure,outcome,posts,reads:reads-before,slots:Object.keys(inventory.servers)}));
+ if(failure===422){assert.equal(posts.length,1);assert.equal(Object.keys(inventory.servers).length,0);return;}
+ assert.equal(outcome.editorHidden,true);assert.equal(outcome.bodyHidden,true);
+ assert.match(outcome.notice,/No confirmation.*Refresh/);assert.equal(outcome.token,"");
+ assert.equal(outcome.active,"resource-status");
+ assert.equal(posts.length,1);assert.equal(reads,before);
+ await p.keyboard.press("Tab");assert.ok(await p.locator("#resource-refresh").evaluate(el=>el===document.activeElement));
+ await p.keyboard.press("Enter");await p.waitForSelector("#resource-body");
+ assert.ok(await p.locator("#server option").allTextContents().then(items=>items.includes("Workshop host")));
+ assert.equal(posts.length,1);assert.equal(Object.keys(inventory.servers).length,1);
+ assert.equal(await p.textContent("#enrollment"),"");
+});
+
 for(const width of [320,1180])for(const mode of ["newer focus","reader scroll","nonterminal scroll","owned success","owned retry"])test("Edit history · pending earlier version respects "+mode+" at "+width,async t=>{
  const {p,items,handlers,link,row,requests}=await editDesk(t,width,{wheel:mode.includes("scroll")});
  const passage=label=>Array.from({length:12},(_,i)=>label+" line "+(i+1)+": fictional reading passage.").join("\n");
@@ -64590,4 +64718,127 @@ test("Worklog authored heading · readable exact list and focused detail "+kind+
   if(detail.paint)assert.ok(detail.paint.sameSize&&detail.paint.changed>3&&detail.paint.maxRGB>=24,JSON.stringify(detail.paint));
  }
  assert.ok(listInk.every(paint=>paint.sameSize&&paint.changed>3&&paint.maxRGB>=24),JSON.stringify(listInk));
+});
+
+
+for(const width of [320,1180])for(const surface of ["chat task","Work task","Team task"])test("Work detail pagers · unique native section names "+surface+" "+width,async t=>{
+ const f=surface==="chat task"?await taskChat(t,width):await chatDesk(t,width);
+ const {p,handlers,posts}=f,original=handlers.worklog,queries=[];
+ const cursors={links:"44",outputs:"60",events:"14"},params={links:"linked_before",outputs:"outputs_before",events:"before"};
+ const source=(id,earlier)=>({id,member_id:"eng",thread:"dm:eng",title:(earlier?"Earlier":"Current")+" linked discussion "+id,body:"Fictional linked message.",created_at:now-id,explicit:false});
+ const output=(id,earlier)=>({id,version:1,title:(earlier?"Earlier":"Current")+" submission "+id,name:"Sam",body:"Fictional evidence.",checks:1,uses:0});
+ const event=(id,earlier)=>({id,kind:"update",actor:"eng",at:now-id,body:(earlier?"Earlier":"Current")+" update "+id});
+ handlers.worklog=(...args)=>{
+   const data=original(...args),q=args[3];if(!data.card)return data;
+   const selected=Object.fromEntries(Object.entries(params).map(([k,v])=>[k,q.get(v)]));queries.push(selected);
+   return {...data,links:{items:selected.links?[source(33,true),source(32,true)]:[source(45,false),source(44,false)],before:selected.links?null:44},
+     outputs:selected.outputs?[output(50,true),output(49,true)]:[output(61,false),output(60,false)],outputs_before:selected.outputs?null:60,
+     events:selected.events?[event(12,true),event(11,true)]:[event(15,false),event(14,false)],before:selected.events?null:14};
+ };
+ await p.setViewportSize({width,height:640});let scope;
+ if(surface==="chat task"){await p.click(".linked-task");scope=p.locator("#side-work");}
+ else if(surface==="Work task"){await f.open();await p.click("#workspace-work");scope=p.locator("#directory-work");await scope.locator(".task-card").first().press("Enter");}
+ else{await f.open();await p.click("#branches .task-jump");scope=p.locator("#team-task-work");}
+ await scope.locator(".task-title").waitFor();await pauseAfterSetup(p);
+ const names={links:surface==="Team task"?"linked discussions":"discussions",outputs:"submissions",events:"updates"};
+ const read=()=>scope.locator('button[data-work-control*=":older:"],button[data-work-control*=":newer:"]').evaluateAll(es=>es.map(e=>({control:e.dataset.workControl,visible:e.textContent,name:e.ariaLabel||e.textContent})));
+ const initial=await read();console.log("WORK_DETAIL_PAGER_NAMES",JSON.stringify({width,surface,initial}));
+ assert.deepEqual(initial.map(x=>[x.visible,x.name]),Object.values(names).map(name=>["Older","Older "+name]));
+ const selected={links:null,outputs:null,events:null};
+ for(const direction of ["Older","Newer"]){
+   for(const field of Object.keys(names)){
+     const name=direction+" "+names[field],control=scope.getByRole("button",{name,exact:true});
+     assert.equal(await control.count(),1);assert.equal(await control.textContent(),direction);assert.match(await control.ariaSnapshot(),new RegExp(name));
+     await control.focus();assert.ok(await control.evaluate(e=>{const r=e.getBoundingClientRect();return e===document.activeElement&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+     const n=queries.length;selected[field]=direction==="Older"?cursors[field]:null;
+     await p.keyboard.press("Enter");
+     await scope.getByRole("button",{name:(direction==="Older"?"Newer":"Older")+" "+names[field],exact:true}).waitFor();
+     assert.deepEqual(queries.slice(n),[{...selected}]);
+   }
+ }
+ assert.deepEqual((await read()).map(x=>[x.visible,x.name]),Object.values(names).map(name=>["Older","Older "+name]));assert.deepEqual(posts,[]);
+});
+// The native consent must identify the exact private reply destination even
+// when the visible contributor credit, project title and posts are identical.
+for(const width of [320,1180])test("Community private reply consent exact destination "+width,async t=>{
+ const {p,user,open,handlers,posts}=await portal(t,{role:"owner",width});user.community=true;
+ const ids=["00000000000040008000000000000001","00000000000040008000000000000002"];
+ const project=(id,i)=>({id,label:"Fictional project",kind:"general",brief:"Fictional notes",start:now-200,initial_end:now+604600,end:now+1209400,evidence:[],
+  members:[8+i*2,9+i*2].map((member,j)=>({id:member,revision:3,state:"active",credit:"Fictional reader",first_action:now-120,returned:0,
+   posts:[{id:100+i*2+j,ticket:j?null:51+i*2+j,kind:j?"proposal":"question",state:"pending",body:"Fictional same post",reply:"",source:"",created:now-30}]}))});
+ const projects=ids.map(project);handlers.community=()=>({owner:true,can_invite:false,now,projects});
+ await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const observed=[];
+ for(const item of projects){
+   const box=p.locator('[data-project="'+item.id+'"]');await box.locator(":scope > summary").click();
+   const rows=box.locator("article");assert.equal(await rows.count(),2);
+   for(const [j,member] of item.members.entries()){
+     const row=rows.nth(j),post=member.posts[0],field=row.getByRole("textbox",{name:"Reply visible to this contributor",exact:true}),submit=row.getByRole("button",{name:"Share reply",exact:true});
+     const target="Contributor #"+member.id+" · Project "+item.id+" · "+(post.kind==="question"?"Question #"+post.ticket+" · Post #"+post.id:"Proposal #"+post.id);
+     const draft="Fictional unsent reply for "+member.id;await field.fill(draft);
+     const native=[];
+     if(p.context().browser().browserType().name()==="chromium"){
+       const cdp=await p.context().newCDPSession(p);const {root}=await cdp.send("DOM.getDocument");
+       const {nodeIds}=await cdp.send("DOM.querySelectorAll",{nodeId:root.nodeId,selector:'form[data-key="reply-'+post.id+'-pending"] textarea,form[data-key="reply-'+post.id+'-pending"] button'});
+       for(const nodeId of nodeIds){const {nodes}=await cdp.send("Accessibility.getPartialAXTree",{nodeId,fetchRelatives:false});native.push({name:nodes[0].name?.value,description:nodes[0].description?.value});}
+       await cdp.detach();
+     }
+     let prompt;const dismissed=Promise.withResolvers();
+     p.once("dialog",async d=>{prompt=d.message();await d.dismiss();dismissed.resolve();});
+     await submit.focus();await p.keyboard.press("Enter");await dismissed.promise;
+     observed.push({expected:target,prompt,description:await submit.getAttribute("aria-description"),fieldDescription:await field.getAttribute("aria-description"),
+      visible:await submit.isVisible(),focus:await submit.evaluate(e=>e===document.activeElement),draft:await field.inputValue()===draft,native});
+   }
+ }
+ console.log("COMMUNITY_REPLY_DESTINATION",JSON.stringify({width,observed}));
+ assert.equal(new Set(observed.map(x=>x.prompt)).size,4);
+ for(const row of observed){assert.ok(row.prompt.includes(row.expected)&&row.description===row.expected&&row.fieldDescription===row.expected);
+   assert.ok(row.visible&&row.focus&&row.draft);
+   if(p.context().browser().browserType().name()==="chromium")assert.deepEqual(row.native,[{name:"Reply visible to this contributor",description:row.expected},{name:"Share reply",description:row.expected}]);}
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Edit history actions · exact native chain names at "+width,async t=>{
+ const {p,items,link,requests,posts}=await editDesk(t,width);
+ items.unshift({id:8,member_id:"owner",body:"Fictional previous location A.",created_at:now-1});
+ items.find(x=>x.id===9).body="Fictional previous location B.";
+ amendOwnerPost(items,11,{reply_to:8,supersedes:8,body:"Identical current location."});
+ amendOwnerPost(items,12,{reply_to:9,supersedes:9,body:"Identical current location."});
+ link.changed();const history=p.locator("#messages .edit-history");await history.nth(1).waitFor();
+ const actual=await history.evaluateAll(es=>es.map(e=>({visible:e.textContent,name:e.ariaLabel,original:e.closest("article").dataset.original})));
+ console.log("EDIT_HISTORY_ACTION_NAMES",JSON.stringify({width,actual}));
+ assert.deepEqual(actual,[8,9].map(original=>({visible:"Edited",name:"Edited · View edit history · Message #"+original,original:String(original)})));
+ await p.fill("#draft","Keep this fictional draft.");
+ for(const [original,text] of [[8,"Fictional previous location A."],[9,"Fictional previous location B."]]){
+   const exact=p.getByRole("button",{name:"Edited · View edit history · Message #"+original,exact:true});
+   assert.equal(await exact.count(),1);assert.match(await exact.ariaSnapshot(),new RegExp("Message #"+original));
+   await exact.focus();const count=requests("messages").length;await p.keyboard.press("Enter");
+   await p.waitForSelector("#edit-versions article:nth-child(2)");
+   assert.deepEqual(await p.locator("#edit-versions p").allInnerTexts(),["Identical current location.",text]);
+   assert.ok(requests("messages").slice(count).some(r=>Number(r.before)===original+1&&r.member==="eng"));
+   await p.keyboard.press("Escape");assert.ok(await exact.evaluate(e=>e===document.activeElement));
+ }
+ assert.equal(await p.inputValue("#draft"),"Keep this fictional draft.");
+ assert.deepEqual(requests("message"),[]);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Correction actions · visible phrase and exact native target names at "+width,async t=>{
+ const {p,start,aster,handlers,posts}=await chatDesk(t,width);
+ const rows=[{id:20,member_id:"coordinator",body:"Fictional prior A",created_at:now-4,superseded_by:22},
+   {id:21,member_id:"coordinator",body:"Fictional prior B",created_at:now-3,superseded_by:23},
+   {id:22,member_id:"coordinator",body:"Same corrected text",created_at:now-2,supersedes:20},
+   {id:23,member_id:"coordinator",body:"Same corrected text",created_at:now-1,supersedes:21}];
+ handlers.messages=member=>({member,items:rows});await start();await p.click(aster);
+ const actions=p.locator("#messages .correction-reference");await actions.nth(3).waitFor();
+ const actual=await actions.evaluateAll(es=>es.map(e=>[e.textContent,e.ariaLabel,e.closest("article").dataset.message]));
+ console.log("CORRECTION_ACTION_NAMES",JSON.stringify({width,actual}));
+ const expected=[["Amended","Amended · Open correction · Message #22","20"],["Amended","Amended · Open correction · Message #23","21"],
+   ["Correction","Correction · Open original message · Message #20","22"],["Correction","Correction · Open original message · Message #21","23"]];
+ assert.deepEqual(actual,expected);await p.fill("#draft","Keep this fictional draft.");
+ for(const [,name,source] of expected){
+   const exact=p.getByRole("button",{name,exact:true}),target=name.match(/#(\d+)$/)[1];assert.equal(await exact.count(),1);
+   assert.equal(await exact.locator("xpath=ancestor::article").getAttribute("data-message"),source);
+   await exact.focus();await p.keyboard.press("Enter");await p.waitForSelector('#messages [data-message="'+target+'"].target-message:focus');
+ }
+ assert.equal(await p.inputValue("#draft"),"Keep this fictional draft.");assert.deepEqual(posts,[]);
 });

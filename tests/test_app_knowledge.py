@@ -118,11 +118,13 @@ class Knowledge(TestCase):
             self.a.publish(dict(recipe(self.target), title=f"Label guide {i}"),
                            grant=self.grants[0], operation=f"put-{i}")
         with self.w.db() as db:
-            original = org_library_view.page(db, self.w.now, kind="method", search="label")
+            original = org_library_view.page(db, self.w.now, kind="writing", search="label")
             self.assertEqual(list(app.APP.offer(Context(db, self.w.now, "human-noaccess"))), [])
-        first = self.owner("search", query="label", kind="method")
-        second = self.owner("search", query="label", kind="method", before=first["before"])
+        first = self.owner("search", query="label", kind="writing")
+        second = self.owner("search", query="label", kind="writing", before=first["before"])
         self.assertEqual(first["items"] + second["items"], original["items"])
+        self.assertEqual(len(original["items"]), 9)
+        self.assertTrue(all(row["key"].startswith("method:") for row in original["items"]))
         self.assertFalse(second["before"])
         self.assertRaises(store.Conflict, self.owner, "search", query="other", before=first["before"])
         self.sharing(False)

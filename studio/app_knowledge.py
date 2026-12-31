@@ -22,6 +22,9 @@ def _target(row):
     return f"{' '.join(row['title'].split())} · {row['key']}"
 
 
+_CATEGORIES = {"tool": "Tools & skills", "writing": "Notes", "guide": "Guides", "contested": "Disputed"}
+
+
 def _browse(c, args):
     if not c.owner:
         raise PermissionError()
@@ -31,7 +34,7 @@ def _browse(c, args):
                for i, row in enumerate(page["items"])]
     if page["before"]:
         kind = args.get("kind", "")
-        filters = ("Knowledge", {"method": "Legacy notes", "writing": "Notes", "tool": "Tools & skills"}.get(kind, kind),
+        filters = ("Knowledge", _CATEGORIES.get(kind, ""),
                    " ".join(args.get("query", "").split()))
         actions.append(Action("search", "Next page", " · ".join(filter(None, filters)),
                               dict(args, before=page["before"])))
@@ -261,12 +264,8 @@ def offer(c):
         binding = digest([scope.goal, scope.epoch]) if scope else ""
         yield Tool("search", "Search Knowledge", "Find tools, skills, notes, reports and guides by topic or key.",
                    _browse, inputs=dict(query=_text(240), before=_text(80),
-                   kind=dict(type="string", title="Category", oneOf=[
-                       dict(const="", title="All", deprecated=True),
-                       dict(const="method", title="Legacy notes", deprecated=True),
-                       dict(const="note", title="Notes only", deprecated=True),
-                       dict(const="tool", title="Tools & skills"), dict(const="writing", title="Notes"),
-                       dict(const="guide", title="Guides"), dict(const="contested", title="Disputed")])), scope=binding)
+                   kind=dict(type="string", title="Category",
+                             oneOf=[dict(const=k, title=v) for k, v in _CATEGORIES.items()])), scope=binding)
         yield Tool("open_reference", "Open a reference", "Read a key or copied citation, its source, task and evidence.",
                    _detail, inputs=dict(query=_text(240)), required=("query",), scope=binding)
         return

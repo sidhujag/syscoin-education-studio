@@ -183,8 +183,8 @@ def conversation(swarm,thread,before,root=None):
         # Work, chat and discussion roots share this owner-authorized page.
         # Historical bylines never add a former member to the current audience.
         from . import org_people_view
-        authors={item["member_id"] for item in items if not item.get("simulated")} - {"owner","studio"}
-        authors.difference_update(result.get("names", {}))
+        authors={row["member_id"] for row in items if not (row.get("simulated") or row.get("inferred"))}
+        authors.difference_update(("owner","studio"),result.get("names",()),page["group"].get("members",()))
         if names:=org_people_view.former_names(db,authors):
             result.setdefault("names",{}).update(names)
         return result

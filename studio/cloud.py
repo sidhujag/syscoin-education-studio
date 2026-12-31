@@ -250,7 +250,8 @@ class Service:
                     return response(cloud_briefing.details(self.swarm,data["item"]))
                 return response(cloud_briefing.read(self.swarm,kind=data.get("kind",""),
                     page=organization._cursor(data,"page") or 1,
-                    project_page=organization._cursor(data,"project_page")))
+                    project_page=organization._cursor(data,"project_page"),
+                    thread=org_store.clean(data["thread"],220,"conversation") if "thread" in data else None))
             return response(cloud_briefing.conversation(self.swarm,member,organization._cursor(data,"before"),
                                                         root=organization._cursor(data,"root")))
         if op == "settings":
@@ -791,7 +792,7 @@ def routes(service=None):
                    {"op","before","search"} if op=="conversations" else
                    {"op","member"} if op in ("member-inspection","member-standing") else
                    {"op","page"} if op=="cleanup" and not write else
-                   {"op","kind","page","project_page","item"} if op=="briefing" else {"op"})
+                   {"op","kind","page","project_page","item","thread"} if op=="briefing" else {"op"})
         if any(k not in allowed or len(query.getlist(k))!=1 for k in query):
             return error(400, "Invalid query.")
         if any(sum(part.split("=",1)[0].strip() == name for line in header.getlist("cookie")
@@ -841,7 +842,7 @@ def routes(service=None):
         elif op=="learning" and "study_before" in query:
             data={"study_before":query["study_before"]}
         elif op == "briefing":
-            data = {k:query[k] for k in ("kind","page","project_page","item") if k in query}
+            data = {k:query[k] for k in ("kind","page","project_page","item","thread") if k in query}
         elif op in ("messages","member-standing","peers","channel-list"):
             data = {k:query[k] for k in ("before","resource") if k in query}
             if "resource" in data and data["resource"] not in ("uses","attention"):

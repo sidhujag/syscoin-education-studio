@@ -14,7 +14,7 @@ class Briefing(TestCase):
         for expected in (401,403):
             if expected==403:
                 self.login("reader")
-            for query in ("briefing","briefing&item=project:1","briefing&item=case:1",
+            for query in ("briefing","briefing&thread=dm:coordinator","briefing&item=project:1","briefing&item=case:1",
                           "briefing&kind=archived","conversation&member=dm:coordinator","inbox","cleanup"):
                 self.assertEqual(self.client.get(web.API+query).status_code,expected)
             for action in ("group","group-message","seen","cleanup"):
@@ -178,9 +178,17 @@ class Briefing(TestCase):
         self.assertFalse(last["more_threads"])
         self.assertEqual([r["title"] for r in first["threads"]+last["threads"]],
                          [f"Test group {n}" for n in reversed(range(131))])
+        target=last["threads"][0]["thread"]
+        located=self.client.get(web.API+"briefing&kind=group&thread="+target).json()
+        self.assertEqual((located["thread_page"],located["threads"]),(2,last["threads"]))
+        newest=first["threads"][0]["thread"]
+        newer=self.client.get(web.API+"briefing&kind=group&page=2&thread="+newest).json()
+        self.assertEqual((newer["thread_page"],newer["threads"]),(1,first["threads"]))
         between=self.client.get(web.API+"briefing&kind=pair").json()
+        filtered=self.client.get(web.API+"briefing&kind=pair&thread="+target).json()
+        self.assertEqual(filtered["threads"],between["threads"])
         self.assertEqual([r["preview"] for r in between["threads"]],["Wednesday"])
-        for cursor in ("kind=agent","page=0","page=bad","page=2&page=3"):
+        for cursor in ("kind=agent","page=0","page=bad","page=2&page=3","thread=","thread=a&thread=b","item=case:1&thread=a"):
             self.assertEqual(self.client.get(web.API+"briefing&"+cursor).status_code,400)
 
     def test_message_media_is_atomic_scoped_and_retryable_after_restart(self):

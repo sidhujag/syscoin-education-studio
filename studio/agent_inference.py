@@ -150,6 +150,22 @@ def _credentials(db, env, route):
     return (key,), _digest([route, key])
 
 
+def _disclosure_keys(db, selected, keys):
+    """Only this actor's currently pinned credentials, for local disclosure checks."""
+    result=set(keys)
+    seen={(selected["route"].partition(":")[0],selected["key_env"])}
+    for row in db.execute("""SELECT route,key_env,pin FROM agent_model_grants
+            WHERE actor=? AND key_env!=''""",(selected["actor"],)):
+        source=row["route"].partition(":")[0],row["key_env"]
+        if source in seen:
+            continue
+        values,pin=_credentials(db,row["key_env"],row["route"])
+        if pin and hmac.compare_digest(pin,row["pin"]):
+            result.update(values)
+            seen.add(source)
+    return tuple(result)
+
+
 def peer_terms(private, paid, calls, budget, peer_calls, peer_budget_micros):
     """An optional restriction within the existing model grant."""
     if peer_calls is not None and (type(peer_calls) is not int or not 0 <= peer_calls <= 10**12):
@@ -1367,7 +1383,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         contract = _json(functions or schema) if (functions or schema) and keys else ""
         guide=_presented_history(prompt,instructions,frame,prior)
         if (not hmac.compare_digest(pin, row["pin"])
-                or keys and contains_key((prompt,guide,contract,functions or schema),keys)):
+                or keys and contains_key((prompt,guide,contract,functions or schema),
+                    _disclosure_keys(db,row,keys) if memory_route or local_tools else keys)):
             return _hold(target, "Check the approved provider settings.")
         reserve = decision["reserve_micros"]
         if goal:

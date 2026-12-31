@@ -22,7 +22,7 @@ async function rasterChange(page,first,second,region=null){
     if(old.width!==next.width||old.height!==next.height)return {sameSize:false};
     let changed=0,maxRGB=0,alphaChanged=0,insideChanged=0,insideMaxRGB=0,outsideMaxRGB=0;
     for(let i=0;i<old.data.length;i+=4){
-      const delta=Math.max(...[0,1,2].map(j=>Math.abs(old.data[i+j]-next.data[i+j])));
+      const delta=Math.max(Math.abs(old.data[i]-next.data[i]),Math.abs(old.data[i+1]-next.data[i+1]),Math.abs(old.data[i+2]-next.data[i+2]));
       const alpha=old.data[i+3]!==next.data[i+3];
       if(delta||alpha)changed++;
       if(alpha)alphaChanged++;

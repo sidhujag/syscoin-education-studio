@@ -366,12 +366,20 @@ function resultBody(result,choose,restoreDetails=false){
         const wrap=div("table-wrap",scroll,tip);
         // Column count is not a measure of overflow. The panel can resize,
         // use larger text, or be docked inside a narrower conversation.
+        // Showing the hint resizes the enclosing message. Let its own
+        // resize observer finish before changing that layout.
+        let hintFrame;
         const observer=new ResizeObserver(()=>{
-          if(!wrap.isConnected){observer.disconnect();return;}
-          const clipped=scroll.clientWidth>0&&scroll.scrollWidth>scroll.clientWidth+1;
-          tip.hidden=!clipped;
-          if(clipped)scroll.setAttribute("aria-describedby",tip.id);
-          else scroll.removeAttribute("aria-describedby");
+          if(hintFrame!==undefined)return;
+          hintFrame=requestAnimationFrame(()=>{
+            hintFrame=undefined;
+            if(!wrap.isConnected){observer.disconnect();return;}
+            const clipped=scroll.clientWidth>0&&scroll.scrollWidth>scroll.clientWidth+1;
+            if(tip.hidden===!clipped)return;
+            tip.hidden=!clipped;
+            if(clipped)scroll.setAttribute("aria-describedby",tip.id);
+            else scroll.removeAttribute("aria-describedby");
+          });
         });
         observer.observe(scroll);observer.observe(table);
         return wrap;

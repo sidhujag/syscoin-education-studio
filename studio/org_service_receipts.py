@@ -9,6 +9,14 @@ def install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS org_service_reviews(
         request BIGINT PRIMARY KEY REFERENCES org_service_requests(id),observation TEXT NOT NULL,
         evidence TEXT NOT NULL UNIQUE,checked BIGINT NOT NULL)""")
+    install_recent_index(db)
+
+
+def install_recent_index(db):
+    # Install or repair under the exclusive workspace startup, not a read.
+    if db.relation_kinds("org_service_review_recent").get("org_service_review_recent")!="i":
+        db.execute("""CREATE INDEX IF NOT EXISTS org_service_review_recent
+            ON org_service_reviews(checked DESC,request)""")
 
 
 def reviews(db):
@@ -36,7 +44,9 @@ def reviews(db):
     if len(rows)<16:
         reviewed="""org_service_reviews v CROSS JOIN LATERAL
             (SELECT * FROM org_service_requests WHERE id=v.request LIMIT 1) r"""
-        rows+=select(reviewed,"v.checked IS NOT NULL","v.checked DESC,r.id",16-len(rows))
+        # The exact primary-key join makes v.request=r.id. Order by the
+        # review relation's key so the limit can stop its native index seek.
+        rows+=select(reviewed,"v.checked IS NOT NULL","v.checked DESC,v.request",16-len(rows))
     result=[]
     for r in rows:
         if r["request_id"]!=org_grants._digest(r["request"]) or r["proof"]!=org_grants._digest(r["digest"]):

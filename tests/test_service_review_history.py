@@ -178,8 +178,42 @@ class ServiceReviewHistory(TestCase):
         with w.db(write=True) as db:
             db.execute("UPDATE org_grant_claims SET evidence=%s WHERE id=%s",(proof,ids[0][1]))
         expected=read()
+        bounded,actual=measure()
+        self.assertEqual(actual,expected)
+        with w.db(write=True) as db:
+            # Model earlier unknown attempts with an authentic terminal
+            # receipt arriving after the owner's retained observation.
+            # The already reviewed prefix retains its actual signed history.
+            archive=ids[17:]
+            archive_events=[event for event,_ in archive]
+            archive_claims=[claim for _,claim in archive]
+            db.execute("UPDATE org_service_requests SET updated=created+130 WHERE id=ANY(%s)",(archive_events,))
+            db.execute("UPDATE org_grant_claims SET reported=started+130 WHERE id=ANY(%s)",(archive_claims,))
+            db.execute("""INSERT INTO org_service_reviews(request,observation,evidence,checked)
+                SELECT r.id,'recorded',x.evidence,r.created+125
+                FROM unnest(%s::bigint[],%s::text[]) x(id,evidence)
+                JOIN org_service_requests r ON r.id=x.id""",
+                (archive_events,[sha256(f"archived independent review {e}".encode()).hexdigest()
+                                 for e in archive_events]))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_service_reviews").fetchone()[0],len(ids)+1)
+            db.execute("ANALYZE org_service_reviews,org_service_requests,org_grant_claims")
+        dense,actual=measure()
+        self.assertEqual(actual,expected)
+        self.assertLessEqual(dense[1],bounded[1]+80)
+        self.assertLess(dense[1],500)
+        print(f"reviewed archive native blocks cold/warm: {bounded} -> {dense}")
+        with w.db(write=True) as db:
+            newest=[event for event,_ in ids[-3:]]
+            db.execute("UPDATE org_service_reviews SET checked=%s WHERE request=ANY(%s)",(w.now+1,newest))
+        w.now+=1
+        expected=read()
+        self.assertEqual([r["id"] for r in expected],[pending,*newest,*[e for e,k in ids[:12]]])
+        self.assertEqual(len(expected),16)
+        with w.db() as db:
+            self.assertTrue(index_exists(db,"org_service_review_recent"))
         with w.db(write=True) as db:
             db.execute("DROP INDEX org_service_due")
+            db.execute("DROP INDEX org_service_review_recent")
             schema=list(db.execute("""SELECT relname,relkind FROM pg_class
                 WHERE relnamespace=current_schema()::regnamespace ORDER BY relname"""))
         with trace_statements() as statements:
@@ -189,6 +223,12 @@ class ServiceReviewHistory(TestCase):
             self.assertEqual(list(db.execute("""SELECT relname,relkind FROM pg_class
                 WHERE relnamespace=current_schema()::regnamespace ORDER BY relname""")),schema)
             self.assertFalse(index_exists(db,"org_service_due"))
+            self.assertFalse(index_exists(db,"org_service_review_recent"))
+        from tests.native_pg_fixture import reopen_workspace
+        cold=reopen_workspace(self,w.workspace)
+        with store.database(cold) as db:
+            self.assertTrue(index_exists(db,"org_service_review_recent"))
+            self.assertEqual(org_service_receipts.reviews(db),expected)
         self.assertEqual(f.transport.call_count,3)
 
     def test_current_owner_reviews_skip_settled_history(self):

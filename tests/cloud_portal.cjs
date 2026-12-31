@@ -71217,3 +71217,44 @@ test("Workspace first startup · one native live status root "+width+" "+mode,as
  assert.ok(reads.includes("snapshot"));console.log("GLOBAL_FIRST_STATUS_AX",JSON.stringify({width,mode,samples}));
  assert.ok(samples.every(s=>s.roles.length===1&&s.roles[0]===s.root),JSON.stringify(samples));
 });
+
+// The current read-only Profile is already one polite live region. Check
+// the actual mounted DOM and native AX topology, not synthesized speech.
+for(const width of [320,1180])test("Profile passive initial review status has exactly one live root at "+width,async t=>{
+ const {p,user,handlers,start,reads,posts}=await chatDesk(t,width);user.standing=true;
+ const held=Promise.withResolvers(),entered=Promise.withResolvers(),quiet=Promise.withResolvers(),quietEntered=Promise.withResolvers();
+ const accepted={member:"eng",as_of:now,joined_at:now-3600,reputation:0,
+   work:{approved:0,changes:0,awaiting:1,latest:null,contributions:0,checked:0,used:0,contested:0,adopters:0}};
+ t.after(()=>{held.resolve(accepted);quiet.resolve(accepted);});
+ let n=0;
+ handlers["member-standing"]=member=>{
+   assert.equal(member,"eng");
+   if(++n===1){entered.resolve();return held.promise;}
+   quietEntered.resolve();return quiet.promise;
+ };
+ await start();await p.click("#rail-dms [data-thread='dm:eng']");
+ await p.locator("#profile-toggle").press("Enter");await entered.promise;
+ const panel=p.locator("#profile-standing"),selector="#profile-standing[aria-live],#profile-standing [role=status],#profile-standing [aria-live]";
+ await panel.getByText("Checking…",{exact:true}).waitFor();
+ const first=await exactPassiveLiveRoots(p,selector);
+ await p.clock.fastForward(2300);await panel.getByText("Still checking…",{exact:true}).waitFor();
+ const slow=await exactPassiveLiveRoots(p,selector);
+ held.resolve(accepted);
+ const row=panel.getByText("1 awaiting review",{exact:true});
+ await row.waitFor();const original=await row.elementHandle();
+ const settled=await exactPassiveLiveRoots(p,selector);
+ await p.clock.fastForward(13000);await quietEntered.promise;
+ const pendingQuiet=await exactPassiveLiveRoots(p,selector);
+ assert.ok(await original.evaluate(el=>el.isConnected));
+ assert.doesNotMatch(await panel.innerText(),/Checking|Still checking/);
+ quiet.resolve(accepted);await p.clock.fastForward(1500);
+ assert.ok(await original.evaluate(el=>el.isConnected));
+ assert.equal(reads.filter(op=>op==="member-standing").length,n);
+ assert.equal(n,2);assert.deepEqual(posts,[]);
+ console.log("PROFILE_PASSIVE_LIVE_ROOTS",JSON.stringify({width,first,slow,settled,pendingQuiet}));
+ for(const [roots,text] of [[first,"Checking…"],[slow,"Still checking…"],[settled,"1 awaiting review"],[pendingQuiet,"1 awaiting review"]]){
+   assert.equal(roots.length,1,JSON.stringify({width,text,roots}));
+   assert.match(roots[0].text,new RegExp(text));
+   if(p.context().browser().browserType().name()==="chromium")assert.equal(roots[0].native.live,"polite");
+ }
+});

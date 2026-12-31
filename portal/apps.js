@@ -1970,7 +1970,11 @@ export function createApps(host){
     }
     const ready=list(v,token,{name:"Find in Studio",filters,read,item,empty:v.author?"No published references found.":"No apps available here."});
     if(v.searchOnOpen&&live(token)){
-      delete v.searchOnOpen;main.querySelector(".ap-search input")?.focus({preventScroll:true});
+      delete v.searchOnOpen;
+      const input=main.querySelector(".ap-search input");
+      input?.focus({preventScroll:true});
+      if(input&&document.activeElement===input&&!elementPlacement(input)?.full)
+        revealInPane(input,body);
     }
     return ready;
   }

@@ -418,7 +418,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(hide)return;
     open=view;
     if(!checkPreview())return;
-    const {id,event,slot,preview,frame,controller,toggle,note,alt}=view;
+    const {id,event,slot,preview,frame,controller,toggle,note,alt,label}=view;
     const restore=rememberPosition(view.feed);
     note.textContent="";toggle.setAttribute("aria-expanded","true");
     showProgress(frame,"Loading preview…","Still loading preview…");frame.hidden=false;restore();
@@ -437,7 +437,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(gone)retirePreview(view);
       else{
         closePreview("Couldn’t load this preview.");
-        toggle.replaceChildren(node("span","","Try again"));toggle.ariaLabel="Try again · "+alt;
+        toggle.replaceChildren(node("span","","Try again"));toggle.ariaLabel="Try again · "+label;
         view.reader?.show();
       }
     }
@@ -451,13 +451,15 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const video=mime.startsWith("video/");
       const alt=(video?"Video still":"Image preview")+(files.length>1?" "+(i+1)+" of "+files.length:"");
       const caption=files.length>1?(video?"Video still ":"Image ")+(i+1):alt;
+      // Keep the visible control name and exact current message identity.
+      const label=caption+(files.length>1?" of "+files.length:"")+" · Message #"+item.id;
       let reader;
       const toggle=button("ph-preview",caption,()=>{
         if(document.activeElement===document.body||document.activeElement===feed)toggle.focus({preventScroll:true});
         reader?.reset();
-        toggle.replaceChildren(...idle);toggle.ariaLabel=alt;
+        toggle.replaceChildren(...idle);toggle.ariaLabel=label;
         showPreview({panel,feed,id:panel.id,revision:panel.room.revision,event:item.id,slot,preview,mime,
-          box,frame,note,alt,toggle,metadata,reader,controller:new AbortController()});
+          box,frame,note,alt,label,toggle,metadata,reader,controller:new AbortController()});
       },video?"still":"picture");
       const idle=[...toggle.childNodes];
       // A revised reply count can replace the message row without changing
@@ -468,7 +470,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         previewReaders.set(toggle,reader);
         if(open?.toggle===toggle)open.reader=reader;
       };
-      toggle.setAttribute("aria-label",alt);toggle.setAttribute("aria-expanded","false");strip.append(toggle);
+      toggle.setAttribute("aria-label",label);toggle.setAttribute("aria-expanded","false");strip.append(toggle);
     });
     box.append(strip,frame,note);return box;
   }

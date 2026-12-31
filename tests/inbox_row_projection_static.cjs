@@ -9,7 +9,12 @@ async function fixture(){
  let made=0,buttons=0;const visits=[];
  class El{
   constructor(tag,cls="",value=""){this.tagName=tag;this.className=cls;this.own=value;this.children=[];this.dataset={};this.parent=null;this.style={};this.scrollTop=0;}
-  append(...nodes){for(const n of nodes){n.parent=this;this.children.push(n);}}
+  append(...nodes){
+   for(const value of nodes){
+    const n=typeof value==="string"?new El("#text","",value):value;
+    n.parent=this;this.children.push(n);
+   }
+  }
   remove(){if(this.parent){this.parent.children.splice(this.parent.children.indexOf(this),1);this.parent=null;}}
   replaceWith(n){const p=this.parent,i=p.children.indexOf(this);p.children[i]=n;n.parent=p;this.parent=null;}
   get lastElementChild(){return this.children.at(-1);}
@@ -60,6 +65,7 @@ test("Changed exact labels, head, decision identities and order retire native ro
  assert.notEqual(f.list.children[0],first);assert.equal(f.list.children[0].dataset.decisionIdentity,JSON.stringify([77,"agent-0"]));
  first=f.list.children[0];rows[1]={thread:"decision:2",id:76,kind:"decision",sender:"agent-0",title:"Fictional question",count:1};f.draw(rows);
  assert.notEqual(f.list.children[0],first);assert.match(f.list.children[0].textContent,/Decision #1/);assert.match(f.list.children[1].textContent,/Decision #2/);
+ assert.equal(f.list.children[0].children[0].children[1].textContent,"Decision needed · Fictional question · Decision #1");
  first=f.list.children[0];f.draw([{...rows[1],id:78},rows[0],rows[2]]);assert.notEqual(f.list.children[1],first);assert.equal(f.list.children[0].dataset.thread,"decision:2");
  f.draw([]);assert.match(f.list.children[0].textContent,/caught up/);
 });

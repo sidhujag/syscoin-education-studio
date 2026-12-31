@@ -148,8 +148,12 @@ function details(args,tool){
   for(const [key,value] of Object.entries(args)){
     const label=tool.inputSchema.properties?.[key]?.title;
     const title=typeof label==="string"&&label.trim()&&label!==key?label:null;
-    const term=node("dt","",title||key);
-    if(title)term.append(node("code","",key));
+    // JSON schema keys need not be readable names. The host approval must
+    // identify the exact argument even when the authored title collides.
+    const exact=/^[A-Za-z0-9_-]+$/.test(key)?key:
+      JSON.stringify(key).replace(/[^\x20-\x7e]/gu,c=>"\\u{"+c.codePointAt(0).toString(16)+"}");
+    const term=node("dt","",title||exact);
+    if(title){const mark=node("code","",exact);mark.dir="ltr";term.append(mark);}
     fields.append(term,node("dd","",JSON.stringify(value,null,2)));
   }
   return fields.childElementCount?fields:hint("No input fields.");

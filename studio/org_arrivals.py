@@ -31,12 +31,6 @@ LATEST_MEMBERS = """FROM (SELECT DISTINCT member FROM unnest(%s::text[]) k(membe
 STATUS_COUNTED = "(submitted>0 OR state IN ('declined','submitted'))"
 
 
-def install_status_index(db):
-    if db.relation_kinds("org_arrival_status_counts").get("org_arrival_status_counts")!="i":
-        db.execute(f"""CREATE INDEX IF NOT EXISTS org_arrival_status_counts
-            ON org_arrivals(batch) INCLUDE(submitted,state) WHERE {STATUS_COUNTED}""")
-
-
 def index_placements(db):
     if db.table_exists("org_arrivals"):
         db.execute("""CREATE INDEX IF NOT EXISTS org_arrival_placed_member
@@ -62,7 +56,8 @@ def install(db):
     db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS org_arrival_active
         ON org_arrivals(identity) WHERE identity!='' AND state IN ('submitted','placed')""")
     index_placements(db)
-    install_status_index(db)
+    db.execute(f"""CREATE INDEX org_arrival_status_counts
+        ON org_arrivals(batch) INCLUDE(submitted,state) WHERE {STATUS_COUNTED}""")
     # Current recruitment capacity needs only submitted and unexpired invited
     # applications. Keep terminal history out of this writer-installed index.
     db.execute("""CREATE INDEX IF NOT EXISTS org_arrival_pending ON org_arrivals(batch,state,expires)

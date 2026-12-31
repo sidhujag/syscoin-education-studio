@@ -174,7 +174,7 @@ class Service:
                     version=ctl["version"],goal=ctl["goal"],staffing=bool(ctl["staffing"]),
                     shared_work=shared_work,independent=True,founder_pending=founder_pending)
 
-    def owner_action(self, op, data, member, *, session_end=None, session_scope=None, authorize=None):
+    def owner_action(self, op, data, member, *, session_end=None, session_scope=None, authorize=None, authorize_commit=None):
         if op=="thread_files":
             from . import cloud_thread_files
             before=organization._cursor(data,"before") or 0
@@ -261,7 +261,7 @@ class Service:
         if op in ("resources","resource"):
             from . import cloud_resources
             return response(cloud_resources.read(self) if op=="resources" else
-                            cloud_resources.edit(self,data,authorize=authorize))
+                            cloud_resources.edit(self,data,authorize=authorize,authorize_commit=authorize_commit))
         if op == "messages":
             if not org_chat.ID.fullmatch(member):
                 return error(400, "Choose one member.")
@@ -431,12 +431,15 @@ class Service:
                 return error(428, "Confirm your Google sign-in to change channel access.")
             from . import org_people
             try:
-                with org_store.database(self.swarm.db_path, write=True) as db:
-                    if auth.validate(session,fresh=True)!=user:
-                        raise cloud_identity.Denied()
-                    result = org_people.change(db,int(time.time()),data,owner=user.email)
-                    # A logout or expired freshness cannot commit new access.
-                    if auth.validate(session,fresh=True)!=user:
+                with controls(self.pool) if isinstance(self.swarm.db_path,Workspace) else nullcontext() as pg:
+                    with org_store.database(self.swarm.db_path, write=True) as db:
+                        if auth.validate(session,fresh=True)!=user:
+                            raise cloud_identity.Denied()
+                        result = org_people.change(db,int(time.time()),data,owner=user.email)
+                        # A logout or expired freshness cannot commit new access.
+                        if auth.validate(session,fresh=True)!=user:
+                            raise cloud_identity.Denied()
+                    if pg is not None and not auth.confirm_owner_commit(session,user,pg):
                         raise cloud_identity.Denied()
             except cloud_identity.Denied:
                 return error(428, "Confirm your Google sign-in to change channel access.")
@@ -531,7 +534,9 @@ class Service:
             try:
                 if not authorize():
                     raise PermissionError()
-                return response(handler.change(self, data, authorize=authorize))
+                commit = (lambda pg: auth.confirm_owner_commit(session,user,pg,fresh=fresh)) if isinstance(
+                    self.swarm.db_path, Workspace) else None
+                return response(handler.change(self, data, authorize=authorize,authorize_commit=commit))
             except PermissionError:
                 return error(428, "Confirm with Google and review the current selection.")
         if op in ("member-inspection","member-standing"):
@@ -598,7 +603,9 @@ class Service:
             try:
                 if not authorize():
                     raise PermissionError()
-                return self.owner_action(op,data,member,authorize=authorize)
+                commit = (lambda pg: auth.confirm_owner_commit(session,user,pg)) if isinstance(
+                    self.swarm.db_path, Workspace) else None
+                return self.owner_action(op,data,member,authorize=authorize,authorize_commit=commit)
             except PermissionError:
                 return error(428, "You’re signed in. Confirm with Google for this change.")
         if op=="storyboard" and data.get("action") in ("approve","release"):

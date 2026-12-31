@@ -44,7 +44,8 @@ for(const dir of ['ltr','rtl'])for(const scale of [1,2,4])for(const panelWidth o
   assert.equal(inkHeight(actual.ink),inkHeight(ref.ink),'native marker height matches the full reference');
   assert.ok(actual.min>=actual.left&&actual.max<actual.right,'marker lies inside reader clip');
   await list.evaluate(e=>e.style.removeProperty('padding-inline-start'));
-  const state=await p.evaluate(()=>({values:[...document.querySelectorAll('#ordered li')].map(e=>e.textContent),overflow:[...document.querySelectorAll('#panel,#reader,#result,#ordered')].map(e=>e.scrollWidth-e.clientWidth),controls:['#bullets','#records'].map(s=>{const c=getComputedStyle(document.querySelector(s));return [c.paddingLeft,c.paddingRight];})}));
+  const state=await p.evaluate(()=>({values:[...document.querySelectorAll('#ordered li')].map(e=>e.textContent),overflow:[...document.querySelectorAll('#panel,#reader,#result,#ordered')].map(e=>e.scrollWidth-e.clientWidth),bulletFont:parseFloat(getComputedStyle(document.querySelector('#bullets')).fontSize),controls:['#bullets','#records'].map(s=>{const c=getComputedStyle(document.querySelector(s));return [c.paddingLeft,c.paddingRight];})}));
   assert.deepEqual(state.values,values);assert.ok(state.overflow.every(n=>n<=1));
-  assert.deepEqual(state.controls,[['16px','0px'],['0px','0px']],'unordered and record spacing unchanged');assert.deepEqual(requests,[]);
+  const gutter=Math.max(16,state.bulletFont)+'px';
+  assert.deepEqual(state.controls,[dir==='rtl'?['0px',gutter]:[gutter,'0px'],['0px','0px']],'unordered marker gutter follows logical start and record spacing is unchanged');assert.deepEqual(requests,[]);
 });

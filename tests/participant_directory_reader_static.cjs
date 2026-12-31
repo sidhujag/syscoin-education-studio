@@ -7,7 +7,8 @@ function extract(src,name){const m=new RegExp("^function "+name+"\\(","m").exec(
 assert.match(source,/readerBounds as visibleBounds,fullyInReader as fullyVisible/);
 const visibility=["readerBounds","fullyInReader"].map(n=>extract(ui.replaceAll("export function","function"),n)).join("\n")+"\nconst visibleBounds=readerBounds,fullyVisible=fullyInReader;\n";
 const presentation=visibility+["restoreRowFocus","replaceDirectory",...(source.includes("function watchDirectoryReader(")?["watchDirectoryReader"]:[])].map(n=>extract(source,n)).join("\n");
-const reader=ui.slice(ui.indexOf("export function watchReaderScroll("),ui.indexOf("// A surviving focused control")).replace("export function","function");
+const reader=extract(ui.replace("export function watchReaderScroll(","function watchReaderScroll("),"watchReaderScroll");
+assert.ok(reader.startsWith("function watchReaderScroll(")&&!reader.includes("\nexport "));
 const code=reader+presentation+`
 // Opening Workspace hides the main pane in the compact layout.
 document.querySelector(".ph-main").hidden=matchMedia("(max-width: 750px)").matches;

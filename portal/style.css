@@ -331,11 +331,16 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #email-joining{margin-block:18px}
 #email-joining label{margin-block:10px 5px}
 #email-invite,.invite-entry{max-width:42rem}
+#invite-selected-role{overflow-wrap:anywhere}
 #email-invite :is(input,button){scroll-margin-block:8px}
 #invite-message-hint,#compute-key-hint:not(:empty){display:block;margin:5px 0 12px}
 #invite-message[aria-invalid="true"]+#invite-message-hint,#compute-key-hint{color:#eccb85}
 .invite-entry{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.invite-entry select{flex:1 1 16rem}
+/* Keep native option ink inside its sized control; the complete role is below. */
+.invite-entry .invite-choice{flex:1 1 16rem;overflow:clip;min-width:0}
+.invite-entry select{display:block;max-width:100%}
+.invite-entry select:focus-visible{outline-offset:-3px}
+.invite-entry button{max-width:100%}
 #email-invitations:not(:empty){margin-top:18px;max-height:24rem;overflow:auto}
 #email-invitations article{padding-block:12px;border-top:1px solid var(--hair);display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 #email-invitations article>div:first-child{flex:1 1 20rem}
@@ -403,6 +408,9 @@ article p{white-space:pre-wrap;color:var(--fg)}
 /* Keep brand words intact at enlarged type, borrowing at most the existing
    22px panel padding only when the brand font grows beyond 40px. */
 .gate .brand{flex-wrap:wrap;margin-inline:clamp(-22px,calc(40px - 1em),0px)}
+@media(max-width:260px){
+  .gate .brand{margin-inline:clamp(-22px,calc(80px - 2em),0px)}
+}
 #google{margin:30px auto 8px;min-height:44px}
 #feedback{font-size:14px;color:var(--muted)}
 #retry{margin-top:12px}
@@ -1406,8 +1414,11 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .shelf-list .preview:not(.photo-preview,.audio-file):has(>.media-retry,>small>[role=status])>img{grid-area:1/1;height:auto}
 .shelf-list .preview:not(.photo-preview)>:is(.media-retry,small:has(>[role=status])){grid-area:1/1;min-width:0;max-width:100%}
 .shelf-list .preview:not(.photo-preview) span:is(.media-retry,[role=status]){position:static;display:block;line-height:normal;max-width:100%;overflow-wrap:anywhere}
-.shelf-list .audio-file:has(>.media-retry,>small>[role=status]){aspect-ratio:auto;grid-template-columns:minmax(0,1fr)}
-.shelf-list .audio-file:has(>.media-retry,>small>[role=status])::before{content:"";grid-area:1/1;width:100%;aspect-ratio:1;pointer-events:none}
+/* Audio has no image to supply a square minimum. Keep that minimum
+   while letting the normal Play label or recovery text grow naturally. */
+.shelf-list .audio-file{aspect-ratio:auto;grid-template-columns:minmax(0,1fr)}
+.shelf-list .audio-file::before{content:"";grid-area:1/1;width:100%;aspect-ratio:1;pointer-events:none}
+.shelf-list .audio-file>span{grid-area:1/1;min-width:0;max-width:100%;overflow-wrap:anywhere}
 .shelf-list .audio-file{padding:4px}
 .shelf-list .audio-file span{font-size:13px;color:var(--mint);background:none;padding:2px}
 .shelf-entry:has(video,audio){grid-column:1/-1}

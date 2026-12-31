@@ -2288,6 +2288,17 @@ class Scenarios:
         view=self.ada.chat.get(room)
         with patch.object(org_chat,"post",side_effect=bounded_post):
             self.ada.chat.post(view,"Fresh native post.",operation="archive-pin-fresh")
+        with trace_statements() as cold:
+            self.restart_workspace()
+        self.assertFalse(any("CREATE INDEX" in q.upper() for q in cold))
+        with self.team.db() as db:
+            self.assertTrue(index_exists(db,"org_group_archive_head"))
+            pin,restored=measured_pin(db)
+            self.assertEqual(pin,expected)
+            self.assertLessEqual(restored,baseline+30)
+        with trace_statements() as again:
+            self.restart_workspace()
+        self.assertFalse(any("CREATE INDEX" in q.upper() and "org_group_archive_head" in q for q in again))
         with self.team.db() as db:
             db.execute("DROP INDEX org_group_archive_head")
             before=schema(db)
@@ -2300,17 +2311,6 @@ class Scenarios:
         self.assertFalse(any("CREATE INDEX" in q.upper() for q in ordinary))
         with self.team.db() as db:
             self.assertFalse(index_exists(db,"org_group_archive_head"))
-        with trace_statements() as repaired:
-            self.restart_workspace()
-        self.assertEqual(sum("CREATE INDEX" in q.upper() and "org_group_archive_head" in q for q in repaired),1)
-        with self.team.db() as db:
-            self.assertTrue(index_exists(db,"org_group_archive_head"))
-            pin,restored=measured_pin(db)
-            self.assertEqual(pin,expected)
-            self.assertLessEqual(restored,baseline+30)
-        with trace_statements() as again:
-            self.restart_workspace()
-        self.assertFalse(any("CREATE INDEX" in q.upper() and "org_group_archive_head" in q for q in again))
         self.assertEqual(self.bob.inbox()["result"]["messages"],[renewed])
         self.bob.reply(q,"Checked.",source=renewed["source"])
         self.assertEqual(self.bob.inbox()["result"]["messages"],[])

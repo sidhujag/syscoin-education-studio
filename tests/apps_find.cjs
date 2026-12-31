@@ -3098,3 +3098,86 @@ for(const width of [320,1180])test("Find public reference exact collision-only l
  assert.notEqual(a.ax,b.ax);assert.equal(c.marker,null);
  assert.ok(calls.every(c=>["catalog","discover"].includes(c.action)));
 });
+
+for(const width of [320,1180])test("Find public references distinguish identical clipped preview "+width,async t=>{
+ const {p,panel,directory,find,state,calls}=await mount(t,width,760);
+ const sample=state.rows.find(r=>r.kind==="method");
+ const summary="Fictional shared observation and follow-up notes. ".repeat(9);
+ const title=("Fictional current source identity and careful review context. ".repeat(4)).slice(0,224);
+ const variants=[
+   ["Same summary target",summary+"Alpha"],["Same summary target",summary+"Beta"],
+   [title+"Alpha","Same source notes"],[title+"Beta","Same source notes"],
+   ["Same short title","Unique East"],["Same short title","Unique West"]
+ ];
+ const refs=variants.map(([title,description],i)=>({...sample,id:"method:"+(81+i),reference:"method:"+(81+i),
+   title,description,status:"reference",byline:"Sam Ray"}));
+ state.rows.splice(0,state.rows.length,...refs);
+ await directory();await panel.getByLabel("Filter results").selectOption({label:"Knowledge"});await find("release");
+ const rows=panel.locator(".ap-row");await rows.nth(5).waitFor();
+ const observed=[];
+ for(let i=0;i<refs.length;i++){
+   const row=rows.nth(i),field=row.locator(i<2?".ap-copy small":".ap-copy strong").first();
+   await row.scrollIntoViewIfNeeded();await field.scrollIntoViewIfNeeded();
+   const metric=await field.evaluate(el=>{
+     const t=el.firstChild,r=document.createRange(),box=el.getBoundingClientRect();
+     r.setStart(t,t.length-4);r.setEnd(t,t.length);
+     const tail=[...r.getClientRects()].map(q=>({top:q.top,bottom:q.bottom,
+       hit:q.width>0&&q.height>0&&q.top>=box.top&&q.bottom<=box.bottom&&el.contains(document.elementFromPoint(q.x+q.width/2,q.y+q.height/2))}));
+     return {clip:el.scrollHeight>el.clientHeight+1,tail,text:el.textContent};
+   });
+   // Actual rendered title/summary crops prove the otherwise hidden tail
+   // is absent from both visually identical previews.
+   const pixels=await field.screenshot({animations:"disabled"});
+   const marker=await row.locator(".ap-find-reference").allTextContents();
+   const markerHit=marker.length&&await row.locator(".ap-find-reference").evaluate(e=>{
+     const n=e.firstChild,r=document.createRange(),hits=[];
+     for(let i=0;i<n.length;i++){if(/\s/.test(n.data[i]))continue;r.setStart(n,i);r.setEnd(n,i+1);
+       for(const q of r.getClientRects())if(q.width&&q.height)hits.push(e.contains(document.elementFromPoint(q.x+q.width/2,q.y+q.height/2)));}
+     return hits.length>0&&hits.every(Boolean);
+   });
+   const ax=(await row.ariaSnapshot()).split("\n")[0];
+   observed.push({metric,pixels,marker,markerHit,ax,exact:await row.getAttribute("data-return-key")});
+ }
+ console.log("FIND_CLIPPED_REFERENCE",JSON.stringify({width,observed:observed.map(({pixels,...v})=>v)}));
+ assert.ok(observed.slice(0,4).every(x=>x.metric.clip&&!x.metric.tail.some(r=>r.hit)));
+ // Before a marker exists, identical native crops prove the ambiguity.
+ // Adding a marker changes fractional row offsets, not authored captions.
+ if(!observed[0].marker.length&&!observed[1].marker.length)
+   assert.deepEqual(observed[0].pixels,observed[1].pixels,"same painted summary");
+ if(!observed[2].marker.length&&!observed[3].marker.length)
+   assert.deepEqual(observed[2].pixels,observed[3].pixels,"same painted title");
+ assert.deepEqual(observed.map(x=>JSON.parse(x.exact)),refs.map(x=>[x.kind,x.id]));
+ assert.deepEqual(observed.map(x=>x.marker),refs.map((x,i)=>i<4?["Reference "+x.id]:[]));
+ assert.ok(observed.slice(0,4).every(x=>x.markerHit&&x.ax.includes(x.marker[0])));
+ assert.ok(calls.every(c=>["catalog","discover"].includes(c.action)));
+});
+
+test("Find public references update clipped identity on resize and enlarged type",async t=>{
+ const {p,panel,directory,find,state,calls}=await mount(t,1180,760);
+ const sample=state.rows.find(r=>r.kind==="method"),summary="Shared local review notes and verified observations. ".repeat(3);
+ const refs=[["Same title",summary+"Alpha"],["Same title",summary+"Beta"],
+   ["Same short title","Unique East"],["Same short title","Unique West"]].map(([title,description],i)=>({...sample,
+     id:"method:"+(91+i),reference:"method:"+(91+i),title,description,status:"reference",byline:"Sam Ray"}));
+ state.rows.splice(0,state.rows.length,...refs);
+ await directory();await panel.getByLabel("Filter results").selectOption({label:"Knowledge"});await find("release");
+ const rows=panel.locator(".ap-row"),markers=panel.locator(".ap-find-reference");await rows.nth(3).waitFor();
+ const clipped=()=>rows.evaluateAll(els=>els.map(row=>{const el=row.querySelector(".ap-copy small");return el.scrollHeight>el.clientHeight+1;}));
+ const expectMarks=async()=>{await p.waitForFunction(()=>document.querySelectorAll(".ap-find-reference").length===2);
+   assert.deepEqual(await markers.allTextContents(),["Reference method:91","Reference method:92"]);};
+ const search=panel.getByRole("searchbox");await search.focus();
+ const original=await rows.nth(0).elementHandle();
+ assert.deepEqual(await clipped(),[false,false,false,false]);assert.equal(await markers.count(),0);
+ await p.setViewportSize({width:320,height:760});
+ await p.waitForFunction(()=>[...document.querySelectorAll(".ap-row .ap-copy small")].slice(0,2).every(el=>el.scrollHeight>el.clientHeight+1));
+ await expectMarks();
+ await p.setViewportSize({width:1180,height:760});
+ await p.waitForFunction(()=>document.querySelectorAll(".ap-find-reference").length===0);
+ assert.deepEqual(await clipped(),[false,false,false,false]);
+ await rows.evaluateAll(els=>els.forEach(row=>{const el=row.querySelector(".ap-copy small");el.style.fontSize="32px";}));
+ await p.waitForFunction(()=>[...document.querySelectorAll(".ap-row .ap-copy small")].slice(0,2).every(el=>el.scrollHeight>el.clientHeight+1));
+ await expectMarks();
+ assert.deepEqual(await clipped(),[true,true,false,false]);
+ assert.ok(await original.evaluate(el=>el.isConnected));
+ assert.ok(await search.evaluate(el=>el===document.activeElement));
+ assert.ok(calls.every(c=>["catalog","discover"].includes(c.action)));
+});

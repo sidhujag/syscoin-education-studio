@@ -347,14 +347,18 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
       if(reveal&&!elementPlacement(next)?.full)next.scrollIntoView({block:"nearest"});
     }
   }
+  function markShortcut(button,current){
+    button.classList.toggle("current",current);
+    if(current)button.setAttribute("aria-current","true");else button.removeAttribute("aria-current");
+  }
   function highlight(){
     for(const b of rail.querySelectorAll("[data-thread]")){
       if(thread()===b.dataset.thread)b.setAttribute("aria-current","true");
       else b.removeAttribute("aria-current");
     }
     const board=$("rail-board").hasChildNodes();
-    $("rail-tasks").classList.toggle("current",!thread()&&board);
-    inbox.classList.toggle("current",!thread()&&!board&&!phone.matches);
+    markShortcut($("rail-tasks"),!thread()&&board);
+    markShortcut(inbox,!thread()&&!board&&!phone.matches);
   }
   const searchStatus=$("rail-search-status");
   // Remote room results and local people have independent completeness.
@@ -557,8 +561,8 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     if(thread())tools.tasks();
     else{
       text("rail-board-title","Tasks");
-      inbox.classList.remove("current");
-      $("rail-tasks").classList.add("current");tools.board(true);
+      markShortcut(inbox,false);
+      markShortcut($("rail-tasks"),true);tools.board(true);
     }
   };
   exit.onclick=()=>thread()?toggleList(false):close();

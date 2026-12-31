@@ -28440,24 +28440,21 @@ test("Meet video · viewers cannot open or load an agent’s settings",async t=>
   assert.deepEqual(posts,[]);
 });
 
-async function focusedRemoval(t,retired=true){
+async function focusedRemoval(t){
   const scope=await resourcesPage(t,{width:320}),{p,inventory}=scope;
   Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now});
-  if(retired)inventory.providers.agentmail={configured:true,retired:true,revision:2,hint:""};
-  const slot=retired?"botsinbox":"clore";
-  inventory.providers[slot]={configured:true,retired,revision:7,hint:""};
+  const slot="clore";
+  inventory.providers[slot]={configured:true,revision:7,hint:""};
   await p.locator("#resource-refresh").press("Enter");await p.waitForSelector("#resource-refresh:enabled");
-  const rows=p.locator("#retired-mail-items button");
-  if(retired){await p.locator("#retired-mail summary").press("Enter");await rows.first().focus();}
-  else{await p.selectOption("#provider","clore");await p.focus("#compute-show");}
+  await p.selectOption("#provider",slot);await p.focus("#compute-show");
   await nextAction(p);
-  const target=retired?rows.nth(1):p.locator("#compute-remove"),old=await target.elementHandle();
+  const target=p.locator("#compute-remove"),old=await target.elementHandle();
   assert.ok(await old.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
   return {...scope,slot,target,old};
 }
 
 for(const mode of ["removed","conflict","newer focus","confirm again"])
-test("Resources · retired removal survives Settings and respects "+mode,async t=>{
+test("Resources · provider removal survives Settings and respects "+mode,async t=>{
   const {p,config,inventory,reads,posts,handlers,old,slot}=await focusedRemoval(t);
   const before=reads.filter(op=>op==="resources").length;
   config.worker_online=false;await p.clock.fastForward(5200);await p.waitForSelector("#worker-warning:not([hidden])");
@@ -28470,7 +28467,7 @@ test("Resources · retired removal survives Settings and respects "+mode,async t
     started.resolve();await release.promise;
     if(mode==="confirm again")return {status:428,error:"Confirm again"};
     if(mode==="conflict")return {status:409,error:"New revision"};
-    delete inventory.providers[slot];return inventory;
+    inventory.providers[slot]={configured:false,revision:8,hint:""};return inventory;
   };
   p.on("dialog",d=>{dialogs.push(d.message());return d.accept();});
   await p.keyboard.down("Enter");await within(started.promise,"Expected an explicit removal");
@@ -28481,16 +28478,16 @@ test("Resources · retired removal survives Settings and respects "+mode,async t
   await p.keyboard.down("Enter");await p.keyboard.up("Enter");
   const next=mode==="newer focus"?"#prefs":mode==="confirm again"?"#resources > summary":"#resource-refresh";
   assert.ok(await p.locator(next).evaluate(el=>el===document.activeElement));
-  if(mode==="conflict")assert.match(await p.textContent("#resource-status"),/No confirmation/);
-  if(mode==="removed")assert.equal(await p.textContent("#resource-status"),"Retired permission removed.");
-  assert.deepEqual(dialogs,["Remove the retired saved key for "+slot+"?"]);
+  if(mode==="conflict")assert.match(await p.textContent("#resource-status"),/New revision/);
+  if(mode==="removed")assert.equal(await p.textContent("#resource-status"),"Key removed.");
+  assert.deepEqual(dialogs,["Remove the saved key for Clore?"]);
   assert.deepEqual(posts,[{op:"resource",body:{action:"remove",slot,revision:7}}]);
   assert.equal(reads.filter(op=>op==="resources").length,before);
 });
 
-for(const [retired,mode] of [[true,"same"],[true,"changed"],[false,"changed"],[false,"pointer"]])
-test("Resources · a report during "+(retired?"retired":"provider")+" removal · "+mode,async t=>{
-  const {p,handlers,inventory,slot,old,target,posts}=await focusedRemoval(t,retired);
+for(const mode of ["same","changed","pointer"])
+test("Resources · a report during provider removal · "+mode,async t=>{
+  const {p,handlers,inventory,slot,old,target,posts}=await focusedRemoval(t);
   const started=Promise.withResolvers(),release=Promise.withResolvers(),dialogs=[];
   t.after(()=>release.resolve());
   handlers.resources=async()=>{
@@ -28510,24 +28507,11 @@ test("Resources · a report during "+(retired?"retired":"provider")+" removal ·
   else if(mode!=="pointer")assert.ok(await p.isVisible("#resource-refresh:focus"));
 });
 
-test("Retired central mailbox · no new provider configuration and only exact saved cleanup",async t=>{
-  const {p,inventory,handlers,posts}=await resourcesPage(t,{width:320});
-  inventory.providers["agentmail:eng"]={configured:true,revision:4,retired:true,hint:""};
-  handlers.resource=data=>{
-    assert.deepEqual(data,{action:"remove",slot:"agentmail:eng",revision:4});
-    delete inventory.providers["agentmail:eng"];
-    return inventory;
-  };
-  await p.click("#resource-refresh");
-  await p.waitForSelector("#retired-mail");
+test("Resources · compute services stay separate from agent mail",async t=>{
+  const {p,posts}=await resourcesPage(t,{width:320});
   assert.deepEqual(await p.locator("#provider option").evaluateAll(nodes=>nodes.map(n=>n.value)),["runpod","clore"]);
-  assert.equal(await p.locator("#mail-member,#inbox-file,#mail-signup").count(),0);
-  await p.click("#retired-mail summary");
-  p.once("dialog",d=>d.accept());
-  await p.getByRole("button",{name:"Remove saved key",exact:true}).click();
-  await p.waitForSelector("#resource-status:has-text('Retired permission removed.')");
-  assert.ok(await p.isHidden("#retired-mail"));
-  assert.deepEqual(posts,[{op:"resource",body:{action:"remove",slot:"agentmail:eng",revision:4}}]);
+  assert.equal(await p.locator("#mail-member,#inbox-file,#mail-signup,#retired-mail").count(),0);
+  assert.deepEqual(posts,[]);
 });
 
 // Mirror the owner's presentation fields without rewriting the source text.

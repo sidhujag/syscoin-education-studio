@@ -171,3 +171,89 @@ for(const width of [320,1180])test("Learning reuses cost rows while neighboring 
   assert.equal(await p.evaluate(()=>oldReport.isConnected),false);
   assert.match(await cost.textContent(),/\$0\.223456/);
 });
+
+// Fictional read-only objective and invoice-reference presentation; never
+// submit an editor. Count actual native report element construction.
+async function objectiveFixture(p,count){
+  await p.evaluate(count=>{
+    board.objectives=Array.from({length:count},(_,i)=>({objective:"fictional-objective-"+i,current:i===0,
+      attempts:i+1,failed:0,pending:0,charges:1,reported_micros:100000+i,unknown:0,held_micros:0,
+      outcomes:1,per_outcome_micros:100000+i,inputs:10,outputs:20,seconds:0,missing_usage:0,kinds:{studies:1,ordinary:2}}));
+    board.confirmed_usage=Array.from({length:20},(_,i)=>({usage_ref:"fictional-ref-"+i,cost_micros:100000,
+      member:"fiction-"+i,started:1700000000+i,objective:"fictional-objective-"+i}));
+    board.unpriced=[];board.unpriced_studies=[];
+    window.reportCreates=0;
+    const native=document.createElement;
+    document.createElement=function(tag,...args){
+      if(["details","summary","dl","dt","dd"].includes(tag))reportCreates++;
+      return native.call(this,tag,...args);
+    };
+  },count);
+}
+async function keepObjective(row){
+  return row.evaluate(e=>{
+    window.oldObjective=e;e.open=true;
+    const first=e.querySelector(":scope > details");first.open=true;
+    const summary=first.querySelector("summary");summary.focus({preventScroll:true});window.objectiveFocus=summary;
+    getSelection().selectAllChildren(first.querySelector("dd"));
+    return {markup:e.innerHTML,created:reportCreates,details:detailCreates,selected:getSelection().toString()};
+  });
+}
+const currentObjective=row=>row.evaluate(e=>({same:e===oldObjective&&e.isConnected,oldConnected:oldObjective.isConnected,
+  markup:e.innerHTML,text:e.textContent,created:reportCreates,details:detailCreates,
+  selected:getSelection().toString(),focus:document.activeElement===objectiveFocus,reads}));
+for(const count of [20,100,300])test("Unchanged objective report avoids detached rendering for "+count+" objectives",async t=>{
+  const {p,scope,update}=await fixture(t,20,1180);
+  await objectiveFixture(p,count);await update();
+  const row=scope.getByText("Cost by objective",{exact:true}).locator("xpath=../..");await row.waitFor();
+  const initial=await keepObjective(row);assert.ok(initial.selected.length);
+  assert.equal(await row.locator("details").count(),count+1);
+  const oldReads=await p.evaluate(()=>reads);
+  for(let i=0;i<3;i++)await update();
+  const actual=await currentObjective(row);
+  console.log("OBJECTIVE_NATIVE_ALLOCATIONS",JSON.stringify({count,created:actual.created-initial.created,details:actual.details-initial.details}));
+  assert.equal(actual.created,initial.created,"Unchanged fresh reads must not construct detached objective report elements");
+  assert.equal(actual.details,initial.details);
+  assert.deepEqual({same:actual.same,markup:actual.markup,selected:actual.selected,focus:actual.focus,reads:actual.reads},
+    {same:true,markup:initial.markup,selected:initial.selected,focus:true,reads:oldReads+3});
+});
+test("Objective reuse preserves reader and refreshes exact names, amounts, references and local dates",async t=>{
+  const {p,scope,refresh,update}=await fixture(t,20,320);
+  await objectiveFixture(p,20);await update();
+  const row=scope.getByText("Cost by objective",{exact:true}).locator("xpath=../..");await row.waitFor();
+  await p.evaluate(()=>hold=true);await refresh.press("Enter");await p.waitForFunction(()=>typeof release==="function");
+  let before=await keepObjective(row);await p.evaluate(()=>{hold=false;release();delete window.release;});
+  await p.waitForFunction(()=>!Array.from(document.querySelectorAll("#experiments button")).find(b=>b.textContent==="Refresh").disabled);
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  let actual=await currentObjective(row);
+  assert.ok(actual.same&&actual.focus&&actual.selected===before.selected&&actual.created===before.created);
+  await update(()=>board.outcomes=[{title:"Fictional neighboring result",status:"kept",source:"owner",detail:"Changed adjacent read"}]);
+  actual=await currentObjective(row);assert.ok(actual.same&&actual.focus&&actual.selected===before.selected);
+  await update(()=>board.scope="different-fictional-scope");actual=await currentObjective(row);
+  assert.ok(actual.same&&actual.markup===before.markup&&actual.created>before.created);const scoped=actual.created;
+  await update();assert.equal((await currentObjective(row)).created,scoped);
+  const mutate=async(change,expected)=>{
+    await keepObjective(row);await update(change);const after=await currentObjective(row);
+    assert.ok(!after.same&&!after.oldConnected&&after.text.includes(expected),JSON.stringify({expected,found:after.text}));
+  };
+  await mutate(()=>{board.objectives[0].reported_micros=123456;board.objectives[0].per_outcome_micros=123456;},"$0.123456");
+  await mutate(()=>board.confirmed_usage[0].usage_ref="new-fictional-ref","usage:new-fictional-ref");
+  await mutate(()=>board.roster[0].name="Renamed example","Renamed example (fiction-0)");
+  // Chromium alone exposes live locale/timezone override through CDP.
+  // The pure projection test checks timezone invalidation independently.
+  if(browser.browserType().name()==="chromium"){
+    const cdp=await p.context().newCDPSession(p);
+    await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"UTC"});await cdp.send("Emulation.setLocaleOverride",{locale:""});
+    await update();await keepObjective(row);
+    await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"Pacific/Honolulu"});
+    await cdp.send("Emulation.setLocaleOverride",{locale:"fr-FR"});
+    assert.deepEqual(await p.evaluate(()=>{const x=Intl.DateTimeFormat().resolvedOptions();return [x.locale,x.timeZone]}),["fr-FR","Pacific/Honolulu"]);
+    const date=await p.evaluate(()=>new Date(board.confirmed_usage[0].started*1000).toLocaleString());
+    await update();actual=await currentObjective(row);assert.ok(!actual.same&&!actual.oldConnected&&actual.text.includes(date));
+  }
+  before=await keepObjective(row);await update();actual=await currentObjective(row);
+  assert.ok(actual.same&&actual.focus&&actual.selected===before.selected&&actual.created===before.created);
+  await update(()=>{board.unpriced=[{usage_ref:"fictional-unpriced",member:"fiction-0",kind:"ordinary"}]});
+  await scope.getByText("Record a missing price",{exact:true}).waitFor({state:"attached"});
+  await update(()=>board.unpriced=[]);assert.equal(await scope.getByText("Record a missing price",{exact:true}).count(),0);
+});

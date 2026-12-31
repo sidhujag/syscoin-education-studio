@@ -131,11 +131,15 @@ class NativeWorkspace(TestCase):
         with self.pool.connection() as pg:
             marker=pg.execute("SELECT format,revision FROM studio_workspace").fetchone()
             self.assertEqual(marker,(8,1))
-            for table in ("org_spoken","org_meet_parts","org_meet_names","org_meet_splits","org_voice_pending"):
+            for table in ("org_spoken","org_meet_parts","org_meet_names","org_meet_splits","org_voice_pending",
+                          "org_voice_followups","org_voice_reminders"):
                 self.assertIsNone(pg.execute("SELECT to_regclass(%s)",(table,)).fetchone()[0],table)
             self.assertFalse(pg.execute("""SELECT 1 FROM information_schema.columns
                 WHERE table_schema=current_schema() AND table_name='org_voice_tools'
                 AND column_name='seen_turn'""").fetchone())
+            routes={row[0] for row in pg.execute("""SELECT column_name FROM information_schema.columns
+                WHERE table_schema=current_schema() AND table_name='org_chat_routes'""")}
+            self.assertEqual(routes,{"event","member","room","question","answer","report"})
             fields={row[0] for row in pg.execute("""SELECT column_name FROM information_schema.columns
                 WHERE table_schema=current_schema() AND table_name='org_service_requests'""")}
             self.assertFalse(fields & {"epoch","question","report"})

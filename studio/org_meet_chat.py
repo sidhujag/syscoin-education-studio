@@ -135,7 +135,7 @@ def destination(db, actor, event, now):
                 return routed["reference"]
 
 
-def _exposure_current(db, call, reference, ids, now):
+def _exposure_current(db, call, reference, ids):
     # Actual exposed sources must still be visible to this exact visit.
     # A private media/evidence hold can arrive after generation or claim.
     if not ids:
@@ -144,19 +144,18 @@ def _exposure_current(db, call, reference, ids, now):
         JOIN org_events e ON e.id=c.message
         WHERE c.call=%s AND c.reference=%s AND c.message IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))"""
         +org_chat.replay_filter(db),(call,reference,store.compact(sorted(ids))))}
-    return (visible==set(ids) and not org_chat._held(db,now,ids)
-            and not _private_media(db,*ids))
+    return visible==set(ids) and not _private_media(db,*ids)
 
 
 def restrict_reply(db, report, ids):
     """Retain actual exposed context only as an automatic-delivery boundary."""
     if not ids or not _installed(db):
         return
-    row=db.execute("""SELECT c.call,c.reference,e.created_at FROM org_meet_chat c
-        JOIN org_events e ON e.id=c.message WHERE c.message=%s AND c.sent IS NULL""",(report,)).fetchone()
+    row=db.execute("""SELECT call,reference FROM org_meet_chat
+        WHERE message=%s AND sent IS NULL""",(report,)).fetchone()
     if not row:
         return
-    if not _exposure_current(db,row["call"],row["reference"],ids,row["created_at"]):
+    if not _exposure_current(db,row["call"],row["reference"],ids):
         db.execute("DELETE FROM org_meet_chat WHERE message=%s AND sent IS NULL",(report,))
         return
     from . import org_chat_sources
@@ -165,7 +164,7 @@ def restrict_reply(db, report, ids):
                    ((report,source,int(source in amended)) for source in sorted(ids)))
 
 
-def _exposure_unchanged(db,row,message,now):
+def _exposure_unchanged(db,row,message):
     if not org_peer_access.installed(db,"org_meet_context_sources"):
         return True
     # Earlier answers can themselves have opened sources no longer in the
@@ -179,19 +178,19 @@ def _exposure_unchanged(db,row,message,now):
     from . import org_chat_sources
     ids={source for source,_ in sources}
     amended=org_chat_sources.replaced(db,ids)
-    return (_exposure_current(db,row["call"],row["reference"],ids,now)
+    return (_exposure_current(db,row["call"],row["reference"],ids)
             and all(bool(snapshot)==(source in amended) for source,snapshot in sources))
 
 
 def context_current(db,call,reference,message,now):
     """An invalidated answer is private history, not ambient live context."""
     return (not _private_media(db,message)
-            and _exposure_unchanged(db,dict(call=call,reference=reference),message,now))
+            and _exposure_unchanged(db,dict(call=call,reference=reference),message))
 
 
 def annotate(db,now,actor,items):
     """Only a correlated provider acknowledgement means the Live model received the message."""
-    selected={m["id"]:m for m in items if m.get("member_id")=="owner" and not m.get("held")}
+    selected={m["id"]:m for m in items if m.get("member_id")=="owner"}
     if not selected or not _installed(db):
         return
     # A slow heartbeat can recover before the deadline. Only terminal
@@ -258,9 +257,9 @@ def current(db,invite,message,now):
           OR e.member_id=%s)""",
         ("dm:"+invite.actor,message,invite.ticket,now,invite.actor,invite.actor)).fetchone()
     if (row and (call:=_visit(db,invite.actor,now,row["reference"]))
-            and call["id"]==row["call"] and message not in org_chat._held(db,now,[message])):
+            and call["id"]==row["call"]):
         # An answer's private sources can be recorded after the queue entry.
-        if org_chat_sources.replaced(db,[message]) or _private_media(db,message) or not _exposure_unchanged(db,row,message,now):
+        if org_chat_sources.replaced(db,[message]) or _private_media(db,message) or not _exposure_unchanged(db,row,message):
             return
         # A signed worker binds earlier sources after queuing its reply.
         # The owner can still get that answer privately. It is context for

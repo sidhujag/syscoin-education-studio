@@ -88,8 +88,8 @@ def _update_work(db,now,links,*,detail=False,limit=None):
 
 
 def update_attachments(db,now,items,*,limit=None):
-    """Chat history already masks held messages. Keep full briefs out of polling responses."""
-    pending=org_chat.update_work(db,[m["id"] for m in items if not m.get("held") and not m.get("simulated")])
+    """Keep full briefs out of polling responses."""
+    pending=org_chat.update_work(db,[m["id"] for m in items if not m.get("simulated")])
     if limit is not None:
         pending={m["id"]:pending[m["id"]] for m in items if m["id"] in pending}
     available=_update_work(db,now,pending,limit=limit)
@@ -115,10 +115,9 @@ def details(swarm,item,now=None):
     now = int(time.time()) if now is None else now
     with org_store.database(swarm.db_path) as db:
         if kind=="update":
-            if not org_chat._held(db,now,[key]):
-                work=_update_work(db,now,org_chat.update_work(db,[key]),detail=True).get(key)
-                if work:
-                    return dict(message_id=key,work=work)
+            work=_update_work(db,now,org_chat.update_work(db,[key]),detail=True).get(key)
+            if work:
+                return dict(message_id=key,work=work)
             raise org_store.Conflict("This attachment is no longer available. Refresh the conversation.")
         if kind=="decision":
             decision=next(org_decisions.owner_requests(db,now,key),None)
@@ -169,12 +168,12 @@ def owner_history(db,now,thread,before,*,apps,root=None):
     if apps:
         from . import org_app_chat
         org_app_chat.decorate(db,now,apps,"owner",items)
-    return page,items,[m["id"] for m in items if not m.get("held")]
+    return page,items,[m["id"] for m in items]
 
 
 def owner_post(item, *, direct=False):
     """Both owner history endpoints expose the same authorized amendment links."""
-    keys=("id","member_id","body","created_at","held","kind","reply","answers","media","simulated","subject",
+    keys=("id","member_id","body","created_at","kind","reply","answers","media","simulated","subject",
           "work","work_unavailable","meet_delivery","tasks","app_card","supersedes","superseded_by","superseded",
           "edit","editable","unread" if direct else "discussion")
     result={k:item[k] for k in keys if k in item}

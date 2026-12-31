@@ -20,11 +20,10 @@ def install(db):
     db.execute("""CREATE TABLE org_chat_routes(
         event BIGINT NOT NULL REFERENCES org_events(id), member TEXT NOT NULL REFERENCES org_members(id),
         room BIGINT REFERENCES org_chat_groups(id), question BIGINT REFERENCES org_events(id),
-        voice BIGINT REFERENCES org_notes(id),
         answer BIGINT REFERENCES org_events(id), report BIGINT REFERENCES org_events(id),
         PRIMARY KEY(event,member))""")
     db.execute("""CREATE INDEX org_chat_open_routes ON org_chat_routes(member,event)
-        WHERE answer IS NULL OR ((question IS NOT NULL OR voice IS NOT NULL) AND report IS NULL)""")
+        WHERE answer IS NULL OR (question IS NOT NULL AND report IS NULL)""")
     db.execute("""CREATE INDEX org_chat_children ON org_chat_routes(question)
                   WHERE report IS NULL""")
     # Task links can still be followed after the open queue settles.
@@ -34,9 +33,8 @@ def install(db):
 
 
 def _save(db, event, member, group, question):
-    db.execute("""INSERT INTO org_chat_routes(event,member,room,question,voice)
-                  VALUES(%s,%s,%s,%s,%s)""",(event,member,group,(question or {}).get("event"),
-                                         (question or {}).get("note")))
+    db.execute("""INSERT INTO org_chat_routes(event,member,room,question)
+                  VALUES(%s,%s,%s,%s)""",(event,member,group,question["event"] if question else None))
 
 
 def authorities(db, events):
@@ -256,13 +254,13 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
 def acknowledge(db,event,member):
     """Close an ordinary group invitation without a public answer or a parent report."""
     return db.execute("""UPDATE org_chat_routes SET answer=event WHERE event=%s AND member=%s
-        AND answer IS NULL AND question IS NULL AND voice IS NULL""",(event,member)).rowcount
+        AND answer IS NULL AND question IS NULL""",(event,member)).rowcount
 
 
 def _answered(db,now,event,member,answer):
     row=db.execute("""UPDATE org_chat_routes SET answer=%s,report=NULL WHERE event=%s AND member=%s AND answer IS NULL
-                     RETURNING question,voice""",(answer,event,member)).fetchone()
-    if row and not any(row):
+                     RETURNING question""",(answer,event,member)).fetchone()
+    if row and row[0] is None:
         _linked_answer(db,now,event,member,answer)
     return row is not None
 
@@ -280,23 +278,21 @@ def _linked_answer(db,now,event,member,answer):
         return
     # Do not guess a private origin from time or the last DM. Both the original
     # author and this respondent must have access back to the exact check.
-    origins=db.execute("""SELECT DISTINCT r.event,r.question,r.voice,e.member_id
+    origins=db.execute("""SELECT DISTINCT r.event,r.question,e.member_id
         FROM org_chat_routes r JOIN org_events e ON e.id=r.event
         JOIN org_chat_members s ON s.group_id=r.room AND s.member_id=e.member_id AND s.joined_after<r.event
         JOIN org_chat_members a ON a.group_id=r.room AND a.member_id=%(actor)s AND a.joined_after<r.event
         WHERE r.room=%(room)s AND e.member_id!=%(actor)s AND r.event<%(event)s
-          AND (r.question IS NOT NULL OR r.voice IS NOT NULL)
+          AND r.question IS NOT NULL
           AND ((%(target)s::bigint IS NOT NULL AND r.event=%(target)s) OR (%(target)s::bigint IS NULL AND e.created_at>=%(since)s))
         LIMIT 2""",dict(room=post["room"],actor=member,event=event,target=target,since=now-1800)).fetchall()
     if len(origins)!=1:
         return
     origin=origins[0]
-    if org_chat._held(db,now,[origin["event"],event,answer]):
-        return
-    db.execute("""INSERT INTO org_chat_routes(event,member,room,question,voice,answer)
-        VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(event,member) DO UPDATE SET answer=excluded.answer,report=NULL
+    db.execute("""INSERT INTO org_chat_routes(event,member,room,question,answer)
+        VALUES(%s,%s,%s,%s,%s) ON CONFLICT(event,member) DO UPDATE SET answer=excluded.answer,report=NULL
         WHERE org_chat_routes.answer IS NULL OR org_chat_routes.answer<excluded.answer""",
-        (origin["event"],member,post["room"],origin["question"],origin["voice"],answer))
+        (origin["event"],member,post["room"],origin["question"],answer))
 
 
 def inbox_routes(db, now, actor, limit, position, events):
@@ -341,7 +337,7 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
     # again for each current actor, nor should settled events seed the join.
     rows=db.execute(f"""WITH open_routes AS MATERIALIZED (
             SELECT r.* FROM org_chat_routes r
-            WHERE (r.answer IS NULL OR ((r.question IS NOT NULL OR r.voice IS NOT NULL) AND r.report IS NULL))
+            WHERE (r.answer IS NULL OR (r.question IS NOT NULL AND r.report IS NULL))
             {cursor})
         SELECT r.*,m.id AS actor,e.member_id AS sender,e.created_at AS asked_at,
                 parent.room AS return_room,
@@ -361,9 +357,7 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
         LEFT JOIN org_chat_members c ON c.group_id=r.room AND c.member_id=m.id
         LEFT JOIN org_chat_routes parent ON parent.event=r.question AND parent.member=e.member_id
         LEFT JOIN org_chat_members p ON p.group_id=parent.room AND p.member_id=e.member_id
-        LEFT JOIN org_notes n ON n.id=r.voice
-        WHERE (r.voice IS NULL OR (n.member_id=e.member_id AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL))
-          AND (parent.room IS NULL OR p.joined_after<parent.event)
+        WHERE (parent.room IS NULL OR p.joined_after<parent.event)
           AND m.active=1 AND (%(actor)s::text IS NULL OR m.id=%(actor)s) AND (%(all)s OR e.member_id='owner' OR EXISTS(SELECT 1 FROM org_events q WHERE q.id=r.question AND q.member_id='owner'))
           AND (%(rooms)s::text IS NULL OR r.room IN (SELECT value::bigint FROM jsonb_array_elements_text(%(rooms)s::jsonb))
                OR parent.room IN (SELECT value::bigint FROM jsonb_array_elements_text(%(rooms)s::jsonb)))
@@ -391,14 +385,9 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
         rows = [r for r in rows if not r["parent_post"] or
                 r["parent_post"] in visible[r["room"],r["joined_after"]]]
     directions=authorities(db,{r["event"] for r in rows})
-    ids={k for r in rows for k in (r["event"],r["answer"],r["question"]) if k}
-    ids.update(k for sources in directions.values() for k in sources)
-    held=org_chat._held(db,now,ids)
-    from . import org_chat_sources
-    amended=org_chat_sources.replaced(db,ids)
-    from . import org_people_chat
-    rows=[r for r in rows if not held.intersection(directions[r["event"]] | {r["answer"]})
-          and not amended.intersection(directions[r["event"]])]
+    from . import org_chat_sources, org_people_chat
+    amended=org_chat_sources.replaced(db,{k for sources in directions.values() for k in sources})
+    rows=[r for r in rows if not amended.intersection(directions[r["event"]])]
     current=org_people_chat.current_many(db,{(r["event"],r["sender"]) for r in rows
                                               if r["sender"].startswith("human-")})
     return [r for r in rows if (not r["sender"].startswith("human-") or (r["event"],r["sender"]) in current)

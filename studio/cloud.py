@@ -274,10 +274,6 @@ class Service:
                     FROM org_events WHERE member_id=%s
                     AND kind IN ('progress','blocked','waiting','interruption')
                     ORDER BY id DESC LIMIT 5""", (member,))]
-                held = org_chat._held(db, now, [r["id"] for r in reports])
-                for report in reports:
-                    if report["id"] in held:
-                        report["title"] = "Source on hold"
                 cloud_media.describe(self.pool,items)
                 from . import org_arrival_media, org_role_briefs
                 brief=org_role_briefs.profile(db,member)

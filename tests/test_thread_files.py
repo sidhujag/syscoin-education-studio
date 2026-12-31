@@ -5,7 +5,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from studio import cloud_briefing, cloud_thread_files as library
-from studio import org_chat, org_chat_cleanup, org_knowledge, org_store as store, org_voice_followup, org_work
+from studio import org_chat, org_chat_cleanup, org_store as store, org_work
 from tests import historical_workspace_fixture as runtime
 from tests.native_pg_metrics import measure_reads
 from tests.native_signed_checks import assert_read_only
@@ -241,23 +241,10 @@ class ThreadFiles(TestCase):
         older = cloud_briefing.details(self.f.swarm,f"update:{records[0][0]}",self.f.now)
         self.assertEqual(older["work"]["id"],records[0][1])
 
-        # Keep exact generic held-message and active historical source
-        # exclusions, plus simulated/inferred/superseded attachments below.
-        excluded = set()
+        # A mix of simulated, inferred, and superseded attachments must
+        # still leave the next visible page complete and in order.
+        excluded=set()
         with store.database(self.f.path, write=True) as db:
-            db.execute("""CREATE TABLE org_voice_followups(note BIGINT PRIMARY KEY REFERENCES org_notes(id),
-                       message BIGINT NOT NULL REFERENCES org_events(id), "grant" TEXT NOT NULL,
-                       answer BIGINT REFERENCES org_events(id))""")
-            for i,(event,work) in enumerate(records[-12::3]):
-                note=org_knowledge.remember(db,sector="engineering",member_id="engineering",kind="note",
-                    title=f"Historical call {i}",body="A local archived question.",source="Call",now=self.f.now)
-                owner=store.event(db,self.f.now,"owner","message",org_voice_followup.SUBJECT,
-                    f"Earlier question {i}.",peer="engineering",notify=True)
-                db.execute("INSERT INTO org_voice_followups VALUES(%s,%s,'past',%s)",(note,owner,event))
-                db.execute("INSERT INTO org_chat_answers VALUES(%s,%s)",(event,owner))
-                if i:
-                    self.assertTrue(org_knowledge.withdraw(db,note,now=self.f.now))
-                    excluded.add(event)
             for index, sql, column in ((-11,"INSERT INTO org_simulated_events VALUES(%s)",0),
                 (-8,"INSERT INTO org_simulated_work VALUES(%s)",1),
                 (-5,"UPDATE org_chat_log SET inferred=1 WHERE event_id=%s",0)):
@@ -272,7 +259,7 @@ class ThreadFiles(TestCase):
         mixed, checks, _, _ = read()
         self.assertEqual(mixed["items"],expected[:size])
         self.assertEqual(mixed["before"],expected[size-1]["id"])
-        self.assertEqual(checks,size+1) # actual held messages excluded before bounded projection
+        self.assertEqual(checks,size+1)
         before, seen = 0, []
         while True:
             page = self.page(category="files",before=before)

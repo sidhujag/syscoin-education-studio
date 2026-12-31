@@ -139,10 +139,10 @@ class Channel(TestCase):
                 add(db,room)
                 expected.add(post(db,room,"Current update."))
             post(db,create(db,"Elsewhere"),"Another audience.")
-            with patch.object(org_chat,"_held",wraps=org_chat._held) as held:
+            with patch.object(view,"_visible",wraps=view._visible) as visible:
                 data = view.overview(db,NOW,self.sam)
-                self.assertEqual(held.call_count,1)
-                self.assertEqual(set(held.call_args.args[2]),expected)
+                self.assertEqual(visible.call_count,1)
+                self.assertEqual(set(visible.call_args.args[2]),expected)
             self.assertEqual({c["latest"] for c in data["channels"]},expected|{0})
 
     def _dirty_heads(self, postgres):
@@ -178,14 +178,14 @@ class Channel(TestCase):
                     return recent(room,*args,**kw)
                 with measured(db,work=work,sql=queries):
                     with patch.object(view._Room,"recent",fallback), patch.object(
-                            org_chat,"_held",wraps=org_chat._held) as held:
+                            view,"_visible",wraps=view._visible) as visible:
                         result=view.overview(db,NOW+10,self.sam)
                 assert_read_only(queries)
                 self.assertEqual(native_schema(db),before_schema)
                 self.assertEqual(db.execute("SELECT revision FROM studio_workspace WHERE id=1").fetchone()[0],revision)
             if expected_fallback is not None:
                 self.assertCountEqual(fallbacks,expected_fallback)
-            return result, sum(work), held.call_count
+            return result, sum(work), visible.call_count
 
         expected,clean,checks=snapshot([])
         self.assertEqual(checks,1)
@@ -329,11 +329,11 @@ class Channel(TestCase):
                 key = store.event(db,NOW,"owner","group","Packaging",f"Post {i}.")
                 db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)",(key,f"group:{self.g}"))
             checked = []
-            held = org_chat._held
-            def track(db,now,ids):
+            visible = view._visible
+            def track(db,now,ids,*args,**kw):
                 checked.extend(ids)
-                return held(db,now,ids)
-            with patch.object(org_chat,"_held",side_effect=track):
+                return visible(db,now,ids,*args,**kw)
+            with patch.object(view,"_visible",side_effect=track):
                 page = view.conversation(db,NOW,self.sam,self.g)
                 self.assertEqual(len(page["items"]),40)
                 self.assertLessEqual(len(checked),41)

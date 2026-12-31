@@ -176,9 +176,6 @@ def isolate(db, who, msg, lookup, page, sent, *, prior=(), now=None):
     if lookup.get("action") == "resources":
         # A resource view contains seat and grant metadata, no conversation rows.
         conversations = {"items":[]}
-        if not _separate(msg, prior):
-            from . import org_voice_followup
-            org_voice_followup.answered(db, msg, sent, page["grant"])
     if prior:
         conversations = dict(items=[*conversations.get("items", ()), *prior])
     # A recalled lesson or explicit read can refer to a private attachment

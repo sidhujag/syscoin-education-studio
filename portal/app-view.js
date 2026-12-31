@@ -28,7 +28,7 @@ function result(item){
   return valid(payload)?payload:null;
 }
 
-function mountView(slot,{resource,tool,title,request,active,ready,failed}){
+function mountView(slot,{resource,tool,title,request,active,ready,failed,paused}){
   const saved=Object.hasOwn(resource,"summary"),preview=saved?result(resource):null;
   // Only an explicitly opened private form can propose one of its own calls.
   const schema=tool&&{name:tool.name,title:tool.title||tool.name,inputSchema:tool.inputSchema};
@@ -78,7 +78,7 @@ function mountView(slot,{resource,tool,title,request,active,ready,failed}){
     const deny=(code=-32601,message="This action is unavailable here.")=>send({id,error:{code,message}});
     if(method===sandbox+"proxy-ready"&&phase==="relay"&&id===undefined){
       phase="start";
-      notify(sandbox+"resource-ready",{...rules,html:resource.html});
+      notify(sandbox+"resource-ready",{...rules,html:resource.html,paused:paused()});
       return;
     }
     if(method==="ui/initialize"&&phase==="start"&&validId(id)){
@@ -175,7 +175,13 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
     note.textContent=reason||"The interactive view didn’t open. The standard view is still available.";
     bar.replaceChildren(button("Back to Studio",exit));
   }
-  const close=mountView(slot,{resource,tool,title:"App from "+source,request,active:live,ready:done,failed});
+  const paused=()=>slot.hidden||suspended;
+  const close=mountView(slot,{resource,tool,title:"App from "+source,request,active:live,ready:done,failed,paused});
+  function updateView(hidden=slot.hidden){
+    slot.hidden=hidden;
+    slot.querySelector("iframe")?.contentWindow?.postMessage({
+      jsonrpc:"2.0",method:sandbox+"visibility",params:{paused:paused()}},"*");
+  }
   main.classList.add("ap-view");
   // An input in a nested document can focus itself even when the host
   // frame is inert. Keep the document mounted but out of layout while
@@ -208,6 +214,7 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
     const prior=document.activeElement,owned=main.contains(prior)||bar.contains(prior);
     const reveal=owned&&elementPlacement(prior)?.full;
     suspended=true;
+    updateView();
     // Keep the private frame mounted but out of layout. An unrelated
     // snapshot must never restore these inputs or dispatch a request.
     main.classList.add("ap-view-paused");
@@ -238,6 +245,7 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
       const show=wasVisible&&pane.scrollTop===reading&&bar.scrollTop===actions;
       if(!checked){wait();if(stayed)focusFeedback(retry,show);return;}
       suspended=false;
+      updateView();
       main.classList.remove("ap-view-paused");
       notice.remove();
       bar.replaceChildren(...controls);
@@ -270,7 +278,7 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
       review.append(title,hint("Send to "+source+" · "+tool.name),
         details(args,tool),hint("Only these inputs go to the provider. Nothing is posted to chat."));
       // Preserve the form and its place while Studio asks for consent.
-      slot.hidden=true;
+      updateView(true);
       main.append(review);
       const edit=button("Go back",()=>finish(null));
       const run=button("Run privately",async()=>{
@@ -323,15 +331,15 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
           answer=saved?item.summary:null;
           const blocked=!saved&&!refused;
           if(blocked||moved)pause(blocked,item?.state);
-          else slot.hidden=false;
-        }else slot.hidden=false;
+          else updateView(false);
+        }else updateView(false);
         if(restore&&!outcome?.requestId)slot.querySelector("iframe")?.focus({preventScroll:true});
         resolve(outcome);
       }
     });
   }
   function pause(blocked=false,state){
-    slot.hidden=true;
+    updateView(true);
     slot.inert=blocked;
     if(blocked)slot.querySelector("iframe")?.setAttribute("tabindex","-1");
     const before=context.textContent;
@@ -345,7 +353,7 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
     if(!blocked)summary.append(button("Return to app",()=>{
       summary.remove();
       context.textContent=before;
-      slot.hidden=false;
+      updateView(false);
       slot.querySelector("iframe")?.focus({preventScroll:true});
     }));
     main.append(summary);

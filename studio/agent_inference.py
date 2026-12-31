@@ -1413,6 +1413,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         if goal:
             agent_outcomes.bind(db, actor, goal, task, ref)
         _record(db, actor, request_id)
+        from . import agent_activity
+        activity_key=agent_activity.execution_key(db,actor)
     start = time.monotonic_ns()
     unspent = False
     counts = None
@@ -1517,7 +1519,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
 
         def send(credential):
             from . import agent_activity
-            with agent_activity.working(actor):
+            with agent_activity.working(actor,key=activity_key):
                 return models.complete(target, prompt, effort=decision["effort"], key=credential, port=row["port"],
                                        limit=output_limit, instructions=_presented_history(prompt,instructions,frame,prior), schema=schema,
                                        **({"functions": functions} if functions else {}),

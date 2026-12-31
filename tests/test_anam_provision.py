@@ -281,16 +281,18 @@ class Provision(TestCase):
         self.review()
         seen=[]
         @contextmanager
-        def working(actor):
-            seen.append(actor)
+        def working(actor, *, key=None):
+            seen.append((actor,key))
             yield
+        expected=[(self.f.staff.actor,agent_activity.agent_key(self.f.staff))]
+        self.assertIsNotNone(expected[0][1])
         with patch.object(agent_activity,"working",side_effect=working):
             self.assertEqual(self.advance(),"waiting")
-            self.assertEqual(seen,[self.f.staff.actor])
+            self.assertEqual(seen,expected)
             self.assertEqual(len(self.wire.posts),1)
             self.f.team.now+=30
             self.assertEqual(self.advance(),"ready")
-            self.assertEqual(seen,[self.f.staff.actor])
+            self.assertEqual(seen,expected)
             self.assertEqual(len(self.wire.posts),1)
 
     def test_standing_preference_does_not_grant_or_force_provider_action(self):

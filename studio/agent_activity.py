@@ -53,11 +53,80 @@ def _waiting(db,actor):
             and db.execute("SELECT 1 FROM personal_mail_replies WHERE state='ready' OR state='sending' LIMIT 1").fetchone()))
 
 
+def _execution_key(path, actor, identity):
+    from pathlib import Path
+    from .agent_store import digest
+    file=Path(getattr(path,"file",path))
+    return file.with_name(file.name+"."+digest([actor,identity])+".active")
+
+
+def execution_key(db, actor):
+    """One actor-local empty advisory inode, not a stored activity flag."""
+    try:
+        row=db.execute("SELECT identity FROM person WHERE actor=?",(actor,)).fetchone()
+        if not row:
+            return None
+        path=getattr(db,"slot",None)
+        if path is None:
+            path=next((r[2] for r in db.execute("PRAGMA database_list") if r[1]=="main" and r[2]),None)
+        return _execution_key(path,actor,row[0]) if path else None
+    except Exception:
+        return None  # An observational signal never gates model work.
+
+
+def agent_key(agent):
+    try:
+        return _execution_key(agent.path,agent.actor,agent.identity)
+    except (OSError,ValueError,TypeError,AttributeError):
+        return None
+
+
+def _ofd(path, *, hold=False):
+    """Linux reference-worker liveness only; no wait and no status-reader lock."""
+    import os,stat,sys,struct
+    if (path is None or sys.platform!="linux" or struct.calcsize("P")!=8
+            or os.uname().machine not in ("x86_64","aarch64")):
+        return None
+    fd=None
+    try:
+        import fcntl
+        # Linux UAPI constants are stable on these LP64 ABIs. Some Python
+        # builds omit them even on a supporting kernel (validated locally).
+        getlk,setlk=getattr(fcntl,"F_OFD_GETLK",36),getattr(fcntl,"F_OFD_SETLK",37)
+        if (getlk,setlk)!=(36,37):
+            return None
+        fd=os.open(path,os.O_RDWR|os.O_CLOEXEC|os.O_NOFOLLOW|(os.O_CREAT if hold else 0),0o600)
+        info=os.fstat(fd)
+        if not (stat.S_ISREG(info.st_mode) and info.st_uid==os.geteuid()
+                and not info.st_mode&0o077 and not info.st_size):
+            return None
+        # Linux LP64 struct flock: two shorts, two off_t, pid_t, trailing pad.
+        layout=struct.Struct("@hhqqi4x")
+        kind=fcntl.F_RDLCK if hold else fcntl.F_WRLCK
+        raw=fcntl.fcntl(fd,setlk if hold else getlk,
+                        layout.pack(kind,os.SEEK_SET,0,1,0))
+        if hold:
+            locked,fd=fd,None
+            return locked
+        kind,_,_,_,pid=layout.unpack(raw)
+        return True if kind==fcntl.F_RDLCK and pid==-1 else False if kind==fcntl.F_UNLCK else None
+    except FileNotFoundError:
+        return None if hold else False
+    except (ImportError,AttributeError,OSError,ValueError,TypeError,struct.error):
+        return None
+    finally:
+        if fd is not None:
+            try: os.close(fd)
+            except OSError: pass
+
+
 def local_status(db,actor,now):
     """Existing local activity facts sampled before the next model dispatch."""
     if db.execute("SELECT paused FROM person").fetchone()[0]:
         return "paused"
     if db.execute("SELECT 1 FROM goals WHERE lease!='' AND deadline>? LIMIT 1",(now,)).fetchone():
+        return "working"
+    if _ofd(execution_key(db,actor)) is True:
         return "working"
     # The existing process-local worker tracker also knows ordinary
     # dispatches without a goal lease. An unresolved cold receipt alone is
@@ -219,21 +288,32 @@ def begin(agent, transport=None):
 
 
 @contextmanager
-def working(actor=None):
+def working(actor=None, *, key=None):
     """Announce actual dispatch/execution, not a queue or an assignment."""
     track = _current.get()
     reporter = track and track.reporter
-    if not reporter or actor is not None and actor != reporter.agent.actor:
-        yield
-        return
-    with _changed:
-        before = reporter.sessions.get(track)
-        reporter.sessions[track] = "working"
-        reporter.change("working")
+    if reporter and actor is not None and actor != reporter.agent.actor:
+        reporter=None
+    if key is None and reporter:
+        key=agent_key(reporter.agent)
+    fd=_ofd(key,hold=True)
     try:
-        yield
-    finally:
+        if not reporter:
+            yield
+            return
         with _changed:
-            reporter.sessions[track] = before
-            if "working" not in reporter.sessions.values():
-                reporter.change("waiting")
+            before = reporter.sessions.get(track)
+            reporter.sessions[track] = "working"
+            reporter.change("working")
+        try:
+            yield
+        finally:
+            with _changed:
+                reporter.sessions[track] = before
+                if "working" not in reporter.sessions.values():
+                    reporter.change("waiting")
+    finally:
+        if fd is not None:
+            import os
+            try: os.close(fd)
+            except OSError: pass

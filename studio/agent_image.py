@@ -465,7 +465,7 @@ def _perform(agent, prompt, *, operation, objective, capability, before_send=Non
     else:
         try:
             from . import agent_activity
-            with agent_activity.working(agent.actor):
+            with agent_activity.working(agent.actor,key=agent_activity.agent_key(agent)):
                 raw,counts=_provider(capability,prompt,key,source=original,before_send=dispatch_current)
             if (not isinstance(counts,tuple) or len(counts)!=(3 if source else 2)
                     or any(type(v) is not int or not 0<=v<=client_expenses.MAX for v in counts)):

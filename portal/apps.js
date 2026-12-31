@@ -761,7 +761,12 @@ export function createApps(host){
     // At an exact fit an integral scroll offset can clip either edge.
     const footerClips=reading&&Array.from(bar.querySelectorAll("button")).some(el=>
       Math.ceil(el.getBoundingClientRect().height)>bar.clientHeight);
-    const pane=box?.open||footerClips||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
+    // When the form arrives, keep the installation and its refusal readable
+    // together at the top, even if each would fit on its own.
+    const refusal=box&&main.querySelector(":scope>.ap-preference-refusal");
+    const clipsNotice=refusal&&Math.ceil(refusal.getBoundingClientRect().bottom-main.getBoundingClientRect().top)>room;
+    const pane=box?.open||footerClips||clipsNotice||
+      Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
     const active=document.activeElement,focused=bar.contains(active);
     // Do not reparent controls on a normal press or while reading the
     // footer. A previously fully visible keyboard action that is clipped

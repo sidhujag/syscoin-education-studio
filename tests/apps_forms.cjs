@@ -1434,3 +1434,29 @@ for(const width of [320,1320])test("Owner chat · agent card chart fills the rea
   }
   assert.equal(log("view").length,0);assert.equal(log("call").length,0);
 });
+
+for(const role of ["owner","participant"])for(const width of [320,1180])test("Native signed response field identity "+role+" "+width,async t=>{
+ const {p,card,row,log,poll,room}=await mount(t,role,width);
+ const properties={start_location:{type:"string",title:"Location"},end_location:{type:"string",title:"Location"},
+   fallback_location:{type:"string",title:"Location · start_location"},contact_person:{type:"string"}};
+ const inputSchema={type:"object",properties,required:Object.keys(properties),additionalProperties:false};
+ Object.assign(card,{app:"",mode:"interactive",revision:"fixed",name:"Journey review",summary:"Provide the locations.",data:{status:"Ready"},receiver:"eng",sent:false,
+   actions:[{id:"route",label:"Describe journey",inputSchema}],can_respond:true,stamp:"interactive-s1"});
+ room.app_revision++;await poll();const action=button(row,"Describe journey");await action.waitFor();await action.focus();await p.keyboard.press("Enter");
+ const form=row.locator(".ap-form"),fields=form.locator(".ap-field");await fields.first().waitFor();
+ const expected=["Location · start_location","Location · end_location","Location · start_location · fallback_location","Contact person"];
+ const actual=await fields.evaluateAll(rows=>rows.map(el=>{const input=el.querySelector("input");return {title:el.textContent,name:input.ariaLabel,key:input.dataset.returnKey}}));
+ console.log("RESPONSE_FIELD_IDENTITY",JSON.stringify({role,width,actual}));
+ assert.deepEqual(actual,expected.map((title,i)=>({title:title+"Can be blank",name:title,key:"field:"+Object.keys(properties)[i]})));
+ for(const [i,title] of expected.entries()){
+   const field=form.getByRole("textbox",{name:title,exact:true});assert.equal(await field.count(),1);
+   await field.focus();assert.ok(await field.evaluate(e=>e===document.activeElement));await field.fill("fictional input "+i);
+   if(i<expected.length-1){await p.keyboard.press("Tab");assert.ok(await form.getByRole("textbox",{name:expected[i+1],exact:true}).evaluate(e=>e===document.activeElement));}
+   if(i<3){
+     const marker=fields.nth(i).locator("bdi").last();assert.equal(await marker.textContent(),Object.keys(properties)[i]);assert.equal(await marker.getAttribute("dir"),"ltr");
+     await marker.scrollIntoViewIfNeeded();assert.ok(await marker.evaluate(e=>{const range=new Range,n=e.firstChild;for(let i=0;i<n.length;i++){range.setStart(n,i);range.setEnd(n,i+1);const r=range.getBoundingClientRect();if(!(r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))))return false;}return true;}));
+   }else assert.equal(await fields.nth(i).locator("bdi").count(),0);
+ }
+ assert.deepEqual(await form.locator("input").evaluateAll(els=>els.map(e=>[e.dataset.returnKey,e.value])),Object.keys(properties).map((key,i)=>["field:"+key,"fictional input "+i]));
+ assert.deepEqual(log("respond"),[]);assert.deepEqual(log("call"),[]);assert.deepEqual(log("describe"),[]);
+});

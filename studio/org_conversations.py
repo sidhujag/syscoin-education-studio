@@ -1,4 +1,5 @@
 """Owner navigation. Read channel headings and DM order without opening conversations."""
+from contextlib import closing, nullcontext
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from hashlib import sha256
 import re
@@ -76,10 +77,12 @@ def _rooms(db, before, *, limit=None):
     if limit is not None:
         query += " LIMIT %s"
         args += (limit,)
-    rows = db.execute(query, args)
-    while batch := rows.fetchmany(_SIZE+1):
-        rooms = {row["id"]:dict(row) for row in batch}
-        yield from rooms.values()
+    # A searched page may stop after its first 49 matching titles. Fetch
+    # only the candidate batches it actually consumes from PostgreSQL.
+    with db.stream(query, args) if limit is None else nullcontext(db.execute(query, args)) as rows:
+        while batch := rows.fetchmany(_SIZE+1):
+            rooms = {row["id"]:dict(row) for row in batch}
+            yield from rooms.values()
 
 
 def page(db, *, before=None, search=""):
@@ -89,15 +92,16 @@ def page(db, *, before=None, search=""):
     search = _fold(search)
     position = _position(before, search)
     channels, cursor = [], None
-    for room in _rooms(db, position, limit=None if search else _SIZE+1):
-        if search and search not in _fold(room["title"]):
-            continue
-        if len(channels) == _SIZE:
-            cursor = _cursor(key, search)
-            break
-        last = room.pop("last")
-        key = room["updated_at"], last == 0, last or room["id"]
-        channels.append(room)
+    with closing(_rooms(db, position, limit=None if search else _SIZE+1)) as rooms:
+        for room in rooms:
+            if search and search not in _fold(room["title"]):
+                continue
+            if len(channels) == _SIZE:
+                cursor = _cursor(key, search)
+                break
+            last = room.pop("last")
+            key = room["updated_at"], last == 0, last or room["id"]
+            channels.append(room)
     recent = [r[0] for r in db.execute("""SELECT m.id FROM org_members m
         JOIN org_events e ON e.id=(
             SELECT max(l.event_id) FROM org_chat_log l WHERE l.thread='dm:'||m.id)

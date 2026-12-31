@@ -1,4 +1,6 @@
 """The owner rail preserves the existing index's ordering and title authority."""
+from contextlib import contextmanager
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 import re
@@ -76,6 +78,74 @@ class Conversations(TestCase):
             for invalid in (None, True, {}, "x"*129):
                 with self.assertRaises(ValueError):
                     rail.page(db, search=invalid)
+
+    def test_search_receives_only_consumed_title_batches(self):
+        # An empty owner channel is a real current creation state. Use its
+        # exact stored shape to seed a large legal retained title inventory.
+        with store.database(self.path,write=True) as db:
+            rare=chat.change(db,self.now,dict(action="create_group",title="Unique rare title",members=[]))["group_id"]
+            rows=db.execute("""INSERT INTO org_chat_groups(title,creator,created_at)
+                SELECT 'Straße · Café '||i,'owner',%s FROM generate_series(1,12000) i
+                RETURNING id""",(self.now,)).fetchall()
+            expected=sorted((row[0] for row in rows),reverse=True)
+            # The same unconditional creation marker as org_chat.membership,
+            # even when the owner has not invited anyone to the new channel.
+            db.execute("""INSERT INTO org_chat_changes SELECT id,revision,0,%s,'owner','created','[]'
+                FROM org_chat_groups WHERE id=ANY(%s::bigint[])""",(self.now,expected))
+            db.execute("ANALYZE")
+        with store.database(self.path) as db:
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            received, queries=[], []
+            active=False
+            execute,stream=db.execute,db.stream
+
+            def read(query,args=None):
+                self.assertFalse(active)
+                queries.append(query)
+                result=execute(query,args)
+                if query.startswith("WITH heads AS ("):
+                    received.append(result.rowcount)
+                return result
+
+            @contextmanager
+            def streamed(query,args=None):
+                nonlocal active
+                self.assertFalse(active)
+                active=True
+                queries.append(query)
+                try:
+                    with stream(query,args) as result:
+                        def fetch(size):
+                            batch=result.fetchmany(size)
+                            received.append(len(batch))
+                            return batch
+                        yield SimpleNamespace(fetchmany=fetch)
+                finally:
+                    active=False
+
+            def page(**kwargs):
+                received.clear()
+                with patch.object(db,"execute",side_effect=read),patch.object(db,"stream",side_effect=streamed):
+                    result=rail.page(db,**kwargs)
+                self.assertFalse(active)
+                return result,sum(received)
+
+            plain,n=page()
+            self.assertEqual([r["id"] for r in plain["channels"]],expected[:48])
+            self.assertEqual(n,49)
+            first,n=page(search="STRASSE · cafe\u0301")
+            self.assertEqual([r["id"] for r in first["channels"]],expected[:48])
+            self.assertEqual(n,49)
+            second,n=page(before=first["before"],search=" Straße · Café ")
+            self.assertEqual([r["id"] for r in second["channels"]],expected[48:96])
+            self.assertEqual(n,49)
+            last,n=page(search="rare title")
+            self.assertEqual([r["id"] for r in last["channels"]],[rare])
+            self.assertEqual(n,12001)
+            missing,n=page(search="not present")
+            self.assertEqual(missing["channels"],[])
+            self.assertEqual(n,12001)
+            assert_read_only(queries)
 
     def test_recent_active_contacts_only_without_private_text(self):
         with store.database(self.path, write=True) as db:

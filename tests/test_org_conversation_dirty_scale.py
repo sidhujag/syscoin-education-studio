@@ -36,7 +36,7 @@ def _read(service, data=None):
             assert not write
             before=schema(db)
             sql=[]
-            with measured(db,work=ticks,sql=sql):
+            with measured(db,work=ticks,sql=sql,streams=True):
                 yield db
             assert_read_only(sql)
             assert schema(db)==before

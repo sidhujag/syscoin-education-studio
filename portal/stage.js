@@ -232,6 +232,28 @@ function live(container,name,read,retireFocus){
   return ()=>{session.abort();clearTimeout(timer);clearTimeout(expiry);canvas.width=0;};
 }
 
+// WebKit does not implicitly tab to an overflowing text reader.
+function textReader(container,caption,name,signal){
+  const clear=()=>{
+    container.removeAttribute("role");
+    container.removeAttribute("aria-label");
+    container.removeAttribute("tabindex");
+  };
+  function fit(){
+    if(signal.aborted)return;
+    const overflow=caption.getClientRects().length&&container.clientHeight&&container.scrollHeight>container.clientHeight;
+    if(overflow||document.activeElement===container){
+      container.setAttribute("role","region");
+      container.ariaLabel=name+"’s presentation";
+      container.tabIndex=overflow?0:-1;
+    }else clear();
+  }
+  // A focused reader can shrink without moving the current keyboard stop.
+  container.addEventListener("blur",()=>queueMicrotask(fit),{signal});
+  signal.addEventListener("abort",clear,{once:true});
+  return fit;
+}
+
 export function createStage(container,{controls,name,onChange,readScreen}){
   function element(tag,cls="",text=""){
     const el=document.createElement(tag);
@@ -344,6 +366,7 @@ export function createStage(container,{controls,name,onChange,readScreen}){
     // Only the current visible step owns two measured paragraphs. The
     // uncached renderer remains the reference for standalone canvas draws.
     const fonts=document.fonts,changes=new AbortController(),options={signal:changes.signal};
+    const fitReader=textReader(container,caption,name,changes.signal);
     const invalidate=()=>{layout=null;};
     for(const event of ["loading","loadingdone","loadingerror"])fonts?.addEventListener(event,invalidate,options);
     for(const event of ["contextlost","contextrestored"])canvas.addEventListener(event,invalidate,options);
@@ -364,7 +387,10 @@ export function createStage(container,{controls,name,onChange,readScreen}){
       const pane=container.getBoundingClientRect(),row=line.getBoundingClientRect();
       container.scrollTop+=Math.min(row.top-pane.top,Math.max(0,row.bottom-pane.bottom));
     }
-    const size=new ResizeObserver(()=>{
+    const size=new ResizeObserver(entries=>{
+      fitReader();
+      // Caption-only reflow changes reader eligibility, not the frame.
+      if(entries.every(entry=>entry.target===caption))return;
       invalidate();
       reveal();
       // A compact text reader does not need a raster. A width change can
@@ -374,6 +400,7 @@ export function createStage(container,{controls,name,onChange,readScreen}){
     });
     size.observe(container);
     size.observe(canvas);
+    size.observe(caption);
     function draw(){
       const time=elapsed()/STEP_SECONDS;
       const i=Math.min(Math.floor(time),source.steps.length-1);
@@ -390,6 +417,7 @@ export function createStage(container,{controls,name,onChange,readScreen}){
           for(const text of step.items)list.append(element("li","",text));
           caption.append(list);
         }
+        fitReader();
       }
       const focus=Math.min(step.items.length-1,Math.floor(progress*step.items.length));
       const active=caption.querySelectorAll("li")[focus]||caption.querySelector("p");

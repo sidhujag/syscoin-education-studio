@@ -1369,7 +1369,7 @@ function listRow(key,p,title,when){
     row.onclick=()=>inspect(p.id);row.dataset.sector=p.sector;row.append(avatar(p));
   }
   const copy=node("span","copy");
-  copy.append(node("strong","",title),setMemberName(node("small"),p?.name||"Unassigned"));
+  copy.append(node("strong","",title),setMemberName(node("small"),p?.name?rosterContact(p,true):"Unassigned"));
   row.append(copy,node("small","",elapsed(when)));
   return row;
 }
@@ -1377,6 +1377,8 @@ function listRow(key,p,title,when){
 // row changes, its stable record key and current assignee govern focus, not
 // its index in the newly sorted list.
 const sharedRowsRendered=new Map(),viewerSharedMarks=new WeakMap(),ownerSharedMarks=new WeakMap();
+const sharedRowMark=([key,person,title])=>JSON.stringify([
+  key,person?.id,person?.name,person?.name?rosterContact(person,true):"Unassigned",person?.sector,person?.portrait,title]);
 function sharedAge(row,at){
   // Keep the same text node when it is the reader's scroll anchor.
   const age=row.lastElementChild.firstChild,label=elapsed(at);
@@ -1386,8 +1388,7 @@ function sharedAge(row,at){
 // The public viewer rows have no mutable controls. Reuse exact unchanged
 // display projections and update the relative time independently.
 function viewerSharedRows(id,rows,empty){
-  const target=$(id),marks=rows.map(([key,person,title])=>JSON.stringify([
-    key,person?.id,person?.name,person?.sector,person?.portrait,title]));
+  const target=$(id),marks=rows.map(sharedRowMark);
   const signature=JSON.stringify(marks);
   if(sharedRowsRendered.get(id)===signature&&target.childElementCount===(rows.length||1)){
     let changed=false;
@@ -1413,8 +1414,7 @@ function viewerSharedRows(id,rows,empty){
 function sharedRows(id,rows,empty){
   if(!owner())return viewerSharedRows(id,rows,empty);
   const target=$(id);
-  const marks=rows.map(([key,person,title])=>[
-    key,person?.id,person?.name,person?.sector,person?.portrait,title]);
+  const marks=rows.map(sharedRowMark);
   const signature="owner:"+JSON.stringify(marks);
   if(sharedRowsRendered.get(id)===signature&&target.childElementCount===(rows.length||1)){
     let changed=false;
@@ -1428,7 +1428,7 @@ function sharedRows(id,rows,empty){
   if(!rows.length)target.replaceChildren(node("p","empty",empty));
   else{
     for(const [i,item] of rows.entries()){
-      const mark=JSON.stringify(marks[i]),old=target.children[i];
+      const mark=marks[i],old=target.children[i];
       if(ownerSharedMarks.get(old)===mark){sharedAge(old,item[3]);continue;}
       const row=listRow(...item);ownerSharedMarks.set(row,mark);
       if(old)old.replaceWith(row);else target.append(row);
@@ -1866,7 +1866,7 @@ function drawSettings(next){
 
 let thread=null, audience=null, briefing=null, maxWork=6, maxChats=6, chatKind="";
 let chatPage=1,filterRemote=false,revealChats=false;
-let projectPage=1,revealProjects=false,projectRevealFocus;
+let projectPage=1,projectRevealFocus;
 function clearProjectRevealFocus(){
   projectRevealFocus?.abort();projectRevealFocus=null;
 }
@@ -1933,7 +1933,8 @@ function resetThread(){
 function clearBriefing(){
   resetThread();briefing=null;returningWork=undefined;
   maxWork=maxChats=6;chatPage=1;filterRemote=revealChats=false;
-  projectPage=1;revealProjects=false;clearProjectRevealFocus();
+  projectPage=1;clearProjectRevealFocus();
+  $("initiatives").removeAttribute("aria-busy");
   decisionWait(null);
   $("initiatives").replaceChildren();$("conversations").replaceChildren();
   $("description").textContent=$("person").textContent="";
@@ -2337,7 +2338,7 @@ window.addEventListener("resize",resizeChannelAction);
 window.visualViewport?.addEventListener("resize",resizeChannelAction);
 function profileButton(){
   const button=document.activeElement;
-  return button?.matches("#person-more details button,#copy-calendar-tag")?button:null;
+  return button?.matches("#person-more :is(details,.portrait-profile) button,#copy-calendar-tag")?button:null;
 }
 let profileOffset=null;
 function fitProfileControl(resized=false){
@@ -2371,7 +2372,7 @@ channelReader.addEventListener("keyup",event=>{
 const profileControlSize=new ResizeObserver(()=>{
   if(profileButton())requestAnimationFrame(()=>fitProfileControl());
 });
-for(const button of channelReader.querySelectorAll("details button,#copy-calendar-tag"))profileControlSize.observe(button);
+for(const button of channelReader.querySelectorAll(":is(details,.portrait-profile) button,#copy-calendar-tag"))profileControlSize.observe(button);
 const channelSize=new ResizeObserver(()=>{
   followChannelAction();
   // Fit on the next frame because the label can resize the observed button.
@@ -2870,6 +2871,7 @@ function prepareWork(){
   // a card after matching its current revision, evidence and media.
   returningWork??=expandedWork();
   briefing=null;
+  $("initiatives").removeAttribute("aria-busy");
   $("work-attention").hidden=true;
   for(const id of ["initiatives","conversations","timeline","jobs","owner-wait"])$(id).replaceChildren();
   for(const id of ["owner-wait","project-back","show-more","chat-back","chat-more",
@@ -2889,6 +2891,10 @@ function prepareWork(){
 }
 let workProjection,historyProjection;
 const historyRowMarks=new WeakMap();
+function titleProjectPage(){
+  const title=projectPage===1?"Work updates":"Work updates · page "+projectPage;
+  if($("initiatives-title").textContent!==title)text("initiatives-title",title);
+}
 function drawBriefing(next){
   if(historyOpen()&&chatPage>1&&!next.threads.length&&!next.more_threads){
     changePage(chatPage-1);
@@ -2903,6 +2909,7 @@ function drawBriefing(next){
   const prior=briefing;
   briefing=next;
   if(view==="activity"){
+    $("initiatives").removeAttribute("aria-busy");
     const pagerHandoff=prior?captureWorkPager():null,attentionHandoff=prior?captureWorkAttention():null;
     reconcileWorkContacts(id=>roster.has(id));
     const visible=cards.slice(0,maxWork);
@@ -2914,7 +2921,7 @@ function drawBriefing(next){
     if(prior&&workProjection===projection&&$("initiatives").childNodes.length){
       refreshWorkTimes(elapsed);
     }else{
-      text("initiatives-title",projectPage===1?"Work updates":"Work updates · page "+projectPage);
+      titleProjectPage();
       drawWork(visible,{
         memberName:memberCaption, elapsed, available:id=>roster.has(id),coordinator:head,
         decide:source=>openDecision(source,true),
@@ -2937,12 +2944,10 @@ function drawBriefing(next){
     const more=maxWork>=cards.length&&next.more_projects?"More projects":"Show more";
     if($("show-more").textContent!==more)text("show-more",more);
     pagerHandoff?.();attentionHandoff?.();
-    if(revealProjects){
-      revealProjects=false;
-      const title=$("initiatives-title"),owner=projectRevealFocus;
-      const reveal=!owner||!owner.signal.aborted&&document.activeElement===title&&!owner.reader?.snapshot();
+    if(projectRevealFocus){
+      const reveal=!projectRevealFocus.reader.snapshot();
       clearProjectRevealFocus();
-      if(reveal)title.scrollIntoView({block:"start"});
+      if(reveal)$("initiatives-title").scrollIntoView({block:"start"});
     }
   }
   if(!historyOpen())return;
@@ -3085,6 +3090,12 @@ for(const b of $("chat-filter").children)b.onclick=()=>{
   }
   const next=briefing;briefing=null;drawBriefing(next);
 };
+const projectPagePending=()=>$("initiatives").hasAttribute("aria-busy");
+function loadProjectPage(){
+  const list=$("initiatives");
+  list.setAttribute("aria-busy","true");
+  list.replaceChildren(showProgress(node("p","empty"),"Loading…","Still loading work items…"));
+}
 function changeProjectPage(next,passive=false,keyboard=false){
   // Explicit keyboard paging hides its own focused control too. Use the
   // same exact reader handoff as a passive page retirement.
@@ -3092,23 +3103,32 @@ function changeProjectPage(next,passive=false,keyboard=false){
   projectPage=next;maxWork=6;version++;
   // A passive empty-page fallback is not a new page-navigation gesture.
   // Keep an earlier explicit request, but never give the refresh ownership.
-  if(!passive){clearProjectRevealFocus();revealProjects=true;}
+  // A fallback of an unresolved project page still has a current
+  // requested page, but it must not inherit a new reveal entitlement.
+  if(!passive||projectPagePending())titleProjectPage();
+  if(!passive){
+    clearProjectRevealFocus();
+    // A previous failed page's retry cannot own a different page turn.
+    clearWorkRetryOwner();$("workspace-notice").querySelector("[data-work-retry]")?.remove();
+  }
   briefing=null;
-  $("initiatives").replaceChildren(showProgress(node("p","empty"),"Loading…","Still loading work items…"));
-  $("project-back").hidden=$("show-more").hidden=true;
+  loadProjectPage();
+  // The previous page is known before the response. Keep that escape
+  // available and the list in place while the requested page loads.
+  $("project-back").hidden=projectPage===1;
+  $("show-more").hidden=true;
   pagerHandoff?.();
-  if(!passive&&keyboard&&pagerHandoff){
-    // Only the same keyboard visit to the neutral title can reveal the
-    // eventual page. Leaving it cancels this reveal, even after refocus.
-    const owner=projectRevealFocus=new AbortController(),title=$("initiatives-title");
-    if(document.activeElement!==title)owner.abort();
-    else{
-      owner.reader=watchReaderScroll({events:document,scrollEvents:window,
-        focused:()=>projectRevealFocus===owner&&!owner.signal.aborted&&document.activeElement===title?title:null,
-        position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
-      owner.signal.addEventListener("abort",()=>owner.reader.close(),{once:true});
-      title.addEventListener("blur",()=>owner.abort(),{once:true,signal:owner.signal});
-    }
+  const title=$("initiatives-title"),handedOff=keyboard&&pagerHandoff;
+  if(!passive&&(!handedOff||document.activeElement===title)){
+    // The keyboard visit ends on blur. A pointer turn leaves focus alone,
+    // so the next focus choice ends its reveal. Both respect reader travel.
+    const owner=projectRevealFocus=new AbortController();
+    owner.reader=watchReaderScroll({events:document,scrollEvents:window,
+      focused:()=>document.activeElement,position:()=>scrollY,
+      limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+    owner.signal.addEventListener("abort",()=>owner.reader.close(),{once:true});
+    (handedOff?title:document).addEventListener(handedOff?"blur":"focusin",clearProjectRevealFocus,
+      {capture:true,once:true,signal:owner.signal});
   }
   refresh();
 }
@@ -3885,8 +3905,9 @@ function parkWorkRetry(retry){
     window.addEventListener("resize",held.sample);
   }
 }
+const workReadPending=()=>$("activity").hasAttribute("aria-busy")||projectPagePending()&&!historyOpen();
 function takeWorkRetry(){
-  if(view!=="activity"||!$("activity").hasAttribute("aria-busy")){clearWorkRetryOwner();return null;}
+  if(view!=="activity"||!workReadPending()){clearWorkRetryOwner();return null;}
   const active=document.activeElement;
   if(active.matches("#workspace-notice [data-work-retry]"))parkWorkRetry(active);
   const held=workRetryOwner,status=$("workspace-notice");
@@ -3999,9 +4020,12 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       $("activity").removeAttribute("aria-busy");
       $("activity").classList.remove("awaiting-knowledge");
       $("briefing").inert=false;
-      if(retryFocus&&!$("briefing").hidden){
-        const title=$("initiatives-title");title.tabIndex=-1;returnWorkRetry(retryFocus,title);
-      }
+    }
+    // An accepted empty project page may start an earlier-page read
+    // without setting briefing. An owned Retry can return to its neutral
+    // title now; a later focus change still wins before the next result.
+    if(view==="activity"&&retryFocus&&!$("briefing").hidden&&!$("briefing").inert){
+      const title=$("initiatives-title");title.tabIndex=-1;returnWorkRetry(retryFocus,title);
     }
     if(member&&waitingRoster&&waitingRoster.cursor===messageCursor)drawMessages(waitingRoster.list);
     if(member)chat.presence(roster,member,thread,rosterLabels);
@@ -4037,9 +4061,19 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
         chat.presence(roster,selected,thread,rosterLabels);
       }
     }
-    if(view==="activity"&&$("activity").hasAttribute("aria-busy")){
+    if(view==="activity"&&workReadPending()){
+      // A failed page has no current cards. Offer the existing exact Retry
+      // and a real earlier-page escape, without reviving stale actions.
+      if(projectPagePending()&&!historyOpen()){
+        // The exact Retry owns its own return from here.
+        clearProjectRevealFocus();
+        titleProjectPage();
+        $("project-back").hidden=projectPage===1;
+        const copy=projectPage>1?"Could not load this page. Retry or go back.":"Could not load this page. Retry.";
+        if($("initiatives").textContent!==copy)$("initiatives").replaceChildren(node("p","empty",copy));
+      }
       const retry=node("button","quiet","Retry now");retry.dataset.workRetry="true";
-      retry.onclick=()=>{parkWorkRetry(retry);retry.disabled=true;refresh();};
+      retry.onclick=()=>{parkWorkRetry(retry);retry.disabled=true;if(projectPagePending())loadProjectPage();refresh();};
       $("workspace-notice").append(" ",retry);returnWorkRetry(retryFocus,retry);
     }
   }finally{

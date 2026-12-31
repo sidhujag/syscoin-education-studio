@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, channelLabel, showProgress, memberRole, channelDisambiguators, authoredDisplayName, memberDisplayName, setMemberName, memberMatcher, avatarInitials, avatarHue, rememberPosition, pathIcon, elementPlacement, searchResultFocus, trimUnicodeWhitespace } from "./ui.js";
+import { $, node, text, channelLabel, showProgress, memberRole, channelDisambiguators, authoredDisplayName, memberDisplayName, setMemberName, memberMatcher, avatarInitials, avatarHue, rememberPosition, pathIcon, elementPlacement, searchResultFocus, trimUnicodeWhitespace, watchFocusedReader } from "./ui.js";
 import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
@@ -11,7 +11,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
   inbox.hidden=true;
   const exit=$("rail-close"),listHead=$("rail-title").parentElement,boardHead=$("rail-back").parentElement;
   let request,timer,loaded=0,limit=40,stack=[],page,signature="",counts=new Map(),failed=null;
-  let hidden=false,showList=false,restore,expanded=false,attention;
+  let hidden=false,showList=false,restore,expanded=false,attention,composing=false;
   const sections=rail.querySelectorAll(".rail-label h3 button"),more=$("rail-expand"),retry=$("rail-retry");
   const searchTooLong="Use up to 128 characters for chat search.";
   const searchText=()=>trimUnicodeWhitespace(query.value);
@@ -124,7 +124,10 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     // The outer rail also scrolls on short desktops. Reveal the new focus
     // without moving the list of conversations inside it.
     rail.scrollTop=0;
-    (touch?exit:query).focus({preventScroll:true});
+    const target=touch?exit:query;
+    target.focus({preventScroll:true});
+    if(document.activeElement===target&&!elementPlacement(target)?.full)
+      target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
   }
   function toggleList(value,keyboard=false){
     const log=$("messages"),pane=$("side-discussion");
@@ -348,7 +351,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     const list=contacts.slice(0,limit);
     const labels=memberLabels(),detail=p=>labels.get(p.id)||"";
     const heads=!thread()&&attention?.rows.map(r=>[r,attention.name(r.sender),people.get(r.sender)?.portrait]);
-    const next=JSON.stringify([page,problem,problem?"":term,expanded,thread(),list.map(p=>[p.id,p.name,p.role,p.sector,p.portrait,detail(p)]),contacts.length,[...counts],failed,heads,attention?.offpage,phone.matches]);
+    const next=JSON.stringify([page,problem,problem?"":term,composing,expanded,thread(),list.map(p=>[p.id,p.name,p.role,p.sector,p.portrait,detail(p)]),contacts.length,[...counts],failed,heads,attention?.offpage,phone.matches]);
     if(next===signature){highlight();return;}
     signature=next;searchState(problem);
     const items=Array.from(rail.querySelectorAll("[data-thread]"));
@@ -377,7 +380,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
       const identity=roomLabels.get(c.id);
       return [{thread:"group:"+c.id,title:c.title,identity},null,identity];
     });
-    drawRows($("rail-channels"),channels,problem||(page?(term?"No matching channels":"No channels yet"):
+    drawRows($("rail-channels"),channels,problem||(composing?"Finish typing to search channels.":page?(term?"No matching channels":"No channels yet"):
       failed?"Channels unavailable":"loading"));
     $("rail-more").hidden=!page?.before||(!more.hidden&&!expanded);
     $("rail-newer").hidden=!stack.length;
@@ -405,12 +408,12 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     // If a member, channel or page action is gone, do not silently leave
     // keyboard focus on the body or move it to a different conversation.
     // The section's own disclosure is a safe return point, but a reader
-    // who moved a conversation row out of view has not requested a reveal.
+    // who moved a row or action out of view has not requested a reveal.
     if(section&&(!active.isConnected||!active.getClientRects().length||document.activeElement!==active)){
       const target=restored||[...sections].find(b=>b.getAttribute("aria-controls")===section.id);
       if(target&&document.activeElement!==target){
         target.focus({preventScroll:true});
-        if(!focus||focusVisible)target.scrollIntoView({block:"nearest"});
+        if(focusVisible)target.scrollIntoView({block:"nearest"});
       }
     }else if(focusVisible&&!elementPlacement(active)?.full){
       // Moving other rows can keep the focused node connected yet clip it.
@@ -419,10 +422,11 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     }
   }
   function firstResult(){
+    if(composing)return null;
     return rail.querySelector("#rail-room-list:not([hidden]) [data-thread],#rail-person-list:not([hidden]) [data-thread]");
   }
   const resultFocus=searchResultFocus(query,firstResult,()=>{
-    if(page||failed)return;
+    if(composing||page||failed)return;
     if(!request)load();
     return request;
   });
@@ -432,7 +436,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     if(e.isTrusted)resultFocus.cancel();
   },{capture:true,passive:true});
   async function load(next=stack){
-    if(!visible())return;
+    if(!visible()||composing)return;
     const term=searchText();
     if(searchProblem(term))return;
     clearTimeout(timer);
@@ -441,6 +445,8 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     // Keep an explicit failed destination through ordinary refreshes of
     // the last good page. A different paging action supersedes that intent.
     if(moving&&failed&&failed!==next){failed=null;draw();}
+    const reader=moving&&document.activeElement?watchFocusedReader(document.activeElement,{
+      port:scroller,current:()=>current()&&request===op}):null;
     const params=new URLSearchParams();
     if(term)params.set("search",term);
     if(next.length)params.set("before",next.at(-1));
@@ -449,7 +455,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     try{
       const result=await api("conversations",null,params.size?"&"+params:"",false,op.signal);
       if(!current()||op!==request)return;
-      if(moving){scroller.scrollTop=0;expanded=true;}
+      if(moving){if(!reader||reader.reveal())scroller.scrollTop=0;expanded=true;}
       if(moving||failed===next)failed=null;
       stack=next;page=result;loaded=Date.now();draw();
       if(visible())resultFocus.loaded(op);
@@ -458,6 +464,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
       if(moving||!failed)failed=next;
       draw();
     }finally{
+      reader?.close();
       if(request===op){
         request=null;resultFocus.cancel();
         $("rail-channels").removeAttribute("aria-busy");
@@ -480,10 +487,15 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     for(const button of sections)expand(button,true);
     scroller.scrollTop=0;
   }
-  query.oninput=()=>{
+  // An IME candidate is still local editing, not a channel search. Cancel
+  // the old read even when a valid intermediate composition is held.
+  function editSearch(){
     resetSearch();draw();
-    if(!searchProblem())timer=setTimeout(()=>load(),150);
-  };
+    if(!composing&&!searchProblem())timer=setTimeout(()=>load(),150);
+  }
+  query.oninput=e=>{composing=!!e.isComposing;editSearch();};
+  query.addEventListener("compositionstart",()=>{composing=true;editSearch();});
+  query.addEventListener("compositionend",()=>{composing=false;editSearch();});
   $("rail-more").onclick=()=>{if(page?.before)load([...stack,page.before]);};
   $("rail-newer").onclick=()=>load(stack.slice(0,-1));
   $("rail-contacts").onclick=()=>{
@@ -552,7 +564,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
   function clear(){
     library.clear();
     if(!thread()&&modal.open&&!start.hidden)modal.close();
-    resetSearch();
+    composing=false;resetSearch();
     restore=null;showList=hidden=false;
     query.value="";searchState("");
     tools.clearBoard();text("rail-board-title","Inbox");
@@ -578,7 +590,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
       summary.replaceChildren();priority.replaceChildren();text("rail-outcome","");
       if(fresh||!page)resetSearch();
       else {cancelRead();failed=null;}
-      if(fresh)query.value="";
+      if(fresh){composing=false;query.value="";}
       layout();draw();
     },
     unread(next){

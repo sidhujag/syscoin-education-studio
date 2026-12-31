@@ -68719,3 +68719,52 @@ test("Discussion logical reply alignment and exact keyboard return "+[width,heig
  assert.ok(await launch.evaluate(e=>e===document.activeElement));
  assert.equal(await p.inputValue("#draft"),"Keep this channel draft");assert.deepEqual(posts,[]);
 });
+
+// System colors must not erase the current passive side-reader command.
+for(const [width,height,scale,dir,forced] of [[1180,420,1,"ltr","none"],[1180,420,1,"rtl","active"],[1180,240,2,"ltr","active"],[568,300,2,"rtl","active"]])
+test("Shared reader current command visible in system colors "+[width,height,scale,dir,forced].join(" "),async t=>{
+ const {rasterChange}=require("./support/static_raster.cjs");
+ const {p,start,aster,handlers,reads,posts}=await chatDesk(t,width,{rasterScreenshot:true});
+ handlers.thread_files=(thread,_before,_job,q)=>({thread,category:q.get("category"),items:[],before:0});
+ await start();await p.locator(aster).press("Enter");await p.waitForSelector("#messages article");
+ await p.emulateMedia({forcedColors:forced,colorScheme:dir==="rtl"?"light":"dark"});
+ await p.evaluate(({scale,dir})=>{
+   document.documentElement.dir=dir;const header=document.querySelector("#detail .chat-head"),nodes=[header,...header.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+   nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },{scale,dir});await p.setViewportSize({width,height});
+ const trigger=p.locator("#open-shared"),tools=p.locator("#chat-tools"),exit=p.locator("#close");
+ const ensure=async()=>{
+   if(!await trigger.isVisible())await tools.press("Enter");
+   await trigger.waitFor();await trigger.scrollIntoViewIfNeeded();
+ };
+ const snapshot=async()=>{
+   await ensure();
+   await (await tools.isVisible()?tools:exit).focus();
+   await p.mouse.move(0,0);await p.waitForTimeout(140);
+   const info=await trigger.evaluate(async e=>{
+     const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),s=getComputedStyle(e),b=getComputedStyle(e,"::before"),r=e.getBoundingClientRect();
+     return {expanded:e.getAttribute("aria-expanded"),focus:e===document.activeElement,full:g.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r.toJSON(),
+      visual:[s.backgroundColor,s.color,s.borderColor,s.borderStyle,s.borderWidth,s.boxShadow,s.textDecorationLine,b.content,b.borderStyle,b.borderWidth,b.borderColor]};
+   });
+   assert.ok(!info.focus&&info.full&&info.hit,JSON.stringify(info));
+   return {info,image:await trigger.screenshot({animations:"disabled"})};
+ };
+ const collapsed=await snapshot();assert.equal(collapsed.info.expanded,"false");
+ await trigger.press("Enter");await p.waitForSelector("#side-shared:not([hidden])");await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ const expanded=await snapshot();assert.equal(expanded.info.expanded,"true");
+ const region={left:6,right:Math.floor(collapsed.info.rect.width)-6,top:3,bottom:8};
+ const change=await rasterChange(p,collapsed.image,expanded.image,region);
+ console.log("PASS145_SIDE_MARKER",JSON.stringify({width,height,scale,dir,forced,collapsed:collapsed.info,expanded:expanded.info,change}));
+ assert.ok(change.sameSize&&change.insideChanged>=8&&change.insideMaxRGB>=20,JSON.stringify({collapsed:collapsed.info,expanded:expanded.info,change}));
+ if(forced==="active"){
+   assert.equal(collapsed.info.visual[7],"none");
+   assert.notEqual(expanded.info.visual[7],"none");
+   assert.equal(expanded.info.visual[8],"solid");assert.equal(expanded.info.visual[9],"1px");
+ }
+ await trigger.focus();const focus=await trigger.evaluate(async e=>{
+   const g=(await import("/ui.js")).elementPlacement(e),s=getComputedStyle(e);return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:g.full,outline:[s.outlineStyle,parseFloat(s.outlineWidth),parseFloat(s.outlineOffset)]};
+ });
+ assert.ok(focus.focus&&focus.keyboard&&focus.full&&focus.outline[0]!=="none"&&focus.outline[1]>=2,JSON.stringify(focus));
+ await trigger.press("Enter");await p.waitForSelector("#side-shared",{state:"hidden"});
+ assert.equal(await trigger.getAttribute("aria-expanded"),"false");assert.deepEqual(posts,[]);
+});

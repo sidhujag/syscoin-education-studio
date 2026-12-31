@@ -8,7 +8,10 @@ const lines=[{text:"Hello 42!",rtl:false},{text:"مرحبا 42!",rtl:true},{text
 let browser;before(async()=>browser=await chromium.launch({executablePath:process.env.CHROME_PATH}));after(()=>browser?.close());
 for(const width of [320,1180])for(const scale of [1,2])for(const variant of ["plain","excerpt"])test("Fictional conversation paragraph "+width+" "+scale+" "+variant,async t=>{
  const p=await browser.newPage({viewport:{width,height:760},offline:true,serviceWorkers:"block"});t.after(()=>p.close());const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort()});
- await p.setContent('<!doctype html><html lang="en" dir="ltr"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><section id="detail"><div id="messages" role="log"><article class="message-post"><div class="message-head"><strong>Fictional label</strong></div><div class="bubble"><span class="quote" id="quoted-label">Fictional quote</span></div></article></div></section><div class="trace"><p class="answer" id="trace-text">Fictional trace.</p></div><pre id="code">x=42;</pre></html>');
+ await p.setContent('<!doctype html><html lang="en" dir="ltr"><meta name="viewport" content="width=device-width,initial-scale=1"><section id="detail"><div id="messages" role="log"><article class="message-post"><div class="message-head"><strong>Fictional label</strong></div><div class="bubble"><span class="quote" id="quoted-label">Fictional quote</span></div></article></div></section><div class="trace"><p class="answer" id="trace-text">Fictional trace.</p></div><pre id="code">x=42;</pre></html>');
+ // The unrelated code block must keep the browser's native bidi mode.
+ const codeBidi=await p.locator("#code").evaluate(el=>getComputedStyle(el).unicodeBidi);
+ await p.addStyleTag({content:css});
  const result=await p.evaluate(({presentation,lines,scale,variant})=>{
    const {node,answerWithSources}=new Function(presentation)(),text=lines.map(l=>l.text).join("\n");
    const article=document.querySelector("article"),bubble=article.querySelector(".bubble");
@@ -24,7 +27,7 @@ for(const width of [320,1180])for(const scale of [1,2])for(const variant of ["pl
    return {text:el.textContent,copied,untouched,whiteSpace:getComputedStyle(el).whiteSpace,results,header:{text:header.textContent,bidi:getComputedStyle(header).unicodeBidi,dir:getComputedStyle(header).direction},quote:quote&&{text:quote.textContent,bidi:getComputedStyle(quote).unicodeBidi}};
  },{presentation,lines,scale,variant});
  console.log("PLAIN",JSON.stringify({width,scale,variant,result}));
- assert.equal(result.text,lines.map(l=>l.text).join("\n"));assert.equal(result.copied,result.text);assert.deepEqual(result.untouched,[{text:"Fictional trace.",bidi:"plaintext"},{text:"x=42;",bidi:"isolate"}]);assert.equal(result.whiteSpace,"pre-wrap");assert.deepEqual(result.header.text,"Fictional label");assert.ok(result.header.bidi!=="plaintext"&&result.header.dir==="ltr");if(variant==="plain")assert.deepEqual(result.quote,{text:"Fictional quote",bidi:"normal"});
+ assert.equal(result.text,lines.map(l=>l.text).join("\n"));assert.equal(result.copied,result.text);assert.deepEqual(result.untouched,[{text:"Fictional trace.",bidi:"plaintext"},{text:"x=42;",bidi:codeBidi}]);assert.equal(result.whiteSpace,"pre-wrap");assert.deepEqual(result.header.text,"Fictional label");assert.ok(result.header.bidi!=="plaintext"&&result.header.dir==="ltr");if(variant==="plain")assert.deepEqual(result.quote,{text:"Fictional quote",bidi:"normal"});
  for(const [i,{actual,expected}] of result.results.entries()){assert.ok(actual.sameLine&&expected.sameLine&&actual.contained&&expected.contained);if(i)assert.ok(actual.top>result.results[i-1].actual.top);assert.equal(expected.order,lines[i].rtl?-1:1);assert.equal(actual.order,expected.order,"terminal punctuation follows each authored paragraph");}
  assert.deepEqual(requests,[]);
 });

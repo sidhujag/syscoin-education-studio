@@ -64681,3 +64681,48 @@ for(const width of [320,1180])for(const surface of ["chat task","Work task","Tea
  }
  assert.deepEqual((await read()).map(x=>[x.visible,x.name]),Object.values(names).map(name=>["Older","Older "+name]));assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Edit history actions · exact native chain names at "+width,async t=>{
+ const {p,items,link,requests,posts}=await editDesk(t,width);
+ items.unshift({id:8,member_id:"owner",body:"Fictional previous location A.",created_at:now-1});
+ items.find(x=>x.id===9).body="Fictional previous location B.";
+ amendOwnerPost(items,11,{reply_to:8,supersedes:8,body:"Identical current location."});
+ amendOwnerPost(items,12,{reply_to:9,supersedes:9,body:"Identical current location."});
+ link.changed();const history=p.locator("#messages .edit-history");await history.nth(1).waitFor();
+ const actual=await history.evaluateAll(es=>es.map(e=>({visible:e.textContent,name:e.ariaLabel,original:e.closest("article").dataset.original})));
+ console.log("EDIT_HISTORY_ACTION_NAMES",JSON.stringify({width,actual}));
+ assert.deepEqual(actual,[8,9].map(original=>({visible:"Edited",name:"Edited · View edit history · Message #"+original,original:String(original)})));
+ await p.fill("#draft","Keep this fictional draft.");
+ for(const [original,text] of [[8,"Fictional previous location A."],[9,"Fictional previous location B."]]){
+   const exact=p.getByRole("button",{name:"Edited · View edit history · Message #"+original,exact:true});
+   assert.equal(await exact.count(),1);assert.match(await exact.ariaSnapshot(),new RegExp("Message #"+original));
+   await exact.focus();const count=requests("messages").length;await p.keyboard.press("Enter");
+   await p.waitForSelector("#edit-versions article:nth-child(2)");
+   assert.deepEqual(await p.locator("#edit-versions p").allInnerTexts(),["Identical current location.",text]);
+   assert.ok(requests("messages").slice(count).some(r=>Number(r.before)===original+1&&r.member==="eng"));
+   await p.keyboard.press("Escape");assert.ok(await exact.evaluate(e=>e===document.activeElement));
+ }
+ assert.equal(await p.inputValue("#draft"),"Keep this fictional draft.");
+ assert.deepEqual(requests("message"),[]);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Correction actions · visible phrase and exact native target names at "+width,async t=>{
+ const {p,start,aster,handlers,posts}=await chatDesk(t,width);
+ const rows=[{id:20,member_id:"coordinator",body:"Fictional prior A",created_at:now-4,superseded_by:22},
+   {id:21,member_id:"coordinator",body:"Fictional prior B",created_at:now-3,superseded_by:23},
+   {id:22,member_id:"coordinator",body:"Same corrected text",created_at:now-2,supersedes:20},
+   {id:23,member_id:"coordinator",body:"Same corrected text",created_at:now-1,supersedes:21}];
+ handlers.messages=member=>({member,items:rows});await start();await p.click(aster);
+ const actions=p.locator("#messages .correction-reference");await actions.nth(3).waitFor();
+ const actual=await actions.evaluateAll(es=>es.map(e=>[e.textContent,e.ariaLabel,e.closest("article").dataset.message]));
+ console.log("CORRECTION_ACTION_NAMES",JSON.stringify({width,actual}));
+ const expected=[["Amended","Amended · Open correction · Message #22","20"],["Amended","Amended · Open correction · Message #23","21"],
+   ["Correction","Correction · Open original message · Message #20","22"],["Correction","Correction · Open original message · Message #21","23"]];
+ assert.deepEqual(actual,expected);await p.fill("#draft","Keep this fictional draft.");
+ for(const [,name,source] of expected){
+   const exact=p.getByRole("button",{name,exact:true}),target=name.match(/#(\d+)$/)[1];assert.equal(await exact.count(),1);
+   assert.equal(await exact.locator("xpath=ancestor::article").getAttribute("data-message"),source);
+   await exact.focus();await p.keyboard.press("Enter");await p.waitForSelector('#messages [data-message="'+target+'"].target-message:focus');
+ }
+ assert.equal(await p.inputValue("#draft"),"Keep this fictional draft.");assert.deepEqual(posts,[]);
+});

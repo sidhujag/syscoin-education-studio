@@ -15,4 +15,3 @@ if(width===320&&scale>=2||width===390&&scale===3){a.ok(parent.stats[0].words.som
 if(scale===1){const {fixed:f,...before}=parent,{fixed:g,...after}=next;a.deepEqual(after,before);}
 a.deepEqual(requests,[]);
 });
-

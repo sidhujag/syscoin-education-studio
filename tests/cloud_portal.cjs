@@ -35106,6 +35106,39 @@ for(const width of [320,1180])for(const mode of ["link","stale","retry","pages",
   if(mode!=="directory")await kept();
 });
 
+for(const width of [320,1180])test("Work task search · empty older page retains earlier matches and exact query "+width,async t=>{
+  const {p,user,handlers,open,reads,posts}=await portal(t,{width});user.briefing=true;
+  handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const card={key:"peer:31",title:"Synthetic matching reference",updated:now-123,state:"working",closed:false,
+    creator:"dev-1",supervisor:"coordinator",assignees:["eng"],stamp:"stable",audience:"studio"};
+  const query="matching reference",cursor="fixture:older",seen=[];
+  handlers.worklog=(member,before,_job,q)=>{
+    const search=q.get("search")||"";
+    seen.push([search,before||""]);
+    return {now,member:member||"",search,names:{eng:"Sam","dev-1":"Alex Reed",coordinator:"Aster"},
+      items:before||search==="absent reference"?[]:[card],before:search===query&&!before?cursor:""};
+  };
+  await open("/#activity");await p.locator("#task-directory > summary").press("Enter");
+  const scope=p.locator("#directory-work"),field=scope.getByRole("searchbox",{name:"Search tasks by title or ID"});
+  await scope.locator(".task-card[data-key='peer:31']").waitFor();
+  await field.fill(query);await field.press("Enter");
+  const older=scope.getByRole("button",{name:"Earlier tasks",exact:true});await older.waitFor();
+  await older.focus();await p.keyboard.press("Enter");
+  const empty=scope.locator(".task-empty"),newer=scope.getByRole("button",{name:"Newer",exact:true});
+  await empty.waitFor();
+  assert.equal(await empty.innerText(),"No matching tasks on this page. Choose Newer to review the previous page.");
+  assert.ok(await newer.isVisible());assert.equal(await field.inputValue(),query);
+  assert.deepEqual(seen,[["",""],[query,""],[query,cursor]]);
+  await newer.focus();await p.keyboard.press("Enter");
+  await scope.locator(".task-card[data-key='peer:31']").waitFor();
+  assert.equal(await field.inputValue(),query);assert.deepEqual(seen.at(-1),[query,""]);
+  await field.fill("absent reference");await field.press("Enter");await empty.waitFor();
+  assert.equal(await empty.innerText(),"No matching tasks. Try a shorter title or exact ID.");
+  assert.equal(await newer.count(),0);assert.deepEqual(seen.at(-1),["absent reference",""]);
+  assert.equal(reads.filter(op=>op==="worklog").length,seen.length);
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const scale of [1,2])for(const mode of ["empty","count","error retry","newer draft","first blur","superseded","passive","button"])test("Pass63 Task search current accessible status "+width+" text="+scale+" "+mode,async t=>{
  const {p,user,handlers,open,reads,posts}=await portal(t,{width});user.briefing=true;
  handlers.briefing=()=>({items:[],threads:[],retired:[]});

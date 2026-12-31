@@ -864,7 +864,7 @@ def exchange(db, now, row, request, state, *, signed=None):
         elif "operation" in data:
             result = Board(scope, references=True, reference=target).fetch(target)
             if "artifact" not in result:
-                raise store.Conflict("Select a current public tool.")
+                raise store.Conflict("Select a current public tool or skill.")
         else:
             result = _contribution_board(scope,target).fetch(target)
         if scope.direction and not row["sponsor"]:

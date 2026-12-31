@@ -252,7 +252,8 @@ class Knowledge(TestCase):
                      operation="acquire-000000001", grant=self.grants[1])
         self.assertEqual(self.b._send(board), baseline)
         self.assertEqual(self.count("org_peer_use"), 2)
-        self.assertRaises(store.Conflict, self.acquire, target, purpose="Changed request.")
+        with self.assertRaisesRegex(store.Conflict, "Check the tool or skill"):
+            self.acquire(target, purpose="Changed request.")
         with self.w.db(write=True) as db:
             row = resources.inspect(db, self.w.now, None, 2)
             agent_resources.verify(row, workspace=self.b.workspace, event=2)

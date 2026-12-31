@@ -375,7 +375,7 @@ def release(scope, key):
         for row in rows:
             if row["release"] == key:
                 return row
-    raise store.Conflict("This tool version is no longer available.")
+    raise store.Conflict("This release is no longer available.")
 
 
 def _board(scope, grants, query, *, reference=None, author=None, adopters=None, search=None, kinds=None):
@@ -532,9 +532,12 @@ def _record(db, actor, signed, page, scope, grants, *, purpose):
     for key, items in groups.items():
         if grants[key]:
             operation = digest(["reference-search", grants[key], data["selector"], items])
-            label = "shared references" if key == "knowledge" else "method descriptions"
-            events[key] = resources._record(db, scope, key, signed, purpose, f"Read {counts[key]} {label}.",
-                                            items, operation=operation)
+            if key == "tools":
+                label = "description" if counts[key] == 1 else "descriptions"
+                summary = f"Read {counts[key]} {label} in Tools & skills."
+            else:
+                summary = f"Read {counts[key]} shared references."
+            events[key] = resources._record(db, scope, key, signed, purpose, summary, items, operation=operation)
     return events
 
 

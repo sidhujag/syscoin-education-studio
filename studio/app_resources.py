@@ -130,7 +130,7 @@ def control(db, now, data, *, deployment):
 
 
 def _receipt_target(event):
-    resource = {"knowledge": "Shared knowledge", "tools": "Shared tools",
+    resource = {"knowledge": "Shared knowledge", "tools": "Shared tools and skills",
                 "services": "Shared services and worker hosts"}[event["resource"]]
     return f"Receipt #{event['id']} · {event['name']} · {resource}"
 

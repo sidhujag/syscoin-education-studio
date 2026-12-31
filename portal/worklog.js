@@ -1728,7 +1728,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     if(prior&&[prior,document.body,modal].includes(document.activeElement))
       targets.profile.focus({preventScroll:true});
   }
-  function showStanding(report){
+  function showStanding(report,retryAnchor=null){
     const title=node("h3","","Reviews and credit");
     title.tabIndex=-1;
     const next=document.createDocumentFragment();
@@ -1756,20 +1756,24 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     if(focus){
       const same=focus.tagName==="BUTTON"&&Array.from(standing.querySelectorAll("button"))
         .find(action=>action.dataset.key===focus.dataset.key);
-      restored=same||title;restored.focus({preventScroll:true});
+      restored=focus===retryAnchor?report:same||title;restored.focus({preventScroll:true});
     }
     targets.profile.scrollTop=top;
     if(reveal&&restored===document.activeElement&&!elementPlacement(restored)?.full)
       restored.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
   }
-  async function loadStanding(actor,background=false){
+  async function loadStanding(actor,background=false,retrySource=null){
     const active=()=>actor&&inside()&&session().standing===true&&panel==="profile"&&person===actor;
     if(!active())return clearStanding();
     pendingReview?.abort();
     const cycle=pendingReview=new AbortController();
     const valid=()=>pendingReview===cycle&&active();
+    const owned=retrySource&&document.activeElement===retrySource;
     if(!background||standing.hidden)showStanding(showProgress(node("small"),"Checking…","Still checking…"));
     standing.hidden=false;
+    // The explicit retry owns its temporary heading only until focus leaves.
+    let retryAnchor=owned&&document.activeElement===standing.firstElementChild?standing.firstElementChild:null;
+    retryAnchor?.addEventListener("blur",()=>{retryAnchor=null;},{once:true,signal:cycle.signal});
     try{
       const data=await api("member-standing",null,query({member:actor}),false,cycle.signal);
       if(!valid())return;
@@ -1777,7 +1781,10 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       showStanding(standingReport(data,name,assignment?.(actor)?.key,
         key=>{if(active())setPanel("work",key);}));
     }catch(error){
-      if(valid())showStanding(button("Retry reviews",()=>loadStanding(actor)));
+      if(valid()){
+        const retry=button("Retry reviews",()=>loadStanding(actor,false,retry));
+        showStanding(retry,retryAnchor);
+      }
     }finally{
       if(pendingReview===cycle){pendingReview=null;nextReview=Date.now()+12000;}
     }

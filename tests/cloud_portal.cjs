@@ -24504,13 +24504,14 @@ for(const [width,mode] of [[320,"selected"],[568,"selected"],[320,"selected enla
  await current.waitFor();await current.press("Enter");await detail.locator("h3").getByText(rows[0].title,{exact:true}).waitFor();
  if(mode==="selected enlarged")await box.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
  const setContainer=content=>box.evaluate((el,content)=>{const style=getComputedStyle(el),inset=parseFloat(style.borderLeftWidth)+parseFloat(style.borderRightWidth)+parseFloat(style.paddingLeft)+parseFloat(style.paddingRight);el.style.width=(content+inset)+"px";const r=el.getBoundingClientRect();return {content:r.width-inset,client:el.clientWidth,viewport:innerWidth,display:getComputedStyle(el.querySelector(".kb-browser")).display};},content);
- let boundary;
+ const boundary=741;
  if(container){
-   // Engines can evaluate the 740px query at fractional or whole CSS pixels.
-   // Cross the rendered seam while keeping the same integer clientWidth.
-   assert.equal((await setContainer(740)).display,"none");
-   assert.equal((await setContainer(741)).display,"flex");
-   boundary=(await setContainer(740.25)).display==="flex"?740:741;
+   // Neither layout pass may reserve a column that is actually hidden.
+   for(const w of [740,740.125,740.25,740.5,740.75]){
+     assert.equal((await setContainer(w)).display,"none");
+     assert.ok(await detail.evaluate(el=>el.offsetWidth===el.parentElement.clientWidth));
+   }
+   assert.equal((await setContainer(boundary)).display,"flex");
    const wide=await setContainer(boundary+.25);
    assert.deepEqual(wide,{content:boundary+.25,client:boundary,viewport:1180,display:"flex"});
  }
@@ -37431,13 +37432,15 @@ test("Knowledge reading position through resize · "+mode,async t=>{
  assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])test("Knowledge passive author removal holds the line being read "+width,async t=>{
+for(const [width,repeated] of [[320,false],[1180,false],[320,true]])
+test("Knowledge passive author removal holds the line being read "+width+(repeated?" after repeated changes":""),async t=>{
  const {p,row,item,handlers,posts,terms}=await libraryDesk(t,width);
  Object.assign(item,{version:"1",author:"eng",byline:"Sam",citation:"",body:Array.from({length:100},(_,i)=>"Note "+i).join("\n")});
  delete item.task_key;
  await p.click("#top-knowledge");await row.waitFor();await row.locator(".kb-card").press("Enter");
  const detail=p.locator("#knowledge-detail"),action=detail.getByRole("button",{name:"Message Sam",exact:true});
  await action.waitFor();await detail.focus();
+ if(repeated)await action.evaluate(e=>e.style.fontSize="2.125rem");
  const line=()=>detail.evaluate(el=>{
    const text=el.querySelector(".kb-text").firstChild,offset=text.data.indexOf("Note 36"),range=new Range();
    range.setStart(text,offset);range.setEnd(text,offset+7);
@@ -37447,9 +37450,23 @@ for(const width of [320,1180])test("Knowledge passive author removal holds the l
  await detail.evaluate((el,y)=>{el.scrollTop+=y-60;},(await line()).top);
  const before=await line(),count=terms.length;
  assert.ok(before.visible&&before.focused&&before.y>0);
- const snap=handlers.snapshot();handlers.snapshot=()=>snap;snap.members=snap.members.filter(person=>person.id!=="eng");
- const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
- await p.clock.fastForward(16000);await(await response).finished();await action.waitFor({state:"hidden"});await p.clock.fastForward(100);
+ const snap=handlers.snapshot();handlers.snapshot=()=>snap;
+ const refresh=async()=>{
+   const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+   await p.clock.fastForward(16000);await(await response).finished();await p.clock.fastForward(100);
+ };
+ if(repeated){
+   const other=snap.members.find(m=>m.id==="dev-1"),{name,role}=other;
+   for(let i=0;i<3;i++){
+     Object.assign(other,{name:"Sam",role:"Lead"});await refresh();
+     await detail.getByRole("button",{name:"Message Sam · eng",exact:true}).waitFor();
+     assert.ok((await line()).y>before.y);
+     Object.assign(other,{name,role});await refresh();await action.waitFor();
+     assert.deepEqual(await line(),before);
+   }
+ }
+ snap.members=snap.members.filter(person=>person.id!=="eng");
+ await refresh();await action.waitFor({state:"hidden"});
  const after=await line();
  assert.ok(after.visible&&after.focused&&after.y<before.y,JSON.stringify({before,after}));
  assert.ok(Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));

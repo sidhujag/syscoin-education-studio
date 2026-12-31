@@ -77,6 +77,28 @@ class ContextEvidence(TestCase):
             self.assertEqual(agent_recall.context_evidence(db, root, self.agent), (None, ()))
             self.assertEqual(agent_recall.context_evidence(db, self.sent, self.agent)[1], (self.sent,))
 
+    def test_only_recognized_sources_can_support_context_evidence(self):
+        self.agent.consume_observations([self.received])
+        with self.agent.store(write=True) as db:
+            item, = attention.open_ids(db, self.agent, [self.received])
+            page = attention.pin(dict(source="mixed", scope=item["scope"], items=[item]))
+            qualified = dict(observations={agent_store.digest(page):page})
+            key = self.save(db, "checked", qualified)
+            pin = agent_recall.record_pin(db, key)
+            self.assertTrue(pin)
+            self.assertEqual(agent_recall.context_evidence(db, key, self.agent), (pin, (self.received,)))
+
+            def replace(origins):
+                db.execute("UPDATE agent_insights SET origins=? WHERE id='checked'", (agent_store.encode(origins),))
+
+            for malformed in ({"events":{"4":"receipt"}}, {"events":[4]}, {"other":{"4":"receipt"}},
+                              dict(qualified, unsupported=[4]), dict(qualified, local_records=["untyped"])):
+                with self.subTest(kinds=list(malformed)):
+                    replace(malformed)
+                    self.assertEqual(agent_recall.context_evidence(db, key, self.agent), (None, ()))
+            replace(qualified)
+            self.assertEqual(agent_recall.context_evidence(db, key, self.agent), (pin, (self.received,)))
+
     def test_authored_work_reopens_the_original_iteration_context(self):
         with self.agent.store(write=True) as db:
             agent_inference.grant(db, self.agent.actor, route=practice.ROUTE, private=True, payer="own", calls=3)

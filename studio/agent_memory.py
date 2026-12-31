@@ -796,13 +796,26 @@ def _operative_cards(db, cards, perspectives, scope, direct=None, *, seen=None):
     return perspectives_current(db,scope,remaining)
 
 
+# Each source must have a validator below. An unrecognized dependency must
+# never turn a reflection into evidence with fewer inputs than it recorded.
+_ORIGIN_TYPES = {
+    "work": list, "iterations": dict, "notes": dict, "local_records": dict,
+    "observations": dict, "direct_observations": dict, "studio_reads": dict,
+    "apps": dict, "resources": dict,
+}
+
+
 def _validate_origins(db,origins,memo,*,historical_work=False):
+    if not isinstance(origins,dict) or any(
+            kind not in _ORIGIN_TYPES or not isinstance(value,_ORIGIN_TYPES[kind])
+            for kind,value in origins.items()):
+        return False
     if isinstance(memo, agent_recall._ContextMemo):
         # App and resource labels can inform a private answer, but
         # cannot establish an independently qualified live pin.
         for kind in ("apps", "resources"):
             if refs := origins.get(kind):
-                if memo.unqualified is None or not isinstance(refs, dict):
+                if memo.unqualified is None:
                     return False
                 memo.unqualified.update((kind, key) for key in refs)
         if memo.over_limit(origins.get("local_records", {}), origins.get("notes", {})):
@@ -812,7 +825,7 @@ def _validate_origins(db,origins,memo,*,historical_work=False):
             return False
     if reads:=origins.get("studio_reads"):
         from . import agent_studio_turn
-        if not isinstance(reads,dict) or len(reads)>agent_history.MAX_REFERENCES:
+        if len(reads)>agent_history.MAX_REFERENCES:
             return False
         for goal,stamp in reads.items():
             if isinstance(memo, agent_recall._ContextMemo) and goal in memo.studio_reads:
@@ -826,16 +839,16 @@ def _validate_origins(db,origins,memo,*,historical_work=False):
                 memo.studio_reads[goal] = stamp
                 if memo.over_limit():
                     return False
-    if direct:=origins.get("direct_observations"):
-        if (not isinstance(direct,dict) or any(value is not True for value in direct.values())
-                or not set(direct)<={item["id"] for page in origins.get("observations",{}).values() for item in page["items"]}):
-            return False
     if pages:=origins.get("observations"):
         from . import agent_observation_turn as attention
         if not attention.origins_current(db,pages):
             return False
         if isinstance(memo, agent_recall._ContextMemo):
             memo.observations.update(item["id"] for page in pages.values() for item in page["items"])
+    if direct:=origins.get("direct_observations"):
+        if (any(value is not True for value in direct.values())
+                or not set(direct)<={item["id"] for page in origins.get("observations",{}).values() for item in page["items"]}):
+            return False
     for key, expected in origins.get("notes", {}).items():
         if digest(_seed(db, key)) != expected:
             return False
@@ -847,8 +860,6 @@ def _validate_origins(db,origins,memo,*,historical_work=False):
         LIMIT 1""", (encode(work),)).fetchone():
         return False
     iterations = origins.get("iterations", {})
-    if not isinstance(iterations,dict):
-        return False
     qualified = isinstance(memo, agent_recall._ContextMemo) and memo.unqualified is None and not historical_work
     seen=set()
     for ref,pin in iterations.items():

@@ -2847,3 +2847,76 @@ for(const width of [320,1180])for(const mode of ["same page","later page","autho
  }
  for(const a of ["call","preferences","share","vote","acknowledge"])assert.deepEqual(await calls(p,a),[]);
 });
+
+
+// A temporarily unavailable read is not a different signed question.
+// Hide all fields and actions until the exact current projection is read.
+for(const width of [320,1180])for(const mode of ["same","changed","revoked","read-only","definite","new session"])
+test("Interactive card · temporary access read preserves only exact unsent draft "+width+" "+mode,async t=>{
+ const p=await mount(t,width,760);
+ await p.evaluate(()=>{
+   fx.ctx.destination={thread:"owner:ada",root:0};fx.ctx.label="Ada";
+   const card={event:31,app:"",mode:"interactive",revision:"fixed",name:"Fictional review",summary:"Current question.",author:"Ada",
+     data:{status:"ready"},receiver:"ada",sent:false,
+     actions:[{id:"choose",label:"Choose next",inputSchema:{type:"object",additionalProperties:false,
+       properties:{note:{type:"string",title:"Your note"}},required:["note"]}}],
+     can_respond:true,audience:"Private to Ada",stamp:"s1",destination:fx.ctx.destination};
+   fx.original=structuredClone(card);fx.shared=[card];const slot=document.createElement("div");
+   document.querySelector("#chat").append(slot);fx.slot=slot;fx.panel.card(slot,card);
+ });
+ await click(p,"Open");
+ const panel=p.locator(".apps-host"),choose=panel.getByRole("button",{name:"Choose next",exact:true}),
+   note=panel.getByLabel("Your note",{exact:true}),send=panel.getByRole("button",{name:"Send privately",exact:true});
+ await choose.click();const value="Keep this exact unfinished answer";await note.fill(value);
+ const old=await note.elementHandle(),before=(await calls(p,"shared")).length;
+ assert.ok(await p.evaluate(()=>fx.panel.hasDraft()));
+ await p.evaluate(mode=>{
+   fx.hook=d=>{if(d.action==="shared")throw Object.assign(Error("Synthetic read unavailable"),{status:mode==="definite"?403:503});};
+   return fx.panel.refresh("first current check");
+ },mode);
+ const retry=panel.getByRole("button",{name:"Try again",exact:true});await retry.waitFor();
+ assert.equal(await note.count(),0);assert.equal(await send.count(),0);
+ assert.equal(await old.evaluate(e=>e.isConnected),false);
+ assert.equal((await calls(p,"respond")).length,0);
+ const retained=await p.evaluate(()=>fx.panel.hasDraft());
+ const expectRetained=mode!=="definite";
+ console.log("INTERACTIVE_TRANSIENT_DRAFT",JSON.stringify({width,mode,retained,hidden:true}));
+ assert.equal((await calls(p,"shared")).length,before+1);
+ if(mode==="new session"){
+   await p.evaluate(()=>{fx.panel.clear();fx.ctx.epoch++;fx.hook=null;fx.panel.card(fx.slot,fx.original);});
+   await click(p,"Open");await choose.click();assert.equal(await note.inputValue(),"");
+ }else{
+   await p.evaluate(mode=>{
+     if(mode==="changed")fx.shared[0].stamp="s2";
+     if(mode==="revoked")fx.shared=[];
+     if(mode==="read-only")fx.shared[0].can_respond=false;
+     fx.hook=d=>{if(d.action==="shared")return new Promise(resolve=>fx.releaseRead=()=>resolve({items:fx.shared}));};
+   },mode);
+   await retry.press("Enter");await p.waitForFunction(()=>!!fx.releaseRead);
+   assert.equal(await note.count(),0);assert.equal(await send.count(),0);
+   await p.evaluate(()=>fx.releaseRead());
+   if(mode==="same"){
+     await choose.waitFor();assert.equal(await note.count(),1,"The exact accepted retry must restore the visible unfinished editor");
+     assert.equal(await note.inputValue(),value);
+     assert.ok(await p.evaluate(()=>fx.panel.hasDraft()));
+   }else if(mode==="revoked"){
+     await panel.getByText("This shared item is no longer available.").waitFor();
+     assert.equal(await note.count(),0);assert.equal(await p.evaluate(()=>fx.panel.hasDraft()),false);
+   }else if(mode==="read-only"){
+     await choose.waitFor();assert.equal(await note.count(),0);
+     assert.equal(await p.evaluate(()=>fx.panel.hasDraft()),false);
+   }else{
+     await choose.waitFor();assert.equal(await note.count(),0);
+     await choose.click();assert.equal(await note.inputValue(),"");
+   }
+   if(mode!=="same"){
+     // Even a later identical-looking author projection must not restore
+     // a draft that a current changed/refused/nonresponding read retired.
+     await p.evaluate(()=>{fx.shared=[structuredClone(fx.original)];fx.hook=null;return fx.panel.refresh("later projection");});
+     await choose.waitFor();await choose.click();assert.equal(await note.inputValue(),"");
+   }
+ }
+ assert.equal(retained,expectRetained,"The invisible local draft is not current display data");
+ for(const action of ["respond","call","describe","vote","share"])
+   assert.deepEqual(await calls(p,action),[]);
+});

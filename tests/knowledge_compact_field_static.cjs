@@ -10,7 +10,8 @@ const opening=extract(knowledge,"  function show({kind:","  for(const [value,lab
   helper=extract(knowledge,"  function revealSearch()","  function toResults(",true),
   tab=extract(knowledge,"  // A fresh native Tab","  // A newer reader gesture",true),
   gestures=extract(knowledge,'  for(const type of ["wheel","touchstart","pointerdown"])','  search.onkeydown='),
-  placement=extract(ui,"export function elementPlacement","// Unrounded distance").replace("export ","");
+  placement=(extract(ui,"export function elementPlacement(target){","\n}\n")+"\n}").replace("export ","");
+assert.ok(placement.startsWith("function elementPlacement(target){")&&!placement.includes("\nexport "));
 const W=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;
 before(async()=>{browser=await(W?webkit:chromium).launch(W?{}:{executablePath:process.env.CHROME_PATH});});
 after(async()=>browser?.close());

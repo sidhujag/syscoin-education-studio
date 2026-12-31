@@ -396,7 +396,13 @@ function resultBody(result,choose,restoreDetails=false){
         if(articles&&Object.keys(item).length<=remaining)
           reading(row,item,depth+1,steps,titles.get(titleKey(item))>1?i+1:0);
         else row.append(render(item,depth+1,true,null,steps));
-        addChoices(row,steps);list.append(row);
+        addChoices(row,steps);
+        // Keep the list marker in the inherited reading direction while
+        // resolving the authored scalar text independently.
+        if(!ordered&&!records&&row.childNodes.length===1&&row.firstChild.nodeType===Node.TEXT_NODE){
+          const text=node("span","ap-item-text");text.append(row.firstChild);row.append(text);
+        }
+        list.append(row);
       }
       return ordered?series(value,list):list;
     }
@@ -1181,7 +1187,13 @@ export function createApps(host){
         if(!relevant())return;
         if(cardUnavailable(e))updateInline(previous,null,read);
         const owned=ownsQuestionFocus();
-        serial++;dropResponse(v);delete v.projection;bar.replaceChildren();
+        serial++;
+        // An unavailable read hides the whole editor. Keep only unsent
+        // local inputs through a temporary failure; a current exact
+        // projection must authorize their return. A definite refusal
+        // or a submitted response still retires the old editor.
+        if(definite(e)||!responseDirty(v.responseDraft)){dropResponse(v);delete v.projection;}
+        bar.replaceChildren();
         replaceContent(hint(message(e)),button("Try again",()=>refresh(),"ap-retry"));
         if(owned)recoverFocus(top.querySelector(".ap-heading"));
       }
@@ -2996,7 +3008,9 @@ export function createApps(host){
           if(live(token))push({kind:"result",title:app.name,app,source,checked:item},true);
         }catch(e){
           if(!live(token))return;
-          replaceContent(status(definite(e)?message(e):"Cancellation is unconfirmed. The original request may still arrive."));
+          const warning=status(definite(e)?message(e):"Cancellation is unconfirmed. The original request may still arrive.");
+          if(!definite(e))warning.classList.add("ap-pending-receipt");
+          replaceContent(warning);
           bar.append(check);recoverFocus(check);
         }finally{
           settle(job);

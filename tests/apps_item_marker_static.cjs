@@ -11,7 +11,7 @@ async function geometry(page){return page.evaluate(()=>{
   const panel=document.querySelector('.ap-panel').getBoundingClientRect(),list=document.querySelector('.ap-items');
   const box=r=>[r.x-panel.x,r.y-panel.y,r.width,r.height];
   const boxes=[list,...list.children].map(e=>box(e.getBoundingClientRect())),glyphs=[];
-  for(const item of list.children){const n=item.firstChild,b=item.getBoundingClientRect(),q=new Range();
+  for(const item of list.children){const n=(item.querySelector(':scope > .ap-item-text')||item).firstChild,b=item.getBoundingClientRect(),q=new Range();
     for(let i=0;i<n.length;i++)if(!/\s/.test(n.data[i])){q.setStart(n,i);q.setEnd(n,i+1);const g=q.getBoundingClientRect();glyphs.push({box:box(g),contained:g.width>0&&g.height>0&&g.left>=b.left-.6&&g.right<=b.right+.6&&g.left>=0&&g.right<=innerWidth});}
   }
   return {boxes,glyphs,documentWidth:document.documentElement.scrollWidth,viewport:innerWidth};
@@ -36,7 +36,7 @@ test('Visible native item markers '+width+'px '+scale+'× '+dir,async t=>{
   const requests=[];await page.route('**/*',r=>{requests.push(r.request().url());return r.abort();});t.after(()=>page.close());
   for(const tag of ['ul','ol']){
     await page.setViewportSize({width,height:420});
-    await page.setContent('<!doctype html><html lang="en" dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><section class="ap-panel" style="position:absolute;left:0;top:0;width:'+width+'px"><div class="ap-result"><'+tag+' class="ap-items"><li>Example item</li><li>Another item</li></'+tag+'></div></section>');
+    await page.setContent('<!doctype html><html lang="en" dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><section class="ap-panel" style="position:absolute;left:0;top:0;width:'+width+'px"><div class="ap-result"><'+tag+' class="ap-items"><li>'+ (tag==='ul'?'<span class="ap-item-text">Example item</span>':'Example item') +'</li><li>'+ (tag==='ul'?'<span class="ap-item-text">Another item</span>':'Another item') +'</li></'+tag+'></div></section>');
     await page.locator('.ap-items').evaluate((e,s)=>e.style.fontSize=14*s+'px',scale);
     const initial=await geometry(page),actual=await mask(page);
     assert.ok(initial.glyphs.length>0&&initial.glyphs.every(g=>g.contained)&&initial.documentWidth<=width+1,'All item text remains contained');

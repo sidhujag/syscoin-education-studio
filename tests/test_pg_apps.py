@@ -167,6 +167,75 @@ class Apps(TestCase):
         with f.workspace.org_database() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_peer_rulings").fetchone()[0],1)
 
+    def test_fresh_native_control_logout_after_last_read_rolls_back(self):
+        """The final current owner check must remain locked through the shared commit."""
+        from studio import agent_resources
+        f = self.f
+        self.claim()
+        client = agent_resources.Client(self.agent, f.send)
+        grant = client.catalog()["resources"]["knowledge"]
+        event = client.knowledge(grant=grant, purpose="Check shared references", query="Build")["use"]
+        batch = f.api()["batch"]
+        app = next(a for a in self.owner(action="catalog")["items"] if a["id"] == "studio.resources")
+        target = dict(app=app["id"], revision=app["revision"])
+        tools = {t["name"]:t["version"] for t in self.owner(action="tools", **target)["items"]}
+
+        for name in ("restrict", "restore"):
+            with self.subTest(operation=name):
+                call = dict(action="call", **target, request_id=agent_apps.request_id(), tool=name,
+                            version=tools[name], arguments=dict(batch=batch, id=event, reason="Review exact resource access."))
+                ref = dict(**target, request_id=call["request_id"])
+                token = f.portal.cookies[cloud.SESSION]
+                identity = f.service.identity
+                validate = identity.validate
+                fresh_reads, staged = [], []
+                prior_grant = client.catalog()["resources"].get("knowledge")
+                revision = f.workspace.revision()
+                with f.workspace.org_database() as db:
+                    rulings = db.execute("SELECT count(*) FROM org_peer_rulings").fetchone()[0]
+
+                def logout_after_last_read(value, *, fresh=False):
+                    current = validate(value, fresh=fresh)
+                    if value == token and fresh:
+                        fresh_reads.append(current)
+                        if len(fresh_reads) == 2:
+                            self.assertIsNotNone(current)
+                            pg = identity._pool.local.connection
+                            staged.append((pg.execute("SELECT state FROM org_app_results WHERE actor='owner' AND request=%s",
+                                                      (call["request_id"],)).fetchone()[0],
+                                           pg.execute("SELECT count(*) FROM org_peer_rulings").fetchone()[0]))
+                            # The last ordinary validation already read the
+                            # old principal. A separate committed logout
+                            # wins before the original control transaction.
+                            with ThreadPoolExecutor(1) as worker:
+                                worker.submit(identity.logout, token).result(timeout=5)
+                    return current
+
+                with patch.object(identity, "validate", side_effect=logout_after_last_read):
+                    denied = f.portal.post("/api/studio?op=apps", headers=self.headers, json=call)
+                self.assertEqual(len(fresh_reads), 2)
+                self.assertEqual(fresh_reads[0], fresh_reads[1])
+                self.assertEqual(staged, [("succeeded", rulings+1)])
+                self.assertIsNone(identity.validate(token))
+                settled_revision = f.workspace.revision()
+                f.login()
+                receipt = self.owner(action="receipt", **ref)["item"]
+                after_grant = client.catalog()["resources"].get("knowledge")
+                with f.workspace.org_database() as db:
+                    after_rulings = db.execute("SELECT count(*) FROM org_peer_rulings").fetchone()[0]
+                self.assertEqual((denied.status_code, receipt["state"], after_grant, after_rulings,
+                                  settled_revision), (428, "not_recorded", prior_grant, rulings, revision))
+                self.assertNotIn("Review exact resource access.", denied.text)
+                # An explicit retry under a fresh login now makes exactly
+                # one real local state transition and a recoverable receipt.
+                result = self.owner(**call)["item"]
+                self.assertEqual((result["data"]["action"], result["data"]["event"]), (name, event))
+                self.assertEqual(self.owner(action="receipt", **ref)["item"]["state"], "succeeded")
+                self.assertEqual(self.owner(**call)["item"], self.owner(action="receipt", **ref)["item"])
+                self.assertEqual("knowledge" in client.catalog()["resources"], name == "restore")
+                with f.workspace.org_database() as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM org_peer_rulings").fetchone()[0], rulings+1)
+
     @skipUnless(find_spec("mcp") and find_spec("httpx2"), "Install the hosted MCP dependencies")
     def test_external_lost_reply_and_disable_across_pools(self):
         # Real SDK negotiation. The existing fixture replaces the HTTP transport only.

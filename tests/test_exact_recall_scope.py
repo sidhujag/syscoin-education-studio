@@ -2,7 +2,7 @@
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_arrival, org_agent_history as history, org_arrival_context as context, organization, org_store as store, sdk
+from studio import agent_arrival, agent_chat, org_arrival_mail as mail, org_shared_work, org_agent_history as history, org_arrival_context as context, organization, org_store as store, sdk
 from tests import test_agent_chat as chat
 from tests.borrowed_fixture import setup_fixture
 from tests.native_pg_metrics import measure_reads, is_pure_read, plan_blocks
@@ -46,6 +46,10 @@ class ExactRecallScope(TestCase):
         private_scope=context._private_scope
         def broad(db,now,who,applicant,msg,**_):
             return private_scope(db,now,who,applicant,msg,actor_only=False)
+        question=mail._question
+        def with_offer(db,now,who,applicant,ctl,event,data,**kwargs):
+            kwargs["source_only"]=False
+            return question(db,now,who,applicant,ctl,event,data,**kwargs)
         def anchors(keys):
             with store.database(f.team.path) as db:
                 return history.anchors(db,f.team.now,self.actor,owner,keys)
@@ -119,20 +123,21 @@ class ExactRecallScope(TestCase):
                 active=db.execute("""SELECT count(*) FROM org_members m WHERE active=1
                     AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id)""").fetchone()[0]
             for label,read,want in (("signed anchored sources",lambda:recalled(ids),expected[1]),):
-                with patch.object(context,"_private_scope",side_effect=broad):
-                    read();old=observed(read)
+                with patch.object(mail,"_question",side_effect=with_offer):
+                    with patch.object(context,"_private_scope",side_effect=broad):
+                        read();old=observed(read)
+                    read();middle=observed(read)
                 read();new=observed(read)
-                self.assertEqual(old[0],want);self.assertEqual(new[0],want)
-                self.assertEqual(old[5],2)
-                self.assertEqual(new[5],1)
-                self.assertEqual(old[1],active*2)
-                self.assertEqual(new[1],active)
-                samples.append((size,label,old[1:],new[1:]))
+                self.assertEqual(old[0],want);self.assertEqual(middle[0],want);self.assertEqual(new[0],want)
+                self.assertEqual((old[5],middle[5],new[5]),(2,1,0))
+                self.assertEqual((old[1],middle[1],new[1]),(active*2,active,0))
+                samples.append((size,label,old[1:],middle[1:],new[1:]))
         print("EXACT_RECALL_SCOPE_WORK",samples,flush=True)
         # At large current roster size, removing the second exact actor-only
         # verification's unrelated projection must reduce actual page work.
-        _,_,old,new=samples[-1]
-        self.assertLess(new[2],old[2],(old,new))
+        _,_,old,middle,new=samples[-1]
+        self.assertLess(new[2],middle[2],(old,middle,new))
+        self.assertLess(middle[2],old[2],(old,middle,new))
         # Broad native history is still allowed to resolve person names.
         self.assertIn(peer,[item["id"] for item in f.bob.history(person="Ada")["items"]])
         # A changed current ancestor invalidates the original owner source;
@@ -160,4 +165,51 @@ class ExactRecallScope(TestCase):
         with patch.object(context,"_private_scope",side_effect=broad):
             self.assertRaises(ValueError,recalled,ids)
         self.assertRaises(ValueError,recalled,ids)
+
+    def test_source_only_owner_recall_leaves_current_card_offer_and_delivery_exact(self):
+        f=self.f
+        prior=self.owner(self.actor,"Earlier owner card context.")
+        owner=self.owner(self.actor,"Show the current status?",reply_to=prior)
+        msg=next(item for item in f.bob.inbox()["result"]["messages"] if item["id"]==owner)
+        self.assertIn("reply_card",msg)
+        data=dict(event=owner,source=msg["source"])
+        with store.database(f.team.path) as db:
+            who=store.member(db,self.actor)
+            applicant=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",(self.actor,)).fetchone()
+            ctl=org_shared_work.access(db)
+            full=mail._question(db,f.team.now,who,applicant,ctl,owner,data)
+            thin=mail._question(db,f.team.now,who,applicant,ctl,owner,data,source_only=True)
+            self.assertIn("reply_card",full)
+            self.assertEqual(full["source"],msg["source"])
+            self.assertEqual(thin,{k:v for k,v in full.items() if k!="reply_card"})
+        ids=[prior,owner]
+        def recalled():
+            return agent_arrival.call(f.bob,"poll",dict(data,recall=ids),f.team.exchange)["result"]
+        question=mail._question
+        def with_offer(*args,**kwargs):
+            kwargs["source_only"]=False
+            return question(*args,**kwargs)
+        with patch.object(mail,"_question",side_effect=with_offer):
+            expected=recalled()
+        with patch.object(mail,"_card_audience",side_effect=AssertionError("A recall read has no card offer")):
+            actual=recalled()
+        self.assertEqual(actual,expected)
+        self.assertEqual(next(item for item in f.bob.inbox()["result"]["messages"] if item["id"]==owner),msg)
+        card=dict(title="Private status",text="Current synthetic status.",data={"ready":True})
+        payload=dict(data,body=agent_chat.INTERACTIVE_BODY,attachment=card,reply_card=msg["reply_card"],
+                     recall=ids,recall_check=actual["check"])
+        def deliver(fields,client=f.bob):
+            return agent_arrival.call(client,"deliver",fields,f.team.exchange)["result"]
+        for invalid in (dict(payload,reply_card="0"*64),dict(payload,recall_check="0"*64)):
+            self.assertRaises(ValueError,deliver,invalid)
+        self.assertRaises(ValueError,deliver,payload,f.ada)
+        with patch.object(mail,"_card_audience",wraps=mail._card_audience) as offered:
+            result=deliver(payload)
+        self.assertTrue(offered.called)
+        self.assertEqual(deliver(payload),result)
+        self.assertEqual(result["observation"]["card_content"],card)
+        with f.team.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_app_cards WHERE event=%s",(result["event"],)).fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_arrival_mail WHERE event=%s",(result["event"],)).fetchone()[0],1)
+        self.assertRaises(ValueError,f.ada.chat.card,result["event"])
 

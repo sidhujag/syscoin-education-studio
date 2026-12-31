@@ -294,6 +294,55 @@ class Live(TestCase):
             self.now += 14
             self.assertTrue(self.open().current())
 
+    def test_mutable_core_working_note_does_not_retire_current_private_call(self):
+        import json
+        from studio import agent_notepad
+        self.agent.memory(enabled=True)
+        first="Fictional ZirconPad working scratch."
+        second="Fictional AmberPad revised working scratch."
+        other=self.agent.remember("Retain this ordinary lavender preference.")
+        with self.agent.store(write=True) as db:
+            self.assertTrue(agent_notepad.write(db,self.agent.actor,dict(text=first),now=self.now)["updated"])
+        self.agent.memory(core=[agent_notepad.ID,other])
+        call=self.open()
+        self.outside(call.ticket,state="live",seconds=0)
+        with patch.object(wire,"https",return_value=self.f.send):
+            self.assertTrue(call.current())
+            self.assertTrue(call.observer_current())
+            self.assertTrue(call.local_recall_allowed())
+            self.assertNotIn(first,call.instructions)
+            self.assertIn("lavender",call.instructions)
+            initial=call.local_recall(json.dumps(dict(query="",cursor="",open=[agent_notepad.ID])))
+            self.assertIn(first,str(initial["result"]))
+            frame,_=call.turn_reminders("ZirconPad",())
+            self.assertIn(first,str(frame.projection()))
+            result=call.local_notepad("rewrite-pad",json.dumps(dict(text=second)))
+            self.assertEqual(result,{"result":{"id":agent_notepad.ID,"updated":True}})
+            with self.agent.store() as db:
+                self.assertEqual(db.execute("SELECT text FROM memories WHERE id=?",(agent_notepad.ID,)).fetchone()[0],second)
+            alive=call.current()
+            print("MUTABLE_CORE_PAD_LIVE_WITNESS",dict(alive=alive,
+                   opened_old=first in call.instructions),flush=True)
+            self.assertTrue(alive,"A successful mutable working note rewrite retired the current private call.")
+            self.assertTrue(call.observer_current())
+            result=call.local_recall(json.dumps(dict(query="",cursor="",open=[agent_notepad.ID])))
+            self.assertIn(second,str(result["result"]))
+            frame,_=call.turn_reminders("AmberPad",())
+            self.assertIn(second,str(frame.projection()))
+            self.assertNotIn(first,str(frame.projection()))
+            # Clearing the scratch note also removes its mutable core choice;
+            # this must not retire the independent voice authority.
+            self.assertEqual(call.local_notepad("clear-pad",'{"text":""}'),
+                             {"result":{"id":agent_notepad.ID,"updated":True}})
+            self.assertTrue(call.current())
+            current=call.turn_reminders("AmberPad",())
+            if current:
+                self.assertFalse(any(card["view"]["source_id"]==agent_notepad.ID for card in current[0].cards))
+            # Deliberate removal of an ordinary approved opening note still
+            # retires the old private authority; no generic bypass.
+            self.agent.memory(core=[])
+            self.assertFalse(call.current())
+
     def test_personal_context_never_prepared_for_meet_and_excludes_unselected_notes(self):
         note = self.agent.remember("I prefer the lavender trace.")
         self.agent.memory(enabled=True, profile="Careful about ambiguous errors.", core=[note])

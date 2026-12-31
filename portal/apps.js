@@ -1064,6 +1064,14 @@ export function createApps(host){
     const focus=document.activeElement;
     v.focus=frame.contains(focus)?focus.dataset.returnKey:null;
     v.destinationScroll=v.focus&&v.kind==="preview"&&focus.matches(".ap-destination")?focus.scrollTop:null;
+    // A short sharing review has an outer viewport as well as its local
+    // destination reader. Save it only for that exact reviewed control.
+    v.previewFrameScroll=v.destinationScroll!=null?frame.scrollTop:null;
+    const reviewed=v.kind==="preview"&&bar.querySelector(".ap-destination")?.dataset.returnKey;
+    // A header command can remain focused while the user wheels into the
+    // preview. Do not confuse that parked focus with a new header visit.
+    v.previewHeaderReader=reviewed&&top.contains(focus)&&focus.dataset.panelControl&&frame.scrollTop>0&&!elementPlacement(focus)?.full?
+      {control:focus.dataset.panelControl,reviewed,scroll:frame.scrollTop}:null;
     v.detailsOpen=!!v.focus&&focus.matches(".ap-info > summary")&&focus.parentElement.open;
     v.focusVisible=!!v.focus&&!!elementPlacement(focus)?.full;
     v.caret=v.focus&&focus.selectionStart!=null?[focus.selectionStart,focus.selectionEnd,focus.selectionDirection]:null;
@@ -1616,6 +1624,9 @@ export function createApps(host){
         if(section)section.open=true;
         if(v.detailsOpen&&control?.matches(".ap-info > summary"))control.parentElement.open=true;
         const navigation=directoryView(v)?tabs.querySelector(".ap-segments"):null;
+        const parkedHeader=v.previewHeaderReader,active=document.activeElement;
+        if(parkedHeader&&top.contains(active)&&active.dataset.panelControl===parkedHeader.control&&
+           bar.querySelector(".ap-destination")?.dataset.returnKey===parkedHeader.reviewed)frame.scrollTop=parkedHeader.scroll;
         // A saved top position includes the tabs, even if they changed parent.
         body.scrollTop=Math.max(0,(v.scroll||0)+(navigation&&v.scroll>0?directoryTabHeight()-(v.directoryTabHeight||0):0));
         if(followRefusal&&!elementPlacement(refusal)?.full)
@@ -1623,6 +1634,7 @@ export function createApps(host){
         if(control&&document.activeElement===title){
           // Focus starts a new reader. Restore its own pane first, and
           // never carry a pinned offset into an inline form action.
+          if(v.previewFrameScroll!=null&&control.matches(".ap-destination"))frame.scrollTop=v.previewFrameScroll;
           if(v.footerScroll!=null&&bar.parentElement===frame&&bar.contains(control))bar.scrollTop=v.footerScroll;
           // A resized pane or reordered results can move a visible control
           // past its old offset. Keep a deliberately offscreen focus parked.
@@ -3153,7 +3165,7 @@ export function createApps(host){
     if(v.blank?view.form!==true:item.state!=="succeeded"||!item.present||item.summary!==view.title||lostDigits(item)){
       main.append(hint("This result is no longer available to share."));return;
     }
-    main.append(div("audience",hint("Share as yourself with"),heading(view.audience)),hint(line(app.name,appSource(app))));
+    main.append(div("audience ap-review-audience",hint("Share as yourself with"),heading(view.audience)),hint(line(app.name,appSource(app))));
     const key=JSON.stringify([app.id,app.revision,source,destination.thread,destination.root]);
     const saved=sends.get(key);
     const previous=!saved&&view.post_id!==v.separate&&view.previous;
@@ -3190,6 +3202,10 @@ export function createApps(host){
     if(v.blank)main.append(heading(view.title),help);
     else main.append(help,resultBody(item));
     bar.append(confirmation,notice);
+    // The pending view had no outer preview scrollport. A current header
+    // control must remain in view when that scrollport becomes available.
+    // The exact matching reviewed destination restores its own offset later.
+    if(top.contains(document.activeElement))frame.scrollTop=0;
     function separate(){
       return button("Review a separate post",()=>{
         if(!live(token))return;

@@ -538,3 +538,19 @@ ol.ap-items{padding-inline:max(16px,1.5em) 0}
   .ap-box:has(>.ap-review){grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 18px;align-items:start}
   .ap-review{grid-column:2;grid-row:1/span 3}
 }
+
+/* A sharing review must leave a complete result line readable before
+   confirmation. In a short panel the header and confirmation can scroll
+   around the existing result reader without moving a reviewed action. */
+.ap-panel:has(>.ap-scroll>.ap-content>.ap-review-audience){
+  grid-template-rows:auto auto minmax(max(44px,1.8em),1fr) auto;
+  overflow-y:auto;overscroll-behavior-y:contain;scrollbar-width:thin;
+}
+.ap-panel:has(>.ap-scroll>.ap-content>.ap-review-audience)>:is(.ap-scroll,.ap-bar){
+  overscroll-behavior-y:auto;
+}
+@container app (max-height:260px){
+  .ap-panel:has(>.ap-scroll>.ap-content>.ap-review-audience)>.ap-bar:not(:empty){
+    min-height:var(--ap-bar-limit);
+  }
+}

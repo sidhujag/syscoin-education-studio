@@ -1860,6 +1860,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       fields:{body,...(selectedMentions.length?{mentions:selectedMentions}:{}),...(citations.length?{citations}:{}),...(target?{reply_to:target.id}:{}),...(files.length?{media:files.map(f=>f.id)}:{}),
               ...(active?.channel&&files.length?{share_previews:true}:{}),
 },
+      separateDraft:()=>submitted.edited,
       changed(){
         const current=media.list();
         return !submitted.edited&&(input.value!==raw||target?.id!==quote?.id||

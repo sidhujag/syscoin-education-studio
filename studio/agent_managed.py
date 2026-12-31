@@ -194,6 +194,7 @@ def _reserve(agent, entry, purpose, args, operation, current, *, owner=False,bef
             position INTEGER, cents INTEGER, session TEXT DEFAULT '', cancel INTEGER DEFAULT 0,
             due INTEGER, lease TEXT, peak INTEGER DEFAULT 0)""")
         db.execute("CREATE INDEX IF NOT EXISTS agent_sandbox_handle ON agent_sandboxes(handle)")
+        db.execute("CREATE INDEX IF NOT EXISTS agent_sandbox_due ON agent_sandboxes(due) WHERE due>=0")
         nonce = token_hex(16)
         db.execute("""INSERT INTO agent_sandboxes(request,nonce,handle,generation,epoch,position,cents,due,lease)
                       VALUES(?,?,?,?,?,?,?,?,?)""",
@@ -217,8 +218,10 @@ def _claim(agent, request=None, *, cancel=False):
         if not _installed(db):
             return
         if request is None:
-            row = db.execute("""SELECT j.request FROM agent_sandboxes j JOIN agent_model_runs r
-                                ON r.request_id=j.request JOIN agent_session_plans p ON p.request=j.request
+            # Seek due local sessions before their exact actor receipt;
+            # the due index streams rowid ties without sorting retained work.
+            row = db.execute("""SELECT j.request FROM agent_sandboxes j CROSS JOIN agent_model_runs r
+                                ON r.request_id=j.request CROSS JOIN agent_session_plans p ON p.request=j.request
                                 WHERE r.actor=? AND r.state='unknown'
                                 AND j.due BETWEEN 0 AND ? ORDER BY j.due,j.rowid LIMIT 1""",
                              (agent.actor,now)).fetchone()

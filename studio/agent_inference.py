@@ -970,7 +970,7 @@ def _context_menu(db,actor,now,options,*,context,personal=None,goal="",check_id=
     preview=choose(db,actor,**options,now=now,task=task,_payer_windows=payer_windows)
     if not preview["available"] or not preview["structured"]:
         return "",None,()
-    memory_route="" if tools or delegate else preview["route"]
+    memory_route="" if personal is None and (tools or delegate) else preview["route"]
     from . import agent_reminders,agent_notepad
     reminder_generation=None
     reminder_tools=()

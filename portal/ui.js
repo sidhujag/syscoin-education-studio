@@ -853,6 +853,16 @@ export function identitySuffixes(items,nameOf,identityOf,{initial=new Map(),rese
     }
   }
 }
+// Keep readable schema keys verbatim. Only blank or visibly colliding keys
+// need a quoted, escaped identity; spaces must survive visual whitespace folding.
+export function exactKeyLabels(keys){
+  const items=[...new Set(keys)].map(id=>({id}));
+  const marks=identitySuffixes(items,item=>item.id,item=>
+    JSON.stringify(item.id).replace(/[^\x21-\x7e]/gu,c=>"\\u{"+c.codePointAt(0).toString(16)+"}"),{
+    labels:(item,mark)=>[mark??item.id]
+  });
+  return new Map(items.map(item=>[item.id,marks.get(item.id)??item.id]));
+}
 // Equivalence is not a rendering transform: joiners, variation selectors
 // and decomposed script text can be meaningful. Omit only a wholly blank
 // visual name when an exact identity is available beside it.
@@ -1530,11 +1540,20 @@ export function graphemeBudget(text,limit){
 function citationTitle(value){
   return graphemeBudget(typeof value==="string"?value.trim():"",140);
 }
-export function citation(raw,title=""){
+// Keep normalization independent of creating the visible citation, so a
+// current read can compare its exact destination before allocating DOM.
+export function citationURL(raw){
   if(typeof raw!=="string"||raw.length>2048||!/^https?:\/\//i.test(raw))return;
   try{
     const url=new URL(raw);
     if(url.username||url.password)return;
+    return url;
+  }catch{return;}
+}
+export function citation(raw,title=""){
+  const url=citationURL(raw);
+  if(!url)return;
+  try{
     const shown=citationTitle(title),label=shown?shown+" · "+url.host:raw;
     const a=node("a","citation",label);
     a.href=url.href;a.target="_blank";a.rel="noopener noreferrer";

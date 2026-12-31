@@ -68,7 +68,7 @@ class Element extends EventTarget{
 
 async function fixture(t){
   const {threadFiles}=await import("../portal/thread-files.js");
-  const nodes={},blobs=new Map(),saved=[],jumps=[],calls=[],observers=[];
+  const nodes={},blobs=new Map(),saved=[],jumps=[],calls=[],observers=[],allocations=new Map();
   const get=id=>nodes[id]??=Object.assign(new Element("div"),{id,attached:true});
   // jsdom-free fixture: a live document defaults to its body, not undefined.
   const body=new Element("body");
@@ -81,6 +81,7 @@ async function fixture(t){
     disconnect(){for(const target of this.targets)measured.delete(target);this.targets.clear();}
   };
   global.document=Object.assign(new EventTarget(),{body,activeElement:body,scrollingElement:body,hidden:false,getElementById:get,createElement:tag=>{
+    allocations.set(tag,(allocations.get(tag)||0)+1);
     const el=new Element(tag);
     if(tag==="img")el.decode=async()=>assert(blobs.has(el.src),"decode uses a live object URL");
     el.click=()=>{if(el.download)saved.push([el.download,blobs.get(el.href)]);else return el.onclick?.();};
@@ -103,7 +104,7 @@ async function fixture(t){
   });
   t.mock.method(URL,"revokeObjectURL",id=>blobs.delete(id));
   const root=get("shelf");
-  const f={get,root,saved,blobs,jumps,calls,observers,measured,find:s=>root.querySelector(s),all:s=>root.querySelectorAll(s)};
+  const f={get,root,saved,blobs,jumps,calls,observers,measured,allocations,find:s=>root.querySelector(s),all:s=>root.querySelectorAll(s)};
   f.api=async(op,body,query,_,signal)=>{
     calls.push({op,body,query,signal});
     if(op==="thread_files")return f.read(query,signal);
@@ -371,4 +372,26 @@ test("Shared timer records only an actually dispatched passive read",()=>{
     {attempts:2,last:now,dispatched:1,modes:[true,true]});
   now+=5000;timer.updateSide({});assert.equal(attempts,2);
   now+=9000;timer.setPanel("profile");timer.updateSide({});assert.equal(attempts,2);
+});
+
+
+test("Unchanged Shared Links page creates no detached citation elements",async t=>{
+  const f=await fixture(t);f.read=()=>page([]);await f.open();
+  const links=Array.from({length:16},(_,i)=>item(100-i,{links:Array.from({length:4},(_,j)=>"https://example.invalid/"+i+"/"+j)}));
+  // Mixed raw spellings normalize to a single destination per exact post.
+  links[0].links.push("https://EXAMPLE.invalid/0/0","http://alice:secret@example.invalid/ignored","javascript:ignored");
+  f.read=()=>page(links,"links");await f.tab("links");
+  const existing=f.all("a"),count=f.allocations.get("a");assert.equal(existing.length,64);
+  for(let i=0;i<5;i++)await f.shelf.refresh(true);
+  const made=f.allocations.get("a")-count;
+  console.log("SHARED_LINK_ALLOCATIONS",JSON.stringify({anchors:made,rows:existing.length,polls:5}));
+  assert.equal(made,0);assert.deepEqual(f.all("a"),existing);
+  links[0].links[0]="https://example.invalid/changed";
+  links[0].links.splice(4,1);
+  await f.shelf.refresh(true);
+  assert.equal(f.allocations.get("a")-count,1);assert.equal(f.all("a").length,64);
+  assert.equal(f.all("a")[0].href,"https://example.invalid/changed");
+  assert.deepEqual(f.all("a").slice(1),existing.slice(1));
+  assert.ok(f.all("a").every(a=>a.rel==="noopener noreferrer"));
+  assert.ok(f.calls.every(call=>call.op==="thread_files"));
 });

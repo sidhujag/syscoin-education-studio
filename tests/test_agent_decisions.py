@@ -920,6 +920,47 @@ class Decisions(TestCase):
         self.a.connect(self.studio, reconcile=False)
         return {"coordinator": "Which example may I share?", "marketing": "Alternate contact."}
 
+    def test_available_peer_does_not_remove_private_actor_context(self):
+        contacts = self.connect()
+        self.a.memory(enabled=True, profile="Fictional local preferences for this agent.")
+        observed = []
+        profile = "Fictional local preferences for this agent."
+
+        def packet():
+            return json.loads(self.llama.request.call_args.kwargs["body"])
+
+        for offered in ({}, contacts):
+            goal = self.a.goal(OBJECTIVE, text=LOG)
+            self.reply("answer", "The package was stdio.")
+            result = self.decide(goal, contacts=offered)
+            self.assertEqual(result["state"], "completed", result)
+            body = packet()
+            visible = json.dumps(body, ensure_ascii=False)
+            functions = [item["function"]["name"] for item in body.get("tools", ())]
+            observed.append((profile in visible, "actor_local_activity" in visible,
+                             "remaining_calls" in visible, "write_notepad" in functions))
+            self.assertEqual("ask:coordinator" in visible, bool(offered))
+            self.assertNotIn("Which example may I share?", visible)
+            self.assertNotIn("ask:marketing", visible)
+            self.assertFalse(self.a.outbox())
+
+        goal = self.a.goal(OBJECTIVE, text=LOG)
+        self.reply("ask:coordinator", "Fictional private commentary, never the approved question.")
+        with patch.object(agent_relay, "send", side_effect=AssertionError("No automatic send.")):
+            result = self.decide(goal, contacts=contacts)
+            self.assertEqual(result["state"], "queued", result)
+            body = packet()
+            visible = json.dumps(body, ensure_ascii=False)
+            functions = [item["function"]["name"] for item in body.get("tools", ())]
+            observed.append((profile in visible, "actor_local_activity" in visible,
+                             "remaining_calls" in visible, "write_notepad" in functions))
+            entry, = self.a.outbox()
+            self.assertEqual((entry["text"], entry["state"]), (contacts["coordinator"], "queued"))
+            self.assertNotIn(profile, entry["text"])
+            self.assertEqual(self.decide(goal, contacts=contacts), result)
+        self.assertEqual(self.llama.request.call_count, 3)
+        self.assertEqual(observed, [(True, True, True, True)] * 3)
+
     def test_exact_approved_question_only_no_sync_and_lost_checkpoint(self):
         from studio import org_store
         contacts = self.connect()

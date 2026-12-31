@@ -88,17 +88,20 @@ Use a clean copy of the candidate and a fresh evidence directory. Install the cl
 evidence=$(mktemp -d)
 git rev-parse HEAD 'HEAD^{tree}'
 board='Team Work ·|Work participation ·|Team visibility ·|Team return ·|Team masthead ·|Team activity ·|Team reader ·|Team projections ·|Team tasks ·|Owner decision reading|Chats landing ·'
-links='Linked channel retry ·|Channel history ·|Channel thread reload ·|Channel thread polling ·|Channel threads ·|Thread continuity ·|Archived thread ·|Linked archive ·|Linked plain draft ·|Plain draft sizing ·|Profile task shortcut ·|Profile assignment ·|Chats profile ·|Shared (Links|Files) ·'
-media='Recording attachment and local playback|A group recording does not request|Channel composer · native|Chat media ·|Chat Send ·|Shared Media pager · (native resize ownership|wheel away and return)|Independent previews ·|Owner composer · (checking an earlier delivery|a separate draft keeps)'
+links='Linked channel retry ·|Channel history ·|Channel thread reload ·|Channel thread polling ·|Channel threads ·|Thread continuity ·|Archived thread ·|Linked archive ·|Linked plain draft ·|Plain draft sizing ·|Profile task shortcut ·|Profile assignment ·|Chats profile ·|Shared Links (·|middle pager)|Shared shelf · real selected tab geometry|Shared attachments ·|Shared reader current command|Ultra21 passive link|Task sidebar ·|Slow reads · switching away from a held media|Private messages keep their own text|Chat Shared reader ·|Chat duplicate name · Shared reader'
+media='Recording attachment and local playback|A group recording does not request|Channel composer · native|Chat media ·|Chat Send ·|Shared Media (pager ·|·)|Shared download ·|Agent2 main Shared Media passive|Independent previews ·|Owner composer · (checking an earlier delivery|a separate draft keeps)'
 chat='Owner chats · (a busy rail|Send fits)|Owner return · Chats exits|Owner history pager · compact reader|Chats exits ·|Chat controls ·|Chats · (touch suggestion|a failed preview|a changed audience|a changed channel keeps|approving members)|Plain draft sizing ·|Message menu ·|Profile archive ·|Profile actions ·|Live chat · Edit message|Live call keyboard ·|Edit message ·|Correction qualification ·|Correction ACL ·|Short channel thread ·|Owner composer · (first input|blocked restore|no mixed or stale)|A late send receipt|Meet DM · one plain cue|Chat zoom ·|Chats rail · Retry channels|Profile reading ·|Member initials ·'
 compact='Actual enlarged short chat|Open mention placement|Offscreen mention anchor|Mention placement|Compact mention ·|Compact Chats shortcuts|Meet video keyboard ·'
 STUDIO_TEST_SHOTS="$evidence/portal" node --test \
   --test-name-pattern="^($board|$links|$media|$chat|$compact)" tests/cloud_portal.cjs
-node --test tests/participants.cjs tests/thread_files.cjs
+node --test tests/participants.cjs tests/thread_files.cjs tests/shelf_media_day_format.cjs tests/prose_link_whitespace_static.cjs
+node --test tests/thread_shelf_keyboard_static.cjs tests/shared_tabs_static.cjs tests/shelf_footer_aperture_static.cjs tests/shelf_live_timezone_static.cjs
 node --test --test-name-pattern='^(Owner draft reader ·|Attachment keyboard ·|Apps chooser ·|Blank invitation ·|Sidebar Close ·|Owner chat · agent card chart|Passive plot contrast|Native member references · keyboard choice)' \
   tests/apps_shell.cjs tests/sidebar_close_static.cjs tests/apps_forms.cjs tests/plot_forced_colors_static.cjs tests/apps_native_panel.cjs
 python -m unittest -v tests.test_team_board tests.test_team_board_api tests.test_team_board_index tests.test_team_board_scale
 python -m unittest -v tests.test_worklog tests.test_worklog_headline_order tests.test_worklog_pages tests.test_people_worklog
+python -m unittest -v tests.test_cloud_update_work tests.test_thread_files tests.test_thread_link_page tests.test_org_owner_updates tests.test_service_replay
+python -m unittest -v tests.test_task_threads tests.test_arrival_context tests.test_org_activity tests.test_cloud_channel_media
 python -m unittest -v tests.test_cloud_discussions tests.test_cloud_portal_stream tests.test_chat_corrections
 python -B -m unittest -v tests.test_live_context_private.WorkerLocalTool tests.test_live_terminal tests.test_live_worker_shutdown tests.test_agent_live_sdk tests.test_cloud_meet_operator tests.test_operator_voice_wire
 STUDIO_TEST_TEAM_BOARD=1 STUDIO_TEAM_BOARD_EVIDENCE="$evidence/flow" \
@@ -299,7 +302,7 @@ In a channel with only the owner, tap **Archive channel** twice at the same coor
 
 Repeat at 320 pixels from **Team → Work** using an older linked reply with newer replies in the same thread. Try **Back to latest** in the thread and leave the main channel in history. Use **Check latest** without closing the thread. Simulate a failed check, retry and verify the draft and selection survive. Repeated Enter or a double tap on the check must never reopen the channel. Restore explicitly, send once, and verify the reply and its parent in a fresh session.
 
-In **Media, files and links**, delay a page turn and resize while the pager has focus. Check the bottom boundary at both normal and enlarged text sizes. A layout adjustment alone should keep the pager visible. Scroll away and return before the response arrives. The response should respect that movement even when the browser rounds the last pixel.
+In **Shared media and links**, delay a page turn and resize while the pager has focus. Check the bottom boundary at both normal and enlarged text sizes. A layout adjustment alone should keep the pager visible. Scroll away and return before the response arrives. The response should respect that movement even when the browser rounds the last pixel.
 
 Tab to the **×** in Profile, Shared and a thread. Verify the accessible name identifies the panel, the icon is centered in a 44-pixel target and the focus outline remains visible at three times normal text size and in forced colors. Keep older measurements for the smaller icon and the text-labelled button separate.
 

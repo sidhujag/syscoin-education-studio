@@ -96,7 +96,7 @@ You can draft a reply in an archived channel. When you arrive from an older task
 
 Choose **••• → Link to task** on a message to connect it to a task. You can remove an explicit link without removing the message. Studio also finds existing references through assignment receipts, direct replies and pinned work revisions. It does not guess from matching words, timestamps or who was online.
 
-**Shared media, files and links** lists that chat's supported image, audio and video attachments and web links. Studio work remains available through Work and its exact task and contribution references. Select the source to return to the message. Maximize the chat to see larger media. On narrow screens the side panel temporarily covers the messages. Closing it restores the chat, including the draft and quote. Escape closes an open panel before leaving a maximized chat.
+**Shared media and links** opens two tabs. In **Media**, open or download a photo, video or saved recording. In **Links**, open a web address from the conversation. Select the source to return to its message. For project results and task evidence, open **Work**. Approved tools and skills are in **Knowledge**. Maximize the chat to see larger media. On narrow screens the side panel temporarily covers the messages. Closing it restores the chat, including the draft and quote. Escape closes an open panel before leaving a maximized chat.
 
 If a recording won’t play, **Try again** fetches a fresh copy. If you remove an attachment and see **Removal unconfirmed**, check the chat before trying again. The notice applies only to that attachment.
 

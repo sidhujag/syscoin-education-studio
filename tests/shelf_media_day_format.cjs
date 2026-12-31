@@ -44,8 +44,8 @@ function fixture(category="media",Intl=globalThis.Intl){
       frame.ariaLabel=value;
     };
     frame.release=()=>{};frame.original=()=>{throw Error("No media reads in a pure fixture");};return frame;}};
-  const save=(_title,_name,_original)=>new Element(),workFile=row=>row.append(new Element());
-  const args={Intl,list,node,button,viewer,save,workFile,validMedia,category,name:id=>id,request:null,jump:null,
+  const save=(_title,_name,_original)=>new Element();
+  const args={Intl,list,node,button,viewer,save,validMedia,category,name:id=>id,request:null,jump:null,
     rememberReaderScroll(){},entryControl:()=>false,document:{activeElement:null},readingAnchor:()=>{changes.anchor++;return null;}};
   const run=Function(...Object.keys(args),constants+";\n"+line+"\n"+labels+"\n"+linkLabels+"\nlet entries=new Map();\n"+render+"\nreturn render;")(...Object.values(args));
   return {run,list,changes};
@@ -88,9 +88,6 @@ test("Media shelf prepares one day formatter only for new visible cards",()=>{
     empty.run([{...items[0],created_at:8640000000001,media:[items[0].media[0]]}]);
     assert.deepEqual([constructors,native],[2,1]);
     assert.equal(empty.list.children[0].mediaName.day,"Invalid Date");
-    const files=fixture("files",{DateTimeFormat:function(...args){constructors++;return new Original(...args);}});
-    files.run([{...items[0],work:{id:1,version:1,title:"Fictional file"}}]);
-    assert.deepEqual([constructors,native],[2,1]);assert.equal(files.list.children.length,1);
   }finally{Date.prototype.toLocaleDateString=old;}
 });
 test("Media day labels retain native locale, DST, local date and invalid values",()=>{

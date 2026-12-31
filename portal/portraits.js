@@ -190,6 +190,7 @@ export function workspacePortraits({api,refresh,owner,state,member}){
   const profile=node("div","portrait-profile"),setup=node("div","portrait-setup");
   const card=node("details","panel"),select=node("select"),thumb=node("span","avatar");
   const avatar=node("span","avatar"),name=node("strong"),agent=node("small");
+  name.dir="auto";
   const who=id=>owner()&&id==="owner"?{id,name:"You",human:true,portrait:state()?.owner_portrait}:member(id);
   const picker=portraitPicker({api,refresh,person:id=>owner()&&who(id),members:()=>state().members});
   const edit=button("Change portrait",()=>picker.open(select.value,{opener:edit,restore(){

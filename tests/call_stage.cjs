@@ -36,7 +36,7 @@ async function mount(t,width=390){
   });
   await p.route("**/*",route=>{
     const req=route.request(),u=new URL(req.url());
-    if(req.method()!=="GET"||u.origin!==site||!["/","/stage.js","/presence.js","/stage.css","/style.css","/owner-focus.js"].includes(u.pathname)){
+    if(req.method()!=="GET"||u.origin!==site||!["/","/stage.js","/ui.js","/presence.js","/stage.css","/style.css","/owner-focus.js"].includes(u.pathname)){
       requests.push(req.url());return route.abort();
     }
     const policy=Object.fromEntries(headers.filter(r=>new RegExp("^"+r.source+"$").test(u.pathname))
@@ -778,4 +778,43 @@ test("Passive stage offer · "+origin+" · "+mode+" at "+width,async t=>{
  const reads=origin==="zoom"?await p.evaluate(()=>screenReads):clipReads;
  await p.waitForTimeout(250);
  assert.equal(origin==="zoom"?await p.evaluate(()=>screenReads):clipReads,reads);
+});
+
+test("Text-only accepted Unicode labels keep the entire meaningful deck visible",async t=>{
+  const p=await mount(t,390);
+  const result=await p.evaluate(()=>{
+    const base={title:"Fictional workshop",steps:[{title:"Read evidence",text:"Compare these fictional results.",items:["First","Second"]}]};
+    const checks=[];
+    for(const field of ["deck title","step title","step text","item"]){
+      const data=structuredClone(base),s=data.steps[0];
+      if(field==="deck title")data.title="\ufeff";
+      else if(field==="step title")s.title="\ufeff";
+      else if(field==="step text")s.text="\ufeff";
+      else s.items[0]="\ufeff";
+      const parsed=parseDeck(data);
+      if(!parsed){checks.push({field,accepted:false});continue;}
+      const canvas=document.createElement("canvas");canvas.width=1280;canvas.height=720;
+      const ctx=canvas.getContext("2d");drawStep(ctx,parsed,0,0);
+      const r=field==="step text"?[54,166,550,165]:[54,196,550,408];
+      const before=ctx.getImageData(...r).data;
+      // Test-only independent blank visible paragraph reference. Keep all
+      // other title, item and chrome painting unchanged.
+      const blank=structuredClone(parsed);blank.steps[0][field==="step text"?"title":"text"]="";
+      drawStep(ctx,blank,0,0);const after=ctx.getImageData(...r).data;
+      let positive=0;for(let i=0;i<before.length;i+=4)if(Math.max(...[0,1,2].map(k=>Math.abs(before[i+k]-after[i+k])))>16)positive++;
+      player.offer(parsed);
+      const caption=document.querySelector("article.stage-text"),heading=caption.querySelector("strong"),body=caption.querySelector("p");
+      checks.push({field,accepted:true,positive,deck:caption.querySelector("small").textContent,heading:heading.textContent,body:body.textContent,
+        items:[...caption.querySelectorAll("li")].map(e=>e.textContent)});
+    }
+    return checks;
+  });
+  assert.equal(result.length,4);
+  for(const item of result){
+    assert.ok(item.accepted&&item.positive>0,JSON.stringify(item));
+    assert.equal(item.deck,item.field==="deck title"?"\ufeff":"Fictional workshop");
+    assert.equal(item.heading,item.field==="step title"?"\ufeff":"Read evidence");
+    assert.equal(item.body,item.field==="step text"?"\ufeff":"Compare these fictional results.");
+    assert.deepEqual(item.items,[item.field==="item"?"\ufeff":"First","Second"]);
+  }
 });

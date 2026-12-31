@@ -65079,3 +65079,49 @@ test("Shared settings unavailable status aperture · "+[width,height,scale,dir].
  assert.ok(await p.isDisabled("#shared-save"));
  assert.deepEqual(posts,[]);
 });
+// Equal text can belong to two independent drafts. Keep an explicitly
+// restored unconfirmed copy on its original receipt; send the separately
+// composed copy under a new request even when its fields happen to match.
+for(const width of [390,1180])for(const surface of ["DM","channel"])
+test("Owner composer · identical independent draft and original retry "+surface+" "+width,async t=>{
+  const {p,handlers,posts,start,aster,channel}=await chatDesk(t,width);
+  const op=surface==="DM"?"message":"group-message",body="Please check the current report.";
+  const reached=Promise.withResolvers(),delivery=Promise.withResolvers(),receipts=new Map();
+  t.after(()=>delivery.resolve("drop"));
+  const sends=()=>posts.filter(r=>r.op===op).map(r=>r.body);
+  handlers[op]=request=>{
+    if(!receipts.has(request.request_id))receipts.set(request.request_id,{event_id:90+receipts.size});
+    if(sends().length===1){reached.resolve();return delivery.promise;}
+    return receipts.get(request.request_id);
+  };
+  await start();await p.click(surface==="DM"?aster:channel);
+  await p.fill("#draft",body);await p.press("#draft","Enter");await reached.promise;
+  // Native typing while the earlier send is held creates a *new* draft.
+  await p.keyboard.type(body);
+  assert.equal(await p.inputValue("#draft"),body);
+  delivery.resolve("drop");
+  const unsent=p.locator("#messages .unsent"),restore=unsent.getByRole("button",{name:"Restore draft",exact:true});
+  await unsent.waitFor();
+  assert.match(await unsent.innerText(),/Delivery unconfirmed/);
+  assert.equal(await p.inputValue("#draft"),body);
+  await restore.press("Enter");assert.equal(sends().length,1);
+  assert.match(await p.innerText("#receipt"),/Send or clear the current draft first/);
+  const original=sends()[0];
+  await p.press("#draft","Enter");
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.equal(sends().length,2);
+  const newer=sends()[1];
+  assert.equal(newer.body,original.body);
+  const {request_id:oldId,...a}=original,{request_id:newId,...b}=newer;
+  assert.deepEqual(b,a);
+  assert.notEqual(newId,oldId,"An independent draft is not a retry even if its payload is identical.");
+  assert.equal(receipts.size,2);
+  await restore.press("Enter");
+  assert.equal(await p.inputValue("#draft"),body);
+  assert.equal(await unsent.count(),0);
+  assert.match(await p.innerText("#receipt"),/Draft restored. Delivery unconfirmed/);
+  await p.press("#draft","Enter");
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.deepEqual(sends(),[original,newer,original]);
+  assert.equal(receipts.size,2,"Restoring the earlier draft must replay, not create a third message.");
+});

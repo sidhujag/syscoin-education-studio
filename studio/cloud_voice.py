@@ -275,7 +275,7 @@ def current(db, service, ticket, now, *, revision=None, status="live", closing=F
     return call,who if who["active"] else None
 
 
-def mark_live(service,ticket,remote,*,include_portrait=False):
+def mark_live(service,ticket,remote,*,browser=False):
     # Provider IDs are opaque. An empty ID cannot establish a session or replace
     # the pending usage marker if the provider actually accepted the request.
     if not isinstance(remote,str) or not remote.strip():
@@ -288,10 +288,14 @@ def mark_live(service,ticket,remote,*,include_portrait=False):
             org_attendance.check(db,ticket,now)
         db.execute("UPDATE org_calls SET status='live',remote=%s,start=%s,last_ping=%s WHERE id=%s",
                    (remote,now,now,call["id"]))
-        if include_portrait:
-            from . import org_portraits
-            return call["expires"],org_portraits.current(db,call["actor"])
-        return call["expires"]
+        if not browser:
+            return call["expires"]
+        from . import cloud_presence, org_appearance, org_portraits
+        answer=dict(expires=call["expires"],call_ref=cloud_presence.call_ref(
+            service.swarm.db_path.record_namespace,call["id"]))
+        if org_appearance.enabled():
+            answer["portrait"]=org_portraits.current(db,call["actor"])
+        return answer
 
 
 def preflight(service,ticket,*,address=None,admitted=False,expected=None):
@@ -361,7 +365,7 @@ def end(service,ticket,*,failed=False,disrupted=False,departed=False):
     with store.database(service.swarm.db_path,write=True) as db:
         if org_spoken.installed(db):
             now=int(time.time())
-            before=db.execute("SELECT status,room FROM org_calls WHERE ticket=%s",(ticket,)).fetchone()
+            before=db.execute("SELECT status,room,id,expires,channel FROM org_calls WHERE ticket=%s",(ticket,)).fetchone()
             if before and before["room"]:
                 org_attendance.finished(db,ticket,now,disrupted=disrupted,departed=departed)
             if db.execute("""UPDATE org_calls SET status=%s,finished=%s WHERE ticket=%s
@@ -370,6 +374,10 @@ def end(service,ticket,*,failed=False,disrupted=False,departed=False):
                 from . import org_improve
                 outcome=("delivery_failed" if before[0]=="live" else "unavailable") if failed else "listening"
                 org_improve.voice_outcome(db,now,outcome)
+            if before and before["channel"]=="Studio call":
+                from . import cloud_presence
+                return dict(ended=True,expires=before["expires"],call_ref=cloud_presence.call_ref(
+                    service.swarm.db_path.record_namespace,before["id"]))
     return {"ended":True}
 
 
@@ -409,7 +417,7 @@ def start(service,data,*,session_end=None,session_scope=None):
                      expiry=session_end-30 if session_end is not None else None,
                      **({"transport":transport} if transport else {}))
     creating=False
-    from . import org_appearance, cloud_operator_live
+    from . import cloud_operator_live
     try:
         if (config["model"]!=(client_live.render_model(media) if media else MODEL)
                 or media and config["audio"]["output"]["voice"]!=client_live.media_id(media)):
@@ -434,12 +442,8 @@ def start(service,data,*,session_end=None,session_scope=None):
         if transport:
             from . import client_turn
             client_turn.sanitize(reply.transport.sdp,relay,strip=False)
-        if org_appearance.enabled():
-            expires,portrait=mark_live(service,ticket,reply.session.id,include_portrait=True)
-            answer=dict(sdp=reply.transport.sdp,expires=expires,portrait=portrait)
-        else:
-            expires=mark_live(service,ticket,reply.session.id)
-            answer=dict(sdp=reply.transport.sdp,expires=expires)
+        answer=mark_live(service,ticket,reply.session.id,browser=True)
+        answer["sdp"]=reply.transport.sdp
         answer["private_transcript"]=True
         answer["voice_transport"]="worker_relay"
         if data.get("demos") and motion:

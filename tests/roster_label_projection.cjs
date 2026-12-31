@@ -55,11 +55,28 @@ test("Every exact label field, order and membership change recomputes without st
   inputs[0].name="New name";compare(inputs);
 });
 
-test("The page owns the projection and resets it with current labels",()=>{
+test("The page owns the projection and resets it with current labels",async()=>{
   const app=source("app.js");
   assert.match(app,/let rosterLabelProjection;/);
   assert.match(app,/rosterLabels\.clear\(\);rosterLabelProjection=undefined;/);
-  assert.match(app,/roster=new Map\(state\.members\.map\(p=>\[p\.id,p\]\)\);\s*rosterLabelProjection=projectMemberLabels\(roster\.values\(\),rosterLabelProjection\);\s*rosterLabels=rosterLabelProjection\.labels;/);
+  const {projectMemberLabels,memberDisambiguators}=await ui;
+  const adopt=app.match(/function adoptRoster\([\s\S]*?\n}/)[0];
+  const draw=Function("projectMemberLabels",`
+    let state,calendarTime,roster,rosterLabelProjection,rosterLabels,reportsByManager;
+    const calendarNow=()=>null,recordReportDeadlines=()=>{},teamTask=null,thread=null,view="team";
+    const closedCalls=new Map(),closedDuringSnapshot=new Set(),plainDrafts=new Map(),branchChoices=new Map();
+    ${adopt}
+    return members=>{adoptRoster({now:100,members},0);return {roster,rosterLabels,rosterLabelProjection}};
+  `)(projectMemberLabels);
+  const rows=fixture(12),first=draw(rows),current=rows.map(row=>({...row,working:true}));
+  const next=draw(current);
+  assert.deepEqual([...next.roster.keys()],rows.map(row=>row.id));
+  for(const row of current)assert.strictEqual(next.roster.get(row.id),row);
+  assert.strictEqual(next.rosterLabelProjection,first.rosterLabelProjection);
+  assert.strictEqual(next.rosterLabels,first.rosterLabels);
+  const remaining=current.slice(1),changed=draw(remaining);
+  assert.notStrictEqual(changed.rosterLabelProjection,first.rosterLabelProjection);
+  assert.deepEqual([...changed.rosterLabels],[...memberDisambiguators(roster(remaining))]);
 });
 
 test("Per-row display projections preserve aliases, reserved and complete-label collisions",async()=>{

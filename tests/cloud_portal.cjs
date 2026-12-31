@@ -3257,7 +3257,7 @@ for(const width of [320,1180])test("Workspace statistics · unchanged overview k
   let serverNow=now;handlers.snapshot=()=>({...snapshot(),now:serverNow});
   await open();
   const label=p.locator("#working-label"),working=p.locator("#working"),members=p.locator("#members");
-  assert.equal(await label.textContent(),"Working now");assert.equal(await working.textContent(),"2");
+  assert.equal(await label.textContent(),"Active or reported working");assert.equal(await working.textContent(),"2");
   assert.equal(await members.textContent(),"3");
   assert.match(await working.getAttribute("title"),/1 observed · 1 reported working/);
   await p.evaluate(()=>{
@@ -3278,6 +3278,7 @@ for(const width of [320,1180])test("Workspace statistics · unchanged overview k
   await p.waitForFunction(()=>document.querySelector("#working").textContent==="1");
   const expired="1 observed · 0 reported working · 0 idle · 0 waiting · 0 paused · 2 unknown";
   assert.equal(await working.getAttribute("title"),expired);assert.equal(await working.getAttribute("aria-label"),expired);
+  assert.equal(await label.textContent(),"Active now");
   assert.equal(await members.textContent(),"3");
   // A new verified overview updates membership and all report classes.
   const report=state=>({source:"reported",state,at:serverNow,expires:serverNow+30});
@@ -3316,14 +3317,14 @@ for(const view of ["team","activity"])for(const [width,height] of [[320,340],[56
     return {width:box.width,height:box.height,doc:document.documentElement.scrollWidth,groups};
   });
   const normal=await measure();
-  assert.deepEqual(normal.groups.map(g=>[g.label,g.count]),[["Members","8"],["Working now","5"]]);
+  assert.deepEqual(normal.groups.map(g=>[g.label,g.count]),[["Members","8"],["Active now","5"]]);
   assert.ok(normal.groups.every(g=>g.wordRects===1&&g.visible));
   if(scale===2)await stats.evaluate(el=>{
     const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(node=>[node,parseFloat(getComputedStyle(node).fontSize)]);
     for(const [node,size] of sizes)node.style.setProperty("font-size",size*2+"px","important");
   });
   const actual=await measure();
-  assert.deepEqual(actual.groups.map(g=>[g.label,g.count]),[["Members","8"],["Working now","5"]]);
+  assert.deepEqual(actual.groups.map(g=>[g.label,g.count]),[["Members","8"],["Active now","5"]]);
   assert.ok(actual.doc<=width&&actual.groups.every(g=>g.wordRects===1&&g.visible),JSON.stringify(actual));
   if(width===320&&scale===1)assert.ok(actual.groups.every(g=>g.countLeft>=g.labelRight),JSON.stringify(actual));
   else assert.ok(actual.groups.every(g=>g.countTop>=g.labelBottom&&Math.abs(g.countLeft-g.labelLeft)<=1),JSON.stringify(actual));
@@ -3351,7 +3352,7 @@ test("Independent activity counts actual reports and observed work, not assignme
   await open();
   await p.click("#team-people");
   const card=id=>p.locator('#people [data-member="'+id+'"] .time');
-  assert.equal(await p.textContent("#working-label"),"Working now");
+  assert.equal(await p.textContent("#working-label"),"Active or reported working");
   assert.equal(await p.textContent("#working"),"2");
   assert.match(await p.getAttribute("#working","title"),/1 observed · 1 reported working/);
   assert.equal(await card("coordinator").textContent(),"Activity unknown");
@@ -6143,6 +6144,7 @@ const mockAudioSDP=["v=0","o=- 123 1 IN IP4 0.0.0.0","s=-","t=0 0","a=group:BUND
   "a=mid:0","a=end-of-candidates","m=application 9 UDP/DTLS/SCTP webrtc-datachannel",
   "c=IN IP4 0.0.0.0","a=mid:1","a=end-of-candidates",""].join("\r\n");
 
+const mockCallRef=n=>"display:"+n.toString(16).padStart(32,"0");
 async function liveCall(t,width=390,pending=false,independent=false,configuration={},fixture){
   fixture??=await portal(t,{width});
   const {p,handlers,user,open}=fixture;
@@ -6189,9 +6191,11 @@ async function liveCall(t,width=390,pending=false,independent=false,configuratio
       close(){audioTrace.closed=true;}
     };
   },{paused:pending,sdp:mockAudioSDP});
+  let callNumber=0;
   handlers.voice=async body=>{
     if(body.action==="prepare")return {...mockPrepare(),expires:Math.floor(await p.evaluate(()=>Date.now())/1000)+60};
-    if(body.action==="start")return {sdp:mockAudioSDP.replace("50000","50001"),expires:now+1800,voice_transport:"worker_relay"};
+    if(body.action==="start")return {sdp:mockAudioSDP.replace("50000","50001"),expires:now+1800,
+      voice_transport:"worker_relay",call_ref:mockCallRef(++callNumber)};
     if(body.action==="end")return {ended:true};
     assert.deepEqual(JSON.parse(body.payload).tools,[]);
     return {events:[]};
@@ -7453,6 +7457,219 @@ for(const [scenario,terminal,confirmed,expected] of [
     assert.notEqual(ends[0].ticket,ends[1].ticket);
     assert.equal(ends[1].confirmed,true);
   }
+});
+
+for(const [end,reported] of [["remote",true],["interrupted",false],["delayed receipt",false],["before observation",false]])
+test("Private call activity · "+end,async t=>{
+  const {p,handlers,reads,posts}=await liveCall(t,390,false,true);
+  await p.waitForSelector("#mute");
+  const [member,other]=handlers.snapshot().members;
+  other.working=false;
+  const observed=end!=="before observation";
+  if(observed)Object.assign(member,{working:true,live:[{label:"On a call",call_ref:mockCallRef(1)}]});
+  if(reported)member.activity_status={source:"reported",state:"working",at:now,expires:now+120};
+  const stamp=await p.textContent("#sync");
+  await p.clock.fastForward(5200);await p.waitForFunction(old=>document.getElementById("sync").textContent!==old,stamp);
+  const profile=p.locator("#description .profile-activity"),row=p.locator("#root .time"),count=p.locator("#working");
+  const prior=await row.elementHandle(),number=await count.evaluateHandle(el=>el.firstChild);
+  assert.equal(await row.textContent(),observed?"On a call":"Activity unknown");
+  assert.equal(await count.textContent(),observed?"1":"0");
+  const before=reads.length;
+  await p.fill("#draft","Keep my draft");
+  let parked;
+  if(end==="delayed receipt"){
+    await p.locator("#hangup").press("Enter");
+    await row.filter({hasText:"Activity unknown"}).waitFor({state:"attached"});
+    parked=await row.elementHandle();
+    assert.equal(await count.textContent(),"0");
+  }
+  await p.evaluate(interrupted=>emitLive({type:"session.closed",usage:{seconds:7},
+    ...(interrupted?{status:"interrupted",reason:"connection_lost"}:{reason:"remote_hangup"})}),end==="interrupted");
+  await p.waitForSelector("#call:enabled",{state:"attached"});
+  const status=reported?"Working (reported)":"Activity unknown";
+  assert.equal(await row.textContent(),status);assert.equal(await profile.textContent()," · "+status);
+  assert.equal(await count.textContent(),reported?"1":"0");
+  assert.match(await count.getAttribute("title"),reported?/0 observed · 1 reported working/:/0 observed · 0 reported working/);
+  if(reported||!observed)assert.ok(await number.evaluate(n=>n===document.getElementById("working").firstChild));
+  if(parked||!observed)assert.ok(await (parked||prior).evaluate(n=>n===document.querySelector("#root .time")));
+  assert.equal(await p.inputValue("#draft"),"Keep my draft");
+  assert.ok(!reads.slice(before).includes("snapshot"));
+  assert.deepEqual(posts.filter(r=>r.op==="voice").map(r=>r.body.action),["prepare","start","end"]);
+});
+
+test("Private call activity · a refused opening leaves an existing observation alone",async t=>{
+  const fixture=await portal(t,{width:390}),{p,handlers}=fixture;
+  const [member,other]=handlers.snapshot().members;
+  other.working=false;
+  Object.assign(member,{working:true,live:[{label:"On a call",call_ref:mockCallRef(1)}]});
+  await liveCall(t,390,true,true,{},fixture);
+  const start=handlers.voice,row=p.locator("#root .time");
+  handlers.voice=body=>body.action==="start"?{status:409,error:"Already in a call."}:start(body);
+  const original=await row.elementHandle();
+  await p.waitForFunction(()=>!!window.allowMic);await p.evaluate(()=>allowMic());
+  await p.locator("#call-status").filter({hasText:/already on a call/}).waitFor();
+  assert.equal(await p.textContent("#working"),"1");
+  assert.equal(await row.textContent(),"On a call");
+  assert.ok(await original.evaluate(n=>n===document.querySelector("#root .time")));
+});
+
+test("Private call activity · a snapshot in flight at close keeps only surviving signals",async t=>{
+  const fixture=await portal(t,{width:390}),{p,handlers,posts}=fixture;
+  await pauseBeforeOpen(p,30);
+  await liveCall(t,390,false,true,{},fixture);await p.waitForSelector("#mute");
+  const snapshot=handlers.snapshot,[member,other]=snapshot().members;
+  other.working=false;member.working=true;member.live=[{label:"On a call",call_ref:mockCallRef(1)}];
+  const row=p.locator("#root .time"),profile=p.locator("#description .profile-activity");
+  await p.clock.fastForward(5200);await row.filter({hasText:"On a call"}).waitFor({state:"attached"});
+  await p.fill("#draft","Keep my draft");
+  const started=Promise.withResolvers(),reply=Promise.withResolvers();
+  t.after(()=>reply.resolve(snapshot()));
+  handlers.snapshot=()=>{started.resolve();return reply.promise;};
+  await p.clock.fastForward(5200);await started.promise;
+  const pending=structuredClone(snapshot());
+  pending.members[0].activity_status={source:"reported",state:"idle",at:now,expires:now+120};
+  Object.assign(pending.members[1],{working:true,live:[{label:"In Meet"}]});
+  await p.evaluate(()=>emitLive({type:"session.closed",reason:"remote_hangup",usage:{seconds:7}}));
+  await p.waitForSelector("#call:enabled",{state:"attached"});
+  assert.equal(await p.textContent("#working"),"0");
+  handlers.snapshot=snapshot;reply.resolve(pending);
+  await row.filter({hasText:"Idle (reported)"}).waitFor({state:"attached"});
+  assert.equal(await profile.textContent()," · Idle (reported)");
+  assert.equal(await p.textContent("#working"),"1");
+  assert.equal(await p.textContent("#call-status"),"Call ended.");
+  assert.equal(await p.inputValue("#draft"),"Keep my draft");
+  member.live=[{label:"Speaking",call_ref:mockCallRef(2)}];
+  await p.clock.fastForward(5200);await row.filter({hasText:"Speaking"}).waitFor({state:"attached"});
+  assert.equal(await profile.textContent()," · Speaking");
+  assert.equal(posts.filter(r=>r.op==="voice"&&r.body.action==="end").length,1);
+});
+
+test("Private call activity · delayed end response preserves a newer observation",async t=>{
+  const fixture=await portal(t,{width:390}),{p,handlers,posts}=fixture;
+  await pauseBeforeOpen(p,30);await liveCall(t,390,false,true,{},fixture);await p.waitForSelector("#mute");
+  const [member,other]=handlers.snapshot().members,row=p.locator("#root .time");
+  other.working=false;member.working=true;member.live=[{label:"On a call",call_ref:mockCallRef(1)}];
+  await p.clock.fastForward(5200);await row.filter({hasText:"On a call"}).waitFor({state:"attached"});
+  const pending=Promise.withResolvers(),done=Promise.withResolvers(),reply=handlers.voice;
+  t.after(()=>done.resolve({ended:true}));
+  handlers.voice=body=>{
+    if(body.action!=="end")return reply(body);
+    pending.resolve();return done.promise;
+  };
+  await p.evaluate(()=>emitLive({type:"session.closed",reason:"remote_hangup",usage:{seconds:7}}));
+  await pending.promise;assert.equal(await p.textContent("#working"),"0");
+  // The server can still show the old call before its end commits.
+  const stamp=await p.textContent("#sync");
+  await p.clock.fastForward(5200);
+  await p.waitForFunction(old=>document.getElementById("sync").textContent!==old,stamp);
+  assert.equal(await p.textContent("#working"),"0");
+  member.live=[{label:"Speaking",call_ref:mockCallRef(2)}];
+  await p.clock.fastForward(5200);await row.filter({hasText:"Speaking"}).waitFor({state:"attached"});
+  const fresh=await row.elementHandle();
+  done.resolve({ended:true});await p.waitForSelector("#call:enabled",{state:"attached"});
+  assert.ok(await fresh.evaluate(n=>n===document.querySelector("#root .time")&&n.textContent==="Speaking"));
+  assert.equal(await p.textContent("#working"),"1");
+  assert.equal(await p.textContent("#description .profile-activity")," · Speaking");
+  assert.equal(posts.filter(r=>r.op==="voice"&&r.body.action==="end").length,1);
+});
+
+for(const current of [false,true])
+test("Private call activity · redial with "+(current?"new":"old")+" call in the pending roster",async t=>{
+  const fixture=await portal(t,{width:390}),{p,handlers,reads,posts}=fixture;
+  await pauseBeforeOpen(p,30);
+  await liveCall(t,390,false,true,{},fixture);await p.waitForSelector("#mute");
+  const snapshot=handlers.snapshot,started=Promise.withResolvers(),reply=Promise.withResolvers();
+  t.after(()=>reply.resolve(snapshot()));
+  const received=reads.length;
+  handlers.snapshot=()=>{started.resolve();return reply.promise;};
+  await p.clock.fastForward(5200);await started.promise;
+  const close=async()=>{
+    await p.evaluate(()=>emitLive({type:"session.closed",reason:"remote_hangup",usage:{seconds:7}}));
+    await p.waitForSelector("#call:enabled",{state:"attached"});
+  };
+  await close();await p.locator("#call").press("Enter");await p.waitForSelector("#mute");
+  await p.fill("#draft","Keep my draft");
+  const packet=structuredClone(snapshot()),[member,peer]=packet.members;
+  Object.assign(member,{working:true,live:[{label:"On a call",call_ref:mockCallRef(current?2:1)}],
+    activity_status:{source:"reported",state:"idle",at:now,expires:now+120}});
+  Object.assign(peer,{working:true,live:[{label:"In Meet"}]});
+  handlers.snapshot=()=>packet;reply.resolve(packet);
+  const expected=current?"On a call":"Idle (reported)";
+  await p.locator("#root .time").filter({hasText:expected}).waitFor({state:"attached"});
+  assert.equal(await p.textContent("#description .profile-activity")," · "+expected);
+  assert.equal(await p.textContent("#working"),current?"2":"1");
+  assert.match(await p.textContent("#call-status"),/On the call/);
+  assert.equal(reads.slice(received).filter(x=>x==="snapshot").length,1);
+  await close();
+  // Even after a second close, a delayed first call cannot reappear.
+  member.live=[{label:"Speaking",call_ref:mockCallRef(1)}];
+  const stamp=await p.textContent("#sync");
+  await p.clock.fastForward(5200);
+  await p.waitForFunction(old=>document.getElementById("sync").textContent!==old,stamp);
+  assert.equal(await p.textContent("#description .profile-activity")," · Idle (reported)");
+  assert.equal(await p.textContent("#working"),"1");
+  assert.equal(await p.inputValue("#draft"),"Keep my draft");
+  assert.deepEqual(posts.filter(r=>r.op==="voice").map(r=>r.body.action),["prepare","start","end","prepare","start","end"]);
+});
+
+test("Private call activity · a cancelled start retires only its late admission",async t=>{
+  const fixture=await portal(t,{width:390}),{p,handlers,posts}=fixture;
+  await pauseBeforeOpen(p,30);await liveCall(t,390,true,true,{},fixture);
+  const voice=handlers.voice,started=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  handlers.voice=async body=>{
+    if(body.action==="start"){started.resolve();await release.promise;}
+    return voice(body);
+  };
+  await p.waitForFunction(()=>!!window.allowMic);await p.evaluate(()=>allowMic());await started.promise;
+  const [member,peer]=handlers.snapshot().members;
+  Object.assign(member,{working:true,live:[{label:"Connecting",call_ref:mockCallRef(1)}]});
+  Object.assign(peer,{working:true,live:[{label:"In Meet"}]});
+  await p.clock.fastForward(5200);
+  await p.locator("#root .time").filter({hasText:"Connecting"}).waitFor({state:"attached"});
+  await p.locator("#hangup").press("Enter");release.resolve();
+  await p.waitForSelector("#call:enabled",{state:"attached"});
+  assert.equal(await p.textContent("#working"),"1");
+  assert.equal(await p.textContent("#description .profile-activity")," · Activity unknown");
+  assert.deepEqual(posts.filter(r=>r.op==="voice").map(r=>r.body.action),["prepare","start","end"]);
+});
+
+test("Private call activity · a lost start reply clears on receipt and permits a fresh call",async t=>{
+  const fixture=await portal(t,{width:390}),{p,handlers,posts}=fixture;
+  await pauseBeforeOpen(p,30);await liveCall(t,390,true,true,{},fixture);
+  const voice=handlers.voice,admitted=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  handlers.voice=async body=>{
+    const reply=await voice(body);
+    if(body.action==="start"){admitted.resolve(reply);await release.promise;return "drop";}
+    if(body.action==="end"){
+      const {call_ref,expires}=await admitted.promise;
+      handlers.voice=voice;
+      return {...reply,call_ref,expires};
+    }
+    return reply;
+  };
+  await p.waitForFunction(()=>!!window.allowMic);await p.evaluate(()=>allowMic());
+  const [member,peer]=handlers.snapshot().members,row=p.locator("#root .time");
+  Object.assign(member,{working:true,live:[{label:"On a call",call_ref:(await admitted.promise).call_ref}]});
+  Object.assign(peer,{working:true,live:[{label:"In Meet"}]});
+  await p.clock.fastForward(5200);await row.filter({hasText:"On a call"}).waitFor({state:"attached"});
+  release.resolve();await p.waitForSelector("#call:enabled",{state:"attached"});
+  assert.equal(await row.textContent(),"Activity unknown");
+  assert.equal(await p.textContent("#working"),"1");
+  await p.locator("#call").press("Enter");await p.waitForFunction(()=>audioTrace.requests===2);
+  await p.evaluate(()=>allowMic());await p.waitForSelector("#mute");
+  member.live=[{label:"On a call",call_ref:mockCallRef(2)}];
+  await p.clock.fastForward(5200);await row.filter({hasText:"On a call"}).waitFor({state:"attached"});
+  assert.equal(await p.textContent("#working"),"2");
+  await p.evaluate(()=>emitLive({type:"session.closed",reason:"remote_hangup",usage:{seconds:7}}));
+  await p.waitForSelector("#call:enabled",{state:"attached"});
+  assert.equal(await p.textContent("#working"),"1");
+  const calls=posts.filter(r=>r.op==="voice").map(r=>r.body);
+  assert.deepEqual(calls.map(c=>c.action),["prepare","start","end","prepare","start","end"]);
+  assert.deepEqual(calls[2],{action:"end",ticket:calls[1].ticket,confirmed:false});
+  assert.deepEqual(calls[5],{action:"end",ticket:calls[4].ticket,confirmed:true});
+  assert.notEqual(calls[1].ticket,calls[4].ticket);
 });
 
 test("Private call interruption · late receipt stays with the original chat",async t=>{
@@ -24783,6 +25000,52 @@ test("Knowledge · Work attention toggles a focused peer read without mutating w
   assert.deepEqual(queries,[null,"attention",null]);assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Open Profile retained assignment shows local reconnect cue at "+width,async t=>{
+ const {p,user,handlers,start,reads,posts}=await chatDesk(t,width);
+ user.standing=true;
+ const snapshot=handlers.snapshot,person=snapshot().members.find(m=>m.id==="eng");
+ person.assignment={key:"peer:31",title:"Fictional retained assignment",at:now-120,active:true};
+ handlers["member-standing"]=member=>({member,as_of:now,work:{approved:1}});
+ await start();await p.click("#rail-dms [data-thread='dm:eng']");
+ await p.locator("#profile-toggle").press("Enter");
+ const profile=p.locator("#person-more"),close=p.locator("#side-close"),assignment=p.locator("#profile-assignment");
+ await profile.getByText("1 approved",{exact:true}).waitFor();
+ assert.match(await assignment.innerText(),/Fictional retained assignment/);
+ await close.focus();const previous=await close.elementHandle();
+ handlers.snapshot=()=>({status:503,error:"Synthetic workspace unavailable."});
+ await p.clock.fastForward(5200);await p.locator('#alert[data-offline="true"]').waitFor({state:"attached"});
+ const native=async selector=>{
+   if(p.context().browser().browserType().name()!=="chromium")return null;
+   const cdp=await p.context().newCDPSession(p),{root:doc}=await cdp.send("DOM.getDocument");
+   const {nodeId}=await cdp.send("DOM.querySelector",{nodeId:doc.nodeId,selector});
+   const result=nodeId?await cdp.send("Accessibility.getPartialAXTree",{nodeId,fetchRelatives:false}):null;
+   await cdp.detach();
+   if(!result)return null;
+   const node=result.nodes[0];return {ignored:node.ignored,role:node.role?.value,live:node.properties?.find(x=>x.name==="live")?.value?.value};
+ };
+ const outage=await profile.evaluate(el=>{
+   const cue=el.querySelector("#profile-stale"),global=document.querySelector("#alert");
+   const hit=e=>{if(!e)return false;const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));};
+   return {modal:el.closest("dialog").matches(":modal"),assignment:el.querySelector("#profile-assignment").innerText,
+     standing:el.querySelector("#profile-standing").innerText,text:el.innerText,local:cue&&!cue.hidden?cue.innerText:"",hit:hit(cue),
+     global:global.innerText,globalHit:hit(global),focused:document.activeElement.id};
+ });
+ outage.nativeLocal=await native("#profile-stale");outage.nativeGlobal=await native("#alert");
+ assert.ok(await previous.evaluate(e=>e===document.activeElement&&e.isConnected));
+ person.assignment={key:"peer:32",title:"Fictional refreshed assignment",at:now,active:true};handlers.snapshot=snapshot;
+ await p.clock.fastForward(5200);await p.locator('#alert[data-offline="true"]').waitFor({state:"detached"});
+ await p.waitForFunction(()=>document.querySelector("#profile-assignment").innerText.includes("Fictional refreshed assignment"));
+ const after=await profile.evaluate(el=>({assignment:el.querySelector("#profile-assignment").innerText,
+  local:el.querySelector("#profile-stale")&&!el.querySelector("#profile-stale").hidden?el.querySelector("#profile-stale").innerText:"",focus:document.activeElement.id}));
+ console.log("PROFILE_LOCAL_RECONNECT",JSON.stringify({width,outage,after}));
+ assert.ok(outage.modal);assert.match(outage.assignment,/Fictional retained assignment/);assert.match(outage.standing,/1 approved/);
+ assert.match(outage.global,/Connection interrupted/);assert.equal(outage.globalHit,false);
+ assert.match(outage.local,/may be out of date.*Reconnecting/i);assert.ok(outage.hit);
+ if(outage.nativeLocal)assert.deepEqual(outage.nativeLocal,{ignored:false,role:"status",live:"polite"});
+ assert.equal(after.local,"");assert.equal(after.focus,"side-close");assert.equal(outage.focused,"side-close");
+ assert.ok(!reads.includes("worklog"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Member standing · an open profile drops a guide adopter and an overturned approval at "+width,async t=>{
   const {p,user,handlers,start,reads,posts}=await chatDesk(t,width);
   user.standing=true;
@@ -26130,7 +26393,7 @@ for(const width of [320,390,1180])test("Work intent · active counts and first d
   gate.team();gate.finish([{category:"Decision",id:11,revision:12,title:"Check the release build",
     question:"Can we release the build?",recommendation:"Wait for review.",lead_id:"eng",updated_at:now,status:"needs_decision"}]);
   await p.waitForSelector("#initiatives .initiative");
-  assert.equal(await p.textContent("#working-label"),"Working now");
+  assert.equal(await p.textContent("#working-label"),"Active now");
   assert.deepEqual(await measure(),before);
 });
 
@@ -55101,6 +55364,28 @@ for(const width of [320,1180])test("Independent History reconnect · closed read
  handlers.briefing=base;await enterHistory(p);await p.locator("#conversations [role=button]").first().waitFor();assert.ok(await p.locator("#history-stale").isHidden());assert.ok(await p.locator("#history-close").evaluate(e=>e===document.activeElement));
  assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
 });
+for(const role of ["owner","viewer"])test("Work distinguishes zero observed from unavailable activity for "+role,async t=>{
+ const {p,handlers,open,posts,reads}=await portal(t,{role,width:320}),snapshot=handlers.snapshot;
+ for(const member of snapshot().members)member.working=false;
+ await pauseBeforeOpen(p,30);await open("/#activity");
+ await p.waitForFunction(()=>document.getElementById("sync").textContent.startsWith("Updated"));
+ const stat=()=>p.evaluate(()=>{
+   const value=document.getElementById("working");
+   return [document.getElementById("working-label").textContent,value.textContent,value.title,value.ariaLabel];
+ });
+ const absent=["Activity unavailable","–","Activity unavailable","Activity unavailable"];
+ const expected=role==="owner"?["Active now","0","Studio-observed activity","Studio-observed activity"]:absent;
+ assert.deepEqual(await stat(),expected);
+ await p.locator("#work-back").focus();
+ handlers.snapshot=()=>({status:503,error:"Connection lost"});
+ await p.clock.fastForward(5200);await p.waitForSelector("#alert[data-offline]");
+ assert.deepEqual(await stat(),absent);
+ handlers.snapshot=snapshot;
+ await p.clock.fastForward(5200);await p.waitForSelector("#alert[data-offline]",{state:"detached"});
+ assert.deepEqual(await stat(),expected);
+ assert.equal(await p.locator("#work-back:focus").count(),1);
+ assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
 for(const width of [320,1180])for(const route of ["team","activity"])for(const initial of [false,true])
 test("Workspace freshness reflects only successful current snapshots "+width+" "+route+" "+(initial?"initial":"reconnect"),async t=>{
  const f=await boardDesk(t,width),{p,handlers,open,ready,reads,posts}=f;
@@ -55123,7 +55408,10 @@ test("Workspace freshness reflects only successful current snapshots "+width+" "
  };
  const first=await failed(),stamp=p.locator("#sync"),stampText=await stamp.evaluateHandle(e=>e.firstChild);
  assert.ok(await stampText.evaluate(node=>node?.nodeType===Node.TEXT_NODE));
+ const stats=await p.evaluateHandle(()=>["working-label","working"].map(id=>document.getElementById(id).firstChild));
+ assert.deepEqual(await stats.evaluate(nodes=>nodes.map(n=>n.data)),["Activity unavailable","–"]);
  const second=await failed();
+ assert.ok(await stats.evaluate(nodes=>nodes.every(n=>n.isConnected)));
  assert.ok(await stamp.evaluate((e,node)=>e.childNodes.length===1&&e.firstChild===node&&node.isConnected,stampText));
  const failures=reads.filter(op=>op==="snapshot").length-n,notice=await p.innerText("#workspace-notice");
  console.log("WORKSPACE_FRESHNESS",JSON.stringify({width,route,initial,prior,first,second,notice,failures}));
@@ -55136,6 +55424,7 @@ test("Workspace freshness reflects only successful current snapshots "+width+" "
  await p.clock.fastForward(5200);await recovered;await p.waitForSelector("#workspace:not([hidden])");
  await p.waitForFunction(()=>document.querySelector("#alert").dataset.offline===undefined&&document.getElementById("sync").textContent.startsWith("Updated"));
  assert.notEqual(await p.textContent("#sync"),prior);assert.equal(reads.filter(op=>op==="snapshot").length-n,3);
+ assert.equal(await p.textContent("#working-label"),"Reported working");assert.equal(await p.textContent("#working"),"3");
  assert.equal(await p.locator("#sync .still-loading").count(),0);
  assert.ok(posts.every(post=>post.op==="apps"));
 });
@@ -69526,6 +69815,40 @@ test("Knowledge · system colors keep the current command clear of its content "
  }
  await trigger.press("Enter");await p.waitForSelector("#knowledge",{state:"hidden"});
  assert.equal(await trigger.getAttribute("aria-expanded"),"false");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Work passive visible activity count distinguishes reported and observed members "+width,async t=>{
+ const {p,ready,members,handlers,reads,posts}=await boardDesk(t,width),lead=members.find(m=>m.id==="eng");
+ // The first snapshot sees the working reports with nine seconds left.
+ for(const {activity_status:report} of members)if(report){
+   report.at=report.state==="working"?now-111:now;
+   report.expires=report.at+120;
+ }
+ await pauseBeforeOpen(p,30);await ready();await p.setViewportSize({width,height:640});await p.locator("#workspace-work").press("Enter");await p.waitForSelector("#work-back:focus");
+ await p.waitForFunction(()=>document.getElementById("sync").textContent.startsWith("Updated"));
+ const count=p.locator("#working"),label=p.locator("#working-label"),focus=p.locator("#work-back");
+ const original=await focus.elementHandle(),samples=[];
+ async function capture(phase){
+  const state=await p.evaluate(()=>{
+   const label=document.getElementById("working-label"),count=document.getElementById("working"),back=document.getElementById("work-back"),n=label.firstChild,r=new Range(),glyph=[];
+   for(const m of n.data.matchAll(/\S/gu)){r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);const q=r.getBoundingClientRect();glyph.push(q.width>0&&q.height>0&&label.contains(document.elementFromPoint(q.x+q.width/2,q.y+q.height/2)));}
+   const rect=count.getBoundingClientRect(),backRect=back.getBoundingClientRect();
+   return {label:label.innerText,count:count.textContent,tooltip:count.title,ax:count.ariaLabel,glyphs:glyph.every(Boolean),glyphCount:glyph.length,countHit:count.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)),focus:back===document.activeElement,backRect:[backRect.x,backRect.y,backRect.width,backRect.height],overflow:document.documentElement.scrollWidth-innerWidth};
+  });samples.push({phase,...state});return state;
+ }
+ await label.scrollIntoViewIfNeeded();const report=await capture("reported");
+ const snapshot=handlers.snapshot,start=reads.length;
+ handlers.snapshot=()=>({...snapshot(),now:now+5});
+ lead.working=true;lead.live=[{label:"In Meet"}];const stamp=await p.textContent("#sync");await p.clock.fastForward(5200);await p.waitForFunction(old=>document.getElementById("sync").textContent!==old,stamp);const mixed=await capture("mixed");
+ assert.equal(reads.slice(start).filter(op=>op==="snapshot").length,1);
+ const before=reads.length;await p.clock.runFor(3799);assert.equal(await count.textContent(),"3");
+ await p.clock.runFor(1);assert.equal(await count.textContent(),"1");const observed=await capture("expired");
+ console.log("WORK_VISIBLE_ACTIVITY_ORIGIN",JSON.stringify({width,samples}));
+ assert.deepEqual(samples.map(x=>x.count),["3","3","1"]);assert.ok(samples.every(x=>x.tooltip===x.ax&&x.glyphs&&x.glyphCount>0&&x.countHit&&x.focus&&x.overflow===0),JSON.stringify(samples));
+ assert.match(report.tooltip,/0 observed · 3 reported working/);assert.match(mixed.tooltip,/1 observed · 2 reported working/);assert.match(observed.tooltip,/1 observed · 0 reported working/);
+ assert.ok(await original.evaluate(e=>e===document.activeElement&&e.isConnected));assert.deepEqual(samples.map(x=>x.backRect),[report.backRect,report.backRect,report.backRect]);
+ assert.equal(reads.slice(before).filter(op=>op==="snapshot").length,0);assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+ assert.deepEqual(samples.map(x=>x.label),["Reported working","Active or reported working","Active now"]);
 });
 
 for(const width of [320,1180])test("Owner transcript passive quote target visual collision "+width,async t=>{

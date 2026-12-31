@@ -7,6 +7,8 @@ const ui=data(read('ui.js')),stage=data(read('stage.js').replace('"./ui.js"',JSO
 const media=read('call-media.js'),body=media.slice(media.indexOf('  const panel=node("div"),visual=node("div"),stageHost=node("div"),controls=node("div");'),media.indexOf('  const more=button("call-more","");'));
 const icons=media.slice(media.indexOf('const symbols='),media.indexOf('export function callMedia(')).replace('export function callButton','function callButton');
 assert.ok(body.includes('visual.append(room,preview,stageHost);')&&body.includes('tools.before(feedback,panel,controls)')&&icons.includes('el.replaceChildren(svg,node("span","sr",name))'));
+const cleanup=media.match(/paneObserver\.disconnect\(\);[\s\S]*?bar\.classList\.remove\("call-pane-wide"\);/)?.[0];
+assert.ok(cleanup,'Actual call owner pane observer cleanup');
 let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
 after(()=>browser.close());
@@ -20,6 +22,7 @@ for(const [width,height,scale,cam] of [[320,118,3,false],[320,180,3,false],[568,
   // Actual call shell construction from callMedia; no device, stream, call or network.
   Function('node','button','$','call',body)(node,button,$,{avatar:false});
   const d=$('detail'),b=$('call-bar'),host=$('call-presentation');
+  if(!b.hidden||b.getBoundingClientRect().width!==0)throw Error('The actual call bar must start closed');
   d.showModal(); b.hidden=false;b.classList.add('live');$('mute').hidden=$('hangup').hidden=false;$('call-screen').hidden=true;
   $('call-status').textContent='In call';$('person').textContent='Fictional peer';$('chat').hidden=false;$('draft').value='Fictional unsent draft';
   if(cam){const room=document.querySelector('.call-room');room.hidden=false;const c=document.createElement('canvas');c.width=1280;c.height=720;c.setAttribute('aria-label','Fictional peer’s portrait (audio only)');room.append(c,node('span','portrait-audio','Portrait · audio only'));}
@@ -39,6 +42,9 @@ for(const [width,height,scale,cam] of [[320,118,3,false],[320,180,3,false],[568,
  await p.evaluate(()=>{window.wheels=[];document.querySelector('#call-bar').addEventListener('wheel',e=>wheels.push([e.isTrusted,e.deltaY]),{capture:true,passive:true});});
  const settle=()=>p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
  await settle();
+ const pane=await p.evaluate(()=>{const b=document.querySelector('#call-bar'),r=b.getBoundingClientRect();return {width:r.width,height:r.height,wide:b.classList.contains('call-pane-wide')};});
+ console.log('STAGE_PANE_OPEN',JSON.stringify({width,height,scale,cam,dir,pane}));
+ assert.equal(pane.wide,pane.width>=541,'The actual opened bar uses its current physical width');
  const sample=()=>p.evaluate(()=>{
   const bar=document.querySelector('#call-bar'),host=document.querySelector('#call-presentation'),visual=document.querySelector('#call-visual');
   const rect=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return {x:r.x,y:r.y,top:r.top,bottom:r.bottom,w:r.width,h:r.height,client:e.clientHeight,scroll:e.scrollHeight,offset:e.scrollTop,overflow:s.overflowY,font:s.fontSize,line:s.lineHeight,cap:s.maxHeight};};
@@ -96,4 +102,43 @@ for(const [width,height,scale,cam] of [[320,118,3,false],[320,180,3,false],[568,
  assert.ok(counts.every(x=>x.total>0&&x.seen===x.total),JSON.stringify(counts));
  assert.ok(focus.focus&&focus.keyboard&&focus.hit,JSON.stringify(focus));
  if(draft)assert.ok(draft.focus&&draft.hit&&draft.value==='Fictional unsent draft',JSON.stringify(draft));
+});
+
+test('Call pane observer follows actual opening, width changes and retirement',async t=>{
+ const p=await browser.newPage({viewport:{width:320,height:340},offline:true,serviceWorkers:'block',reducedMotion:'reduce'});
+ t.after(()=>p.close());const errors=[],requests=[];p.on('pageerror',e=>errors.push(e.message));await p.route('**/*',r=>{requests.push(r.request().url());return r.abort();});
+ await p.setContent('<!doctype html><html><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style>'+markup+'</html>');
+ await p.evaluate(async({ui,body,cleanup})=>{
+  const {$,node}=await import(ui),button=(id,txt)=>{const e=node('button','',txt);e.id=id;return e;};
+  window.retirePane=Function('node','button','$','call',body+'\nreturn ()=>{'+cleanup+'};')(node,button,$,{avatar:false});
+  const d=$('detail'),b=$('call-bar');if(!b.hidden||b.getBoundingClientRect().width!==0)throw Error('Call starts closed');
+  d.showModal();b.hidden=false;b.classList.add('live');$('mute').hidden=$('hangup').hidden=false;$('call-screen').hidden=true;$('chat').hidden=false;
+  $('call-status').textContent='In call';$('person').textContent='Fictional peer';
+ },{ui,body,cleanup});
+ const sample=()=>p.evaluate(()=>{const b=document.querySelector('#call-bar'),r=b.getBoundingClientRect();return {width:r.width,wide:b.classList.contains('call-pane-wide')};});
+ const settle=()=>p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ await settle();const narrow=await sample();assert.ok(narrow.width<541&&!narrow.wide,JSON.stringify(narrow));
+ await p.setViewportSize({width:1180,height:340});
+ await p.waitForFunction(()=>document.querySelector('#call-bar').classList.contains('call-pane-wide'));
+ const wide=await sample();assert.ok(wide.width>=541&&wide.wide,JSON.stringify(wide));
+ await p.setViewportSize({width:320,height:340});
+ await p.waitForFunction(()=>!document.querySelector('#call-bar').classList.contains('call-pane-wide'));await settle();
+ // A second native observer sees the same newly wide bar in one delivery.
+ // It executes the actual owner teardown before the next animation frame.
+ await p.evaluate(()=>{
+  const b=document.querySelector('#call-bar');
+  window.paneRetiredDone=false;
+  window.paneRetired=new Promise(resolve=>{
+   const witness=new ResizeObserver(()=>{
+    if(b.getBoundingClientRect().width<541)return;
+    witness.disconnect();window.retirePane();window.paneRetiredDone=true;resolve();
+   });
+   witness.observe(b,{box:'border-box'});
+  });
+ });
+ await p.setViewportSize({width:1180,height:340});await p.waitForFunction(()=>window.paneRetiredDone);
+ await settle();const retired=await sample();
+ assert.ok(retired.width>=541&&!retired.wide,JSON.stringify(retired));
+ console.log('STAGE_PANE_LIFETIME',JSON.stringify({narrow,wide,retired,errors}));
+ assert.deepEqual(errors,[]);assert.deepEqual(requests,[]);
 });

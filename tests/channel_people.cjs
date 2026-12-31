@@ -287,7 +287,7 @@ for(const expired of [true,false]){
     await p.click("#google button");
     await p.waitForSelector("#people-form");
     await clean(p);
-    assert.equal(await p.innerText("#group-title"),"Release planning");
+    assert.equal(await p.innerText("#group-title"),"Release planning · Channel #42");
     assert.ok(await remove(p,"Alex Young").isVisible());
     assert.ok(await p.isEnabled("#people-add"));
     assert.equal(posts.length,expired?0:1);
@@ -368,7 +368,7 @@ for(const width of [320,1280]){
     await fits(p);
     await p.press("#group-name","Enter");
     await p.waitForSelector("#people-form");
-    assert.equal(await p.innerText("#group-title"),"Review circle");
+    assert.equal(await p.innerText("#group-title"),"Review circle · Channel #42");
     assert.deepEqual(posts.map(r=>[r.op,r.body.action,r.body.members,r.body.teams]),
       [["group","create_group",[],[]]]);
     assert.ok(await p.isHidden("#send"));

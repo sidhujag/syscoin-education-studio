@@ -418,7 +418,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(hide)return;
     open=view;
     if(!checkPreview())return;
-    const {id,event,slot,preview,frame,controller,toggle,note,alt}=view;
+    const {id,event,slot,preview,frame,controller,toggle,note,alt,label}=view;
     const restore=rememberPosition(view.feed);
     note.textContent="";toggle.setAttribute("aria-expanded","true");
     showProgress(frame,"Loading preview…","Still loading preview…");frame.hidden=false;restore();
@@ -437,7 +437,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(gone)retirePreview(view);
       else{
         closePreview("Couldn’t load this preview.");
-        toggle.replaceChildren(node("span","","Try again"));toggle.ariaLabel="Try again · "+alt;
+        toggle.replaceChildren(node("span","","Try again"));toggle.ariaLabel="Try again · "+label;
         view.reader?.show();
       }
     }
@@ -451,13 +451,15 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const video=mime.startsWith("video/");
       const alt=(video?"Video still":"Image preview")+(files.length>1?" "+(i+1)+" of "+files.length:"");
       const caption=files.length>1?(video?"Video still ":"Image ")+(i+1):alt;
+      // Keep the visible control name and exact current message identity.
+      const label=caption+(files.length>1?" of "+files.length:"")+" · Message #"+item.id;
       let reader;
       const toggle=button("ph-preview",caption,()=>{
         if(document.activeElement===document.body||document.activeElement===feed)toggle.focus({preventScroll:true});
         reader?.reset();
-        toggle.replaceChildren(...idle);toggle.ariaLabel=alt;
+        toggle.replaceChildren(...idle);toggle.ariaLabel=label;
         showPreview({panel,feed,id:panel.id,revision:panel.room.revision,event:item.id,slot,preview,mime,
-          box,frame,note,alt,toggle,metadata,reader,controller:new AbortController()});
+          box,frame,note,alt,label,toggle,metadata,reader,controller:new AbortController()});
       },video?"still":"picture");
       const idle=[...toggle.childNodes];
       // A revised reply count can replace the message row without changing
@@ -468,7 +470,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         previewReaders.set(toggle,reader);
         if(open?.toggle===toggle)open.reader=reader;
       };
-      toggle.setAttribute("aria-label",alt);toggle.setAttribute("aria-expanded","false");strip.append(toggle);
+      toggle.setAttribute("aria-label",label);toggle.setAttribute("aria-expanded","false");strip.append(toggle);
     });
     box.append(strip,frame,note);return box;
   }
@@ -711,7 +713,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     b.setAttribute("aria-description",memberDisplayName(person.role||"Agent"));
     const copy=node("span","ph-text");
     const detail=line(person.role||"Agent",names.get(person.id).suffix);
-    copy.append(setMemberName(node("strong"),person.name),node("small","",memberDisplayName(detail)));
+    const name=setMemberName(node("strong"),person.name);name.dir="auto";
+    copy.append(name,node("small","",memberDisplayName(detail)));
     b.append(face(person.name,person.id,person.portrait),copy);
     return b;
   }
@@ -1141,7 +1144,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const entry={el,id,thread,type:"chat",update,sync,stopResume,appChanged(){snapshot=appRevision=null;update();}};
     const write=composer(entry);
     entry.watch=fields=>{write.watch(fields);fields.set(note,fitPendingFeed);};
-    let snapshot,appRevision,retryEarlier=false,headerVersion,position,serial=0,items=[],before,loading,people={},labels,displayFormat,drawn=new Map(),memberScope;
+    let snapshot,appRevision,retryEarlier=false,headerVersion,position,serial=0,items=[],before,loading,people={},labels,displayFormat,displayPortraits,drawn=new Map(),memberScope;
     feed.tabIndex=0;feed.setAttribute("aria-label",thread?"Thread messages":"Channel messages");
     const memberCount=()=>1+entry.room.members.length+entry.room.people.length;
     function identifyHeading(header){
@@ -1385,6 +1388,19 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       position?.draft();position=null;
       if(detail?.type==="people")detail.update();
     }
+    // Agent and current-account portraits already come from the authoritative
+    // workspace overview. Other channel guests still need the room's read
+    // and its portrait revision to refresh their images.
+    function portraitProjection(){
+      return JSON.stringify([overview.portrait,overview.owner_portrait,overview.members.map(m=>[m.id,m.portrait])]);
+    }
+    function refreshFaces(){
+      const images=portraitProjection();
+      if(images===displayPortraits)return;
+      displayPortraits=images;
+      for(const {row,author} of drawn.values())
+        if(author)paintPortrait(row.firstChild,portrait(author,entry.room));
+    }
     function drawRows(shortTime,page){
       const rows=thread||items.length?[write.skip]:[],next=new Map();
       // Format each successful draw in the current local timezone. Keep
@@ -1432,7 +1448,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           }
           return fresh;
         });
-        const row=next.get(post.id).row;
+        const cell=next.get(post.id),row=cell.row;
+        cell.author=post.member_id;
         if(formatChanged&&drawn.get(post.id)?.row===row)time(post.created_at,shortTime,row.querySelector(".ph-meta>time"));
         paintPortrait(row.firstChild,portrait(post.member_id,entry.room));
         if(app_card)apps()?.updateCard(row,app_card);
@@ -1460,6 +1477,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(!items.length&&!thread)rows.push(node("p","ph-empty",entry.room.members.some(member)?
         "No messages yet. Type @ to ask an agent for a reply.":"No messages yet. Start the conversation."));
       updateRows(feed,rows);drawn=next;
+      if(page)displayPortraits=portraitProjection();
     }
     function reset(recheck=false){
       stopResume();
@@ -1507,10 +1525,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(!el.getClientRects().length&&!needsRoster)return;
       if(entry.room?.title===current.title)identifyHeading(el.firstChild);
       const stamp=JSON.stringify([current.title,current.latest,current.updated_at,current.revision,current.app_revision,
-        current.portrait_revision,overview.portrait,overview.owner_portrait,overview.members.map(m=>[m.id,m.name,m.portrait])]);
+        current.portrait_revision,overview.members.map(m=>[m.id,m.name])]);
       // Recheck a deferred answer on return even if the question and
       // channel revision stayed the same while this tab was hidden.
       if(!loading&&!document.hidden&&apps()?.needsResponseCheck(feed))retryEarlier=true;
+      // Retained rows already have known authors. Apply the accepted overview
+      // even if an independent history read is still pending or later fails.
+      if(drawn.size)refreshFaces();
       if(stamp!==snapshot||retryEarlier&&!loading)return read(0,stamp);
       if(!loading&&drawn.size){
         const shortTime=shortTimeFormatter();

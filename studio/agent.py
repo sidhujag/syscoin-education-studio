@@ -106,7 +106,7 @@ class Agent:
             if db.execute("UPDATE person SET paused=?,epoch=epoch+1 WHERE paused!=?", (paused, paused)).rowcount or recover:
                 from . import agent_assignment
                 released=db.execute("""UPDATE goals SET lease='',deadline=0
-                    WHERE lease!='' OR deadline!=0 RETURNING id,state""")
+                    WHERE lease!='' RETURNING id,state""")
                 agent_assignment.recover_released(db,self.actor,released)
         return {"paused": paused}
 

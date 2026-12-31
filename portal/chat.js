@@ -1536,14 +1536,15 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     const correction=amended?item.superseded_by:item.supersedes;
     if(edit){
       const history=node("button","correction-reference edit-history","Edited");
-      history.type="button";history.title="View edit history";history.ariaLabel="Edited · View edit history";
+      history.type="button";history.title="View edit history · Message #"+edit.original;history.ariaLabel="Edited · "+history.title;
       history.onclick=()=>edits.inspect(item,container);
       byline.append(history);
     }else if(correction||amended){
       const label=amended?"Amended":"Correction",mark=node("small","");
       if(container===box&&active?.owner&&!item.held&&Number.isSafeInteger(correction)){
         const jump=node("button","correction-reference",label);
-        jump.type="button";jump.title=jump.ariaLabel=amended?"Open correction":"Open original message";
+        jump.type="button";jump.title=(amended?"Open correction":"Open original message")+" · Message #"+correction;
+        jump.ariaLabel=label+" · "+jump.title;
         jump.onclick=()=>openQuote(correction,article);
         mark.append(jump);
       }else mark.textContent=label;
@@ -1860,6 +1861,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       fields:{body,...(selectedMentions.length?{mentions:selectedMentions}:{}),...(citations.length?{citations}:{}),...(target?{reply_to:target.id}:{}),...(files.length?{media:files.map(f=>f.id)}:{}),
               ...(active?.channel&&files.length?{share_previews:true}:{}),
 },
+      separateDraft:()=>submitted.edited,
       changed(){
         const current=media.list();
         return !submitted.edited&&(input.value!==raw||target?.id!==quote?.id||

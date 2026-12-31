@@ -857,6 +857,8 @@ export function identitySuffixes(items,nameOf,identityOf,{initial=new Map(),rese
 // and decomposed script text can be meaningful. Omit only a wholly blank
 // visual name when an exact identity is available beside it.
 export const authoredDisplayName=text=>visibleName(text)?text:"";
+// Reserved angle brackets make an exact authored department key readable.
+export const departmentKeyMark=key=>"<"+JSON.stringify(key).replace(/[^\x20-\x7e]/gu,c=>"\\u{"+c.codePointAt(0).toString(16)+"}")+">";
 // A selector after a non-emoji base can hide its letter in WebKit.
 // Keep the shaping run intact and ignore only unsupported VS16 here.
 // Never apply this projection to a draft, mention binding or lookup.
@@ -1353,11 +1355,16 @@ export function memberLookup(input,members){
   input.setAttribute("role","combobox");input.setAttribute("aria-autocomplete","list");
   input.setAttribute("aria-controls",list.id);input.setAttribute("aria-expanded","false");
   input.placeholder="Name, role or member ID";
-  let options=[],index=-1,shown;
+  let options=[],index=-1,shown,selectedProjection;
   const people=()=>members()??null;
   const validate=()=>{
-    const value=input.value,person=people()?.get(value);
-    const label=person?line("Selected",memberDisplayName(person.name),memberRole(person)):"";
+    const value=input.value,roster=people(),person=roster?.get(value);
+    // The exact value remains in the native input, whose long ID can be
+    // clipped. Keep the same current roster disambiguation in the wrapping
+    // selected status after the option list closes.
+    selectedProjection=person?projectMemberLabels(roster.values(),selectedProjection):null;
+    const label=person?line("Selected",memberDisplayName(person.name),
+      selectedProjection.labels.get(person.id)||memberRole(person)):"";
     if(selected.textContent!==label)selected.textContent=label;
     selected.hidden=!label;
     input.setCustomValidity(value&&!person?"Choose a current member from the matches.":"");

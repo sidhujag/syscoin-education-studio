@@ -582,6 +582,12 @@ class UnifiedExperience(TestCase):
         with self.agent.store() as db:
             self.assertIsNone(agent_inference.receipt(db,self.agent.actor,deferred["request_id"]))
         self.agent=Agent(self.slot)
+        self.agent.pause()
+        self.agent.resume()
+        self.agent.resume(recover=True)
+        with self.agent.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT lease,deadline FROM goals WHERE id=?",
+                (deferred["goal"],)).fetchone()),("",deferred["retry_at"]))
         with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture) as model:
             self.assertEqual(self.agent.run()["state"],"idle")
             model.assert_not_called()
@@ -1661,32 +1667,26 @@ class UnifiedExperience(TestCase):
         self.assertTrue(cold.open_observations([same_phrase_note])["items"])
         self.assertEqual(cold.open_observations([source])["items"],[])
 
-    def test_exact_owner_event_retirement_does_not_match_another_placement(self):
+    def test_discard_chat_source_retires_only_its_qualified_reflection(self):
         from studio import agent_memory,agent_local
-        dm,_,_=self.seed_shared()
+        dm,_,correction=self.seed_shared()
         with self.agent.store(write=True) as db:
-            actual=agent_memory.owner(db)
-            foreign="owner:"+("0"*64)
-            self.assertNotEqual(actual,foreign)
-            item=next(i for i in attention.iter_observations(db,self.agent,["studio_chat"])
-                      if i["source_id"]==dm)
-            # Legacy signed event origins are numeric within the original
-            # owner placement. A historical different placement may reuse the
-            # same numeric event and is not the current local discard source.
-            for key,scope in (("actual",actual),("foreign",foreign)):
+            scope=agent_messages._scope(db)
+            for key,event in (("direct",dm),("group",correction)):
+                pages=agent_messages.observed_origins(self.agent,db,scope,[event])
                 draft=dict(topic=key,insight=key+" learned source",summary="",importance=2,
-                           parents=[],origins=dict(events={str(dm):item["stamp"]}))
-                with self.assertRaisesRegex(ValueError,"belongs to the local actor"):
-                    agent_memory._remember(db,key,scope,draft,agent_local.now())
-                agent_memory._remember(db,key,"personal",draft,agent_local.now())
-                db.execute("UPDATE agent_insights SET scope=? WHERE id=?",(scope,key))
-            self.assertEqual(dict(db.execute("SELECT id,scope FROM agent_insights")),
-                             {"actual":actual,"foreign":foreign})
-        self.agent.consume_observations([item["id"]],retain=False)
+                           parents=[],origins=dict(observations=pages))
+                self.assertTrue(agent_memory._remember(db,key,"personal",draft,agent_local.now()))
+                row=db.execute("SELECT * FROM agent_insights WHERE id=?",(key,)).fetchone()
+                sources=agent_memory._reflection_dependencies(db,row,{})
+                self.assertEqual(sources,[attention.qualify("studio_chat",event,scope,{})])
+                other=(*scope[:2],"another-member")
+                self.assertNotIn(attention.qualify("studio_chat",event,other,{}),sources)
+        self.agent.consume_observations([attention.qualify("studio_chat",dm,scope,{})],retain=False)
         with self.agent.store() as db:
-            self.assertEqual([row[0] for row in db.execute("SELECT id FROM agent_insights")],["foreign"])
-            self.assertNotIn(b"actual learned source",db.serialize())
-            self.assertIn(b"foreign learned source",db.serialize())
+            self.assertEqual([row[0] for row in db.execute("SELECT id FROM agent_insights")],["group"])
+            self.assertNotIn(b"direct learned source",db.serialize())
+            self.assertIn(b"group learned source",db.serialize())
 
     def test_explicit_source_discard_scrubs_pending_lesson_not_model_receipt(self):
         from studio import agent_iterative,agent_memory

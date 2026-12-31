@@ -1,4 +1,4 @@
-import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, restoreRetiredLauncher, ownedReader, recipientList, recipientLines, line } from "./ui.js";
+import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, departmentKeyMark, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, restoreRetiredLauncher, ownedReader, recipientList, recipientLines, line } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { communityPanel } from "./community.js";
 import { chatPanel, roleGuidance, messageSize, checkChannelButton, draftReader } from "./chat.js";
@@ -124,6 +124,7 @@ function syncApps(){
   load.then(({appShell})=>{
     if(load!==appLoad||!allowed())return;
     apps=appShell({allowed,api:data=>api("apps",data),owner:owner(),questionRead,
+      confirmation:()=>session?.fresh_until,
       members:()=>allowed()&&owner()&&state?roster:null,
       memberLabel:(id,name)=>memberContact.label(id,name),
       knowledge:owner()&&session.conversations?key=>api("knowledge",null,"&item="+encodeURIComponent(key)):null,
@@ -462,7 +463,8 @@ const inbox=inboxPanel({api,name:id=>roster.has(id)?rosterContact(roster.get(id)
     const side=tools.reading();
     if(side&&latest)return null;
     const box=side||$("messages");
-    if(!selected||!$("detail").open||$("chat-history").open||$("chat-inbox").open||apps?.obscured()||document.hidden||!document.hasFocus()||
+    // A native overlay makes the chat inert even when its last row still fits.
+    if(!selected||!$("detail").open||$("chat-history").open||$("chat-inbox").open||document.querySelector("dialog:modal:not(#detail)")||apps?.obscured()||document.hidden||!document.hasFocus()||
        waitingRoster||!box.clientHeight)return null;
     if(latest&&(messageCursor||box.scrollHeight-box.scrollTop-box.clientHeight>=40))return null;
     return conversation();
@@ -675,7 +677,7 @@ function decisionNotice(message){
 function portalStream(){
   const pending=new Map();
   let socket,ready=false,retry,deadline,id=0,delay=500;
-  let chatTimer,workTimer,postTimer,reading=false,again=false;
+  let chatTimer,workTimer,postTimer,reading=false,again=false,workReading=false,workAgain=false;
   const allowed=()=>!retired&&!document.hidden&&(owner()||channelsOnly())&&session.realtime===true&&
     Date.now()<session.expires_at*1000&&location.protocol==="https:";
   const live=()=>ready&&allowed()&&socket?.readyState===WebSocket.OPEN;
@@ -685,7 +687,7 @@ function portalStream(){
     clearTimeout(retry);clearTimeout(deadline);clearTimeout(chatTimer);clearTimeout(workTimer);
     clearTimeout(postTimer);
     retry=chatTimer=workTimer=postTimer=null;
-    reading=again=false;
+    reading=again=workReading=workAgain=false;
     previous?.close();
     // A write might have committed. Leave the exact request ID and draft
     // with the existing confirmation UI. Never replay it on a new pipe.
@@ -729,17 +731,30 @@ function portalStream(){
       if(member===selected)changed("chat");
     },200);
   }
+  function scheduleWork(){
+    if(workReading){workAgain=true;return;}
+    workTimer??=setTimeout(async()=>{
+      workTimer=null;
+      if(!live()||channelsOnly()||busy)return;
+      if(!tick){scheduleWork();return;}
+      const current=socket;
+      // A newer stream hint needs a fresh snapshot after the accepted read,
+      // not another overlapping overview that invalidates its response.
+      workReading=true;
+      try{await refresh(session,true);}
+      finally{
+        if(current===socket){
+          workReading=false;
+          if(workAgain){workAgain=false;scheduleWork();}
+        }
+      }
+    },400);
+  }
   function changed(area){
     if(!live())return;
     const channels=channelsOnly();
     if(!channels){
-      if(!selected||area!=="chat"){
-        workTimer??=setTimeout(()=>{
-          workTimer=null;
-          if(!live()||busy)return;
-          if(tick)refresh(session,true);else changed("work");
-        },400);
-      }
+      if(!selected||area!=="chat")scheduleWork();
       if(!selected||area==="work")return;
     }
     if(reading){again=true;return;}
@@ -1309,11 +1324,18 @@ function departmentControls(){
   if($("find").placeholder!==hint)$("find").placeholder=hint;
   const filters=$("filters");
   filters.hidden=teamEnabled&&groups.length===1;
-  const baseLabel=group=>aliases.has(group)?"Department · "+group:departmentName(group)||(menu?"All departments":"Everyone");
+  // Longer escape sequences can obscure the difference between native options.
+  // Keep a readable mark for short blank names and rank longer ones by exact key.
+  const blankLabels=new Map();let long=0;
+  for(const group of groups.filter(group=>group&&!authoredDisplayName(group)).sort()){
+    const mark=departmentKeyMark(group);
+    blankLabels.set(group,mark.length>24?"Department <"+(++long)+">":"Department · "+mark);
+  }
+  const baseLabel=group=>blankLabels.get(group)||(aliases.has(group)?"Department · "+group:departmentName(group)||(menu?"All departments":"Everyone"));
   const vacancy=group=>group&&!occupied.has(group)?" · Vacant":"";
   const labelOf=(group,mark)=>baseLabel(group)+(mark?" · "+mark:"");
   const markers=identitySuffixes(groups.filter(group=>group&&group!=="studio").map(id=>({id})),
-    item=>baseLabel(item.id),item=>item.id,{
+    item=>baseLabel(item.id),item=>blankLabels.get(item.id)||item.id,{
       reserved:groups.filter(group=>!group||group==="studio").map(group=>[group,baseLabel(group)+vacancy(group)]),
       labels:(item,mark)=>[labelOf(item.id,mark)+vacancy(item.id)]
     });
@@ -4332,8 +4354,14 @@ $("send").onsubmit=e=>{
   const fields={...draft.fields,...(thread?{group_id:audience.id,revision:audience.revision}:{member_id:member})};
   let signature=JSON.stringify(fields);
   if(pendingPost?.signature!==signature){
-    if(fields.media?.some(unconfirmedFile)){
-      if(!pendingPost.fileRemoved&&!confirm("Your message may have arrived. Send these changes as a new message?"))return;
+    // Editing the restored unconfirmed message is not an ordinary new
+    // draft. The first delivery may already have committed. A separately
+    // composed next draft has its original copy parked and identified.
+    const reusedFile=fields.media?.some(unconfirmedFile);
+    if(pendingPost?.uncertain&&!pendingPost.fileRemoved&&
+       (reusedFile||!pendingPost.draft.separateDraft())&&
+       !confirm("Your message may have arrived. Send these changes as a new message?"))return;
+    if(reusedFile){
       // A delivered attachment is bound to its original message.
       fields.media=draft.freshMedia(unconfirmedFile);
       signature=JSON.stringify(fields);

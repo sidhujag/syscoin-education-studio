@@ -2768,12 +2768,12 @@ export function createApps(host){
         if(!refs.has(short))refs.set(short,new Set());
         refs.get(short).add(row.id);
       }
-      // Distinct requests can finish with the same summary and timestamp.
-      // A short reference stays compact unless its suffix also collides.
-      const marks=identitySuffixes(rows,row=>row.parts.join(" "),row=>{
+      // The two-line summary is only a preview. The complete tool and
+      // time line must distinguish rows even when their endings are hidden.
+      const marks=identitySuffixes(rows,row=>row.title,row=>{
         const short=receiptRef({request_id:row.id});
         return "Receipt "+(refs.get(short).size>1?"#"+row.id:short);
-      });
+      },{labels:(row,mark)=>[line(row.subtitle,mark),line(row.title,row.subtitle,mark)]});
       for(const row of rows){
         const copy=row.el.querySelector(".ap-copy"),old=copy.querySelector(".ap-receipt-key"),mark=marks.get(row.id);
         if(mark){
@@ -2791,7 +2791,8 @@ export function createApps(host){
         const subtitle=line(r.tool&&label(r.tool),when(r.updated),a.native&&receiptRef(r));
         const entry=row(title,subtitle,()=>push({kind:"result",title:a.name,app:a,source:r.request_id,
           receiptIdentity:entry.querySelector(".ap-receipt-key")?.textContent}));
-        receipts.set(entry,{id:r.request_id,parts:[title,subtitle]});
+        entry.querySelector(".ap-copy small").classList.add("ap-receipt-source");
+        receipts.set(entry,{id:r.request_id,title,subtitle});
         return entry;
       }});
   }

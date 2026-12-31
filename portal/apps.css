@@ -218,7 +218,7 @@
   display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:3;
 }
 .ap-row .ap-copy strong{-webkit-line-clamp:2}
-.ap-row .ap-copy small.ap-catalog-source{-webkit-line-clamp:unset;overflow-wrap:anywhere}
+.ap-row .ap-copy small:is(.ap-catalog-source,.ap-receipt-source){-webkit-line-clamp:unset;overflow-wrap:anywhere}
 /* An enlarged mark takes room from its actual text column, including
    multi-column app lists. Keep the authored name readable when it is narrow. */
 .ap-row:has(>.ap-mark) .ap-copy{container:marked-copy / inline-size}

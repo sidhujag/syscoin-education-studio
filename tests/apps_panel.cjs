@@ -3244,7 +3244,9 @@ for(const width of [320,1180])test("Private results · exact matching receipt id
  },ids);
  await click(p,"My results");const resultRows=p.locator(".ap-list .ap-row");
  await resultRows.nth(1).waitFor();await byName(p,"Show more").press("Enter");await resultRows.nth(3).waitFor();
- const expected=["Receipt #"+ids[0],null,"Receipt #"+ids[1],"Receipt #"+ids[2].slice(-8)];
+ // Even a distinct full title may clip. Every entry in this group
+ // has the same visible tool and minute.
+ const expected=["Receipt #"+ids[0],"Receipt #"+ids[3].slice(-8),"Receipt #"+ids[1],"Receipt #"+ids[2].slice(-8)];
  const order=[ids[0],ids[3],ids[1],ids[2]];
  const observed=await resultRows.evaluateAll(rows=>rows.map(e=>({key:e.dataset.returnKey,text:e.textContent,mark:e.querySelector(".ap-receipt-key")?.textContent??null})));
  console.log("PRIVATE_RESULT_RECEIPT_IDENTITIES",JSON.stringify({width,observed}));
@@ -3274,7 +3276,7 @@ for(const width of [320,1180])test("Private results · late matching sibling pre
  const p=await mount(t,width,680),ids=["11111111-1111-4111-8111-111111111111","22222222-2222-4222-8222-222211111111","33333333-3333-4333-8333-333333333333"];
  await p.evaluate(ids=>{
    for(const [i,key] of ids.entries())fx.records.set(key,{app:fx.app.id,revision:fx.app.revision,tool:fx.tool.name,version:fx.tool.version,
-     request_id:key,state:"succeeded",summary:i===2?"Fictional other result":"Fictional same result",updated:1800000000,present:true,data:{observation:"Fictional result "+i}});
+     request_id:key,state:"succeeded",summary:i===2?"Fictional other result":"Fictional same result",updated:i===2?1799999880:1800000000,present:true,data:{observation:"Fictional result "+i}});
    fx.retireSibling=false;
    fx.hook=d=>{
      if(d.action!=="results")return null;
@@ -3306,4 +3308,61 @@ for(const width of [320,1180])test("Private results · late matching sibling pre
  assert.equal(await marker.count(),0);assert.equal(await p.locator('.ap-row[data-return-key="'+ids[1]+'"]').count(),0);
  assert.deepEqual((await calls(p,"receipt")).map(r=>r.request_id),[ids[0]]);
  assert.deepEqual(await calls(p,"call"),[]);assert.deepEqual(await calls(p,"share"),[]);
+});
+
+for(const [width,dir,scale] of [[320,"ltr",1],[1180,"rtl",1],[320,"rtl",2]])test("Private results · distinguish clipped summaries across pages "+width+" "+dir+" "+scale,async t=>{
+ const p=await mount(t,width,780);
+ const ids=await p.evaluate(({dir,scale})=>{
+   document.documentElement.dir=dir;
+   if(scale>1){
+     const style=document.createElement("style");
+     style.textContent=".ap-row .ap-copy :is(strong,small,.ap-receipt-key){font-size:"+15*scale+"px!important}";
+     document.head.append(style);
+   }
+   const keys=Array.from({length:7},(_,i)=>String(i+1).repeat(8)+"-1111-4111-8111-"+String(i+1).repeat(12));
+   keys[6]=keys[6].slice(0,-8)+keys[0].slice(-8);
+   const prefix="Shared fictional prefix ".repeat(60);
+   for(const [i,key] of keys.entries()){
+     const twin=i===0||i===6;
+     fx.records.set(key,{app:fx.app.id,revision:fx.app.revision,tool:fx.tool.name,version:fx.tool.version,
+       request_id:key,state:"succeeded",summary:twin?prefix+(i?"second tail":"first tail"):"Other update "+i,
+       updated:1800000000+(twin?0:i*120),present:true,data:{observation:"Saved update "+i}});
+   }
+   fx.hook=d=>d.action==="results"?{items:(d.cursor?keys.slice(6):keys.slice(0,6)).map(k=>fx.records.get(k)),next:d.cursor?null:21}:null;
+   fx.open();return keys;
+ },{dir,scale});
+ await click(p,"My results");
+ const rows=p.locator(".ap-list .ap-row");
+ await rows.nth(5).waitFor();
+ assert.equal(await rows.locator(".ap-receipt-key").count(),0);
+ await byName(p,"Show more").press("Enter");await rows.nth(6).waitFor();
+ const info=await rows.evaluateAll(els=>els.map(e=>{
+   const title=e.querySelector("strong"),bounds=title.getBoundingClientRect(),tail=new Range();
+   tail.setStart(title.firstChild,title.textContent.length-1);tail.setEnd(title.firstChild,title.textContent.length);
+   const end=tail.getBoundingClientRect(),style=getComputedStyle(title);
+   return {key:e.dataset.returnKey,title:title.textContent,clamped:style.webkitLineClamp==="2"&&
+     bounds.height<=2*parseFloat(style.lineHeight)+1&&(!end.width||!end.height||end.bottom>bounds.bottom+1),
+     marker:e.querySelector(".ap-receipt-key")?.textContent??null,fits:e.scrollWidth<=e.clientWidth+1};
+ }));
+ assert.deepEqual(info.map(x=>x.key),ids);
+ assert.notEqual(info[0].title,info[6].title);
+ assert.ok(info[0].clamped&&info[6].clamped,JSON.stringify(info));
+ assert.deepEqual(info.map(x=>x.marker),ids.map((key,i)=>i===0||i===6?"Receipt #"+key:null));
+ assert.ok(info.every(x=>x.fits));
+ for(const i of [6,0]){
+   const row=rows.nth(i),mark=row.locator(".ap-receipt-key");
+   await row.focus();await mark.scrollIntoViewIfNeeded();
+   assert.ok((await row.ariaSnapshot()).includes(info[i].marker));
+   assert.ok(await mark.evaluate(el=>{
+     const range=new Range();range.selectNodeContents(el);
+     const parts=[...range.getClientRects()];return parts.length>0&&parts.every(r=>r.width&&r.height&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+   }));
+   await row.press("Enter");
+   await p.locator(".ap-scroll").getByText("Saved update "+i,{exact:true}).waitFor();
+   assert.equal(await p.locator(".ap-scroll .ap-receipt-key").textContent(),info[i].marker);
+   await byName(p,"Back").press("Enter");await rows.nth(6).waitFor();
+   assert.ok(await row.evaluate((el,id)=>el.dataset.returnKey===id&&el===document.activeElement,ids[i]));
+ }
+ assert.deepEqual((await calls(p,"receipt")).map(r=>r.request_id),[ids[6],ids[0]]);
+ assert.deepEqual(await calls(p,"call"),[]);
 });

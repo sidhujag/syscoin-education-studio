@@ -2597,6 +2597,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   [data-team-task] & #close span{display:none}
   [data-team-task] & #close b{display:flex;align-items:center;gap:4px;font-weight:inherit}
   [data-team-task] & #close b::before{content:"";width:7px;height:7px;border:solid currentColor;border-width:0 0 2px 2px;transform:rotate(45deg)}
+  [data-team-task] & #close b:dir(rtl)::before{transform:rotate(-135deg)}
  }
  /* Share the conversation header when the keyboard leaves room for
     only one row, including on wide screens with a split view. */

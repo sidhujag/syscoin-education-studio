@@ -1708,7 +1708,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 .discussion-list .message-head{flex-wrap:nowrap}
 .discussion-list .message-head strong{color:var(--fg);font-size:14px;font-weight:600}
 .discussion-list .message-head time{font-size:12px}
-.discussion-list article.mine{margin-left:auto;max-width:94%}
+.discussion-list article.mine{margin-inline-start:auto;max-width:94%}
 .discussion-list .bubble{font-size:15px;line-height:1.48}
 /* Keep Tab's focus ring inside the log. Leave at least 46px available
    for a 44px touch target with a 1px scroll margin on each edge. */

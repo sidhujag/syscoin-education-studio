@@ -61,10 +61,6 @@ def _describe(period, row):
 
 def feedback(db, actor, now):
     """Return private instructions and exact populated lines to keep out of a draft."""
-    # New decisions run in a writer transaction. Old stores gain the same
-    # time index as fresh stores once, without changing any receipt.
-    if db.in_transaction and not db.execute("PRAGMA query_only").fetchone()[0]:
-        db.execute(INDEX)
     totals = snapshot(db, actor, now)
     periods = [(_describe(label, row), row["requests"])
                for label, row in (("1h", totals["hour"]), ("24h", totals["day"]))]

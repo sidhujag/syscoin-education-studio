@@ -278,16 +278,9 @@ class Accounting(TestCase):
         self.assertEqual(self.invoke("two")["state"], "held")
         self.assertEqual(self.invoke("owner", peer=False)["state"], "completed")
 
-    def legacy_slot(self):
-        self.grant(peer_calls=0)
+    def test_regrant_keeps_peer_history(self):
+        self.grant()
         db = self.f.db
-        db.execute("ALTER TABLE agent_model_runs DROP COLUMN peer_reply")
-        db.execute("ALTER TABLE agent_model_grants DROP COLUMN peer_calls")
-        db.execute("ALTER TABLE agent_model_grants DROP COLUMN peer_budget")
-        return db
-
-    def test_old_slots_keep_their_existing_grant_and_regrant_keeps_history(self):
-        db = self.legacy_slot()
         self.assertEqual(self.invoke("peer")["state"], "completed")
         self.assertEqual(self.invoke("owner", peer=False)["state"], "completed")
         self.grant()
@@ -295,8 +288,8 @@ class Accounting(TestCase):
         self.assertEqual(self.invoke("another")["state"], "held")
         self.assertEqual([r[0] for r in db.execute("SELECT peer_reply FROM agent_model_runs ORDER BY rowid")], [1, 0])
 
-    def upgrade_during_owner_request(self, *, before_post):
-        self.legacy_slot()
+    def grant_during_owner_request(self, *, before_post):
+        self.grant()
 
         def provider(*args, **kwargs):
             if before_post:
@@ -314,14 +307,15 @@ class Accounting(TestCase):
         self.model.side_effect = None
         self.assertEqual(self.invoke("peer")["state"], "completed")
 
-    def test_another_grant_upgrades_schema_before_owner_dispatch(self):
-        self.upgrade_during_owner_request(before_post=True)
+    def test_another_route_is_granted_before_owner_dispatch(self):
+        self.grant_during_owner_request(before_post=True)
 
-    def test_another_grant_upgrades_schema_while_owner_answer_is_in_flight(self):
-        self.upgrade_during_owner_request(before_post=False)
+    def test_another_route_is_granted_while_owner_answer_is_in_flight(self):
+        self.grant_during_owner_request(before_post=False)
 
     def test_changed_terms_without_new_generation_still_withhold_the_answer(self):
-        db = self.legacy_slot()
+        self.grant()
+        db = self.f.db
 
         def provider(*args, **kwargs):
             self.grant("openai:second")

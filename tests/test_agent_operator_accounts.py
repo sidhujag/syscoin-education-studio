@@ -432,16 +432,14 @@ class Accounts(TestCase):
                 self.f.grant(self.a)
         self.client.request.assert_not_called()
 
-    def test_old_receipts_count_once_when_slot_first_opts_in(self):
-        with self.a.store(write=True) as db:
-            db.execute("ALTER TABLE agent_model_runs DROP COLUMN dispatches")
+    def test_first_receipt_counts_once_after_switching_to_a_group(self):
         os.environ["AGENT_MODEL_POOLS"] = config(keys=NAMES)
         self.f.grant(self.a, calls=3)
         self.client.getresponse.side_effect = [success(), reply(BUSY, 503), success()]
-        first = self.send("legacy")
+        first = self.send("first")
         self.assertEqual(first["dispatches"], 1)
         os.environ["AGENT_MODEL_POOLS"] = config(accounts=NAMES)
         self.f.grant(self.a, calls=3)
         self.assertEqual(self.send()["dispatches"], 2)
         self.assertEqual(self.send("extra")["state"], "held")
-        self.assertEqual(self.send("legacy"), first)
+        self.assertEqual(self.send("first"), first)

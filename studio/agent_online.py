@@ -212,7 +212,7 @@ class Inbox:
                                 if agent_memory.settings(db):
                                     caps.append("context")
                     if (args.live_route or host and host.voice_socket and
-                            (host.parent == name or child is not None and dict(child).get("voice_socket"))):
+                            (host.parent == name or child is not None and child["voice_socket"])):
                         caps.append("voice")
                     options[name] = tuple(sorted(caps))
                 except Exception:

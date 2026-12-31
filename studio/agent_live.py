@@ -97,9 +97,9 @@ def _child_slot(parent, cfg, record, *, socket=False):
         row = next((r for r in hiring._slots(db) if r["identity"] == record["identity"]), None)
         _require(row and row["voice"] and row["state"] == "placed" and row["terms"] == hiring._terms(cfg)
                  and row["workspace"] == who["workspace"] and row["parent_ref"] == who["reference"]
-                 and dict(row).get("live_route") == cfg.live_route and row["public_key"] == record["public_key"])
+                 and row["live_route"] == cfg.live_route and row["public_key"] == record["public_key"])
         if socket:
-            _require(cfg.voice_socket is True and dict(row).get("voice_socket") == 1)
+            _require(cfg.voice_socket is True and row["voice_socket"] == 1)
         return row["slot"], row["actor"]
 
 

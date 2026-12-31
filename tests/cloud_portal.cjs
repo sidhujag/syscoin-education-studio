@@ -59364,3 +59364,66 @@ for(const [width,height,scale] of [[320,340,2],[1180,340,2],[1180,240,3]])for(co
  if(["wheel","wheel return"].includes(mode))assert.equal(after.y,chosen.y,JSON.stringify({chosen,after}));else if(mode!=="newer")assert.ok(after.full&&after.hit,JSON.stringify(after));
  assert.equal(await report.inputValue(),"study-A");assert.equal(reads.filter(x=>x==="learning").length,count);assert.deepEqual(posts,[]);
 });
+
+// Native cross-row passive Profile reading must survive only the exact
+// contiguous current passage, not stale or newly intervening evidence.
+for(const width of [320,1180])for(const mode of ["sibling forward","sibling backward","prepend","changed","removed","intervening"])
+test("Profile standing · native consecutive passive selection "+width+" "+mode,async t=>{
+ const {p,user,handlers,start,reads,posts}=await chatDesk(t,width,{wheel:true});
+ user.standing=true;
+ let summary={work:{approved:1,contributions:2,checked:1,used:1,adopters:1},reputation:4};
+ handlers["member-standing"]=member=>({member,as_of:now,...summary});
+ await start();await p.click("#rail-dms [data-thread='dm:eng']");
+ await p.fill("#draft","Keep this fictional draft");
+ await p.locator("#profile-toggle").press("Enter");
+ const panel=p.locator("#profile-standing"),reader=p.locator("#person-more");
+ const first=panel.getByText("1 approved",{exact:true}),middle=panel.getByText("2 contributions · 1 checked and 1 used by other operators",{exact:true}),
+   last=panel.getByText("1 independent operator group adopted checked work",{exact:true});
+ await first.waitFor();await last.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ // Select real visible native text across two/three rows, with ordered
+ // Range endpoints and original direction, not a synthetic Range selection.
+ const endpoints=await first.evaluate((el,backward)=>{
+   const rows=[...el.closest("#profile-standing").querySelectorAll(":scope > div > small")].slice(0,3);
+   window.standingCrossRows=rows.map(row=>row.parentElement);
+   const nodes=window.standingCrossNodes=rows.map(row=>row.firstChild);
+   const point=(n,i)=>{const q=new Range();q.setStart(n,i);q.setEnd(n,i+1);const r=q.getBoundingClientRect();
+     const x=r.left+.25,y=r.top+r.height/2;
+     return {x,y,hit:n.parentElement.contains(document.elementFromPoint(x,y))};};
+   const a=point(nodes[0],2),b=point(nodes[backward?2:1],10);
+   return backward?[b,a]:[a,b];
+ },mode==="sibling backward"||mode==="removed");
+ assert.ok(endpoints.every(point=>point.hit),JSON.stringify(endpoints));
+ await p.mouse.click(endpoints[0].x,endpoints[0].y);
+ await p.keyboard.down("Shift");await p.mouse.click(endpoints[1].x,endpoints[1].y);await p.keyboard.up("Shift");
+ const state=()=>p.evaluate(()=>{
+   const s=getSelection(),nodes=window.standingCrossNodes,range=s.rangeCount?s.getRangeAt(0):null;
+   return {text:s.toString(),anchor:nodes.indexOf(s.anchorNode),focus:nodes.indexOf(s.focusNode),
+     anchorOffset:s.anchorOffset,focusOffset:s.focusOffset,collapsed:s.isCollapsed,
+     active:document.activeElement.id||document.activeElement.tagName,attached:window.standingCrossRows.map(row=>row.isConnected),
+     start:nodes.indexOf(range?.startContainer),end:nodes.indexOf(range?.endContainer)};
+ });
+ const before=await state(),backward=mode==="sibling backward"||mode==="removed";
+ assert.ok(!before.collapsed&&before.start===0&&before.end===(backward?2:1)&&
+   before.anchor===(backward?2:0)&&before.focus===(backward?0:1)&&before.text.includes("approved")&&before.text.includes("contrib"),JSON.stringify(before));
+ const held=Promise.withResolvers(),entered=Promise.withResolvers(),original=handlers["member-standing"];t.after(()=>held.resolve(original("eng")));
+ handlers["member-standing"]=member=>{entered.resolve(member);return held.promise;};
+ const n=reads.filter(op=>op==="member-standing").length,tick=p.clock.fastForward(13000);assert.equal(await entered.promise,"eng");
+ summary={work:{...summary.work},reputation:5};
+ if(mode==="prepend")summary.joined_at=now-86400;
+ if(mode==="changed")summary.work.approved=2;
+ if(mode==="removed")delete summary.work.contributions;
+ if(mode==="intervening")summary.work.latest={key:"project:fixture-neutral",title:"New fictional review",outcome:"approved",reviewer:"eng",at:now-30};
+ handlers["member-standing"]=original;held.resolve(original("eng"));await tick;
+ await panel.getByText("5 guide adopters",{exact:true}).waitFor();
+ const after=await state();
+ console.log("PROFILE_STANDING_CROSS_SELECTION",JSON.stringify({width,mode,before,after}));
+ if(["sibling forward","sibling backward","prepend"].includes(mode)){
+   assert.deepEqual([after.text,after.anchor,after.focus,after.anchorOffset,after.focusOffset,after.start,after.end,after.collapsed],
+     [before.text,before.anchor,before.focus,before.anchorOffset,before.focusOffset,before.start,before.end,false]);
+   assert.ok(after.attached.slice(0,before.end+1).every(Boolean),JSON.stringify(after));
+ }else{
+   assert.ok(after.attached.every(attached=>!attached)&&after.collapsed&&after.text==="",JSON.stringify(after));
+ }
+ assert.ok(await reader.isVisible());assert.equal(await p.locator("#draft").inputValue(),"Keep this fictional draft");
+ assert.equal(reads.filter(op=>op==="member-standing").length,n+1);assert.deepEqual(posts,[]);
+});

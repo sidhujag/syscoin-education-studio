@@ -1383,7 +1383,8 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .shelf-nav button{font-size:13px;padding:8px 12px;margin-top:12px;outline-offset:-2px;scroll-margin-block:2px}
 .shelf-entry{padding:10px 0 4px;border-bottom:1px solid var(--hair)}
 .shelf-meta{display:flex;gap:3px;align-items:center}
-.shelf-meta button{padding:3px 0;min-height:32px;border:none;font-size:12px;background:transparent;color:var(--muted)}
+/* Leave room for the outside focus outline when Tab scrolls a footer action into view. */
+.shelf-meta button{scroll-margin-block:6px;padding:3px 0;min-height:32px;border:none;font-size:12px;background:transparent;color:var(--muted)}
 .shelf-jump{flex:1;text-align:left}
 .shelf-meta button:hover:enabled,.shelf-meta button:focus-visible{color:var(--mint);text-decoration:underline}
 .shelf-link{display:block;text-decoration:none}

@@ -348,6 +348,9 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #resources details summary{font-size:19px;cursor:pointer}
 #resources .buttons{flex-wrap:wrap;margin-top:15px}
 #resource-body>div>label{display:block;margin:19px 0 6px}
+/* Keep the action at the top when a notice wraps. Its status still
+   precedes it in reading order, so Tab from the notice reaches Refresh. */
+#resources>.row{flex-wrap:wrap-reverse;align-items:flex-end}
 #resource-status{color:var(--mint)}
 /* Keep a comfortable target at ordinary text sizes. When space runs
    out, let the padding give way before breaking the label. */

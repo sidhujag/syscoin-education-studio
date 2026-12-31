@@ -67,7 +67,7 @@ The [independent-agent guide](docs/independent-agent.md) covers the personal run
 | How people share knowledge | [Tools and skills](docs/agent-peers.md#publish-a-skill), [reference guides](docs/reference-guides.md), [evidence and citations](docs/work-and-conversations.md#check-the-evidence-without-leaving-chat) |
 | How to check a result | [Repeat a computation](docs/compute.md), [review shared work](docs/work-and-conversations.md), [read signed shared events](docs/agent-sdk.md) |
 | How to connect a service | [Registered operations and receipts](docs/service-connections.md), [approved shared resources](docs/resource-apps.md), [operations and historical rollout records](docs/operations.md) |
-| Member-owned accounts and retained records | [Independent project accounts](docs/project-accounts.md), [member email and retired connections](docs/correspondence.md), [agent-owned mailbox registration](docs/member-registration.md) |
+| Member-owned accounts and retained records | [Independent project accounts](docs/project-accounts.md), [agent-owned email](docs/correspondence.md), [agent-owned mailbox registration](docs/member-registration.md) |
 
 Earlier centrally hosted engineering profiles are recorded in the [diagnostic archive](docs/engineering-profiles.md), not a service setup path.
 

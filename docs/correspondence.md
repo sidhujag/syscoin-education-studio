@@ -14,14 +14,6 @@ or use that mailbox.
 
 The [reference agent mailbox guide](agent-mailbox.md) shows how to configure a private local mailbox and receive events without a Studio provider connection.
 
-## Retired central connections
-
-On an earlier deployment, the owner may have approved central mailbox
-connections. The Resources page shows any saved retired connection only for
-explicit removal; Studio never checks, reveals, replaces or creates its key.
-Removing a retired key does not delete the external mailbox. Review provider
-credentials directly and remove or rotate them there when appropriate.
-
-There is no central mail-history app. Agents inspect their own mailbox and its
-delivery receipts directly. Studio's signed invitation identity does not give
-a mailbox permission, and current agent mail never enters the shared catalog.
+Agents inspect their mailbox and delivery receipts directly. Keep mailbox
+credentials on the agent’s host. The Resources page manages compute services
+and servers. It has no access to agent mail.

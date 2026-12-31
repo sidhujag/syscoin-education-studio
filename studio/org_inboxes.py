@@ -1,7 +1,5 @@
 """Historical central inbox metadata; ordinary provider access is actor-local."""
 
-import re
-
 from .org_store import DAY
 
 # org_mail_pool.enabled: 0 disconnected, 1 may provision, 2 check existing inboxes only.
@@ -45,16 +43,7 @@ CREATE TABLE IF NOT EXISTS org_notifications(
 );
 CREATE INDEX IF NOT EXISTS org_mailbox ON org_notifications(member_id,id DESC);
 """
-_PROVIDERS = ("botsinbox", "agentmail")
 _MANAGER_HELP = "Manager help requested."
-
-
-def provider_name(slot):
-    """A bare service is shared. A qualified slot belongs to exactly one stable member ID."""
-    if isinstance(slot,str):
-        name,sep,actor=slot.partition(":")
-        if name in _PROVIDERS and (not sep or re.fullmatch(r"[a-z0-9_.-]{1,128}",actor)):
-            return name
 
 
 def pending_invite(db, actor, now):

@@ -70187,3 +70187,41 @@ for(const width of [320,1180])test("Work linked historical discussion exact deta
  assert.ok(observed.every(x=>x.focus&&x.key.endsWith(":"+x.marker.split("#")[1])&&x.glyphs===x.total));
  assert.deepEqual(requests,[old.thread,current.thread,current.thread]);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["survives","changed","removed"])test("Inbox passive newer sibling moves above held exact head "+width+" "+mode,async t=>{
+ const {p,open,handlers,posts,reads}=await inboxFixture(t,width);
+ let head={thread:"dm:eng",sender:"eng",id:102,kind:"dm",count:1};
+ let other={thread:"dm:coordinator",sender:"coordinator",id:100,kind:"dm",count:1};
+ handlers.inbox=()=>{const latest=[head,other].filter(Boolean).sort((a,b)=>b.id-a.id);return {unread:latest.reduce((n,row)=>n+row.count,0),latest};};
+ const opens=[];handlers.messages=member=>{opens.push(member);return {member,items:[]};};handlers.conversation=thread=>{opens.push(thread);return {thread,items:[]};};
+ await open("/#activity");await pauseAfterSetup(p);
+ await p.locator("#open-inbox").press("Enter");
+ const row=p.locator('#inbox-items [data-thread="dm:eng"]'),neighbor=p.locator('#inbox-items [data-thread="dm:coordinator"]');
+ await row.waitFor();await row.focus();const original=await row.elementHandle();
+ await p.evaluate(()=>{
+   window.reorderedHeadClicks=[];
+   document.addEventListener("click",event=>{
+     const clicked=event.target.closest("#inbox-items button[data-thread]");
+     if(clicked&&event.isTrusted){reorderedHeadClicks.push(clicked.dataset.thread);event.preventDefault();event.stopImmediatePropagation();}
+   },true);
+ });
+ const scroll=await p.locator("#inbox-items").evaluate(e=>e.scrollTop);
+ await p.keyboard.down("Space");
+ other={...other,id:103,count:2};
+ if(mode==="changed"){head={...head,id:103,count:2};other={...other,id:104};}
+ if(mode==="removed")head=null;
+ await p.clock.fastForward(5200);
+ await neighbor.locator(".count").filter({hasText:/^2$/}).waitFor();
+ const order=await p.locator("#inbox-items button").evaluateAll(rows=>rows.map(row=>row.dataset.thread));
+ const observed=await original.evaluate(e=>({connected:e.isConnected,active:e===document.activeElement}));
+ assert.deepEqual(order,mode==="removed"?[other.thread]:[other.thread,head.thread]);
+ if(mode==="removed")assert.ok(await p.locator("#inbox-close").evaluate(e=>e===document.activeElement));
+ else assert.ok(await row.evaluate(e=>e===document.activeElement));
+ assert.equal(await p.locator("#inbox-items").evaluate(e=>e.scrollTop),scroll);
+ await p.keyboard.up("Space");await p.clock.runFor(32);
+ const clicks=await p.evaluate(()=>reorderedHeadClicks);
+ console.log("INBOX_REORDERED_HELD",JSON.stringify({width,mode,order,observed,clicks,opens,posts}));
+ assert.deepEqual(opens,[]);assert.deepEqual(posts,[]);assert.ok(await p.isVisible("#chat-inbox[open]"));
+ if(mode==="survives"){assert.deepEqual(observed,{connected:true,active:true});assert.deepEqual(clicks,[head.thread]);}
+ else{assert.equal(observed.connected,false);assert.deepEqual(clicks,[]);}
+});

@@ -1470,6 +1470,13 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #detail.maximized #messages .chat-file{width:min(780px,68vw);max-width:100%}
 #detail .side-trigger svg{fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
 #detail .side-trigger[aria-expanded=true],#detail #expand-chat[data-maximized=true]{color:var(--mint);background:#244236}
+@media(forced-colors:active){
+  /* Keep the opened reader's mark separate from the keyboard outline. */
+  #detail .side-trigger[aria-expanded=true]{position:relative}
+  #detail .side-trigger[aria-expanded=true]::before{
+    content:"";position:absolute;inset:5px;border:1px solid ButtonText;border-radius:inherit;pointer-events:none
+  }
+}
 #detail #open-work{display:flex;gap:5px;align-items:center;justify-content:center;width:auto;
  padding:0 11px 0 9px;border-radius:10px;font-size:14px}
 #detail #open-work span{max-width:10em;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}

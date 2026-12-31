@@ -244,6 +244,8 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 .pin:empty{display:none}
 .consent{align-items:flex-start;color:var(--muted);font-size:14px;margin-bottom:20px}
 .pill{padding:5px 10px;border:1px solid #375244;border-radius:24px;white-space:nowrap;font-size:10px}
+/* A missing authoritative setting must remain legible at enlarged type. */
+:is(#shared-state,#assembly-state){max-width:100%;padding-inline:clamp(2px,calc(50% - 4em),10px);white-space:normal;overflow-wrap:anywhere;text-align:center}
 .alert,#alert{background:#2c392a;color:#e5edce;padding:16px;border-radius:10px;margin-bottom:20px}
 /* Use the shell gutter as the last bit of room for enlarged notice actions. */
 .row.alert{--inset:calc(50% - 5ch);padding-inline:clamp(6px,var(--inset),16px);margin-inline:clamp(-3vw,var(--inset),0px)}
@@ -640,6 +642,8 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .message-actions svg{color:var(--muted)}
 .message-actions button:is(:hover,:focus-visible){color:var(--fg);background:#263f35;outline-offset:-2px}
 .correction-reference{background:none;border:0;color:var(--mint);padding:4px 0;font-size:12px;text-decoration:underline;text-underline-offset:3px;white-space:nowrap}
+/* At enlarged type, keep the exact message reference inside its byline. */
+.correction-reference:not(.edit-history){max-width:100%;white-space:normal;overflow-wrap:anywhere}
 .edit-history{color:var(--muted);text-decoration:none}
 .edit-history:is(:hover,:focus-visible){color:var(--mint);text-decoration:underline}
 dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);

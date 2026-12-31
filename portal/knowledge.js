@@ -136,24 +136,25 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const valid=()=>box.open&&allowed()&&session===thread();
   const isDocked=()=>box.parentElement===side;
   let peek,activeRow,total=0,disputes=0,anchor,disputeOrigin=null,returnVisible=false;
-  let sourceFocus,readerTransfer,authorContact,displayed,failedReturn;
-  function sourcePosition(){
+  let reading,readerTransfer,authorContact,displayed,failedReturn;
+  const resultBrowser=scroll.parentElement;
+  function readingPosition(){
+    if(!valid()||!key||isDocked())return null;
     const link=document.activeElement;
-    if(!valid()||!key||isDocked()||!detail.contains(link)||!link.matches(".kb-source a"))return null;
+    const view={width:innerWidth,height:innerHeight,offset:detail.scrollTop,
+      split:!!resultBrowser.getClientRects().length};
+    if(!detail.contains(link)||!link.matches(".kb-source a"))return view;
     const r=link.getBoundingClientRect(),bounds=detail.getBoundingClientRect();
-    return {link,width:innerWidth,height:innerHeight,offset:detail.scrollTop,
-      top:Math.max(bounds.top,0),bottom:Math.min(bounds.bottom,innerHeight),
+    return {...view,link,top:Math.max(bounds.top,0),bottom:Math.min(bounds.bottom,innerHeight),
       start:r.top,end:r.bottom};
   }
-  function rememberSourceFocus(){sourceFocus=sourcePosition();}
-  detail.addEventListener("focusin",rememberSourceFocus);
-  detail.addEventListener("focusout",()=>{sourceFocus=null;});
+  function rememberReading(){reading=readingPosition();}
+  detail.addEventListener("focusin",rememberReading);
+  detail.addEventListener("focusout",()=>{if(reading)delete reading.link;});
   detail.addEventListener("scroll",()=>{
-    // A resize can fire a scroll through browser anchoring. Do not replace
-    // the previous viewport's visibility with that intermediate geometry.
-    if(!sourceFocus||sourceFocus.width===innerWidth&&sourceFocus.height===innerHeight)rememberSourceFocus();
+    // Layout can scroll before resize. Keep the last position in the old viewport.
+    if(!reading||reading.width===innerWidth&&reading.height===innerHeight)rememberReading();
   },{passive:true});
-  const resultBrowser=scroll.parentElement;
   function retireHiddenResult(focused){
     // A compact selected view hides the entire results browser. Retire
     // only its exact attached hidden focus, not ordinary row replacement.
@@ -168,13 +169,18 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   });
   window.addEventListener("resize",()=>{
     retireHiddenResult(document.activeElement);
-    const previous=sourceFocus,current=sourcePosition();
-    // Tab can scroll after focusin, before the scroll event arrives. Count
-    // that motion only if the old offset still fits. When the pane grows,
-    // the browser can clamp its offset before delivering resize.
-    const shift=previous&&current&&previous.offset<=detail.scrollHeight-detail.clientHeight
-      ?current.offset-previous.offset:0;
-    if(previous&&current&&previous.link===current.link&&
+    const previous=reading;
+    let current=readingPosition();
+    // The results column can reopen after an intermediate full-width layout
+    // has shortened the article. Restore its position against the final range.
+    if(previous&&!previous.split&&current?.split&&current.offset<previous.offset){
+      detail.scrollTop=previous.offset;
+      current=readingPosition();
+    }
+    // A pending Tab or scroll can change the position before its event.
+    // Count only the movement beyond any clamp imposed by the new range.
+    const shift=previous&&current?current.offset-Math.min(previous.offset,detail.scrollHeight-detail.clientHeight):0;
+    if(previous?.link&&previous.link===current?.link&&
        (previous.width!==current.width||previous.height!==current.height)&&
        previous.start-shift>=previous.top&&previous.end-shift<=previous.bottom){
       // Reveal the same, formerly wholly visible source within this reader,
@@ -185,7 +191,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         if(delta)detail.scrollTop+=delta;
       }else if(end<=top||start>=bottom)detail.scrollTop+=Math.floor(start-top);
     }
-    rememberSourceFocus();
+    rememberReading();
     followFilterResize();
   });
   function summary(size,flagged){
@@ -299,7 +305,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   }
   function resetDetail(preserveInline=false){
     returnVisible=false;
-    sourceFocus=authorContact=displayed=null;
+    reading=authorContact=displayed=null;
     if(!preserveInline)resetInline();
     pick?.abort();key="";detail.replaceChildren();detail.scrollTop=0;
     back.hidden=true;box.classList.remove("kb-selected");
@@ -643,7 +649,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
           // card supersedes an older Details request, including its actions.
           if(key===current.key&&target===b&&JSON.stringify(displayed)!==JSON.stringify(current)){
             pick.abort();pick=new AbortController();
-            sourceFocus=authorContact=null;
+            reading=authorContact=null;
             if(detail.contains(document.activeElement))detail.focus({preventScroll:true});
             draw(current,sourceVersion);
           }

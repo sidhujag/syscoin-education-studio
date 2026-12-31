@@ -37384,6 +37384,50 @@ test("Knowledge source follows visible keyboard focus only "+width+(parked?" par
  assert.deepEqual(posts,[]);
 });
 
+for(const mode of ["change height","reopen results","reopen without link focus"])
+test("Knowledge reading position through resize · "+mode,async t=>{
+ const grow=mode==="change height",narrow={width:grow?568:320,height:340},wide={width:1180,height:700};
+ const {p,open,handlers,user,posts}=await portal(t,{width:grow?narrow.width:wide.width,nativeClock:true});
+ await p.setViewportSize(grow?narrow:wide);
+ Object.assign(user,{conversations:true,briefing:true});
+ handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const body=Array.from({length:30},(_,i)=>"Weekly reading notes with additional context that wraps at narrow widths, "+i+".").join("\n");
+ assert.ok(body.length<=2500);
+ const item={key:"knowledge:18",kind:"note",title:"Reading notes",byline:"Owner",scope:"Studio",timestamp:now-120,
+   summary:body.slice(0,179)+"…",body,source:"https://example.invalid/note",status:"reference",revision:0,
+   task_key:"",published:false,checked:"",example:"",checks:0,uses:0,local_checks:0,local_uses:0,evidence:[]};
+ handlers.knowledge=(_a,_b,_c,q)=>q.has("item")?{item}:{items:[item],before:"",total:1,disputed:0};
+ await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+ await p.locator("#knowledge-list .kb-card").press("Enter");
+ const pane=p.locator("#knowledge-detail"),link=pane.locator(".kb-source a");
+ await link.waitFor();
+ if(!grow)await p.locator("#knowledge").evaluate(el=>{
+   const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+   nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));
+ });
+ const frames=()=>p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+ await pane.focus();
+ const focusLink=mode!=="reopen without link focus";
+ if(focusLink){
+   for(let i=0;i<5&&!await link.evaluate(a=>a===document.activeElement);i++)await p.keyboard.press("Tab");
+   assert.ok(await link.evaluate(a=>a===document.activeElement));
+ }
+ await frames();
+ const before=await pane.evaluate(el=>{
+   el.scrollTop=el.scrollHeight-el.clientHeight-150;
+   return {offset:el.scrollTop,page:scrollY};
+ });
+ assert.ok(before.offset>300);
+ if(!grow)await frames();
+ for(const size of grow?[{width:narrow.width,height:narrow.height+8}]:[narrow,wide]){
+   await p.setViewportSize(size);await frames();
+   const reading=await pane.evaluate(el=>({offset:el.scrollTop,page:scrollY}));
+   assert.deepEqual(reading,before);
+   assert.ok(await (focusLink?link:pane).evaluate(el=>el===document.activeElement));
+ }
+ assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Knowledge passive author removal holds the line being read "+width,async t=>{
  const {p,row,item,handlers,posts,terms}=await libraryDesk(t,width);
  Object.assign(item,{version:"1",author:"eng",byline:"Sam",citation:"",body:Array.from({length:100},(_,i)=>"Note "+i).join("\n")});

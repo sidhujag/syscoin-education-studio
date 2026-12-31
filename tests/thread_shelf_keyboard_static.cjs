@@ -23,11 +23,12 @@ document.addEventListener("keydown",e=>{window.lastKey={key:e.key,trusted:e.isTr
 `;
 let browser;before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});after(()=>browser?.close());
 const cases=[
- ["ArrowLeft","files","media"],["ArrowRight","files","links"],["Home","files","media"],["End","files","links"],["ArrowLeft","media","links"],["ArrowRight","links","media"],["ArrowRight","media","files"],["ArrowLeft","links","files"],
- ...["Alt+ArrowLeft","Alt+ArrowRight","Control+Home","Control+End","Meta+ArrowLeft","Meta+ArrowRight","Shift+Home","Shift+End"].map(key=>[key,"files","files"])
+ ["ArrowLeft","links","media"],["ArrowRight","media","links"],["Home","links","media"],["End","media","links"],
+ ["ArrowLeft","media","links"],["ArrowRight","links","media"],
+ ...["Alt+ArrowLeft","Alt+ArrowRight","Control+Home","Control+End","Meta+ArrowLeft","Meta+ArrowRight","Shift+Home","Shift+End"].flatMap(key=>["media","links"].map(tab=>[key,tab,tab]))
 ];
 for(const width of [320,1180])for(const direction of ["ltr","rtl"])for(const [key,initial,ltrExpected] of cases)test("Attachment tabs · native "+key+" from "+initial+" at "+width+" "+direction,async t=>{
- const keys=["media","files","links"],i=keys.indexOf(initial);
+ const keys=["media","links"],i=keys.indexOf(initial);
  const expected=direction==="rtl"&&key==="ArrowLeft"?keys[(i+1)%keys.length]:
    direction==="rtl"&&key==="ArrowRight"?keys[(i+keys.length-1)%keys.length]:ltrExpected;
  const p=await browser.newPage({viewport:{width,height:340},offline:true,serviceWorkers:"block",reducedMotion:"reduce"});
@@ -43,8 +44,8 @@ for(const width of [320,1180])for(const direction of ["ltr","rtl"])for(const [ke
  assert.equal(current.key.key,key.split("+").at(-1));assert.ok(current.key.trusted,JSON.stringify(current));
  assert.deepEqual([current.key.alt,current.key.ctrl,current.key.meta,current.key.shift],["Alt","Control","Meta","Shift"].map(mod=>key.startsWith(mod+"+")));
  assert.equal(current.selected,expected,JSON.stringify(current));assert.equal(current.active,expected);
- if(initial==="files"&&key==="ArrowLeft")assert.ok(current.x<beforeX,"Left must move visually left");
- if(initial==="files"&&key==="ArrowRight")assert.ok(current.x>beforeX,"Right must move visually right");
+ if(initial===(direction==="rtl"?"media":"links")&&key==="ArrowLeft")assert.ok(current.x<beforeX,"Left must move visually left");
+ if(initial===(direction==="rtl"?"links":"media")&&key==="ArrowRight")assert.ok(current.x>beforeX,"Right must move visually right");
  assert.deepEqual(current.tabbing,[expected]);assert.deepEqual(current.selections,modified?[]:[expected]);
  assert.equal(current.key.prevented,!modified,"Only unmodified tab navigation owns the key");
  // Native sequential navigation leaves the one active tab, irrespective of

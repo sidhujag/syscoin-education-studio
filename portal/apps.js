@@ -584,7 +584,7 @@ function requiredInputs(schema){
 }
 function operationForm(app,tool,draft,submit,choice,interaction,members){
   const schema=tool.inputSchema||{},keys=requiredInputs(schema),required=new Set(keys||[]);
-  const form=node("form","ap-form"),controls=[];
+  const form=node("form","ap-form"),controls=[],captions=[];
   form.autocomplete="off";form.onsubmit=e=>e.preventDefault();
   form.append(heading(tool.title||label(tool.name)));
   if(choice)form.append(selectedTarget(choice));
@@ -600,7 +600,11 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
     const title=s?.title||label(key);
     if(!entry){
       if(needed)supported=false;
-      else form.append(hint(title+" is optional and will be omitted."));
+      else{
+        const notice=hint(""),caption=document.createTextNode(title);
+        notice.append(caption," is optional and will be omitted.");
+        form.append(notice);captions.push({id:key,caption,title:caption.data});
+      }
       continue;
     }
     // Even an empty title owns a text node. Replacing it must never remove
@@ -632,21 +636,25 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
     wrap.append(input);
     if(entry.exactChoice)wrap.append(entry.exactChoice);
     if(s.description)wrap.append(node("small","ap-detail",s.description));
-    form.append(wrap);if(picker)form.append(picker.selected,picker.list);controls.push({id:key,entry,caption,title:input.ariaLabel});
+    form.append(wrap);if(picker)form.append(picker.selected,picker.list);
+    const control={id:key,entry,caption,title:input.ariaLabel};
+    controls.push(control);captions.push(control);
   }
   // Provider and signed-response field titles are not argument keys.
   // Retain the authored title unless a visible collision requires the
-  // exact schema key in both the rendered label and AX name.
+  // exact schema key in both the rendered label and AX name. Omitted
+  // optional fields are also shown, so distinguish their captions from
+  // editable fields without adding them to the actual control list.
   {
-    const keys=exactKeyLabels(controls.map(field=>field.id));
-    const marks=identitySuffixes(controls,field=>field.title,field=>keys.get(field.id));
-    for(const {id,entry,caption,title} of controls){
+    const keys=exactKeyLabels(captions.map(field=>field.id));
+    const marks=identitySuffixes(captions,field=>field.title,field=>keys.get(field.id));
+    for(const {id,entry,caption,title} of captions){
       const mark=marks.get(id);
       if(!mark)continue;
       const name=authoredDisplayName(title),marker=node("bdi","",mark);
       marker.dir="ltr";
       caption.replaceWith(...(name?[node("bdi","",name)," · "]:[]),marker);
-      entry.input.ariaLabel=line(name,mark);
+      if(entry)entry.input.ariaLabel=line(name,mark);
     }
   }
   // A named-field editor cannot supply a required minimum number of keys
@@ -2751,11 +2759,42 @@ export function createApps(host){
   function history(v,token){
     const a=v.app;
     main.append(hint(a.native?"These receipts show request status. Open the app for current details.":line(a.name,appSource(a),"Only you in Studio")));
+    const receipts=new WeakMap();
+    function distinguishReceipts(out){
+      const rows=[...out.children].map(el=>({el,...receipts.get(el)}));
+      const refs=new Map();
+      for(const row of rows){
+        const short=receiptRef({request_id:row.id});
+        if(!refs.has(short))refs.set(short,new Set());
+        refs.get(short).add(row.id);
+      }
+      // The two-line summary is only a preview. The complete tool and
+      // time line must distinguish rows even when their endings are hidden.
+      const marks=identitySuffixes(rows,row=>row.title,row=>{
+        const short=receiptRef({request_id:row.id});
+        return "Receipt "+(refs.get(short).size>1?"#"+row.id:short);
+      },{labels:(row,mark)=>[line(row.subtitle,mark),line(row.title,row.subtitle,mark)]});
+      for(const row of rows){
+        const copy=row.el.querySelector(".ap-copy"),old=copy.querySelector(".ap-receipt-key"),mark=marks.get(row.id);
+        if(mark){
+          if(old){if(old.textContent!==mark)old.textContent=mark;}
+          else{const key=node("bdi","ap-kind ap-operation-key ap-receipt-key",mark);key.dir="ltr";copy.append(key);}
+        }else old?.remove();
+      }
+    }
     return list(v,token,{name:a.native?"Search my receipts":"Search my results",empty:a.native?"No receipts yet.":"No private results yet.",
       read:cursor=>host.api({action:"results",...identity(a),cursor,query:v.query||""}),
-      item:r=>row(a.native&&r.state==="cancelled"?"Cancelled before processing":
-        r.state==="succeeded"?r.summary:stateName[r.state]||"Unavailable",
-        line(r.tool&&label(r.tool),when(r.updated),a.native&&receiptRef(r)),()=>showReceipt(a,r.request_id))});
+      distinguish:distinguishReceipts,
+      item:r=>{
+        const title=a.native&&r.state==="cancelled"?"Cancelled before processing":
+          r.state==="succeeded"?r.summary:stateName[r.state]||"Unavailable";
+        const subtitle=line(r.tool&&label(r.tool),when(r.updated),a.native&&receiptRef(r));
+        const entry=row(title,subtitle,()=>push({kind:"result",title:a.name,app:a,source:r.request_id,
+          receiptIdentity:entry.querySelector(".ap-receipt-key")?.textContent}));
+        entry.querySelector(".ap-copy small").classList.add("ap-receipt-source");
+        receipts.set(entry,{id:r.request_id,title,subtitle});
+        return entry;
+      }});
   }
   // A request can outlive its original form. Only the latest matching
   // view may observe settlement, without replaying the action.
@@ -3049,6 +3088,10 @@ export function createApps(host){
     if(!live(token))return;
     if(app.native&&!direct&&!sameReceipt(r,app,source)){
       main.append(hint("Couldn’t verify this receipt."),button("Check receipt",()=>paint(),"ap-retry"));return;
+    }
+    if(v.receiptIdentity){
+      const mark=node("bdi","ap-kind ap-operation-key ap-receipt-key",v.receiptIdentity);
+      mark.dir="ltr";main.append(mark);
     }
     if(app.native&&r.state==="not_recorded"){
       const pending=heading("No receipt yet");pending.classList.add("ap-pending-receipt");

@@ -1468,6 +1468,43 @@ for(const role of ["owner","participant"])for(const width of [320,1180])test("Na
  assert.deepEqual(log("respond"),[]);assert.deepEqual(log("call"),[]);assert.deepEqual(log("describe"),[]);
 });
 
+// The omitted-field notice and editable label must not appear to describe
+// the same key. Mount the real form, but never submit or share.
+for(const role of ["owner","participant"])for(const width of [320,1180])
+test("App fields · distinguish omitted optional captions "+role+" "+width,async t=>{
+ const {p,tool,log}=await mount(t,role,width);
+ tool.inputSchema={type:"object",properties:{
+   kept:{type:"string",title:"Result"},
+   omitted:{type:"array",title:"Result",items:{type:"string"}},
+   blank_omitted:{type:"object",title:"\u2800",properties:{}},
+   ordinary:{type:"string",title:"Ordinary"},
+   unrelated:{type:"array",title:"Unrelated optional",items:{type:"string"}}
+ },required:["kept"],additionalProperties:false};
+ await pick(p,role==="owner");
+ const form=p.locator(".ap-panel .ap-form"),fields=form.locator(".ap-field");
+ const edited=form.getByRole("textbox",{name:"Result · kept",exact:true});
+ assert.equal(await edited.count(),1,"The editable Result must have its exact key");
+ assert.equal(await form.getByRole("textbox",{name:"Ordinary",exact:true}).count(),1);
+ assert.equal(await fields.count(),2);
+ const omitted=form.getByText("Result · omitted is optional and will be omitted.",{exact:true});
+ const blank=form.getByText("blank_omitted is optional and will be omitted.",{exact:true});
+ const unrelated=form.getByText("Unrelated optional is optional and will be omitted.",{exact:true});
+ for(const notice of [omitted,blank,unrelated])assert.ok(await notice.isVisible());
+ for(const [notice,key] of [[omitted,"omitted"],[blank,"blank_omitted"]]){
+  const marker=notice.locator("bdi").last();assert.equal(await marker.textContent(),key);
+  assert.equal(await marker.getAttribute("dir"),"ltr");
+  await marker.scrollIntoViewIfNeeded();
+  assert.ok(await marker.evaluate(e=>{const range=new Range,n=e.firstChild;for(let i=0;i<n.length;i++){range.setStart(n,i);range.setEnd(n,i+1);const r=range.getBoundingClientRect();if(!(r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))))return false;}return true;}));
+ }
+ assert.equal(await unrelated.locator("bdi").count(),0);
+ await edited.fill("Fictional local draft");assert.equal(await edited.inputValue(),"Fictional local draft");
+ assert.deepEqual(await fields.locator("input").evaluateAll(els=>els.map(e=>[e.dataset.returnKey,e.value])),
+   [["field:kept","Fictional local draft"],["field:ordinary",""]]);
+ assert.equal(await fields.nth(0).locator("bdi").last().textContent(),"kept");
+ assert.equal(await fields.nth(1).locator("bdi").count(),0);
+ assert.deepEqual(log("call"),[]);assert.deepEqual(log("share"),[]);assert.deepEqual(log("respond"),[]);
+});
+
 // Actual iframe handshake; the host reviews but never dispatches the mock
 // operation. Distinct valid schema keys can render as the same caption.
 for(const [role,width] of [["owner",1180],["participant",320]])test("Provider view review · exact visible argument keys "+role+" "+width,async t=>{

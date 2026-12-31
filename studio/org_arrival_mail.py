@@ -1260,7 +1260,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             # Retire all temporary sources for this DM in the delivery
             # transaction, including a read whose response never arrived.
             # A lost delivery ACK uses the existing signed receipt.
-            if msg["kind"] == "message" and _installed(db, "org_app_sources"):
+            if msg["kind"] == "message":
                 db.execute("DELETE FROM org_app_sources WHERE event=%s", (event,))
             if "app_evidence" in data:
                 # Keep this mutable result out of ambient history. The owner's

@@ -29,9 +29,8 @@ _LEASE = 90
 _POLL = 10
 _STOPPING, _ACKNOWLEDGED = 1, 2
 _HELD = {"state":"held"}
-_QUERY = """SELECT j.*,p.settings,r.actor,r.route,r.effort,r.state,r.digest,r.started,r.ended,r.cost,r.text,r.request_id,r.objective
+_QUERY = """SELECT j.*,r.actor,r.route,r.effort,r.state,r.digest,r.started,r.ended,r.cost,r.text,r.request_id,r.objective
               FROM agent_sandboxes j JOIN agent_model_runs r ON r.request_id=j.request
-              JOIN agent_session_plans p ON p.request=j.request
               WHERE r.actor=? AND j.request=?"""
 
 
@@ -100,13 +99,17 @@ def _cooling(db, job, now):
     return bool(row and pools.cooling(db,job["actor"],row[0],now))
 
 
-def _settings(job):
-    return json.loads(job["settings"])
+def _settings(db, job):
+    """Only an operational read needs the current plan. Receipts stay small."""
+    row = db.execute("SELECT settings FROM agent_session_plans WHERE request=?", (job["request"],)).fetchone()
+    if not row:
+        raise ValueError("The local job plan is unavailable.")
+    return json.loads(row[0])
 
 
 def _live(db, job, *, status=False):
     return bool(db.execute("SELECT 1 FROM person WHERE epoch=? AND NOT paused", (job["epoch"],)).fetchone()
-                and (status or not job["cancel"]) and _credentials(db,job) and plan.current(db,job,_settings(job)))
+                and (status or not job["cancel"]) and _credentials(db,job) and plan.current(db,job,_settings(db,job)))
 
 
 def live_reservations(db, actor, payer, now):
@@ -125,7 +128,7 @@ def live_reservations(db, actor, payer, now):
     count = 0
     for request, in rows:
         job = db.execute(_QUERY,(actor,request)).fetchone()
-        if _settings(job).get("owner") and _live(db,job):
+        if _settings(db,job).get("owner") and _live(db,job):
             count += 1
     return count
 
@@ -254,7 +257,7 @@ def _settle(agent, job, *, session="", spent=None, inputs=None, outputs=None,
                    (session or live["session"],int(cancel),-1 if state else now+delay,peak,job["request"]))
         if not state:
             if (confirmed and not cancel and not live["cancel"] and live["due"]>now
-                    and (spent if spent is not None else 0)>=peak and _settings(live).get("owner")):
+                    and (spent if spent is not None else 0)>=peak and _settings(db,live).get("owner")):
                 db.execute("UPDATE agent_session_plans SET confirmed=? WHERE request=?",(confirmed,job["request"]))
             return
         from . import agent_session_controls as controls
@@ -308,7 +311,7 @@ def _step(agent, job, *, brief=None, current=None):
     try:
         with agent.store() as db:
             keys = _credentials(db,job)
-            settings = _settings(job)
+            settings = _settings(db,job)
             if not creating and not job["cancel"] and _live(db,job) and _cooling(db,job,agent_local.now()):
                 return
         if not keys:

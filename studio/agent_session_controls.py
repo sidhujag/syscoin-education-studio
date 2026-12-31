@@ -128,7 +128,7 @@ def _queue(db, job, body, reference, *, owner=""):
     if not _eligible(db,job):
         return dict(state="held")
     keys = managed._credentials(db,job)
-    settings = managed._settings(job)
+    settings = managed._settings(db,job)
     if not keys or any(value and value in body for value in (*keys,job["nonce"],job["session"],
                                            settings["memory"],settings["history"],settings.get("root"))):
         return dict(state="held")

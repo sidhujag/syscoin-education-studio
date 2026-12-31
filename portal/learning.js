@@ -462,37 +462,42 @@ function renderedReport(row,kind){
   reportKeys.set(row,kind+":"+row.outerHTML);
   return row;
 }
-// Cost reports contain only deterministic text from the current authorized
-// response and roster names; keep a conservative exact input key on the
-// rendered report, not on a reusable row identity or across sessions.
-const costInputs=new WeakMap();
-const costInputKey=(data,people)=>JSON.stringify([data.scope,data.costs,
+// Read-only reports have deterministic text from the current projection.
+// Include exact inputs and formatted local receipt dates; never cache
+// interactive editors or carry input keys across sessions.
+const reportInputs=new WeakMap();
+const costInputKey=(data,people)=>"cost:"+JSON.stringify([data.scope,data.costs,
   [...people].map(([id,person])=>[id,person.name])]);
+const objectiveInputKey=(data,people)=>data.objectives?.length&&!data.unpriced_studies?.length&&!data.unpriced?.length?
+  "objective:"+JSON.stringify([data.scope,data.objectives,(data.confirmed_usage??[]).map(row=>
+    [row,receiptMember(people,row),date(row.started)])]):null;
+function inputReport(row,kind,input){
+  reportInputs.set(row,input);
+  return renderedReport(row,kind);
+}
 function costReport(data,people,input){
   if(!data.costs||!Object.keys(data.costs).length)return null;
-  const row=renderedReport(costView(data.costs,people),"cost");
-  costInputs.set(row,input??costInputKey(data,people));
-  return row;
+  return inputReport(costView(data.costs,people),"cost",input??costInputKey(data,people));
 }
-function objectiveReport(data,people){
-  return data.objectives?.length&&!data.unpriced_studies?.length&&!data.unpriced?.length?
-    renderedReport(objectiveView(data,people),"objective"):null;
+function objectiveReport(data,people,input=objectiveInputKey(data,people)){
+  return input?inputReport(objectiveView(data,people),"objective",input):null;
 }
 function reportPlan(body,data,people){
   const prior=[...body.children].filter(row=>reportKeys.has(row));
   // Singleton reports are separate from the Outcome list identity.
   // Their updates must not make unchanged duplicate Outcomes ambiguous.
   const input=data.costs&&Object.keys(data.costs).length?costInputKey(data,people):null;
-  const cached=input&&prior.find(row=>costInputs.get(row)===input);
-  const cost=cached||costReport(data,people,input),objective=objectiveReport(data,people),first=[];
+  const objectiveInput=objectiveInputKey(data,people);
+  const reuse=(key,build)=>key&&prior.find(row=>reportInputs.get(row)===key)||build(data,people,key);
+  const cost=reuse(input,costReport),objective=reuse(objectiveInput,objectiveReport),first=[];
   const plan=(same,rows)=>({same,objective,cost,rows});
   let sameReports=true;
-  for(const [prefix,key] of [["progress:",progressKey(progressProjection(data))],
-      ["objective:",objective&&reportKeys.get(objective)],["cost:",cost&&reportKeys.get(cost)]]){
+  for(const [prefix,key,inputKey] of [["progress:",progressKey(progressProjection(data))],
+      ["objective:",objective&&reportKeys.get(objective),objectiveInput],["cost:",cost&&reportKeys.get(cost),input]]){
     const previous=prior[0]&&reportKeys.get(prior[0]).startsWith(prefix)?prior.shift():null;
     const kept=previous&&reportKeys.get(previous)===key?previous:null;
     if(key)first.push(kept);
-    if(prefix==="cost:"&&kept)costInputs.set(kept,input);
+    if(inputKey&&kept)reportInputs.set(kept,inputKey);
     sameReports&&=key?!!kept:!previous;
   }
   const keys=(Array.isArray(data.outcomes)?data.outcomes:[]).map(outcomeKey);

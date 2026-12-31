@@ -1319,6 +1319,21 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     if(next.width>0&&next.height>0&&next.bottom<=0)
       scrollBy({top:next.top-rect.top,behavior:"instant"});
   }
+  function retireRead(notice="Owner access is unavailable. Refresh to check your access."){
+    // An explicit refusal retires the private projection, not merely its
+    // action controls. A settled write remains settled.
+    const active=document.activeElement,focus=body.contains(active)||pages.contains(active)||actions.contains(active)?
+      {control:active,reveal:elementPlacement(active)?.full}:null;
+    stale=true;board=pending=null;team=studyPage=olderStudies="";dirty=false;
+    asOf.textContent="";body.replaceChildren();message.textContent=notice;
+    return focus;
+  }
+  function restoreRetiredRead(focus){
+    if(focus&&[focus.control,document.body].includes(document.activeElement)&&here()){
+      refresh.focus({preventScroll:true});
+      if(focus.reveal&&document.activeElement===refresh)revealControl(refresh);
+    }
+  }
   async function read(manual=false,action=manual?refresh:null,page=null){
     if(!here()||loading||saving||page!==null&&pending)return;
     if(manual&&dirty&&!pending&&!confirm(page===null?"Discard unsaved changes and refresh?":"Discard unsaved changes and change experiment page?"))return;
@@ -1487,17 +1502,8 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     }catch(error){
       if(seq!==serial)return;
       progress?.beforeApply();stale=true;
-      if([401,403].includes(error.status)){
-        deniedRead=true;
-        // A refused owner-only read is not an interrupted connection.
-        // The prior reports, action controls, and unconfirmed intent
-        // must not remain attached to a different signed-in account.
-        const active=document.activeElement;
-        if(body.contains(active)||pages.contains(active)||actions.contains(active))
-          retiredReadFocus={control:active,reveal:elementPlacement(active)?.full};
-        board=pending=null;team=studyPage=olderStudies="";dirty=false;
-        asOf.textContent="";body.replaceChildren();
-        message.textContent="Owner access is unavailable. Refresh to check your access.";
+      if([401,403].includes(error?.status)){
+        deniedRead=true;retiredReadFocus=retireRead();
       }else message.textContent="Could not refresh. Check your connection and try again.";
     }finally{
       scrollGuard.abort();readerScroll?.close();nestedReader?.close();disclosureReader.close();clearPartialStudy();
@@ -1508,10 +1514,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
         // reads. A deliberate scroll or newer focus cannot reclaim it.
         const target=!deniedRead&&movingPage?(stale?action:body.querySelector(":scope > details[data-study-id] > summary")||(!latest.hidden?latest:refresh)):refresh;
         progress?.finish(target);
-        if(retiredReadFocus&&[retiredReadFocus.control,document.body].includes(document.activeElement)&&here()){
-          refresh.focus({preventScroll:true});
-          if(retiredReadFocus.reveal&&document.activeElement===refresh)revealControl(refresh);
-        }
+        restoreRetiredRead(retiredReadFocus);
         if(reveal&&here()&&document.activeElement===refresh){
           const place=elementPlacement(refresh),r=place?.rect;
           if(r&&(!place.full||r.top<0||r.bottom>innerHeight||r.left<0||r.right>innerWidth)){
@@ -1568,6 +1571,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     pending=intent;saving=true;
     const active=document.activeElement,action=active===retry||body.contains(active)&&active.matches("form button,.learn-change")?active:null;
     const progress=actionProgress(action,false,"Saving…","Still saving…");
+    let deniedRead=false,retiredReadFocus;
     controls();
     try{
       let data=await api("learning_action",request);
@@ -1578,14 +1582,25 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       if(seq!==serial)return;
       if(!here()){refreshOnReturn=true;return;}
       // The receipt is settled already. Refresh the selected older page as
-      // a separate GET; if it fails, retain the confirmed latest snapshot.
+      // a separate GET; a connection failure can retain the confirmed latest
+      // snapshot, but an explicit owner read denial retires that projection.
       if(!access&&studyPage){
         try{
           const current=await studyRead(studyPage);
           if(!valid(current))throw Error();
           copy=receipt({...current,result:data.result,request_id:data.request_id},intent);
           data=current;
-        }catch{if(seq===serial){studyPage="";copy+=" Latest experiments shown.";}}
+        }catch(error){
+          if(seq===serial){
+            if([401,403].includes(error?.status)){
+              progress.beforeApply();deniedRead=true;
+              retiredReadFocus=retireRead("Change confirmed. Owner access is unavailable. Refresh to check your access.");
+              if(!here())refreshOnReturn=true;
+              return;
+            }
+            studyPage="";copy+=" Latest experiments shown.";
+          }
+        }
         if(seq!==serial)return;
         if(!here()){refreshOnReturn=true;return;}
       }
@@ -1603,7 +1618,8 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     }finally{
       saving=false;
       if(seq!==serial&&here())read();
-      controls();progress.finish(seq===serial?message:null);
+      controls();progress.finish(seq===serial?(deniedRead?refresh:message):null);
+      if(seq===serial)restoreRetiredRead(retiredReadFocus);
     }
   }
   function reset(){

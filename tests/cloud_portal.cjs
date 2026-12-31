@@ -11044,6 +11044,44 @@ for(const view of ["activity","settings"])test("Learning refused owner read clea
  assert.equal(await retry.isVisible(),false);assert.equal(posts.length,1);
 });
 
+for(const width of [320,1180])test("Learning owner read denial after confirmed older experiment withdrawal "+width,async t=>{
+  const cursor="1:1800000000:11";let old,deny=false;
+  const {p,handlers,posts,data}=await learningPage(t,width,"activity",board=>{
+    old={...board.studies[3],decision:"adopt",verified:true};
+    board.studies=Array.from({length:100},(_,i)=>({...board.studies[0],id:110-i,status:"proposed",title:"Private current study "+(110-i)}));
+    board.older_studies=cursor;
+  });
+  const box=p.locator("#experiments"),older=box.getByRole("button",{name:"Older experiments",exact:true}),
+    refresh=box.getByRole("button",{name:"Refresh",exact:true}),retry=box.getByRole("button",{name:"Retry same request",exact:true}),
+    card=box.locator('details[data-study-id="10"]'),requests=[];
+  handlers.learning=(_m,_b,_j,q)=>{
+    const before=q.get("study_before")||"";requests.push(before);
+    if(deny){assert.equal(before,cursor);return {status:403,error:"Owner permission required."};}
+    return before?{...data,studies:[old],older_studies:""}:data;
+  };
+  await older.press("Enter");await card.waitFor();await card.locator(":scope > summary").press("Enter");
+  await card.locator("summary").filter({hasText:"Withdraw result"}).click();
+  const reason="The source counted one person twice.";
+  await card.getByLabel("Reason for withdrawal").fill(reason);
+  handlers.learning_action=b=>{
+    old={...old,status:"withdrawn",decision:"withdrawn",revision:b.revision+1,reason:b.reason,lesson:"",reviewers:[],verified:false};
+    data.outcomes=[];deny=true;return {...data,request_id:b.request_id,result:{id:old.id,revision:old.revision}};
+  };
+  p.once("dialog",d=>d.accept());await card.getByRole("button",{name:"Withdraw result"}).press("Enter");
+  await box.locator(".learn-message").filter({hasText:/Owner access is unavailable|Latest experiments shown/}).waitFor();
+  const visible=await box.evaluate(el=>({rows:el.querySelectorAll("details[data-study-id]").length,
+    previous:el.textContent.includes("Private current study"),old:el.textContent.includes("First cohort"),notice:el.querySelector(".learn-message").textContent}));
+  console.log("LEARNING_DENIED_POST_READBACK",JSON.stringify({width,visible,requests,posts}));
+  assert.equal(visible.rows,0);assert.equal(visible.previous,false);assert.equal(visible.old,false);assert.match(visible.notice,/Change confirmed\. Owner access is unavailable/);
+  assert.ok(await refresh.evaluate(e=>e===document.activeElement));
+  assert.equal(await retry.isVisible(),false);assert.equal(posts.length,1);
+  assert.deepEqual(posts[0].body,{action:"stop_study",id:10,revision:2,reason,request_id:posts[0].body.request_id});
+  assert.deepEqual(requests,[cursor,cursor]);
+  deny=false;await refresh.press("Enter");await box.locator('details[data-study-id="110"]').waitFor();
+  assert.equal(await box.locator("details[data-study-id]").count(),100);assert.equal(await retry.isVisible(),false);
+  assert.deepEqual(requests,[cursor,cursor,""]);assert.equal(posts.length,1);
+});
+
 for(const width of [320,1180])test("Pass16 passive Learning · delayed refresh respects focus outside evidence at "+width,async t=>{
   const {p,inspect,posts,data,handlers}=await learningPage(t,width,"activity");
   await inspect("Saved method");
@@ -16599,6 +16637,46 @@ for(const width of [320,1180])test("Shared resources · owner pages through publ
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const blocked of [false,true])
+test("Shared resource identity · duplicate names "+(blocked?"restore":"restrict")+" at "+width,async t=>{
+  const f=await sharedUsePage(t,{width}),{p,cards,first,tool,posts,queries}=f;
+  await p.setViewportSize({width,height:340});
+  for(const r of [first,tool])Object.assign(r,{resource:"knowledge",name:"Ren",allowed:!blocked,blocked,reason:blocked?"Synthetic review":""});
+  tool.actor="other-peer";
+  await p.click("#uses-refresh");
+  await p.waitForFunction(()=>document.querySelectorAll("#uses-records details").length===2&&
+    [...document.querySelectorAll("#uses-records details summary strong")].every(e=>e.textContent==="Ren · Shared knowledge")&&!document.getElementById("uses-refresh").disabled);
+  const prompts=[],identities=[],observed=[],caption=blocked?"Restore":"Restrict";
+  for(const [i,row] of [first,tool].entries()){
+    const entry=cards.locator("details").nth(i),summary=entry.locator("summary"),action=entry.locator("button");
+    await summary.scrollIntoViewIfNeeded();await summary.focus();await p.keyboard.press("Enter");
+    assert.ok(await entry.evaluate(e=>e.open));await p.keyboard.press("Tab");
+    const before=await receiptFocus(action);
+    assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+    assert.equal(await action.innerText(),caption);assert.ok(await action.isEnabled());
+    const label=caption+" · Shared knowledge · Ren · Receipt #"+row.id;
+    identities.push({name:await entry.getByRole("button",{name:label,exact:true}).count(),description:await action.getAttribute("aria-description")});
+    const dialog=Promise.withResolvers();
+    p.once("dialog",async d=>{const message=d.message();await d.dismiss();dialog.resolve({type:d.type(),message});});
+    await p.keyboard.press("Enter");const native=await dialog.promise;
+    assert.equal(native.type,"prompt");prompts.push(native.message);
+    observed.push({id:row.id,actor:row.actor});
+    assert.ok(await action.evaluate(e=>e===document.activeElement));
+    assert.deepEqual(posts,[]);
+    await summary.focus();await p.keyboard.press("Enter");assert.ok(!await entry.evaluate(e=>e.open));
+  }
+  console.log("SHARED_RECEIPT_IDENTITY",JSON.stringify({width,blocked,observed,identities,prompts}));
+  assert.deepEqual(queries,[null,null]);assert.deepEqual(posts,[]);
+  assert.equal(new Set(prompts).size,2,"distinct exact native targets have indistinguishable confirmation prompts");
+  for(const [i,row] of [first,tool].entries()){
+    assert.ok(prompts[i].includes(caption+" access to shared knowledge for Ren?"));
+    assert.ok(prompts[i].includes("Receipt #"+row.id+"\nMember ID: "+row.actor+"\n"));
+    assert.match(prompts[i],blocked?/new request is required.*no permission.*no work.*does not reauthorize/:/blocks future use of this resource by this agent/);
+    assert.match(prompts[i],/Enter a reason to confirm \(1–240 characters\)/);
+    assert.deepEqual(identities[i],{name:1,description:"Member ID: "+row.actor});
+  }
+});
+
 test("Shared resources · restrict and restore a service with a reason, never dispatch it",async t=>{
   const f=await sharedUsePage(t),{p,cards,queries,posts,last,page}=f;
   f.decide=body=>{
@@ -16607,7 +16685,7 @@ test("Shared resources · restrict and restore a service with a reason, never di
     return {batch:page.batch,state:"active",inspection:{program:"hidden team response"}};
   };
   await p.click("#uses-older");await cards.getByText(/Shared services/).click();
-  const restrict=cards.getByRole("button",{name:"Restrict"});
+  const restrict=cards.getByRole("button",{name:"Restrict · Shared services · Ren · Receipt #11",exact:true});
   p.once("dialog",d=>d.dismiss());await restrict.click();
   for(const reason of ["  ","x".repeat(241)]){
     p.once("dialog",d=>d.accept(reason));await restrict.click();
@@ -16615,7 +16693,7 @@ test("Shared resources · restrict and restore a service with a reason, never di
   }
   assert.deepEqual(posts,[]);
   p.once("dialog",d=>d.accept("Review the request."));await restrict.click();
-  const restore=cards.getByRole("button",{name:"Restore"});
+  const restore=cards.getByRole("button",{name:"Restore · Shared services · Ren · Receipt #11",exact:true});
   await restore.waitFor();assert.match(await cards.innerText(),/Review the request/);
   let prompt="";
   p.once("dialog",d=>{prompt=d.message();return d.accept("Reviewed scope.");});
@@ -16635,18 +16713,18 @@ test("Shared resources · lost response requires a manual read with no second mu
   f.decide=body=>{Object.assign(first,{allowed:false,blocked:true,reason:body.reason});return "drop";};
   await cards.locator("summary").first().click();
   p.once("dialog",d=>d.accept("Check scope."));
-  await cards.getByRole("button",{name:"Restrict"}).click();
+  await cards.getByRole("button",{name:"Restrict · Shared knowledge · Ren · Receipt #14",exact:true}).click();
   await p.locator("#uses-status").filter({hasText:/check the decision/}).waitFor();
   await p.clock.fastForward(16000);assert.deepEqual(queries,[null]);
   await p.click("#uses-refresh");await cards.getByText(/Ren · Shared knowledge/).click();
-  await cards.getByRole("button",{name:"Restore"}).waitFor();
+  await cards.getByRole("button",{name:"Restore · Shared knowledge · Ren · Receipt #14",exact:true}).waitFor();
   assert.deepEqual(queries,[null,null]);assert.equal(posts.length,1);
 });
 
 test("Shared resources · old owner or expired approval cannot change access",async t=>{
   const {p,cards,user,handlers,posts}=await sharedUsePage(t,{fresh:14});
   await cards.locator("summary").first().click();
-  const action=cards.getByRole("button",{name:"Restrict"});
+  const action=cards.getByRole("button",{name:"Restrict · Shared knowledge · Ren · Receipt #14",exact:true});
   assert.ok(await action.isEnabled());
   await p.clock.fastForward(15000);assert.ok(await action.isDisabled());
   assert.ok(await p.isVisible("#uses-confirm"));
@@ -31184,7 +31262,7 @@ for(const width of [320,1180])for(const mode of ["refresh","failure","empty","ol
 
 for(const width of [320,1180])for(const mode of ["confirmed","uncertain"])test("Shared resource keyboard · decision "+mode+" at "+width,async t=>{
  const f=await sharedUsePage(t,{width}),{p,cards,posts,page,first,queries}=f;await p.setViewportSize({width,height:340});
- await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict",exact:true}),status=p.locator("#uses-status");
+ await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict · Shared knowledge · Ren · Receipt #14",exact:true}),status=p.locator("#uses-status");
  await focusReceipt(action);const before=await receiptFocus(action);assert.ok(before.focus&&before.full&&before.hit&&(width!==320||before.height>=44),JSON.stringify(before));
  const ready=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve({status:503,error:"Synthetic decision receipt unavailable"}));f.decide=body=>{ready.resolve(body);return held.promise;};
  p.once("dialog",d=>d.accept("Review exact receipt."));await p.keyboard.press("Enter");const request=await ready.promise,pending=await receiptFocus(status);
@@ -31198,13 +31276,13 @@ for(const width of [320,1180])for(const mode of ["confirmed","uncertain"])test("
  assert.ok(after.focus&&!after.disabled&&after.full&&after.hit&&(width!==320||after.height>=44),JSON.stringify(after));
  await p.keyboard.press("Enter");
  if(mode==="confirmed")assert.ok(!await cards.locator("details").first().evaluate(el=>el.open));
- else{await cards.getByText(/Ren · Shared knowledge/).waitFor();await cards.locator("summary").first().click();await cards.getByRole("button",{name:"Restore",exact:true}).waitFor();}
+ else{await cards.getByText(/Ren · Shared knowledge/).waitFor();await cards.locator("summary").first().click();await cards.getByRole("button",{name:"Restore · Shared knowledge · Ren · Receipt #14",exact:true}).waitFor();}
  assert.equal(posts.length,1);assert.deepEqual(queries,[null,null]);
 });
 
 for(const width of [320,1180])test("Shared resource keyboard · approval expiry retains safe focus at "+width,async t=>{
  const {p,cards,posts,queries}=await sharedUsePage(t,{width,fresh:14});await p.setViewportSize({width,height:340});
- await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict",exact:true}),confirm=p.locator("#uses-confirm a");
+ await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict · Shared knowledge · Ren · Receipt #14",exact:true}),confirm=p.locator("#uses-confirm a");
  await cards.locator("summary").first().focus();await p.keyboard.press("Tab");await focusReceipt(action);const before=await receiptFocus(action);assert.ok(before.focus&&before.full&&before.hit&&(width!==320||before.height>=44),JSON.stringify(before));
  await p.clock.fastForward(15000);await confirm.waitFor();assert.ok(await action.isDisabled());
  const after=await receiptFocus(confirm);
@@ -31273,7 +31351,7 @@ for(const height of [240,340])for(const mode of ["stationary","wheel return"])te
 
 for(const width of [320,1180])test("Shared resource keyboard · expired authorization before decision at "+width,async t=>{
  const f=await sharedUsePage(t,{width}),{p,cards,user,handlers,posts,queries}=f;await p.setViewportSize({width,height:340});
- await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict",exact:true}),confirm=p.locator("#uses-confirm a");
+ await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict · Shared knowledge · Ren · Receipt #14",exact:true}),confirm=p.locator("#uses-confirm a");
  await focusReceipt(action);const before=await receiptFocus(action);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
  handlers.session=()=>({...user,fresh_until:now-1});
  p.once("dialog",d=>d.accept("Fixture reason."));await p.keyboard.press("Enter");
@@ -31284,7 +31362,7 @@ for(const width of [320,1180])test("Shared resource keyboard · expired authoriz
 
 for(const width of [320,1180])for(const newer of ["wheel","focus"])test("Shared resource keyboard guard · pending decision respects newer "+newer+" at "+width,async t=>{
  const f=await sharedUsePage(t,{width}),{p,cards,posts,first,page,queries}=f;await p.setViewportSize({width,height:340});
- await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict",exact:true}),status=p.locator("#uses-status"),outside=p.locator("#work-back");
+ await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict · Shared knowledge · Ren · Receipt #14",exact:true}),status=p.locator("#uses-status"),outside=p.locator("#work-back");
  await focusReceipt(action);const before=await receiptFocus(action);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
  const ready=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve({status:503,error:"Synthetic"}));f.decide=body=>{ready.resolve(body);return held.promise;};
  p.once("dialog",d=>d.accept("Fixture review."));await p.keyboard.press("Enter");const request=await ready.promise,pending=await receiptFocus(status);
@@ -31305,7 +31383,7 @@ for(const width of [320,1180])for(const newer of ["wheel","focus"])test("Shared 
 
 for(const width of [320,1180])for(const newer of ["wheel","focus"])test("Shared resource keyboard guard · expiry respects newer "+newer+" at "+width,async t=>{
  const {p,cards,posts,queries}=await sharedUsePage(t,{width,fresh:14,wheel:newer==="wheel"});await p.setViewportSize({width,height:340});
- await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict",exact:true}),confirm=p.locator("#uses-confirm a"),outside=p.locator("#work-back");
+ await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict · Shared knowledge · Ren · Receipt #14",exact:true}),confirm=p.locator("#uses-confirm a"),outside=p.locator("#work-back");
  await cards.locator("summary").first().focus();await p.keyboard.press("Tab");await focusReceipt(action);
  const before=await receiptFocus(action);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
  if(newer==="wheel"){
@@ -35776,6 +35854,43 @@ for(const width of [320,1180])test("Independent duplicate current channels ident
  await rows[1].getByText("Channel #25",{exact:true}).waitFor();
  assert.equal(await p.textContent("#chat-member-key"),"Channel #7");
  assert.equal(seen.length,prior);
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Channel settings · exact destination remains identifiable in Members and People at "+width,async t=>{
+ const {p,start,handlers,rail,posts}=await chatDesk(t,width);
+ const channels=[{id:7,title:"Release discussion",updated_at:now},{id:25,title:"Release discussion",updated_at:now-1},{id:31,title:"\u2800",updated_at:now-2}];
+ handlers.conversations=()=>({channels,recent:["eng","coordinator"],before:null});
+ handlers.conversation=thread=>{
+   const id=Number(thread.split(":")[1]),title=channels.find(c=>c.id===id).title;
+   return {thread,group:{id,title,revision:2,members:["eng","dev-1"]},
+     items:[{id:44+id,member_id:"eng",thread,body:"Exact destination "+id,created_at:now-50}]};
+ };
+ await start();await p.setViewportSize({width,height:340});
+ const dialog=p.locator("#group-picker"),heading=dialog.locator("#group-title"),observed=[];
+ for(const item of channels){
+   await p.locator("#rail-channels [data-thread='group:"+item.id+"']").press("Enter");
+   await p.locator("#messages").getByText("Exact destination "+item.id,{exact:true}).waitFor();
+   const manage=p.locator("#manage-group");
+   if(!await manage.isVisible())await p.locator("#chat-tools").press("Enter");
+   await manage.press("Enter");await dialog.waitFor();
+   const exact=(item.id===31?"":item.title+" · ")+"Channel #"+item.id;
+   const memberName=await heading.innerText(),memberAX=await dialog.and(p.getByRole("dialog",{name:exact,exact:true})).count();
+   assert.ok(await dialog.locator("#group-add").isVisible()&&await dialog.locator("#group-remove").isVisible());
+   await dialog.locator("#group-humans").press("Enter");await dialog.locator("#people-form").waitFor();
+   const peopleName=await heading.innerText(),peopleAX=await dialog.and(p.getByRole("dialog",{name:exact,exact:true})).count();
+   assert.ok(await dialog.locator("#people-name").evaluate(e=>e===document.activeElement));
+   assert.equal(await dialog.evaluate(e=>Math.max(0,e.scrollWidth-e.clientWidth)),0);
+   observed.push({id:item.id,exact,memberName,memberAX,peopleName,peopleAX});
+   await dialog.locator("#group-close").press("Enter");await dialog.waitFor({state:"hidden"});await rail();
+   assert.deepEqual(posts,[]);
+ }
+ console.log("CHANNEL_SETTINGS_TARGET",JSON.stringify({width,observed}));
+ assert.equal(new Set(observed.map(x=>x.memberName)).size,3,"Membership settings hide exact identities for same-named channels");
+ for(const row of observed){
+   assert.equal(row.memberName,row.exact);assert.equal(row.peopleName,row.exact);
+   assert.equal(row.memberAX,1);assert.equal(row.peopleAX,1);
+ }
  assert.deepEqual(posts,[]);
 });
 
@@ -64739,6 +64854,45 @@ for(const width of [320,1180])for(const surface of ["chat task","Work task","Tea
    }
  }
  assert.deepEqual((await read()).map(x=>[x.visible,x.name]),Object.values(names).map(name=>["Older","Older "+name]));assert.deepEqual(posts,[]);
+});
+// The native consent must identify the exact private reply destination even
+// when the visible contributor credit, project title and posts are identical.
+for(const width of [320,1180])test("Community private reply consent exact destination "+width,async t=>{
+ const {p,user,open,handlers,posts}=await portal(t,{role:"owner",width});user.community=true;
+ const ids=["00000000000040008000000000000001","00000000000040008000000000000002"];
+ const project=(id,i)=>({id,label:"Fictional project",kind:"general",brief:"Fictional notes",start:now-200,initial_end:now+604600,end:now+1209400,evidence:[],
+  members:[8+i*2,9+i*2].map((member,j)=>({id:member,revision:3,state:"active",credit:"Fictional reader",first_action:now-120,returned:0,
+   posts:[{id:100+i*2+j,ticket:j?null:51+i*2+j,kind:j?"proposal":"question",state:"pending",body:"Fictional same post",reply:"",source:"",created:now-30}]}))});
+ const projects=ids.map(project);handlers.community=()=>({owner:true,can_invite:false,now,projects});
+ await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const observed=[];
+ for(const item of projects){
+   const box=p.locator('[data-project="'+item.id+'"]');await box.locator(":scope > summary").click();
+   const rows=box.locator("article");assert.equal(await rows.count(),2);
+   for(const [j,member] of item.members.entries()){
+     const row=rows.nth(j),post=member.posts[0],field=row.getByRole("textbox",{name:"Reply visible to this contributor",exact:true}),submit=row.getByRole("button",{name:"Share reply",exact:true});
+     const target="Contributor #"+member.id+" · Project "+item.id+" · "+(post.kind==="question"?"Question #"+post.ticket+" · Post #"+post.id:"Proposal #"+post.id);
+     const draft="Fictional unsent reply for "+member.id;await field.fill(draft);
+     const native=[];
+     if(p.context().browser().browserType().name()==="chromium"){
+       const cdp=await p.context().newCDPSession(p);const {root}=await cdp.send("DOM.getDocument");
+       const {nodeIds}=await cdp.send("DOM.querySelectorAll",{nodeId:root.nodeId,selector:'form[data-key="reply-'+post.id+'-pending"] textarea,form[data-key="reply-'+post.id+'-pending"] button'});
+       for(const nodeId of nodeIds){const {nodes}=await cdp.send("Accessibility.getPartialAXTree",{nodeId,fetchRelatives:false});native.push({name:nodes[0].name?.value,description:nodes[0].description?.value});}
+       await cdp.detach();
+     }
+     let prompt;const dismissed=Promise.withResolvers();
+     p.once("dialog",async d=>{prompt=d.message();await d.dismiss();dismissed.resolve();});
+     await submit.focus();await p.keyboard.press("Enter");await dismissed.promise;
+     observed.push({expected:target,prompt,description:await submit.getAttribute("aria-description"),fieldDescription:await field.getAttribute("aria-description"),
+      visible:await submit.isVisible(),focus:await submit.evaluate(e=>e===document.activeElement),draft:await field.inputValue()===draft,native});
+   }
+ }
+ console.log("COMMUNITY_REPLY_DESTINATION",JSON.stringify({width,observed}));
+ assert.equal(new Set(observed.map(x=>x.prompt)).size,4);
+ for(const row of observed){assert.ok(row.prompt.includes(row.expected)&&row.description===row.expected&&row.fieldDescription===row.expected);
+   assert.ok(row.visible&&row.focus&&row.draft);
+   if(p.context().browser().browserType().name()==="chromium")assert.deepEqual(row.native,[{name:"Reply visible to this contributor",description:row.expected},{name:"Share reply",description:row.expected}]);}
+ assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])test("Edit history actions · exact native chain names at "+width,async t=>{

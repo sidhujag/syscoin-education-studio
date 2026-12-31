@@ -139,6 +139,11 @@ def validate(service,data,*,session_end,session_scope):
     return relay,clean
 
 
+def retire(db,ticket):
+    """Close admission once. Keep the grant counted until its credential expires."""
+    return db.execute("UPDATE org_turn_preparation SET used=1 WHERE ticket=%s AND used=0",(ticket,)).rowcount==1
+
+
 def consume(db,service,actor,ticket,proof,session_end,session_scope,relay):
     configured,secret=_settings()
     if relay!=configured or not org_peer_access.installed(db,"org_turn_preparation"):
@@ -149,7 +154,7 @@ def consume(db,service,actor,ticket,proof,session_end,session_scope,relay):
     if not row or row["used"] or row["actor"]!=actor or row["terms"]!=terms or now>=row["expires"] or not (
             hmac.compare_digest(proof,_proof(secret,row))):
         raise ValueError(_ERROR)
-    if db.execute("UPDATE org_turn_preparation SET used=1 WHERE ticket=%s AND used=0",(ticket,)).rowcount!=1:
+    if not retire(db,ticket):
         raise store.Conflict(_ERROR)
     # Credential expiry forbids *new* allocations; existing authenticated
     # TURN allocations refresh independently. The call itself keeps the

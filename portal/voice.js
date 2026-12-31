@@ -27,7 +27,7 @@ function fitCallStatusReader(label){
 
 // WebRTC carries the caller’s sound and optional camera/screen. A worker can return a
 // separate view over the authorized call. A device request may outlive this dialog.
-export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=()=>null) {
+export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=()=>null,closed=()=>{}) {
   let member, active, inMeet=false;
   const finishing=new Map();
   const caller=$("call"),bar=$("call-bar"),hangup=$("hangup"),label=$("call-status");
@@ -145,6 +145,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
     clearTimeout(c.deadline);
     clearTimeout(c.disconnect);
     clearInterval(c.watch);clearInterval(c.meter);
+    if(c.callRef)closed(c.member.id,c.callRef,c.expires);
     speaker(null,c.member.id);
     c.media?.close();
     c.mic?.getTracks().forEach(t=>t.stop());
@@ -168,7 +169,9 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
     finish(c,confirmed);
   }
   async function end(c,confirmed=false){
-    await api("voice",{action:"end",ticket:c.ticket,confirmed});
+    const receipt=await api("voice",{action:"end",ticket:c.ticket,confirmed});
+    // The start answer can be lost even after admission.
+    if(!c.callRef&&receipt?.call_ref)closed(c.member.id,receipt.call_ref,receipt.expires);
   }
   // The actor runs the conversation, tools and final usage settlement. The
   // browser renews only its current call's presence; no private context or
@@ -407,7 +410,12 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
       // after Studio has had a chance to record the opening request.
       c.queue=opening.then(()=>{},()=>{});
       const res=await opening;
-      if(c!==active)return;
+      // A cancelled opening can still be admitted while its answer is in flight.
+      c.callRef=res.call_ref;c.expires=res.expires;
+      if(c!==active){
+        if(c.callRef)closed(c.member.id,c.callRef,c.expires);
+        return;
+      }
       // Default to private even with a missing/older server field.
       if(res.voice_transport!=="worker_relay")throw new Error();
       turn.sanitize(res.sdp,c.transport.relay,false,!!display||c.avatar);

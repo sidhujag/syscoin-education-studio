@@ -45,6 +45,17 @@ class RelayQueueIndex(TestCase):
         return [dict(operation=key,state=state,reason="Resume and reconnect to Studio.")
                 for key,state in rows]
 
+    def test_repeated_setup_needs_no_schema_writes(self):
+        self.insert([("ready","queued")])
+        statements=[]
+        self.db.set_trace_callback(statements.append)
+        try:
+            agent_relay._install(self.db)
+        finally:
+            self.db.set_trace_callback(None)
+        self.assertFalse([sql for sql in statements if sql.lstrip().upper().startswith(("CREATE ","ALTER ","DROP "))])
+        self.assertEqual(self.project()[0],self.expected([("ready","queued")]))
+
     def test_retained_history_is_not_examined_for_pending_queue(self):
         states = ("delivered","received","accepted","answered","declined")
         pending = [("early","queued"),("receipt","unknown"),("review","held"),("latest","queued")]

@@ -58930,3 +58930,46 @@ for(const width of [320,1180])for(const role of ["owner","viewer"])test("Communi
  }else{assert.equal(await rows.getByRole("button",{name:/Share reply/}).count(),0);}
  assert.equal(reads.filter(x=>x==="community").length,before+1);assert.deepEqual(posts,[]);
 });
+
+// A synthetic read-only report temporarily disables resource controls.
+// Merely tabbing to one must never activate or retarget an action.
+const passiveControls=["ssh-open","compute-check","resource-refresh","pair","revoke","compute-show","compute-key","inbox-token","ssh-remove","prepare-cpu"];
+const passiveCases=[...passiveControls.map(id=>[320,id,"same"]),
+ ...passiveControls.slice(0,3).map(id=>[1180,id,"same"]),
+ [320,"ssh-open","changed"],[320,"compute-check","changed"],[320,"ssh-open","failed"],
+ [320,"compute-check","newer"],[1180,"compute-check","offscreen"]];
+for(const [width,id,mode] of passiveCases)test("Resources passive action reader · "+id+" "+mode+" at "+width,async t=>{
+ const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
+ await p.setViewportSize({width,height:340});
+ Object.assign(inventory.servers.sequencer,{configured:true,revision:1,mode:"reporter",label:"Fictional build",online:true,last_seen:now,metrics:{cores:4}});
+ if(["ssh-remove","prepare-cpu"].includes(id))Object.assign(inventory.servers.sequencer,{mode:"ssh",jobs:true,prepare_cpu:true,available:false});
+ Object.assign(inventory.providers.runpod,{configured:true,revision:2,hint:"…fixture"});
+ await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
+ const control=p.locator("#"+id);await control.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const sample=()=>control.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect(),active=document.activeElement;return {focus:el===active,full:elementPlacement(el)?.full,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),active:active.id||active.tagName,y:scrollY,disabled:el.disabled};});
+ const before=await sample();assert.ok(before.focus&&before.full&&before.hit&&!before.disabled,JSON.stringify(before));
+ const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());
+ handlers.resources=async()=>{entered.resolve();await release.promise;
+  if(mode==="failed")return {status:503,error:"Fictional report offline"};
+  if(mode==="changed"){
+   const item=id==="ssh-open"?inventory.servers.sequencer:inventory.providers.runpod;
+   item.revision++;
+  }
+  return inventory;
+ };handlers.resource=()=>{throw Error("No action allowed");};
+ const count=reads.filter(op=>op==="resources").length;
+ await p.clock.fastForward(31000);await entered.promise;assert.ok(await control.isDisabled());
+ const during=await sample(),park=await p.evaluate(async()=>{const {elementPlacement}=await import("/ui.js"),el=document.activeElement,r=el.getBoundingClientRect();
+  return {tag:el.tagName,full:elementPlacement(el)?.full,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ assert.ok(["P","LABEL"].includes(park.tag)&&park.full&&park.hit,JSON.stringify(park));
+ await p.keyboard.press("Enter");assert.deepEqual(posts,[]);assert.ok(await control.isDisabled(),"Neutral pending reader never activates a different action");
+ if(mode==="newer")await p.focus("#prefs");
+ if(mode==="offscreen")await p.evaluate(()=>scrollTo({top:0,behavior:"instant"}));
+ release.resolve();await p.waitForSelector("#resource-refresh:enabled");
+ const after=await sample();console.log("PASSIVE_RESOURCE_ACTION",JSON.stringify({width,id,mode,before,during,park,after}));
+ assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
+ if(mode==="changed"||mode==="failed")assert.ok(await p.locator("#resource-refresh").evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();return el===document.activeElement&&elementPlacement(el)?.full&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+ else if(mode==="newer")assert.ok(await p.isVisible("#prefs:focus"));
+ else if(mode==="offscreen")assert.ok(after.focus&&after.y===0&&!after.disabled,JSON.stringify(after));
+ else assert.ok(after.focus&&after.full&&after.hit&&!after.disabled,JSON.stringify(after));
+});

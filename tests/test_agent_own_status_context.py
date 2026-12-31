@@ -166,6 +166,44 @@ class OwnStatus(TestCase):
                 self.assertIn(objective,exact["text"])
                 self.assertIn(record["text"],exact["text"])
 
+
+    def test_work_objective_survives_a_later_excerpt_of_authored_prose(self):
+        from studio import agent_inference, agent_models, agent_recall
+        route="llama:objective-middle"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=6,payer="own")
+        self.agent.prefer(route)
+        self.agent.memory(enabled=True)
+        self.agent.continuation(dict(route=route,effort="low",steps=4,budget_micros=0))
+        objective="Verify the unique release checksum after the meeting"
+        middle="Earlier detail. "*25+objective+". "+"Later detail. "*24
+        edge=objective+". "+"Later detail. "*48
+        for tag,prose,needs_field in (("middle",middle,True),("edge",edge,False)):
+            with self.subTest(tag=tag):
+                goal=self.agent.goal(objective)
+                reply=agent_models.NativeTurn(prose,dict(id=tag,name="work_tool",
+                    arguments=dict(choice="pause",text="Continue later.",next="keep")))
+                with patch.object(agent_models,"complete",return_value=(reply,(30,8))) as model:
+                    self.assertEqual(self.agent.run(goal=goal)["state"],"ready")
+                model.assert_called_once()
+                key=agent_recall.work_observation_id(goal,0)
+                with self.agent.store() as db:
+                    rows,_=agent_context.recent(db,self.agent,("work",))
+                    row,=[r for r in rows if r["id"]==key]
+                    view=agent_context.payload(row)
+                    self.assertEqual(view["text"],prose)
+                    self.assertEqual(objective in agent_context._excerpt(view["text"]),not needs_field)
+                    selected,omitted=agent_context.pack([(row,view)],budget=875)
+                    (_,packed),=selected
+                    self.assertTrue(omitted)
+                    self.assertTrue(packed["excerpt"])
+                    self.assertEqual(packed.get("objective"),objective if needs_field else None)
+                    self.assertTrue(objective in packed["text"] or packed.get("objective")==objective)
+                    exact=agent_recall.exact_record(db,key,self.agent)
+                    self.assertIn(prose,exact["text"])
+                    self.assertIn(objective,exact["text"])
+                    self.assertEqual(agent_recall.record_pin(db,key,self.agent),row["body_stamp"].stamp)
+
     def test_own_route_allowance_uses_actual_window_peer_reserve_and_no_private_payer_data(self):
         from studio import agent_inference as ai
         route="openai:synthetic-allowance"

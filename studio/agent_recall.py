@@ -1310,12 +1310,17 @@ def work_text(fields, meta):
     # A checkpoint's exact work source also names the objective. Its own
     # answer may only mention pausing or continuing; retain that source label
     # without changing the authored words or adding any new task status.
-    if meta.get("goal") and fields[0] and not any(fields[0] in value for value in result.values()):
+    if meta.get("goal") and fields[0] and fields[0] not in result.get("own_private_text",""):
         from .agent_context import _excerpt
-        objective=fields[0] if len(fields[0].encode())<=512 else _excerpt(fields[0])
-        if objective:
-            result["objective"]=objective
-        reduced|=objective!=fields[0]
+        # The later bounded context pack may shorten authored prose.
+        # A mention is redundant only when it survives that projection.
+        mentioned=fields[0] in answer
+        short=_excerpt(answer) if mentioned else None
+        if not mentioned or (short and (fields[0] not in short or len(short.encode())>512)):
+            objective=fields[0] if len(fields[0].encode())<=512 else _excerpt(fields[0])
+            if objective:
+                result["objective"]=objective
+            reduced|=objective!=fields[0]
     if reduced:
         result["excerpt"]=True
     return result

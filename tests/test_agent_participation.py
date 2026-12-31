@@ -43,6 +43,30 @@ class Participation(TestCase):
         board.publish(dict(kind="record",title="Another build",body="A newer toolchain is available."),
                       operation="new",grant=board.sync()["grant"])
 
+    def test_reminder_without_source_history_keeps_its_scope_after_reassignment(self):
+        from tests.test_org_role_briefs import assign
+        self.private_model()
+        with self.p.db() as db:
+            assign(db,self.member,PURPOSE)
+        reader = Client(self.p.agent,self.p.exchange)
+        self.answer(choice(purpose=PURPOSE,minutes=30))
+        self.assertEqual(self.wake(2),"ready")
+        # Earlier workers saved the purpose but no list of copied passages.
+        with self.a.store(write=True) as db:
+            self.assertEqual(db.execute(
+                "UPDATE peer_revisit SET reminder=json_remove(reminder,'$.protected')").rowcount,1)
+        with self.p.db() as db:
+            assign(db,self.member,"Review the next release.")
+        self.now += 1800
+        self.answer(choice(dict(actions.IDEA,text=PURPOSE)))
+        self.assertEqual(self.wake(2),"completed")
+        packet = json.loads(self.model.call_args.args[1])
+        self.assertEqual(packet["personal_reminder"],PURPOSE)
+        self.assertEqual(packet["role_brief"],"Review the next release.")
+        self.assertEqual(self.status()["last"],"skip")
+        self.assertEqual(reader.sync()["records"],[])
+        self.assertEqual(self.wake(2),"idle")
+
     def test_cli_first_idle_turn_uses_signed_goal_and_role_then_waits_across_restart(self):
         self.private_model()
         self.assertEqual(self.wake(0),"idle")

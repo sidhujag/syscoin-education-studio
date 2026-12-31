@@ -2289,12 +2289,23 @@ export function createApps(host){
     if(hit.description&&(kind!=="operation"||hit.description!==hit.name))
       main.append(node("p","ap-reading",hit.description));
     if(kind==="person"&&host.owner&&host.openPerson){
-      if(Array.isArray(hit.evidence)&&hit.evidence.length)main.append(heading("Verified shared work"),...hit.evidence.map(item=>{
-        const entry=row(item.title,line(evidenceLabels[item.status],operatorGroupEvidence(item.checks,item.uses)),
-          ()=>push({kind:"match",title:"Evidence",ref:{kind:item.reference.split(":")[0],id:item.reference,version:item.version}}));
-        entry.dataset.returnKey=JSON.stringify(["evidence",item.reference,item.version]);
-        return entry;
-      }));
+      if(Array.isArray(hit.evidence)&&hit.evidence.length){
+        const rows=hit.evidence.map(item=>({...item,id:item.reference,
+          note:line(evidenceLabels[item.status],operatorGroupEvidence(item.checks,item.uses))}));
+        const marks=identitySuffixes(rows,item=>item.title,item=>"Reference "+item.reference,{
+          labels:(item,mark)=>[[mark,item.title].filter(Boolean).join(" "),[mark,item.title,item.note].filter(Boolean).join(" ")]
+        });
+        main.append(heading("Verified shared work"),...rows.map(item=>{
+          const entry=row(item.title,item.note,
+            ()=>push({kind:"match",title:"Evidence",ref:{kind:item.reference.split(":")[0],id:item.reference,version:item.version}}));
+          entry.dataset.returnKey=JSON.stringify(["evidence",item.reference,item.version]);
+          if(marks.has(item.id)){
+            const marker=node("bdi","ap-kind",marks.get(item.id));marker.dir="ltr";
+            entry.querySelector(".ap-copy").prepend(marker);
+          }
+          return entry;
+        }));
+      }
       const references=button("Published references",()=>push(findView(id)),"ap-link");
       references.dataset.returnKey="published-references";
       main.append(references);

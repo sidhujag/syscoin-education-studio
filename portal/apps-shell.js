@@ -442,6 +442,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       else alignFooter();
     }
     async function find(){
+      if(composing)return;
       const raw=search.value,turn=++serial;
       const error=appQueryError(raw);
       if(error){
@@ -492,14 +493,17 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
         }
       }
     }
-    let serial=0;
-    search.oninput=()=>{
+    let serial=0,composing=false;
+    const edit=()=>{
       ++serial;clearTimeout(view.timer);stopReading();list.replaceChildren();
       position();
-      view.timer=setTimeout(find,120);
+      if(!composing)view.timer=setTimeout(find,120);
     };
+    search.oninput=e=>{composing=e.isComposing;edit();};
+    search.addEventListener("compositionstart",()=>{composing=true;edit();});
+    search.addEventListener("compositionend",()=>{composing=false;edit();});
     search.onkeydown=e=>{
-      if(e.key!=="ArrowDown"||e.isComposing||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
+      if(e.key!=="ArrowDown"||e.isComposing||e.keyCode===229||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
       const first=list.querySelector("button");
       if(first){
         // Moving focus already reveals the result. A second, native scroll

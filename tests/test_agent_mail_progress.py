@@ -135,7 +135,8 @@ class MailProgress(TestCase):
 
     def test_retired_group_draft_yields_to_affordable_owner_mail_without_releasing_the_slot(self):
         f = self.f
-        self.grant(70)
+        # The short group draft reserves 79 micros before its actual 1-micro charge.
+        self.grant(79)
         _, group = f.group_question()
         staged = []
         def drop(packet):

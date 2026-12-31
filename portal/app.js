@@ -463,7 +463,8 @@ const inbox=inboxPanel({api,name:id=>roster.has(id)?rosterContact(roster.get(id)
     const side=tools.reading();
     if(side&&latest)return null;
     const box=side||$("messages");
-    if(!selected||!$("detail").open||$("chat-history").open||$("chat-inbox").open||apps?.obscured()||document.hidden||!document.hasFocus()||
+    // A native overlay makes the chat inert even when its last row still fits.
+    if(!selected||!$("detail").open||$("chat-history").open||$("chat-inbox").open||document.querySelector("dialog:modal:not(#detail)")||apps?.obscured()||document.hidden||!document.hasFocus()||
        waitingRoster||!box.clientHeight)return null;
     if(latest&&(messageCursor||box.scrollHeight-box.scrollTop-box.clientHeight>=40))return null;
     return conversation();
@@ -4340,8 +4341,14 @@ $("send").onsubmit=e=>{
   const fields={...draft.fields,...(thread?{group_id:audience.id,revision:audience.revision}:{member_id:member})};
   let signature=JSON.stringify(fields);
   if(pendingPost?.signature!==signature){
-    if(fields.media?.some(unconfirmedFile)){
-      if(!pendingPost.fileRemoved&&!confirm("Your message may have arrived. Send these changes as a new message?"))return;
+    // Editing the restored unconfirmed message is not an ordinary new
+    // draft. The first delivery may already have committed. A separately
+    // composed next draft has its original copy parked and identified.
+    const reusedFile=fields.media?.some(unconfirmedFile);
+    if(pendingPost?.uncertain&&!pendingPost.fileRemoved&&
+       (reusedFile||!pendingPost.draft.separateDraft())&&
+       !confirm("Your message may have arrived. Send these changes as a new message?"))return;
+    if(reusedFile){
       // A delivered attachment is bound to its original message.
       fields.media=draft.freshMedia(unconfirmedFile);
       signature=JSON.stringify(fields);

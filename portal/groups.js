@@ -182,7 +182,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     const present=remove&&members.find(p=>p.id===remove.id);
     if(remove&&!confirmed){
       const target=remove.label;
-      note=(status===409||verified?"Membership changed. ":"Removal unconfirmed. ")+
+      note=(verified?"Membership changed again. ":status===409?"Membership changed. ":"Removal unconfirmed. ")+
         (present?"Review "+target+" in the current list before removing access.":target+" is no longer in the current list.");
     }
     const actions=showPeople(note,expired(),members);

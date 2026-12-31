@@ -1964,7 +1964,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         // space from the panes and can clip a previously visible control.
         const active=document.activeElement;
         retryPane=[sidebar,side,base].find(pane=>pane.contains(active));
-        const reveal=retryPane&&elementPlacement(active)?.full;
+        const reveal=retryPane&&elementPlacement(active)?.full&&
+          !(list.contains(active)&&directoryReader.moved(active));
         notice.replaceChildren("Couldn’t update your workspace. ",button("ph-inline","Try again",()=>refresh()));
         if(reveal&&!elementPlacement(active)?.full)active.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
       }

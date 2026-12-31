@@ -257,7 +257,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     text("group-total",create&&!n?"":n+" "+(n===1?"person":"people"));
   }
   function list(retain=false){
-    const term=search.value.trim(),members=new Set(group?.members);
+    const term=search.value,members=new Set(group?.members);
     const peopleShown=people.filter(p=>mode==="remove"?members.has(p.id):
       !members.has(p.id)||reports.has(p.id)).filter(memberMatcher(term));
     const prior=labelProjection,{labels}=labelProjection=projectMemberLabels(people,prior);

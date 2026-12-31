@@ -154,6 +154,36 @@ class IdleChecks:
         self.report("paused")
 
 
+    def test_late_ready_wait_seeks_past_declined_history(self):
+        early = self.agent.goal("An ordinary early task",text="Known input.")
+        small = self.report("waiting")
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE goals SET state='completed' WHERE id=?",(early,))
+            db.execute("""WITH RECURSIVE history(n) AS(SELECT 1 UNION ALL SELECT n+1 FROM history WHERE n<12000)
+                INSERT INTO goals(id,objective,brief,memories,context,tool,arguments,step,phase,state,reason,result,created)
+                SELECT 'prior-declined-'||n,'Declined check','','[]','minimal','','null',1,'plan','help','No action','',1 FROM history""")
+            db.execute("""INSERT INTO checkpoints SELECT id,0,'decision',
+                '{"action":"decline","state":"help","text":"No action"}','{}',1
+                FROM goals WHERE id LIKE 'prior-declined-%'""")
+        self.report("idle")
+        late = self.agent.goal("A later ordinary task",text="Known input.")
+        fresh = self.report("waiting")
+        with self.agent.store(write=True) as db:
+            db.execute("ANALYZE")
+        analyzed = self.report("waiting")
+        print("Activity late ready SQLite VM blocks:",small,fresh,analyzed)
+        self.assertLessEqual(max(fresh,analyzed),small+20)
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE goals SET state='completed' WHERE id=?",(late,))
+        self.report("idle")
+        # Retain the original help fallback: a real clarification at the
+        # same step replaces its settled decline without becoming queued.
+        with self.agent.store(write=True) as db:
+            db.execute("""UPDATE checkpoints SET value=json_set(value,'$.action','clarify')
+                WHERE goal='prior-declined-12000'""")
+        self.report("waiting")
+
+
 class LocalIdleActivity(IdleChecks,TestCase):
     def setUp(self):
         self.setup_worker()

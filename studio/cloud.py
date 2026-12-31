@@ -405,8 +405,14 @@ class Service:
         if op in ("channel-list","channel-read","channel-post","channel-preview"):
             from . import cloud_people
             try:
-                return response(cloud_people.route(self,user,op,data,member,
-                                                  current=lambda:auth.validate(session)==user))
+                # Ordinary channel posts retain the workspace writer until
+                # the exact cookie's final auth fence commits with the edit.
+                with self.pool.connection() if op=="channel-post" and isinstance(self.swarm.db_path,Workspace) else nullcontext() as pg:
+                    result=cloud_people.route(self,user,op,data,member,
+                                              current=lambda:auth.validate(session)==user)
+                    if pg is not None and not auth.confirm_current_commit(session,user,pg):
+                        raise PermissionError()
+                return response(result)
             except PermissionError:
                 return error(403, "This account needs a current channel invitation.")
         if op == "portrait":
@@ -581,7 +587,12 @@ class Service:
             try:
                 if fresh and not authorize():
                     raise PermissionError()
-                return response(cloud_voice.route(self,data,authorize=authorize))
+                write = set(data)!={"action","member"}
+                with controls(self.pool) if write and isinstance(self.swarm.db_path,Workspace) else nullcontext() as pg:
+                    result=cloud_voice.route(self,data,authorize=authorize)
+                    if pg is not None and not auth.confirm_owner_commit(session,user,pg,fresh=fresh):
+                        raise PermissionError()
+                return response(result)
             except PermissionError:
                 return error(428, "Confirm with Google and review the current selection.")
         if op=="voice" and data.get("action") in ("start","prepare"):

@@ -22909,6 +22909,50 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["repeat fa
  assert.deepEqual(queries.map(q=>[q.search||"",q.kind||"",q.before||"",q.item||""]),[["","","",""],["","writing","",""],["release","writing","",""],["release","writing","",""],...(mode==="repeat failure then success"?[["release","writing","",""]]:[])]);
  assert.deepEqual(posts,[]);
 });
+for(const [width,dir] of [[980,"ltr"],[1180,"rtl"]])
+test("Knowledge dock returns the full search field after an empty Retry "+dir,async t=>{
+  const {p,item,handlers,posts}=await libraryDesk(t,width,false,{nativeClock:true}),queries=[];
+  handlers.knowledge=(_a,_b,_c,q)=>{
+    const term=q.get("search")||"";
+    queries.push(term);
+    if(term&&queries.length===2)return {status:503,error:"Temporary failure"};
+    const items=term?[]:[item];
+    return {items,total:items.length,before:"",disputed:0};
+  };
+  await p.fill("#draft","Keep this draft.");
+  await p.click("#top-knowledge");
+  const box=p.locator("#side-knowledge #knowledge[open]"),field=box.locator("#knowledge-search");
+  await box.locator("[data-item]").first().waitFor();
+  await p.setViewportSize({width,height:250});
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  await p.locator("#detail .chat-size").press("ArrowUp");
+  await p.keyboard.press("ArrowUp");
+  await p.locator("#detail.sized #side-knowledge > #knowledge[open]").waitFor();
+  // The dock scrolls both its header and its nested reader with large type.
+  const enlarge=el=>el.evaluate(root=>{
+    const nodes=[root,...root.querySelectorAll("*")].filter(e=>e instanceof HTMLElement);
+    const sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+    nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));
+  });
+  await enlarge(box);
+  await box.locator("#knowledge-close").focus();await p.keyboard.press("Tab");
+  await p.keyboard.type("x");
+  const retry=box.getByRole("button",{name:"Try again",exact:true});
+  await retry.waitFor();await enlarge(retry);
+  for(let i=0;i<12&&!await retry.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+  assert.ok(await retry.evaluate(e=>e===document.activeElement));
+  await p.keyboard.press("Enter");
+  await box.getByText("No matches. Try a shorter search.",{exact:true}).waitFor();
+  const visible=await field.evaluate(async e=>{
+    await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done())));
+    const r=e.getBoundingClientRect(),b=e.closest(".kb-browser").getBoundingClientRect(),d=e.closest("#knowledge").getBoundingClientRect();
+    return e===document.activeElement&&r.top>=Math.max(b.top,d.top,0)-.5&&r.bottom<=Math.min(b.bottom,d.bottom,innerHeight)+.5&&
+      e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  });
+  assert.ok(visible);assert.deepEqual(queries,["","x","x"]);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
+});
+
 for(const [width,height,mode] of [[320,220,"result"],[568,220,"result"],[320,220,"failure"],[568,220,"failure"],[568,247,"boundary"],[568,231,"small motion"],[568,220,"compact motion"]])test("Pass26 Knowledge first-page Retry keyboard reader wheel "+mode+" at "+width,async t=>{
  const {p,open,handlers,user,posts}=await portal(t,{width:width===568?390:width,wheel:true});await p.setViewportSize({width,height});
  Object.assign(user,{conversations:true,briefing:true});handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
@@ -64553,4 +64597,43 @@ test("Worklog authored heading · readable exact list and focused detail "+kind+
   if(detail.paint)assert.ok(detail.paint.sameSize&&detail.paint.changed>3&&detail.paint.maxRGB>=24,JSON.stringify(detail.paint));
  }
  assert.ok(listInk.every(paint=>paint.sameSize&&paint.changed>3&&paint.maxRGB>=24),JSON.stringify(listInk));
+});
+
+
+for(const width of [320,1180])for(const surface of ["chat task","Work task","Team task"])test("Work detail pagers · unique native section names "+surface+" "+width,async t=>{
+ const f=surface==="chat task"?await taskChat(t,width):await chatDesk(t,width);
+ const {p,handlers,posts}=f,original=handlers.worklog,queries=[];
+ const cursors={links:"44",outputs:"60",events:"14"},params={links:"linked_before",outputs:"outputs_before",events:"before"};
+ const source=(id,earlier)=>({id,member_id:"eng",thread:"dm:eng",title:(earlier?"Earlier":"Current")+" linked discussion "+id,body:"Fictional linked message.",created_at:now-id,explicit:false});
+ const output=(id,earlier)=>({id,version:1,title:(earlier?"Earlier":"Current")+" submission "+id,name:"Sam",body:"Fictional evidence.",checks:1,uses:0});
+ const event=(id,earlier)=>({id,kind:"update",actor:"eng",at:now-id,body:(earlier?"Earlier":"Current")+" update "+id});
+ handlers.worklog=(...args)=>{
+   const data=original(...args),q=args[3];if(!data.card)return data;
+   const selected=Object.fromEntries(Object.entries(params).map(([k,v])=>[k,q.get(v)]));queries.push(selected);
+   return {...data,links:{items:selected.links?[source(33,true),source(32,true)]:[source(45,false),source(44,false)],before:selected.links?null:44},
+     outputs:selected.outputs?[output(50,true),output(49,true)]:[output(61,false),output(60,false)],outputs_before:selected.outputs?null:60,
+     events:selected.events?[event(12,true),event(11,true)]:[event(15,false),event(14,false)],before:selected.events?null:14};
+ };
+ await p.setViewportSize({width,height:640});let scope;
+ if(surface==="chat task"){await p.click(".linked-task");scope=p.locator("#side-work");}
+ else if(surface==="Work task"){await f.open();await p.click("#workspace-work");scope=p.locator("#directory-work");await scope.locator(".task-card").first().press("Enter");}
+ else{await f.open();await p.click("#branches .task-jump");scope=p.locator("#team-task-work");}
+ await scope.locator(".task-title").waitFor();await pauseAfterSetup(p);
+ const names={links:surface==="Team task"?"linked discussions":"discussions",outputs:"submissions",events:"updates"};
+ const read=()=>scope.locator('button[data-work-control*=":older:"],button[data-work-control*=":newer:"]').evaluateAll(es=>es.map(e=>({control:e.dataset.workControl,visible:e.textContent,name:e.ariaLabel||e.textContent})));
+ const initial=await read();console.log("WORK_DETAIL_PAGER_NAMES",JSON.stringify({width,surface,initial}));
+ assert.deepEqual(initial.map(x=>[x.visible,x.name]),Object.values(names).map(name=>["Older","Older "+name]));
+ const selected={links:null,outputs:null,events:null};
+ for(const direction of ["Older","Newer"]){
+   for(const field of Object.keys(names)){
+     const name=direction+" "+names[field],control=scope.getByRole("button",{name,exact:true});
+     assert.equal(await control.count(),1);assert.equal(await control.textContent(),direction);assert.match(await control.ariaSnapshot(),new RegExp(name));
+     await control.focus();assert.ok(await control.evaluate(e=>{const r=e.getBoundingClientRect();return e===document.activeElement&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+     const n=queries.length;selected[field]=direction==="Older"?cursors[field]:null;
+     await p.keyboard.press("Enter");
+     await scope.getByRole("button",{name:(direction==="Older"?"Newer":"Older")+" "+names[field],exact:true}).waitFor();
+     assert.deepEqual(queries.slice(n),[{...selected}]);
+   }
+ }
+ assert.deepEqual((await read()).map(x=>[x.visible,x.name]),Object.values(names).map(name=>["Older","Older "+name]));assert.deepEqual(posts,[]);
 });

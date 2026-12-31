@@ -1,4 +1,4 @@
-import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, restoreRetiredLauncher, ownedReader, recipientList, recipientLines, line } from "./ui.js";
+import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, departmentKeyMark, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, restoreRetiredLauncher, ownedReader, recipientList, recipientLines, line } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { communityPanel } from "./community.js";
 import { chatPanel, roleGuidance, messageSize, checkChannelButton, draftReader } from "./chat.js";
@@ -1310,11 +1310,18 @@ function departmentControls(){
   if($("find").placeholder!==hint)$("find").placeholder=hint;
   const filters=$("filters");
   filters.hidden=teamEnabled&&groups.length===1;
-  const baseLabel=group=>aliases.has(group)?"Department · "+group:departmentName(group)||(menu?"All departments":"Everyone");
+  // Longer escape sequences can obscure the difference between native options.
+  // Keep a readable mark for short blank names and rank longer ones by exact key.
+  const blankLabels=new Map();let long=0;
+  for(const group of groups.filter(group=>group&&!authoredDisplayName(group)).sort()){
+    const mark=departmentKeyMark(group);
+    blankLabels.set(group,mark.length>24?"Department <"+(++long)+">":"Department · "+mark);
+  }
+  const baseLabel=group=>blankLabels.get(group)||(aliases.has(group)?"Department · "+group:departmentName(group)||(menu?"All departments":"Everyone"));
   const vacancy=group=>group&&!occupied.has(group)?" · Vacant":"";
   const labelOf=(group,mark)=>baseLabel(group)+(mark?" · "+mark:"");
   const markers=identitySuffixes(groups.filter(group=>group&&group!=="studio").map(id=>({id})),
-    item=>baseLabel(item.id),item=>item.id,{
+    item=>baseLabel(item.id),item=>blankLabels.get(item.id)||item.id,{
       reserved:groups.filter(group=>!group||group==="studio").map(group=>[group,baseLabel(group)+vacancy(group)]),
       labels:(item,mark)=>[labelOf(item.id,mark)+vacancy(item.id)]
     });

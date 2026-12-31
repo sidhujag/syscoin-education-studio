@@ -475,9 +475,9 @@ function field(schema,required,native,textBytes=0){
   if(options?.length===1)schema={...schema,...options[0]};
   const type=Array.isArray(schema.type)?schema.type.filter(v=>v!=="null"): [schema.type];
   const kind=type.length===1?type[0]:null;
-  // Native forms may name each choice and keep older values valid for saved requests.
+  // Native forms can provide a display name for each available choice.
   const named=native&&schema.oneOf?.length&&schema.oneOf.every(v=>typeof v.const==="string"&&typeof v.title==="string")?
-    schema.oneOf.filter(v=>!v.deprecated):null;
+    schema.oneOf:null;
   const choices=schema.enum??(named?named.map(v=>v.const):Object.hasOwn(schema,"const")?[schema.const]:kind==="boolean"?[true,false]:null);
   if(Array.isArray(choices)&&choices.length&&choices.every(v=>v===null||exact(v)||["string","boolean","number"].includes(typeof v))){
     const input=node("select");
@@ -3989,7 +3989,8 @@ export function createApps(host){
         }
         const retry=button("Retry",e=>send(e.currentTarget,job.body,job),"ap-link");
         retry.ariaLabel=retry.title="Retry same response";
-        notice.replaceChildren(node("bdi","",editing?"Your draft is unsent. Delivery of the other response is unconfirmed.":"Delivery unconfirmed.")," ",retry);
+        const unclear=editing?"Your draft is unsent. Delivery of the other response is unconfirmed.":"Delivery unconfirmed.";
+        notice.replaceChildren(node("bdi","",unclear+(job.limited?" Rate limited. Try again later.":""))," ",retry);
         return retry;
       }
       if(parked){
@@ -4059,7 +4060,11 @@ export function createApps(host){
       }catch(e){
         if(votes.get(c.event)!==job||entry!==session)return;
         job.pending=false;
-        if(definite(e)){
+        // A rate limit can stop a retry before its original receipt is
+        // checked. Keep the exact response rather than offer a new send.
+        job.limited=e.status===429;
+        const refused=definite(e)&&!job.limited;
+        if(refused){
           votes.delete(c.event);
           if([400,422].includes(e.status)&&job.response.draft){
             // The submitting row can be temporarily absent. Keep the reason
@@ -4068,7 +4073,7 @@ export function createApps(host){
             job.response.refusal=message(e)||"Check your answer and try again.";
           }else retireResponse(job.response);
         }
-        updateVotes(job,null,definite(e)&&mounted()?message(e):"");
+        updateVotes(job,null,refused&&mounted()?message(e):"");
       }finally{releaseReceiptReader(job);}
     }
   }

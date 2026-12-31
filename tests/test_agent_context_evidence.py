@@ -77,6 +77,28 @@ class ContextEvidence(TestCase):
             self.assertEqual(agent_recall.context_evidence(db, root, self.agent), (None, ()))
             self.assertEqual(agent_recall.context_evidence(db, self.sent, self.agent)[1], (self.sent,))
 
+    def test_only_recognized_sources_can_support_context_evidence(self):
+        self.agent.consume_observations([self.received])
+        with self.agent.store(write=True) as db:
+            item, = attention.open_ids(db, self.agent, [self.received])
+            page = attention.pin(dict(source="mixed", scope=item["scope"], items=[item]))
+            qualified = dict(observations={agent_store.digest(page):page})
+            key = self.save(db, "checked", qualified)
+            pin = agent_recall.record_pin(db, key)
+            self.assertTrue(pin)
+            self.assertEqual(agent_recall.context_evidence(db, key, self.agent), (pin, (self.received,)))
+
+            def replace(origins):
+                db.execute("UPDATE agent_insights SET origins=? WHERE id='checked'", (agent_store.encode(origins),))
+
+            for malformed in ({"events":{"4":"receipt"}}, {"events":[4]}, {"other":{"4":"receipt"}},
+                              dict(qualified, unsupported=[4]), dict(qualified, local_records=["untyped"])):
+                with self.subTest(kinds=list(malformed)):
+                    replace(malformed)
+                    self.assertEqual(agent_recall.context_evidence(db, key, self.agent), (None, ()))
+            replace(qualified)
+            self.assertEqual(agent_recall.context_evidence(db, key, self.agent), (pin, (self.received,)))
+
     def test_authored_work_reopens_the_original_iteration_context(self):
         with self.agent.store(write=True) as db:
             agent_inference.grant(db, self.agent.actor, route=practice.ROUTE, private=True, payer="own", calls=3)
@@ -108,16 +130,14 @@ class ContextEvidence(TestCase):
             other = SimpleNamespace(identity=self.agent.identity, actor="other")
             self.assertEqual(agent_recall.context_evidence(db, note, other), (None, ()))
             self.assertEqual(agent_recall.context_evidence(db, note, self.agent, authored=True), (None, ()))
-            # New lessons must belong to the actor. Reopen an existing
-            # owner-scoped row as it could have been stored before that rule.
+            source=dict(local_records={note:agent_recall.record_pin(db,note)})
             with self.assertRaisesRegex(ValueError, "belongs to the local actor"):
-                self.save(db, "owner", dict(events={"10":"event"}), agent_memory.owner(db))
-            owner = self.save(db, "owner", dict(events={"10":"event"}))
-            db.execute("UPDATE agent_insights SET scope=? WHERE id='owner'", (agent_memory.owner(db),))
+                self.save(db, "owner", source, agent_memory.owner(db))
+            self.assertIsNone(agent_recall.record_pin(db, "reflection:owner"))
             app = self.save(db, "app", dict(apps={"workshop":"receipt"}))
             indirect = self.save(db, "indirect", dict(local_records={app:agent_recall.record_pin(db, app)}))
             self.assertTrue(agent_recall.record_pin(db, indirect))
-            for ident in (owner, app, indirect):
+            for ident in (app, indirect):
                 self.assertEqual(agent_recall.context_evidence(db, ident, self.agent), (None, ()))
 
     def answer(self, *, decide=False):
@@ -410,7 +430,7 @@ class ContextEvidence(TestCase):
         from studio import agent_context
         reminders = [dict(key="first", origins=dict(apps={"4":"app"})),
                      dict(key="same", origins=dict(apps={"4":"app"})),
-                     dict(key="other", origins=dict(events={"4":"event"}))]
+                     dict(key="other", origins=dict(resources={"4":"resource"}))]
         with self.agent.store() as db, patch.object(agent_history, "MAX_REFERENCES", 2):
             kept, used = agent_context._fit_reminders(db, reminders, {self.received})
             self.assertEqual(kept, reminders[:2])

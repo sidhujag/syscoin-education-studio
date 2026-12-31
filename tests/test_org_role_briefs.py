@@ -28,7 +28,8 @@ class Assignments(TestCase):
         with store.database(self.team.path,write=True) as db:
             actor="rpc"
             assign(db,actor)
-            db.execute("UPDATE org_minds SET outlook=%s WHERE id=%s",(thought,actor))
+            store.remember(db,self.team.now,"owner","personal",store.member(db,actor),
+                           "note","Private reminder",thought,"Owner")
             db.execute("UPDATE org_members SET name='Brook' WHERE id=%s",(actor,))
         self.team.restart()
         with store.database(self.team.path) as db:
@@ -57,7 +58,8 @@ class Assignments(TestCase):
         with store.database(self.team.path, write=True) as db:
             who = store.member(db, actor)
             self.assertEqual(who["name"], "Finley")
-            for key in ("interests", "personality", "focus", "outlook"):
+            self.assertFalse({"outlook","focus","turns","tool","review_at","last_change","last_at"}.intersection(who.keys()))
+            for key in ("interests", "personality"):
                 self.assertEqual(who[key], original[key])
             self.assertEqual(org_pods.preferences(db, actor), before)
             self.assertEqual(briefs.profile(db, actor), saved)

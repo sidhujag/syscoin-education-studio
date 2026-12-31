@@ -11,8 +11,7 @@ class MemberSchedule(TestCase):
         from studio import cloud
         f=SignedServiceHistory(self)
         with store.database(f.path) as db:
-            self.assertFalse(db.execute("""SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema()
-                  AND table_name='org_minds' AND column_name='next_at'""").fetchone())
+            self.assertFalse(db.table_exists("org_minds"))
         response=cloud.Service.owner_action(f.service,"messages",{},f.actor)
         self.assertEqual(response.status_code,200)
         page=json.loads(response.body)

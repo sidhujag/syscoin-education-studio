@@ -76,7 +76,8 @@ class Formation(TestCase):
         outsider = self.submit("Aster Venn")
         self.db.execute("UPDATE org_control SET goal='Help readers finish a tutorial.'")
         version = store.settings(self.db)["version"]
-        self.db.execute("UPDATE org_minds SET focus='Private old focus' WHERE id='auxpow'")
+        store.remember(self.db,NOW,"owner","personal",store.member(self.db,"auxpow"),
+                       "note","Personal note","Private old focus","Owner")
         packet = formation.packet(self.db, "launch", NOW)
         self.assertEqual(packet["objective"], "Help readers finish a tutorial.")
         self.assertEqual([l["manager"] for l in packet["leads"]], ["founder"])
@@ -197,7 +198,7 @@ class Formation(TestCase):
         self.submit("Founder","coordinator")
         self.bulk(1)
         role = place(next(iter(self.applications().values())))
-        tables = ("org_members","org_minds","org_arrivals","org_reserved_names","org_control")
+        tables = ("org_members","org_notes","org_arrivals","org_reserved_names","org_control")
         base = [self.rows(t) for t in tables]
         self.db.execute("""CREATE FUNCTION test_interruption() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN RAISE EXCEPTION 'test interruption' USING ERRCODE='23514'; END $$""")
@@ -248,7 +249,8 @@ class Formation(TestCase):
 
     def test_reorg_keeps_active_members_and_private_data_and_swaps_sector_leads(self):
         self.submit("Quin")
-        self.db.execute("UPDATE org_minds SET outlook='Private history' WHERE id='marketing'")
+        note=store.remember(self.db,NOW,"owner","personal",store.member(self.db,"marketing"),
+                            "note","Private note","Private history","Owner")
         packet = formation.packet(self.db,"launch",NOW,reorganize=True)
         old = current(packet)
         new, = [a["application"] for a in packet["applications"] if not a["current"]]
@@ -270,8 +272,10 @@ class Formation(TestCase):
         self.assertEqual(receipt["active"], len(old)+2)
         self.assertIn("rpc", receipt["changed"])
         self.assertNotIn("developers", receipt["changed"])
-        self.assertEqual(store.member(self.db, "marketing")["outlook"], "Private history")
-        self.assertEqual(store.member(self.db, "engineering")["outlook"], "")
+        saved=self.db.execute("SELECT member_id,body FROM org_notes WHERE id=%s",(note,)).fetchone()
+        self.assertEqual(tuple(saved),("marketing","Private history"))
+        self.assertFalse(self.db.execute("""SELECT 1 FROM org_notes
+            WHERE member_id='engineering' AND body='Private history'""").fetchone())
         self.assertNotIn("Private history", store.compact([packet, receipt]))
         self.assertEqual(store.member(self.db, "protocol")["parent_id"], "marketing")
         next_offer=formation.packet(self.db,"launch",NOW,reorganize=True)

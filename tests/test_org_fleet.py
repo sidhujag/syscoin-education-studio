@@ -30,7 +30,6 @@ class Incidents(TestCase):
         db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id=%s",(now,old))
         db.execute(org_roster._INSERT,(new,None,"studio","coordinator","New lead",
                                      "Coordinator","Global","","",now))
-        db.execute("INSERT INTO org_minds(id) VALUES(%s)",(new,))
         db.execute("UPDATE org_members SET parent_id=%s WHERE parent_id=%s AND active=1",(new,old))
         self.assertEqual(org_roster.coordinator(db),new)
         return new

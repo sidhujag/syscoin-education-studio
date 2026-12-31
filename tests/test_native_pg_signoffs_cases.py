@@ -16,7 +16,6 @@ class SignoffsCases(TestCase):
     def test_current_exact_signoff_held_on_withdrawal_not_recreated_from_description(self):
         with self.workspace.org_database(write=True) as db:
             staff=org_roster.add(db,"coordinator","staff","Nia","Scientist","Global",101)
-            db.execute("INSERT INTO org_minds(id) VALUES(%s)",(staff,))
             who=org_store.member(db,staff)
             manager=org_store.member(db,"coordinator")
             spec=org_work.prepare(dict(kind="brief",title="Orchid",body="Timetable",revision_of=0,code="",fixture=""),None)

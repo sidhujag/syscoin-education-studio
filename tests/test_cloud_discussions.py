@@ -170,7 +170,7 @@ class Discussion(TestCase):
             keys=["engineering","protocol","community"]
         def roster_versions():
             with store.database(self.path) as db:
-                return dict(db.execute("SELECT id,xmin::text FROM org_minds WHERE id=ANY(%s)",(keys,)))
+                return dict(db.execute("SELECT id,xmin::text FROM org_members WHERE id=ANY(%s)",(keys,)))
         original=roster_versions()
         fixed=self.owner_post("@Sam May I see the Sunday drafts?",long)
         self.assertEqual(pending(),[(short,"engineering")])

@@ -14,7 +14,6 @@ def _tables(db):
              "people_channels": {"group_id":"BIGINT"}}
     texts = {"person","member_id","ref","batch","name","actor"}
     numbers = {"revision","resolved","active","enabled","staffing","blocked","revoked"}
-    db.execute("CREATE TABLE org_minds(id TEXT)")
     for table, (key, fields) in org_updates._WATCH.items():
         columns = {key: "TEXT" if key in texts or table=="members" else "BIGINT"}
         columns.update({field:"BIGINT" if field in numbers else "TEXT" for field in fields.split()})
@@ -37,7 +36,6 @@ class Journal(TestCase):
                 # Fresh initialization outside the logical writer cannot
                 # create any journal records or require a temporary table.
                 db.execute("INSERT INTO org_members VALUES('1',1,'original','research','lead','staff','Agent')")
-                db.execute("INSERT INTO org_minds VALUES('1')")
                 db.execute("INSERT INTO org_arrivals(id,state,member,sponsor,batch,identity,serial) VALUES(9,'placed','1','','b','key',0)")
                 db.execute("INSERT INTO org_control(id,goal,staffing) VALUES(1,'Old goal',0)")
                 db.execute("""INSERT INTO org_peer_entries VALUES
@@ -71,8 +69,8 @@ class Journal(TestCase):
                 db.execute("DELETE FROM org_people_channels WHERE person='human'")
                 db.execute("DELETE FROM org_team_plan WHERE name='Research'")
                 expected = [
-                    ("members","1",["original",1,"Agent","lead","staff","research",1]),
-                    ("members","1",["middle",1,"Agent","lead","staff","research",1]),
+                    ("members","1",["original",1,"Agent","lead","staff","research"]),
+                    ("members","1",["middle",1,"Agent","lead","staff","research"]),
                     ("chat_log",1,None),("control",None,None),("control","staffing",None),
                     ("peer_entries",3,"checked"),("grants",6,None),
                     ("arrival_appearance",7,None),("arrival_appearance",9,None),

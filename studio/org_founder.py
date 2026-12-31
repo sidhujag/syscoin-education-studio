@@ -261,7 +261,6 @@ def successor_place(db, now, application):
     db.execute("""UPDATE org_members SET active=0, retired_at=%s,reason='Coordinator succession.'
         WHERE id=%s AND active=1""",(now,actor))
     db.execute(roster._INSERT,(successor,None,"studio","coordinator",alias,candidate["role"],candidate["region"],"","",now))
-    db.execute("INSERT INTO org_minds(id) VALUES(%s)",(successor,))
     org_portraits.successor(db,successor,actor)
     db.execute("UPDATE org_members SET parent_id=%s WHERE parent_id=%s AND active=1",(successor,actor))
     if any(roster._lineage(db,r[0])[-1]["id"]!=successor for r in db.execute("SELECT id FROM org_members WHERE active=1")):

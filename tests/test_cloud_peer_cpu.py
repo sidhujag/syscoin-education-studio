@@ -323,7 +323,7 @@ class Dispatch(TestCase):
     def test_signed_supervisor_pressure_notice_survives_reopen_without_a_wake(self):
         self.submit(managers=True)
         with store.database(self.path) as db:
-            prior=db.execute("SELECT id,xmin::text FROM org_minds ORDER BY id").fetchall()
+            prior=db.execute("SELECT id,xmin::text FROM org_members ORDER BY id").fetchall()
         self.metrics.update(load100=500,ram_available_mib=500,disk_free_mib=100)
         servers.refresh(self.service)
         self.now+=24
@@ -335,7 +335,7 @@ class Dispatch(TestCase):
         self.assertEqual(self.manager_alert(),expected)
         self.assertEqual(self.manager_alert(),expected)
         with store.database(self.path) as db:
-            self.assertEqual(db.execute("SELECT id,xmin::text FROM org_minds ORDER BY id").fetchall(),prior)
+            self.assertEqual(db.execute("SELECT id,xmin::text FROM org_members ORDER BY id").fetchall(),prior)
             self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE kind='infrastructure'").fetchone())
         self.assertEqual(self.engine.connect.call_count,2)
         self.now+=90

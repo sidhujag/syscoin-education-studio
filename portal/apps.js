@@ -362,7 +362,7 @@ function resultBody(result,choose,restoreDetails=false){
         }
         table.append(head,body);
         const scroll=div("table",table),tip=node("small","ap-table-hint","Scroll sideways to see more columns.");
-        scroll.tabIndex=0;scroll.role="region";
+        scroll.tabIndex=0;scroll.role="region";scroll.ariaLabel=table.ariaLabel+" scroll area";
         tip.id="table-hint-"+id();tip.hidden=true;
         const wrap=div("table-wrap",scroll,tip);
         // Column count is not a measure of overflow. The panel can resize,

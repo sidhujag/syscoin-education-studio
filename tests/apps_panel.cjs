@@ -3516,3 +3516,46 @@ test("Installed App exact operation title tail "+width+" "+scale+"x "+dir,async 
  assert.ok(observed[2].positive&&observed[2].hit,"short title readable");
  assert.ok(observed.every(x=>x.positive&&x.hit),"every operation's exact title tail remains readable in the existing scroller");
 });
+
+for(const [width,dir] of [[320,"rtl"],[1180,"ltr"]])test("Inline passive snapshots · exact visible message identity "+width+" "+dir,async t=>{
+ const p=await mount(t,width,844,{guest:width===320});
+ await p.evaluate(dir=>{
+   document.documentElement.dir=dir;
+   const cards=[89,90].map(event=>({event,app:"build",revision:"r1",name:"Updates",provider:"Workshop",author:"Ari",
+     mode:"snapshot",summary:"Same fictional snapshot.",destination:fx.ctx.destination,audience:"Release · 6 members",
+     stamp:"s"+event,updated:1800000000,data:{observation:"Same fictional saved evidence."}}));
+   fx.shared=cards;
+   for(const card of cards){
+     const slot=document.createElement("div");document.querySelector("#chat").append(slot);fx.panel.card(slot,structuredClone(card));
+   }
+   fx.hook=d=>d.action==="shared"?{items:cards.filter(c=>d.events.includes(c.event)),next:null}:undefined;
+ },dir);
+ const chat=p.locator("#chat"),host=p.locator(".ap-panel"),source="Workshop · build",observed=[];
+ for(const event of [89,90]){
+   const slot=chat.locator('[data-app-event="'+event+'"]'),group=slot.getByRole("group"),open=group.getByRole("button",{name:"Open",exact:true});
+   await open.waitFor();const marker=group.locator("bdi").filter({hasText:new RegExp("^Message #"+event+"$")});
+   let geometry=null;
+   if(await marker.count()===1){
+     await marker.scrollIntoViewIfNeeded();geometry=await marker.evaluate(async e=>{
+       const {elementPlacement}=await import("/ui.js"),{clip}=elementPlacement(e),n=e.firstChild;
+       const items=[...n.data.matchAll(/\S/gu)].map(m=>{const range=new Range();range.setStart(n,m.index);range.setEnd(n,m.index+m[0].length);const r=range.getBoundingClientRect();return r.width>0&&r.height>0&&r.left>=clip.left-.5&&r.right<=clip.right+.5&&r.top>=clip.top-.5&&r.bottom<=clip.bottom+.5&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
+       return {text:e.textContent,dir:e.dir,items};
+     });
+   }
+   const groupName=await group.getAttribute("aria-label"),ax=(await group.ariaSnapshot()).split("\n")[0],description=await open.getAttribute("aria-description");
+   const rendered=await group.innerText();
+   observed.push({event,groupName,ax,description,geometry,rendered});
+   await open.focus();await p.keyboard.press("Enter");
+   const detail=host.locator('[data-app-event="'+event+'"]');await detail.waitFor();await detail.getByText("Same fictional saved evidence.",{exact:true}).waitFor();
+   assert.ok(await host.getByText("Message #"+event,{exact:true}).isVisible(), "Existing opened detail identifies this exact message");
+   await byName(p,"Close Apps").press("Enter");await host.waitFor({state:"hidden"});
+   assert.ok(await open.isVisible());
+ }
+ console.log("INLINE_SNAPSHOT_EXACT_IDENTITY",JSON.stringify({width,dir,observed}));
+ const reads=await calls(p,"shared");assert.deepEqual(reads.map(r=>r.events),[[89],[90]]);
+ const actions=await p.evaluate(()=>fx.calls.map(d=>d.action));
+ assert.ok(actions.every(action=>["shared","catalog"].includes(action)),JSON.stringify(actions));
+ assert.deepEqual(await p.evaluate(()=>[fx.writes.size,fx.shared.length]),[0,2]);
+ assert.ok(observed.every(r=>r.groupName==="Updates · "+source+" · Shared by Ari · Release · 6 members · Message #"+r.event&&r.ax.includes(r.groupName)&&r.description===source+" · Message #"+r.event&&r.geometry?.dir==="ltr"&&r.geometry.items.length>0&&r.geometry.items.every(Boolean)),JSON.stringify(observed));
+ assert.notEqual(observed[0].rendered,observed[1].rendered);
+});

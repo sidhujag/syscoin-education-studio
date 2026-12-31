@@ -3779,7 +3779,7 @@ export function createApps(host){
     slot.dataset.appFull=String(full);
     if(c.mode==="interactive")return interactiveCard(slot,c,full,entry,view);
     const livePoll=c.mode==="live",blank=c.mode==="form";
-    const source=appSource(c),reference=livePoll?sharedEventReference(c):"";
+    const source=appSource(c),reference=livePoll||c.mode==="snapshot"?sharedEventReference(c):"";
     const header=div("card-head",logo(c.name),div("copy",node("strong","",c.name),node("small","",source)),
       node("span",livePoll?"ap-live":"ap-snapshot",livePoll?"Live poll":blank?"Form":"Snapshot"));
     const box=div("card",header,full&&!blank?resultBody(c):node("p","ap-summary",c.summary));

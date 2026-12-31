@@ -80,62 +80,59 @@ class Apps(TestCase):
         self.assertFalse(any(a["id"]=="studio.mail" for a in worker.catalog()["items"]))
         self.assertEqual(worker.receipt(meet, key)["state"], "succeeded")
 
-    def test_meet_picker_preserves_durable_owner_leave_receipt(self):
-        from studio import org_attendance
-        f = self.f
-        self.claim()
-        now = int(time.time())
-        visit = meet_fixtures.event("coordinator", now)
-        with f.workspace.org_database(write=True) as db:
-            org_attendance.sync(db, {visit.actor: visit}, now)
-        app = next(a for a in self.owner(action="catalog")["items"] if a["id"] == "studio.meet")
-        target = dict(app=app["id"], revision=app["revision"])
-        describe = app_native.Tool.describe
-
-        def prior(tool):
-            return describe(replace(tool, inputs={
-                name: {k: v for k, v in field.items() if k != "x-studio-picker"}
-                for name, field in tool.inputs.items()
-            }))
-
-        with patch.object(app_native.Tool, "describe", prior):
-            tools = {t["name"]: t for t in self.owner(action="tools", **target)["items"]}
-            row = self.owner(action="call", **target, tool="attendance", version=tools["attendance"]["version"],
-                             arguments={}, request_id=agent_apps.request_id())["item"]
-            leave, = row["actions"]
-            key = agent_apps.request_id()
-            call = dict(action="call", **target, tool="attend", version=leave["tool"]["version"],
-                        arguments=leave["arguments"], request_id=key)
-            self.assertEqual(self.owner(**call)["item"]["data"]["meet"]["state"], "staying out")
-            receipt = self.owner(action="receipt", **target, request_id=key)["item"]
-            self.assertEqual(receipt["state"], "succeeded")
-        # Cold application/pool uses the annotated current schema.
-        f.open_service()
-        revision = f.workspace.revision()
-        self.assertEqual(self.owner(action="receipt", **target, request_id=key)["item"], receipt)
-        with patch.object(org_attendance, "request", side_effect=AssertionError("Duplicate dispatch")):
-            self.assertEqual(self.owner(**call)["item"], receipt)
-        self.assertEqual(f.workspace.revision(), revision)
-
-    def test_native_app_original_session_survives_until_local_commit_and_private_result(self):
+    def test_meet_picker_preserves_durable_owner_read_receipt(self):
         from studio import org_attendance
         f=self.f
         self.claim()
         now=int(time.time())
         visit=meet_fixtures.event("coordinator",now)
         with f.workspace.org_database(write=True) as db:
-            org_attendance.sync(db,{visit.actor:visit},now)
+            self.assertFalse(org_attendance.sync(db,{visit.actor:visit},now))
         app=next(a for a in self.owner(action="catalog")["items"] if a["id"]=="studio.meet")
         target=dict(app=app["id"],revision=app["revision"])
+        describe=app_native.Tool.describe
+
+        def prior(tool):
+            return describe(replace(tool,inputs={
+                name:{k:v for k,v in field.items() if k!="x-studio-picker"}
+                for name,field in tool.inputs.items()}))
+
+        with patch.object(app_native.Tool,"describe",prior):
+            tools={t["name"]:t for t in self.owner(action="tools",**target)["items"]}
+            self.assertNotIn("attend",tools)
+            key=agent_apps.request_id()
+            call=dict(action="call",**target,tool="attendance",version=tools["attendance"]["version"],
+                      arguments={"member":"coordinator"},request_id=key)
+            initial=self.owner(**call)["item"]
+            self.assertNotIn("actions",initial)
+            self.assertEqual(initial["data"]["items"][0]["state"],"offered")
+            receipt=self.owner(action="receipt",**target,request_id=key)["item"]
+            self.assertEqual(receipt["state"],"succeeded")
+        f.open_service()
+        revision=f.workspace.revision()
+        self.assertEqual(self.owner(action="receipt",**target,request_id=key)["item"],receipt)
+        self.assertEqual(self.owner(**call)["item"],receipt)
+        self.assertEqual(f.workspace.revision(),revision)
+
+    def test_native_app_original_session_survives_until_local_commit_and_private_result(self):
+        # Meet is now read-only for Studio's owner. Use the real native
+        # shared-resource hold action to preserve the generic transaction
+        # and session-freshness regression, without reviving owner attendance.
+        from studio import agent_resources
+        f=self.f
+        self.claim()
+        client=agent_resources.Client(self.agent,f.send)
+        grant=client.catalog()["resources"]["knowledge"]
+        use=client.knowledge(grant=grant,purpose="Check shared references",query="Build")["use"]
+        batch=f.api()["batch"]
+        app=next(a for a in self.owner(action="catalog")["items"] if a["id"]=="studio.resources")
+        target=dict(app=app["id"],revision=app["revision"])
         tools={t["name"]:t["version"] for t in self.owner(action="tools",**target)["items"]}
-        def request(name, **args):
+        def request(name,**args):
             return dict(action="call",**target,request_id=agent_apps.request_id(),tool=name,
                         version=tools[name],arguments=args)
-        read=request("attendance",member="coordinator")
-        initial=self.owner(**read)["item"]
-        leave,=initial["actions"]
-        self.assertEqual(leave["arguments"]["intent"],"leave")
-        stop=request("attend",**leave["arguments"])
+        initial=self.owner(**request("inspect",batch=batch,id=use))["item"]
+        stop=request("restrict",batch=batch,id=use,reason="Review exact reference.")
         view=app_native.Offered.private_view
         token=f.portal.cookies[cloud.SESSION]
         def logout_after_view(*args,**kwargs):
@@ -143,27 +140,32 @@ class Apps(TestCase):
             with ThreadPoolExecutor(1) as worker:
                 worker.submit(f.service.identity.logout,token).result(timeout=5)
             return result
-        # Private data and an in-transaction write each require the original
-        # authorized session until projection and commit complete.
         self.assertIn("data",initial)
-        read=request("attendance",member="coordinator")
+        read=request("inspect",batch=batch,id=use)
         with patch.object(app_native.Offered,"private_view",logout_after_view):
-            denied=self.owner(403,**read)
-        self.assertNotIn("coordinator",str(denied))
+            denied=self.owner(428,**read)  # This exact sensitive resource read requires fresh confirmation.
+        self.assertNotIn("Check shared references",str(denied))
         self.assertIsNone(f.service.identity.validate(token))
         f.login()
         token=f.portal.cookies[cloud.SESSION]
         with patch.object(app_native.Offered,"private_view",logout_after_view):
-            self.owner(403,**stop)
+            self.owner(428,**stop)
         self.assertIsNone(f.service.identity.validate(token))
         f.login()
         ref=dict(**target,request_id=stop["request_id"])
         self.assertEqual(self.owner(action="receipt",**ref)["item"]["state"],"not_recorded")
-        self.assertEqual(self.owner(**request("attendance",member="coordinator"))["item"]["data"],initial["data"])
-        self.assertEqual(self.owner(**stop)["item"]["data"]["meet"]["state"],"staying out")
+        self.assertEqual(self.owner(**request("inspect",batch=batch,id=use))["item"]["data"],initial["data"])
+        self.assertEqual(client.catalog()["resources"]["knowledge"],grant)
+        with f.workspace.org_database() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_rulings").fetchone()[0],0)
+        result=self.owner(**stop)["item"]
+        self.assertEqual((result["data"]["action"],result["data"]["event"]),("restrict",use))
+        self.assertNotIn("knowledge",client.catalog()["resources"])
         receipt=self.owner(action="receipt",**ref)["item"]
         self.assertEqual(receipt["state"],"succeeded")
         self.assertEqual(self.owner(**stop)["item"],receipt)
+        with f.workspace.org_database() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_rulings").fetchone()[0],1)
 
     @skipUnless(find_spec("mcp") and find_spec("httpx2"), "Install the hosted MCP dependencies")
     def test_external_lost_reply_and_disable_across_pools(self):

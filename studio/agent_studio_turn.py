@@ -17,7 +17,8 @@ from .agent_store import digest, encode
 
 ACTIONS = ("apps", "channels", "changes", "services")
 NATIVE_READS = ("catalog", "tools", "describe", "call")
-ATTENTION_READS = (*NATIVE_READS, "card")
+OWN_MEET = ("meet_attendance", "meet_visit")
+ATTENTION_READS = (*NATIVE_READS, "card", "meet_visit")
 PREFERENCE_MODES = ("normal", "muted", "blocked")
 _MAX_RESULT = 24000
 _METADATA = {"catalog", "tools", "describe", "channels", "invitations", "channel", "contacts", "card",
@@ -42,6 +43,23 @@ def scope(db):
 
 def _scope_matches(db, config):
     return config.get("studio_scope") is not None and scope(db)==config["studio_scope"]
+
+
+def own_meet(db, *, read=False):
+    """Own attendance or current visit; signed Studio checks actual authority."""
+    if not (placed:=scope(db)):
+        return None
+    from . import client_live
+    app=_pin(client_live.meet_app_profile())
+    tool=client_live.meet_visit_profile() if read else client_live.meet_attendance_profile()
+    return dict(studio="meet_visit" if read else "meet_attendance",placement=placed,app=app,tool=tool,
+                **({"arguments":{}} if read else {}))
+
+
+def _plan_scope(db,config,plan):
+    if plan["studio"] in OWN_MEET:
+        return plan["placement"] if scope(db)==plan["placement"] else None
+    return config.get("studio_scope") if _scope_matches(db,config) else None
 
 
 def _typed(row):
@@ -152,10 +170,13 @@ def attention_cards(page):
 
 
 def menu(db,row,config,records,*,local_page=None):
-    if not _scope_matches(db,config):
-        return {}
-    caps=capabilities(config)
     methods={}
+    if plan:=own_meet(db):
+        methods["studio:meet"]=plan
+        methods["studio:visit"]=own_meet(db,read=True)
+    if not _scope_matches(db,config):
+        return methods
+    caps=capabilities(config)
     if config.get("local_attention"):
         if "channels" in caps and config.get("attention_pin"):
             used={digest(r["plan"]) for r in records}
@@ -364,7 +385,7 @@ def attention_preference(page,contacts):
 
 
 def selection_schema(plan):
-    if plan.get("studio")=="call" and "arguments" not in plan:
+    if plan.get("studio") in ("call","meet_attendance") and "arguments" not in plan:
         return plan["tool"]["inputSchema"]
     if plan.get("studio")=="contacts" and plan.get("search") is True:
         return dict(type="object",properties=dict(query=dict(type="string",maxLength=200)),
@@ -381,7 +402,7 @@ def select(plan,choice):
         if choice is not None:
             raise ValueError("Choose a supported signed Studio selection.")
         return plan
-    if plan.get("studio")=="call":
+    if plan.get("studio") in ("call","meet_attendance"):
         from . import agent_app_tools
         return dict(plan,arguments=agent_app_tools.arguments(encode(choice),selection_schema(plan)))
     if plan.get("studio")=="contacts" and plan.get("search") is True:
@@ -403,11 +424,13 @@ def describe(plan):
     if kind=="contacts" and plan.get("search") is True:
         return dict(name="search_contacts",purpose="Search current permitted colleagues by directory name, role, sector or ID. Use only plain non-private labels, not private notes or credentials.",
                     contract=selection_schema(plan))
-    if kind=="call":
+    if kind=="meet_visit":
+        return dict(name=plan["tool"]["name"],purpose=plan["tool"]["description"],app=plan["app"]["id"],effect="read")
+    if kind in ("call","meet_attendance"):
         tool=plan["tool"]
         return dict(name=tool["name"],kind="studio_capability",app=plan["app"]["id"],
                     purpose=tool["description"],contract=tool["inputSchema"],
-                    input_fields=list(plan.get("arguments",tool["inputSchema"].get("properties",{}))),effect=tool["effect"],
+                    input_fields=sorted(plan.get("arguments",tool["inputSchema"].get("properties",{}))),effect=tool["effect"],
                     **({"selection":"arguments"} if "arguments" not in plan else {}))
     if selection_schema(plan):
         return dict(name="preference",purpose="Choose your own direct-message delivery preference for one listed colleague.",
@@ -420,7 +443,7 @@ def describe(plan):
                     purpose="Read the next native operation page." if "cursor" in plan else "Inspect available native operation contracts.")
     if kind=="service_preview":
         return dict(name="preview_service",service=plan["label"],operation=plan["request"]["method"],
-                    input_fields=list(plan["request"]["arguments"]),max_micros=plan["max_micros"],
+                    input_fields=sorted(plan["request"]["arguments"]),max_micros=plan["max_micros"],
                     purpose="Read the exact price and plan for the locally approved service inputs. No reservation.")
     if kind=="service_call":
         return dict(name="call_service",service=plan["label"],operation=plan["preview"]["request"]["method"],
@@ -462,7 +485,8 @@ def defer_check(db,goal,step,*,metadata=False):
     try:
         if metadata and json.loads(row["plan"])["studio"] not in _METADATA:
             return 0
-        count=json.loads(row["value"])[key] if row["value"] else 0
+        saved=json.loads(row["value"]) if row["value"] else {}
+        count=saved[key] if row["value"] else 0
     except (KeyError,TypeError,ValueError):
         return 0
     if type(count) is not int or not 0<=count<limit:
@@ -470,7 +494,7 @@ def defer_check(db,goal,step,*,metadata=False):
     count+=1
     if not db.execute("""UPDATE agent_studio_turn SET value=? WHERE goal=? AND step=?
                         AND state=? AND value=?""",
-                      (encode({key:count}),goal,step,state,row["value"])).rowcount:
+                      (encode(dict(saved,**{key:count})),goal,step,state,row["value"])).rowcount:
         return 0
     return 30*(2**(count-int(metadata))) if count<limit else 0
 
@@ -482,8 +506,8 @@ def _record(saved):
 
 def expected(db,goal,step,config):
     saved=load(db,goal,step)
-    if (not saved or saved["state"]!="completed" or not _scope_matches(db,config)
-            or json.loads(saved["scope"])!=config["studio_scope"]):
+    if (not saved or saved["state"]!="completed"
+            or json.loads(saved["scope"])!=_plan_scope(db,config,json.loads(saved["plan"]))):
         raise ValueError("Check the original signed Studio receipt.")
     record=_record(saved)
     proof=dict(studio=step,stamp=digest(record))
@@ -543,7 +567,7 @@ def _compact(plan,result):
                            for t in result["items"] if t.get("native")],next=result.get("next"))
     elif kind=="describe":
         result={k:result[k] for k in ("name","title","description","version","inputSchema","effect","fresh","protocol","source_check") if k in result}
-    elif kind=="call":
+    elif kind in ("call",*OWN_MEET):
         result={k:result[k] for k in ("app","revision","tool","version","request_id","state","summary","data","timestamps","source_stamp") if k in result}
     elif kind=="services":
         result={k:result[k] for k in ("grant","services","after")}
@@ -687,6 +711,45 @@ def native_read(apps,plan,operation,*,attempted=False,dispatch=lambda:None):
     return result
 
 
+def native_meet(apps,plan,operation,*,attempted=False,dispatch=lambda value:None,pinned=None):
+    """One exact own-Meet invocation; Studio owns consent and the current visit."""
+    app,expected=plan["app"],plan["tool"]
+    read=plan["studio"]=="meet_visit"
+    contract=("name","effect","fresh","protocol","inputSchema")
+    if attempted:
+        tool=(pinned or {}).get("tool")
+        if not isinstance(tool,dict) or any(tool.get(k)!=expected.get(k) for k in contract):
+            raise ValueError("Review the original own-Meet contract.")
+        result=apps.receipt(app,operation)
+    else:
+        choices=[item for item in apps.tools(app,query=expected["name"])["items"]
+                 if item["name"]==expected["name"]]
+        if len(choices)!=1:
+            raise ValueError("The own Meet operation is not currently available.")
+        tool=apps.describe(app,choices[0],source_check=read)
+        if any(tool.get(k)!=expected.get(k) for k in contract):
+            raise ValueError("The current own Meet operation changed.")
+        # The signed descriptor includes the exact consent-bound version.
+        # Store it in the existing original operation row before dispatch.
+        dispatch(dict(tool=tool,receipt_checks=0))
+        result=apps.call(app,tool,plan["arguments"],request_id=operation,source_check=read)
+    if (result.get("app"),result.get("revision"),result.get("tool"),result.get("version"),result.get("request_id"))!=(
+            app["id"],app["revision"],tool["name"],tool["version"],operation) or result.get("state")!="succeeded":
+        raise ValueError("Review the original own-Meet receipt.")
+    if read:
+        if "data" not in result:
+            return dict(result,state="confirmed_status_only",summary="Original visit read confirmed; its result was not recovered.")
+        data=result["data"]
+        if (not isinstance(data,dict) or "meet" not in data or
+                not isinstance(result.get("source_stamp"),str) or
+                data["meet"] is not None and not isinstance(data["meet"],dict)):
+            raise ValueError("The original current visit result is invalid.")
+        return result
+    if "data" in result and (not isinstance(result["data"],dict) or result["data"].get("accepted") is not True):
+        raise ValueError("The original attendance was not accepted.")
+    return result
+
+
 def read_current(read,current):
     """Bound exact readback on a concurrent signed sequence, never a new effect."""
     from time import monotonic,sleep
@@ -742,7 +805,8 @@ class NativeReader:
             records=[r for r in self.records if r is offering or r["kind"] not in _METADATA
                      or self._delivery.get(r["call_id"])]
             plans=menu(db,None,self.config,records).values()
-            return {("catalog" if p["studio"]=="catalog" and not records else digest(p)):p for p in plans}
+            return {("catalog" if p["studio"]=="catalog" and not records else digest(p)):p
+                    for p in plans if p["studio"] in NATIVE_READS}
 
     def choose(self,choice,call_id,selection=None):
         from . import agent_apps
@@ -857,27 +921,28 @@ def execute(agent,goal,step,plan,config,route,*,current):
     agent_store._check(plan)
     operation="st-"+step
     with agent.store(write=True) as db:
-        if not current(db) or not _scope_matches(db,config):
+        placed=_plan_scope(db,config,plan)
+        if not current(db) or not placed:
             raise ValueError("The original Studio action approval changed.")
         _install(db)
         row=load(db,goal,step)
-        if row and (json.loads(row["plan"])!=plan or json.loads(row["scope"])!=config["studio_scope"] or row["route"]!=route):
+        if row and (json.loads(row["plan"])!=plan or json.loads(row["scope"])!=placed or row["route"]!=route):
             raise ValueError("Review the original Studio action.")
         if row and row["state"]=="completed":
             return expected(db,goal,step,config)[:2]
         if not row:
             db.execute("INSERT INTO agent_studio_turn VALUES(?,?,?,?,?,'prepared','')",
-                       (goal,step,encode(plan),encode(config["studio_scope"]),route))
+                       (goal,step,encode(plan),encode(placed),route))
     attempted=bool(row and row["state"]=="unknown")
-    def dispatch():
+    def dispatch(pin=None):
         with agent.store(write=True) as db:
-            if (not current(db) or not db.execute("""UPDATE agent_studio_turn SET state='unknown'
-                    WHERE goal=? AND step=? AND state='prepared' AND plan=?""",
-                    (goal,step,encode(plan))).rowcount):
+            if (not current(db) or not db.execute("""UPDATE agent_studio_turn SET state='unknown',
+                    value=COALESCE(?,value) WHERE goal=? AND step=? AND state='prepared' AND plan=?""",
+                    (encode(pin) if pin is not None else None,goal,step,encode(plan))).rowcount):
                 raise ValueError("The original operation may already have dispatched.")
     wire=transport(agent)
     kind=plan["studio"]
-    apps=agent_apps.Client(agent,wire,before_dispatch=current) if kind in NATIVE_READS else None
+    apps=agent_apps.Client(agent,wire,before_dispatch=current) if kind in (*NATIVE_READS,*OWN_MEET) else None
     resources=None
     if kind in ("services","service_preview","service_call"):
         from . import agent_resources
@@ -887,7 +952,11 @@ def execute(agent,goal,step,plan,config,route,*,current):
     # provider execution. An interrupted action only reads the original
     # receipt. A native status-only receipt is not a recovered data page.
     if apps:
-        result=native_read(apps,plan,operation,attempted=attempted,dispatch=dispatch)
+        if kind in OWN_MEET:
+            result=native_meet(apps,plan,operation,attempted=attempted,dispatch=dispatch,
+                                     pinned=json.loads(row["value"]) if attempted and row["value"] else None)
+        else:
+            result=native_read(apps,plan,operation,attempted=attempted,dispatch=dispatch)
     elif kind=="services":
         result=resources.services(grant=plan.get("grant"),after=plan.get("after",""))
     elif kind=="service_preview":

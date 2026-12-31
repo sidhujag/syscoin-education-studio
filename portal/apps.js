@@ -25,6 +25,13 @@ const heading=text=>node("h3","ap-title",text);
 // Names and providers need not be unique. Keep the installation visible
 // from selection through review, even when it is the sole search hit.
 export const appSource=a=>line(a.provider,!a.native&&(a.app||a.id));
+// The search API counts Unicode code points. Native maxlength clips UTF-16
+// units and can silently send a different query. Local filters send nothing.
+export function appQueryError(query){
+  let size=0;
+  for(const _ of query||"")if(++size>160)return "Use up to 160 characters.";
+  return "";
+}
 const appPreference=a=>a.enabled===true?"Enabled for you":a.enabled===false?"Off for you":"Enabled state unknown";
 const exact=value=>JSON.isRawJSON?.(value);
 const display=value=>exact(value)?value.rawJSON:typeof value==="boolean"?(value?"Yes":"No"):String(value);
@@ -711,11 +718,22 @@ export function createApps(host){
   // A fixed footer must leave room for the whole focused control, including
   // a wrapped disclosure. Measure from the panel so moving the actions into
   // the form cannot itself create enough apparent room to pin them again.
-  let footerFrame;
+  let footerFrame,footerFocus;
+  const footerMotion=watchReaderScroll({events:body,focused:()=>bar.parentElement===frame&&
+    bar.contains(document.activeElement)?document.activeElement:null,position:()=>body.scrollTop,
+    limit:()=>Math.max(0,body.scrollHeight-body.clientHeight)});
+  const footerLayout=()=>[innerWidth,innerHeight,frame.clientWidth,frame.clientHeight,top.offsetHeight,tabs.offsetHeight,bar.clientHeight,bar.scrollHeight].join("/");
+  function rememberFooterFocus(){
+    if(movingFocus)return;
+    const target=document.activeElement,layout=footerLayout();
+    if(bar.parentElement!==frame||!bar.contains(target)){footerFocus=null;return;}
+    if(footerFocus?.target===target&&footerFocus.layout!==layout)return;
+    footerFocus={target,layout,full:!!elementPlacement(target)?.full};
+  }
   function placeFormActions(){
     const box=main.querySelector(".ap-settings");
     const reading=main.querySelector(":scope>.ap-reading");
-    if((!box&&!reading)||!frame.clientHeight||bar.contains(document.activeElement))return;
+    if((!box&&!reading)||!frame.clientHeight)return;
     // A reading view that needed a single scrollport keeps its actions in
     // reading order until navigation, including after a pending status changes.
     if(reading&&!box&&bar.parentElement===body)return;
@@ -730,9 +748,35 @@ export function createApps(host){
     const footerClips=reading&&Array.from(bar.querySelectorAll("button")).some(el=>
       Math.ceil(el.getBoundingClientRect().height)>bar.clientHeight);
     const pane=box?.open||footerClips||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
+    const active=document.activeElement,focused=bar.contains(active);
+    // Do not reparent controls on a normal press or while reading the
+    // footer. A previously fully visible keyboard action that is clipped
+    // by the new form layout can move into the same reader without
+    // changing its action, draft, or focus.
+    const relocate=focused&&box&&pane===body&&bar.parentElement===frame&&
+      active.matches("button:focus-visible:not(:active)")&&footerFocus?.target===active&&footerFocus.full&&
+      footerFocus.layout!==footerLayout()&&!footerMotion.focused()&&
+      (!elementPlacement(active)?.full||active.scrollHeight>active.clientHeight+1);
+    if(focused&&!relocate)return;
     if(bar.parentElement!==pane){
-      pane.append(bar);
-      settingsReader?.resize();
+      if(relocate){
+        movingFocus=active;
+        try{
+          if(pane.moveBefore)pane.moveBefore(bar,null);
+          else{
+            pane.append(bar);
+            if(active.isConnected&&document.activeElement===document.body)active.focus({preventScroll:true});
+          }
+        }finally{movingFocus=null;}
+        footerFocus=null;
+        if(document.activeElement===active){
+          // A tall label can exceed even the reading aperture: reveal
+          // its beginning, leaving the rest to native reader scrolling.
+          if(!elementPlacement(active)?.full)revealInPane(active,body);
+          followControl(active,body,true);
+        }
+      }else pane.append(bar);
+      controlReader?.resize();
     }
   }
   function scheduleFormLayout(){
@@ -833,12 +877,27 @@ export function createApps(host){
     }finally{movingFocus=before;directoryLayout=directorySizeKey();sampleDirectoryReader();}
   }
   const formOpen=new MutationObserver(placeFormActions);
-  // Reparenting a button during a key press would discard its focus.
-  bar.addEventListener("focusout",scheduleFormLayout);
-  let settingsReader,movingFocus=null,restoredOffscreen=null;
-  // A focused save notice can grow without resizing the panel. Reuse the
-  // same reader so a deliberate scroll away still takes precedence.
-  const noticeSize=new ResizeObserver(()=>settingsReader?.resize());
+  // Preserve the current reader sample across layout changes, not a
+  // stale focus from an earlier footer.
+  bar.addEventListener("focusin",()=>{
+    if(movingFocus)return;
+    footerFocus=null;footerMotion.reset();rememberFooterFocus();
+    const target=document.activeElement;
+    requestAnimationFrame(()=>{if(document.activeElement===target)rememberFooterFocus();});
+  });
+  bar.addEventListener("scroll",rememberFooterFocus,{passive:true});
+  bar.addEventListener("focusout",()=>{
+    if(movingFocus)return;
+    footerFocus=null;scheduleFormLayout();
+  });
+  // Moving a pressed button cancels native Space activation in WebKit.
+  // Let the browser finish the press before measuring the footer again.
+  bar.addEventListener("keyup",e=>{if(e.key===" ")scheduleFormLayout();});
+  bar.addEventListener("pointerup",scheduleFormLayout);
+  let controlReader,movingFocus=null,restoredOffscreen=null;
+  // Enlarging text can grow a notice or wrap a row inside a fixed-height
+  // footer. Keep following the same control until the reader scrolls away.
+  const controlSize=new ResizeObserver(()=>controlReader?.resize());
   // Chromium implicitly tabs to a plain scrolling reader; WebKit does not.
   // Offer that stop only while an exact reference has scrollable text.
   const referenceSize=new ResizeObserver(fitReferenceReader);
@@ -850,16 +909,23 @@ export function createApps(host){
     else body.removeAttribute("tabindex");
   }
 
-  function stopSettingsReader(){
-    noticeSize.disconnect();
-    settingsReader?.close();settingsReader=null;
+  function stopControlReader(){
+    controlSize.disconnect();
+    controlReader?.close();controlReader=null;
+  }
+  function followControl(target,port,revealOrigin){
+    stopControlReader();
+    controlReader=ownedReader(target,{port,revealOrigin,current:()=>port.contains(target)});
+    controlReader?.follow();
+    if(port===bar)controlSize.observe(target.parentElement);
+    else if(target.matches(".ap-setting-status"))controlSize.observe(target);
   }
   // A failed access check can replace an open form without navigating.
   // End its observers and pending frame whenever its content is retired.
   function replaceContent(...children){
     directorySearchReader?.reader.close();directorySearchReader=null;
     directoryPendingReader?.close();directoryPendingReader=null;
-    stopSettingsReader();
+    stopControlReader();
     referenceSize.disconnect();
     body.removeAttribute("tabindex");body.removeAttribute("role");body.removeAttribute("aria-label");
     formSizes.disconnect();
@@ -868,9 +934,15 @@ export function createApps(host){
     footerFrame=undefined;
     main.replaceChildren(...children);
   }
-  body.addEventListener("focusout",({target})=>{
+  frame.addEventListener("focusout",({target})=>{
     if(target===body&&movingFocus!==body&&body.getAttribute("tabindex")==="-1")body.removeAttribute("tabindex");
-    if(!movingFocus)stopSettingsReader();
+    if(!movingFocus)stopControlReader();
+  });
+  bar.addEventListener("focusin",({target})=>{
+    // Inline form actions already move with the body.
+    if(movingFocus||bar.parentElement!==frame||target===bar)return;
+    const parked=target===restoredOffscreen;
+    if(parked||target.matches(":focus-visible"))followControl(target,bar,!parked);
   });
   body.addEventListener("focusin",({target,relatedTarget})=>{
     // A form footer can shorten the entire pane, including controls
@@ -885,9 +957,7 @@ export function createApps(host){
     const returning=relatedTarget instanceof Node&&target.contains(relatedTarget);
     const revealOrigin=parked?false:reading?
       (bar.contains(relatedTarget)?true:undefined):returning?undefined:true;
-    settingsReader=ownedReader(target,{port:body,revealOrigin,current:()=>body.contains(target)});
-    settingsReader?.follow();
-    if(target.matches(".ap-setting-status"))noticeSize.observe(target);
+    followControl(target,body,revealOrigin);
   });
   const stack=[],drafts=new Map(),calls=new Map(),sends=new Map(),votes=new Map();
   const cards=new Map(),contactChecks=new WeakMap(),questions=new Map();
@@ -988,10 +1058,12 @@ export function createApps(host){
     // still owns focus. Keep the saved reader instead of saving the spinner.
     if(main.childElementCount===1&&waitingReaders.get(main.firstElementChild)?.reveal())return;
     v.scroll=body.scrollTop;
+    v.footerScroll=bar.parentElement===frame&&bar.contains(document.activeElement)?bar.scrollTop:null;
     if(directoryView(v)){v.tabScroll=tabs.querySelector(".ap-segments")?.scrollLeft||0;v.directoryTabHeight=directoryTabHeight();}
     v.jsonOpen=!!main.querySelector(".ap-json[open]");
     const focus=document.activeElement;
     v.focus=frame.contains(focus)?focus.dataset.returnKey:null;
+    v.destinationScroll=v.focus&&v.kind==="preview"&&focus.matches(".ap-destination")?focus.scrollTop:null;
     v.detailsOpen=!!v.focus&&focus.matches(".ap-info > summary")&&focus.parentElement.open;
     v.focusVisible=!!v.focus&&!!elementPlacement(focus)?.full;
     v.caret=v.focus&&focus.selectionStart!=null?[focus.selectionStart,focus.selectionEnd,focus.selectionDirection]:null;
@@ -1145,6 +1217,14 @@ export function createApps(host){
         // Pin and Follow can finish independently. Keep a live private
         // answer and an open confirmation in place only under the same grant.
         if(sameAccess&&main.childElementCount&&!(v.fromCard&&!app.enabled)){
+          // A transient lookup failure may still own the neutral overview
+          // notice. A successful current read makes that explanation stale,
+          // but does not reopen the app or restore any previous controls.
+          const recovered=v.kind==="app"&&main.querySelector('[data-app-lookup-failed="pending"]');
+          if(recovered){
+            recovered.dataset.appLookupFailed="recovered";
+            recovered.textContent="App lookup is available again. Browse apps to reopen it.";
+          }
           syncPreferences(app);
           if(v.kind==="app"||v.kind==="tool"||v.viewStamp)return;
         }
@@ -1170,6 +1250,8 @@ export function createApps(host){
         const request=app.native&&(submission||v.kind==="result");
         const notice=status(request&&!definite(e)?
           "Couldn’t check this request. Open My receipts in the app before trying it again.":message(e));
+        if(v.kind==="app"&&!v.fromCard&&!definite(e)&&
+           main.querySelector(".ap-list,[data-app-lookup-failed]"))notice.dataset.appLookupFailed="pending";
         if(submission?.refusal)notice.textContent=declined;
         if(submission?.pending)submission.resume=error=>{
           if(error&&live(token))notice.textContent=declined;
@@ -1202,7 +1284,14 @@ export function createApps(host){
   function manageControl(allowed){
     if(!host.owner||current()?.kind!=="directory"||!live(serial))return;
     const old=top.querySelector(".ap-manage");
-    if(!allowed)return old?.remove();
+    if(!allowed){
+      const owned=old===document.activeElement;
+      old?.remove();
+      // The accepted catalog has retired this exact current launcher.
+      // Do not let the removal abandon its native keyboard reader.
+      if(owned&&document.activeElement===document.body)top.querySelector(".ap-heading")?.focus({preventScroll:true});
+      return;
+    }
     if(old)return;
     const b=button("Manage",()=>push({kind:"managed",title:"Shared apps"}),"ap-link ap-manage");
     b.dataset.returnKey="manage";b.title="Manage shared apps";
@@ -1532,6 +1621,9 @@ export function createApps(host){
         if(followRefusal&&!elementPlacement(refusal)?.full)
           refusal.scrollIntoView({block:"nearest",behavior:"instant"});
         if(control&&document.activeElement===title){
+          // Focus starts a new reader. Restore its own pane first, and
+          // never carry a pinned offset into an inline form action.
+          if(v.footerScroll!=null&&bar.parentElement===frame&&bar.contains(control))bar.scrollTop=v.footerScroll;
           // A resized pane or reordered results can move a visible control
           // past its old offset. Keep a deliberately offscreen focus parked.
           if(v.focusVisible&&!control.matches(":disabled")&&!elementPlacement(control)?.full){
@@ -1542,6 +1634,7 @@ export function createApps(host){
           try{control.focus({preventScroll:true});}
           finally{restoredOffscreen=null;}
           if(v.caret&&control.selectionStart!=null)control.setSelectionRange(...v.caret);
+          if(document.activeElement===control&&v.destinationScroll!=null&&control.matches(".ap-destination"))control.scrollTop=v.destinationScroll;
         }
       }
     });
@@ -1580,7 +1673,7 @@ export function createApps(host){
     const out=div("list"),notice=status(),more=button("Show more",event=>retryRead(true,event),"ap-more");
     const search=node("form","ap-search"),input=node("input");
     input.type="search";input.placeholder=input.ariaLabel=name;input.value=v.query||"";
-    input.autocomplete="off";input.maxLength=160;input.dataset.returnKey="search";
+    input.autocomplete="off";input.dataset.returnKey="search";
     search.append(icon("search"),input);
     const filter=filters&&node("select");
     if(filter){
@@ -1673,8 +1766,9 @@ export function createApps(host){
         };
       };
       if(!append){out.replaceChildren();next=0;loaded=0;more.hidden=true;}
-      if(!local&&Array.from(v.query||"").length>160){
-        notice.textContent="Use up to 160 characters.";releasePark(park);
+      const error=!local&&appQueryError(v.query);
+      if(error){
+        notice.textContent=error;releasePark(park);
         if(directoryPendingReader===pending){pending?.close();directoryPendingReader=null;}
         if(number===seq&&editor&&directorySearchReader===editor){editor.reader.close();directorySearchReader=null;}return;
       }
@@ -1823,7 +1917,6 @@ export function createApps(host){
       filter.value=v.filter;
       filter.ariaLabel=discovery?"Filter results":"Filter apps";
       input.placeholder=input.ariaLabel=v.author?"Search published references":discovery?"Find in Studio":"Search apps";
-      if(discovery)input.removeAttribute("maxlength");else input.maxLength=160;
     }
     // Returning to discovery can skip the catalog read that grants Manage.
     if(host.owner&&discovery&&(v.query||findKinds[v.filter]))catalog().catch(()=>{});
@@ -1877,7 +1970,11 @@ export function createApps(host){
     }
     const ready=list(v,token,{name:"Find in Studio",filters,read,item,empty:v.author?"No published references found.":"No apps available here."});
     if(v.searchOnOpen&&live(token)){
-      delete v.searchOnOpen;main.querySelector(".ap-search input")?.focus({preventScroll:true});
+      delete v.searchOnOpen;
+      const input=main.querySelector(".ap-search input");
+      input?.focus({preventScroll:true});
+      if(input&&document.activeElement===input&&!elementPlacement(input)?.full)
+        revealInPane(input,body);
     }
     return ready;
   }
@@ -2739,7 +2836,7 @@ export function createApps(host){
     // for a frame while the operation description arrives.
     placeFormActions();
     // An already docked bar also takes space when it gains its actions.
-    settingsReader?.resize();
+    controlReader?.resize();
     const returned=current().returned;
     delete current().returned;
     const previous=calls.get(key)??(returned?.key===key&&returned);
@@ -3079,6 +3176,9 @@ export function createApps(host){
     const recipient=node("span","ap-destination","To "+view.audience);
     recipient.title=view.audience;
     recipient.tabIndex=0;recipient.setAttribute("role","region");recipient.setAttribute("aria-label","Reviewed destination");
+    // A reauthorized preview restores only the same reviewed destination,
+    // never a changed audience, result or confirmation stamp.
+    recipient.dataset.returnKey=JSON.stringify(["reviewed-destination",key,view.stamp,view.audience]);
     const confirmation=div("confirmation",recipient,send);
     if(v.blank)main.append(heading(view.title),help);
     else main.append(help,resultBody(item));
@@ -3843,7 +3943,7 @@ export function createApps(host){
     }
   }
   return {open,find,shared,catalog,card,updateQuestion,refresh,active:()=>!!current(),escape,close,clear,hasDraft,rememberResponses,needsResponseCheck,canReplace,canDiscard,
-    tracksSettings:field=>!!settingsReader&&body.contains(field)&&field===document.activeElement,
+    tracksSettings:field=>!!controlReader&&body.contains(field)&&field===document.activeElement,
     keepsDirectoryReader:field=>directoryView(current())&&field===directorySearch()&&
       directoryReader?.element===field&&!directoryReader.full,
     relocateFocus(focus,setup){
@@ -3852,12 +3952,12 @@ export function createApps(host){
       movingFocus=focus;
       try{
         if(receiptReader&&receiptReader.notice===focus)return receiptReader.reader.relocate(setup);
-        if(settingsReader&&body.contains(focus))return settingsReader.relocate(setup);
+        if(controlReader&&(body.contains(focus)||bar.contains(focus)))return controlReader.relocate(setup);
         return setup();
       }finally{
         movingFocus=null;
         if(focus===body&&body.getAttribute("role")==="region")fitReferenceReader();
-        if(document.activeElement!==focus)stopSettingsReader();
+        if(document.activeElement!==focus)stopControlReader();
       }
     },
     watchContacts(){

@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, channelLabel, showProgress, memberRole, channelDisambiguators, authoredDisplayName, memberDisplayName, setMemberName, memberMatcher, avatarInitials, avatarHue, rememberPosition, pathIcon, elementPlacement, searchResultFocus } from "./ui.js";
+import { $, node, text, channelLabel, showProgress, memberRole, channelDisambiguators, authoredDisplayName, memberDisplayName, setMemberName, memberMatcher, avatarInitials, avatarHue, rememberPosition, pathIcon, elementPlacement, searchResultFocus, trimUnicodeWhitespace } from "./ui.js";
 import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
@@ -13,6 +13,22 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
   let request,timer,loaded=0,limit=40,stack=[],page,signature="",counts=new Map(),failed=null;
   let hidden=false,showList=false,restore,expanded=false,attention;
   const sections=rail.querySelectorAll(".rail-label h3 button"),more=$("rail-expand"),retry=$("rail-retry");
+  const searchTooLong="Use up to 128 characters for chat search.";
+  const searchText=()=>trimUnicodeWhitespace(query.value);
+  // The server counts Unicode code points, not native input UTF-16 units.
+  function searchProblem(term=searchText()){
+    let count=0;
+    for(const _ of term)if(++count>128)return searchTooLong;
+    return "";
+  }
+  function searchState(problem){
+    query.setCustomValidity(problem);
+    if(problem){
+      query.setAttribute("aria-invalid","true");query.setAttribute("aria-errormessage","rail-search-error");
+    }else{
+      query.removeAttribute("aria-invalid");query.removeAttribute("aria-errormessage");
+    }
+  }
   const rowKeys=new WeakMap();
   function expand(button,open){
     $(button.getAttribute("aria-controls")).hidden=!open;
@@ -190,6 +206,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
         const status=node("p","rail-empty");
         if(empty==="loading")showProgress(status,"Loading…","Still loading channels…");
         else status.textContent=empty;
+        if(empty===searchTooLong){status.id="rail-search-error";status.setAttribute("role","status");}
         rowKeys.set(status,empty);target.replaceChildren(status);
       }
       return;
@@ -326,14 +343,14 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
   function draw(expander,firstNewRow){
     if(!visible())return;
     const people=roster(),order=new Set([...(page?.recent||[]),...people.keys()]);
-    const term=query.value.trim(),matches=memberMatcher(term);
-    const contacts=Array.from(order,id=>people.get(id)).filter(p=>p&&matches(p));
+    const term=searchText(),problem=searchProblem(term),matches=memberMatcher(term,{unicodeWhitespace:true});
+    const contacts=problem?[]:Array.from(order,id=>people.get(id)).filter(p=>p&&matches(p));
     const list=contacts.slice(0,limit);
     const labels=memberLabels(),detail=p=>labels.get(p.id)||"";
     const heads=!thread()&&attention?.rows.map(r=>[r,attention.name(r.sender),people.get(r.sender)?.portrait]);
-    const next=JSON.stringify([page,term,expanded,thread(),list.map(p=>[p.id,p.name,p.role,p.sector,p.portrait,detail(p)]),contacts.length,[...counts],failed,heads,attention?.offpage,phone.matches]);
+    const next=JSON.stringify([page,problem,problem?"":term,expanded,thread(),list.map(p=>[p.id,p.name,p.role,p.sector,p.portrait,detail(p)]),contacts.length,[...counts],failed,heads,attention?.offpage,phone.matches]);
     if(next===signature){highlight();return;}
-    signature=next;
+    signature=next;searchState(problem);
     const items=Array.from(rail.querySelectorAll("[data-thread]"));
     const active=document.activeElement;
     const focus=active?.dataset?.thread;
@@ -347,7 +364,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     const anchor=scroller.scrollTop&&items.find(b=>b.getClientRects().length&&b.getBoundingClientRect().bottom>top);
     const y=anchor&&anchor.getBoundingClientRect().top;
     drawInbox(people,term);
-    const rooms=page?.channels||[];
+    const rooms=problem?[]:page?.channels||[];
     const recent=rooms.filter((c,i)=>i<6||thread()==="group:"+c.id);
     const extra=rooms.length-recent.length;
     more.hidden=!extra||!!term;
@@ -360,8 +377,8 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
       const identity=roomLabels.get(c.id);
       return [{thread:"group:"+c.id,title:c.title,identity},null,identity];
     });
-    drawRows($("rail-channels"),channels,page?(term?"No matching channels":"No channels yet"):
-      failed?"Channels unavailable":"loading");
+    drawRows($("rail-channels"),channels,problem||(page?(term?"No matching channels":"No channels yet"):
+      failed?"Channels unavailable":"loading"));
     $("rail-more").hidden=!page?.before||(!more.hidden&&!expanded);
     $("rail-newer").hidden=!stack.length;
     $("rail-contacts").hidden=contacts.length<=limit;
@@ -416,13 +433,15 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
   },{capture:true,passive:true});
   async function load(next=stack){
     if(!visible())return;
+    const term=searchText();
+    if(searchProblem(term))return;
     clearTimeout(timer);
     request?.abort();
     const op=request=new AbortController(),moving=next!==stack;
     // Keep an explicit failed destination through ordinary refreshes of
     // the last good page. A different paging action supersedes that intent.
     if(moving&&failed&&failed!==next){failed=null;draw();}
-    const params=new URLSearchParams(),term=query.value.trim();
+    const params=new URLSearchParams();
     if(term)params.set("search",term);
     if(next.length)params.set("before",next.at(-1));
     $("rail-channels").setAttribute("aria-busy","true");
@@ -463,7 +482,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
   }
   query.oninput=()=>{
     resetSearch();draw();
-    timer=setTimeout(()=>load(),150);
+    if(!searchProblem())timer=setTimeout(()=>load(),150);
   };
   $("rail-more").onclick=()=>{if(page?.before)load([...stack,page.before]);};
   $("rail-newer").onclick=()=>load(stack.slice(0,-1));
@@ -535,7 +554,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     if(!thread()&&modal.open&&!start.hidden)modal.close();
     resetSearch();
     restore=null;showList=hidden=false;
-    query.value="";
+    query.value="";searchState("");
     tools.clearBoard();text("rail-board-title","Inbox");
     summary.replaceChildren();priority.replaceChildren();text("rail-outcome","");
     text("rail-channels","");text("rail-dms","");blocked(null);

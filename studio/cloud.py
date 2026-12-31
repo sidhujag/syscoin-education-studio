@@ -810,6 +810,8 @@ def routes(service=None):
             return response({"error":org_replies.ThreadUnavailable.message,"code":"thread_unavailable"},409)
         except organization.CitationChanged:
             return response({"error":organization.CitationChanged.message,"code":"citation_changed"},409)
+        except organization.OwnerMessageVersionChanged:
+            return response({"error":organization.OwnerMessageVersionChanged.message,"code":"owner_message_version_changed"},409)
         except (org_store.Conflict, cloud_vault.Conflict):
             return error(409, "The workspace changed. Refresh before trying again.")
         except (ValueError, TypeError, KeyError):

@@ -156,14 +156,15 @@ def bind(db, now, usage_ref, kind, actor, *, parent_ref=""):
                (usage_ref, objective, kind, actor, usage_ref, now, parent_ref))
 
 
-def identities(db):
+def identities(db, *, ref=None):
     """Private lookup for joins to native ledgers. Missing links predate this migration."""
     if not installed(db):
         return {}
+    where, args = ("", ()) if ref is None else (" AND usage_ref=%s", (ref,))
     return {ref: (objective, kind, price, started) for ref, objective, kind, price, started in db.execute("""
         SELECT usage_ref,objective,kind,cost_micros,started FROM org_cost_usage
         LEFT JOIN org_cost_receipts USING(charge_ref)
-        WHERE state='native'""")}
+        WHERE state='native'"""+where, args)}
 
 
 def totals(db, now):

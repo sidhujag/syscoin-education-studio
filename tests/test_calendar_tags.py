@@ -72,6 +72,19 @@ class CalendarTags(TestCase):
         self.api.assert_not_called()
         return result
 
+    def accept_watch(self, *events, actor=ACTOR):
+        # An actual Calendar poll must first publish an offer; the test
+        # explicitly chooses that actor's occurrence before admission.
+        initial = self.watch(*events)
+        self.assertNotIn(actor, initial)
+        with self.team.db(True) as db:
+            current = org_attendance.view(db, actor, self.team.now)
+            self.assertIsNotNone(current)
+            self.assertIn("join", current["actions"])
+            self.assertTrue(org_attendance.request(db, actor, self.team.now,
+                                                   current["reference"], "join")["accepted"])
+        return self.watch(*events)
+
     def publish(self, events, previous=None):
         # Only Calendar transport is synthetic. Reopen the real claim window
         # without sleeping, and compare the previous committed receipt if supplied.
@@ -102,7 +115,7 @@ class CalendarTags(TestCase):
         member=self.messages()
         self.assertNotIn("email",member)
         self.assertEqual(member["calendar"]["invitations"][0]["title"],"Google Meet")
-        invite=self.watch(item)[ACTOR]
+        invite=self.accept_watch(item)[ACTOR]
         self.verify(invite)
         for session in (self.session,self.reader.session):
             request=session.get.call_args
@@ -312,6 +325,9 @@ class CalendarTags(TestCase):
         tag=self.ready()
         item=event(tag)
         self.session.get.return_value=source.page(items=[item])
+        # Real read offers this occurrence; explicit actor choice precedes
+        # the watcher whose subsequent Calendar edit must stop the visit.
+        self.accept_watch(item)
         seen=[]
         async def run():
             stopped=asyncio.Event()
@@ -343,7 +359,7 @@ class CalendarTags(TestCase):
         self.enterContext(patch.object(operator,"operator",return_value=public))
         self.consent()
         tag=self.messages()["calendar_tag"]
-        invite=self.watch(event(tag))[ACTOR]
+        invite=self.accept_watch(event(tag))[ACTOR]
         cloud_voice.reserve(t.service,ACTOR,invite.ticket,room=invite.room,expiry=invite.end,invitation=invite)
         identity=cloud_voice.credential(t.service,invite.ticket,address=invite.address)
         self.assertTrue(cloud_voice.operator_binding(identity))

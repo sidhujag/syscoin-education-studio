@@ -5,6 +5,7 @@ operation and only then allows the caller to report its actual outcome.
 """
 import json
 import re
+import unicodedata
 
 from . import agent_arrival, agent_inference as ai, agent_local, agent_memory, agent_messages, agent_shared, agent_store
 from . import agent_template, client_json, client_roster
@@ -165,9 +166,14 @@ def advance(agent,transport,prompt,choice,options,request,*,current,verify,answe
         from . import client_invites
         address = client_invites.normalize(args.get("email"))
         local, domain = address.split("@")
-        pattern = (r"(?<![\w.!#$%&'*+/=?^_`{|}~@-])" + re.escape(local) + "@(?i:" + re.escape(domain)
+        # Domain case-insensitivity is ASCII only; combining marks are not
+        # Python word characters, but can continue the same address token.
+        pattern = (r"(?<![\w.!#$%&'*+/=?^_`{|}~@-])" + re.escape(local) + "@(?ai:" + re.escape(domain)
                    + r")(?![\w@-]|\.[\w.-])")
-        if not re.search(pattern,prompt["message"]):
+        message_text = prompt["message"]
+        if not any(not any(unicodedata.category(message_text[index]).startswith("M")
+                           for index in (match.start()-1,match.end()) if 0<=index<len(message_text))
+                   for match in re.finditer(pattern,message_text)):
             return dict(state="held")
     verify()
     operation = "action-" + digest([request,proposal])

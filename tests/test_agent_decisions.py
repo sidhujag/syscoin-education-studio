@@ -125,9 +125,13 @@ class Decisions(TestCase):
         self.a.memory(enabled=True, profile="Unrelated personal profile.")
         self.a.prefer(LLAMA)
         selected = self.a.remember("Selected note.")
+        def complete(*args, **kwargs):
+            answer = agent_models.NativeTurn("stdio") if kwargs.get("functions") else "stdio"
+            return answer, (10, 4)
+
         for options in (dict(context="minimal"), dict(memories=[selected])):
             goal = self.a.goal(OBJECTIVE, text=LOG, **options)
-            with patch.object(agent_models, "complete", return_value=("stdio", (10, 4))) as model:
+            with patch.object(agent_models, "complete", side_effect=complete) as model:
                 held = self.decide(goal)
                 self.assertEqual(held["state"], "held")
                 self.assertIn(f"run --goal {goal}", held["reason"])
@@ -139,6 +143,8 @@ class Decisions(TestCase):
                 model.assert_called_once()
                 self.assertNotIn("Unrelated personal profile.", str(model.call_args))
                 self.assertEqual("Selected note." in model.call_args.args[1], "memories" in options)
+                self.assertEqual([f["name"] for f in model.call_args.kwargs.get("functions", ())],
+                                 ["write_notepad"] if "memories" in options else [])
 
     def test_automatic_fallback_does_not_resume_a_new_hold(self):
         self.a.prefer(LLAMA)

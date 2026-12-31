@@ -1919,7 +1919,10 @@ class UnifiedExperience(TestCase):
             for private in (DM,CAPTION,GROUP,CORRECTION,NOTE,LESSON):
                 self.assertNotIn(private,str((packet,fields)))
             self.assertEqual(fields["reply_email"]["properties"]["id"]["enum"],[row["id"]])
-            self.assertEqual(fields["manage_observations"]["properties"]["discard"]["items"]["enum"],[row["id"]])
+            self.assertEqual(fields["manage_observations"]["properties"]["discard"]["items"],{"type":"string"})
+            self.assertEqual(attention.managed_ids([row["id"]],[row["id"]],[]),([row["id"]],[]))
+            with self.assertRaises(ValueError):
+                attention.managed_ids([row["id"]],[ids[other]],[])
             for private in (other,titles[other],ids[other],*senders.values()):
                 self.assertNotIn(private,str((packet,fields)))
             answer="Use the Spruce example." if current==EMAIL else "Use the Willow example."
@@ -2225,3 +2228,72 @@ class UnifiedExperience(TestCase):
         self.assertFalse(self.agent.open_observations([direct_id])["items"])
         with self.agent.store() as db:
             self.assertFalse(db.execute("SELECT 1 FROM agent_insights").fetchone())
+
+    def test_cross_source_clipped_clarification_history_hint(self):
+        self.cross_source(True)
+
+    def test_cross_source_unclipped_clarification_no_history_hint(self):
+        self.cross_source(False)
+
+    def cross_source(self, clipped):
+        from studio import agent_context, agent_recall
+        self.seed_shared()
+        self.seed_call()
+        long=("HOLISTIC-LONG-FIR-4551 actual private reasoning. " * 1500)[:64000] if clipped else "HOLISTIC-LONG-FIR-4551 Short private reasoning."
+        q1="Which operating system?"
+        q2="Which database version?"
+        first_answer="Ubuntu 24.04."
+        second_answer="PostgreSQL 19."
+        goal=self.agent.goal("Review cross-source signed release direction",loop=dict(route=ROUTE,effort="low",steps=4,budget_micros=0))
+        prompts=[]
+        def model(route,prompt,**kw):
+            n=len(prompts); prompts.append((prompt,kw["instructions"]))
+            if n==0:
+                return agent_models.NativeTurn(long,dict(id="question-first",name="request_input",arguments=dict(question=q1))),(30,400)
+            if n==1:
+                return agent_models.NativeTurn("I need one more detail.",dict(id="question-second",name="request_input",arguments=dict(question=q2))),(30,8)
+            return agent_models.NativeTurn("Both details are ready."),(30,8)
+        with patch.object(agent_models,"complete",side_effect=model) as m:
+            r=self.agent.run(goal=goal,steps=1)
+            self.assertEqual(r["state"],"help",r)
+            first=r["question_id"]
+            cold=Agent(self.agent.path)
+            with cold.store() as db:
+                exact=agent_recall.exact_record(db,f"work:{goal}:0",cold,current_work=True)
+                self.assertIsNotNone(exact)
+                self.assertEqual(exact["text"].count(long),1)
+                self.assertEqual(exact["text"].count(q1),1)
+            cold.provide(goal,first_answer,question_id=first)
+            r=cold.run(goal=goal,steps=1)
+            self.assertEqual(r["state"],"help",r)
+            second=r["question_id"]
+            self.assertNotEqual(first,second)
+            cold=Agent(cold.path)
+            with cold.store() as db:
+                initial=tuple(db.execute("SELECT state,step,reason FROM goals WHERE id=?",(goal,)).fetchone())
+                calls=db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0]
+            self.assertEqual(cold.provide(goal,first_answer,question_id=first),dict(goal=goal,state="help",question_id=second))
+            with self.assertRaises(ValueError): cold.provide(goal,"Altered stale",question_id=first)
+            with cold.store() as db:
+                self.assertEqual(tuple(db.execute("SELECT state,step,reason FROM goals WHERE id=?",(goal,)).fetchone()),initial)
+                self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],calls)
+            cold.provide(goal,second_answer,question_id=second)
+            r=cold.run(goal=goal,steps=1)
+            self.assertEqual((r["state"],r["text"]),("completed","Both details are ready."))
+            self.assertEqual(m.call_count,3)
+            self.assertEqual(cold.run(goal=goal),r)
+            self.assertEqual(m.call_count,3)
+        self.assertEqual([instructions.count(agent_context.HISTORY_HINT) for _,instructions in prompts],
+                         [0,int(clipped),int(clipped)])
+        for i,(prompt,_) in enumerate(prompts):
+            self.assertIn(CAPTION,prompt)
+            self.assertIn(CORRECTION,prompt)
+            self.assertNotIn(GROUP,prompt)
+            self.assertLessEqual(len(prompt.encode()),64000)
+            self.assertEqual(prompt.count(first_answer),int(i>0))
+            self.assertEqual(prompt.count(second_answer),int(i>1))
+            if i:
+                self.assertEqual(long in prompt,not clipped)
+                prior,=[r for r in json.loads(prompt)["your_memory"]["recent_observations"]
+                        if r["id"]==f"work:{goal}:0"]
+                self.assertEqual(bool(prior.get("excerpt")),clipped)

@@ -1,5 +1,6 @@
 """Replace the participant service without changing attendance, audio or receipt policy."""
 import asyncio
+import time
 import threading
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import Mock, patch
@@ -50,8 +51,11 @@ class Providers(IsolatedAsyncioTestCase):
 
     def leave(self, f, ref):
         with store.database(f.path, write=True) as db:
-            c = apps.owner(f.service, db, f.now)
-            return apps.tools(c)["attend"].handler(c, dict(member=f.actor, reference=ref, intent="leave"))
+            from studio.app_native import Context
+            row=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",(f.actor,)).fetchone()
+            c=Context(db,int(time.time()),f.actor,service=f.service,row=row,
+                      deployment=f.service.config.deployment,request_id="meet_provider_fixture")
+            return apps.tools(c)["attend"].handler(c,dict(reference=ref,intent="leave"))
 
     async def test_both_providers_obey_apps_leave_and_settle_the_original_call(self):
         results = []
@@ -99,6 +103,8 @@ class Providers(IsolatedAsyncioTestCase):
         rooms.create = create
         start = Mock(side_effect=AssertionError("No paid start after Leave."))
         self.enterContext(patch.object(cloud_operator_live, "meeting", start))
+        from tests.meet_fixtures import choose_join
+        choose_join(f.service,f.invite)
         task = asyncio.create_task(cloud_meet.visit(f.service, rooms, f, f.invite, cloud_meet.Floor()))
         try:
             self.assertTrue(await asyncio.to_thread(entered.wait, 3))
@@ -133,6 +139,8 @@ class Providers(IsolatedAsyncioTestCase):
         rooms = Rooms()
         rooms.create = Mock(side_effect=TimeoutError())
         start = Mock(side_effect=AssertionError("No paid start after unknown admission."))
+        from tests.meet_fixtures import choose_join
+        choose_join(f.service,f.invite)
         with patch.object(cloud_operator_live, "meeting", start), self.assertRaises(TimeoutError):
             await cloud_meet.visit(f.service, rooms, f, f.invite, cloud_meet.Floor())
         start.assert_not_called()

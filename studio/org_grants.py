@@ -158,6 +158,27 @@ def _find_on_path(db, now, actor, action, target, path):
     return dict(row) if row else None
 
 
+def _find_on_paths(db, now, keys):
+    """Project exact current IDs for validated owner-view paths."""
+    found, ambiguous = {}, set()
+    for start in range(0,len(keys),256):
+        args=zip(*keys[start:start+256])
+        for actor,path,action,target,ident in db.execute("""SELECT p.actor,p.path,p.action,p.target,x.id
+            FROM unnest(%s::text[],%s::text[],%s::text[],%s::text[]) p(actor,path,action,target)
+            CROSS JOIN LATERAL (SELECT g.id FROM org_grant_members m JOIN org_grants g ON m.grant_id=g.id
+                WHERE m.member=p.actor AND m.path=p.path AND g.action=p.action AND g.target=p.target
+                AND g.status='active' AND g.created_at<=%s AND %s<g.expires_at LIMIT 2) x""",
+            (*map(list,args),now,now)):
+            key=(actor,path,action,target)
+            if key in found:
+                # Do not choose an order for a conflicting historical ledger.
+                # Each such permission keeps its original lookup below.
+                ambiguous.add(key)
+            else:
+                found[key]={"id":ident}
+    return found,ambiguous
+
+
 # A missing price retains the ceiling, including on a failed operation.
 # A missing disposition holds the remainder even if partial spend was reported.
 _AMOUNTS = """coalesce(sum(spent_micros),0),
@@ -165,10 +186,24 @@ _AMOUNTS = """coalesce(sum(spent_micros),0),
                       WHEN outcome='unknown' THEN greatest(max_micros-spent_micros,0) ELSE 0 END),0)"""
 
 
+_USAGE = f"""{_AMOUNTS},
+    count(*) FILTER (WHERE started>%s OR outcome IN ('pending','unknown'))"""
+
+
 def _usage(db, now, key):
-    return tuple(int(value) for value in db.execute(f"""SELECT {_AMOUNTS},
-        count(*) FILTER (WHERE started>%s OR outcome IN ('pending','unknown'))
+    return tuple(int(value) for value in db.execute(f"""SELECT {_USAGE}
         FROM org_grant_claims WHERE grant_id=%s""", (now-store.DAY, key)).fetchone())
+
+
+def _usages(db, now, keys):
+    """Bounded exact allowance summaries for already validated grant IDs."""
+    result={}
+    for start in range(0,len(keys),256):
+        for key,spent,held,used in db.execute(f"""SELECT g.id,u.* FROM unnest(%s::bigint[]) g(id)
+            CROSS JOIN LATERAL (SELECT {_USAGE} FROM org_grant_claims WHERE grant_id=g.id) u""",
+            (keys[start:start+256],now-store.DAY)):
+            result[key]=(int(spent),int(held),int(used))
+    return result
 
 
 def view(db, now):
@@ -184,13 +219,30 @@ def view(db, now):
     paths = {}
     snapshot = db.in_transaction
     result = [dict(row) for row in db.execute("SELECT * FROM org_grants ORDER BY id DESC")]
-    actors, members = set(), None
+    eligible, actors, members = [], set(), None
     if db.repeatable_snapshot and type(now) is int:
-        actors = {g["actor"] for g in result if g["status"]=="active" and g["expires_at"]>now
-                  and g["action"] in ACTIONS and g["action"] not in EMAIL_ACTIONS
-                  and isinstance(g["target"],str)}
+        eligible = [g for g in result if g["status"]=="active" and g["expires_at"]>now
+                    and g["action"] in ACTIONS and g["action"] not in EMAIL_ACTIONS
+                    and isinstance(g["target"],str)]
+        actors = {g["actor"] for g in eligible}
         if len(actors)>1:
             members = org_roster.active_lineages(db, actors)
+
+    def path_for(operator):
+        if operator not in paths:
+            try:
+                paths[operator] = (_path(db,operator,members=members)
+                                   if members is not None and operator in actors else _path(db,operator))
+            except ValueError:
+                paths[operator] = None
+        return paths[operator]
+
+    batch, ambiguous = None, set()
+    if len(eligible)>1:
+        keys=sorted({(item["actor"],path,item["action"],item["target"]) for item in eligible
+                     if (path:=path_for(item["actor"])) is not None})
+        if len(keys)>1:
+            batch,ambiguous=_find_on_paths(db,now,keys)
     for item in result:
         if item["id"] in opted:
             item["managed"]=True
@@ -207,14 +259,12 @@ def view(db, now):
                     operator = member[0]
             action, target = item["action"], item["target"]
             if snapshot and type(now) is int and action in ACTIONS and isinstance(target, str):
-                if operator not in paths:
-                    try:
-                        paths[operator] = (_path(db,operator,members=members)
-                                           if members is not None and operator in actors else _path(db,operator))
-                    except ValueError:
-                        paths[operator] = None
-                path = paths[operator]
-                valid = _find_on_path(db, now, operator, action, target, path) if path is not None else None
+                path=path_for(operator)
+                key=(operator,path,action,target)
+                if batch is not None and action not in EMAIL_ACTIONS and key not in ambiguous:
+                    valid=batch.get(key)
+                else:
+                    valid=_find_on_path(db,now,operator,action,target,path) if path is not None else None
             else:
                 valid = find(db, now, operator, action, target)
             if not valid or valid["id"] != item["id"]:

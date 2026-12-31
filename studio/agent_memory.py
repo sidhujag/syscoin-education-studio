@@ -63,6 +63,7 @@ def bind_progress(db, goal):
     if settings(db) and (scope := owner(db)):
         db.execute("""CREATE TABLE IF NOT EXISTS agent_goal_scope(
             goal TEXT PRIMARY KEY REFERENCES goals(id),scope TEXT NOT NULL)""")
+        db.execute("CREATE INDEX IF NOT EXISTS agent_goal_scope_current ON agent_goal_scope(scope,goal)")
         db.execute("INSERT INTO agent_goal_scope VALUES(?,?)", (goal, scope))
 
 
@@ -1045,12 +1046,12 @@ def _ranked(db, scope, query, now, *, explicit=False, subject="", auxiliary=""):
     literal = db.execute("PRAGMA user_version").fetchone()[0] >= 1
     rows = [(r, json.loads(r["terms"]) if literal else _literal_tags(db,r,json.loads(r["terms"])))
             for r in _insights(db, scope, views)]
+    if not rows:
+        return
     # At most 128 lessons, already loaded locally for ranking.
     frequency = Counter(t for _, tags in rows for t in tags if t.startswith("#")) if identifiers else {}
-    hidden=_retired_reflections(db)
+    hidden=None
     for row, indexed in rows:
-        if row["id"] in hidden:
-            continue
         matches = terms.intersection(indexed)
         learned = _reflection_text(row)
         if explicit:
@@ -1068,6 +1069,12 @@ def _ranked(db, scope, query, now, *, explicit=False, subject="", auxiliary=""):
         # every turn would also make it a premise of every unrelated lesson,
         # filling the signed source window even when the model never used it.
         if not overlap and not literal_score and (query or not explicit):
+            continue
+        # Unrelated lexical candidates cannot be offered. Read retirement
+        # ancestry only when there is a possible current reflection.
+        if hidden is None:
+            hidden=_retired_reflections(db)
+        if row["id"] in hidden:
             continue
         # A source index can match boilerplate. Keep learned lessons
         # independently relevant and use actual current objective matches
@@ -1292,6 +1299,7 @@ class Context:
     draft_context: bool = False
     recent_observations: tuple = ()
     recent_pins: dict | None = None
+    continuation_sources: frozenset = frozenset()
 
     @property
     def learning_scope(self):
@@ -1858,14 +1866,21 @@ def conversation(db, prompt, now, *, opportunities="", exclude_events=()):
     return conversation_query(db,"\n".join(labels),now,exclude_events=exclude_events)
 
 
+def _without_working_pad(origins):
+    """A mutable own scratch note is observed context, not retained authority."""
+    from .agent_notepad import ID
+    return {k:({key:p for key,p in v.items() if key!=ID}
+               if k in ("notes","local_records","recent") else v) for k,v in origins.items()}
+
+
 def _exposure(frame):
-    """Every supplied card may affect the paid answer, even without a lesson."""
-    pins=[dict(origins=card["origins"],**(dict(key=card["key"],scope=card.get("scope",frame.scope))
+    """Every supplied immutable source may affect the paid answer."""
+    pins=[dict(origins=_without_working_pad(card["origins"]),**(dict(key=card["key"],scope=card.get("scope",frame.scope))
           if card.get("key") else {})) for card in frame.cards]
     if frame.recent_pins:
-        pins.append(dict(origins=dict(local_records=frame.recent_pins)))
+        pins.append(dict(origins=_without_working_pad(dict(local_records=frame.recent_pins))))
     if frame.event and frame.source:
-        pins.append(dict(origins=json.loads(frame.source)))
+        pins.append(dict(origins=_without_working_pad(json.loads(frame.source))))
     return pins
 
 
@@ -2087,6 +2102,7 @@ def _context_sources(db, cards, recent):
         source["local_records"]=local_records
     if studio_reads:
         source["studio_reads"]=studio_reads
+    source=_without_working_pad(source)
     if sum(map(len, source.values())) <= ITERATION_CONTEXT_REFERENCES:
         return source
 
@@ -2109,7 +2125,7 @@ def _iteration_context_stage(db, goal, request, frame):
     return pin
 
 
-def _recent_current(db, recent, memo):
+def _recent_current(db, recent, memo, retired):
     """Reopen this turn's direct inputs once. The original leaves are checked separately."""
     if not recent or (isinstance(memo, agent_recall._ContextMemo) and memo.direct):
         return True
@@ -2118,7 +2134,7 @@ def _recent_current(db, recent, memo):
         if key.startswith("reflection:"):
             row = db.execute("SELECT origins FROM agent_insights WHERE id=? AND scope='personal'",
                              (key.removeprefix("reflection:"),)).fetchone()
-            if (not row or key.removeprefix("reflection:") in _retired_reflections(db)
+            if (not row or key.removeprefix("reflection:") in retired()
                     or digest(json.loads(row[0])) != expected):
                 return False
         elif agent_recall.record_pin(db, key, memo=direct) != expected:
@@ -2126,10 +2142,20 @@ def _recent_current(db, recent, memo):
     return True
 
 def _context_cards(db, memo, parents, notes, observations=None, local_records=None, recent=None, studio_reads=None):
-    if not _recent_current(db, recent, memo):
+    retired_set=None
+    def retired():
+        # This validation shares a snapshot, never the surrounding writer's
+        # lifetime: a later call must see any newly retired producer.
+        nonlocal retired_set
+        if db.in_transaction is not True:
+            return _retired_reflections(db)
+        if retired_set is None:
+            retired_set=_retired_reflections(db)
+        return retired_set
+    if not _recent_current(db, recent, memo, retired):
         return None
     cards = []
-    hidden=_retired_reflections(db) if parents else ()
+    hidden=retired() if parents else ()
     for key,expected in parents.items():
         if key in hidden:
             return None
@@ -2294,7 +2320,7 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration="", bind_con
     if direct:
         context["direct_observations"]=direct
     if frame.recent_pins:
-        context["local_records"]=frame.recent_pins
+        context["local_records"]=_without_working_pad(dict(local_records=frame.recent_pins))["local_records"]
     if pin:
         context["iteration_context"]=pin
     context.update(_reflection_cues(db,draft))

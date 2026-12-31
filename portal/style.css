@@ -128,14 +128,17 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 @media(any-pointer:coarse){
  #directory #filters button{min-width:44px;min-height:44px}
  header .mast :is(.brand,#nav button,#logout){min-width:44px;min-height:44px}
- .roster-mode button,.directory-results button,.team-chat button,#workspace-work,#work-back,.workspace-goal a{min-height:44px}
- #work-tools>details.learn-item>summary,#community>summary,#community-panel>[data-project]>summary,#peer-uses>summary,#report-help>summary,#hosting>summary,#succession>summary,#meet-connection>summary,#retired-mail>summary{min-height:44px;align-content:center}
+ .roster-mode button,.directory-results button,.team-chat button,#workspace-work,#work-back,.workspace-goal a,#assembly-team{min-height:44px}
+ #work-tools>details.learn-item>summary,#community>summary,#community-panel>[data-project]>summary,#peer-uses>summary,#report-help>summary,#hosting>summary,#succession>summary,#meet-connection>summary,#retired-mail>summary,:is(#experiments,#permissions) .learn-item>summary{min-height:44px;align-content:center}
  #copy-calendar-tag{min-width:44px;min-height:44px}
  /* Reuse the existing closed disclosure spacing as part of its native target. */
- #work-tools>details[data-work-tool]:not([open]){padding-block:0}
- #work-tools>details[data-work-tool]:not([open])>summary{padding-block:13px}
+ #work-tools>details[data-work-tool]:not([open]),:is(#experiments,#permissions) .learn-item{padding-block-start:0}
+ #work-tools>details[data-work-tool]:not([open]),:is(#experiments,#permissions) .learn-item:not([open]){padding-block-end:0}
+ #work-tools>details[data-work-tool]:not([open])>summary,:is(#experiments,#permissions) .learn-item>summary{padding-block-start:13px}
+ #work-tools>details[data-work-tool]:not([open])>summary,:is(#experiments,#permissions) .learn-item:not([open])>summary{padding-block-end:13px}
+ :is(#experiments,#permissions) .learn-item:last-child:not([open])>summary{padding-block-end:3px}
  .workspace-goal{align-items:center}
- .workspace-goal a{display:inline-flex;align-items:center}
+ .workspace-goal a,#assembly-team{display:inline-flex;align-items:center}
 }
 .map .person{border-radius:10px;padding:8px 12px;min-width:0;width:100%;gap:12px;text-align:left}
 .map :is(.person.leader,.directory-contact:has(.leader)){border-color:#618e78;background:#1e3930;box-shadow:0 6px 24px #0b151340}
@@ -175,6 +178,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 @media(any-pointer:coarse){
  .trace>summary{min-height:24px}
  #initiatives>.initiative>details.trace>summary{min-height:44px;align-content:center}
+ #community-panel>details.trace[data-key="new"]>summary,#community-panel>[data-project]>details.trace[data-key]>summary{min-height:44px;align-content:center}
 }
 .trace .answer{white-space:pre-wrap;unicode-bidi:plaintext}
 .trace small,.trace code{display:block;margin-top:10px}
@@ -337,6 +341,7 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #email-invitations article>div:first-child{flex:1 1 20rem}
 #email-invitations small{display:block;margin-top:3px}
 #email-invitations button{padding:8px 12px}
+@media(any-pointer:coarse){#email-invitations button{min-width:44px;min-height:44px}}
 #invitation-value{max-height:10em;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 #resources details summary{font-size:19px;cursor:pointer}
 #resources .buttons{flex-wrap:wrap;margin-top:15px}
@@ -476,6 +481,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #quiet-list{max-height:35dvh;overflow:auto;margin-bottom:10px}
 #quiet-list small{display:block}
 .initiative .trace p{margin:4px 0 10px;white-space:pre-wrap}
+#initiatives>.initiative>strong,#initiatives>.initiative>.trace>div>p{unicode-bidi:plaintext}
 .count{padding:2px 6px;border-radius:1rem;background:var(--mint);color:#10251c;margin-left:5px;font-size:12px;font-weight:700}
 #chat-inbox{width:min(470px,95vw);max-width:calc(100vw - 24px);max-height:85dvh;overflow:auto;overflow-wrap:anywhere;padding:22px}
 #chat-inbox .row{justify-content:space-between}
@@ -489,7 +495,9 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #chat-inbox .row{flex-wrap:wrap}
 #organize{border-top:1px solid var(--hair);margin-top:20px;padding-top:14px}
 #organize summary{cursor:pointer;font-size:14px}
-@media(any-pointer:coarse){#organize>summary,#owner-wait>summary{min-height:44px;align-content:center}}
+@media(any-pointer:coarse){#organize>summary,#owner-wait>summary{min-height:44px;align-content:center}
+ /* Reserve a pixel for fractional native summary hit edges. */
+ #cleanup-results>details>summary{min-height:45px;align-content:center}}
 #cleanup-results .trash-row{display:flex;align-items:baseline;gap:10px;padding-block:7px}
 #cleanup-results input{width:auto;flex:none}
 #cleanup-results details,#cleanup-results button{min-width:0;max-width:100%;overflow-wrap:anywhere}
@@ -540,6 +548,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #member-guidance textarea{display:block;width:100%;min-height:92px;margin:7px 0;resize:vertical}
 #member-guidance .buttons{gap:6px;justify-content:flex-end;flex-wrap:wrap;margin-top:8px}
 #member-guidance button{padding:8px 12px}
+@media(any-pointer:coarse){#member-guidance button{min-width:44px;min-height:44px}}
 #role-note{flex:1 1 110px}
 #role-conflict{padding:9px 0}
 #role-current{margin:5px 0;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -561,30 +570,17 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #description .manager-contact{display:inline;min-height:44px;max-width:100%;padding:0 3px;color:var(--mint);
  font:inherit;text-decoration:underline;text-underline-offset:.14em;white-space:normal;overflow-wrap:anywhere}
 #detail #call-bar,#detail #meet-bar{padding:9px 20px;margin:0;border-bottom:1px solid var(--hair);flex:none}
-#detail #meet-notice{padding:9px 20px;border-bottom:1px solid var(--hair);flex:none;flex-wrap:nowrap}
-#meet-dismiss{flex:none;white-space:nowrap;scroll-margin-block:6px}
-@media(any-pointer:coarse){#detail #meet-dismiss{min-width:44px;min-height:44px}}
-#meet-warning{min-width:0;overflow-wrap:anywhere}
-#meet-warning,#former-note{color:#eccb85}
-/* Keep status and the composer reachable together, including when delivery
-   guidance replaces a dismissed warning. */
-#detail[open]:not(.view-only,.rail-only,.board-only,[data-side=discussion]):has(:is(#meet-notice,#meet-bar):not([hidden])){
+#former-note{color:#eccb85}
+/* Keep reported attendance and the composer reachable together. */
+#detail[open]:not(.view-only,.rail-only,.board-only,[data-side=discussion]):has(#meet-bar:not([hidden])){
  overflow-y:auto;overscroll-behavior-y:contain
 }
-@container chat (width < 16em) and (height < 11em){
- #detail #meet-notice{flex-wrap:wrap}
- #meet-warning{flex:1 0 100%}
-}
-#detail :is(#meet-notice,#meet-bar):not([hidden])~#chat{min-height:max(60px,calc(1lh + 22px))}
+#detail #meet-bar:not([hidden])~#chat{min-height:max(60px,calc(1lh + 22px))}
 #detail.former :is(#send button,#emoji-tray,#mentions,.reply-action,.correction-action){display:none}
 #detail.former #draft{grid-column:1/-1}
-#meet-bar{display:grid;grid-template-columns:minmax(0,1fr) 62px 62px;gap:6px}
+#meet-bar{display:grid;gap:6px}
 #meet-status{min-width:0;overflow-wrap:anywhere;color:var(--mint)}
-#meet-guidance{grid-column:1/-1;overflow-wrap:anywhere}
-#meet-bar button{font-size:13px;padding:7px 4px;grid-row:1}
-/* Repeated taps on Leave must never land on a newly revealed Join. */
-#meet-leave{grid-column:2}
-#meet-return{grid-column:3}
+#meet-guidance{overflow-wrap:anywhere}
 #chat{display:flex;flex:1;flex-direction:column;min-height:0;overflow-y:auto;padding:0 18px 14px;gap:6px}
 #pages{justify-content:center;padding-top:8px}
 #pages button{font-size:12px;padding-inline:7px}
@@ -1144,7 +1140,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
  #photo-view{padding:0 var(--photo-tools) 0 0;border-radius:0 16px 16px 0}
  #photo-full{max-width:calc(96vw - var(--photo-tools));max-height:88dvh}
 }
-#group-picker h2{margin:0;font-size:28px}
+#group-picker h2{margin:0;font-size:28px;unicode-bidi:plaintext}
 #group-close{min-width:.625em;min-height:.625em;grid-template:minmax(0,1fr)/minmax(0,1fr)}
 #group-form{display:flex;flex-direction:column;gap:12px;max-height:77dvh}
 #group-picker:not(:has(#people-form:not([hidden]))) #group-form{max-height:none}
@@ -1208,6 +1204,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #ssh-key{max-width:100%;min-width:0;padding:9px}
 #ssh .buttons,#report-mode,#report-help{margin-top:12px}
 #ssh .consent{display:flex;gap:9px}
+@media(any-pointer:coarse){#ssh-options>label.consent:has(>#ssh-jobs){min-height:45px;align-items:center}}
 #server-state{overflow-wrap:anywhere}
 .storyboard{display:grid;gap:.75rem;padding:.9rem 0;border-block:1px solid var(--hair);margin:1rem 0}
 .storyboard ol{margin:0;padding-inline-start:1.4rem}
@@ -1397,6 +1394,11 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .shelf-list .preview span:empty{display:none}
 /* The center of the retry action and its label stay together in a short reader. */
 .photo-preview span:is(.photo-retry,[role=status]){inset:0;margin:auto;width:fit-content;height:fit-content;max-width:100%;line-height:1.1;padding:3px}
+/* Unclipped enlarged retry/loading text may size its tile, while the image stays square. */
+.shelf-list .photo-preview:has(>.photo-retry,>small>[role=status]){aspect-ratio:auto}
+.shelf-list .photo-preview:has(>.photo-retry,>small>[role=status])>img{grid-area:1/1;height:auto}
+.shelf-list .photo-preview>:is(.photo-retry,small:has(>[role=status])){grid-area:1/1;max-width:100%}
+.shelf-list .photo-preview span:is(.photo-retry,[role=status]){position:static;display:block;line-height:normal}
 .shelf-list .audio-file{padding:4px}
 .shelf-list .audio-file span{font-size:13px;color:var(--mint);background:none;padding:2px}
 .shelf-entry:has(video,audio){grid-column:1/-1}
@@ -2182,6 +2184,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  .message-post .message-more{margin-block:0}
  :is(#messages,.discussion-list) :is(.message-more,.correction-reference,.thread-summary,.discussion-earlier,.linked-task,.quote,.link-card){
   min-width:44px;min-height:44px}
+ :is(#messages,.discussion-list) .bubble>details.trace>summary{min-height:45px;align-content:center}
  /* Reserve the short log for the larger tap targets and the first text line. */
  @container chat (max-height:280px){
   .discussion-list article:first-child{margin-top:0}

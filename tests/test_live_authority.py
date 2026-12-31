@@ -155,6 +155,8 @@ class Authority(TestCase):
         with self.f.db() as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
                 VALUES(%s,'email','agentmail',%s,%s,'fixture',%s)""",(invite.actor,invite.actor,invite.address,c.clock))
+        from tests.meet_fixtures import choose_join
+        choose_join(c.service, invite)
         cloud_voice.reserve(c.service,invite.actor,invite.ticket,room=invite.room,expiry=invite.end,invitation=invite)
         cloud_meet._name(c.service,invite)
         cloud_meet._bot(c.service,invite.ticket,"bot_synthetic")

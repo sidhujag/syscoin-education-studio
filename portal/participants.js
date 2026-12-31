@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft,guardChatActions} from "./chat.js";
-import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,memberMatcher,memberSearchText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter} from "./ui.js";
+import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,memberMatcher,memberSearchText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace,selectedChildRange} from "./ui.js";
 
 const paths={
   mention:"M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8",
@@ -35,8 +35,10 @@ function status(){
 }
 function time(seconds,shortTime,el=node("time")){
   const date=new Date(seconds*1000);
-  el.dateTime=date.toISOString();el.title=date.toLocaleString();
-  el.textContent=shortTime(date);
+  const iso=date.toISOString(),title=date.toLocaleString();
+  if(el.dateTime!==iso)el.dateTime=iso;
+  if(el.title!==title)el.title=title;
+  statusText(el,shortTime(date));
   return el;
 }
 function warning(event){event.preventDefault();event.returnValue="";}
@@ -147,7 +149,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   // gesture, pane, control or destination supersedes it.
   let wheel,landing,scrolling;
   const coast=()=>AbortSignal.timeout(500);
-  function scrollEnded(){scrolling=null;}
+  function scrollEnded(event){scrolling=null;mainHandoffScrollEnd(event);}
   // A page scroll can start over the masthead or directory as well as
   // the conversation, and move the page before resize and scroll arrive.
   function trackWheel(event){
@@ -234,6 +236,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
   let activeBox,boxScroll;
   function trackBox(event){
+    if(event?.type==="focusin")mainHandoffParked=null;
     boxScroll=scrollY;
     const field=document.activeElement;
     followsDraft(field);
@@ -269,7 +272,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   const sidebar=node("aside","ph-sidebar"),identity=node("div","ph-identity");
   const notice=status(),filter=node("label","ph-search"),input=node("input");
   const list=node("div","ph-list"),base=node("div","ph-main"),side=node("div","ph-side");
-  const space=node("div","ph-space"),directoryReader=watchDirectoryReader(list);
+  const space=node("div","ph-space");
+  let directoryReader;
   // A text-only public detail can itself overflow inside the outer panel.
   // WebKit needs an explicit keyboard stop for that otherwise inert reader.
   const infoReaders=new Map(),infoSize=new ResizeObserver(entries=>{
@@ -354,6 +358,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     main?.appChanged?.();detail?.appChanged?.();
   }
   let open;
+  const previewReaders=new WeakMap(),parkedPreviewFocus=new WeakSet();
   // One requested JPEG across both panes. It lives only in this view,
   // never in the draft, message cache or storage.
   function closePreview(message=""){
@@ -389,7 +394,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
   // On short screens the feed and its surrounding page can both scroll.
   // Follow the focused preview through reflow until the reader moves away.
-  function followPreview(toggle,feed,frame){
+  function followPreview(toggle,feed,frame,parked=false){
     const ports=[feed,feed.parentElement,document.scrollingElement];
     const reader=watchReaderScroll({events:root,scrollEvents:window,focused:()=>document.activeElement===toggle?toggle:null,
       position:()=>ports.reduce((n,p)=>n+p.scrollTop,0),
@@ -399,13 +404,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     function stop(){closed=true;resize.disconnect();reader.close();}
     function fit(){
       if(document.activeElement!==toggle)return stop();
-      if(closed||reader.snapshot())return;
+      if(closed||parked||reader.snapshot())return;
       const target=picture?.isConnected?picture:toggle;
       if(!elementPlacement(target)?.full)target.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
     }
     for(const el of [feed,toggle,frame])resize.observe(el);
     toggle.addEventListener("blur",stop,{once:true});
-    return {reset:reader.reset,moved:reader.snapshot,show(image){picture=image;fit();}};
+    return {reset(){parked=false;reader.reset();},moved:()=>parked||reader.snapshot(),show(image){picture=image;fit();}};
   }
   async function showPreview(view){
     const hide=open?.toggle===view.toggle;
@@ -455,8 +460,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           box,frame,note,alt,toggle,metadata,reader,controller:new AbortController()});
       },video?"still":"picture");
       const idle=[...toggle.childNodes];
+      // A revised reply count can replace the message row without changing
+      // this exact preview. The slot alone does not identify a new digest.
+      toggle.dataset.postAction=JSON.stringify(["preview",slot,preview,mime]);
       toggle.onfocus=()=>{
-        reader=followPreview(toggle,feed,frame);
+        reader=followPreview(toggle,feed,frame,parkedPreviewFocus.delete(toggle));
+        previewReaders.set(toggle,reader);
         if(open?.toggle===toggle)open.reader=reader;
       };
       toggle.setAttribute("aria-label",alt);toggle.setAttribute("aria-expanded","false");strip.append(toggle);
@@ -493,17 +502,22 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     main=detail=overview=directoryVersion=null;directoryNames.clear();directoryNameFields=null;directoryMembers.clear();channelLabels.clear();taskMarks.clear();stack=[];menu=false;pages=[];wanted=[];
     drafts.clear();checkingDrafts=false;input.value="";
     for(const el of [root,base,side,identity,list,notice])el.replaceChildren();
+    notice.removeAttribute("tabindex");
     window.removeEventListener("beforeunload",warning);
     compact.removeEventListener("change",layout);
     detailOnly.removeEventListener("change",handoffDetailFocus);
     root.removeEventListener("focusin",trackBox);
+    root.removeEventListener("scrollend",mainHandoffScrollEnd,true);mainHandoffParked=null;
+    mainHandoffMotion?.close();mainHandoffMotion=null;
+    root.removeEventListener("scroll",taskAnchorMotion,true);
+    root.removeEventListener("focusout",taskAnchorMotion,true);
     window.removeEventListener("scroll",trackBox);
     document.removeEventListener("scrollend",scrollEnded);
     window.removeEventListener("wheel",trackWheel);
     window.removeEventListener("resize",fitWorkspace);
     window.visualViewport?.removeEventListener("resize",fitField);
     activeBox=null;
-    watchComposers();mast.disconnect();directoryReader.close();infoSize.disconnect();infoReaders.clear();
+    watchComposers();mast.disconnect();directoryReader?.close();directoryReader=null;infoSize.disconnect();infoReaders.clear();
   }
   // On short screens the page can scroll independently of each pane.
   // Reveal a new destination, even when its opener was below the fold.
@@ -516,12 +530,36 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(reveal&&anchor&&document.activeElement===target&&!elementPlacement(anchor)?.full)
       anchor.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
   }
+  // A breakpoint can reflow the still-focused main pane before the media
+  // query callback. Only settled reading motion in the old wide layout
+  // releases the exact focus visit; a layout-clipped target has not opted out.
+  let mainHandoffParked=null,mainHandoffMotion=null;
+  function watchMainHandoff(){
+    const pane=()=>base.querySelector(":scope > .ph-panel > :is(.ph-feed,.ph-content)");
+    // Page and the current main reading pane share one vertical intent.
+    // Both may move in a chained native gesture; compare their sum.
+    return watchReaderScroll({events:document,scrollEvents:window,focused:()=>{
+      const active=document.activeElement;
+      return detail&&!side.hidden&&!base.hidden&&base.contains(active)?active:null;
+    },position:()=>scrollY+(pane()?.scrollTop||0),limit:()=>{
+      const port=pane();
+      return Math.max(0,document.scrollingElement.scrollHeight-innerHeight)+
+        (port?Math.max(0,port.scrollHeight-port.clientHeight):0);
+    }});
+  }
+  function mainHandoffScrollEnd(event){
+    if(!event.isTrusted||innerWidth<=1030||!detail||side.hidden||
+       event.target!==document&&!base.contains(event.target))return;
+    const active=document.activeElement;
+    mainHandoffParked=base.contains(active)&&!elementPlacement(active)?.full?active:null;
+  }
+  const revealMainHandoff=active=>mainHandoffMotion?.snapshot()!==active&&mainHandoffParked!==active;
   // The CSS-only detail breakpoint is separate from the compact drawer.
   // Hand over only focus in the exact main pane before that pane retires.
   function handoffDetailFocus(){
     const active=document.activeElement;
     if(detailOnly.matches&&!side.hidden&&detail&&base.contains(active))
-      focusNavigation(side.querySelector(".ph-heading h2"),!!elementPlacement(active)?.full);
+      focusNavigation(side.querySelector(".ph-heading h2"),revealMainHandoff(active));
   }
   function showMenu(open){
     menu=open;layout();
@@ -553,7 +591,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(!same){
       if(apps()?.leave(side)===false)return;
       if(detail)stack.push(detail);
-      else if(!compact.matches&&event?.detail===0&&list.contains(event.currentTarget))
+      else if(event?.detail===0&&list.contains(event.currentTarget))
         next.directoryReturn=event.currentTarget.dataset.anchor;
       detail=next;
     }
@@ -623,7 +661,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // an HTML hidden flag before the separate detail breakpoint callback.
     const priorMainFocus=document.activeElement;
     const retiringMain=compact.matches&&!menu&&!!detail&&base.contains(priorMainFocus);
-    const mainReveal=retiringMain&&elementPlacement(priorMainFocus)?.full;
+    const mainReveal=retiringMain&&revealMainHandoff(priorMainFocus);
     sidebar.hidden=compact.matches&&!menu;
     base.hidden=compact.matches&&(menu||!!detail);
     side.hidden=!detail||menu;
@@ -801,6 +839,54 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const markers=identitySuffixes(discussions,d=>d.name,d=>"Message #"+d.id);
     return discussions.map(({id,room,name})=>({id,room,label:line(name,markers.get(id))}));
   }
+  // Keep only the fractional rounding remainder of the same parked
+  // reading visit. Both the retained task list and rebuilt member detail
+  // use this measurement; the pane itself owns the remainder.
+  const taskAnchorFractions=new WeakMap();
+  const taskAperture=pane=>{const r=pane.getBoundingClientRect();return [innerWidth,innerHeight,pane.clientWidth,pane.clientHeight,r.top,r.bottom].join("/");};
+  function taskAnchorMotion(event){
+    const pane=event.type==="scroll"?event.target:event.target.closest?.(".ph-content");
+    const prior=taskAnchorFractions.get(pane);
+    if(prior&&(event.type==="scroll"?pane.scrollTop!==prior.scroll:event.target===prior.active))
+      taskAnchorFractions.delete(pane);
+  }
+  function captureTaskAnchor(pane,active,rows,offset,reveal){
+    if(!pane)return;
+    const prior=taskAnchorFractions.get(pane);taskAnchorFractions.delete(pane);
+    if(!active||reveal||offset<=0)return;
+    const unique=rows=>{
+      const byKey=new Map();
+      for(const row of rows)if(row.dataset.anchor){
+        const key=row.dataset.anchor;byKey.set(key,byKey.has(key)?null:row);
+      }
+      return byKey;
+    };
+    const previous=unique(pane.children),next=unique(rows),target=next.get(active.dataset.anchor);
+    if(previous.get(active.dataset.anchor)!==active||!target?.isEqualNode(active))return;
+    const anchors=new Map(),bounds=visibleBounds(pane),aperture=taskAperture(pane);
+    for(const old of pane.children){
+      const rect=old.getBoundingClientRect(),row=next.get(old.dataset.anchor);
+      if(rect.top>=bounds.bottom)break;
+      if(rect.bottom>bounds.top&&previous.get(old.dataset.anchor)===old&&row?.isEqualNode(old))anchors.set(row,rect.top);
+    }
+    if(!anchors.size)return;
+    const residual=prior?.active===active&&prior.scroll===offset&&prior.aperture===aperture?prior.residual:0;
+    return {anchors,target,active,aperture,residual};
+  }
+  function restoreTaskAnchor(pane,captured){
+    if(!captured||![captured.active,document.body].includes(document.activeElement))return;
+    const {anchors,target,aperture,residual}=captured,after=taskAperture(pane);
+    const moves=[...anchors].map(([row,top])=>row.getBoundingClientRect().top-top).sort((a,b)=>a-b);
+    // The temporary offset restore may clamp as rows disappear, but the
+    // measured movement is relative to that actual offset. Only the FINAL
+    // desired position can invalidate a rounding remainder.
+    const ideal=pane.scrollTop+moves[Math.floor(moves.length/2)]+(aperture===after?residual:0);
+    const max=Math.max(0,pane.scrollHeight-pane.clientHeight),bounded=Math.max(0,Math.min(max,ideal));
+    pane.scrollTop=bounded;
+    const actual=pane.scrollTop,remaining=ideal-actual;
+    if(ideal===bounded&&actual>0&&actual<max&&Math.abs(remaining)<=1)
+      taskAnchorFractions.set(pane,{active:target,scroll:actual,aperture:after,residual:remaining});
+  }
   function renderInfo(){
     const {el,type,id,key}=this;
     const person=member(id),item=task(key),group=type==="people"&&main?.room;
@@ -899,6 +985,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         const old=previous.get(row.dataset.anchor);
         return row.dataset.anchor&&old?.isEqualNode(row)?old:row;
       });
+      // A surviving exact parked task keeps its current reading passage,
+      // not the previously focused row that the reader scrolled away from.
+      const anchors=captureTaskAnchor(current,owned?active:null,rows,offset,visibleFocus);
       el.querySelector(".ph-heading small").textContent=head.querySelector(".ph-heading small").textContent;
       updateRows(current,rows);
       if(paged){
@@ -906,6 +995,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         if(!pager)el.append(next);else if(!pager.isEqualNode(next))pager.replaceWith(next);
       }else pager?.remove();
       current.scrollTop=offset||0;
+      restoreTaskAnchor(current,anchors);
       if(owned&&[active,document.body].includes(document.activeElement)){
         const target=rows.find(row=>row.dataset.anchor===active.dataset.anchor)||el.querySelector("#ph-current");
         if(!target.matches("button"))target.tabIndex=-1;
@@ -949,9 +1039,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       restoreHeading();watchInfoReaders();
       return;
     }
+    const anchors=captureTaskAnchor(previousContent,focusedRow&&(type==="task"&&activeBefore.matches(".ph-member")||
+      type==="person"&&activeBefore.matches(".ph-task"))?activeBefore:null,[...content.children],offset,revealRow);
     el.replaceChildren(head,content);
     if(nextPager)el.append(nextPager);
     content.scrollTop=offset||0;
+    restoreTaskAnchor(content,anchors);
     if(focusedReader&&[activeBefore,document.body].includes(document.activeElement)){
       // A passive update may replace the exact reader with a shorter
       // record or new actions. Preserve its focus, not a neighboring action.
@@ -1021,7 +1114,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const entry={el,id,thread,type:"chat",update,sync,stopResume,appChanged(){snapshot=appRevision=null;update();}};
     const write=composer(entry);
     entry.watch=fields=>{write.watch(fields);fields.set(note,fitPendingFeed);};
-    let snapshot,appRevision,retryEarlier=false,headerVersion,position,serial=0,items=[],before,loading,people={},labels,displayZone,drawn=new Map();
+    let snapshot,appRevision,retryEarlier=false,headerVersion,position,serial=0,items=[],before,loading,people={},labels,displayFormat,drawn=new Map(),memberScope;
     feed.tabIndex=0;feed.setAttribute("aria-label",thread?"Thread messages":"Channel messages");
     const memberCount=()=>1+entry.room.members.length+entry.room.people.length;
     function identifyHeading(header){
@@ -1080,13 +1173,19 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const active=document.activeElement;
       const row=feed.contains(active)&&active.closest("article[data-message]");
       if(!row)return;
-      const key=active.dataset.postAction,reveal=key&&elementPlacement(active)?.full;
+      const key=active.dataset.postAction,parked=previewReaders.get(active)?.moved();
+      const reveal=key&&!parked&&elementPlacement(active)?.full;
       return ()=>{
-        if(active.isConnected||document.activeElement!==document.body)return;
+        if(document.activeElement!==document.body)return;
         const post=key&&Array.from(feed.children).find(el=>el.dataset.message===row.dataset.message);
         const next=post&&Array.from(post.querySelectorAll("[data-post-action]")).find(el=>el.dataset.postAction===key);
-        if(next)restoreRowFocus(next,reveal,feed);
-        else feed.focus({preventScroll:true});
+        if(next){
+          // Moving a retained preview can blur it even though it is connected
+          // again. Continue only the same exact action's keyboard visit.
+          if(parked)parkedPreviewFocus.add(next);
+          restoreRowFocus(next,reveal,feed);
+          parkedPreviewFocus.delete(next);
+        }else if(!active.isConnected)feed.focus({preventScroll:true});
       };
     }
     function postRow(item,original,shortTime){
@@ -1116,7 +1215,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         const n=item.discussion?.count||0;
         const caption=target!==item.id?"View thread":n?(n===1?"1 reply":n+" replies"):"";
         const action=postButton("ph-reply",caption,open,target,"reply");
-        action.title=n?"View thread · "+caption:"Reply to "+label;
+        // The exact thread root distinguishes otherwise identical
+        // controls, without exposing additional message content.
+        action.title=(n?target===item.id?"View thread · "+caption:"View thread":"Reply to "+label)+" · Message #"+target;
         action.setAttribute("aria-label",action.title);
         (caption?text:meta).append(action);
       }
@@ -1142,6 +1243,21 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }
       if(header===prior)return;
       const active=document.activeElement,owned=prior.contains(active),reveal=owned&&elementPlacement(active)?.full;
+      // A current reader can select the exact channel title while the
+      // surrounding roster changes. Keep only that connected text; controls
+      // still come from the new authorized header.
+      const title=prior.querySelector("h2"),nextTitle=header.querySelector("h2");
+      const selection=document.getSelection();
+      if(room&&document.hasFocus()&&[base,title,document.body].includes(active)&&selection?.rangeCount===1&&!selection.isCollapsed&&
+         title.contains(selection.anchorNode)&&title.contains(selection.focusNode)&&title.textContent===nextTitle.textContent&&
+         title.getAttribute("aria-label")===nextTitle.getAttribute("aria-label")){
+        identifyHeading(prior);
+        prior.firstElementChild.replaceWith(header.firstElementChild);
+        prior.querySelector(".ph-people")?.remove();
+        prior.append(header.querySelector(".ph-people"));
+        if(active===title&&reveal)focusNavigation(title);
+        return;
+      }
       prior.replaceWith(header);
       if(owned&&document.activeElement===document.body){
         const selector=active.matches(".ph-mobile")?".ph-mobile":room&&active.matches(".ph-people")?".ph-people":"h2";
@@ -1224,53 +1340,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }
       apps()?.updateQuestion(page,items);
       const answers=apps()?.rememberResponses(feed);
-      const rows=thread||items.length?[write.skip]:[],next=new Map();
-      const shortTime=shortTimeFormatter();
-      // Format each successful draw in the current local timezone. Keep
-      // existing message nodes when only their local timestamp changes.
-      const dayLabel=new Intl.DateTimeFormat([], {weekday:"short",month:"short",day:"numeric",year:"numeric"});
-      const zone=dayLabel.resolvedOptions().timeZone,changedZone=displayZone!==zone;
-      displayZone=zone;
-      function keep(key,version,create){
-        const prior=drawn.get(key);
-        const cell=prior?.version===version?prior:{version,row:create()};
-        rows.push(cell.row);next.set(key,cell);
-      }
-      function display(post,original=false){
-        // Recheck names and current author eligibility as well as message
-        // content. The server can revise a quote or discussion count in place.
-        const {app_card,...message}=post;
-        const version=JSON.stringify([message,apps()?!!app_card:app_card?.summary,original,name(post.member_id),!!member(post.member_id),
-          post.reply&&name(post.reply.member_id)]);
-        keep(post.id,version,()=>postRow(post,original,shortTime));
-        const row=next.get(post.id).row;
-        if(changedZone&&drawn.get(post.id)?.row===row)time(post.created_at,shortTime,row.querySelector(".ph-meta>time"));
-        paintPortrait(row.firstChild,portrait(post.member_id,entry.room));
-        if(app_card)apps()?.updateCard(row,app_card);
-      }
-      if(thread&&page.root)display(page.root,true);
-      if(before){
-        if(resume)rows.push(cue);
-        keep("older",true,()=>button("ph-older","Earlier messages",event=>{
-          // A pointer can focus the feed but leave native Tab navigation
-          // anchored to this button. Give the request one focus owner.
-          if(document.activeElement===feed)event.currentTarget.focus({preventScroll:true});
-          read(before);
-        }));
-      }else stopResume();
-      let day;
-      for(const post of items){
-        if(post.id===page.root?.id)continue;
-        const instant=new Date(post.created_at*1000),localDay=instant.toDateString();
-        if(day!==localDay){
-          day=localDay;const date=dayLabel.format(instant);
-          keep("day:"+post.id,date,()=>node("div","ph-day",date));
-        }
-        display(post);
-      }
-      if(!items.length&&!thread)rows.push(node("p","ph-empty",entry.room.members.some(member)?
-        "No messages yet. Type @ to ask an agent for a reply.":"No messages yet. Start the conversation."));
-      updateRows(feed,rows);drawn=next;
+      drawRows(shortTimeFormatter(),page);
       answers?.();
       if(open?.panel===entry&&checkPreview()&&
          (page.root?.id===open.event||page.items.some(item=>item.id===open.event)))open.verified=version;
@@ -1288,6 +1358,82 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       position?.draft();position=null;
       if(detail?.type==="people")detail.update();
     }
+    function drawRows(shortTime,page){
+      const rows=thread||items.length?[write.skip]:[],next=new Map();
+      // Format each successful draw in the current local timezone. Keep
+      // existing message nodes when only their local timestamp changes.
+      const dayLabel=new Intl.DateTimeFormat([], {weekday:"short",month:"short",day:"numeric",year:"numeric"});
+      const format=shortTime.key(),formatChanged=displayFormat!==format;
+      displayFormat=format;
+      const [selected]=selectedChildRange(feed,row=>row.matches("article[data-message]"));
+      const selectedBody=selected?.querySelector(":scope > .ph-message > .ph-body");
+      const selection=document.getSelection();
+      const reading=selectedBody&&selectedBody.contains(selection.anchorNode)&&selectedBody.contains(selection.focusNode)?selectedBody:null;
+      function keep(key,version,create){
+        const prior=drawn.get(key);
+        const cell=prior?.version===version?prior:{version,row:create()};
+        rows.push(cell.row);next.set(key,cell);
+      }
+      function display(post,original=false){
+        if(!page){
+          // Local clock change only. Keep the current row, including its
+          // actions and App state, without re-reading or replaying a card.
+          const id=original?entry.root:post.id,cell=drawn.get(id);
+          rows.push(cell.row);next.set(id,cell);
+          const stamp=cell.row.querySelector(".ph-meta>time");
+          time(Date.parse(stamp.dateTime)/1000,shortTime,stamp);
+          return;
+        }
+        // Recheck names and current author eligibility as well as message
+        // content. The server can revise a quote or discussion count in place.
+        const {app_card,...message}=post;
+        const version=JSON.stringify([message,apps()?!!app_card:app_card?.summary,original,name(post.member_id),!!member(post.member_id),
+          post.reply&&name(post.reply.member_id)]);
+        keep(post.id,version,()=>{
+          const fresh=postRow(post,original,shortTime);
+          if(reading&&selected===drawn.get(post.id)?.row&&selected.className===fresh.className&&
+             !post.held&&!app_card&&!previews(post).length){
+            const body=fresh.querySelector(":scope > .ph-message > .ph-body");
+            // Keep the selected plain text connected; all surrounding author,
+            // quote and discussion actions belong to the current projection.
+            if(body?.isEqualNode(reading)){
+              const text=reading.parentElement;
+              updateRows(text,[...body.parentElement.children].map(child=>child===body?reading:child));
+              updateRows(selected,[fresh.firstChild,text]);
+              return selected;
+            }
+          }
+          return fresh;
+        });
+        const row=next.get(post.id).row;
+        if(formatChanged&&drawn.get(post.id)?.row===row)time(post.created_at,shortTime,row.querySelector(".ph-meta>time"));
+        paintPortrait(row.firstChild,portrait(post.member_id,entry.room));
+        if(app_card)apps()?.updateCard(row,app_card);
+      }
+      if(thread&&entry.root)display(page?.root,true);
+      if(before){
+        if(resume)rows.push(cue);
+        keep("older",true,()=>button("ph-older","Earlier messages",event=>{
+          // A pointer can focus the feed but leave native Tab navigation
+          // anchored to this button. Give the request one focus owner.
+          if(document.activeElement===feed)event.currentTarget.focus({preventScroll:true});
+          read(before);
+        }));
+      }else stopResume();
+      let day;
+      for(const post of items){
+        if(post.id===entry.root)continue;
+        const instant=new Date(post.created_at*1000),localDay=instant.toDateString();
+        if(day!==localDay){
+          day=localDay;const date=dayLabel.format(instant);
+          keep("day:"+post.id,date,()=>node("div","ph-day",date));
+        }
+        display(post);
+      }
+      if(!items.length&&!thread)rows.push(node("p","ph-empty",entry.room.members.some(member)?
+        "No messages yet. Type @ to ask an agent for a reply.":"No messages yet. Start the conversation."));
+      updateRows(feed,rows);drawn=next;
+    }
     function reset(recheck=false){
       stopResume();
       if(open?.panel===entry)closePreview();
@@ -1301,15 +1447,31 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
     function readError(unavailable,...content){
       const interrupted=position,reveal=followPendingFeed(feed);
+      const pager=unavailable&&drawn.get("older")?.row;
+      const owned=pager&&document.activeElement===pager&&el.getClientRects().length;
       if(unavailable)reset();
       note.replaceChildren(...content);
       interrupted?.reveal(note);
+      // A refused earlier page retires its actual pager. Keep that keyboard
+      // stop in the empty named message reader, without revealing a new
+      // position or taking focus from a later workspace choice.
+      if(owned&&!pager.isConnected&&[pager,document.body].includes(document.activeElement))
+        focusNavigation(feed,false);
       if(reveal&&document.activeElement===feed)fitPendingFeed();
     }
     function update(){
       const current=channel(id);
       apps()?.composer(write.box,appTarget);
-      if((loading&&loading.revision!==current.revision)||
+      // A former channel member can still author eligible history while
+      // globally active. A roster withdrawal can hide their older posts
+      // and descendants without changing this room's membership revision.
+      const lost=memberScope&&memberScope!==directoryMembers&&[...memberScope.keys()].some(m=>!member(m));
+      const recheck=lost&&(loading||entry.room&&(thread||items.some(post=>
+        memberScope.has(post.member_id)&&!member(post.member_id)||post.reply||post.discussion)));
+      memberScope=directoryMembers;
+      // A branch's unpaged ancestry and counts cannot be safely pruned by
+      // its current author alone. Reauthorize the latest page before reuse.
+      if(recheck||(loading&&loading.revision!==current.revision)||
          (entry.room&&(entry.room.revision!==current.revision||entry.room.members.some(m=>!member(m)))))reset(true);
       // People depends on the main room even while a nested member
       // hides it. Recheck only a missing roster, never hidden history.
@@ -1322,6 +1484,14 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       // channel revision stayed the same while this tab was hidden.
       if(!loading&&!document.hidden&&apps()?.needsResponseCheck(feed))retryEarlier=true;
       if(stamp!==snapshot||retryEarlier&&!loading)return read(0,stamp);
+      if(!loading&&drawn.size){
+        const shortTime=shortTimeFormatter();
+        if(shortTime.key()!==displayFormat){
+          const save=rememberPosition(feed);
+          drawRows(shortTime);
+          save();
+        }
+      }
     }
     async function read(cursor=0,stamp=snapshot){
       // A push and a click for history can cross in either order. Finish the
@@ -1684,7 +1854,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const item=drafts.get(key),group=panel.room,body=item?.body||"";
       if(item)item.checked=group.revision;
       if(prior!==key||draft.value!==body){dismiss();reader.reset();draft.value=body;mentions.restore(item?.mentions||[]);}
-      const size=[...body.trim()].length;
+      // Match the server's raw plain-text check before Unicode trimming.
+      // Never send an altered message or discard the reader's raw draft.
+      const invalid=/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(body);
+      const size=[...trimUnicodeWhitespace(body)].length;
+      const error=invalid?"Use plain text for your message.":size>1200?"Shorten your message to 1,200 characters.":"";
+      draft.setCustomValidity(error);
       const pending=item?.request,changed=item&&(item.revision!==group.revision||item.review);
       const stale=item?.staleAudience&&item.revision===group.revision;
       const label=panel.thread?"Reply in thread":"Message "+channelLabel(group.title);
@@ -1779,7 +1954,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           forget(key);
           main.sync();
         }));
-      }else if(size>1200)note.textContent="Shorten your message to 1,200 characters.";
+      }else if(error)note.textContent=error;
       else note.textContent=item?.error||"";
       // Move focus before disabling the editor. Otherwise a later keystroke
       // in the message list can still edit the re-enabled field.
@@ -1787,7 +1962,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       draft.disabled=!!pending;
       checkJump(el);
       mention.hidden=!agents().length;mention.disabled=!!pending;
-      send.disabled=!size||size>1200||!!pending||!!changed||!!item?.standalone;
+      send.disabled=!size||!!error||!!pending||!!changed||!!item?.standalone;
       resize();
     }
     async function submit(retry){
@@ -1800,7 +1975,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const selected=retry?[]:mentions.selected(msg=>{item.error=msg;sync();draft.focus();});
       if(selected===null)return;
       const request=retry??{group_id:panel.id,revision:item.revision,request_id:crypto.randomUUID(),
-        body:item.body.trim(),...(selected.length?{mentions:selected}:{}),...(panel.thread?{reply_to:panel.root}:{})};
+        body:trimUnicodeWhitespace(item.body),...(selected.length?{mentions:selected}:{}),...(panel.thread?{reply_to:panel.root}:{})};
       // The submitting control is disabled or replaced while delivery is
       // pending. Keep the keyboard in this composer until the user leaves.
       const keyboard=el.contains(document.activeElement)&&document.activeElement.matches(":focus-visible");
@@ -1841,11 +2016,20 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(!session()){clear();return;}
     const serial=++readNumber,visit=epoch;
     if(!space.isConnected){
-      root.append(notice,space,viewport);
+      // Clear ends the old directory reader lifetime. Re-arm the same
+      // passive list only for this new mounted workspace.
+      directoryReader=watchDirectoryReader(list);
+      // A retry may already own the neutral status. Do not detach it.
+      if(!notice.isConnected)root.append(notice);
+      root.append(space,viewport);
       showProgress(notice,"Loading workspace…","Still loading workspace…");space.hidden=true;
       compact.addEventListener("change",layout);
       detailOnly.addEventListener("change",handoffDetailFocus);
       root.addEventListener("focusin",trackBox);
+      root.addEventListener("scrollend",mainHandoffScrollEnd,{capture:true,passive:true});
+      mainHandoffMotion=watchMainHandoff();
+      root.addEventListener("scroll",taskAnchorMotion,{capture:true,passive:true});
+      root.addEventListener("focusout",taskAnchorMotion,true);
       window.addEventListener("scroll",trackBox);
       document.addEventListener("scrollend",scrollEnded);
       window.addEventListener("wheel",trackWheel,{passive:true});
@@ -1861,15 +2045,23 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       next=cursor?await api("channel-list",null,"&before="+encodeURIComponent(cursor)):await api("channel-list");
     }catch(error){
       if(serial!==readNumber||!isCurrent(visit))return;
+      const active=document.activeElement,owned=root.contains(active),reveal=owned&&elementPlacement(active)?.full;
       closePreview();
       if([401,403].includes(error.status)){
+        retryPane=null;
         clear();root.append(notice);notice.textContent="This workspace is unavailable.";
+        // Only the retired workspace's current keyboard stop belongs to
+        // this terminal notice. A newer outside focus remains current.
+        if(owned&&document.activeElement===document.body){
+          notice.tabIndex=-1;focusNavigation(notice,!!reveal);
+        }
       }else if(!notice.querySelector("button")){
         // Keep the same retry through failed polls. The warning takes
         // space from the panes and can clip a previously visible control.
         const active=document.activeElement;
         retryPane=[sidebar,side,base].find(pane=>pane.contains(active));
-        const reveal=retryPane&&elementPlacement(active)?.full;
+        const reveal=retryPane&&elementPlacement(active)?.full&&
+          !(list.contains(active)&&directoryReader.moved(active));
         notice.replaceChildren("Couldn’t update your workspace. ",button("ph-inline","Try again",()=>refresh()));
         if(reveal&&!elementPlacement(active)?.full)active.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
       }
@@ -1877,9 +2069,14 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
     if(serial!==readNumber||!isCurrent(visit))return;
     if(overview&&next.id!==overview.id){clear();return refresh();}
-    const retryFocused=notice.contains(document.activeElement);
-    const revealRetry=retryFocused&&elementPlacement(document.activeElement)?.full;
-    notice.replaceChildren();space.hidden=false;
+    const beforeRecovery=document.activeElement;
+    // A compact guest header can retire as the workspace becomes visible.
+    // Sample the exact visible focus before that CSS transition.
+    const headerFocus=space.hidden&&beforeRecovery?.closest("body > header")&&
+      elementPlacement(beforeRecovery)?.visible?beforeRecovery:null;
+    const retryFocused=notice.contains(beforeRecovery);
+    const revealRetry=retryFocused&&elementPlacement(beforeRecovery)?.full;
+    notice.replaceChildren();notice.removeAttribute("tabindex");space.hidden=false;
     overview=next;pages=path;directoryMembers=new Map(overview.members.map(p=>[p.id,p]));
     refreshDirectoryNames();channelLabels=channelDisambiguators(overview.channels);
     // Keep exact identity across filtered directory and member-specific task
@@ -1915,9 +2112,17 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const pending=layout();
     // The successful read retires Try again. Return only its own focus
     // to a safe place in the original pane, or a visible one after rotation.
-    if(retryFocused&&document.activeElement===document.body){
+    if(retryFocused&&[document.body,notice].includes(document.activeElement)){
       const pane=[retryPane,side,base,sidebar].find(el=>el?.getClientRects().length);
       focusNavigation(pane===sidebar?input:pane?.querySelector(".ph-heading h2"),!!revealRetry);
+    }
+    // A connected header button may be hidden by compact recovery rather
+    // than removed. Preserve still-visible outside focus and any new stop.
+    if(headerFocus?.isConnected&&!headerFocus.getClientRects().length&&
+       [document.body,headerFocus].includes(document.activeElement)){
+      const heading=[base.querySelector("#ph-current"),side.querySelector(".ph-heading h2")]
+        .find(el=>el?.getClientRects().length);
+      focusNavigation(heading);
     }
     if(returnToChannel&&document.activeElement===document.body)base.focus({preventScroll:true});
     if(withdrawn&&!active.isConnected&&document.activeElement===document.body&&!menu){

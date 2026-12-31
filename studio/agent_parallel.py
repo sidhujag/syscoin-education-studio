@@ -46,25 +46,12 @@ def _offer(db, agent, row, *, recheck=False):
     if prior:
         # An alternate account must use the original funded model. Repricing
         # would count its own reservation against the remaining allowance.
-        options.update(route=prior["route"], effort=prior["effort"])
+        route=agent_inference.choose(db,agent.actor,**options,route=prior["route"],effort=prior["effort"])
     else:
-        from . import agent_memory, agent_reflection
-        # Mirror ordinary inference before ranking. The worker may need a
-        # cheaper same-payer route once the reflection schema is included.
-        offered, instructions, schema, functions = prompt, "", None, ()
-        if external and row["context"] == "private" and agent_memory.settings(db):
-            # The ordinary poll compacts first. A read-only preview of a
-            # retiring reminder could otherwise pin the wrong model.
-            if agent_memory.due(db, now):
-                return None
-            preview = agent_inference.choose(db, agent.actor, **options)
-            if preview["available"] and preview["structured"]:
-                offered, instructions, schema, frame = agent_reflection.augment(
-                    db, now, prompt, instructions, schema, goal=goal, frame=None,
-                    decision=None, preview=True, route=preview["route"])
-                schema, functions = agent_inference._response_contract(schema, functions, frame, ordinary=True)
-        options["input_bound"] = agent_inference._bound(offered, instructions, functions or schema)
-    route = agent_inference.choose(db, agent.actor, **options)
+        route=agent_inference.ordinary_offer(db,agent.actor,now,prompt,goal=goal,
+            context=row["context"],objective=objective,allow_external=external,local_only=options["local_only"])
+    if route is None:
+        return None
     if not route["available"] or (not route["external"] and not row["brief"].strip() and row["memories"] == "[]"):
         return None
     epoch = db.execute("SELECT epoch FROM person").fetchone()[0]
@@ -95,8 +82,9 @@ def choose(agent, capacity):
         # still have a later objective-specific choice.
         payers = {r[0] for r in db.execute(
             "SELECT DISTINCT payer FROM agent_model_grants WHERE actor=?", (agent.actor,))}
-        for row in db.execute("""SELECT * FROM goals WHERE state='ready' AND phase='answer'
-                                 AND step=0 AND deadline<=? ORDER BY rowid""", (now,)):
+        free = agent_store._unreserved(db)
+        for row in db.execute(f"""SELECT * FROM goals WHERE state='ready' AND phase='answer'
+                                 AND step=0 AND deadline<=? {free} ORDER BY rowid""", (now,)):
             option = _offer(db, agent, row)
             if not option:
                 if row["id"] == first["id"]:

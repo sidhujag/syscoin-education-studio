@@ -65,6 +65,8 @@ def _words(text):
 def lookup(db, query):
     """Resolve names and roles across branches. Do not silently pick one of two namesakes."""
     terms=_words(query)
+    if not terms:
+        return []
     found=[]
     members={r["id"]:r for r in db.execute("""SELECT id,parent_id,rank,sector,name,role,region
                                             FROM org_members WHERE active=1 ORDER BY name""")}

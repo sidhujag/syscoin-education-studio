@@ -42,6 +42,10 @@ class NativeTurn(TestCase):
             turn,usage=models.complete(route,"Synthetic prompt",effort="low",functions=functions,**kw)
             wire=json.loads(client.request.call_args.kwargs["body"])
             self.assertNotIn("response_format",wire)
+            if provider=="llama":
+                self.assertEqual(wire["reasoning_format"],"deepseek")
+            else:
+                self.assertNotIn("reasoning_format",wire)
             self.assertNotIn("text",wire)
             self.assertNotIn("Return only one JSON object",str(wire))
             self.assertTrue(wire["tools"])
@@ -144,6 +148,16 @@ class NativeTurn(TestCase):
                     function=dict(name="remember_reflection",arguments=json.dumps(bad))))
             self.assertEqual(self.invoke(provider,response,functions),models.NativeTurn(TEXT,task))
 
+    def typed_reasoning(self, provider, response):
+        hidden="<think>Fictional provider reasoning marker</think>"
+        if provider=="openai":
+            response["output"].insert(0,dict(type="reasoning",summary=[dict(type="summary_text",text=hidden)]))
+        elif provider=="anthropic":
+            response["content"][:0]=[dict(type="thinking",thinking=hidden),dict(type="redacted_thinking",data=hidden)]
+        else:
+            response["choices"][0]["message"]["reasoning_content"]=hidden
+        return response
+
     def test_native_completion_excludes_interim_commentary_and_private_reasoning(self):
         commentary=dict(type="message",role="assistant",phase="commentary",status="completed",
                         content=[dict(type="output_text",text="Interim-not-final")])
@@ -157,18 +171,71 @@ class NativeTurn(TestCase):
             self.invoke("openai",http.response(output=[commentary]))
         for provider in ("openai","anthropic","llama"):
             for call in (None,"task_update"):
-                with self.subTest(provider=provider,call=call),self.assertRaises(model.StepError):
-                    self.invoke(provider,self.response(provider,call,text="<THINK> private rationale </THINK>"))
-            response=self.response(provider,"task_update",text="")
-            tagged=dict(body="<think>Do not publish this reasoning</think>")
-            if provider=="openai":
-                response["output"][0]["arguments"]=json.dumps(tagged)
-            elif provider=="anthropic":
-                response["content"][0]["input"]=tagged
-            else:
-                response["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]=json.dumps(tagged)
-            with self.subTest(provider=provider,arguments=True),self.assertRaises(model.StepError):
+                with self.subTest(provider=provider,call=call):
+                    response=self.typed_reasoning(provider,self.response(provider,call))
+                    expected=dict(id="call-1",name=call,arguments=ARGS) if call else None
+                    self.assertEqual(self.invoke(provider,response),models.NativeTurn(TEXT,expected))
+            response=self.typed_reasoning(provider,self.response(provider,text=""))
+            with self.subTest(provider=provider,reasoning_only=True),self.assertRaises(model.StepError):
                 self.invoke(provider,response)
+
+    def test_literal_markup_is_ordinary_text_and_explicit_function_data(self):
+        words="Document the literal `<think>` and `</think>` XML tags."
+        tagged=dict(body=words)
+        reflection=dict(type="function",name="remember_reflection",strict=True,description="Keep a private lesson.",
+            parameters=dict(type="object",properties=dict(insight=dict(type="string")),required=["insight"],additionalProperties=False))
+        functions=(*FUNCTIONS,reflection)
+        task=dict(id="call-1",name="task_update",arguments=tagged)
+        note=dict(id="optional",name="remember_reflection",arguments=dict(insight=words))
+        for provider in ("openai","anthropic","llama"):
+            with self.subTest(provider=provider,case="ordinary"):
+                self.assertEqual(self.invoke(provider,self.typed_reasoning(provider,self.response(provider,text=words))),models.NativeTurn(words))
+            for case,output,body,valid in (("literal all",words,tagged,True),("optional only",TEXT,ARGS,True),("malformed",TEXT,ARGS,False)):
+                response=self.response(provider,"task_update",text=output)
+                args=note["arguments"] if valid else dict(insight=words,unexpected=True)
+                if provider=="openai":
+                    response["output"][-1]["arguments"]=json.dumps(body)
+                    response["output"].append(dict(type="function_call",status="completed",call_id="optional",name="remember_reflection",arguments=json.dumps(args)))
+                elif provider=="anthropic":
+                    response["content"][-1]["input"]=body
+                    response["content"].append(dict(type="tool_use",id="optional",name="remember_reflection",input=args))
+                else:
+                    calls=response["choices"][0]["message"]["tool_calls"]
+                    calls[0]["function"]["arguments"]=json.dumps(body)
+                    calls.append(dict(type="function",id="optional",function=dict(name="remember_reflection",arguments=json.dumps(args))))
+                with self.subTest(provider=provider,case=case):
+                    chosen=dict(task,arguments=body)
+                    self.assertEqual(self.invoke(provider,self.typed_reasoning(provider,response),functions),
+                        models.NativeTurn(output,(chosen,note) if valid else chosen))
+
+    def test_plain_provider_content_keeps_literal_markup_without_typed_reasoning(self):
+        words="The literal `<think>` and `</think>` tags are an example."
+        for provider,route,transport,kw in (
+            ("openai","openai:test","studio.client_provider.HTTPSConnection",dict(key="fictional-native-key")),
+            ("anthropic","anthropic:claude-sonnet-5-5","studio.agent_models.HTTPSConnection",dict(key="fictional-native-key")),
+            ("llama","llama:cpu","studio.agent_models.HTTPConnection",dict(port=8090)),
+        ):
+            with self.subTest(provider=provider),patch(transport) as connection:
+                client=connection.return_value
+                client.getresponse.return_value=http.reply(self.typed_reasoning(provider,self.response(provider,text=words)))
+                result,usage=models.complete(route,"Synthetic prompt",effort="low",**kw)
+                wire=json.loads(client.request.call_args.kwargs["body"])
+                if provider=="llama":
+                    self.assertEqual(wire["reasoning_format"],"deepseek")
+                else:
+                    self.assertNotIn("reasoning_format",wire)
+                self.assertEqual(result,words)
+                self.assertGreater(usage[0],0)
+
+    def test_local_server_format_rejection_never_retries_unparsed_content(self):
+        with patch("studio.agent_models.HTTPConnection") as connection:
+            client=connection.return_value
+            client.getresponse.return_value=http.reply(dict(error="Unsupported reasoning format"),status=400)
+            with self.assertRaises(model.StepError):
+                models.complete("llama:cpu","Synthetic prompt",effort="low",port=8090,functions=FUNCTIONS)
+            self.assertEqual(client.request.call_count,1)
+            wire=json.loads(client.request.call_args.kwargs["body"])
+            self.assertEqual(wire["reasoning_format"],"deepseek")
 
     def test_unoffered_native_function_refused_and_unsupported_extractive_unspent(self):
         for provider in ("openai","anthropic","llama"):
@@ -180,7 +247,7 @@ class NativeTurn(TestCase):
 
 
 class InitiativeSourceLabels(TestCase):
-    def test_deliberate_task_and_service_are_independent_of_unrelated_private_text(self):
+    def test_deliberate_operations_respect_source_ownership_and_actual_audience(self):
         from studio import agent_initiative as initiative
         from studio.agent_store import encode
         page=dict(records=[dict(id=3,state="open",task=dict(offers={"update":[""]}))],
@@ -188,36 +255,47 @@ class InitiativeSourceLabels(TestCase):
         update=dict(action="update_3",title="",text="AUDIT complete; no exceptions.")
         request=dict(action="use_guides",title="Public guide lookup",text='{"query":"AUDIT"}')
         stamps={"3":"exact-current-stamp"}
-        expected_item=initiative._item(update,encode(page),stamps)
-        expected_request=initiative._request(request,page)
-        self.assertEqual(expected_item,dict(target=3,step="update",member="",body=update["text"],stamp=stamps["3"]))
-        self.assertEqual(expected_request,(page["services"][0],request["title"],{"query":"AUDIT"}))
-        for source in ("personal_reminder","onboarding_context","role_brief"):
+        expected_item=dict(target=3,step="update",member="",body=update["text"],stamp=stamps["3"])
+        expected_request=(page["services"][0],request["title"],{"query":"AUDIT"})
+        for source in ("personal_reminder","onboarding_context"):
             context=dict(page,**{source:"IT"})
-            with self.subTest(source=source,operation="task"):
+            with self.subTest(source=source,operation="board"):
                 self.assertEqual(initiative._item(update,encode(context),stamps),expected_item)
-            with self.subTest(source=source,operation="guide"):
+            with self.subTest(source=source,operation="service"):
                 self.assertEqual(initiative._request(request,context),expected_request)
+        brief='Private owner "instructions" remain scoped.'
+        protected=dict(page,role_brief=brief)
+        self.assertIsNone(initiative._item(dict(update,text="Note: "+brief),encode(protected),stamps))
+        for arguments in ({"nested":[brief]},{brief:"Public value"}):
+            with self.assertRaises(ValueError):
+                initiative._request(dict(request,text=encode(arguments)),protected)
+        self.assertEqual(initiative._item(update,encode(protected),stamps),expected_item)
+        self.assertEqual(initiative._request(request,protected),expected_request)
+        with self.assertRaises(ValueError):
+            initiative._item(update,encode(page),{"3":None})
+        with self.assertRaises(ValueError):
+            initiative._item(dict(action="idea",title="Public",text="Public note."),encode(dict(page,team_only=True)),{})
 
-    def test_private_narration_is_not_an_operation_and_real_guards_still_apply(self):
+    def test_private_narration_is_not_a_board_operation(self):
         from studio import agent_initiative as initiative
         from studio.agent_store import encode
         offer=initiative._Offer({}, {}, {}, 0, 0, "")
         private="Check the private build log."
         text,proposal,_=offer.native_unpack(models.NativeTurn(private))
         self.assertEqual(text,private)
-        self.assertIsNone(initiative._item(proposal,encode({}),{}))
-        page=dict(records=[dict(id=3,state="open",task=dict(offers={"update":[""]}))],
-                  services=[dict(key="guides",method="reference_guides")],personal_reminder=private)
-        valid=dict(action="update_3",title="",text="Public progress only.")
+        self.assertIsNone(initiative._item(proposal,encode(dict(personal_reminder=private)),{}))
+
+    def test_service_json_rejects_nonfinite_constants_independently_of_source(self):
+        from studio import agent_initiative as initiative
+        page=dict(services=[dict(key="estimate")])
+        request=dict(action="use_estimate",title="Public sample")
+        for raw in ('{"child":[{"x":Infinity}]}','{"x":-Infinity}',
+                    '{"child":[{"x":NaN}]}','{"x":1e999}','{"x":1,"x":2}'):
+            with self.subTest(raw=raw),self.assertRaises(ValueError):
+                initiative._request(dict(request,text=raw),page)
+        for raw,expected in (
+            ('{"child":["Infinity","NaN","-Infinity"]}',{"child":["Infinity","NaN","-Infinity"]}),
+            ('{"x":0.125,"id":9007199254740993}',{"x":0.125,"id":9007199254740993})):
+            self.assertEqual(initiative._request(dict(request,text=raw),page)[2],expected)
         with self.assertRaises(ValueError):
-            initiative._item(valid,encode(page),{"3":None})  # No current signed task stamp.
-        with self.assertRaises(ValueError):
-            initiative._item(dict(valid,title="unoffered"),encode(page),{"3":"current"})
-        with self.assertRaises(ValueError):
-            initiative._item(dict(action="idea",title="Public",text="Public note."),
-                             encode(dict(page,team_only=True)),{})
-        with self.assertRaises(ValueError):
-            initiative._request(dict(action="use_guides",title="Guide",text='{"password":"fictional-value"}'),page)
-        with self.assertRaises(ValueError):
-            initiative._item(dict(valid,text="password=fictional-value-123456789"),encode(page),{"3":"current"})
+            initiative._request(dict(request,text='{"password":"fictional-value"}'),page)

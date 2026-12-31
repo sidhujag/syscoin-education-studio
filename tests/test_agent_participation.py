@@ -82,7 +82,7 @@ class Participation(TestCase):
         post, = Client(self.p.agent,self.p.exchange).sync()["records"]
         self.assertEqual(post["body"],actions.IDEA["text"])
 
-    def test_verbatim_welcome_is_not_a_public_contribution(self):
+    def test_public_welcome_can_be_deliberately_shared_as_an_idea(self):
         self.private_model()
         note = "Check the availability of the build team."
         def orientation(row,state):
@@ -90,8 +90,12 @@ class Participation(TestCase):
         self.answer(choice(dict(actions.IDEA,text=note)))
         with patch.object(org_email_invites,"orientation",return_value=orientation):
             self.assertEqual(self.wake(1),"completed")
-        self.assertEqual(self.status()["last"],"skip")
-        self.assertEqual(Client(self.p.agent,self.p.exchange).sync()["records"],[])
+        self.assertEqual(self.status()["last"],"posted")
+        self.assertEqual(json.loads(self.model.call_args.args[1])["onboarding_context"],note)
+        post,=Client(self.p.agent,self.p.exchange).sync()["records"]
+        self.assertEqual((post["title"],post["body"]),(actions.IDEA["title"],note))
+        self.assertEqual(self.wake(1),"idle")
+        self.model.assert_called_once()
 
     def test_default_reader_cannot_act_then_single_approved_generator_can(self):
         self.assertEqual(self.wake(),"held")

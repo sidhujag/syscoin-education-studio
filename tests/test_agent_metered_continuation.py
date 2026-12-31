@@ -274,7 +274,10 @@ class MeteredContinuation(TestCase):
         self.assertEqual(self.step(goal,"services")["state"],"ready")
         self.assertEqual(self.step(goal)["state"],"ready")
         def answer(route,prompt,**kw):
-            self.assertFalse(json.loads(prompt)["methods"])
+            # The unaffordable service operation is absent. Independent
+            # own-visit controls remain legitimate, unpriced choices.
+            methods=list(json.loads(prompt)["methods"].values())
+            self.assertEqual(sorted(v["name"] for v in methods),["attend","my_visit"])
             return json.dumps(dict(action="answer",text="Outside the approved price.",next="keep")),(30,8)
         self.model.side_effect=answer
         self.assertEqual(self.step(goal)["state"],"completed")

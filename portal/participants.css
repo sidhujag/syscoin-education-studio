@@ -192,7 +192,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 #participant-home .ph-author{padding:0;font-weight:600;font-size:14px;line-height:1.5;letter-spacing:-.01em;border:none}
 #participant-home button.ph-author:enabled:hover{background:none;text-decoration:underline;text-underline-offset:3px}
 #participant-home .ph-kind{font-size:11px;color:var(--muted)}
-#participant-home .ph-body{white-space:pre-wrap;color:#dce8e2;line-height:1.5;margin-top:3px}
+#participant-home .ph-body{white-space:pre-wrap;unicode-bidi:plaintext;color:#dce8e2;line-height:1.5;margin-top:3px}
 #participant-home .ph-visuals{display:grid;gap:6px;margin-top:9px}
 #participant-home .ph-strip{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 #participant-home .ph-visuals small:empty{display:none}
@@ -364,7 +364,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 }
 @media (any-pointer:coarse){
   #participant-home .ph-search input{min-height:44px}
-  #participant-home .ph-pages .ph-inline,#participant-home>.ph-notice>button{min-width:44px;min-height:44px}
+  #participant-home .ph-pages .ph-inline,#participant-home>.ph-notice>button,#participant-home .ph-content>button.ph-link{min-width:44px;min-height:44px}
   #participant-home>.ph-notice:has(>button){
     display:flex;align-items:center;gap:8px;padding-block:4px;flex:none;max-height:none;line-height:1.2;
   }

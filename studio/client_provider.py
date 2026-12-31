@@ -126,7 +126,7 @@ def _reply(status, headers, body, schema, limit, *, accounts=False, plain=False,
         code = error.get("code") if isinstance(error, dict) else None
         if status in (401, 403):
             raise StepError(_AUTH, usage=usage, fatal=True)
-        if code in QUOTA_CODES:
+        if isinstance(code, str) and code in QUOTA_CODES:
             raise StepError(_QUOTA, usage=usage, fatal=True)
         if status == 429 or code == "rate_limit_exceeded":
             raise StepError(_RATE, usage=usage, wait=_delay(headers) or 60, retryable=True)

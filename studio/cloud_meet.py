@@ -1582,8 +1582,9 @@ def _poll(service,calendar,api,now,running):
                         retained[invite.actor]=replace(invite,end=min(invite.end,row[0]))
             return retained
         # A slow Calendar response must not backdate a departure into the
-        # receipt grace period. Explicit owner holds still have their own cutoff.
-        choices=org_attendance.sync(db,cloud_calendar.approved(db,service,events),stamp)
+        # receipt grace period. Explicit voluntary departure has its own cutoff.
+        choices=org_attendance.sync(db,cloud_calendar.approved(db,service,events),stamp,
+                                    deployment=getattr(getattr(service,"config",None),"deployment",""))
         org_invited.sync(db,getattr(getattr(service,"config",None),"owner",None),
                          generation,now,stamp,() if error else replies)
         # Never schedule an active ticket belonging to a different watcher.

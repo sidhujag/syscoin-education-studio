@@ -34,6 +34,8 @@ class ScreenLookup(IsolatedAsyncioTestCase):
         from studio import cloud_operator_live
         self.enterContext(patch.object(cloud_operator_live,"route",side_effect=lambda:
             "synthetic-paired-operator" if self.revision==1 else "replacement-operator"))
+        from tests.meet_fixtures import choose_join
+        choose_join(self.service, invite)
         cloud_voice.reserve(self.service,invite.actor,invite.ticket,room=invite.room,invitation=invite)
         cloud_meet._name(self.service,invite)
         cloud_meet._bot(self.service,invite.ticket,BOT)

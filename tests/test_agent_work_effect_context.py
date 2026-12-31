@@ -43,7 +43,9 @@ class WorkEffectContext(TestCase):
                 if len(words.encode())<=1000:
                     page=agent_recall.page(db,words,agent=cold,current_work=True)
                     self.assertIn(ident,[r["id"] for r in page["items"]])
-            recent,_=agent_context.recent(db,cold,agent_context.PRIVATE)
+            recent,omitted=agent_context.recent(db,cold,agent_context.PRIVATE)
+            self.assertFalse(omitted)
+            self.assertEqual(agent_context.recent(db,cold,agent_context.PRIVATE,exclude={ident}),([],False))
             row,=[agent_context.payload(r) for r in recent if r["id"]==ident]
             self.assertEqual(row["text"],"" if long=="effect" else effect)
             self.assertEqual(row.get("own_private_text"),None if same or long=="private" else spoken)
@@ -54,6 +56,7 @@ class WorkEffectContext(TestCase):
                           return_value=practice.response("answer","Checked.")) as model:
             self.assertEqual(cold.run(goal=independent,route=practice.ROUTE,decide=True)["state"],"completed")
             prompt=model.call_args.args[1]
+            self.assertEqual(model.call_args.kwargs["instructions"].count(agent_context.HISTORY_HINT),int(bool(long)))
             row,=[r for r in json.loads(prompt)["your_memory"]["recent_observations"] if r["id"]==ident]
             self.assertEqual(row["text"],"" if long=="effect" else effect)
             self.assertEqual(bool(row.get("excerpt")),bool(long))

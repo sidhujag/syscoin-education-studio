@@ -51,7 +51,7 @@ def _body(original,source="studio_chat"):
     if original.get("kind")=="coordination":
         from .agent_messages import coordination
         event=coordination(original)
-        if (event["type"].startswith("channel.") or event["type"]=="work.lease") and source=="studio_chat":
+        if (event["type"].startswith("channel.") or event["type"] in ("work.lease","meet.started")) and source=="studio_chat":
             body["coordination"]=event
         elif event["type"]=="card.response" and source=="studio_callbacks":
             # The signed envelope already bound this to the original author
@@ -183,11 +183,11 @@ def _projection(original,source):
     return _call_body(original) if source in _CALL_CHANNELS else _body(original,source)
 
 
-def _shared_source(source, *, recent=False):
+def _shared_source(source, *, indexed=False):
     # A signed callback is a distinct source even when only chat attention
     # is approved. Never give the same original a different disposition ID.
     from .agent_messages import OBSERVATION_CARD as card
-    if recent:
+    if indexed:
         return f"({card})={int(source=='studio_callbacks')}"
     return card if source=="studio_callbacks" else "NOT ("+card+")"
 
@@ -228,12 +228,12 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,exc
             args.append(exact)
         # Split sources before ordering or any bounded recent lookup; an
         # approved callback must not be hidden behind unrelated chat records.
-        # The mixed-status recent view can seek the source/time expression
-        # index. Keep the existing pending index plan for status-specific
-        # reads, including a large pending archive with very few retained rows.
+        # The recent mixed-status and unprocessed chronological indices
+        # can seek the exact source expression. Keep the original plan for
+        # retained-only reads, even when many other rows are pending.
         indexed = recent is not None and pending is None and exact is None and "arrival_observations_recent" in schema
         if source!=_STUDIO_PENDING:
-            where+=" AND "+_shared_source(source,recent=bool(indexed))
+            where+=" AND "+_shared_source(source,indexed=bool(indexed or pending is True))
         where=" FROM arrival_observations o WHERE workspace=? AND reference=? AND member=?"+where
         if exists_only:
             yield bool(db.execute("SELECT 1"+where+" LIMIT 1",args).fetchone())
@@ -263,7 +263,7 @@ def _audience(original,source):
     kind=original.get("coordination",{}).get("type")
     if kind=="channel.mention":
         return "targeted"  # The separate notification is not the room post.
-    if kind in ("card.response","work.lease","channel.invited","channel.invitation_state"):
+    if kind in ("card.response","work.lease","channel.invited","channel.invitation_state","meet.started"):
         # These signed receipts are for exact recipient placements, not the
         # whole room or board named by the source object.
         return "direct"
@@ -355,12 +355,12 @@ def _items(db,agent,config,*,pending=True,exact=None,recent=None,exclude_ticket=
                                  exclude_ticket=exclude_ticket)
 
 
-def _pending_sources(db,agent,config):
+def _pending_sources(db,agent,config,*,combine=True):
     # These two source predicates partition the same captured rows. Merge
     # only when both were approved and resolve to the same current binding.
     approved={source:binding for source in sources(config)
               if (binding:=_source_scope(db,agent,source))}
-    if approved.get("studio_chat") and approved["studio_chat"]==approved.get("studio_callbacks"):
+    if combine and approved.get("studio_chat") and approved["studio_chat"]==approved.get("studio_callbacks"):
         yield _STUDIO_PENDING,approved.pop("studio_chat")
         del approved["studio_callbacks"]
     yield from approved.items()
@@ -383,7 +383,9 @@ def _attention_view(item):
 def _pending_items(db,agent,config):
     """Merge the same source-ordered pending rows for bounded local reads."""
     from heapq import merge
-    streams=(_source_items(db,agent,binding,source) for source,binding in _pending_sources(db,agent,config))
+    # The signed sources partition the same rows. Their independent ordered
+    # seeks are already disjoint, and the merge supplies the original tie.
+    streams=(_source_items(db,agent,binding,source) for source,binding in _pending_sources(db,agent,config,combine=False))
     return (_attention_view(item) for item in merge(*streams,key=_chronological))
 
 

@@ -1698,6 +1698,7 @@ class Scenarios:
         from typing import NotRequired,get_type_hints
         self.assertEqual(get_type_hints(sdk.Message,include_extras=True)["reply_card"],NotRequired[str])
         self.assertEqual(get_type_hints(sdk.Event,include_extras=True)["card_content"],NotRequired[sdk.CardContent])
+        self.assertEqual(get_type_hints(sdk.Event,include_extras=True)["reply_checksum"],NotRequired[str])
         self.assertRaises(ValueError,self.bob.reply,event,source=current["source"])
         self.assertRaises(ValueError,self.bob.reply,event,"Separate text",source=current["source"],attachment=card,reply_card=current["reply_card"])
         self.assertRaises(ValueError,self.bob.reply,event,source=current["source"],attachment=dict(card,actions=[]),reply_card=current["reply_card"])
@@ -1722,12 +1723,14 @@ class Scenarios:
             self.assertEqual(agent_arrival.call(self.bob,"poll",{field:event,"checksum":checksum},self.team.exchange)["result"],expected)
             self.assertEqual(agent_arrival.call(self.cam,"poll",{field:event,"checksum":checksum},self.team.exchange)["result"],{"event":0})
             self.assertEqual(agent_arrival.call(self.bob,"poll",{field:event,"checksum":"0"*64},self.team.exchange)["result"],{"event":0})
-        # Ordinary recipient replay still only receives a pointer, not private
-        # model output or additional shared history.
+        # Only the author can match a replayed pointer to the committed request.
         own,=[r for r in self.bob.events(after=0)["events"] if r["id"]==reply]
-        self.assertEqual(own,{k:v for k,v in result["observation"].items() if k!="card_content"})
+        pointer={k:v for k,v in result["observation"].items() if k!="card_content"}
+        self.assertEqual(own,dict(pointer,reply_checksum=checksum))
         self.assertNotIn(reply,{r["id"] for r in self.cam.events(after=0)["events"]})
-        self.assertNotIn("card_content",next(r for r in self.ada.events(after=0)["events"] if r["id"]==reply))
+        recipient,=[r for r in self.ada.events(after=0)["events"] if r["id"]==reply]
+        self.assertNotIn("card_content",recipient)
+        self.assertNotIn("reply_checksum",recipient)
 
     def test_owner_dm_card_reuses_exact_sdk_and_owner_view_with_no_cross_audience(self):
         from studio import agent_arrival,agent_chat,cloud_briefing,org_apps
@@ -1759,9 +1762,10 @@ class Scenarios:
         self.assertRaises(ValueError,self.ada.chat.card,reply)
         self.assertNotIn(reply,{r["id"] for r in self.ada.events(after=0)["events"]})
         own,=[r for r in self.bob.events(after=0)["events"] if r["id"]==reply]
-        self.assertEqual(own,{k:v for k,v in result["observation"].items() if k!="card_content"})
         payload=dict(event=event,source=current["source"],body=agent_chat.INTERACTIVE_BODY,attachment=card,reply_card=current["reply_card"])
         checksum=digest(payload)
+        pointer={k:v for k,v in result["observation"].items() if k!="card_content"}
+        self.assertEqual(own,dict(pointer,reply_checksum=checksum))
         for field in ("receipt","delivered"):
             expected=dict(event=reply,observation=result["observation"])
             self.assertEqual(agent_arrival.call(self.bob,"poll",{field:event,"checksum":checksum},self.team.exchange)["result"],expected)

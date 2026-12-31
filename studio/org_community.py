@@ -6,6 +6,7 @@ worker. Only an explicit, separate exchange can reach the assigned lead.
 
 from . import org_roster
 from hashlib import sha256
+from itertools import islice
 import json
 import re
 from psycopg import IntegrityError
@@ -241,7 +242,7 @@ def _change(db, now, data, user, owner, viewers):
     _record(db,now,m,data,op)
 
 
-def _observations(db, p, now, *, members=None):
+def _observations(db, p, now, *, members=None, questions=None):
     if members is None:
         members = list(db.execute("SELECT * FROM org_community_members WHERE project=%s", (p["id"],)))
     start = p["started"]
@@ -250,9 +251,10 @@ def _observations(db, p, now, *, members=None):
     withdrawn = sum(m["state"] in ("withdrawn","revoked") and m["updated"]<=now for m in members)
     if not active and not withdrawn:
         return
-    questions = list(db.execute("""SELECT q.* FROM org_community_posts q JOIN org_community_members m
-        ON q.author=m.id WHERE m.state='active' AND m.project=%s AND q.kind='question' AND m.updated<=%s""",
-        (p["id"],now)))
+    if questions is None:
+        questions = list(db.execute("""SELECT q.* FROM org_community_posts q JOIN org_community_members m
+            ON q.author=m.id WHERE m.state='active' AND m.project=%s AND q.kind='question' AND m.updated<=%s""",
+            (p["id"],now)))
     last = max(m["updated"] for m in members if m["updated"]<=now)
 
     def metric(name, numerator, denominator, missing, people, until, **extra):
@@ -289,26 +291,101 @@ def _observations(db, p, now, *, members=None):
 
 def evidence(db, now):
     """Current, replaceable aggregate snapshots. Never join to AI roles or their simulations."""
-    return [entry for p in db.execute("SELECT * FROM org_community_projects WHERE started<=%s ORDER BY id", (now,))
-            for entry in _observations(db,p,now)]
+    if not db.repeatable_snapshot:
+        return [entry for p in db.execute("SELECT * FROM org_community_projects WHERE started<=%s ORDER BY id", (now,))
+                for entry in _observations(db,p,now)]
+    projects=list(db.execute("SELECT * FROM org_community_projects WHERE started<=%s ORDER BY id", (now,)))
+    result=[]
+    # The same MVCC snapshot makes batching safe. Bound each group of keys
+    # and read only fields that contribute to aggregate evidence, never prose.
+    for start in range(0,len(projects),128):
+        batch=projects[start:start+128]
+        members={p["id"]:[] for p in batch}
+        for row in db.execute("""SELECT project,state,updated,first_action,returned
+            FROM org_community_members WHERE project=ANY(%s::text[])""", (list(members),)):
+            members[row["project"]].append(row)
+        questions={key:[] for key,rows in members.items()
+                   if any(m["state"]=="active" and m["updated"]<=now for m in rows)}
+        if questions:
+            for row in db.execute("""SELECT m.project,q.author,q.decided,q.confirmed,q.repeated
+                FROM org_community_posts q JOIN org_community_members m ON q.author=m.id
+                WHERE m.state='active' AND m.project=ANY(%s::text[]) AND q.kind='question' AND m.updated<=%s""",
+                (list(questions),now)):
+                questions[row["project"]].append(row)
+        for p in batch:
+            result.extend(_observations(db,p,now,members=members[p["id"]],questions=questions.get(p["id"],[])))
+    return result
+
+
+def _batches(rows,size):
+    rows=iter(rows)
+    return iter(lambda:list(islice(rows,size)),[])
+
+
+def _posts(db, members, *, questions=None, now=None):
+    posts={}
+    if members:
+        # The owner already reads these exact authors' posts. Keep aggregate
+        # question facts separate from the visible post projection.
+        fields=("decided","confirmed","repeated")
+        extra=","+",".join(fields) if questions is not None else ""
+        active={m["id"]:m["project"] for m in members if m["state"]=="active" and m["updated"]<=now} if questions is not None else {}
+        # The owner's cross-project author vector is bounded too; the
+        # ordinary per-project reader/writer keeps its existing single read.
+        batches=_batches(members,256) if questions is not None else (members,)
+        for batch in batches:
+            for row in db.execute(f"""SELECT author,id,kind,body,source,state,reply,ticket,created{extra}
+                    FROM org_community_posts WHERE author=ANY(%s::bigint[])
+                    ORDER BY author,id DESC""",([m["id"] for m in batch],)):
+                post=dict(row)
+                author=post.pop("author")
+                if questions is not None:
+                    facts={key:post.pop(key) for key in fields}
+                    if post["kind"]=="question" and author in active:
+                        questions[active[author]].append(dict(author=author,**facts))
+                posts.setdefault(author,[]).append(post)
+    return posts
+
+
+def _project_rows(db, now, projects, user, owner):
+    if owner and db.repeatable_snapshot:
+        # Bound the current owner projection by batches of selected projects.
+        # Every author's post and current aggregate stays in the same snapshot.
+        for batch in _batches(projects,128):
+            members={p["id"]:[] for p in batch}
+            for row in db.execute("""SELECT * FROM org_community_members
+                WHERE project=ANY(%s::text[]) ORDER BY project,id""",(list(members),)):
+                members[row["project"]].append(row)
+            questions={p["id"]:[] for p in batch}
+            posts=_posts(db,[m for group in members.values() for m in group],questions=questions,now=now)
+            for p in batch:
+                people=members.pop(p["id"])
+                yield p,people,{m["id"]:posts.pop(m["id"],[]) for m in people},questions.pop(p["id"])
+        return
+    visible_members = {}
+    if not owner:
+        projects = list(projects)
+        if projects:
+            keys = [p["id"] for p in projects]
+            # Identities are project-specific. Read only exact current pairs,
+            # once per viewer projection, rather than once per historical project.
+            for member in db.execute("""SELECT m.* FROM org_community_members m
+                JOIN unnest(%s::text[],%s::text[]) AS wanted(project,identity)
+                  ON m.project=wanted.project AND m.identity=wanted.identity
+                WHERE m.state IN ('active','invited') ORDER BY m.project,m.id""",
+                (keys,[_hash(key,user.email) for key in keys])):
+                visible_members.setdefault(member["project"],[]).append(member)
+    for p in projects:
+        members = list(db.execute("""SELECT * FROM org_community_members WHERE project=%s AND (%s OR identity=%s)
+                               ORDER BY id""", (p["id"],owner,_hash(p["id"],user.email)))) if owner else visible_members.get(p["id"],[])
+        yield p,members,_posts(db,members),None
 
 
 def _view(db, now, user, owner, viewers):
     result = dict(owner=owner,can_invite=owner and bool(viewers),now=now,projects=[])
-    for p in db.execute("SELECT * FROM org_community_projects ORDER BY started DESC,id"):
+    projects = db.execute("SELECT * FROM org_community_projects ORDER BY started DESC,id")
+    for p,members,posts,questions in _project_rows(db,now,projects,user,owner):
         people = []
-        members = [row for row in db.execute("""SELECT * FROM org_community_members WHERE project=%s AND (%s OR identity=%s)
-                               ORDER BY id""", (p["id"],owner,_hash(p["id"],user.email)))
-                   if owner or row["state"] in ("active","invited")]
-        posts = {}
-        if members:
-            # Each already visible invitation has its own bounded post list.
-            # Read these together, without reopening another project's authors.
-            for row in db.execute("""SELECT author,id,kind,body,source,state,reply,ticket,created
-                    FROM org_community_posts WHERE author = ANY(%s::bigint[])
-                    ORDER BY author,id DESC""",([member["id"] for member in members],)):
-                post=dict(row)
-                posts.setdefault(post.pop("author"),[]).append(post)
         for row in members:
             item = {k:row[k] for k in ("id","revision","state","credit","first_action","returned")}
             item["posts"] = posts.get(row["id"],[])
@@ -317,7 +394,7 @@ def _view(db, now, user, owner, viewers):
             project = dict(id=p["id"],label=p["label"],brief=p["brief"],kind=p["kind"],members=people,
                            start=p["started"],initial_end=p["started"]+WEEK,end=p["started"]+2*WEEK)
             if owner:
-                project.update(evidence=list(_observations(db,p,now,members=members)),baseline=p["baseline"])
+                project.update(evidence=list(_observations(db,p,now,members=members,questions=questions)),baseline=p["baseline"])
             result["projects"].append(project)
     return result
 

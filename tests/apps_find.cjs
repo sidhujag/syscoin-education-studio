@@ -2697,3 +2697,83 @@ for(const width of [320,1180])for(const mode of ["parked","stationary","newer"])
  if(newer)assert.ok(await newer.evaluate(el=>el===document.activeElement));
  assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
 });
+
+for(const [width,scale] of [[320,2],[568,2],[1180,1]])test("Find tools and skills retain visible exact title endings "+width+" "+scale+"×",async t=>{
+ const {p,panel,directory,find,pick,rows,calls}=await mount(t,width,760);
+ const {rasterChange}=require("./support/static_raster.cjs");
+ const titles=["Review workspace release validation and verification for staging","Review workspace release validation and verification for production"];
+ // Same exact metadata and different authored title suffixes; no tool opened.
+ const existing=rows.find(r=>r.kind==="tool");
+ rows.splice(0,rows.length,...titles.map((title,i)=>({...existing,id:"tool:"+(20+i),reference:"tool:"+(20+i),title,
+   description:"Read-only fictional release review",skill:true,version:1,checks:0,uses:0})),
+   {...existing,id:"tool:22",reference:"tool:22",title:"Release checklist",description:"Read-only fictional release review",skill:true});
+ await directory();await panel.getByLabel("Filter results").selectOption({label:"Tools & skills"});await find("release");
+ for(const title of [...titles,"Release checklist"])await pick(title).waitFor();
+ if(scale===2)await panel.locator(".ap-list").evaluate(box=>{const nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*2+"px","important");});
+ const measured=[];
+ for(const title of titles){
+   const row=pick(title),name=row.locator("strong");await row.focus();await name.scrollIntoViewIfNeeded();
+   const info=await name.evaluate(el=>{
+     const row=el.closest("button"),body=row.closest(".ap-scroll"),n=el.firstChild,word=el.textContent.split(" ").at(-1),r=el.getBoundingClientRect(),clip=body.getBoundingClientRect();
+     const glyphs=[];for(let i=n.length-word.length;i<n.length;i++){
+       const q=new Range();q.setStart(n,i);q.setEnd(n,i+1);const b=q.getBoundingClientRect();
+       glyphs.push({c:n.data[i],left:b.left-r.left,right:b.right-r.left,top:b.top-r.top,bottom:b.bottom-r.top,w:b.width,h:b.height,
+         full:b.width>0&&b.height>0&&b.left>=r.left-.5&&b.right<=r.right+.5&&b.top>=Math.max(r.top,clip.top)-.5&&b.bottom<=Math.min(r.bottom,clip.bottom)+.5&&row.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))});
+     }
+     return {text:el.textContent,clamp:getComputedStyle(el).webkitLineClamp,copyWidth:el.parentElement.clientWidth,copyFont:parseFloat(getComputedStyle(el.parentElement).fontSize),height:r.height,line:parseFloat(getComputedStyle(el).lineHeight),glyphs,focus:row===document.activeElement,overflow:body.scrollWidth>body.clientWidth};
+   });
+   const image=await name.screenshot({animations:"disabled",caret:"hide",scale:"css"});
+   const saved=await name.getAttribute("style");await name.evaluate(e=>e.style.setProperty("color","transparent","important"));
+   const blank=await name.screenshot({animations:"disabled",caret:"hide",scale:"css"});
+   await name.evaluate((e,s)=>s===null?e.removeAttribute("style"):e.setAttribute("style",s),saved);
+   const ink=[];
+   for(const g of info.glyphs){
+     const d=await rasterChange(p,image,blank,{left:Math.floor(g.left),right:Math.ceil(g.right),top:Math.floor(g.top),bottom:Math.ceil(g.bottom)});
+     ink.push({c:g.c,changed:d.insideChanged,max:d.insideMaxRGB});
+   }
+   measured.push({title,info,ink,image});
+   assert.ok((await row.locator(".ap-copy small").evaluateAll(nodes=>nodes.map(el=>getComputedStyle(el).webkitLineClamp))).every(n=>n==="3"));
+ }
+ const oldVisual=await rasterChange(p,measured[0].image,measured[1].image);
+ console.log("FIND_TOOL_TITLE_INK",JSON.stringify({width,scale,oldVisual,rows:measured.map(({image,...m})=>m)}));
+ for(const m of measured){
+   assert.ok(m.info.focus&&!m.info.overflow);
+   assert.ok(m.info.glyphs.every(g=>g.full)&&m.ink.every(g=>g.changed>0&&g.max>2),"Complete actual suffix glyph ink: "+JSON.stringify(m.info));
+ }
+ const ordinary=await pick("Release checklist").locator("strong").evaluate(e=>({height:e.getBoundingClientRect().height,line:parseFloat(getComputedStyle(e).lineHeight)}));
+ assert.ok(ordinary.height<=2*ordinary.line+.5);
+ assert.ok(calls.every(c=>["catalog","discover"].includes(c.action)));assert.equal(calls.filter(c=>c.action==="discover").length,1);
+});
+
+// Detached local Studio routes with synthetic reader records; never invoke an app.
+for(const [width,height,scale] of [[320,180,2],[568,118,2],[568,180,2],[320,240,2],[1180,340,1]])for(const dir of ["ltr","rtl"])
+test("Author references explicit search aperture "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,panel,directory,find,pick,button,calls}=await mount(t,width,760,false,false,15000);
+ await directory();await find();await pick("Sam Ray").press("Enter");
+ await panel.getByText("Verified shared work").waitFor();await button("Open profile").press("Enter");
+ const launch=p.locator("#profile-methods");await launch.waitFor();
+ await p.evaluate(({dir,scale})=>{
+  document.documentElement.dir=dir;
+  const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/apps.css"));
+  sheet.insertRule(".ap-panel .ap-btn{font-size:"+(14*scale)+"px!important}",sheet.cssRules.length);
+  sheet.insertRule(".ap-panel .ap-top h2{font-size:"+(17*scale)+"px!important}",sheet.cssRules.length);
+  sheet.insertRule(".ap-panel .ap-search input{font-size:"+(16*scale)+"px!important}",sheet.cssRules.length);
+  sheet.insertRule(".ap-panel .ap-search select{font-size:"+(14*scale)+"px!important}",sheet.cssRules.length);
+ },{dir,scale});
+ await p.setViewportSize({width,height});
+ await launch.scrollIntoViewIfNeeded();await launch.press("Enter");
+ const input=panel.getByLabel("Search published references",{exact:true});await input.waitFor();
+ const sample=()=>input.evaluate(async e=>{
+  const {elementPlacement}=await import("/ui.js"),a=elementPlacement(e),r=a.rect,body=e.closest(".ap-scroll");
+  return {focus:e===document.activeElement,full:a.full,visible:a.visible,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r.toJSON(),clip:a.clip,scroll:body.scrollTop,aperture:body.clientHeight,max:body.scrollHeight-body.clientHeight};
+ });
+ const immediate=await sample();await pick("Release helper").waitFor();await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ const settled=await sample();console.log("AUTHOR_SEARCH_APERTURE",JSON.stringify({width,height,scale,dir,immediate,settled}));
+ assert.ok(immediate.focus&&immediate.full&&immediate.hit&&settled.focus&&settled.full&&settled.hit,JSON.stringify({immediate,settled}));
+ assert.ok(settled.aperture>=settled.rect.height,JSON.stringify(settled));
+ if(height>=240)assert.deepEqual([immediate.scroll,settled.scroll],[0,0]);
+ else assert.ok(immediate.scroll>0&&settled.scroll===immediate.scroll,JSON.stringify({immediate,settled}));
+ assert.equal(await input.inputValue(),"");
+ assert.ok(calls.every(d=>["catalog","discover","knowledge"].includes(d.action)),JSON.stringify(calls));
+ assert.deepEqual(calls.filter(d=>d.author).at(-1),{action:"discover",query:"",cursor:0,author:"sam",kinds:["method","tool","note"]});
+});

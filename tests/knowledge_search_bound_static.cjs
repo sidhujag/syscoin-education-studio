@@ -14,7 +14,8 @@ function block(text,start,end){
 const trim=block(ui,"export function trimUnicodeWhitespace", "\n// Enter acts immediately").replace("export ","");
 const validation=block(source,"const searchText=()=>", "\n  const first=");
 const edit=block(source,"function editSearch(event)", "\n  const firstResult=");
-const placement=block(ui,"export function elementPlacement","// Unrounded distance").replace("export ","");
+const placement=(block(ui,"export function elementPlacement(target){","\n}\n")+"\n}").replace("export ","");
+assert.ok(placement.startsWith("function elementPlacement(target){")&&!placement.includes("\nexport "));
 const reveal=block(source,"function revealSearch()","function toResults(");
 const useW=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;
 before(async()=>browser=await (useW?webkit:chromium).launch(useW?{}:{executablePath:process.env.CHROME_PATH}));

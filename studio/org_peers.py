@@ -14,24 +14,6 @@ from .agent_store import digest, encode, identifier
 _BOARD_BYTES = 240_000
 
 
-def install_work_indexes(db):
-    """Select current work and review roots without walking the goal archive."""
-    # A deployment reopens the same native workspace. Avoid taking a table
-    # lock for index DDL on subsequent cold starts.
-    names = ("org_peer_current_opportunity", "org_peer_closed_opportunity",
-             "org_peer_pending_review_roots")
-    indexes = db.relation_kinds(*names)
-    if all(indexes.get(name) == "i" for name in names):
-        return
-    db.execute("""CREATE INDEX IF NOT EXISTS org_peer_current_opportunity
-        ON org_peer_entries(goal,id) WHERE kind='opportunity' AND state IN ('open','claimed')""")
-    db.execute("""CREATE INDEX IF NOT EXISTS org_peer_closed_opportunity
-        ON org_peer_entries(goal,changed,id) WHERE kind='opportunity' AND state='closed'""")
-    db.execute("""CREATE INDEX IF NOT EXISTS org_peer_pending_review_roots
-        ON org_peer_entries(goal,actor,target) WHERE kind='contribution'
-        AND state IN ('pending','checked') AND audience='studio'""")
-
-
 def install(db):
     access.install(db)
     db.execute("""CREATE TABLE IF NOT EXISTS org_peer_entries(
@@ -41,7 +23,13 @@ def install(db):
         circle TEXT NOT NULL, details TEXT NOT NULL, state TEXT NOT NULL,
         title_key TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', changed BIGINT NOT NULL DEFAULT 0)""")
     db.execute("CREATE INDEX IF NOT EXISTS org_peer_goal ON org_peer_entries(goal,id)")
-    install_work_indexes(db)
+    db.execute("""CREATE INDEX org_peer_current_opportunity
+        ON org_peer_entries(goal,id) WHERE kind='opportunity' AND state IN ('open','claimed')""")
+    db.execute("""CREATE INDEX org_peer_closed_opportunity
+        ON org_peer_entries(goal,changed,id) WHERE kind='opportunity' AND state='closed'""")
+    db.execute("""CREATE INDEX org_peer_pending_review_roots
+        ON org_peer_entries(goal,actor,target) WHERE kind='contribution'
+        AND state IN ('pending','checked') AND audience='studio'""")
     db.execute("""CREATE INDEX IF NOT EXISTS org_peer_references ON org_peer_entries(goal,kind,target)
                   WHERE kind='contribution' OR kind='evidence'""")
     db.execute("""CREATE INDEX IF NOT EXISTS org_peer_contribution_author

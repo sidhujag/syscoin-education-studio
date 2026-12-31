@@ -25,6 +25,20 @@ def native_workspace(mode="independent", *, now=None):
         yield workspace
 
 
+@contextmanager
+def without_index(workspace, name):
+    """Run the negative control on the disposable schema across real pool checkouts."""
+    from psycopg import sql
+    with workspace.pool.connection() as pg:
+        ddl, = pg.execute("SELECT pg_get_indexdef(%s::regclass)", (name,)).fetchone()
+        pg.execute(sql.SQL("DROP INDEX {}").format(sql.Identifier(name)))
+    try:
+        yield
+    finally:
+        with workspace.pool.connection() as pg:
+            pg.execute(ddl)
+
+
 def interrupt_write():
     """Inject a rollback after domain edits but before native writer commit."""
     from unittest.mock import patch

@@ -9,14 +9,8 @@ def install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS org_service_reviews(
         request BIGINT PRIMARY KEY REFERENCES org_service_requests(id),observation TEXT NOT NULL,
         evidence TEXT NOT NULL UNIQUE,checked BIGINT NOT NULL)""")
-    install_recent_index(db)
-
-
-def install_recent_index(db):
-    # Install or repair under the exclusive workspace startup, not a read.
-    if db.relation_kinds("org_service_review_recent").get("org_service_review_recent")!="i":
-        db.execute("""CREATE INDEX IF NOT EXISTS org_service_review_recent
-            ON org_service_reviews(checked DESC,request)""")
+    db.execute("""CREATE INDEX org_service_review_recent
+        ON org_service_reviews(checked DESC,request)""")
 
 
 def reviews(db):

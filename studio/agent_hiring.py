@@ -221,10 +221,22 @@ def _sponsored(db, cfg, row, transport):
     return wire._bound(transport, dict(workspace=workspace, reference=reference)), current
 
 
-def _slots(db):
+def _slots(db, *, placed_only=False):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='operator_hires'").fetchone():
         return []
-    return db.execute("SELECT * FROM operator_hires ORDER BY rowid").fetchall()
+    where = " WHERE state='placed'" if placed_only else ""
+    return db.execute("SELECT * FROM operator_hires"+where+" ORDER BY rowid").fetchall()
+
+
+def _slot(db, operation):
+    if isinstance(operation, str) and db.execute("SELECT 1 FROM sqlite_master WHERE name='operator_hires'").fetchone():
+        row = db.execute("SELECT * FROM operator_hires WHERE operation=?", (operation,)).fetchone()
+        return row if row and row["operation"] == operation else None
+
+
+def _capacity(cfg, used):
+    return dict(mode=cfg.mode, max_agents=cfg.max_agents, used=used,
+                remaining=max(0, cfg.max_agents - used))
 
 
 def summary(agent, cfg):
@@ -233,9 +245,22 @@ def summary(agent, cfg):
     with agent.store() as db:
         slots = [dict(slot=r["slot"], name=json.loads(r["profile"])["name"], state=r["state"])
                  for r in _slots(db)]
-    used = sum(s["state"] not in _UNUSED for s in slots)
-    return dict(mode=cfg.mode, max_agents=cfg.max_agents, used=used,
-                remaining=max(0, cfg.max_agents - used), slots=slots)
+    return dict(_capacity(cfg, sum(s["state"] not in _UNUSED for s in slots)), slots=slots)
+
+
+def capacity(agent, cfg):
+    """The host offers only aggregate capacity, never its private slot history."""
+    _parent(agent, cfg)
+    with agent.store() as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='operator_hires'").fetchone():
+            return _capacity(cfg, 0)
+        used, valid = db.execute("""SELECT count(*) FILTER (WHERE state NOT IN (?,?)),
+            coalesce(min(CASE WHEN json_valid(profile)
+                THEN json_type(profile,'$.name') IS NOT NULL ELSE 0 END),1)
+            FROM operator_hires""", _UNUSED).fetchone()
+        if not valid:
+            raise ValueError(_HELD)
+    return _capacity(cfg, used)
 
 
 def _current(current):
@@ -283,9 +308,12 @@ def _reserve_many(agent, cfg, people, current):
             identity TEXT DEFAULT '', public_key TEXT DEFAULT '', live_route TEXT DEFAULT '',
             self_start INTEGER NOT NULL DEFAULT 0, voice_socket INTEGER NOT NULL DEFAULT 0)""")
         workspace, reference, epoch = _authority(db, cfg)
-        reserved = {r["operation"]: r for r in _slots(db)}
+        reserved = {r["operation"]:r for r in db.execute(
+            "SELECT * FROM operator_hires WHERE operation IN (SELECT value FROM json_each(?))",
+            (encode(list(profiles)),))}
         new = profiles.keys() - reserved.keys()
-        if new and sum(r["state"] not in _UNUSED for r in reserved.values()) + len(new) > cfg.max_agents:
+        if new and db.execute("SELECT count(*) FROM operator_hires WHERE state NOT IN (?,?)",
+                              _UNUSED).fetchone()[0] + len(new) > cfg.max_agents:
             raise Capacity(_HELD)
         pins = _pins(cfg) if new else None
         for operation, profile in profiles.items():
@@ -430,7 +458,7 @@ def activate(agent, cfg, operation):
 def _activate(agent, cfg, operation, *, self_start, checkpoint=None, closed=None):
     _parent(agent, cfg)
     with agent.store(write=True) as db:
-        row = next((r for r in _slots(db) if r["operation"] == operation), None)
+        row = _slot(db, operation)
         if (not row or row["state"] in ("draft", "sending", *_TERMINAL)
                 or bool(row["self_start"]) != self_start):
             raise ValueError(_HELD)
@@ -480,7 +508,7 @@ def _stage_private(agent, cfg, operation, child, issue, current, *, expected=Non
         raise ValueError(_HELD)
     _current(current)
     with agent.store() as db:
-        row = next((r for r in _slots(db) if r["operation"] == operation), None)
+        row = _slot(db, operation)
         if (not row or not row["self_start"] or row["state"] in _TERMINAL
                 or (child.identity, child.actor) != (row["identity"], row["actor"])):
             raise ValueError(_HELD)

@@ -520,6 +520,58 @@ test("Live pictures expire on connection loss. A refused request ends polling",a
   assert.equal(await p.locator("#stage canvas").count(),0);
 });
 
+for(const width of [320,1180])for(const mode of [408,429,503,403,"hide","withdraw"])
+test("Live screen · transient frame read backs off within its exact scope "+width+" "+mode,async t=>{
+ const p=await mount(t,width),start=Date.UTC(2026,0,1);
+ await p.clock.install({time:start});await p.clock.pauseAt(start+1000);
+ await p.evaluate(()=>{
+   const c=document.createElement("canvas");c.width=1280;c.height=720;
+   c.getContext("2d").fillStyle="#207a44";c.getContext("2d").fillRect(0,0,1280,720);
+   window.frame=c.toDataURL("image/jpeg").split(",")[1];window.reads=[];window.requests=[];
+   window.read=(id,signal)=>{reads.push({id,at:performance.now()});return new Promise((resolve,reject)=>requests.push({resolve,reject,signal}));};
+   player.offer({screen:true},"exact-screen");
+ });
+ const canvas=p.locator("#stage canvas"),status=p.getByRole("status"),zoom=button(p,"Enlarge Mika’s screen on this device"),draft=p.getByLabel("Draft");
+ const count=()=>p.evaluate(()=>reads.length);
+ const fail=code=>p.evaluate(code=>requests.shift().reject(Object.assign(Error("Synthetic read failure"),{status:code})),code);
+ const frame=()=>p.evaluate(()=>requests.shift().resolve({frame}));
+ await frame();await canvas.waitFor();await draft.fill("Keep this unsent draft");await zoom.press("Enter");
+ await p.clock.runFor(250);assert.equal(await count(),2);
+ await fail(["hide","withdraw"].includes(mode)?429:mode);await status.waitFor();
+ assert.equal(await canvas.count(),0);assert.ok(await button(p,"Hide Mika’s screen").evaluate(e=>e===document.activeElement));
+ if(mode===403){
+   await p.clock.runFor(15000);assert.equal(await count(),2);assert.equal(await status.innerText(),"Screen unavailable.");return;
+ }
+ if(mode==="hide"){
+   await button(p,"Hide Mika’s screen").press("Enter");await p.clock.runFor(15000);
+   assert.equal(await count(),2);await button(p,"Show Mika’s screen").press("Enter");assert.equal(await count(),3);
+   assert.equal(await p.evaluate(()=>reads.at(-1).id),"exact-screen");
+   await frame();await canvas.waitFor();return;
+ }
+ await draft.focus();await p.clock.runFor(500);
+ const during=await count();
+ await p.clock.runFor(500);
+ const retried=await count();
+ console.log("STAGE_TRANSIENT_RETRY",JSON.stringify({width,mode,during,retried,text:await status.innerText(),reads:await p.evaluate(()=>reads)}));
+ assert.equal(during,2);assert.equal(retried,3);assert.match(await status.innerText(),/Reconnecting/);
+ if(mode==="withdraw"){await fail(403);await p.clock.runFor(15000);assert.equal(await count(),3);assert.equal(await status.innerText(),"Screen unavailable.");assert.equal(await canvas.count(),0);return;}
+ await fail(mode);
+ await p.clock.runFor(1900);assert.equal(await count(),3);
+ await p.clock.runFor(200);assert.equal(await count(),4);await fail(mode);
+ await p.clock.runFor(3800);assert.equal(await count(),4);
+ await p.clock.runFor(300);assert.equal(await count(),5);await fail(mode);
+ await p.clock.runFor(4800);assert.equal(await count(),5);
+ await p.clock.runFor(300);assert.equal(await count(),6);await fail(mode);
+ await p.clock.runFor(4800);assert.equal(await count(),6);
+ await p.clock.runFor(300);assert.equal(await count(),7);
+ await frame();await canvas.waitFor();
+ assert.equal(await draft.inputValue(),"Keep this unsent draft");assert.ok(await draft.evaluate(e=>e===document.activeElement));
+ await p.clock.runFor(250);assert.equal(await count(),8);
+ assert.deepEqual(await p.evaluate(()=>[...new Set(reads.map(row=>row.id))]),["exact-screen"]);
+ await p.evaluate(()=>player.offer(null));assert.ok(await p.evaluate(()=>requests.at(-1).signal.aborted));
+ await p.clock.runFor(10000);assert.equal(await count(),8);
+});
+
 for(const width of [320,1180])for(const mode of ["missing","expiry","refused","newer","blur","hidden controls","hidden newer","native departure","later newer"])test("Pass58 local stage unavailable frame keyboard "+width+" "+mode,async t=>{
  const p=await mount(t,width);await p.setViewportSize({width,height:340});const start=Date.UTC(2026,0,1);await p.clock.install({time:start});await p.clock.pauseAt(start+1000);
  await p.evaluate(()=>{

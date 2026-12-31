@@ -81,8 +81,7 @@ def _email(service, db, now, team, row, data):
     if action == "email_invite":
         # A duplicate request ID may replay a receipt without creating anything.
         # Never adopt an earlier worker's unrelated invitation as this one.
-        if (now < row["expires"] or "proposal" in data
-                or any(item["state"] == "pending" for item in team["email"]["invites"])):
+        if now < row["expires"] or any(item["state"] == "pending" for item in team["email"]["invites"]):
             raise store.Conflict(_CHANGED)
     elif not row["email_ref"] or data.get("ref") != row["email_ref"]:
         raise store.Conflict(_CHANGED)

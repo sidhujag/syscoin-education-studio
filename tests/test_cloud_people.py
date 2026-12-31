@@ -410,6 +410,77 @@ class Channels(TestCase):
     def test_owner_channel_remove_cannot_commit_after_final_fresh_read(self):
         self._owner_access_after_last_fresh_read(removing=True)
 
+    def _portrait_after_last_ordinary_read(self, *, participant):
+        from concurrent.futures import ThreadPoolExecutor
+        from contextlib import contextmanager
+        from psycopg.pq import TransactionStatus
+        from studio import org_portraits
+
+        actor = self.add() if participant else "owner"
+        client = self.sign_in() if participant else self.client
+        other = self.sign_in() if participant else self.open()
+        if not participant:
+            self.login(client=other)
+        token, other_token = client.cookies[cloud.SESSION], other.cookies[cloud.SESSION]
+        self.assertNotEqual(token,other_token)
+        path = self.service.swarm.db_path
+        payload = dict(member_id=actor,portrait="p10",previous="")
+        url = API+"portrait"
+        original = org_store.database
+
+        def state(db):
+            return (org_portraits.current(db,actor),
+                    tuple(map(tuple,db.execute("SELECT actor,portrait FROM org_portraits ORDER BY actor"))))
+
+        def saved():
+            with original(path) as db:
+                return state(db)
+
+        before, revision = saved(), path.revision()
+        self.assertEqual(before[0],"")
+        staged=[]
+        @contextmanager
+        def revoke_after_last_read(location,write=False,**kwargs):
+            with original(location,write=write,**kwargs) as db:
+                yield db
+                if write and location is path:
+                    changed=state(db)
+                    self.assertEqual(changed[0],"p10")
+                    self.assertEqual(dict(changed[1]),dict(dict(before[1]),**{actor:"p10"}))
+                    self.assertIs(db._pg,self.pool.local.connection)
+                    self.assertEqual(db._pg.info.transaction_status,TransactionStatus.INTRANS)
+                    staged.append(changed)
+                    # Separate real auth checkout commits the exact cookie's
+                    # revoke after the last unlocked current-session check.
+                    with ThreadPoolExecutor(1) as worker:
+                        worker.submit(self.service.identity.logout,token).result(timeout=5)
+                    self.assertIsNone(self.service.identity.validate(token))
+
+        with patch.object(org_store,"database",side_effect=revoke_after_last_read):
+            reply=client.post(url,json=payload)
+        self.assertEqual(len(staged),1)
+        self.assertIsNone(self.service.identity.validate(token))
+        self.assertIsNotNone(self.service.identity.validate(other_token))
+        if reply.status_code==200:
+            self.assertEqual(saved(),staged[0])
+            self.fail("Portrait committed after its exact ordinary session was revoked.")
+        self.assertEqual(reply.status_code,401,reply.text)
+        self.assertEqual(saved(),before)
+        self.assertEqual(path.revision(),revision)
+        self.assertEqual(client.post(url,json=payload).status_code,401)
+        # Ordinary profile edits never acquired a fresh-login prerequisite;
+        # an independently current cookie still commits its exact own choice.
+        principal=self.service.identity.validate(other_token)
+        with patch.object(self.service.identity,"_clock",return_value=principal.fresh_until):
+            self.assertEqual(self.ok(other.post(url,json=payload)),dict(member_id=actor,portrait="p10"))
+        self.assertEqual(saved(),staged[0])
+
+    def test_owner_portrait_cannot_commit_after_last_ordinary_session_read(self):
+        self._portrait_after_last_ordinary_read(participant=False)
+
+    def test_participant_portrait_cannot_commit_after_last_ordinary_session_read(self):
+        self._portrait_after_last_ordinary_read(participant=True)
+
     def test_join_boundary_tagged_agent_and_repeated_signed_in_post(self):
         prior = self.owner_post("group-message", group_id=self.room, revision=1, body="Before Sam.")["event_id"]
         self.owner_post("message", member_id="coordinator", body="Private strategy draft.")

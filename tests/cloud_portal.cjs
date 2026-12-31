@@ -10353,6 +10353,145 @@ for(const width of [320,1180]){
 }
 
 
+for(const width of [320,1180])for(const state of ["active","paused"])for(const newer of [false,true])
+test("Standing permission · exact server expiry "+state+" "+(newer?"newer draft":"owned action")+" at "+width,async t=>{
+ const {p,data,handlers,reads,posts}=await learningPage(t,width,"settings",board=>{
+  const target=board.targets[0].target;
+  const grant={id:3,action:"service_read",actor:"eng",team:false,members:["eng"],target,status:state,revision:1,
+   expires_at:now+8,day_limit:4,limit_micros:2000000,max_micros:500000,spent_micros:0,held_micros:5000,evidence:"Two checks",remedy:"Review the grant",available:true};
+  board.grants=[grant,{...grant,id:4,status:"active",expires_at:now+120}];
+ });
+ const row=p.locator('#permissions [data-standing-permission-id="3"]'),other=p.locator('#permissions [data-standing-permission-id="4"]');
+ const opener=row.locator(":scope > summary");await opener.press("Enter");
+ if(!newer){
+  // A retained focused summary receives fresh children and their expiry metadata.
+  const exact=await opener.elementHandle(),held=Promise.withResolvers(),started=Promise.withResolvers();
+  t.after(()=>held.resolve(data));handlers.learning=()=>{started.resolve();return held.promise;};
+  const refresh=p.locator('#permissions button:text-is("Refresh")');await refresh.press("Enter");await started.promise;
+  await opener.focus();held.resolve(data);await p.waitForFunction(()=>!document.querySelector('#permissions button').disabled);
+  assert.ok(await exact.evaluate(el=>el===document.activeElement&&el.isConnected));handlers.learning=()=>data;
+ }
+ const control=row.getByRole("button",{name:/^Revoke permission #3/});await control.focus();
+ if(newer){
+  await p.locator('#service-permission > summary').press("Enter");
+  await p.locator('#service-permission input[name=evidence]').fill("Keep my unsaved direction");
+ }
+ const form=p.locator('#service-permission input[name=evidence]');
+ const summary=row.locator(":scope > summary > small"),total=reads.filter(op=>op==="learning").length;
+ assert.match(await summary.textContent(),new RegExp("^"+state));assert.ok(await control.isEnabled());
+ await p.clock.runFor(7999);assert.match(await summary.textContent(),new RegExp("^"+state));assert.ok(await control.isEnabled());
+ await p.clock.runFor(1);
+ const visible=await p.evaluate(()=>({status:document.querySelector('[data-standing-permission-id="3"] summary small').textContent,
+   focus:document.activeElement.name||document.activeElement.parentElement?.dataset.standingPermissionId}));
+ console.log("GRANT_DEADLINE",JSON.stringify({width,state,newer,visible}));
+ assert.match(visible.status,/^expired/);assert.equal(await row.locator("button.learn-change").count(),0);
+ assert.doesNotMatch(await row.innerText(),/To re-enable access, revoke this permission/);
+ assert.match(await other.locator("summary small").textContent(),/^active/);assert.equal(await other.locator("button.learn-change").count(),2);
+ assert.equal(visible.focus,newer?"evidence":"3");if(newer)assert.equal(await form.inputValue(),"Keep my unsaved direction");
+ assert.equal(reads.filter(op=>op==="learning").length,total);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const hidden of [false,true])
+test("Standing permission · known expiry through "+(hidden?"hidden return":"queued read")+" at "+width,async t=>{
+ const {p,data,handlers,posts}=await learningPage(t,width,"settings",board=>{
+  const grant=grantReceipt({operation:"service_read",actor:"eng",team:false,target:board.targets[0].target,
+   evidence:"Review the sample.",remedy:"Revoke the permission.",day_limit:1,expires_at:now+12,
+   limit_micros:100000,max_micros:10000},["eng"]);
+  board.grants=[grant,{...grant,id:4,expires_at:now+120}];
+ });
+ const panel=p.locator("#permissions"),row=panel.locator('[data-standing-permission-id="3"]');
+ const refresh=panel.getByRole("button",{name:"Refresh",exact:true});
+ const actions=row.locator("button.learn-change"),other=panel.locator('[data-standing-permission-id="4"] button.learn-change');
+ const held=Promise.withResolvers(),started=Promise.withResolvers();
+ const visibility=value=>p.evaluate(value=>{
+  Object.defineProperty(document,"hidden",{value,configurable:true});
+  document.dispatchEvent(new Event("visibilitychange"));
+ },value);
+ await p.clock.runFor(2000);
+ if(hidden){
+  const snapshot=handlers.snapshot;
+  handlers.snapshot=async(...args)=>{started.resolve();await held.promise;return snapshot(...args);};
+  t.after(()=>held.resolve());
+  await visibility(true);await p.clock.runFor(10001);await visibility(false);await started.promise;
+  assert.ok(await other.first().isDisabled());
+ }else{
+  t.after(()=>held.resolve(data));handlers.learning=()=>{started.resolve();return held.promise;};
+  await refresh.press("Enter");await started.promise;
+  await p.clock.runFor(6000);data.now=now+8;held.resolve(data);
+  await p.waitForFunction(()=>!document.querySelector("#permissions .buttons button").disabled);
+  await p.clock.runFor(3999);
+  assert.equal(await actions.count(),2);assert.ok(await actions.first().isEnabled());
+  await p.clock.runFor(1);
+ }
+ assert.match(await row.locator("summary small").textContent(),/^expired/);
+ assert.equal(await actions.count(),0);assert.equal(await other.count(),2);
+ held.resolve();
+ if(hidden)await p.waitForFunction(()=>!document.querySelector('#permissions [data-standing-permission-id="4"] button.learn-change').disabled);
+ assert.equal(await actions.count(),0);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["keep","move","type"])
+test("Standing permission · interrupted draft through visibility recheck at "+width+" "+mode,async t=>{
+ const {p,handlers,posts}=await learningPage(t,width,"settings");
+ const editor=p.locator("#service-permission input[name=evidence]"),summary=p.locator("#service-permission > summary");
+ await summary.press("Enter");
+ const review=p.locator("#service-permission").getByRole("button",{name:"Review permission",exact:true});
+ await selectGrantMember(p,"eng");await p.selectOption(grantForm+"[name=target]","0");
+ await p.fill(grantForm+"[name=limit]","2.00");await p.fill(grantForm+"[name=max]","0.50");
+ await p.fill(grantForm+"[name=remedy]","Revoke read access");await editor.fill("Keep this newer draft");
+ assert.ok(await review.isEnabled());
+ await editor.evaluate(input=>input.setSelectionRange(2,12,"backward"));
+ const held=Promise.withResolvers(),started=Promise.withResolvers(),snapshot=handlers.snapshot;
+ t.after(()=>held.resolve());
+ handlers.snapshot=async(...args)=>{started.resolve();await held.promise;return snapshot(...args);};
+ await p.evaluate(()=>{
+  for(const value of [true,false]){
+   Object.defineProperty(document,"hidden",{value,configurable:true});
+   document.dispatchEvent(new Event("visibilitychange"));
+  }
+ });
+ await started.promise;
+ const snapshotDraft=()=>editor.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]);
+ assert.ok(await editor.isEditable()&&await editor.evaluate(el=>el===document.activeElement));
+ assert.deepEqual(await snapshotDraft(),["Keep this newer draft",2,12,"backward"]);
+ assert.ok(await review.isDisabled());
+ if(mode==="move")await summary.focus();
+ if(mode==="type"){
+  await p.keyboard.press("End");await p.keyboard.press(".");
+  assert.equal(await editor.inputValue(),"Keep this newer draft.");
+  assert.ok(await review.isDisabled());
+  await review.evaluate(button=>button.click());assert.deepEqual(posts,[]);
+ }
+ held.resolve();
+ await p.waitForFunction(()=>document.querySelector("#service-permission form button.primary")?.matches(":enabled"));
+ assert.ok(await review.isEnabled());
+ if(mode==="type")assert.equal(await editor.inputValue(),"Keep this newer draft.");
+ else assert.deepEqual(await snapshotDraft(),["Keep this newer draft",2,12,"backward"]);
+ assert.ok(await (mode==="move"?summary:editor).evaluate(el=>el===document.activeElement));
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Standing permission · expired original mutation keeps exact receipt retry at "+width,async t=>{
+ const {p,data,handlers,posts}=await learningPage(t,width,"settings",board=>{
+  board.grants=[{id:3,action:"service_read",actor:"eng",team:false,members:["eng"],target:board.targets[0].target,
+   status:"active",revision:1,expires_at:now+8,day_limit:4,limit_micros:2000000,max_micros:500000,spent_micros:0,
+   held_micros:5000,evidence:"Two checks",remedy:"Review the grant",available:true}];
+ });
+ const row=p.locator('#permissions [data-standing-permission-id="3"]');await row.locator(":scope > summary").press("Enter");
+ const requests=[];p.on("dialog",dialog=>dialog.accept());
+ handlers.learning_action=body=>{
+  requests.push(body);
+  if(requests.length===1){data.grants[0]={...data.grants[0],status:"revoked",revision:2};return {status:503,error:"Response lost"};}
+  assert.deepEqual(body,requests[0]);return {...data,now:now+8,result:{id:3,revision:2},request_id:body.request_id};
+ };
+ await row.getByRole("button",{name:/^Revoke permission #3/}).press("Enter");
+ const retry=p.locator('#permissions button:text-is("Retry same request")');await retry.waitFor();
+ assert.equal(requests.length,1);await p.clock.runFor(8000);assert.equal(await row.locator("button.learn-change").count(),0);
+ assert.match(await row.locator("summary small").textContent(),/^expired/);assert.ok(await retry.isEnabled());
+ await retry.press("Enter");await p.waitForSelector('#permissions .learn-message:has-text("Permission revoked")');
+ assert.equal(requests.length,2);assert.deepEqual(requests[1],requests[0]);assert.equal(posts.length,2);
+});
+
 for(const width of [320,1180])test("Learning · exact threshold misses explain rounded change at "+width,async t=>{
   // These are the same exact rounded API values as the backend's
   // test_threshold_uses_exact_counts_even_when_display_rounds_up.
@@ -14528,7 +14667,7 @@ const accessView={enabled:false,explicit:true,goal:"",revision:1,preview:"shared
 for(const width of [320,1180])test("Owner Settings · work, invitations, Meet and access have distinct homes at "+width,async t=>{
   const f=await assemblyPage(t,{width,configuration:{independent:true,founder_pending:false},status:{
     ...activeAssembly,independent:true,founder_pending:false,placed:3,access:{...accessView,goal:"Improve developer onboarding"},
-    email:{enabled:true,invites:[],proposals:[]}}});
+    email:{enabled:true,invites:[]}}});
   const {p,handlers,posts,reads}=f;
   handlers.resources=()=>({servers:{sequencer:{},explorer:{},faucet:{}},providers:{clore:{},runpod:{}}});
   handlers.learning=()=>({now,roster:handlers.snapshot().members.map(m=>({...m,simulated:false})),scope:"fixture-access",
@@ -14765,6 +14904,133 @@ test("Shared work · missing state cannot confirm a lost goal receipt",async t=>
   await p.locator("#shared-state").filter({hasText:"Open"}).waitFor();
   assert.equal(await goal.inputValue(),draft);assert.ok(await save.isDisabled());
   assert.equal(posts.length,1);
+});
+
+for(const width of [320,1180])for(const newer of [false,true])
+test("Owner Settings · workspace offline locks cached shared authority "+width+" "+(newer?"newer focus":"owned action"),async t=>{
+ const access={...accessView,enabled:false,revision:3,goal:"Track releases",preview:"shared-3"};
+ const f=await assemblyPage(t,{width,status:{...activeAssembly,independent:true,founder_pending:false,founder_revision:6,placed:2,access,
+   email:{enabled:true,invites:[]}},configuration:{independent:true,founder_pending:false,shared_work:access}});
+ const {p,handlers,posts}=f,goal=p.locator("#shared-goal"),save=p.locator("#shared-save"),
+   refresh=p.locator("#hosting-refresh"),summary=p.locator("#sharing-title"),draft="Keep this local unsaved direction";
+ await goal.fill(draft);assert.ok(await save.isEnabled());
+ assert.ok(await p.locator("#invite-agent").isEnabled());assert.ok(await p.locator("#succession-invite").isEnabled());assert.ok(await p.locator("#invite-address").isEditable());
+ await save.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ assert.ok(await save.evaluate(el=>el===document.activeElement));
+ if(newer)await summary.focus();
+ const snap=handlers.snapshot;handlers.snapshot=()=>({status:503,error:"Workspace interrupted"});
+ await p.clock.fastForward(5100);await p.waitForSelector('#alert[data-offline="true"]');
+ const observe=()=>p.evaluate(()=>({draft:document.getElementById("shared-goal").value,
+   readOnly:document.getElementById("shared-goal").readOnly,saveDisabled:document.getElementById("shared-save").disabled,
+   inviteDisabled:document.getElementById("invite-agent").disabled,successorDisabled:document.getElementById("succession-invite").disabled,
+   addressDisabled:document.getElementById("invite-address").disabled,refreshDisabled:document.getElementById("hosting-refresh").disabled,
+   hint:document.getElementById("shared-hint").textContent,focus:document.activeElement.id}));
+ const offline=await observe();console.log("HOSTING_WORKSPACE_OFFLINE",JSON.stringify({width,newer,offline,posts}));
+ assert.equal(offline.draft,draft);assert.ok(offline.readOnly&&offline.saveDisabled&&offline.inviteDisabled&&offline.successorDisabled&&offline.addressDisabled);
+ assert.equal(offline.refreshDisabled,false);assert.match(offline.hint,/Changes are currently unavailable/);
+ assert.equal(offline.focus,newer?"sharing-title":"shared-goal");
+ await refresh.press("Enter");await p.waitForFunction(()=>!document.getElementById("hosting-refresh").disabled);
+ assert.ok((await observe()).saveDisabled);assert.deepEqual(posts,[]);
+ handlers.snapshot=snap;await p.clock.fastForward(5100);
+ await p.waitForFunction(()=>!document.getElementById("alert").dataset.offline&&document.getElementById("settings").dataset.ready==="true");
+ const recovered=await observe();assert.equal(recovered.draft,draft);assert.ok(!recovered.readOnly&&!recovered.saveDisabled&&!recovered.inviteDisabled&&!recovered.successorDisabled&&!recovered.addressDisabled);
+ assert.deepEqual(posts,[]);
+});
+
+for(const [width,trigger,change] of [
+  [320,"invite-agent","same"],[1180,"succession-invite","same"],
+  [320,"invite-address","batch"],[1180,"invite-message","same"],
+  [320,"email-send","founder"],[1180,"hosting-refresh","same"]
+])test("Owner Settings · invitation focus and draft through offline recovery "+trigger+" "+change,async t=>{
+ const access={...accessView,enabled:false,revision:3,goal:"Track releases",preview:"shared-3"};
+ const f=await assemblyPage(t,{width,status:{...activeAssembly,independent:true,founder_pending:false,founder_revision:6,placed:2,access,
+   email:{enabled:true,invites:[]}},configuration:{independent:true,founder_pending:false,shared_work:access}});
+ const {p,handlers,posts}=f,address=p.locator("#invite-address"),note=p.locator("#invite-message"),send=p.locator("#email-send");
+ const email="draft@example.invalid",message="Keep this invitation draft",next=trigger==="hosting-refresh"?trigger:"assembly-heading";
+ if(trigger==="succession-invite")await p.locator("#succession > summary").press("Enter");
+ await address.fill(email);await note.fill(message);
+ await note.evaluate(el=>el.setSelectionRange(2,8,"backward"));
+ const draft=()=>p.evaluate(()=>{
+   const note=document.getElementById("invite-message");
+   return [document.getElementById("invite-address").value,note.value,note.selectionStart,note.selectionEnd];
+ });
+ const prior=p.locator("#"+trigger);
+ await prior.focus();await prior.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ assert.ok(await prior.evaluate(el=>el===document.activeElement));
+ const snap=handlers.snapshot;handlers.snapshot=()=>({status:503,error:"Workspace interrupted"});
+ await p.clock.fastForward(5100);await p.waitForSelector('#alert[data-offline="true"]');
+ assert.equal(await p.evaluate(()=>document.activeElement.id),next);
+ assert.ok(await address.isDisabled()&&await note.isDisabled()&&await send.isDisabled());
+ assert.deepEqual(await draft(),[email,message,2,8]);assert.deepEqual(posts,[]);
+ const release=Promise.withResolvers(),read=Promise.withResolvers();
+ t.after(()=>release.resolve(f.team));
+ handlers.assembly=body=>{assert.ok(!body);read.resolve();return release.promise;};
+ handlers.snapshot=snap;await p.clock.fastForward(5100);
+ await p.waitForFunction(()=>!document.getElementById("alert").dataset.offline&&document.getElementById("settings").dataset.ready==="true");
+ await read.promise;
+ assert.ok(await address.isDisabled()&&await note.isDisabled()&&await send.isDisabled());
+ const newer=p.locator("#sharing-title");await newer.focus();
+ release.resolve({...f.team,...(change==="batch"?{batch:"new-team"}:change==="founder"?{founder_revision:7}:{})});
+ await p.waitForFunction(()=>!document.getElementById("invite-message").disabled);
+ assert.ok(await newer.evaluate(el=>el===document.activeElement));
+ const after=await draft();
+ if(change==="same")assert.deepEqual(after,[email,message,2,8]);
+ else assert.deepEqual(after.slice(0,2),["",""]);
+ assert.deepEqual(posts,[]);
+});
+
+for(const changed of [false,true])
+test("Owner Settings · delayed host cannot unlock an earlier invitation after reconnect changed="+changed,async t=>{
+ const f=await assemblyPage(t,{width:320,status:{...activeAssembly,independent:true,founder_pending:false,
+   founder_revision:6,placed:2,email:{enabled:true,invites:[]}},configuration:{independent:true,founder_pending:false}});
+ const {p,handlers,posts,team}=f,refresh=p.locator("#hosting-refresh"),draft="Confirm before sending";
+ await pauseAfterSetup(p);
+ await p.fill("#invite-message",draft);
+ const host=handlers["meet-host"],snap=handlers.snapshot,gate=Promise.withResolvers(),checks=[];
+ t.after(()=>gate.resolve(host()));
+ handlers["meet-host"]=()=>gate.promise;
+ handlers.assembly=body=>{assert.equal(body,null);checks.push(team.batch);return structuredClone(team);};
+ const old=p.waitForResponse(r=>r.url().endsWith("op=assembly")&&r.request().method()==="GET");
+ await refresh.press("Enter");await (await old).finished();
+ assert.ok(await refresh.isDisabled());assert.deepEqual(checks,["batch-1"]);
+ handlers.snapshot=()=>({status:503,error:"Workspace interrupted"});
+ await p.clock.fastForward(5100);await p.waitForSelector('#alert[data-offline="true"]');
+ if(changed)team.batch="batch-2";
+ handlers.snapshot=snap;await p.clock.fastForward(5100);
+ await p.waitForFunction(()=>!document.getElementById("alert").dataset.offline&&document.getElementById("settings").dataset.ready==="true");
+ assert.ok(await p.isDisabled("#invite-message")&&await p.isDisabled("#email-send"));
+ handlers["meet-host"]=host;gate.resolve(host());
+ await p.waitForSelector("#hosting-refresh:enabled");
+ assert.deepEqual(checks,["batch-1",team.batch]);
+ assert.equal(await p.inputValue("#invite-message"),changed?"":draft);
+ assert.ok(await p.isEnabled("#invite-message"));assert.deepEqual(posts,[]);
+});
+
+test("Owner Settings · a second same-target outage requires a new invitation read",async t=>{
+ const f=await assemblyPage(t,{width:320,status:{...activeAssembly,independent:true,founder_pending:false,
+   founder_revision:6,placed:2,email:{enabled:true,invites:[]}},configuration:{independent:true,founder_pending:false}});
+ const {p,handlers,posts,team}=f,note=p.locator("#invite-message"),draft="Keep this exact invitation";
+ await pauseAfterSetup(p);await note.fill(draft);
+ const snap=handlers.snapshot,started=[Promise.withResolvers(),Promise.withResolvers()],held=[Promise.withResolvers(),Promise.withResolvers()];
+ t.after(()=>held.forEach(gate=>gate.resolve(team)));
+ let reads=0;
+ handlers.assembly=body=>{assert.equal(body,null);const i=reads++;assert.ok(i<2);started[i].resolve();return held[i].promise;};
+ async function offline(){
+   handlers.snapshot=()=>({status:503,error:"Workspace interrupted"});
+   await p.clock.fastForward(5100);await p.waitForSelector('#alert[data-offline="true"]');
+   assert.ok(await note.isDisabled());assert.equal(await note.inputValue(),draft);
+ }
+ async function recover(){
+   handlers.snapshot=snap;await p.clock.fastForward(5100);
+   await p.waitForFunction(()=>!document.getElementById("alert").dataset.offline&&document.getElementById("settings").dataset.ready==="true");
+ }
+ await offline();await recover();await started[0].promise;
+ await offline();await recover();
+ held[0].resolve(structuredClone(team));await started[1].promise;
+ assert.ok(await note.isDisabled()&&await p.isDisabled("#email-send"));
+ assert.equal(await note.inputValue(),draft);
+ held[1].resolve(structuredClone(team));await p.waitForSelector("#invite-message:enabled");
+ assert.equal(await note.inputValue(),draft);assert.equal(reads,2);assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])test("Shared goal draft survives a declined navigation and is discarded only on confirmation at "+width,async t=>{
@@ -15015,10 +15281,8 @@ const inviteAddress="Synthetic-Agent+Local@example.invalid";
 const inviteRef="1987654321abcdef".repeat(2);
 const pendingEmail={ref:inviteRef,revision:1,masked:"s•••@e•••.invalid",state:"pending",
   stage:"invitation",delivery:"sent",expires:now+86400,created:now,proof_expires:0};
-const suggestion={id:41,role:"Documentation reviewer",reason:"Check the new examples.",created:now-5};
-
-async function emailPage(t,{enabled=true,invite=true,invites=[],proposals=[],...rest}={}){
-  const email={enabled,invites,proposals};
+async function emailPage(t,{enabled=true,invite=true,invites=[],...rest}={}){
+  const email={enabled,invites};
   const f=await assemblyPage(t,{...rest,status:{...activeAssembly,email,invite}});
   return Object.assign(f,{email,submitReceipt:()=>({email})});
 }
@@ -15060,10 +15324,9 @@ for(const width of [320,1180])test("Email invitation · one address, queued to s
 });
 
 for(const width of [320,1180])test("Email invitation · review a note with the recipient at "+width,async t=>{
-  const f=await emailPage(t,{width,proposals:[suggestion]}),{p,email,posts}=f;
+  const f=await emailPage(t,{width}),{p,email,posts}=f;
   const note="¿Puedes revisar la guía? 日本語の例もお願いします。";
   f.submit=()=>{email.invites=[{...pendingEmail,note}];return f.submitReceipt();};
-  await p.selectOption("#invite-proposal","41");
   const input=p.getByLabel("Note to the agent (optional)");
   assert.equal(await input.inputValue(),"");
   assert.match(await p.innerText("#invite-message-hint"),/email.*secrets.*240/);
@@ -15079,7 +15342,7 @@ for(const width of [320,1180])test("Email invitation · review a note with the r
   await p.waitForSelector("#email-invitations article");
   assert.deepEqual(preview,["Send this invitation to first@example.invalid?\n\nFirst draft",
     "Send this invitation to "+inviteAddress+"?\n\n"+note]);
-  assert.deepEqual(emailWrites(posts),[{action:"email_invite",email:inviteAddress,proposal:41,note}]);
+  assert.deepEqual(emailWrites(posts),[{action:"email_invite",email:inviteAddress,note}]);
   assert.equal(await input.inputValue(),"");
   assert.equal(await p.innerText("#email-send"),"Invite by email");
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
@@ -15207,33 +15470,29 @@ test("Email invitation · reissue and revoke pin the displayed revision",async t
     {action:"email_reissue",ref:inviteRef,revision:1},{action:"email_revoke",ref:inviteRef,revision:2}]);
 });
 
-test("Email invitation · Aster suggests a role, owner selects the address",async t=>{
-  const f=await emailPage(t,{proposals:[suggestion]}),{p,email,posts}=f;
-  f.submit=()=>{email.proposals=[];email.invites=[pendingEmail];return f.submitReceipt();};
-  await p.selectOption("#invite-proposal","41");
-  assert.equal(await p.innerText("#invite-reason"),suggestion.reason);
+test("Email invitation · owner chooses a single address directly",async t=>{
+  const f=await emailPage(t),{p,email,posts}=f;
+  f.submit=()=>{email.invites=[pendingEmail];return f.submitReceipt();};
+  assert.equal(await p.locator("#email-joining select").count(),0);
   assert.deepEqual(posts,[]);
   await p.fill("#invite-address",inviteAddress);await p.click("#email-send");
-  await p.waitForSelector("#invite-suggestions",{state:"hidden"});
-  assert.deepEqual(emailWrites(posts),[{action:"email_invite",email:inviteAddress,proposal:41}]);
+  await p.waitForSelector("#email-invitations article");
+  assert.deepEqual(emailWrites(posts),[{action:"email_invite",email:inviteAddress}]);
 });
 
-for(const off of ["enabled","invite"])test("Email invitation · revocation and dismissal stay available without "+off,async t=>{
-  const f=await emailPage(t,{[off]:false,invites:[{...pendingEmail}],proposals:[suggestion]}),{p,email,posts}=f;
-  f.submit=body=>{
-    if(body.action==="email_dismiss")email.proposals=[];
-    else email.invites[0].state="revoked";
+for(const off of ["enabled","invite"])test("Email invitation · revocation stays available without "+off,async t=>{
+  const f=await emailPage(t,{[off]:false,invites:[{...pendingEmail}]}),{p,email,posts}=f;
+  f.submit=()=>{
+    email.invites[0].state="revoked";
     return f.submitReceipt();
   };
   assert.ok(await p.isHidden("#email-invite"));
   assert.equal(await p.isVisible("#invite-agent"),off==="enabled");
   assert.deepEqual(await p.locator("#email-invitations button").allTextContents(),["Revoke"]);
-  await p.selectOption("#invite-proposal","41");p.once("dialog",d=>d.accept());await p.click("#dismiss-proposal");
-  await p.waitForSelector("#invite-suggestions",{state:"hidden"});
   p.once("dialog",d=>d.accept());await p.click("#email-invitations button");
   await p.locator("#email-invitations").filter({hasText:"Revoked"}).waitFor();
   assert.deepEqual(emailWrites(posts),[
-    {action:"email_dismiss",proposal:41},{action:"email_revoke",ref:inviteRef,revision:1}]);
+    {action:"email_revoke",ref:inviteRef,revision:1}]);
 });
 
 for(const lost of [true,false])test("Email invitation · no blind replay on "+(lost?"lost reply":"conflict"),async t=>{
@@ -15248,15 +15507,14 @@ for(const lost of [true,false])test("Email invitation · no blind replay on "+(l
   assert.deepEqual(emailWrites(posts),[{action:"email_invite",email:inviteAddress}]);
 });
 
-for(const width of [320,1180])for(const mode of ["conflict","lost reply","unavailable again","changed team","removed proposal","closed"])
+for(const width of [320,1180])for(const mode of ["conflict","lost reply","unavailable again","changed team","changed invitation revision","closed"])
 test("Email invitation · pending edits after "+mode+" at "+width,async t=>{
-  const f=await emailPage(t,{width,proposals:[suggestion]}),{p,posts,team,email,handlers}=f;
+  const f=await emailPage(t,{width}),{p,posts,team,email,handlers}=f;
   const address=p.locator("#invite-address"),note=p.locator("#invite-message"),send=p.locator("#email-send");
   const started=Promise.withResolvers(),reply=Promise.withResolvers();
   t.after(()=>reply.resolve());
   f.submit=()=>{started.resolve();return reply.promise;};
   const second="second@example.invalid",text="Review our first tutorial.";
-  await p.selectOption("#invite-proposal",String(suggestion.id));
   await address.fill(inviteAddress);await note.fill("First invitation.");
   p.once("dialog",d=>d.accept());await send.press("Enter");await started.promise;
   assert.equal(await address.inputValue(),"");assert.equal(await note.inputValue(),"");
@@ -15273,7 +15531,7 @@ test("Email invitation · pending edits after "+mode+" at "+width,async t=>{
     assert.deepEqual(await draft(),["",""]);return;
   }
   if(mode==="changed team")team.batch="batch-2";
-  if(mode==="removed proposal")email.proposals=[];
+  if(mode==="changed invitation revision")team.founder_revision=4;
   const refresh=p.locator("#hosting-refresh");
   if(mode==="unavailable again"){
     const read=handlers.assembly;
@@ -15284,16 +15542,16 @@ test("Email invitation · pending edits after "+mode+" at "+width,async t=>{
   }
   await refresh.press("Enter");await p.waitForSelector("#email-send:enabled");
   assert.equal(posts.length,1);
-  if(mode==="changed team"||mode==="removed proposal"){
-    assert.deepEqual(await draft(),["",""]);assert.equal(await p.inputValue("#invite-proposal"),"");return;
+  if(mode==="changed team"||mode==="changed invitation revision"){
+    assert.deepEqual(await draft(),["",""]);return;
   }
-  assert.deepEqual(await draft(),[second,text]);assert.equal(await p.inputValue("#invite-proposal"),String(suggestion.id));
+  assert.deepEqual(await draft(),[second,text]);
   f.submit=()=>f.submitReceipt();
   p.once("dialog",d=>d.accept());await send.press("Enter");
   await p.locator("#assembly-message").filter({hasText:"Invitation recorded"}).waitFor();
   assert.deepEqual(emailWrites(posts),[
-    {action:"email_invite",email:inviteAddress,note:"First invitation.",proposal:suggestion.id},
-    {action:"email_invite",email:second,note:text,proposal:suggestion.id}]);
+    {action:"email_invite",email:inviteAddress,note:"First invitation."},
+    {action:"email_invite",email:second,note:text}]);
 });
 
 test("Email invitation · a late response cannot replace a newer status",async t=>{
@@ -15339,7 +15597,7 @@ test("Email invitation · manual delivery remains separate",async t=>{
 const independentConfig={independent:true,founder_pending:true,budget:0,key:null,worker_online:false};
 function pendingCoordinator(){
   return {...activeAssembly,independent:true,preserved:true,founder_pending:true,founder_revision:1,
-    founder_manual_expires:0,founder_email_ref:"",hosted:0,placed:0,email:{enabled:true,invites:[],proposals:[]},
+    founder_manual_expires:0,founder_email_ref:"",hosted:0,placed:0,email:{enabled:true,invites:[]},
     access:{...accessView,can_change:false,preview:""}};
 }
 const founderPage=(t,options={})=>assemblyPage(t,{configuration:independentConfig,status:pendingCoordinator(),...options});
@@ -15703,7 +15961,7 @@ for(const width of [320,1180])for(const mode of ["same disconnect","same connect
  Object.assign(config,independentConfig,{founder_pending:false,shared_work:access});
  user.voice=true;user.direct_model="";
  const team={...pendingCoordinator(),founder_pending:false,founder_revision:2,placed:3,access,
-   email:{enabled:true,proposals:[],invites:unassigned?[{...pendingEmail,delivery:"queued"}]:[]}};
+   email:{enabled:true,invites:unassigned?[{...pendingEmail,delivery:"queued"}]:[]}};
  handlers.assembly=()=>team;
  host.options=[{slot:"operator",label:"Agent operator",proof:"operator-1"}];
  if(!unassigned)Object.assign(host,{slot:"operator",revision:1,state:"connected",seen:now-10});
@@ -16056,7 +16314,7 @@ for(const width of [320,1180]){
 
   test("Independent CPU · completion during inspection survives an unchanged check "+width,async t=>{
     const f=await independentCPU(t,{width,existing:true}),{p,box,team,job,grant,inspection,posts}=f;
-    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}]};
     const completed={...job};
     Object.assign(job,{state:"queued",started:0,finished:0});
     Object.assign(grant,{queued:1,completed:0});
@@ -16253,7 +16511,7 @@ for(const width of [320,1180]){
   test("Active CPU keyboard · unrelated invitation pulse retains current numeric field focus and draft at "+width,async t=>{
     const f=await independentCPU(t,{width}),{p,box,pick,team,posts}=f;
     // Enable legitimate invitation watching without mutating CPU grants.
-    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}]};
     await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
     await pick();const limit=box.getByLabel("Job limit");await limit.focus();await limit.fill("5");
     const original=await limit.elementHandle();const pending=Promise.withResolvers(),started=Promise.withResolvers();
@@ -16279,7 +16537,7 @@ for(const width of [320,1180]){
   });
   test("Active CPU keyboard · unchanged Inspect retains focus through invitation pulse at "+width,async t=>{
     const f=await independentCPU(t,{width,existing:true}),{p,box,team,posts}=f;
-    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}]};
     await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
     const inspect=box.getByText("Inspect #41");await inspect.focus();
     const pending=Promise.withResolvers(),started=Promise.withResolvers();
@@ -16293,7 +16551,7 @@ for(const width of [320,1180]){
 for(const width of [320,1180]){
   test("Active CPU keyboard · delayed pulse preserves deliberately moved focus at "+width,async t=>{
     const f=await independentCPU(t,{width}),{p,box,pick,team,posts}=f;
-    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}]};
     await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
     await pick();const limit=box.getByLabel("Job limit");await limit.fill("5");await limit.focus();
     const pending=Promise.withResolvers(),started=Promise.withResolvers();f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
@@ -16305,7 +16563,7 @@ for(const width of [320,1180]){
   });
   test("Active CPU keyboard · changed Inspect scope returns safe CPU heading at "+width,async t=>{
     const f=await independentCPU(t,{width,existing:true}),{p,box,team,job,posts}=f;
-    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}]};
     await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
     await box.getByText("Inspect #41").focus();
     const pending=Promise.withResolvers(),started=Promise.withResolvers();f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
@@ -16332,7 +16590,7 @@ for(const width of [320,1180])for(const position of ["offscreen","clipped"])test
  const f=await independentCPU(t,{width,existing:true}),{p,box,team,job,posts,reads}=f;
  // A realistic retained list leaves room to clip the newest row on desktop.
  for(let i=1;i<=8;i++)f.compute.jobs.push({...job,id:job.id-i,purpose:"Earlier CPU job "+i});
- team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+ team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}]};
  await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
  const inspect=box.getByText("Inspect #41",{exact:true});await inspect.focus();
  const before=await inspect.evaluate((el,position)=>{
@@ -16350,7 +16608,7 @@ for(const width of [320,1180])for(const position of ["offscreen","clipped"])test
 });
 for(const width of [320,1180])for(const position of ["visible","offscreen"])test("Active CPU keyboard · passive replacement of selected host disarms focused field at "+width+" "+position,async t=>{
  const f=await independentCPU(t,{width}),{p,box,pick,team,server,posts,reads}=f;
- team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+ team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}]};
  await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
  await pick();const host=box.locator("select").last();await host.focus();assert.equal(await host.inputValue(),server.slot);
  const before=await host.evaluate((el,position)=>{
@@ -16369,7 +16627,7 @@ for(const width of [320,1180])for(const position of ["visible","offscreen"])test
 });
 for(const width of [320,1180])test("Active CPU keyboard · offscreen CPU removal keeps deliberate scroll and safe Hosting focus at "+width,async t=>{
  const f=await independentCPU(t,{width,existing:true}),{p,box,team,posts,reads}=f;
- team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+ team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}]};
  await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
  const inspect=box.getByText("Inspect #41",{exact:true});await inspect.focus();
  const before=await inspect.evaluate(el=>{window.scrollTo(0,0);const r=el.getBoundingClientRect();return {y:scrollY,top:r.top,focus:el===document.activeElement,height:innerHeight};});
@@ -16489,7 +16747,7 @@ for(const width of [320,1180]){
   });
   test("Independent CPU pressure · unchanged open signed receipt preserves disclosure and focus "+width,async t=>{
     const f=await independentCPU(t,{width,existing:true}),{p,box,team,inspection,posts,reads}=f;
-    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}]};
     await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
     f.submit=()=>({...team,inspection});
     const inspect=box.getByText("Inspect #41",{exact:true});await inspect.focus();await p.keyboard.press("Enter");
@@ -16507,7 +16765,7 @@ for(const width of [320,1180]){
   test("Independent CPU pressure · changed open signed receipt clears and respects offscreen focus "+width,async t=>{
     const f=await independentCPU(t,{width,existing:true}),{p,box,team,inspection,job,posts,reads}=f;
     await p.setViewportSize({width,height:340});
-    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}]};
     await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
     f.submit=()=>({...team,inspection});
     await box.getByText("Inspect #41",{exact:true}).click();
@@ -16526,7 +16784,7 @@ for(const width of [320,1180]){
     const other={actor:"external-two",name:"Oren",scope:"d".repeat(64)};
     const otherGrant={...grant,...other,id:25,used:0,completed:0};
     compute.actors.push(other);compute.grants.push(otherGrant);
-    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}]};
     await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
     const inspect=box.getByText("Inspect #41",{exact:true});await inspect.focus();
     const original=await inspect.evaluate(el=>({text:el.textContent,previous:el===document.activeElement}));
@@ -16541,7 +16799,7 @@ for(const width of [320,1180]){
 for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const mode of ["visible","deliberate scroll","deliberate focus"])test("Independent CPU expiry pressure · authority expiry during passive receipt read · "+mode+" "+width+"x"+height,async t=>{
  const f=await independentCPU(t,{width,existing:true,fresh:25}),{p,box,team,posts,reads}=f;
  await p.setViewportSize({width,height});
- team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+ team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}]};
  await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
  const inspect=box.getByText("Inspect #41",{exact:true});
  await inspect.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
@@ -16580,7 +16838,7 @@ for(const width of [320,1180])test("Independent CPU pressure · late failed insp
 });
 for(const width of [320,1180])test("Independent CPU pressure · own grant change returns focused Inspect to safe heading "+width,async t=>{
  const f=await independentCPU(t,{width,existing:true}),{p,box,team,grant,posts,reads}=f;
- team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
+ team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}]};await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
  const inspect=box.getByText("Inspect #41",{exact:true});await inspect.focus();
  const count=reads.filter(r=>r==="assembly").length;
  const pending=Promise.withResolvers(),started=Promise.withResolvers();f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
@@ -17120,7 +17378,7 @@ async function sharedTabVisibility(p,hidden){
 
 for(const width of [320,1280])test("Shared work · tab switches keep only the unsaved goal at "+width,async t=>{
   const access={...accessView,enabled:true,explicit:true,goal:"Track tests"};
-  const email={enabled:true,invites:[],proposals:[]};
+  const email={enabled:true,invites:[]};
   const {p,posts}=await assemblyPage(t,{width,status:{...activeAssembly,access,email}});
   const draft="Check why the daily report slipped";
   await p.fill("#shared-goal",draft);
@@ -17179,6 +17437,49 @@ test("Shared work · a tab switch reconciles a pending pause without repeating i
   assert.equal(await p.inputValue("#shared-goal"),"Keep editing");
   assert.ok(await p.isEnabled("#shared-save"));
   assert.equal(posts.length,1);
+});
+
+for(const width of [320,1180])for(const hidden of [false,true])for(const successor of [false,true])
+test("Shared work · lost pause keeps the reviewed coordinator scope "+width+" "+(hidden?"hidden":"visible")+" "+(successor?"successor":"same"),async t=>{
+ const access={...accessView,enabled:true,explicit:true,goal:"Track releases",revision:3,preview:"shared-3"};
+ const f=await assemblyPage(t,{width,status:{...activeAssembly,independent:true,founder_pending:false,founder_revision:7,placed:2,access},
+    configuration:{independent:true,founder_pending:false,shared_work:access}});
+ const {p,team,config,posts}=f;
+ const draft="New direction for the old coordinator";
+ const goal=p.locator("#shared-goal"),save=p.locator("#shared-save"),notice=p.locator("#shared-notice");
+ f.submit=body=>{if(!successor)commitAccess(team,body);return "drop";};
+ await goal.fill(draft);await p.locator("#shared-pause").press("Enter");
+ await notice.filter({hasText:"No confirmation"}).waitFor();
+ if(hidden)await sharedTabVisibility(p,true);
+ if(successor){
+   // The earlier pause may not have committed. Starting and placing a
+   // successor independently pause sharing at two new state revisions.
+   team.founder_revision+=2;
+   team.access={...access,enabled:false,revision:5,preview:"shared-5"};
+ }
+ config.shared_work=team.access;
+ if(hidden){await sharedTabVisibility(p,false);await p.locator("#hosting > summary").press("Enter");}
+ else await p.locator("#hosting-refresh").press("Enter");
+ await p.locator("#shared-state").filter({hasText:"Paused"}).waitFor();
+ // Settings can refresh the summary while the reopened editor is still hidden.
+ // Wait for the team read to restore the form before inspecting its contents.
+ await goal.waitFor({state:"visible"});
+ await p.waitForFunction(()=>!document.getElementById("hosting-refresh").disabled);
+ const observation={notice:await notice.innerText(),draft:await goal.inputValue(),enabled:await save.isEnabled(),
+   saved:await p.locator("#shared-overview").innerText(),founder:team.founder_revision};
+ console.log("SHARED_AUTHORITY_RECEIPT",JSON.stringify({width,hidden,successor,observation,posts}));
+ assert.equal(observation.draft,draft);assert.equal(observation.saved,access.goal);assert.equal(posts.length,1);
+ if(successor){
+   assert.match(observation.notice,/Change unconfirmed.*Team authorization changed/i);
+   assert.equal(observation.enabled,false);
+   assert.match(await p.locator("#shared-hint").innerText(),/Check the saved goal/);
+   await p.locator("#shared-reset").press("Enter");
+   assert.equal(await goal.inputValue(),access.goal);assert.equal(await save.isEnabled(),true);
+ }else{
+   assert.match(observation.notice,/Shared work is paused.*unsaved/i);
+   assert.equal(observation.enabled,true);
+ }
+ assert.equal(posts.length,1);
 });
 
 test("Shared work · reopening in another client retires an earlier pause receipt",async t=>{
@@ -18688,7 +18989,7 @@ for(const [width,height] of [[320,340],[320,240],[568,240],[1180,340]])test("Wor
 async function inspectDuringPulse(t,width=390){
   const f=await independentCPU(t,{width,existing:true});
   const {p,box,team,inspection}=f;
-  team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+  team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}]};
   f.submit=()=>({...team,inspection});
   await box.getByText("Inspect #41").click();
   const detail=p.locator("#peer-inspection");
@@ -29664,27 +29965,27 @@ for(const width of [320,1180])test("Email invitation · exact masked action name
 });
 
 for(const [width,mode,scale=1] of [
-  ...[320,1180].flatMap(width=>["submit","suggestion","draft input","newer focus","changed proposal"].map(mode=>[width,mode])),
-  ...["wheel before","wheel","return to disabled action","removed proposal","reopen","expired","viewer"].map(mode=>[320,mode]),
-  [320,"submit",2],[320,"suggestion",2]
+  ...[320,1180].flatMap(width=>["submit","address input","draft input","newer focus","changed recipient"].map(mode=>[width,mode])),
+  ...["wheel before","wheel","return to disabled action","changed invitation revision","reopen","expired","viewer"].map(mode=>[320,mode]),
+  [320,"submit",2],[320,"address input",2]
 ])test("Email invitation · passive draft keyboard "+mode+" at "+width+(scale===2?" enlarged":""),async t=>{
-  const email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[{...suggestion}]};
+  const email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}]};
   const access={...accessView,goal:"Current direction",enabled:true,explicit:true};
   const {p,team,handlers,posts,reads,user}=await assemblyPage(t,{width,wheel:mode.startsWith("wheel"),status:{...activeAssembly,
     independent:true,founder_pending:false,founder_revision:3,access,email},configuration:{independent:true,shared_work:access}});
   await p.setViewportSize({width,height:340});await pauseAfterSetup(p);
   if(scale===2)await p.locator("#hosting").evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
-  const address=p.locator("#invite-address"),message=p.locator("#invite-message"),send=p.locator("#email-send"),proposal=p.locator("#invite-proposal");
-  await proposal.selectOption(String(suggestion.id));await address.fill("synthetic-other@example.invalid");
-  if(mode==="suggestion"){
+  const address=p.locator("#invite-address"),message=p.locator("#invite-message"),send=p.locator("#email-send");
+  await address.fill("synthetic-other@example.invalid");
+  if(mode==="address input"){
     await p.locator("#agent-setup-guide").focus();await p.keyboard.press("Tab");
-    assert.ok(await proposal.evaluate(el=>el===document.activeElement));
+    assert.ok(await address.evaluate(el=>el===document.activeElement));
   }else{
     await address.focus();await p.keyboard.press("Tab");assert.ok(await message.evaluate(el=>el===document.activeElement));
     await p.keyboard.insertText("Read the examples");
     if(mode!=="draft input")await p.keyboard.press("Tab");
   }
-  const target=mode==="suggestion"?proposal:mode==="draft input"?message:send;
+  const target=mode==="address input"?address:mode==="draft input"?message:send;
   const exact=await target.elementHandle();
   const geometry=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {active:a.id||a.tagName,y:scrollY,
     top:r.top,bottom:r.bottom,full:r.top>=0&&r.bottom<=innerHeight,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
@@ -29699,7 +30000,7 @@ for(const [width,mode,scale=1] of [
   t.after(()=>pending.resolve(team));handlers.assembly=body=>{if(body)return base(body);started.resolve();return pending.promise;};
   const tick=p.clock.fastForward(16000);await started.promise;await p.waitForFunction(()=>document.querySelector("#email-send").disabled);
   const held=await geometry();
-  if(mode==="draft input")assert.equal(held.active,before.active,JSON.stringify({before,held}));
+  if(mode==="draft input"||mode==="address input")assert.equal(held.active,before.active,JSON.stringify({before,held}));
   else{
     assert.ok(await exact.evaluate(el=>el.disabled&&(document.activeElement===el||document.activeElement===document.body)),JSON.stringify({before,held}));
     assert.equal(held.y,before.y,JSON.stringify({before,held}));
@@ -29715,8 +30016,8 @@ for(const [width,mode,scale=1] of [
   if(mode==="wheel"){
     await p.mouse.move(5,160);await p.mouse.wheel(0,-140);await p.waitForFunction(y=>scrollY<y,held.y);await p.waitForTimeout(180);
   }
-  if(mode==="changed proposal")email.proposals[0]={...suggestion,reason:"Review the updated examples."};
-  if(mode==="removed proposal")email.proposals=[];
+  if(mode==="changed recipient")await address.fill("different@example.invalid");
+  if(mode==="changed invitation revision")team.founder_revision++;
   if(mode==="reopen"){
     const stale=structuredClone(team);
     await p.locator("#hosting > summary").click();await p.waitForFunction(()=>!document.querySelector("#hosting").open);
@@ -29738,7 +30039,7 @@ for(const [width,mode,scale=1] of [
       await p.locator("#email-invitations").filter({hasText:"Invitation sent"}).waitFor();await p.waitForFunction(()=>!document.querySelector("#email-send").disabled);
     }else await p.waitForTimeout(150);
     const after=await geometry();console.log("INVITATION_DRAFT_PULSE",JSON.stringify({width,mode,before,held,chosen,after}));
-    if(["submit","suggestion","draft input"].includes(mode)){
+    if(["submit","address input","draft input"].includes(mode)){
       assert.ok(await exact.evaluate(el=>el===document.activeElement),JSON.stringify(after));assert.ok(after.full&&after.hit,JSON.stringify(after));
       assert.equal(after.y,before.y);if(mode==="draft input"){await p.keyboard.press("Tab");assert.ok(await send.evaluate(el=>el===document.activeElement));}
     }else if(mode==="wheel before"){
@@ -29749,12 +30050,11 @@ for(const [width,mode,scale=1] of [
     }else if(["newer focus","return to disabled action","wheel"].includes(mode)){
       assert.equal(after.active,chosen.active);assert.equal(after.y,chosen.y);
     }else assert.notEqual(after.active,before.active);
-    if(["removed proposal","expired","viewer"].includes(mode)){
+    if(["changed invitation revision","expired","viewer"].includes(mode)){
       assert.equal(await address.inputValue(),"");assert.equal(await message.inputValue(),"");
-      if(mode==="removed proposal")assert.equal(await proposal.inputValue(),"");
     }else{
-      assert.equal(await address.inputValue(),"synthetic-other@example.invalid");
-      assert.equal(await message.inputValue(),mode==="suggestion"?"":"Read the examples");assert.equal(await proposal.inputValue(),String(suggestion.id));
+      assert.equal(await address.inputValue(),mode==="changed recipient"?"different@example.invalid":"synthetic-other@example.invalid");
+      assert.equal(await message.inputValue(),mode==="address input"?"":"Read the examples");
     }
   }
   assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="assembly").length,count+(newRead?2:1));
@@ -32935,6 +33235,114 @@ for(const width of [320,1180])test("Team activity · distinguish observed calls 
  assert.equal(await p.locator("#people .person").count(),1);
  assert.ok(!reads.some(op=>["messages","conversation","worklog"].includes(op)));
  assert.ok(posts.every(post=>post.op==="apps"));
+});
+
+for(const width of [320,1180])test("Team activity · a queued refresh cannot shorten the same live report at "+width,async t=>{
+ const {p,ready,members,handlers,posts}=await boardDesk(t,width);
+ const lead=members.find(m=>m.id==="eng"),snapshot=handlers.snapshot;
+ lead.activity_status={source:"reported",state:"working",at:now,expires:now+12};
+ await pauseBeforeOpen(p,30);await ready();
+ await p.locator("#team-people").press("Enter");
+ const row=p.locator("#people [data-member=eng] .time"),count=p.locator("#working");
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve());
+ handlers.snapshot=async()=>{started.resolve();await held.promise;return {...snapshot(),now:now+9};};
+ const stamp=await p.textContent("#sync");
+ await p.clock.fastForward(5200);await started.promise;
+ await p.clock.runFor(3800);held.resolve();
+ await p.waitForFunction(old=>document.getElementById("sync").textContent!==old,stamp);
+ assert.equal(await row.innerText(),"Working (reported)");
+ await p.clock.runFor(2999);assert.equal(await count.textContent(),"3");
+ await p.clock.runFor(1);assert.equal(await count.textContent(),"2");
+ assert.equal(await row.innerText(),"Activity unknown");
+ assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+});
+
+for(const width of [320,1180])test("Team activity · Work count follows report expiry at "+width,async t=>{
+ const {p,ready,members,reads}=await boardDesk(t,width);
+ for(const m of members)if(m.activity_status)m.activity_status.at=now;
+ members.find(m=>m.id==="eng").activity_status={source:"reported",state:"working",at:now-118,expires:now+2};
+ await pauseBeforeOpen(p,30);await ready();
+ await p.locator("#workspace-work").press("Enter");await p.waitForSelector("#work-back:focus");
+ const count=p.locator("#working");
+ const summary=async()=>[await count.textContent(),await count.getAttribute("title"),await count.getAttribute("aria-label")];
+ await p.clock.runFor(1999);
+ const [total,description,label]=await summary();
+ assert.equal(total,"3");assert.equal(label,description);assert.match(description,/3 reported working/);
+ const before=reads.length;
+ await p.clock.runFor(1);
+ const [expired,details,updated]=await summary();
+ assert.equal(expired,"2");assert.equal(updated,details);assert.match(details,/2 reported working/);
+ assert.ok(await p.locator("#work-back:focus").count());
+ assert.equal(reads.slice(before).filter(op=>op==="snapshot").length,0);
+});
+
+for(const width of [320,1180])test("Team activity · open Profile follows report expiry and recovery at "+width,async t=>{
+ const {p,ready,members,handlers,reads,posts}=await boardDesk(t,width);
+ const lead=members.find(m=>m.id==="eng"),snapshot=handlers.snapshot;
+ for(const m of members)if(m.activity_status)m.activity_status.at=now;
+ lead.activity_status={source:"reported",state:"working",at:now-118,expires:now+2};
+ await pauseBeforeOpen(p,30);await ready();
+ await p.locator("#team-people").press("Enter");await p.locator("#people [data-member=eng]").press("Enter");
+ await p.waitForSelector("#messages article");
+ const caption=p.locator("#description .profile-activity");
+ if(!await caption.isVisible())await p.locator("#profile-toggle").press("Enter");
+ await caption.waitFor();
+ const before=reads.length,original=await caption.elementHandle();
+ const visible=()=>p.evaluate(()=>[document.querySelector("#description .profile-activity").textContent.split(" · ").at(-1),
+   document.querySelector("#people [data-member=eng] .time").textContent,document.getElementById("working").textContent]);
+ await p.clock.runFor(1999);
+ assert.deepEqual(await visible(),["Working (reported)","Working (reported)","3"]);
+ const focused=await p.evaluateHandle(()=>document.activeElement);
+ await p.clock.runFor(1);
+ assert.deepEqual(await visible(),["Activity unknown","Activity unknown","2"]);
+ assert.ok(await original.evaluate(el=>el===document.querySelector("#description .profile-activity")));
+ assert.ok(await focused.evaluate(el=>el===document.activeElement));
+ assert.equal(reads.slice(before).filter(op=>op==="snapshot").length,0);
+ lead.activity_status={source:"reported",state:"idle",at:now+4,expires:now+124};
+ handlers.snapshot=()=>({...snapshot(),now:now+7});await p.clock.fastForward(5200);
+ await caption.filter({hasText:"Idle (reported)"}).waitFor();
+ assert.deepEqual((await visible()).slice(0,2),["Idle (reported)","Idle (reported)"]);
+ assert.ok(posts.every(x=>x.op==="apps"&&x.body.action==="catalog"));
+});
+
+for(const width of [320,1180])for(const mode of ["all members","working only"])
+test("Team activity · known report expiry during delayed read "+mode+" at "+width,async t=>{
+ const {p,ready,members,handlers,reads,posts}=await boardDesk(t,width);
+ const lead=members.find(m=>m.id==="eng"),snapshot=handlers.snapshot;
+ lead.activity_status={source:"reported",state:"working",at:now,expires:now+8};
+ // Keep only one working report. The current tracked call remains independent.
+ for(const m of members)if(m!==lead&&m.activity_status?.state==="working")m.activity_status={source:"reported",state:"idle",at:now,expires:now+120};
+ const active=members.find(m=>m.id==="com1");active.working=true;active.live=[{label:"In Meet"}];
+ await pauseBeforeOpen(p,30);await ready();
+ await p.locator(mode==="working only"?"#team-working":"#team-people").press("Enter");
+ const row=p.locator("#people [data-member=eng]"),other=p.locator("#people [data-member=com1]");
+ assert.equal(await row.locator(".time").innerText(),"Working (reported)");assert.equal(await other.locator(".time").innerText(),"In Meet");
+ assert.match(await p.locator("#team-working .team-activity").innerText(),/1 reported working/);
+ await row.focus();
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve());
+ handlers.snapshot=async()=>{started.resolve();await held.promise;return {...snapshot(),now:now+5};};
+ const before=reads.length,stamp=await p.textContent("#sync");await p.clock.fastForward(5200);await started.promise;
+ assert.equal(await row.locator(".time").innerText(),"Working (reported)");
+ await p.clock.runFor(2799);
+ assert.equal(await row.locator(".time").innerText(),"Working (reported)");
+ await p.clock.runFor(1);
+ const elapsed=await p.evaluate(()=>({time:document.querySelector("#people [data-member=eng] .time")?.textContent,
+   active:document.querySelector("#team-working .team-activity").textContent,focus:document.activeElement.id||document.activeElement.dataset.member}));
+ console.log("REPORT_DEADLINE",JSON.stringify({width,mode,elapsed}));
+ if(mode==="working only"){assert.equal(await row.count(),0);assert.equal(elapsed.focus,"find");}
+ else{assert.equal(elapsed.time,"Activity unknown");assert.equal(elapsed.focus,"eng");}
+ assert.doesNotMatch(elapsed.active,/reported working/);assert.equal(await other.locator(".time").innerText(),"In Meet");
+ assert.equal(await p.textContent("#sync"),stamp);assert.equal(reads.slice(before).filter(op=>op==="snapshot").length,1);assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+ // A late copy of the old report was projected at the start of the read.
+ // Its rounded server clock cannot restart the already-known local deadline.
+ held.resolve();await p.waitForFunction(old=>document.getElementById("sync").textContent!==old,stamp);
+ if(mode==="working only")assert.equal(await row.count(),0);
+ else assert.equal(await row.locator(".time").innerText(),"Activity unknown");
+ // Only a genuinely newer report can restore the badge.
+ lead.activity_status={source:"reported",state:"working",at:now+10,expires:now+130};
+ handlers.snapshot=()=>({...snapshot(),now:now+10});await p.clock.fastForward(5200);
+ await row.waitFor();await row.locator(".time:text-is('Working (reported)')").waitFor();
+ assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
 });
 
 for(const width of [320,1180])test("Team activity · retire stale observations through failure and recovery at "+width,async t=>{
@@ -36463,8 +36871,12 @@ for(const width of [320,1180])for(const mode of ["current","same chat","no autho
    held.resolve();await action.waitFor();await p.waitForFunction(()=>!document.querySelector("#knowledge-detail .kb-actions button:nth-child(2)").disabled);
    assert.ok(await detail.getByRole("button",{name:"Copy reference"}).evaluate(e=>e===document.activeElement));
  }
- if(["withdrawn","changed source"].includes(mode)){
-   await detail.locator(".kb-feedback").getByText(mode==="withdrawn"?/no longer available/:/reference changed/).waitFor();
+ if(mode==="withdrawn"){
+   await p.locator("#knowledge-status").getByText(/no longer available/).waitFor();
+   assert.equal(await row.count(),0);assert.equal(await detail.locator(".kb-actions").count(),0);
+   assert.ok(await p.locator("#knowledge-refresh").evaluate(e=>e===document.activeElement));
+ }else if(mode==="changed source"){
+   await detail.locator(".kb-feedback").getByText(/reference changed/).waitFor();
    await action.waitFor({state:"hidden"});
  }
  if(["withdrawn","changed source","newer focus"].includes(mode)){
@@ -36643,10 +37055,12 @@ for(const mode of ["resize","stationary desktop","stationary compact","newer","r
  if(mode==="withdrawn")config.missing=true;
  held.resolve();
  if(["newer","refocus","withdrawn"].includes(mode)){
-   if(mode==="withdrawn")await status.getByText(/no longer available/).waitFor();
-   else await p.waitForFunction(()=>!document.querySelector("#knowledge-detail .kb-actions button:nth-child(2)").disabled);
+   if(mode==="withdrawn"){
+     await p.locator("#knowledge-status").getByText(/no longer available/).waitFor();
+     assert.equal(await row.count(),0);assert.equal(await detail.locator(".kb-actions").count(),0);
+   }else await p.waitForFunction(()=>!document.querySelector("#knowledge-detail .kb-actions button:nth-child(2)").disabled);
    assert.ok(await box.evaluate(e=>e.open));assert.deepEqual(targets,[]);
-   const current=mode==="newer"?detail.getByRole("button",{name:"Copy reference"}):status;
+   const current=mode==="withdrawn"?p.locator("#knowledge-refresh"):mode==="newer"?detail.getByRole("button",{name:"Copy reference"}):status;
    assert.ok(await current.evaluate(e=>e===document.activeElement));
    if(mode==="refocus"){assert.match(await status.textContent(),/Choose Message again/);assert.ok(await status.evaluate(e=>e.getBoundingClientRect().height>0));}
    assert.equal(await p.inputValue("#draft"),"Keep the original coordinator draft.");
@@ -55388,7 +55802,7 @@ test("CPU passive historical reader · "+width+" "+kind+" "+mode,async t=>{
  grant.state="revoked";grant.reason="Revoked by owner for fictional review";
  compute.grants.push({...grant,id:25,state:"active",reason:""});
  job.purpose="Fictional build review";
- team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+ team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}]};
  await p.locator("#hosting-refresh").click();await box.getByText(grant.reason,{exact:true}).waitFor();
  await p.waitForSelector("#hosting-refresh:enabled");
  const originalText=kind==="permission"?grant.reason:job.name+" · "+job.purpose+" · "+job.state;
@@ -56303,74 +56717,6 @@ test("Member standing · passive report retirement "+mode+" at "+width,async t=>
  assert.deepEqual(posts,[]);
 });
 
-
-// Dismiss suggestion is a native keyboard stop, alongside the proposal
-// picker. A passive invitation read must not abandon or retarget it.
-for(const [width,mode] of [...[320,1180].flatMap(width=>["same","changed","removed","newer","wheel changed","wheel removed","wheel rebound"].map(mode=>[width,mode])),[320,"parked"],[320,"wheel refocus"]])
-test("Email suggestion · passive Dismiss focus "+mode+" at "+width,async t=>{
- const email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[{...suggestion}]};
- const access={...accessView,goal:"Current direction",enabled:true,explicit:true};
- const {p,team,handlers,posts,reads}=await assemblyPage(t,{width,wheel:mode==="parked"||mode.startsWith("wheel "),status:{...activeAssembly,
-  independent:true,founder_pending:false,founder_revision:3,access,email},configuration:{independent:true,shared_work:access}});
- await p.setViewportSize({width,height:340});await pauseAfterSetup(p);
- const proposal=p.locator("#invite-proposal"),dismiss=p.locator("#dismiss-proposal"),heading=p.locator("#assembly-heading"),draft=p.locator("#invite-message");
- await proposal.selectOption(String(suggestion.id));await proposal.focus();await p.keyboard.press("Tab");
- assert.ok(await dismiss.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
- const measure=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {active:a.id||a.tagName,y:scrollY,
-   full:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth,
-   hit:r.width>0&&r.height>0&&a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
- let before=await measure();assert.ok(before.full&&before.hit,JSON.stringify(before));
- if(mode==="parked"){
-   await p.mouse.move(5,160);await p.mouse.wheel(0,-500);
-   await p.waitForFunction(()=>document.querySelector("#dismiss-proposal").getBoundingClientRect().top>=innerHeight);
-   await p.waitForTimeout(180);before=await measure();assert.equal(before.active,"dismiss-proposal");assert.ok(!before.full&&!before.hit);
- }
- if(mode.startsWith("wheel ")){
-   const start=before,move=async delta=>{
-     await p.evaluate(delta=>{window.dismissWheel=[];window.dismissScroll=[];
-      window.addEventListener("wheel",e=>dismissWheel.push([e.isTrusted,e.deltaY]),{capture:true,once:true});
-      window.dismissScrollWatch?.abort();window.dismissScrollWatch=new AbortController();
-      // Focus itself can emit a prior scrollend. Keep the actual matching
-      // wheel completion, not the first event left by the setup focus.
-      window.addEventListener("scrollend",e=>{if(dismissWheel.some(([trusted,dy])=>trusted&&dy===delta))dismissScroll.push([e.isTrusted,scrollY]);},{signal:dismissScrollWatch.signal});
-     },delta);
-     const y=(await measure()).y+delta;
-     await p.mouse.move(5,160);await p.mouse.wheel(0,delta);
-     try{await p.waitForFunction(y=>Math.abs(scrollY-y)<=1&&dismissScroll.some(([trusted,at])=>trusted&&Math.abs(at-y)<=1),y);}
-     catch(error){console.log("DISMISS_WHEEL_SETUP",JSON.stringify({width,mode,target:y,...await p.evaluate(()=>({actual:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,wheel:dismissWheel,ends:dismissScroll,hit:document.elementFromPoint(5,160)?.tagName}))}));throw error;}
-     finally{await p.evaluate(()=>dismissScrollWatch.abort());}
-     assert.deepEqual(await p.evaluate(()=>dismissWheel),[[true,delta]]);
-   };
-   await move(20);
-   if(mode==="wheel rebound")await move(-20);
-   if(mode==="wheel refocus"){
-     await p.keyboard.press("Shift+Tab");assert.ok(await proposal.evaluate(el=>el===document.activeElement));
-     await p.keyboard.press("Tab");assert.ok(await dismiss.evaluate(el=>el===document.activeElement));
-   }
-   before=await measure();assert.equal(before.active,"dismiss-proposal");assert.ok(before.full&&before.hit,JSON.stringify(before));
-   if(mode==="wheel rebound")assert.equal(before.y,start.y);
-   else if(mode!=="wheel refocus")assert.equal(before.y,start.y+20);
- }
- const pending=Promise.withResolvers(),started=Promise.withResolvers(),base=handlers.assembly,n=reads.filter(op=>op==="assembly").length;
- t.after(()=>pending.resolve(team));handlers.assembly=body=>{if(body)return base(body);started.resolve();return pending.promise;};
- const tick=p.clock.fastForward(16000);await started.promise;await p.waitForFunction(()=>document.querySelector("#dismiss-proposal").disabled);
- if(mode==="newer"){await draft.focus();await draft.fill("Keep this fictional note");await draft.evaluate(el=>el.setSelectionRange(3,8));}
- if(mode==="changed"||mode==="newer"||["wheel changed","wheel rebound","wheel refocus"].includes(mode))email.proposals=[{...suggestion,reason:"Current revised suggestion."}];
- else if(mode==="removed"||mode==="wheel removed")email.proposals=[];
- email.invites[0].delivery="sent";
- pending.resolve(team);await tick;await p.locator("#email-invitations").filter({hasText:"Invitation sent"}).waitFor();
- await p.waitForFunction(()=>!document.querySelector("#email-send").disabled);
- if(mode==="changed"||mode==="newer"||["wheel changed","wheel rebound","wheel refocus"].includes(mode))assert.equal(await p.locator("#invite-reason").textContent(),"Current revised suggestion.");
- if(mode==="removed"||mode==="wheel removed")await dismiss.waitFor({state:"hidden"});
- const after=await measure();console.log("DISMISS_SUGGESTION_PULSE",JSON.stringify({width,mode,before,after}));
- const landing=mode==="same"||mode==="parked"?dismiss:mode==="newer"?draft:heading;
- assert.ok(await landing.evaluate(el=>el===document.activeElement));
- if(mode==="parked"){assert.equal(after.y,before.y);assert.ok(!after.full&&!after.hit);}
- else if(mode.startsWith("wheel ")&&mode!=="wheel refocus")assert.equal(after.y,before.y);
- else assert.ok(after.full&&after.hit,JSON.stringify(after));
- if(mode==="newer"){assert.equal(await draft.inputValue(),"Keep this fictional note");assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);}
- assert.equal(reads.filter(op=>op==="assembly").length,n+1);assert.deepEqual(posts,[]);
-});
 
 for(const width of [320,1180])for(const mode of ["report FEFF","invoice FEFF","invoice FEFF only","report control","invoice control","invoice control only","NEL"])test("Learning reference edge integrity · "+mode+" at "+width,async t=>{
  const {p,inspect,posts}=await learningPage(t,width,"activity");
@@ -60562,7 +60908,7 @@ for(const width of [320,1180])for(const mode of ["agent","person"])test("Static 
 });
 
 for(const width of [320,1180])test("Agent invite invalid raw email survives passive delivery refresh "+width,async t=>{
- const email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+ const email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}]};
  const access={...accessView,goal:"Current direction",enabled:true,explicit:true};
  const {p,team,handlers,posts,reads}=await assemblyPage(t,{width,status:{...activeAssembly,independent:true,founder_pending:false,founder_revision:3,access,email},
    configuration:{independent:true,shared_work:access}});
@@ -65000,6 +65346,437 @@ test("Chats Inbox · current conversation return after rail collapse "+width+" "
  assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["unknown","changed","retired","other retired"])
+test("Channel People · uncertain removal returns exact reviewed target "+width+" "+mode,async t=>{
+ const {p,state,enter,handlers,posts}=await channelFixture(t,width),room=state.group;
+ const first={id:"human-"+"1".repeat(32),name:"Morgan Bay"},other={id:"human-"+"2".repeat(32),name:"Morganᅟ Bay"};
+ room.people=[first,other];
+ handlers["channel-people"]=body=>{
+   assert.equal(body.action,"remove");assert.equal(body.id,other.id);assert.equal(body.revision,2);
+   if(mode==="changed"){room.revision++;room.people.reverse();return {status:409,error:"Fictional membership changed"};}
+   if(mode==="other retired"){room.revision++;room.people=[other];return {status:409,error:"Fictional other removal"};}
+   if(mode==="retired"){room.revision++;room.people=[first];}
+   return {status:503,error:"Fictional removal response unconfirmed"};
+ };
+ await p.setViewportSize({width,height:640});await enter();if(!await p.locator("#manage-group").isVisible())await p.locator("#chat-tools").press("Enter");
+ await p.locator("#manage-group").press("Enter");await p.locator("#group-humans").press("Enter");
+ const label=other.name+" · "+other.id,source=p.getByRole("button",{name:"Remove "+label,exact:true}),status=p.locator("#people-status");
+ await source.focus();await source.scrollIntoViewIfNeeded();await p.keyboard.press("Enter");
+ await p.waitForFunction(mode=>{
+   const text=document.getElementById("people-status").textContent;
+   return mode==="changed"||mode==="other retired"?text.startsWith("Membership changed"):text.startsWith("No confirmation")||text.startsWith("Removal unconfirmed");
+ },mode);
+ const actual=await p.evaluate(async()=>{
+   const active=document.activeElement,{elementPlacement}=await import("/ui.js"),r=active.getBoundingClientRect();
+   return {id:active.id,label:active.getAttribute("aria-label"),visible:elementPlacement(active)?.visible,full:elementPlacement(active)?.full,
+     hit:active.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),text:document.getElementById("people-status").textContent,
+     row:active.closest("#people-list .contact")?.querySelector("strong").textContent};
+ });
+ console.log("PEOPLE_REMOVAL_RECOVERY",JSON.stringify({width,mode,actual}));
+ assert.equal(posts.filter(x=>x.op==="channel-people").length,1);
+ if(mode==="retired"){
+   assert.equal(await source.count(),0);assert.equal(actual.id,"people-status");assert.match(actual.text,/no longer in the current list/);
+ }else{
+   const current=mode==="other retired"?p.getByRole("button",{name:"Remove "+other.name,exact:true}):source;
+   assert.ok(await current.evaluate(e=>e===document.activeElement));assert.equal(actual.row,mode==="other retired"?other.name:label);assert.match(actual.text,/Review /);
+ }
+ assert.ok(actual.text.includes(other.id));assert.ok(actual.visible&&actual.hit);
+ assert.equal(await p.locator("#people-list .contact").count(),mode.endsWith("retired")?1:2);
+ assert.ok(posts.every(x=>x.op==="channel-people"));assert.equal(await p.inputValue("#people-name"),"");
+});
+
+// Pass110: a correction reference is a destination, not decorative text.
+// A narrow workspace must expose its full label without horizontal scrolling.
+for(const [width,height,scale] of [[240,640,3],[320,640,3],[320,640,2],[1180,640,1]])for(const dir of ["ltr","rtl"])
+test("Correction reference passive aperture · "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,handlers,open,posts}=await portal(t,{width});
+ handlers.messages=member=>({member,items:[
+  {id:8,member_id:"eng",body:"Fictional initial report",created_at:now-100,superseded_by:9},
+  {id:9,member_id:"eng",body:"Fictional corrected report",created_at:now-99,supersedes:8}
+ ]});
+ await p.setViewportSize({width,height});await open();await p.click("#branches button");
+ await p.locator('#messages [data-message="9"] .correction-reference').waitFor();
+ await p.locator("#draft").fill("Local unrelated draft");
+ await p.evaluate(({scale,dir})=>{
+  document.documentElement.dir=dir;
+  const d=document.querySelector("#detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
+  if(scale!==1)els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },{scale,dir});
+ let counts=[];
+ for(const id of [8,9]){
+  const button=p.locator('#messages [data-message="'+id+'"] .correction-reference');
+  await button.scrollIntoViewIfNeeded();
+  const row=await button.evaluate(e=>{
+   const log=e.closest("#messages"),byline=e.closest(".message-byline"),head=e.closest(".message-head"),a=e.getBoundingClientRect(),l=log.getBoundingClientRect(),h=head.getBoundingClientRect(),b=byline.getBoundingClientRect(),clip={left:Math.max(0,l.left+log.clientLeft,h.left,b.left),right:Math.min(innerWidth,l.left+log.clientLeft+log.clientWidth,h.right,b.right),top:Math.max(0,l.top+log.clientTop),bottom:Math.min(innerHeight,l.top+log.clientTop+log.clientHeight)};
+   const text=e.firstChild;let total=0,ink=0,inside=0;
+   for(const match of text.data.matchAll(/\S/gu)){const r=new Range();r.setStart(text,match.index);r.setEnd(text,match.index+match[0].length);const g=r.getBoundingClientRect();total++;
+    inside+=Number(g.width>0&&g.height>0&&g.left>=clip.left-.5&&g.right<=clip.right+.5);
+    ink+=Number(g.width>0&&g.height>0&&g.left>=clip.left-.5&&g.right<=clip.right+.5&&g.top>=clip.top-.5&&g.bottom<=clip.bottom+.5&&e.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)));
+   }
+   return {text:e.textContent,aria:e.ariaLabel,total,inside,ink,button:a.toJSON(),byline:b.toJSON(),clip,logSpill:log.scrollWidth-log.clientWidth,headSpill:head.scrollWidth-head.clientWidth,bylineSpill:byline.scrollWidth-byline.clientWidth};
+  });
+  counts.push(row);
+ }
+ console.log("CORRECTION_APERTURE",JSON.stringify({width,height,scale,dir,counts}));
+ assert.deepEqual(counts.map(x=>x.aria),["Amended · Open correction · Message #9","Correction · Open original message · Message #8"]);
+ assert.ok(counts.every(x=>x.total>0&&x.inside===x.total&&x.ink===x.total&&x.logSpill<=1&&x.headSpill<=1&&x.bylineSpill<=1),JSON.stringify(counts));
+ assert.equal(await p.locator("#draft").inputValue(),"Local unrelated draft");
+ assert.deepEqual(posts,[]);
+});
+
+// A missing authoritative setting must remain readable at narrow enlarged
+// sizes. Both captions are generated by real independent-work read paths.
+for(const [width,height,scale] of [[240,640,3],[320,640,3],[1180,640,1]])for(const dir of ["ltr","rtl"])
+test("Shared settings unavailable status aperture · "+[width,height,scale,dir].join(" "),async t=>{
+ const access={...accessView,goal:"Fictional current direction",can_edit_goal:false,can_change:false,enabled:false,explicit:false,revision:0,preview:""};
+ const {p,handlers,posts}=await assemblyPage(t,{width,status:{...activeAssembly,independent:true,founder_pending:false,placed:1,access},configuration:{independent:true,founder_pending:false,enabled:true,authorized:true,goal:access.goal,shared_work:access}});
+ await p.setViewportSize({width,height});
+ await p.locator("#shared-state").filter({hasText:"Unavailable"}).waitFor();
+ handlers.assembly=()=>({status:503,error:"Synthetic unavailable"});
+ await p.locator("#hosting-refresh").press("Enter");
+ await p.locator("#assembly-state").filter({hasText:"Unavailable"}).waitFor();
+ await p.evaluate(({scale,dir})=>{
+  document.documentElement.dir=dir;
+  const root=document.querySelector("#settings"),els=[root,...root.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
+  if(scale!==1)els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },{scale,dir});
+ const counts=[];
+ for(const id of ["shared-state","assembly-state"]){
+  const label=p.locator("#"+id);await label.scrollIntoViewIfNeeded();
+  const row=await label.evaluate(e=>{
+   const b=e.getBoundingClientRect(),parent=e.parentElement,area=parent.getBoundingClientRect(),
+    clip={left:Math.max(0,b.left,area.left+parent.clientLeft),right:Math.min(innerWidth,b.right,area.left+parent.clientLeft+parent.clientWidth),top:Math.max(0,b.top),bottom:Math.min(innerHeight,b.bottom)};
+   const text=e.firstChild,lines=new Set();let total=0,ink=0;
+   for(const m of text.data.matchAll(/\S/gu)){const r=new Range();r.setStart(text,m.index);r.setEnd(text,m.index+m[0].length);const g=r.getBoundingClientRect();total++;lines.add(Math.round(g.top*4)/4);
+    ink+=Number(g.width>0&&g.height>0&&g.left>=clip.left-.5&&g.right<=clip.right+.5&&g.top>=clip.top-.5&&g.bottom<=clip.bottom+.5&&e.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)));
+   }
+   return {id:e.id,text:e.textContent,total,ink,lines:lines.size,box:b.toJSON(),row:area.toJSON(),clip,spill:parent.scrollWidth-parent.clientWidth,docSpill:document.documentElement.scrollWidth-innerWidth};
+  });counts.push(row);
+ }
+ console.log("WORK_STATUS_APERTURE",JSON.stringify({width,height,scale,dir,counts}));
+ assert.ok(counts.every(x=>x.text==="Unavailable"&&x.total===11&&x.ink===x.total&&x.spill<=1),JSON.stringify(counts));
+ if(width>=320)assert.ok(counts.every(x=>x.lines===1),"A fitting status does not wrap: "+JSON.stringify(counts));
+ assert.ok(await p.isDisabled("#shared-save"));
+ assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])for(const kind of ["audio","video"])
+test("Shared Media · native player retains exact file identity "+kind+" "+width,async t=>{
+ const {p,handlers,posts,kept}=await taskChat(t,width);await pauseAfterSetup(p);
+ const video=kind==="video",wav=silence().buffer,clip=video?await recordedChatFixture(p,160,90):{size:wav.length,data:wav.toString("base64")};
+ const ids=["fixture-recording-one","fixture-recording-two","fixture-recording-three"],type=video?"video/webm":"audio/wav",ext=video?"webm":"wav";
+ const media=ids.map(id=>({id,mime:type,size:clip.size}));
+ const first={id:81,member_id:"eng",created_at:now-120,media:media.slice(0,2)},other={id:80,member_id:"eng",created_at:now-120,media:media.slice(2)};
+ handlers.thread_files=thread=>({thread,category:"media",before:0,items:[first,other]});
+ let failed=false;
+ handlers.media=body=>{
+   assert.ok(ids.includes(body.id));assert.equal(body.event_id,body.id===ids[2]?80:81);
+   if(body.part===-1)return {data:clip.preview};
+   assert.equal(body.part,0);
+   if(body.id===ids[1]&&!failed){failed=true;return {status:503,error:"Fictional recording unavailable"};}
+   return {data:clip.data};
+ };
+ await p.click("#open-shared");const rows=p.locator("#side-shared .shelf-entry");await rows.nth(2).waitFor();
+ const files=["attachment-81-1."+ext,"attachment-81-2."+ext,"attachment-80-1."+ext];
+ const expected=files.map(f=>(video?"Video recording":"Audio recording")+" · "+f);
+ const observed=[];
+ for(let i=0;i<3;i++){
+   const row=rows.nth(i),button=row.locator(".preview");
+   assert.ok((await button.getAttribute("aria-label")).includes(files[i]));
+   assert.ok((await row.locator(".shelf-save").getAttribute("aria-label")).includes(files[i]));
+   await button.focus();await p.keyboard.press("Enter");
+   if(i===1){await button.getByText("Try again",{exact:true}).waitFor();assert.ok((await button.getAttribute("aria-label")).includes(files[i]));
+     assert.ok(await button.evaluate(el=>el===document.activeElement));await p.keyboard.press("Enter");}
+   const player=row.locator(kind);await player.waitFor();
+   await p.waitForFunction(({i,kind})=>document.querySelectorAll("#side-shared .shelf-entry")[i]?.querySelector(kind)?.readyState>=2,{i,kind});
+   await player.evaluate(el=>el.pause());
+   assert.ok(await player.evaluate(el=>el===document.activeElement&&el.controls));
+   let native=null;
+   if(p.context().browser().browserType().name()==="chromium"){
+     const cdp=await p.context().newCDPSession(p);const {root}=await cdp.send("DOM.getDocument");
+     const {nodeId}=await cdp.send("DOM.querySelector",{nodeId:root.nodeId,selector:"#side-shared .shelf-entry:nth-child("+(i+1)+") "+kind});
+     const {nodes}=await cdp.send("Accessibility.getPartialAXTree",{nodeId,fetchRelatives:false});
+     native={role:nodes[0].role?.value,name:nodes[0].name?.value,ignored:nodes[0].ignored};await cdp.detach();
+   }
+   observed.push({label:await player.getAttribute("aria-label"),native});
+ }
+ const retained=await rows.nth(1).locator(kind).elementHandle();await rows.nth(1).locator(kind).focus();
+ first.media.shift();await p.clock.fastForward(16000);await rows.nth(2).waitFor({state:"detached"});
+ assert.ok(await retained.evaluate(el=>el.isConnected&&el===document.activeElement));
+ const after=await rows.locator(kind).evaluateAll(es=>es.map(e=>e.getAttribute("aria-label")));
+ const opened=posts.filter(r=>r.op==="media"&&r.body.part===0).map(r=>[r.body.event_id,r.body.id]);
+ console.log("SHARED_PLAYER_IDENTITY",JSON.stringify({width,kind,observed,after,opened}));
+ assert.deepEqual(opened,[[81,ids[0]],[81,ids[1]],[81,ids[1]],[80,ids[2]]]);assert.ok(posts.every(r=>r.op==="media"));
+ assert.deepEqual(observed.map(x=>x.label),expected);assert.deepEqual(after,expected.slice(1));
+ for(const [i,row] of observed.entries())if(row.native)assert.deepEqual(row.native,{role:video?"Video":"Audio",name:expected[i],ignored:false});
+ await kept();
+});
+
+for(const width of [320,1180])for(const mode of ["cancel","accept"])
+test("Unconfirmed photo draft · removal consent names exact current attachment "+width+" "+mode,async t=>{
+ const {p,handlers,posts}=await previewDM(t,width);
+ const pixels=await p.evaluate(()=>["#ff0000","#0000ff"].map(color=>{const c=document.createElement("canvas");c.width=18;c.height=12;
+   const x=c.getContext("2d");x.fillStyle=color;x.fillRect(0,0,18,12);return c.toDataURL("image/png").split(",")[1];}));
+ await p.setInputFiles("#files",pixels.map(data=>({name:"proof.png",mimeType:"image/png",buffer:Buffer.from(data,"base64")})));
+ const thumbs=p.locator("#file-previews .thumb"),controls=thumbs.locator("button");
+ await thumbs.locator("img[src]").nth(1).waitFor();
+ await p.fill("#draft","Fictional unsent photo message");
+ handlers.upload=()=>({ok:true});handlers.message=()=>"drop";
+ await p.locator("#post").press("Enter");await p.waitForSelector("#receipt:has-text('confirmation')");
+ const sent=posts.find(row=>row.op==="message");assert.equal(sent.body.media.length,2);
+ assert.equal(await controls.count(),2);
+ const names=await controls.evaluateAll(es=>es.map(e=>e.ariaLabel));
+ assert.deepEqual(names,["Remove proof.png · Attachment 1","Remove proof.png · Attachment 2"]);
+ const stored=await controls.first().elementHandle(),prompts=[];
+ for(let i=0;i<2;i++){
+   p.once("dialog",async d=>{prompts.push(d.message());return i===1&&mode==="accept"?d.accept():d.dismiss();});
+   await controls.nth(i).focus();await p.keyboard.press("Enter");
+   if(i===0||mode==="cancel")assert.equal(await controls.count(),2);
+ }
+ const after={count:await controls.count(),names:await controls.evaluateAll(es=>es.map(e=>e.ariaLabel)),draft:await p.inputValue("#draft")};
+ console.log("UNCONFIRMED_DRAFT_REMOVE_TARGET",JSON.stringify({width,mode,names,prompts,after}));
+ assert.equal(prompts.length,2);assert.equal(new Set(prompts).size,2);
+ for(const [i,prompt] of prompts.entries()){assert.ok(prompt.includes(names[i]));assert.match(prompt,/Your message may have arrived.*new message/);}
+ assert.equal(after.draft,"Fictional unsent photo message");
+ assert.equal(posts.filter(row=>row.op==="message").length,1);assert.equal(posts.filter(row=>row.op==="upload").length,2);
+ if(mode==="accept"){
+   assert.equal(after.count,1);assert.ok(await stored.evaluate(e=>e.isConnected));
+   assert.deepEqual(after.names,["Remove proof.png"]);
+ }else{
+   assert.deepEqual(after.names,names);
+   // Dismissing both exact warning dialogs must not alter the immutable retry.
+   handlers.message=()=>({event_id:5});await p.locator("#post").press("Enter");await p.waitForSelector("#attachments",{state:"hidden"});
+   assert.deepEqual(posts.filter(row=>row.op==="message"),[sent,sent]);assert.equal(posts.filter(row=>row.op==="upload").length,2);
+ }
+ assert.ok(posts.every(row=>["upload","message"].includes(row.op)));
+});
+
+// The author action rechecks the exact visible reference. A terminal denial
+// must retire that reference, not leave its previous body/actions readable.
+for(const width of [320,1180])for(const status of [403,409,503])for(const focus of ["pending","newer close"])
+test("Knowledge author read denial retires exact reference "+width+" "+status+" "+focus,async t=>{
+ const {p,row,item,handlers,posts,reads,terms}=await libraryDesk(t,width);
+ Object.assign(item,{version:"1",author:"eng",byline:"Sam"});
+ await p.fill("#draft","Retain current draft.");await p.locator("#draft").evaluate(e=>e.setSelectionRange(3,9,"backward"));
+ await p.locator("#top-knowledge").press("Enter");await row.waitFor();await row.locator(".kb-card").press("Enter");
+ const box=p.locator("#knowledge"),detail=p.locator("#knowledge-detail"),action=detail.getByRole("button",{name:"Message Sam",exact:true});
+ const pending=detail.locator(".kb-feedback"),refresh=p.locator("#knowledge-refresh"),close=p.locator("#knowledge-close");
+ await action.waitFor();assert.match(await detail.innerText(),/Compare both outputs/);
+ const oldRow=await row.elementHandle(),oldBody=await detail.locator(".kb-text").first().elementHandle();
+ const before=terms.filter(q=>q.item).length,chatReads=reads.filter(op=>op==="messages").length;
+ const original=handlers.knowledge,held=Promise.withResolvers(),entered=Promise.withResolvers();
+ handlers.knowledge=async(...args)=>{
+   if(args[3].has("item")){terms.push(Object.fromEntries(args[3]));entered.resolve();await held.promise;return {status,error:"Fictional unavailable"};}
+   return original(...args);
+ };
+ t.after(()=>held.resolve());
+ await action.press("Enter");await entered.promise;assert.ok(await pending.evaluate(e=>e===document.activeElement));
+ if(focus==="newer close")await close.focus();
+ held.resolve();
+ const lost=status!==503;
+ await box.getByText(lost?"This reference is no longer available.":"Couldn’t check the author. Try again.",{exact:true}).waitFor();
+ assert.equal(await oldRow.evaluate(e=>e.isConnected),!lost);assert.equal(await oldBody.evaluate(e=>e.isConnected),!lost);
+ assert.equal(await action.count(),lost?0:1);
+ if(lost){
+   assert.equal(await row.count(),0);assert.doesNotMatch(await box.innerText(),/Verify ＠Sam|Compare both outputs|Check the balance/);
+   assert.equal(await detail.locator(".kb-actions button").count(),0);assert.equal(await box.evaluate(e=>e.classList.contains("kb-selected")),false);
+ }else{assert.ok(await action.isEnabled());assert.match(await detail.innerText(),/Compare both outputs/);}
+ const target=focus==="newer close"?close:lost?refresh:action;
+ assert.ok(await target.evaluate(e=>e===document.activeElement));
+ assert.equal(terms.filter(q=>q.item).length,before+1);assert.equal(reads.filter(op=>op==="messages").length,chatReads);
+ assert.deepEqual(await p.locator("#draft").evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),["Retain current draft.",3,9,"backward"]);assert.deepEqual(posts,[]);
+});
+
+test("Knowledge author read denial preserves newer independent evidence",async t=>{
+ const {p,row,item,handlers,posts}=await libraryDesk(t,1180);
+ Object.assign(item,{version:"1",author:"eng",byline:"Sam"});
+ const other={...item,key:"method:3",title:"Independent report",summary:"Other current summary",body:"Other current body",evidence:[{title:"Independent evidence",body:"Keep this current evidence.",result:"pass",byline:"Sam",timestamp:now-10,independent:false}]};
+ const original=handlers.knowledge,held=Promise.withResolvers(),entered=Promise.withResolvers();let first=true;
+ handlers.knowledge=async(...args)=>{
+   const id=args[3].get("item");
+   if(id===other.key)return {item:other};
+   if(!id)return {items:[item,other],before:"",total:2,disputed:0};
+   if(first){first=false;return original(...args);}
+   entered.resolve();await held.promise;return {status:409,error:"No longer available"};
+ };
+ t.after(()=>held.resolve());
+ await p.locator("#close").press("Enter");await p.locator("#workspace-work").press("Enter");await p.waitForSelector("#briefing:visible");
+ await p.locator("#open-knowledge").press("Enter");
+ await row.waitFor();await row.locator(".kb-card").press("Enter");
+ const detail=p.locator("#knowledge-detail"),notice=p.locator("#knowledge-status"),action=detail.getByRole("button",{name:"Message Sam",exact:true});
+ await action.waitFor();await action.press("Enter");await entered.promise;
+ const alternate=p.locator(".kb-entry").filter({has:p.locator('[data-item="method:3"]')});
+ const evidence=alternate.getByRole("button",{name:/Evidence/});await evidence.press("Enter");
+ const body=alternate.getByText("Keep this current evidence.",{exact:true});await body.waitFor();
+ const retained=await body.elementHandle();assert.ok(await evidence.evaluate(e=>e===document.activeElement));
+ held.resolve();await notice.getByText(/no longer available/).waitFor();
+ assert.equal(await row.count(),0);assert.equal(await detail.locator(".kb-actions").count(),0);
+ assert.ok(await retained.evaluate(e=>e.isConnected));assert.ok(await evidence.evaluate(e=>e===document.activeElement));
+ assert.equal(await evidence.getAttribute("aria-expanded"),"true");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["visible","visibility return"])
+test("Team profile · known report expiry during delayed read "+mode+" at "+width,async t=>{
+ const {p,ready,members,handlers,reads,posts}=await boardDesk(t,width);
+ const lead=members.find(m=>m.id==="eng"),snapshot=handlers.snapshot;
+ lead.activity_status={source:"reported",state:"working",at:now,expires:now+8};
+ for(const m of members)if(m!==lead&&m.activity_status?.state==="working")m.activity_status={source:"reported",state:"idle",at:now,expires:now+120};
+ const active=members.find(m=>m.id==="com1");active.working=true;active.live=[{label:"In Meet"}];
+ await pauseBeforeOpen(p,30);await ready();await p.locator("#team-people").press("Enter");
+ const row=p.locator("#people [data-member=eng]"),other=p.locator("#people [data-member=com1]");
+ assert.equal(await row.locator(".time").innerText(),"Working (reported)");
+ await row.press("Enter");await p.waitForSelector("#messages article");
+ await p.fill("#draft","Independent profile draft");await p.locator("#draft").evaluate(el=>el.setSelectionRange(1,9,"backward"));
+ if(!await p.isVisible("#person-more"))await p.locator("#profile-toggle").press("Enter");
+ const activity=p.locator("#description .profile-activity"),manager=p.locator("#description [data-manager=coordinator]");
+ await activity.waitFor();assert.match(await activity.innerText(),/Working \(reported\)/);
+ await manager.scrollIntoViewIfNeeded();await manager.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ const handle=await manager.elementHandle();
+ const witness=()=>p.evaluate(async()=>{const e=document.activeElement,r=e.getBoundingClientRect(),{elementPlacement}=await import("/ui.js");return {
+    member:document.getElementById("person").textContent,activity:document.querySelector("#description .profile-activity").textContent,
+    row:document.querySelector("#people [data-member=eng] .time").textContent,
+    tracked:document.querySelector("#people [data-member=com1] .time").textContent,
+    count:document.querySelector("#team-working .team-activity").textContent,focus:e.dataset.manager||e.id,
+    full:elementPlacement(e)?.full??false,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+    draft:[document.getElementById("draft").value,document.getElementById("draft").selectionStart,document.getElementById("draft").selectionEnd,document.getElementById("draft").selectionDirection]};
+ });
+ const before=await witness();assert.ok(before.focus==="coordinator"&&before.full&&before.hit,JSON.stringify(before));
+ assert.equal(before.member,"Sam");assert.match(before.activity,/Working \(reported\)/);
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve());
+ handlers.snapshot=async()=>{started.resolve();await held.promise;return {...snapshot(),now:now+5};};
+ const readsAt=reads.length,stamp=await p.textContent("#sync");
+ if(mode==="visible"){
+   await p.clock.fastForward(5200);await started.promise;
+   assert.match(await activity.innerText(),/Working \(reported\)/);
+   await p.clock.runFor(2799);assert.match(await activity.innerText(),/Working \(reported\)/);
+   await p.clock.runFor(1);
+ }else{
+   await p.evaluate(()=>{Object.defineProperty(document,"hidden",{value:true,configurable:true});document.dispatchEvent(new Event("visibilitychange"));});
+   await p.clock.fastForward(8000);
+   assert.equal(reads.slice(readsAt).filter(op=>op==="snapshot").length,0);
+   await p.evaluate(()=>{Object.defineProperty(document,"hidden",{value:false,configurable:true});document.dispatchEvent(new Event("visibilitychange"));});
+   await started.promise;
+ }
+ const after=await witness(),connected=await handle.evaluate(el=>el.isConnected&&el===document.activeElement);
+ console.log("PROFILE_REPORT_EXPIRY",JSON.stringify({width,mode,before,after,connected}));
+ assert.equal(after.row,"Activity unknown");assert.equal(after.tracked,"In Meet");assert.doesNotMatch(after.count,/reported working/);
+ assert.equal(after.member,before.member);assert.ok(connected&&after.focus===before.focus&&after.full&&after.hit,JSON.stringify(after));
+ assert.deepEqual(after.draft,before.draft);assert.equal(await p.textContent("#sync"),stamp);
+ assert.equal(reads.slice(readsAt).filter(op=>op==="snapshot").length,1);assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+ assert.match(after.activity,/Activity unknown/,"Open current profile must expire the same known report before a held read resolves.");
+ held.resolve();await p.waitForFunction(old=>document.getElementById("sync").textContent!==old,stamp);
+ assert.match(await activity.innerText(),/Activity unknown/);
+ lead.activity_status={source:"reported",state:"working",at:now+10,expires:now+130};
+ handlers.snapshot=()=>({...snapshot(),now:now+10});await p.clock.fastForward(5200);
+ await activity.filter({hasText:"Working (reported)"}).waitFor();
+ assert.equal(await p.textContent("#person"),"Sam");assert.equal(await p.inputValue("#draft"),"Independent profile draft");
+ assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+});
+
+for(const width of [320,1180])test("Team profile · private report never becomes viewer activity at "+width,async t=>{
+ const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+ const person=handlers.snapshot().members.find(m=>m.id==="eng");
+ Object.assign(person,{independent:true,working:false,activity_status:{source:"reported",state:"working",at:now,expires:now+8}});
+ await pauseBeforeOpen(p,30);await open();await p.locator("#team-people").press("Enter");
+ const row=p.locator("#people [data-member=eng]");assert.doesNotMatch(await row.locator(".time").innerText(),/reported|Activity unknown/);
+ await row.press("Enter");await p.waitForSelector("#detail[open].view-only");
+ const activity=p.locator("#description .profile-activity");await activity.waitFor();
+ assert.doesNotMatch(await activity.innerText(),/reported|Activity unknown/);
+ assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Team profile · Work selected member follows report expiry before delayed read at "+width,async t=>{
+ const {p,ready,members,handlers,reads,posts}=await boardDesk(t,width);
+ const lead=members.find(m=>m.id==="dev-1"),originalSnapshot=handlers.snapshot;
+ const snapshot=()=>{const data=originalSnapshot(),event=data.activity.find(e=>e.member_id==="dev-1");
+  assert.ok(event);return {...data,activity:data.activity.map(e=>e===event?{...e,id:10}:e)};};
+ handlers.snapshot=snapshot;
+ for(const m of members)if(m.activity_status)m.activity_status.at=m.activity_status.expires-120;
+ lead.activity_status={source:"reported",state:"working",at:now-112,expires:now+8};
+ for(const m of members)if(m!==lead&&m.activity_status?.state==="working")m.activity_status={source:"reported",state:"idle",at:now,expires:now+120};
+ const active=members.find(m=>m.id==="com1");active.working=true;active.live=[{label:"In Meet"}];
+ await pauseBeforeOpen(p,30);await ready();await p.locator("#workspace-work").press("Enter");
+ await p.waitForSelector("#work-back:focus");
+ const count=p.locator("#working"),row=p.locator('#timeline [data-shared-row="event:10"][data-member=dev-1]');
+ assert.equal(await count.textContent(),"2");assert.match(await count.getAttribute("title"),/1 reported working/);
+ await row.press("Enter");await p.waitForSelector("#messages article");
+ await p.fill("#draft","Exact Work profile draft");await p.locator("#draft").evaluate(el=>el.setSelectionRange(1,9,"backward"));
+ if(!await p.isVisible("#person-more"))await p.locator("#profile-toggle").press("Enter");
+ const activity=p.locator("#description .profile-activity"),manager=p.locator("#description [data-manager=eng]");
+ await activity.waitFor();assert.match(await activity.innerText(),/Working \(reported\)/);
+ await manager.scrollIntoViewIfNeeded();await manager.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ const handle=await manager.elementHandle();
+ const witness=()=>p.evaluate(async()=>{const e=document.activeElement,r=e.getBoundingClientRect(),{elementPlacement}=await import("/ui.js");return {
+   view:!document.getElementById("activity").hidden,member:document.getElementById("person").textContent,
+   activity:document.querySelector("#description .profile-activity").textContent,count:document.getElementById("working").textContent,
+   focus:e.dataset.manager||e.id,full:elementPlacement(e)?.full??false,
+   hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+   draft:[document.getElementById("draft").value,document.getElementById("draft").selectionStart,document.getElementById("draft").selectionEnd,document.getElementById("draft").selectionDirection]};
+ });
+ const before=await witness();assert.ok(before.view&&before.member==="Alex Reed"&&before.focus==="eng"&&before.full&&before.hit,JSON.stringify(before));
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve());
+ handlers.snapshot=async()=>{started.resolve();await held.promise;return {...snapshot(),now:now+5};};
+ const readsAt=reads.length,stamp=await p.textContent("#sync");
+ await p.clock.fastForward(5200);await started.promise;
+ await p.clock.runFor(2799);assert.match(await activity.innerText(),/Working \(reported\)/);await p.clock.runFor(1);
+ const after=await witness(),connected=await handle.evaluate(el=>el.isConnected&&el===document.activeElement);
+ console.log("WORK_PROFILE_REPORT_EXPIRY",JSON.stringify({width,before,after,connected}));
+ assert.equal(after.count,"1");assert.equal(after.member,before.member);assert.ok(after.view&&connected&&after.focus===before.focus&&after.full&&after.hit,JSON.stringify(after));
+ assert.deepEqual(after.draft,before.draft);assert.equal(await p.textContent("#sync"),stamp);
+ assert.equal(reads.slice(readsAt).filter(op=>op==="snapshot").length,1);assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+ assert.match(after.activity,/Activity unknown/,"Open Work profile must expire the same known report before a held read resolves.");
+ held.resolve();await p.waitForFunction(old=>document.getElementById("sync").textContent!==old,stamp);assert.match(await activity.innerText(),/Activity unknown/);
+ lead.activity_status={source:"reported",state:"working",at:now+10,expires:now+130};
+ handlers.snapshot=()=>({...snapshot(),now:now+10});await p.clock.fastForward(5200);await activity.filter({hasText:"Working (reported)"}).waitFor();
+ assert.equal(await p.textContent("#person"),"Alex Reed");assert.equal(await p.inputValue("#draft"),"Exact Work profile draft");
+ assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+});
+// Equal text can belong to two independent drafts. Keep an explicitly
+// restored unconfirmed copy on its original receipt; send the separately
+// composed copy under a new request even when its fields happen to match.
+for(const width of [390,1180])for(const surface of ["DM","channel"])
+test("Owner composer · identical independent draft and original retry "+surface+" "+width,async t=>{
+  const {p,handlers,posts,start,aster,channel}=await chatDesk(t,width);
+  const op=surface==="DM"?"message":"group-message",body="Please check the current report.";
+  const reached=Promise.withResolvers(),delivery=Promise.withResolvers(),receipts=new Map();
+  t.after(()=>delivery.resolve("drop"));
+  const sends=()=>posts.filter(r=>r.op===op).map(r=>r.body);
+  handlers[op]=request=>{
+    if(!receipts.has(request.request_id))receipts.set(request.request_id,{event_id:90+receipts.size});
+    if(sends().length===1){reached.resolve();return delivery.promise;}
+    return receipts.get(request.request_id);
+  };
+  await start();await p.click(surface==="DM"?aster:channel);
+  await p.fill("#draft",body);await p.press("#draft","Enter");await reached.promise;
+  // Native typing while the earlier send is held creates a *new* draft.
+  await p.keyboard.type(body);
+  assert.equal(await p.inputValue("#draft"),body);
+  delivery.resolve("drop");
+  const unsent=p.locator("#messages .unsent"),restore=unsent.getByRole("button",{name:"Restore draft",exact:true});
+  await unsent.waitFor();
+  assert.match(await unsent.innerText(),/Delivery unconfirmed/);
+  assert.equal(await p.inputValue("#draft"),body);
+  await restore.press("Enter");assert.equal(sends().length,1);
+  assert.match(await p.innerText("#receipt"),/Send or clear the current draft first/);
+  const original=sends()[0];
+  await p.press("#draft","Enter");
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.equal(sends().length,2);
+  const newer=sends()[1];
+  assert.equal(newer.body,original.body);
+  const {request_id:oldId,...a}=original,{request_id:newId,...b}=newer;
+  assert.deepEqual(b,a);
+  assert.notEqual(newId,oldId,"An independent draft is not a retry even if its payload is identical.");
+  assert.equal(receipts.size,2);
+  await restore.press("Enter");
+  assert.equal(await p.inputValue("#draft"),body);
+  assert.equal(await unsent.count(),0);
+  assert.match(await p.innerText("#receipt"),/Draft restored. Delivery unconfirmed/);
+  await p.press("#draft","Enter");
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.deepEqual(sends(),[original,newer,original]);
+  assert.equal(receipts.size,2,"Restoring the earlier draft must replay, not create a third message.");
+});
+
 // Remote channel search and local person search share the rail field, but
 // resolve independently. Announce only current search results and retain
 // the page distinction while keyboard focus remains in the query.
@@ -65053,4 +65830,181 @@ test("Chats rail · live current search state through pending rotation "+width+"
  assert.ok(await exact.evaluate(e=>e===document.getElementById("rail-search-status")));
  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
  assert.deepEqual(queries.filter(q=>q.search==="Fictional"),Array(2).fill({before:null,search:"Fictional"}));
+});
+
+// A structured rate-limit response is not a validation refusal. These
+// synthetic transport outcomes exercise the UI and existing immutable
+// receipt replay; neither assumes a real server emits 429 after committing.
+for(const width of [320,1180])for(const mode of ["study","grant receipt","changed scope"])
+test("Learning · rate limited exact owner request "+width+" "+mode,async t=>{
+ const study=mode==="study",page=await learningPage(t,width,study?"activity":"settings");
+ const {p,handlers,posts,data,inspect,response}=page,section=p.locator(study?"#experiments":"#permissions");
+ let submit;
+ if(study){
+   await inspect("Faster first transfer");await inspect("Add observation");
+   await p.fill('[name=numerator]',"9");await p.fill('[name=denominator]',"10");await p.fill('[name=source_ref]',"fictional-aggregate");
+   await p.fill('[name=cost]',"0.001021");submit=section.getByRole("button",{name:"Record observation",exact:true});
+ }else{await chooseGrant(page);submit=p.locator(grantForm+"button");}
+ let attempts=0,original,prompt;
+ handlers.learning_action=body=>{
+   if(++attempts===1){
+     original=structuredClone(body);
+     if(mode==="grant receipt"){
+       // The existing exact grant and changed approval scope model a
+       // committed receipt whose structured response was not confirmed.
+       data.grants=[grantReceipt(body,[body.actor])];data.scope="scope after fictional grant";
+     }
+     return {status:429,error:"Fictional rate limit"};
+   }
+   assert.deepEqual(body,original);
+   return response(body);
+ };
+ p.once("dialog",d=>{prompt=d.message();return d.accept();});await submit.press("Enter");
+ const notice=section.locator(".learn-message"),retry=section.getByRole("button",{name:"Retry same request",exact:true});
+ await p.waitForFunction(()=>[...document.querySelectorAll(".learn-message")].some(n=>/Rate limited|Could not save/.test(n.textContent)));
+ const initial={notice:await notice.textContent(),retry:await retry.isVisible(),disabled:await submit.isDisabled()};
+ console.log("LEARNING_RATE_LIMIT",JSON.stringify({width,mode,initial}));
+ assert.deepEqual(posts.map(x=>x.body),[original]);await p.clock.fastForward(10100);assert.equal(posts.length,1);
+ assert.ok(initial.retry&&initial.disabled&&/Rate limited.*Wait before retrying the same request/.test(initial.notice));
+ if(!study){
+   if(mode==="changed scope"){
+     data.targets=[{...data.targets[0],target:"different:service_read:"+"b".repeat(64),label:"Different read connection"}];data.scope="changed target scope";
+   }
+   await section.getByRole("button",{name:"Refresh",exact:true}).press("Enter");
+   if(mode==="changed scope"){
+     await notice.filter({hasText:"The team or target changed"}).waitFor();
+     assert.ok(await retry.isDisabled());assert.equal(posts.length,1);return;
+   }
+   await notice.filter({hasText:"Still awaiting confirmation"}).waitFor();
+   assert.ok(await retry.isEnabled());
+ }
+ let retryPrompt;
+ p.once("dialog",d=>{retryPrompt=d.message();return d.accept();});await retry.press("Enter");
+ await notice.filter({hasText:study?"Observation recorded":"Permission granted"}).waitFor();
+ assert.equal(retryPrompt,prompt);assert.deepEqual(posts.map(x=>x.body),[original,original]);assert.ok(await retry.isHidden());
+ if(!study)assert.equal(data.grants.length,1);
+});
+
+// An ordinary failed workspace read has already retired the current editor's
+// controls. A subsequent tab return is not a fresh successful workspace read.
+for(const width of [320,1180])
+test("Standing permission · offline draft stays locked through visibility recheck at "+width,async t=>{
+ const {p,handlers,posts}=await learningPage(t,width,"settings");
+ const panel=p.locator("#service-permission"),summary=panel.locator(":scope > summary");
+ const editor=panel.locator("input[name=evidence]"),review=panel.getByRole("button",{name:"Review permission",exact:true});
+ await summary.press("Enter");await selectGrantMember(p,"eng");
+ await p.selectOption(grantForm+"[name=target]","0");
+ await p.fill(grantForm+"[name=limit]","2.00");await p.fill(grantForm+"[name=max]","0.50");
+ await p.fill(grantForm+"[name=remedy]","Revoke read access");await editor.fill("Keep this offline draft");
+ assert.ok(await editor.isEditable()&&await review.isEnabled());
+ const snapshot=handlers.snapshot;
+ handlers.snapshot=()=>({status:503,error:"Synthetic workspace offline."});
+ await p.clock.fastForward(5200);
+ await p.locator('#alert[data-offline="true"]').waitFor({state:"attached"});
+ assert.ok(await editor.isDisabled()&&await review.isDisabled());
+ const held=Promise.withResolvers(),started=Promise.withResolvers();
+ t.after(()=>held.resolve());
+ handlers.snapshot=async(...args)=>{started.resolve();await held.promise;return snapshot(...args);};
+ await p.evaluate(()=>{
+  for(const value of [true,false]){
+   Object.defineProperty(document,"hidden",{value,configurable:true});
+   document.dispatchEvent(new Event("visibilitychange"));
+  }
+ });
+ await started.promise;
+ assert.ok(await editor.isDisabled(),"A visibility recheck must not unlock an already offline draft.");
+ assert.ok(await review.isDisabled());
+ assert.equal(await editor.inputValue(),"Keep this offline draft");assert.deepEqual(posts,[]);
+ held.resolve();
+ await p.waitForFunction(()=>document.querySelector("#service-permission form button.primary")?.matches(":enabled"));
+ assert.ok(await editor.isEditable()&&await review.isEnabled());
+ assert.equal(await editor.inputValue(),"Keep this offline draft");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const state of ["active","paused"])
+test("Standing permission · known expiry on visibility return before held workspace read "+state+" at "+width,async t=>{
+ const {p,data,handlers,reads,posts}=await learningPage(t,width,"settings",board=>{
+  const grant={id:3,action:"service_read",actor:"eng",team:false,members:["eng"],target:board.targets[0].target,
+   status:state,revision:1,expires_at:now+8,day_limit:4,limit_micros:2000000,max_micros:500000,
+   spent_micros:0,held_micros:5000,evidence:"Two checks",remedy:"Review the grant",available:true};
+  board.grants=[grant,{...grant,id:4,status:"active",expires_at:now+120}];
+ });
+ const row=p.locator('#permissions [data-standing-permission-id="3"]'),other=p.locator('#permissions [data-standing-permission-id="4"]');
+ const summary=row.locator(":scope > summary"),control=row.getByRole("button",{name:/^Revoke permission #3/});
+ await summary.press("Enter");assert.match(await summary.locator("small").textContent(),new RegExp("^"+state));
+ assert.ok(await control.isEnabled());
+ const newer=state==="paused";
+ if(newer){await p.locator('#service-permission > summary').press("Enter");await p.locator('#service-permission input[name=evidence]').fill("Keep separate owner draft");}
+ else{await control.focus();await control.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));}
+ const owned=newer?p.locator('#service-permission input[name=evidence]'):control;
+ const old=await owned.elementHandle();assert.ok(await old.evaluate(el=>el===document.activeElement));
+ const snapshot=handlers.snapshot,held=Promise.withResolvers(),started=Promise.withResolvers();
+ t.after(()=>held.resolve());handlers.snapshot=async()=>{started.resolve();await held.promise;return {...snapshot(),now:now+8};};
+ const count=reads.length,stamp=await p.textContent("#sync"),learningReads=reads.filter(op=>op==="learning").length;
+ await p.evaluate(()=>{Object.defineProperty(document,"hidden",{value:true,configurable:true});document.dispatchEvent(new Event("visibilitychange"));});
+ await p.clock.fastForward(8000);
+ assert.equal(reads.slice(count).filter(op=>op==="snapshot").length,0);
+ await p.evaluate(()=>{Object.defineProperty(document,"hidden",{value:false,configurable:true});document.dispatchEvent(new Event("visibilitychange"));});
+ await started.promise;
+ const actual=await row.evaluate(el=>({status:el.querySelector("summary small").textContent,controls:[...el.querySelectorAll("button.learn-change")].map(b=>({disabled:b.disabled,label:b.ariaLabel})),
+   focus:document.activeElement.name||document.activeElement.parentElement?.dataset.standingPermissionId,
+   draft:document.querySelector('#service-permission input[name=evidence]').value}));
+ console.log("GRANT_VISIBILITY_DEADLINE",JSON.stringify({width,state,newer,actual}));
+ assert.equal(await p.textContent("#sync"),stamp);assert.equal(reads.filter(op=>op==="learning").length,learningReads);assert.deepEqual(posts,[]);
+ assert.match(await other.locator("summary small").textContent(),/^active/);
+ if(newer){assert.equal(actual.focus,"evidence");assert.equal(actual.draft,"Keep separate owner draft");assert.ok(await old.evaluate(el=>el.isConnected&&el===document.activeElement));}
+ assert.match(actual.status,/^expired/,"Known permission must expire on visible return before another workspace snapshot.");
+ assert.deepEqual(actual.controls,[]);if(!newer)assert.equal(actual.focus,"3");
+ held.resolve();await p.waitForFunction(prior=>document.getElementById("sync").textContent!==prior,stamp);
+ assert.match(await summary.locator("small").textContent(),/^expired/);assert.equal(await row.locator("button.learn-change").count(),0);
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["healthy","offline"])
+test("Standing permission · visibility check preserves existing workspace lock "+mode+" at "+width,async t=>{
+ const {p,handlers,reads,posts}=await learningPage(t,width,"settings");
+ const editor=p.locator("#service-permission input[name=evidence]"),summary=p.locator("#service-permission > summary");
+ const review=p.locator("#service-permission").getByRole("button",{name:"Review permission",exact:true});
+ await summary.press("Enter");await selectGrantMember(p,"eng");await p.selectOption(grantForm+"[name=target]","0");
+ await p.fill(grantForm+"[name=limit]","2.00");await p.fill(grantForm+"[name=max]","0.50");
+ await p.fill(grantForm+"[name=remedy]","Revoke read access");await editor.fill("Keep this newer draft");
+ await editor.evaluate(input=>input.setSelectionRange(2,12,"backward"));
+ assert.ok(await editor.isEditable()&&await review.isEnabled());
+ const original=await editor.elementHandle(),snapshot=handlers.snapshot;
+ const before=reads.filter(op=>op==="snapshot").length;
+ if(mode==="offline"){
+  handlers.snapshot=()=>({status:503,error:"Synthetic workspace offline."});
+  await p.clock.fastForward(5200);
+  await p.locator('#alert[data-offline="true"]').waitFor({state:"attached"});
+  assert.ok(await editor.isDisabled()&&await review.isDisabled());
+  assert.ok(await original.evaluate(el=>el.isConnected));assert.equal(await editor.inputValue(),"Keep this newer draft");
+  assert.ok(reads.filter(op=>op==="snapshot").length>before);
+ }
+ const held=Promise.withResolvers(),started=Promise.withResolvers();
+ t.after(()=>held.resolve());
+ handlers.snapshot=async(...args)=>{started.resolve();await held.promise;return snapshot(...args);};
+ await p.evaluate(()=>{for(const value of [true,false]){
+  Object.defineProperty(document,"hidden",{value,configurable:true});
+  document.dispatchEvent(new Event("visibilitychange"));
+ }});
+ await started.promise;
+ const witness=()=>editor.evaluate(el=>({disabled:el.matches(":disabled"),focus:el===document.activeElement,value:el.value,
+  selection:[el.selectionStart,el.selectionEnd,el.selectionDirection]}));
+ const actual=await witness();
+ console.log("GRANT_VISIBILITY_EXISTING_LOCK",JSON.stringify({width,mode,actual,reviewDisabled:await review.isDisabled()}));
+ assert.ok(await review.isDisabled());assert.deepEqual(posts,[]);assert.ok(await original.evaluate(el=>el.isConnected));
+ assert.equal(actual.value,"Keep this newer draft");
+ if(mode==="offline"){
+  assert.equal(actual.disabled,true,"A visibility check must not downgrade an existing workspace lock.");
+ }else{
+  assert.equal(actual.disabled,false);assert.equal(actual.focus,true);assert.deepEqual(actual.selection,[2,12,"backward"]);
+  await p.keyboard.press("End");await p.keyboard.press(".");
+  assert.equal(await editor.inputValue(),"Keep this newer draft.");assert.ok(await review.isDisabled());
+  assert.deepEqual(posts,[]);
+ }
+ held.resolve();
+ await p.waitForFunction(()=>document.querySelector("#service-permission form button.primary")?.matches(":enabled"));
+ assert.ok(await editor.isEditable()&&await review.isEnabled());
+ assert.equal(await editor.inputValue(),"Keep this newer draft"+(mode==="healthy"?".":""));
+ assert.ok(await original.evaluate(el=>el.isConnected));assert.deepEqual(posts,[]);
 });

@@ -2542,3 +2542,54 @@ for(const width of [320,1180])test("Native member references · selected duplica
  assert.equal(await input.inputValue(),ids[1]);assert.equal((await status.innerText()).includes(ids[1]),false);
  assert.deepEqual(await calls(p,"call"),[]);
 });
+
+// An explicit denial of the next Shared page retires the same chat's
+// previous projection even before a separate conversation refresh.
+for(const width of [320,1180])for(const denial of [401,403,503])for(const parked of ["row","search","pager"])
+test("Shared chat page read denial retires only unauthorized projection "+width+" "+denial+" "+parked,async t=>{
+ const p=await mount(t,width,640,true);
+ await p.evaluate(()=>{
+   const card=(event,summary)=>({event,mode:"snapshot",name:"Fictional results",summary,author:"Private author",audience:"Private audience"});
+   fx.hook=d=>{
+     if(d.action!=="shared")return;
+     if(!d.cursor)return {items:[card(94,"Private page one")],next:94};
+     if(d.cursor===94)return {items:[card(93,"Private page two")],next:93};
+     if(d.cursor===93)return new Promise((resolve,reject)=>fx.denyPage=reject);
+     throw Error("Unexpected cursor");
+   };
+   fx.panel.shared();
+ });
+ const host=p.locator(".ap-panel"),one=host.locator('.ap-row[data-return-key="94"]'),two=host.locator('.ap-row[data-return-key="93"]'),more=button(p,"Show more"),search=p.getByLabel("Search shared items");
+ await one.waitFor();await more.click();await two.waitFor();
+ const previous=await one.elementHandle(),older=await two.elementHandle();
+ // Start from the real focused pager and keep the older conversation
+ // authorization projection unchanged until the independent read returns.
+ await more.focus();await more.press("Enter");await p.waitForFunction(()=>!!fx.denyPage);
+ if(parked==="row")await two.focus();
+ if(parked==="search"){await search.focus();await search.evaluate(e=>e.setSelectionRange(0,0));}
+ const focused=parked==="row"?two:parked==="search"?search:host.locator("[role=status][tabindex='-1']");
+ assert.ok(await focused.evaluate(e=>document.activeElement===e));
+ await p.evaluate(status=>fx.denyPage(Object.assign(Error("Fictional read unavailable"),{status})),denial);
+ const retry=button(p,"Try again");await retry.waitFor();
+ const retire=denial!==503;
+ assert.equal(await host.locator(".ap-row").count(),retire?0:2);
+ assert.equal(await previous.evaluate(e=>e.isConnected),!retire);
+ assert.equal(await older.evaluate(e=>e.isConnected),!retire);
+ assert.equal(await more.isVisible(),!retire);
+ if(retire)assert.doesNotMatch(await host.innerText(),/Private page|Private author|Private audience/);
+ if(parked==="search")assert.ok(await search.evaluate(e=>document.activeElement===e&&e.selectionStart===0&&e.selectionEnd===0));
+ else if(parked==="pager"||retire)assert.ok(await retry.evaluate(e=>document.activeElement===e));
+ else assert.ok(await two.evaluate(e=>document.activeElement===e));
+ await p.evaluate(retire=>{
+   fx.hook=d=>{
+     if(d.action!=="shared")return;
+     if(d.cursor!==(retire?0:93))throw Error("Wrong recovery cursor");
+     return {items:[{event:95,mode:"snapshot",name:"Fictional recovery",summary:"Current authorized",author:"Current author",audience:"Current audience"}],next:null};
+   };
+ },retire);
+ await retry.focus();await retry.press("Enter");
+ const fresh=host.locator('.ap-row[data-return-key="95"]');await fresh.waitFor();
+ assert.equal(await host.locator(".ap-row").count(),retire?1:3);
+ assert.deepEqual((await calls(p,"shared")).map(d=>[d.cursor,d.destination]),[0,94,93,retire?0:93].map(c=>[c,{thread:"group:2",root:77}]));
+ assert.ok((await p.evaluate(()=>fx.calls)).every(d=>d.action==="shared"));
+});

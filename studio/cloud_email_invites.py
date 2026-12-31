@@ -11,7 +11,7 @@ from . import org_store as store
 from .client_invites import GUIDE, NOTE_PREFIX, _message
 
 
-ACTIONS=("email_invite","email_reissue","email_revoke","email_dismiss")
+ACTIONS=("email_invite","email_reissue","email_revoke")
 _CHANGED="Refresh the current team and its invitation status."
 _FIELDS={"action","batch","request_id"}
 
@@ -50,16 +50,9 @@ def _active(db):
     return row["batch"] if row and row["state"]=="active" else None
 
 
-def _proposals(db,batch):
-    if not db.table_exists("org_invite_proposals"):
-        return []
-    return [dict(r) for r in db.execute("""SELECT id,role,reason,created FROM org_invite_proposals
-                           WHERE batch=%s AND resolved='' ORDER BY id""",(batch,))]
-
-
 def status(service,db,now,batch):
     from . import org_email_invites as invites
-    return {"enabled":bool(_sender()),"proposals":_proposals(db,batch),
+    return {"enabled":bool(_sender()),
             "invites":invites.status(db,now,batch=batch)}
 
 
@@ -73,9 +66,9 @@ def change(service,db,now,old,data):
         raise store.Conflict(_CHANGED)
     if action not in ACTIONS or not isinstance(request,str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}",request):
         raise ValueError("Use the original request ID.")
-    fields={"email"} if action=="email_invite" else {"proposal"} if action=="email_dismiss" else {"ref","revision"}
-    if action=="email_invite":
-        fields.update({"proposal","note"} & data.keys())
+    fields={"email"} if action=="email_invite" else {"ref","revision"}
+    if action=="email_invite" and "note" in data:
+        fields.add("note")
     if set(data)!=_FIELDS|fields:
         raise ValueError("Invalid invitation fields.")
     key=_key(service)
@@ -92,13 +85,9 @@ def change(service,db,now,old,data):
     if action in ("email_invite","email_reissue") and (
             not old["invite"] or not store.settings(db)["staffing"] or not _sender()):
         raise store.Conflict(_CHANGED)
-    if "proposal" in fields:
-        item=store.integer(data["proposal"],1,2**63-1,"proposal")
-        if not any(p["id"]==item for p in _proposals(db,batch)):
-            raise store.Conflict(_CHANGED)
     if action=="email_invite":
         invites.invite(db,now,data["email"],batch=batch,key=key,note=data.get("note",""))
-    elif action in ("email_reissue","email_revoke"):
+    else:
         ref=data["ref"]
         if not isinstance(ref,str) or not re.fullmatch(r"[0-9a-f]{32}",ref):
             raise ValueError("Invalid invitation.")
@@ -107,9 +96,6 @@ def change(service,db,now,old,data):
             invites.reissue(db,now,ref,batch=batch,key=key,revision=revision)
         else:
             invites.revoke(db,now,ref,batch=batch,revision=revision)
-    if "proposal" in fields:
-        db.execute("UPDATE org_invite_proposals SET resolved=%s WHERE batch=%s AND id=%s",
-                   (action,batch,item))
     db.execute("INSERT INTO org_invite_receipts VALUES(%s,%s)",(receipt,body))
     return {"email":status(service,db,now,batch)}
 

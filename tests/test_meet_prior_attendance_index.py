@@ -82,7 +82,7 @@ class Scenario:
         self.assertTrue(result['accepted'])
         with store.database(p.path) as db:
             self.assertEqual(org_attendance.view(db,self.actor,p.now)['state'],'staying out')
-        self.assertFalse(any(sql.startswith(('CREATE','ALTER','INSERT INTO org_attendance'))
+        self.assertFalse(any("pg_indexes" in sql or sql.startswith(('CREATE','ALTER','INSERT INTO org_attendance'))
                              for sql in statements),statements)
 
     def test_roster_and_exact_view_ignore_same_actor_expired_occurrences(self):
@@ -107,7 +107,7 @@ class Scenario:
         self.assertLess(grown_roster_work,roster_work+100)
         self.assertLess(grown_exact_work,exact_work+100)
 
-    def test_current_prior_departure_uses_sparse_index_and_writer_only_upgrade(self):
+    def test_prior_departure_uses_the_index_created_at_setup(self):
         f,p=self.fixture,self.team
         self.register()
         p.now+=1000
@@ -129,29 +129,35 @@ class Scenario:
         self.assertEqual(follow['items'],[])
         with p.db() as db:
             db.execute('DROP INDEX IF EXISTS org_attendance_prior_bot')
-        legacy,legacy_work=self.measured(lambda:self.page(member=self.actor))
-        legacy_follow,legacy_follow_work=self.measured(lambda:f.owner(action='changes'))
-        self.assertEqual(legacy,current)
-        self.assertEqual(legacy_follow,follow)
+        unindexed,unindexed_work=self.measured(lambda:self.page(member=self.actor))
+        unindexed_follow,unindexed_follow_work=self.measured(lambda:f.owner(action='changes'))
+        self.assertEqual(unindexed,current)
+        self.assertEqual(unindexed_follow,follow)
         self.assertEqual(self.page(),page)
         self.assertFalse(self.installed())
-        self.assertLess(work,legacy_work//2)
-        self.assertLess(follow_work,legacy_follow_work*0.7)
+        self.assertLess(work,unindexed_work//2)
+        self.assertLess(follow_work,unindexed_follow_work*0.7)
 
-        # Normal calendar sync, not a UI poll, upgrades the existing schema.
+        # An ordinary poll must not repair a deliberately removed benchmark
+        # index, including when the polling transaction is rolled back.
         with self.assertRaisesRegex(RuntimeError,'rollback'):
             with store.database(p.path,write=True) as db:
                 org_attendance.sync(db,{self.actor:invite},p.now)
-                self.assertIn("org_attendance_prior_bot",relations(db,"i"))
+                self.assertNotIn("org_attendance_prior_bot",relations(db,"i"))
                 raise RuntimeError('rollback')
         self.assertFalse(self.installed())
         self.assertEqual(self.page(member=self.actor),current)
         with store.database(p.path,write=True) as db:
             org_attendance.sync(db,{self.actor:invite},p.now)
+            self.assertNotIn("org_attendance_prior_bot",relations(db,"i"))
+        # Restore the indexed fixture explicitly for the remaining comparisons.
+        with store.database(p.path,write=True) as db:
+            org_attendance.install(db)
+            self.assertIn("org_attendance_prior_bot",relations(db,"i"))
             version=schema(db)
         fresh,unanalysed=self.measured(lambda:self.page(member=self.actor))
         self.assertEqual(fresh,current)
-        self.assertLess(unanalysed,legacy_work//2)
+        self.assertLess(unanalysed,unindexed_work//2)
         with store.database(p.path,write=True) as db:
             org_attendance.sync(db,{self.actor:invite},p.now)
             self.assertEqual(schema(db),version)

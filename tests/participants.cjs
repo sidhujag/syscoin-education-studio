@@ -8211,3 +8211,99 @@ test("Participant portrait-only overview · re-exposed phone conversation repain
   assert.equal(await draft.inputValue(),"Saved only in this browser");
   assert.deepEqual(await portraitSyncCalls(p),[["channel-list",""]]);
 });
+
+for(const [width,mode] of [[320,"quote"],[1180,"quote"],[320,"reply"],[1180,"reply"],[1180,"retired"],[1180,"rotate"]])
+test("Participant thread · exact originating keyboard return "+width+" "+mode,async t=>{
+ const p=await mount(t,width,"UTC",{height:640,mouse:true}),main=p.locator(".ph-main"),side=p.locator(".ph-side"),feed=main.locator(".ph-feed");
+ await p.evaluate(async()=>{
+   fixture.add(1,43,"ana","Fictional identical question.");
+   fixture.add(1,44,"kai","First distinct reply.",43);
+   fixture.add(1,45,"ana","Fictional identical question.");
+   fixture.add(1,46,"kai","Second distinct reply.",45);
+   await home.refresh("chat");
+ });
+ const draft=main.locator("textarea");await draft.fill("Fictional unsent channel draft");
+ const source=id=>feed.locator('[data-message="'+id+'"] '+(mode==="reply"?".ph-reply":".ph-quote"));
+ const names=[];
+ for(const id of [44,46]){const a=source(id);await a.waitFor();names.push((await a.ariaSnapshot()).split("\n")[0]);}
+ const observed=[];
+ for(const [message,root] of mode==="retired"||mode==="rotate"?[[44,43]]:[[44,43],[46,45]]){
+   const button=source(message);await button.focus();await button.scrollIntoViewIfNeeded();
+   await p.keyboard.press("Enter");await side.locator('.ph-original[data-message="'+root+'"]').waitFor();
+   assert.equal(await p.evaluate(()=>new URLSearchParams(fixture.calls.filter(c=>c.op==="channel-read"&&c.query.includes("root=")).at(-1).query).get("root")),String(root));
+   if(mode==="retired"){
+     await p.evaluate(async()=>{
+       const rows=fixture.messages[1];rows.splice(rows.findIndex(x=>x.id===44),1);
+       fixture.add(1,47,"kai","Fictional later post.");await home.refresh("chat");
+     });
+     await source(44).waitFor({state:"detached"});
+   }
+   if(mode==="rotate")await p.setViewportSize({width:320,height:640});
+   const back=side.getByRole("button",{name:"Back",exact:true});await back.focus();await p.keyboard.press("Enter");
+   await draft.waitFor();
+   const placement=await p.evaluate(async()=>{
+     const active=document.activeElement,{elementPlacement}=await import("/ui.js"),g=elementPlacement(active),r=active.getBoundingClientRect();
+     return {message:active.closest("article[data-message]")?.dataset.message,action:active.dataset.postAction,feed:active.classList.contains("ph-feed"),
+      label:active.getAttribute("aria-label"),full:g?.full,visible:g?.visible,hit:active.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+   });
+   observed.push({message,root,placement});
+   assert.equal(await draft.inputValue(),"Fictional unsent channel draft");
+ }
+ console.log("PARTICIPANT_THREAD_EXACT_RETURN",JSON.stringify({width,mode,names,observed}));
+ assert.ok(names[0].includes("Message #43")&&names[1].includes("Message #45")&&names[0]!==names[1]);
+ if(mode==="retired")assert.ok(observed[0].placement.feed&&observed[0].placement.visible);
+ else for(const {message,root,placement} of observed){
+   assert.equal(placement.message,String(message));
+   assert.equal(placement.action,(mode==="reply"?"ph-reply":"ph-quote")+":"+root);
+   assert.ok(placement.full&&placement.hit);
+ }
+ await noParticipantWrites(p);
+});
+
+// The local directory search keeps keyboard focus in the field. Result
+// feedback must be exposed as a live status, including an empty current page,
+// without changing the rendered rows or making any remote read.
+for(const dir of ["ltr","rtl"])for(const paged of [false,true])
+test("Participant local search · live result scope through keyboard rotation "+dir+" "+paged,async t=>{
+ const p=await mount(t,1440,"UTC",{height:760,passiveDirectory:["Ana Cruz","Kai Lee"]});p.setDefaultTimeout(10000);
+ await p.evaluate(async({paged,dir})=>{
+   document.documentElement.dir=dir;
+   fixture.info.tasks=[{key:"reader-1",title:"Current public notes",state:"open",workers:[],links:[]}];
+   if(paged){fixture.info.before="older:1";fixture.pages={first:{tasks:fixture.info.tasks,before:"older:1"},"older:1":{tasks:[{key:"reader-2",title:"Earlier note",state:"open",workers:[],links:[]}],before:null}};}
+   await home.refresh();fixture.calls.length=0;
+ },{paged,dir});
+ const field=p.getByRole("searchbox"),list=p.locator(".ph-list"),live=p.locator(".ph-directory-status");
+ await field.focus();await p.keyboard.insertText("missing-zz");
+ await list.locator(".ph-empty").waitFor();
+ const emptyText=paged?"0 matches on this page.":"0 matches.";
+ const result=await p.evaluate(()=>{
+  const e=document.querySelector(".ph-directory-status"),status=document.querySelector(".ph-search input");
+  return {exists:!!e,role:e?.getAttribute("role"),atomic:e?.getAttribute("aria-atomic"),text:e?.textContent,focused:status===document.activeElement,visual:e?{width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height}:null};
+ });
+ assert.deepEqual(result,{exists:true,role:"status",atomic:"true",text:emptyText,focused:true,visual:{width:1,height:1}});
+ assert.match(await live.ariaSnapshot(),/status: 0 matches/);
+ const element=await live.elementHandle();
+ await p.evaluate(()=>{const e=document.querySelector(".ph-directory-status");window.statusMutations=0;window.statusObserver=new MutationObserver(records=>window.statusMutations+=records.length);statusObserver.observe(e,{childList:true,characterData:true,subtree:true});});
+ // Rapid zoom/rotation preserves the same result announcement and field.
+ await p.setViewportSize({width:320,height:240});await p.setViewportSize({width:568,height:320});await p.setViewportSize({width:1180,height:560});
+ await p.waitForTimeout(150);
+ assert.ok(await element.evaluate(e=>e.isConnected&&document.querySelector(".ph-directory-status")===e));
+ assert.equal(await live.textContent(),emptyText);
+ assert.equal(await p.evaluate(()=>statusMutations),0);
+ await field.press("ControlOrMeta+A");await p.keyboard.insertText("missing-zz extra");await p.waitForTimeout(50);
+ // Same empty result should not retrigger an identical announcement.
+ assert.equal(await p.evaluate(()=>statusMutations),0);assert.equal(await live.textContent(),emptyText);
+ await field.press("ControlOrMeta+A");await p.keyboard.insertText("Current public notes");
+ const row=list.locator('[data-anchor="task:reader-1"]');await row.waitFor();
+ assert.equal(await live.textContent(),paged?"1 match on this page.":"1 match.");
+ assert.match(await live.ariaSnapshot(),/status: 1 match/);
+ assert.ok(await field.evaluate(e=>e===document.activeElement));
+ await nextAction(p);assert.ok(await row.evaluate(e=>e===document.activeElement),"native Tab reaches exact task");
+ await nextAction(p,true);assert.ok(await field.evaluate(e=>e===document.activeElement));
+ await field.press("ControlOrMeta+A");await p.keyboard.press("Backspace");
+ await list.locator('[data-anchor="tasks"]').waitFor();
+ assert.equal(await live.textContent(),"Workspace search cleared.");
+ assert.match(await live.ariaSnapshot(),/status: Workspace search cleared/);
+ assert.ok(await element.evaluate(e=>e.isConnected&&document.querySelector(".ph-directory-status")===e));
+ assert.equal(await p.evaluate(()=>fixture.calls.length),0);
+});

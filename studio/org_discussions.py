@@ -5,50 +5,31 @@ from . import org_store as store
 
 
 def indexed(db, thread=None):
-    if not db.table_exists("org_discussion_rooms"):
-        return False
     return not db.execute("SELECT 1 FROM org_discussion_rooms WHERE dirty=1"
                           + (" AND thread=%s" if thread else "") + " LIMIT 1",
                           (thread,) if thread else ()).fetchone()
 
 
-def upgrade(db):
-    """Backfill once, in message order, under the same transaction as the next write."""
-    # Both desktop open and the hosted workspace's first write pass here.
-    from . import org_arrivals, org_spoken
-    org_arrivals.index_placements(db)
-    org_spoken.index_presence(db)
+def install(db):
+    """Create the discussion indexes and attach the current event triggers."""
     # Native indexes include the exact event ID for the original ordered
     # visible activity scans; the final current source checks remain unchanged.
     shared = """kind IN ('progress','waiting','blocked','work','interruption')
         AND peer_id IS NULL AND reply_to IS NULL AND attention=0"""
-    db.execute(f"CREATE INDEX IF NOT EXISTS org_activity_member ON org_events(member_id,id) WHERE {shared}")
-    db.execute(f"CREATE INDEX IF NOT EXISTS org_activity_feed ON org_events(peer_id,id) WHERE {shared}")
+    db.execute(f"CREATE INDEX org_activity_member ON org_events(member_id,id) WHERE {shared}")
+    db.execute(f"CREATE INDEX org_activity_feed ON org_events(peer_id,id) WHERE {shared}")
     # The owner roster needs only the latest successful completion per member,
     # rather than aggregating every historical turn on each snapshot poll.
-    db.execute("""CREATE INDEX IF NOT EXISTS org_last_member_turn
+    db.execute("""CREATE INDEX org_last_member_turn
                   ON org_turns(member_id,finished_at DESC)
                   WHERE status IN ('completed','answered') AND finished_at IS NOT NULL""")
     # Older DM pages check for failed deliveries. Task links can run from
     # an answer to its question (the primary key) or in the other direction.
-    db.execute("CREATE INDEX IF NOT EXISTS org_chat_returned ON org_events(member_id,id) WHERE kind='returned'")
-    db.execute("CREATE INDEX IF NOT EXISTS org_chat_question ON org_chat_answers(message)")
-    # Worklog detail resolves a direct reply in either direction. The route
-    # table is optional and can first appear after this workspace upgrade.
-    db.execute("""CREATE INDEX IF NOT EXISTS org_event_reply ON org_events(reply_to)
+    db.execute("CREATE INDEX org_chat_returned ON org_events(member_id,id) WHERE kind='returned'")
+    db.execute("CREATE INDEX org_chat_question ON org_chat_answers(message)")
+    # Worklog detail resolves a direct reply in either direction.
+    db.execute("""CREATE INDEX org_event_reply ON org_events(reply_to)
                   WHERE reply_to IS NOT NULL""")
-    from . import org_replies
-    org_replies.lookup_indexes(db)
-    org_replies.pending_index(db)
-    if db.table_exists("org_discussion_rooms"):
-        dirty = db.execute("SELECT thread FROM org_discussion_rooms WHERE dirty=1").fetchall()
-        for thread, in dirty:
-            db.execute("DELETE FROM org_discussion_rooms WHERE thread=%s",(thread,))
-            db.execute("DELETE FROM org_discussion_posts WHERE thread=%s",(thread,))
-        for thread, in dirty:
-            db.execute("""INSERT INTO org_discussion_posts(event,thread)
-                SELECT event_id,thread FROM org_chat_log WHERE thread=%s ORDER BY event_id""",(thread,))
-        return
     db.execute("""CREATE TABLE org_discussion_rooms(
         thread TEXT PRIMARY KEY,n BIGINT NOT NULL DEFAULT 0,last BIGINT NOT NULL DEFAULT 0,
         stamp BIGINT,owner INTEGER NOT NULL DEFAULT 0,dirty INTEGER NOT NULL DEFAULT 0)""")
@@ -57,7 +38,6 @@ def upgrade(db):
         event BIGINT PRIMARY KEY,thread TEXT NOT NULL,root BIGINT,
         n BIGINT NOT NULL DEFAULT 0,latest BIGINT,a TEXT,b TEXT,c TEXT)""")
     db.execute("CREATE INDEX org_discussion_history ON org_discussion_posts(thread,root,event)")
-    # Backfill and ordinary posts, including human posts, use the same path.
     # Only a real, earlier parent in this room can provide a root. This bounds
     # work per append even for replies nested many thousands of levels deep.
     db.execute("""CREATE FUNCTION org_discussion_add_row() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -98,9 +78,8 @@ def upgrade(db):
       $$""")
     db.execute("""CREATE TRIGGER org_discussion_link AFTER INSERT ON org_chat_log FOR EACH ROW
         WHEN (starts_with(NEW.thread,'group:')) EXECUTE FUNCTION org_discussion_link_row()""")
-    # Uncommon changes, including Trash and Restore from an older deployment,
-    # must never expose stale ancestry. Read the affected room directly until
-    # the next write can repair it. Body and source changes need no invalidation.
+    # A move, correction or deletion can invalidate ancestry. Resolve
+    # affected rooms from the current event log. Body edits keep their links.
     changes = (
         ("move","UPDATE OF event_id,thread,inferred ON org_chat_log","OLD.thread","NEW.thread"),
         ("remove","DELETE ON org_chat_log","OLD.thread"),
@@ -117,9 +96,6 @@ def upgrade(db):
           BEGIN {invalidate} RETURN NULL; END $$""")
         db.execute(f"""CREATE TRIGGER org_discussion_{name} AFTER {event} FOR EACH ROW
           EXECUTE FUNCTION org_discussion_{name}_row()""")
-    db.execute("""INSERT INTO org_discussion_posts(event,thread)
-        SELECT event_id,thread FROM org_chat_log WHERE starts_with(thread,'group:') ORDER BY event_id""")
-
 
 
 class Discussions:
@@ -133,7 +109,6 @@ class Discussions:
         self.loaded = set()
         self.fast = indexed(db, thread)
         if not self.fast:
-            # Old read-only workspaces and invalidated rooms only.
             self._filter(db.execute("""SELECT e.id,e.reply_to,e.member_id,e.created_at
                 FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
                 WHERE l.thread=%s AND l.event_id>%s AND l.inferred=0 AND e.kind='group'

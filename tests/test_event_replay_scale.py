@@ -294,7 +294,7 @@ class ReplayScaleCases:
         amended=f.post(room,"Updated context.")
         with f.team.db() as db:
             for key in (old,current,amended):
-                if not org_replies._installed(db) or not db.execute("SELECT 1 FROM org_chat_routes WHERE event=%s AND member=%s",(key,f.member)).fetchone():
+                if not db.execute("SELECT 1 FROM org_chat_routes WHERE event=%s AND member=%s",(key,f.member)).fetchone():
                     org_replies._save(db,key,f.member,room,None)
             org_chat_sources.add(db,f.team.now,"owner",amended,old)
             who=org_store.member(db,f.member)

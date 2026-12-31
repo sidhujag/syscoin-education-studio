@@ -961,13 +961,17 @@ def _literal_window(text,terms):
             continue
         start=original(match.start())
         end=original(match.end()-1)+1
+        # A trailing mark can belong to the word without producing any
+        # folded characters. Include it in both the budget and the excerpt.
+        while end<len(text) and not client_terms._normalized(text[end]):
+            end+=1
         size=len(text[start:end].encode())
         if size>_FIELD:
             continue
         # Fit the whole source word before spending space on nearby text.
-        lead=min(_FIELD//3,_FIELD-size)
-        left=text[max(0,start-lead):start].encode()[-lead:] if lead else b""
-        return (left+text[start:start+_FIELD].encode())[:_FIELD].decode(errors="ignore")
+        lead=min((_FIELD+2)//3,_FIELD-size)
+        left=text[max(0,start-lead):start].encode()[-lead:].decode(errors="ignore")
+        return (left+text[start:start+_FIELD]).encode()[:_FIELD].decode(errors="ignore")
     return ""
 
 

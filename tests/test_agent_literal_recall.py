@@ -77,11 +77,12 @@ class LiteralRecall(TestCase):
     def test_literal_window_reserves_a_whole_word_or_uses_the_next_match(self):
         a=self.agent
         query=dict(query="resume forecast",cursor="",open=[])
-        for size in (330,331,497,498,600):
-            token="re"+"\u0301"*size+"sume"
+        for size,tail in ((330,""),(331,""),(497,""),(498,""),(600,""),
+                          (495,"\u0301"),(496,"\u0301"),(497,"\u0301")):
+            token="re"+"\u0301"*size+"sume"+tail
             body="Straße "*80+token+" extra context "*90+"forecast confirmed"
             key=a.remember(body)
-            with self.subTest(size=size),a.store() as db:
+            with self.subTest(size=size,tail=tail),a.store() as db:
                 page,pin=agent_recall.capture_page(db,a,query)
                 rows={item["id"]:item for item in page["items"]}
                 self.assertIn(key,rows)

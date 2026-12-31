@@ -63527,6 +63527,29 @@ test("Shared Work exact avatar refresh with stable compact label · "+width+" "+
 });
 
 
+// A finished HTTP response can still be waiting for the caller to read it.
+// Observe the actual click's promise, including a retired pane's early return.
+async function startResourceCheck(check){
+ const run=await check.evaluateHandle(button=>{
+   const original=button.onclick,receipt={};
+   button.onclick=function(event){
+     button.onclick=original;
+     receipt.request=original.call(this,event);
+     return receipt.request;
+   };
+   return receipt;
+ });
+ await check.press("Enter");
+ return async()=>{
+   try{
+     await run.evaluate(({request})=>{
+       if(typeof request?.then!=="function")throw new Error("Expected the Check action to return a promise");
+       return request;
+     });
+   }finally{await run.dispose();}
+ };
+}
+
 // The existing Check access route requires recent owner confirmation but
 // does not change the provider. Resolve its fully intercepted refusal only
 // after the local workspace retires, with no provider call or real sign-out.
@@ -63545,7 +63568,7 @@ test("Workspace · retired Resource Check refusal cannot replace sign-out "+widt
  };
  handlers.logout=()=>{logging.resolve();return logout.promise;};
  t.after(()=>{pending.resolve({status:428,error:"Synthetic confirmation required"});logout.resolve({status:503,error:"Synthetic logout unavailable"});});
- await check.press("Enter");await started.promise;
+ const settled=await startResourceCheck(check);await started.promise;
  // The server's recent confirmation expires while the already issued check
  // is pending; its refusal may be delivered after a later local exit.
  user.fresh_until=now-1;
@@ -63563,7 +63586,7 @@ test("Workspace · retired Resource Check refusal cannot replace sign-out "+widt
  }
  const response=p.waitForResponse(r=>r.url().endsWith("op=resource")&&r.status()===428);
  pending.resolve({status:428,error:"Synthetic confirmation required"});await response;
- await p.waitForTimeout(100);
+ await settled();
  const observed=await p.evaluate(()=>({notice:document.getElementById("workspace-notice").innerText,
    focus:document.activeElement.id,retired:document.getElementById("workspace").hidden,
    profile:document.getElementById("profile").hidden,reauth:document.getElementById("reauth").hidden,
@@ -64096,7 +64119,7 @@ test("Settings · delayed old confirmation refusal after accepted renewal "+widt
  const check=p.locator("#compute-check"),reauth=p.locator("#reauth"),editor=p.locator("#ssh"),
    label=p.locator("#ssh-label"),status=p.locator("#resource-status");
  await check.waitFor();assert.ok(await check.isEnabled()&&await reauth.isHidden());
- await check.press("Enter");await started.promise;
+ const settled=await startResourceCheck(check);await started.promise;
  // Recent confirmation expires before the old request's refusal is
  // delivered. A newer accepted session can extend its absolute deadline.
  const current=await p.evaluate(()=>Date.now());await p.clock.fastForward((now+6)*1000-current+50);
@@ -64123,9 +64146,7 @@ test("Settings · delayed old confirmation refusal after accepted renewal "+widt
  const count=reads.filter(op=>op==="resources").length;
  const response=p.waitForResponse(r=>r.url().endsWith("op=resource")&&r.status()===428);
  held.resolve(refusal);await (await response).finished();
- // The response event precedes the caller reading its body and settling.
- if(mode==="same pending renewed")await p.waitForFunction(()=>document.getElementById("resource-status").textContent!=="Checking…");
- await p.waitForTimeout(100);
+ await settled();
  const observed=await p.evaluate(()=>({warning:!document.getElementById("reauth").hidden,open:document.getElementById("resources").open,
    editor:!document.getElementById("ssh").hidden,label:document.getElementById("ssh-label").value,active:document.activeElement.id,
    caret:[document.getElementById("ssh-label").selectionStart,document.getElementById("ssh-label").selectionEnd,document.getElementById("ssh-label").selectionDirection],

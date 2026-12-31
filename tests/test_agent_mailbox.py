@@ -144,6 +144,59 @@ class Mailbox(TestCase):
         self.assertEqual([p["data"]["event"] for p in replies],[event])
         self.assertFalse(self.sent)
 
+    def _advanced_coalesced_hint(self, *, uncertain=False):
+        from contextlib import nullcontext
+        import json
+        from studio import agent_arrival,agent_inference,agent_models,agent_online,org_store,model
+        from tests.test_agent_hiring import PARENT,NOW
+        self.configure(recipients=[],daily=0)
+        self.f.now+=1
+        self.native=dict(inbox_id=INBOX,message_id="native",thread_id="thread-1",timestamp=self.f.now,
+            labels=["received"],to=[INBOX],subject="Build note",text="Independent personal observation.",
+            authentication_results={"dmarc":"pass","dmarc_domain":"example.org"},**{"from":CONTACT})
+        route="llama:coalesced-hints"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=10,payer="own")
+        self.agent.prefer(route)
+        self.agent.continuation(dict(route=route,effort="low",steps=2,budget_micros=0,
+            observation_sources=["personal_mail"],observation_wake=True))
+        with self.f.f.db() as db:
+            event=org_store.event(db,NOW,"owner","message","Question","Studio owner question?",peer="coordinator",notify=True)
+        inbox=agent_online.Inbox()
+        inbox.wake(PARENT,"chat")
+        inbox.wake(PARENT,"personal-mail")
+        argv=[PARENT,"--mail"]
+        def consider(route,prompt,**kw):
+            row,=json.loads(prompt)["local_observations"]
+            self.assertEqual(row["text"],"Independent personal observation.")
+            if uncertain:
+                raise model.StepError("Synthetic lost model response",uncertain=True)
+            return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                consider=[dict(id=row["id"],retain=True)])),(40,12)
+        with patch.object(agent_cloud,"deployment",side_effect=lambda:nullcontext(self.f.f.fleet)), \
+                patch.object(agent_arrival,"https",return_value=self.f.f.send), \
+                patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=consider) as calls:
+            self.assertEqual(inbox.respond(argv,inbox.take(),advance_attention=True),
+                             ["unknown" if uncertain else "completed"])
+            calls.assert_called_once()
+            self.assertEqual(inbox.take(),{PARENT:"all"})
+            # No shared reply or another model belongs to the consumed
+            # personal attention turn, including unknown provider receipts.
+            self.assertFalse([p for p in self.f.f.sent if p["action"]=="deliver"])
+            if not uncertain:
+                calls.side_effect=None
+                calls.return_value=("Studio response.",(7,3))
+                self.assertEqual(inbox.respond(argv,{PARENT:"all"},advance_attention=True),["completed"])
+                self.assertEqual(calls.call_count,2)
+                self.assertEqual([p["data"]["event"] for p in self.f.f.sent if p["action"]=="deliver"],[event])
+        self.assertFalse(self.sent)
+
+    def test_advanced_personal_hint_preserves_coalesced_shared_turn_after_completion(self):
+        self._advanced_coalesced_hint()
+
+    def test_unknown_advanced_personal_hint_preserves_shared_turn_without_second_dispatch(self):
+        self._advanced_coalesced_hint(uncertain=True)
+
     def test_failed_local_mailbox_hint_cannot_drop_a_coalesced_studio_message(self):
         from contextlib import nullcontext
         from studio import agent_arrival,agent_inference,agent_models,agent_online,org_store

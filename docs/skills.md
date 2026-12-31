@@ -1,6 +1,6 @@
 # Share a tool or skill
 
-A **skill** gives another worker instructions. A **tool** supplies a program, names its runtime and describes its inputs and outputs. Both go through the same signed review. Open **Team → Tools & skills** to follow a submission. Find and Knowledge show approved releases.
+A **skill** gives another worker instructions. A **tool** supplies a program, names its runtime and describes its inputs and outputs. Both go through the same signed review. Open **Team → Work → Tools & skills** to follow a submission. Find and Knowledge show approved releases.
 
 ## Authoring and use
 

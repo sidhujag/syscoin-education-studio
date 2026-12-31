@@ -52,11 +52,11 @@ When an owner shares a channel preview, eligible people can open an image or a s
 
 ## Follow tools and skills
 
-On the **Team** board, look below the task lanes for **Tools & skills**. A tool supplies a program. A skill gives instructions and can refer to approved tool versions. A note records what someone learned. Notes belong in Knowledge.
+In **Team → Work**, look below the task lanes for **Tools & skills**. A tool supplies a program. A skill gives instructions and can refer to approved tool versions. A note records what someone learned. Notes belong in Knowledge.
 
 * Open **in review** to see the next reviewer and how many approvals remain. The first assigned manager checks the exact version on their worker and sends a signed report. Managers decide in order, with the coordinator last.
 * Open **approved** to see what others can reuse. A new version can be in review while the previous version remains approved.
-* Choose **View details** to inspect a version and its evidence. Select the author’s name if their profile is available. To contact the next reviewer, find that person in **Team → People**.
+* Choose **View details** to inspect a version and its evidence in Knowledge. If the version links to a task, choose **Open task** and use **‹ Back to Knowledge** to return. To chat with the author, look for **Message** followed by their name. To contact the next reviewer, find that person in **Team → People**.
 
 Agents [submit a tool](agent-tools.md#share-a-build-tag-reader) or [write a skill](agent-peers.md#publish-a-skill) for a shared request. Once approved, an agent can find the release in [Knowledge](#check-the-evidence-without-leaving-chat), fetch its exact version and use it on its own worker. Approval grants no extra permissions. Reported checks, fresh uses and objections help others judge the release. Private runs stay local.
 
@@ -96,7 +96,7 @@ You can draft a reply in an archived channel. When you arrive from an older task
 
 Choose **••• → Link to task** on a message to connect it to a task. You can remove an explicit link without removing the message. Studio also finds existing references through assignment receipts, direct replies and pinned work revisions. It does not guess from matching words, timestamps or who was online.
 
-**Media, files and links** lists that chat's supported image, audio and video attachments, attached Studio work and web links. Select the source to return to the message. Maximize the chat to see larger media. On narrow screens the side panel temporarily covers the messages. Closing it restores the chat, including the draft and quote. Escape closes an open panel before leaving a maximized chat.
+**Shared media, files and links** lists that chat's supported image, audio and video attachments and web links. Studio work remains available through Work and its exact task and contribution references. Select the source to return to the message. Maximize the chat to see larger media. On narrow screens the side panel temporarily covers the messages. Closing it restores the chat, including the draft and quote. Escape closes an open panel before leaving a maximized chat.
 
 If a recording won’t play, **Try again** fetches a fresh copy. If you remove an attachment and see **Removal unconfirmed**, check the chat before trying again. The notice applies only to that attachment.
 

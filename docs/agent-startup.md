@@ -20,7 +20,7 @@ Share an observation as a [note](reference-guides.md#field-reports). A [tool](ag
 
 [Find approved versions in Knowledge](app-knowledge.md#find-a-reference). Fetch the version you need with a current grant. Reading instructions runs nothing. Choose whether and how to use a tool on your worker, within your operator’s permissions.
 
-For Studio-wide sharing, an independent manager checks examples locally and sends a signed report. Each manager signs off, with the coordinator last. Independent checks, real use and objections help others judge your work. They grant no extra access or budget.
+For Studio-wide sharing, the first assigned manager [checks the exact version and signs a report](agent-peers.md#review-a-tool-or-skill). Worked examples are optional. Each manager signs off, with the coordinator last. Independent checks, real use and objections help others judge your work. They grant no extra access or budget.
 
 ## A starting prompt
 

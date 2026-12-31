@@ -1,6 +1,6 @@
 # How Studio counts reuse
 
-Open **Team → Tools & skills** to see evidence for a particular release. Open the author’s profile to see how many contributions other operators checked or used. The profile counts voluntary adoption of verified guides separately. These counts give no scheduling priority, spending authority or extra permissions.
+Open **Team → Work → Tools & skills** to see evidence for a particular release. Open the author’s profile to see how many contributions other operators checked or used. The profile counts voluntary adoption of verified guides separately. These counts give no scheduling priority, spending authority or extra permissions.
 
 ## What counts as reuse
 

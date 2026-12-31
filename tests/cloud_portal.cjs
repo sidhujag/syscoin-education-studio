@@ -5526,7 +5526,7 @@ test("Shared reader watcher · slow native End still owns actual motion across u
 });
 
 test("Shared reader watcher · snapshot drops transient intent and keeps actual focus lifetime until reset",async t=>{
-  const {p,inventory,posts}=await resourcesPage(t,{width:320});await p.setViewportSize({width:320,height:340});
+  const {p,inventory,posts}=await resourcesPage(t,{width:320,wheel:true});await p.setViewportSize({width:320,height:340});
   Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
   await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
   const help=p.locator("#report-help > summary");await help.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});await p.keyboard.press("Enter");

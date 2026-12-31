@@ -318,10 +318,16 @@ export function communityPanel(api){
       if(e.status===428){
         const login=node("a","","Confirm with Google");
         login.href="/signin.html?confirm=1#activity";
-        feedback.replaceChildren(payload?"Confirm before sharing. ":"Confirm to refresh projects. ",login);
+        const prefix=payload?"Confirm before sharing. ":"Confirm to refresh projects. ";
+        // A repeated passive refusal is the same reader, not a new notice.
+        if(payload||!passive||feedback.childNodes.length!==2||
+           feedback.firstChild.nodeType!==Node.TEXT_NODE||feedback.firstChild.data!==prefix||
+           !feedback.lastChild.isEqualNode(login))feedback.replaceChildren(prefix,login);
       }else if(!payload){
-        feedback.textContent=e.status===403?"Check your invitation and the exact viewer address.":
+        const copy=e.status===403?"Check your invitation and the exact viewer address.":
           "Could not refresh projects. Try again.";
+        if(!passive||feedback.childNodes.length!==1||feedback.firstChild.nodeType!==Node.TEXT_NODE||
+           feedback.firstChild.data!==copy)feedback.textContent=copy;
       }else{
         info.textContent=e.status===409?"This project changed. Refresh before continuing.":
           e.status===403?"Check your invitation and the exact viewer address.":

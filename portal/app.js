@@ -1122,7 +1122,7 @@ function reportBranch(person,ancestors=new Set(),lead=false){
   const tree=node("details","report-tree"),summary=node("summary","report-summary",
     children.length+" direct report"+(children.length===1?"":"s"));
   summary.dataset.reportBranch=person.id;
-  summary.setAttribute("aria-label",(operatingRoster()?rosterContact(person):person.name)+" · "+summary.textContent);
+  summary.setAttribute("aria-label",(operatingRoster()?rosterContact(person):memberDisplayName(rosterContact(person)))+" · "+summary.textContent);
   const list=node("div","report-list");
   tree.append(summary,list);branch.append(tree);
   const show=()=>{

@@ -58,10 +58,7 @@
 !/portal/clips
 /portal/clips/*
 !/portal/clips/[a-z]*.webm
-!/portal/engineering.js
 !/portal/resources.js
-!/portal/public.js
-!/portal/research.js
 !/portal/style.css
 !/portal/syscoin.svg
 !/portal/signin.html

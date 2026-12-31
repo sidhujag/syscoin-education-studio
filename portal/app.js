@@ -1369,7 +1369,7 @@ function listRow(key,p,title,when){
     row.onclick=()=>inspect(p.id);row.dataset.sector=p.sector;row.append(avatar(p));
   }
   const copy=node("span","copy");
-  copy.append(node("strong","",title),setMemberName(node("small"),p?.name||"Unassigned"));
+  copy.append(node("strong","",title),setMemberName(node("small"),p?.name?rosterContact(p,true):"Unassigned"));
   row.append(copy,node("small","",elapsed(when)));
   return row;
 }
@@ -1377,6 +1377,8 @@ function listRow(key,p,title,when){
 // row changes, its stable record key and current assignee govern focus, not
 // its index in the newly sorted list.
 const sharedRowsRendered=new Map(),viewerSharedMarks=new WeakMap(),ownerSharedMarks=new WeakMap();
+const sharedRowMark=([key,person,title])=>JSON.stringify([
+  key,person?.id,person?.name,person?.name?rosterContact(person,true):"Unassigned",person?.sector,person?.portrait,title]);
 function sharedAge(row,at){
   // Keep the same text node when it is the reader's scroll anchor.
   const age=row.lastElementChild.firstChild,label=elapsed(at);
@@ -1386,8 +1388,7 @@ function sharedAge(row,at){
 // The public viewer rows have no mutable controls. Reuse exact unchanged
 // display projections and update the relative time independently.
 function viewerSharedRows(id,rows,empty){
-  const target=$(id),marks=rows.map(([key,person,title])=>JSON.stringify([
-    key,person?.id,person?.name,person?.sector,person?.portrait,title]));
+  const target=$(id),marks=rows.map(sharedRowMark);
   const signature=JSON.stringify(marks);
   if(sharedRowsRendered.get(id)===signature&&target.childElementCount===(rows.length||1)){
     let changed=false;
@@ -1413,8 +1414,7 @@ function viewerSharedRows(id,rows,empty){
 function sharedRows(id,rows,empty){
   if(!owner())return viewerSharedRows(id,rows,empty);
   const target=$(id);
-  const marks=rows.map(([key,person,title])=>[
-    key,person?.id,person?.name,person?.sector,person?.portrait,title]);
+  const marks=rows.map(sharedRowMark);
   const signature="owner:"+JSON.stringify(marks);
   if(sharedRowsRendered.get(id)===signature&&target.childElementCount===(rows.length||1)){
     let changed=false;
@@ -1428,7 +1428,7 @@ function sharedRows(id,rows,empty){
   if(!rows.length)target.replaceChildren(node("p","empty",empty));
   else{
     for(const [i,item] of rows.entries()){
-      const mark=JSON.stringify(marks[i]),old=target.children[i];
+      const mark=marks[i],old=target.children[i];
       if(ownerSharedMarks.get(old)===mark){sharedAge(old,item[3]);continue;}
       const row=listRow(...item);ownerSharedMarks.set(row,mark);
       if(old)old.replaceWith(row);else target.append(row);

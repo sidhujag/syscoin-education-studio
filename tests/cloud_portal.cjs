@@ -63663,3 +63663,98 @@ test("Work direct Ask · native held current action "+width+" "+press+" "+mode,a
  }
  assert.deepEqual(posts,[]);
 });
+
+
+for(const width of [320,1180])for(const role of ["owner","viewer"])for(const mode of ["matching role","different role","authored suffix"])
+test("Shared Work neutral member label collisions · "+width+" "+role+" "+mode,async t=>{
+ const {p,open,handlers,posts,reads}=await portal(t,{role,width}),snapshot=handlers.snapshot();
+ const alice=snapshot.members.find(m=>m.id==="eng"),bob=snapshot.members.find(m=>m.id==="dev-1");
+ Object.assign(alice,{name:"Fictional reviewer",role:"Lead",sector:"engineering"});
+ Object.assign(bob,{name:"Another fictional reviewer",role:mode==="different role"?"Developer":"Lead",sector:"engineering"});
+ const actors=[alice,bob];
+ if(mode==="authored suffix"){
+  const third=snapshot.members.find(m=>m.id==="coordinator");third.name=alice.name+" · "+alice.id;actors.push(third);
+ }
+ snapshot.activity=actors.map((member,i)=>({id:10+i,member_id:member.id,kind:"work",at:now-90}));
+ snapshot.projects=actors.map((member,i)=>({id:20+i,lead_id:member.id,title:"Fictional educational project",status:"active",updated_at:now-90}));snapshot.cases=[];
+ handlers.snapshot=()=>snapshot;
+ await open("/#activity");
+ const pairs=[
+  actors.map((_,i)=>p.locator('#timeline [data-shared-row="event:'+(10+i)+'"]')),
+  actors.map((_,i)=>p.locator('#jobs [data-shared-row="project:'+(20+i)+'"]'))
+ ];
+ const labels=async()=>{
+  const rendered=await Promise.all(pairs.map(async rows=>Promise.all(rows.map(async row=>{
+   await row.waitFor();return {member:await row.getAttribute("data-member"),label:await row.locator(".copy > small").textContent(),name:(await row.ariaSnapshot()).split("\n")[0]};
+  }))));
+  return p.evaluate(async data=>{const {visibleName}=await import("/ui.js");return data.map(rows=>rows.map(row=>({...row,visibleKey:visibleName(row.label),accessibleKey:visibleName(row.name)})));},rendered);
+ };
+ const expected=()=>p.evaluate(async ({members,ids})=>{
+  const {memberDisambiguators,memberIdentity,memberDisplayName}=await import("/ui.js"),detail=memberDisambiguators(members);
+  return ids.map(id=>{const person=members.find(x=>x.id===id),label=detail.get(id);return memberDisplayName([person.name,memberIdentity(person,label)||label].filter(Boolean).join(" · "));});
+ },{members:snapshot.members,ids:actors.map(m=>m.id)});
+ const assertPhase=(phase,data,wanted)=>{
+  for(const pair of data){
+   assert.deepEqual(pair.map(row=>row.member),actors.map(m=>m.id));
+   assert.deepEqual(pair.map(row=>row.label),wanted,JSON.stringify({phase,pair,wanted}));
+   assert.equal(new Set(pair.map(row=>row.visibleKey)).size,actors.length,JSON.stringify({phase,pair}));
+   assert.equal(new Set(pair.map(row=>row.accessibleKey)).size,actors.length,JSON.stringify({phase,pair}));
+  }
+ };
+ const ordinaryLabels=actors.map(m=>m.name),ordinary=await labels();assertPhase("ordinary",ordinary,ordinaryLabels);
+ const originals=await Promise.all(pairs.map(rows=>Promise.all(rows.map(row=>row.elementHandle()))));
+ let count=reads.filter(op=>op==="snapshot").length;
+ // The Python roster reserve key distinguishes printable Braille blank
+ // from an ordinary space. The existing visible-label projection does not.
+ bob.name=alice.name.replace(" ","\u2800");await passiveReadingPulse(p);
+ await pairs[0][1].locator(".copy > small").getByText("Fictional",{exact:false}).waitFor();
+ const collision=await labels(),want=await expected();
+ const connect=async handles=>Promise.all(handles.map(rows=>Promise.all(rows.map(h=>h.evaluate(e=>e.isConnected)))));
+ const oldConnected=await connect(originals);
+ console.log("SHARED_WORK_IDENTITY_COLLISION",JSON.stringify({width,role,mode,engine:p.context().browser().browserType().name(),ordinary,collision,want,oldConnected}));
+ assert.equal(reads.filter(op=>op==="snapshot").length,count+1);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+ assertPhase("collision",collision,want);
+ assert.deepEqual(oldConnected,pairs.map(()=>ordinaryLabels.map((label,i)=>label===want[i])),"Only changed exact labels retire.");
+ const collided=await Promise.all(pairs.map(rows=>Promise.all(rows.map(row=>row.elementHandle()))));
+ const age=await pairs[0][0].locator(":scope > small").textContent();
+ snapshot.now=now+65;count=reads.filter(op=>op==="snapshot").length;
+ await passiveReadingPulse(p);assertPhase("clock only",await labels(),want);assert.ok((await connect(collided)).flat().every(Boolean));
+ assert.notEqual(await pairs[0][0].locator(":scope > small").textContent(),age);
+ assert.equal(reads.filter(op=>op==="snapshot").length,count+1);
+ bob.name=ordinaryLabels[1];count=reads.filter(op=>op==="snapshot").length;await passiveReadingPulse(p);
+ await pairs[0][1].getByText(bob.name,{exact:true}).waitFor();
+ const resolved=await labels(),retired=await connect(collided);
+ console.log("SHARED_WORK_IDENTITY_RESOLVED",JSON.stringify({width,role,mode,resolved,retired}));
+ assertPhase("resolved",resolved,ordinaryLabels);
+ assert.deepEqual(retired,pairs.map(()=>ordinaryLabels.map((label,i)=>label===want[i])),"Collision removal updates every changed exact label.");
+ assert.equal(reads.filter(op=>op==="snapshot").length,count+1);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+
+for(const width of [320,1180])for(const role of ["owner","viewer"])
+test("Shared Work exact avatar refresh with stable compact label · "+width+" "+role,async t=>{
+ const {p,open,handlers,posts,reads}=await portal(t,{role,width}),snapshot=handlers.snapshot();
+ const alice=snapshot.members.find(m=>m.id==="eng"),bob=snapshot.members.find(m=>m.id==="dev-1");
+ // Each raw name remains distinct under the roster's Python reserve key.
+ Object.assign(alice,{name:"Sam · eng",role:"Lead",sector:"engineering"});
+ Object.assign(bob,{name:"Sam\u2800",role:"Lead",sector:"engineering"});
+ snapshot.activity=[{id:10,member_id:alice.id,kind:"work",at:now-90},{id:11,member_id:bob.id,kind:"work",at:now-90}];
+ snapshot.projects=[{id:20,lead_id:alice.id,title:"Fictional educational project",status:"active",updated_at:now-90},
+  {id:21,lead_id:bob.id,title:"Fictional educational project",status:"active",updated_at:now-90}];snapshot.cases=[];
+ handlers.snapshot=()=>snapshot;await open("/#activity");
+ const rows=[p.locator('#timeline [data-shared-row="event:10"]'),p.locator('#jobs [data-shared-row="project:20"]')];
+ const state=()=>Promise.all(rows.map(async row=>{await row.waitFor();return {
+  member:await row.getAttribute("data-member"),label:await row.locator(".copy > small").textContent(),
+  initials:await row.locator(".avatar").textContent(),name:(await row.ariaSnapshot()).split("\n")[0]
+ };}));
+ const initials=name=>p.evaluate(async name=>{const {avatarInitials}=await import("/ui.js");return avatarInitials(name)},name);
+ const expectedBefore=await initials(alice.name),before=await state(),old=await Promise.all(rows.map(row=>row.elementHandle()));
+ assert.ok(before.every(row=>row.member===alice.id&&row.label==="Sam · eng"&&row.initials===expectedBefore),JSON.stringify(before));
+ const count=reads.filter(op=>op==="snapshot").length;
+ alice.name="Sam";const expectedAfter=await initials(alice.name);assert.notEqual(expectedBefore,expectedAfter);await passiveReadingPulse(p);
+ const after=await state(),connected=await Promise.all(old.map(h=>h.evaluate(e=>e.isConnected)));
+ console.log("SHARED_WORK_AVATAR_IDENTITY",JSON.stringify({width,role,engine:p.context().browser().browserType().name(),before,after,expectedAfter,connected}));
+ assert.equal(reads.filter(op=>op==="snapshot").length,count+1);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+ assert.ok(after.every((row,i)=>row.member===before[i].member&&row.label===before[i].label&&row.name===before[i].name&&row.initials===expectedAfter),JSON.stringify({before,after,expectedAfter}));
+ assert.ok(connected.every(value=>!value),"Exact raw avatar identity changed despite the same visible compact name.");
+});

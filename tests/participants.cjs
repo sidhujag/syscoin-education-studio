@@ -4233,7 +4233,7 @@ for(const width of [320,390,1320])test("Guest identity, audience and message con
   assert.equal(await profile.locator(".post-face").getAttribute("data-hue"),await face.getAttribute("data-hue"));
   assert.equal(await profile.locator("small").textContent(),"Agent · Coordinator");
   await button(p,"Back").click();
-  const reply=button(post,"Reply to Kai Lee");
+  const reply=button(post,"Reply to Kai Lee · Message #42");
   await reply.focus();
   assert.equal(await reply.evaluate(el=>getComputedStyle(el).opacity),"1");
   await reply.press("Enter");
@@ -6802,4 +6802,36 @@ for(const width of [320,1180])for(const kind of ["list","detail"])test("Public T
  assert.ok(returnedOffsets.every(s=>s.scroll===parked.scroll),JSON.stringify({parked,returnedOffsets}));
  assert.equal(after.state.scroll,expected,JSON.stringify({ideal,expected,after,beforeWheel,away,returned}));
  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),Array(18).fill("channel-list"));await noParticipantWrites(p);
+});
+
+for(const width of [320,1180])test("Participant reply and thread launchers identify their exact message "+width,async t=>{
+ const p=await mount(t,width);
+ await p.evaluate(async()=>{
+   fixture.add(1,43,"kai","First fictional choice.");
+   fixture.add(1,44,"kai","Second fictional choice.");
+   fixture.add(1,45,"kai","A different fictional discussion.");
+   fixture.add(1,46,"ana","One fictional reply.",45);
+   await home.refresh("chat");
+ });
+ const main=p.locator(".ph-main"),side=p.locator(".ph-side");
+ const action=id=>main.locator('[data-message="'+id+'"] .ph-reply');
+ const descriptors=[];
+ for(const id of [43,44,40,45,46]){
+   const el=action(id);await el.waitFor();
+   descriptors.push({id,label:await el.getAttribute("aria-label"),title:await el.getAttribute("title"),visible:await el.innerText(),
+     marker:await el.getAttribute("data-post-action"),ax:await el.ariaSnapshot()});
+ }
+ console.log("PARTICIPANT_THREAD_ACTION_LABELS",JSON.stringify({width,descriptors}));
+ assert.deepEqual(descriptors.map(d=>d.label),["Reply to Kai Lee · Message #43","Reply to Kai Lee · Message #44",
+   "View thread · 1 reply · Message #40","View thread · 1 reply · Message #45","View thread · Message #45"]);
+ assert.deepEqual(descriptors.map(d=>d.visible),["","","1 reply","1 reply","View thread"]);
+ assert.ok(descriptors.every(d=>d.title===d.label&&d.ax.includes(d.label)));
+ for(const [id,target] of [[44,44],[45,45],[46,45]]){
+   await action(id).focus();assert.ok(await action(id).evaluate(e=>e===document.activeElement));
+   await p.keyboard.press("Enter");await side.locator('.ph-original[data-message="'+target+'"]').waitFor();
+   assert.equal(await side.locator(".ph-original").count(),1);
+   await button(p,"Back").click();await action(id).waitFor();
+ }
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read"&&new URLSearchParams(c.query).has("root")).map(c=>new URLSearchParams(c.query).get("root"))),["44","45","45"]);
+ assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").length),0);
 });

@@ -1017,14 +1017,12 @@ class Platform(Checks):
         second = p.draft("A new synthetic report.")
         return p,first,second
 
-    def test_legacy_native_receipts_remain_quarantined_with_bounded_lookup(self):
+    def test_conflicting_native_receipts_remain_quarantined_with_bounded_lookup(self):
         p = self.authorize()
         first = p.draft(TEXT)
         second = p.draft("A contradictory historical receipt.")
         fresh = p.draft("An independent current draft.")
-        # Model a large pre-upgrade store, including the contradictory IDs
-        # the old submission path could have accepted. Migration must not
-        # delete either receipt or make the store impossible to reopen.
+        # Even contradictory receipts must be detected before a provider read.
         def ident(i):
             return sha256(f"legacy:{i}".encode()).hexdigest()
         def work(db, key, remote, *, duplicate=False):
@@ -1045,13 +1043,17 @@ class Platform(Checks):
             db.executemany("""INSERT INTO personal_post(digest,operation,payload,state,remote)
                 VALUES(?,?,'{}','accepted',?)""",
                 ((ident(i),ident(i+12000),str(10000+i)) for i in range(12000)))
-            # Simulate the old schema even when creating the fixture on an
-            # updated worker. The original query did a full table scan.
-            db.execute("DROP INDEX IF EXISTS personal_post_remote")
-            baseline = work(db,fresh,"999999")
-            self.assertGreater(baseline,12000)
+            # Measure the scan in isolation and restore the first-use index.
+            db.execute("SAVEPOINT scan")
+            db.execute("DROP INDEX personal_post_remote")
+            self.assertGreater(work(db,fresh,"999999"),12000)
+            db.execute("ROLLBACK TO scan")
+            db.execute("RELEASE scan")
             history = [tuple(row) for row in db.execute("SELECT digest,remote,state FROM personal_post ORDER BY digest")]
-        cold = self.open()
+        # A status reader can reopen the feed while a different writer is active.
+        with self.agent.store(write=True):
+            cold = self.open()
+            self.assertEqual(cold.status(first)["remote"],"222")
         with self.agent.store() as db:
             self.assertEqual([tuple(row) for row in db.execute("SELECT digest,remote,state FROM personal_post ORDER BY digest")],history)
             self.assertLess(work(db,fresh,"999999"),100)

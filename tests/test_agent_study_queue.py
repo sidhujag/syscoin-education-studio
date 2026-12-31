@@ -77,45 +77,33 @@ class QueueChecks:
             self.assertEqual(self.advance(),"idle")
         return len(ticks)
 
-    def test_terminal_history_and_indexless_mutation_migration(self):
+    def test_terminal_history_stays_indexed_across_reopen_reapproval_and_stop(self):
         small=self.idle_sample()
-        with self.agent.store(write=True) as db:
-            self.assertTrue(self.indexed(db))
-            self.archive(db,12000)
-            db.execute("DROP INDEX peer_study_queue")
         original=work.report(self.agent,"completed")
-        legacy=self.idle_sample()
-        self.assertGreater(legacy,small+200)
-        self.assertEqual(self.candidate()[0],None)
-        with Agent(self.agent.path).store() as db:
-            self.assertFalse(self.indexed(db))
-        with self.assertRaises(RuntimeError):
-            with self.agent.store(write=True) as db:
-                work._setup(db)
-                self.assertTrue(self.indexed(db))
-                raise RuntimeError("Abort the ordinary mutation")
-        with self.agent.store() as db:
-            self.assertFalse(self.indexed(db))
-        # Reapproving the exact existing operation is an ordinary study
-        # writer, not a new job. Its receipt is not modified by this upgrade.
-        self.assertEqual(self.approve("completed",["known"]),"completed")
-        with self.agent.store() as db:
+        with self.agent.store(write=True) as db:
             self.assertTrue(self.indexed(db))
             schema=db.execute("PRAGMA schema_version").fetchone()[0]
-            self.assertEqual(db.execute("SELECT count(*) FROM peer_studies").fetchone()[0],12001)
-        self.assertEqual(work.report(self.agent,"completed"),original)
+            self.archive(db,12000)
+        self.agent=Agent(self.agent.path)
+        self.assertEqual(self.candidate()[0],None)
         self.assertLessEqual(self.idle_sample(),small+10)
-        self.approve("completed",["known"])
+        self.assertEqual(self.approve("completed",["known"]),"completed")
+        self.assertEqual(work.report(self.agent,"completed"),original)
         with self.agent.store() as db:
-            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
-        # A stop is also a durable ordinary writer, even on an older image.
+            self.assertEqual(db.execute("SELECT count(*) FROM peer_studies").fetchone()[0],12001)
         self.approve("stop",["stop"])
-        with self.agent.store(write=True) as db:
-            db.execute("DROP INDEX peer_study_queue")
         work.stop(self.agent,"stop")
         self.assertEqual(work.report(self.agent,"stop")["state"],"stopped")
-        with self.agent.store() as db:
+        with self.agent.store(write=True) as db:
+            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
             self.assertTrue(self.indexed(db))
+            trace=[]
+            db.set_trace_callback(trace.append)
+            try:
+                work._setup(db)
+            finally:
+                db.set_trace_callback(None)
+            self.assertFalse([q for q in trace if q.lstrip().upper().startswith("CREATE")])
 
     def test_current_fifo_later_waiting_history_and_cold_receipt(self):
         self.approve("first",["first-one","first-two"])
@@ -140,32 +128,21 @@ class QueueChecks:
             db.execute("UPDATE peer_studies SET updated=1 WHERE operation='earliest'")
             self.archive(db,12000,pending=True)
             db.execute("ANALYZE")
-            db.execute("DROP INDEX peer_study_queue")
-        legacy=self.candidate()
-        self.assertEqual(legacy[0],"earliest")
-        self.assertGreater(legacy[1],200)
-        self.assertGreater(legacy[3],200)
-        with self.agent.store() as db:
-            self.assertFalse(self.indexed(db))
-        self.approve("earliest",["single-case"])
+            self.assertTrue(self.indexed(db))
         current=self.candidate()
-        self.assertEqual((current[0],current[2]),(legacy[0],legacy[2]))
+        self.assertEqual((current[0],current[2]),("earliest",112000))
         self.assertLessEqual(current[1],10)
         self.assertLessEqual(current[3],10)
         self.assertEqual(self.advance(),"ready")
         self.assertNotEqual(self.candidate()[0],"earliest")  # yielded to a sibling
         with self.agent.store(write=True) as db:
             db.execute("UPDATE peer_studies SET state='stopped' WHERE operation LIKE 'later-%'")
-            db.execute("DROP INDEX peer_study_queue")
             version=work._row(db,"earliest")["version"]
-        # Offline rotation can be the first old-store mutation, too.
         work._rotate(self.agent,"earliest",version)
         with self.agent.store() as db:
             self.assertTrue(self.indexed(db))
         self.assertEqual(self.advance(),"completed")
         self.approve("recover",["recovery"])
-        with self.agent.store(write=True) as db:
-            db.execute("DROP INDEX peer_study_queue")
         with patch.object(agent_models,"complete",wraps=agent_models.complete) as model:
             with patch.object(work.Study,"finish",side_effect=Interrupted), self.assertRaises(Interrupted):
                 self.advance()

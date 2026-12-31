@@ -29,8 +29,9 @@ class PendingMailboxIndex(TestCase):
     def seed(self, db, n, pending, *, analyzed=False, reverse=False):
         if reverse:
             # Planner pressure only; fresh installations create recent first.
+            sql=db.execute("SELECT sql FROM sqlite_master WHERE name='personal_mail_observations_recent'").fetchone()[0]
             db.execute("DROP INDEX personal_mail_observations_recent")
-            mail._observation_index(db)
+            db.execute(sql)
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='sqlite_stat1'").fetchone() and not analyzed:
             self.assertIsNone(db.execute("SELECT 1 FROM sqlite_stat1 WHERE tbl='personal_mail_observations'").fetchone())
         p=mail._policy(db)
@@ -134,15 +135,15 @@ class PendingMailboxIndex(TestCase):
             self.assertEqual([r["id"] for r in mail._observations(db,self.agent,all_rows=True,recent=24)],
                              [6004,*retained[:-1]])
         with self.agent.store(write=True) as db:
-            # The periodic writer helper must not repeat DDL once installed.
+            # Reconfiguration must not repeat any schema writes.
             trace=[]
             db.set_trace_callback(trace.append)
             try:
-                mail._observation_index(db)
-                mail._observation_index(db)
+                mail._install(db)
+                mail._install(db)
             finally:
                 db.set_trace_callback(None)
-            self.assertFalse([q for q in trace if q.lstrip().upper().startswith("CREATE INDEX")])
+            self.assertFalse([q for q in trace if q.lstrip().upper().startswith("CREATE")])
 
     def test_fresh_sparse_pending(self):
         self.check_sparse()

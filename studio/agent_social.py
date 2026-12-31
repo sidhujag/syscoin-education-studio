@@ -159,21 +159,28 @@ def _secret(agent, profile, purpose, *, value=None, use=None, forget=False, auth
     _require(_broker().put_secret(agent, label, provider, value, authorize=authorize) == label, "Missing encrypted receipt.")
 
 
+def _install(db):
+    if store.has_table(db, "personal_post"):
+        return
+    db.execute("CREATE TABLE personal_profile(id INTEGER PRIMARY KEY CHECK(id=1),data TEXT)")
+    db.execute("""CREATE TABLE personal_post(
+        digest TEXT PRIMARY KEY, operation TEXT UNIQUE, payload TEXT, state TEXT,
+        started INTEGER, media TEXT DEFAULT '', polls INTEGER DEFAULT 0, attempted INTEGER,
+        remote TEXT, observed INTEGER, counters TEXT, closure TEXT)""")
+    db.execute("""CREATE INDEX personal_post_remote
+        ON personal_post(remote) WHERE remote IS NOT NULL""")
+
+
 class Personal:
     def __init__(self, agent, *, clock=time.time):
         self.agent = agent
         self.now = lambda: int(clock())
+        with agent.store() as db:
+            if store.has_table(db, "personal_post"):
+                return
+        # Another opener can finish setup before we acquire the writer.
         with agent.store(write=True) as db:
-            db.execute("CREATE TABLE IF NOT EXISTS personal_profile(id INTEGER PRIMARY KEY CHECK(id=1),data TEXT)")
-            db.execute("""CREATE TABLE IF NOT EXISTS personal_post(
-                digest TEXT PRIMARY KEY, operation TEXT UNIQUE, payload TEXT, state TEXT,
-                started INTEGER, media TEXT DEFAULT '', polls INTEGER DEFAULT 0, attempted INTEGER,
-                remote TEXT, observed INTEGER, counters TEXT, closure TEXT)""")
-            # Existing stores can already contain contradictory native IDs.
-            # Keep those receipts for quarantine; index the exact lookup
-            # without imposing a uniqueness migration or scanning history.
-            db.execute("""CREATE INDEX IF NOT EXISTS personal_post_remote
-                ON personal_post(remote) WHERE remote IS NOT NULL""")
+            _install(db)
 
     def _register(self, handle, confirmed, *, login=False, **fields):
         _require(confirmed is True, "Confirm your own dedicated account, provider rules and included fees.")

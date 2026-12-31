@@ -1,4 +1,4 @@
-import { $, node, button, ownedReader, watchReaderScroll, elementPlacement, localTimestamp as date, statusText, identitySuffixes, line, trimUnicodeWhitespace } from "./ui.js";
+import { $, node, button, ownedReader, watchReaderScroll, elementPlacement, localTimestamp as date, statusText, identitySuffixes, line, trimUnicodeWhitespace, validateEmailLength } from "./ui.js";
 
 // Each existing measure has its own sample unit. Withdrawals are people
 // even on question-level measures, not omitted or withdrawn questions.
@@ -20,11 +20,12 @@ function field(form,title,name,limit=0,choices=null,required=true){
   const input=node(choices?"select":limit>100&&name!=="email"?"textarea":"input");
   if(choices)for(const [key,value] of Object.entries(choices))input.add(new Option(value,key));
   input.required=required;input.name=name;
-  if(name==="email"){input.type="email";input.maxLength=limit;}
-  else if(!choices){
-    // Store.clean validates raw controls, then counts trimmed Unicode codepoints.
+  if(name==="email")input.type="email";
+  if(!choices){
     // Keep the full draft intact so a user can correct it before submitting.
+    // Store.clean validates other raw controls and trimmed Unicode codepoints.
     const check=()=>{
+      if(name==="email")return validateEmailLength(input);
       const raw=input.value,trimmed=trimUnicodeWhitespace(raw);
       input.setCustomValidity(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(raw)?"Use plain text.":
         [...trimmed].length>limit?"Use up to "+limit+" characters.":
@@ -439,12 +440,15 @@ export function communityPanel(api){
     const box=node("article","initiative");
     const send=(action,values={})=>update({...values,action,member:m.id,revision:m.revision});
     box.append(node("strong","",(m.credit?m.credit+" · ":"")+"Contributor #"+m.id+" · "+labels[m.state]));
+    const distinguishReplies=!owner&&m.posts.filter(post=>post.state==="replied").length>1;
     if(!owner){
       const old=forms.get("post-"+m.id);
       const draft=m.state==="active"&&old?.closest("[data-project]")?.dataset.project===String(p.id)&&draftFields(old);
       participation(box,p,m,send,now,draft);
     }
     const distinguishProposals=m.posts.filter(post=>post.kind==="proposal").length>1;
+    const genericOwnerReplies=owner?m.posts.filter(post=>["pending","reopened"].includes(post.state)&&
+      (post.kind==="question"||!distinguishProposals)).length:0;
     for(const post of m.posts){
       const part=node("div","initiative");
       const marked=post.kind==="proposal"&&distinguishProposals;
@@ -461,15 +465,17 @@ export function communityPanel(api){
         });
         f.dataset.key="reply-"+post.id+"-"+post.state;
         const reply=field(f,"Reply visible to this contributor","body",1200);
-        if(marked){
+        if(marked||post.kind==="question"&&genericOwnerReplies>1){
           reply.setAttribute("aria-label","Reply visible to this contributor · "+name);
           go.setAttribute("aria-label","Share reply · "+name);
         }
         f.append(memberAction(go,p,m,"answer",post));part.append(f);
       }else if(!owner&&post.state==="replied"){
         const buttons=node("div","buttons");
-        buttons.append(memberAction(button("That resolved it",()=>send("resolve",{post:post.id})),p,m,"resolve",post),
-          memberAction(button("I still need help",()=>send("reopen",{post:post.id})),p,m,"reopen",post));
+        const actions=[memberAction(button("That resolved it",()=>send("resolve",{post:post.id})),p,m,"resolve",post),
+          memberAction(button("I still need help",()=>send("reopen",{post:post.id})),p,m,"reopen",post)];
+        if(distinguishReplies)for(const action of actions)action.ariaLabel=action.textContent+" · "+name;
+        buttons.append(...actions);
         part.append(buttons);
       }
       box.append(part);

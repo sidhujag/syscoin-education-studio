@@ -166,8 +166,10 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
   function render(...children){
     if(page&&!page.item&&!page.message){
       if(searchBar.parentElement!==root)root.prepend(searchBar);
-      for(const child of [...root.children])if(child!==searchBar)child.remove();
-      root.append(...children);
+      if(children.length!==1||root.childNodes.length!==2||root.lastElementChild!==children[0]){
+        for(const child of [...root.children])if(child!==searchBar)child.remove();
+        root.append(...children);
+      }
     }else if(children.length!==1||root.childNodes.length!==1||root.firstChild!==children[0])
       root.replaceChildren(...children);
     if(team)showTaskList(!!page?.item&&!page.message&&!!root.querySelector(".task-context"));
@@ -253,24 +255,41 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     }
     return false;
   }
-  // Retain a native selection only across consecutive, uniquely identified,
-  // completely unchanged outputs in the same order. Leave all of its
-  // original nodes attached, rebuilding only the rest of the fresh page.
-  function selectedOutputPage(box){
+  // Retain native selections only across consecutive, exact current task
+  // passages or outputs that remain completely unchanged in the same order.
+  // Keep the selected nodes attached while rebuilding the fresh surrounding page.
+  function selectedReadingPage(box){
     const old=root.childNodes.length===1&&root.firstElementChild;
     if(!old||!old.matches(".task-page"))return box;
-    const selected=selectedChildRange(old,row=>outputKeys.has(row));
+    const keyFor=row=>outputKeys.get(row)??row.dataset.taskPassage;
+    const selected=selectedChildRange(old,row=>keyFor(row)!==undefined);
     if(!selected.length)return box;
     const prior=[...old.children],children=[...box.children];
-    const at=children.findIndex(row=>outputKeys.get(row)===outputKeys.get(selected[0]));
+    const at=children.findIndex(row=>keyFor(row)===keyFor(selected[0]));
     if(at<0||!selected.every((row,i)=>{
-      const key=outputKeys.get(row),same=el=>outputKeys.get(el)===key,fresh=children[at+i];
+      const key=keyFor(row),same=el=>keyFor(el)===key,fresh=children[at+i];
       return prior.filter(same).length===1&&children.filter(same).length===1&&
         fresh&&same(fresh)&&row.isEqualNode(fresh);
     }))return box;
     for(const row of prior)if(!selected.includes(row))row.remove();
     selected[0].before(...children.slice(0,at));
     selected.at(-1).after(...children.slice(at+selected.length));
+    return old;
+  }
+  // Keep only an unchanged focused read action in the same list. Reparenting
+  // its button (even into the same grid) cancels a native held Space press.
+  function retainedTaskPage(box,grid,focus){
+    const oldGrid=focus?.parentElement,old=oldGrid?.parentElement;
+    if(!focus?.matches(".task-card:enabled")||!oldGrid.matches(".task-cards")||
+       !old?.matches(".task-page")||old.parentElement!==root||root.childNodes.length!==2||root.lastElementChild!==old)return;
+    const prior=[...oldGrid.children],fresh=[...grid.children],same=row=>row.dataset.key===focus.dataset.key;
+    const i=fresh.findIndex(same);
+    if(prior.filter(same).length!==1||fresh.filter(same).length!==1||!fresh[i].isEqualNode(focus))return;
+    for(const row of prior)if(row!==focus)row.remove();
+    focus.before(...fresh.slice(0,i));focus.after(...fresh.slice(i+1));
+    const children=[...box.children],at=children.indexOf(grid);
+    for(const child of [...old.children])if(child!==oldGrid)child.remove();
+    oldGrid.before(...children.slice(0,at));oldGrid.after(...children.slice(at+1));
     return old;
   }
   function anchor(el,carryOutput=false){
@@ -775,9 +794,14 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     // Older case descriptions include the same next step after the criteria.
     const next=data.current?.next_action;
     if(card.key.startsWith("case:")&&next&&summary?.endsWith("\n"+next))summary=summary.slice(0,-next.length-1);
+    const passage=(role,value)=>{
+      const paragraph=node("p","task-copy",value);
+      paragraph.dataset.taskPassage=JSON.stringify([card.key,role]);
+      return paragraph;
+    };
     if(summary&&(team||workState(card)))box.append(node("strong","task-kicker","Task description"));
-    if(summary)box.append(node("p","task-copy",summary));
-    if(data.expected)box.append(node("strong","task-kicker","Expected result"),node("p","task-copy",data.expected));
+    if(summary)box.append(passage("description",summary));
+    if(data.expected)box.append(node("strong","task-kicker","Expected result"),passage("expected",data.expected));
     sectionHeading(box,"links",team?"Linked discussions":"Discussions");
     if(!links.items.length)box.append(node("p","task-caption",card.historical?"No visible messages linked.":"No linked messages to show. In a chat, open ••• on a message and choose Link to task."));
     // Age can converge and the three-line preview also clips the author.
@@ -1022,7 +1046,13 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       // focus from the failed view. Explicit navigation keeps its usual reveal.
       const restore=quiet||ownsFocus(focus),refocused=refocusedStatus(focus);
       const reveal=!active||!signature.startsWith("error:")||inView(focus);
-      if(quiet&&previous===page&&page.item&&!m&&!warning)box=selectedOutputPage(box);
+      if(quiet&&previous===page&&!warning){
+        if(page.item&&!m)box=selectedReadingPage(box);
+        else if(grid&&!selection&&!linking){
+          const retained=retainedTaskPage(box,grid,focus);
+          if(retained){box=retained;grid=null;active.followId=false;}
+        }
+      }
       render(...(warning?[node("p","task-warning",warning)]:[]),box);
       if(!m&&!page.item)resultNotice=data.items.length?count(data.items.length,"matching task")+" on this page.":
         "No tasks matched this search.";

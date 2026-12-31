@@ -1492,7 +1492,11 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-refresh{margin-left:auto;outline-offset:-2px}
 .task-back,.task-open{color:var(--mint);outline-offset:-2px}
 .task-search{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
-.task-search input{flex:1 1 max(10rem,6.5em);min-width:0;width:auto}
+/* Yield the insets to enlarged text before clipping an empty field. */
+.task-search input{flex:1 1 max(10rem,6.5em);min-width:0;width:auto;padding-inline:clamp(6px,calc(50% - 3em),15px)}
+/* Empty search fields do not need native clear-button space. Keep the
+   ordinary native clear control once the reader types. */
+.task-search input:placeholder-shown::-webkit-search-cancel-button{display:none}
 .task-search input::placeholder{color:var(--muted);opacity:1}
 .task-search :is(input,button){min-height:44px}
 .task-filter{margin:2px 0 14px}

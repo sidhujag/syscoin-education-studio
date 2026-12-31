@@ -1776,7 +1776,10 @@ function drawSettings(next){
 
 let thread=null, audience=null, briefing=null, maxWork=6, maxChats=6, chatKind="";
 let chatPage=1,filterRemote=false,revealChats=false;
-let projectPage=1,revealProjects=false;
+let projectPage=1,revealProjects=false,projectRevealFocus;
+function clearProjectRevealFocus(){
+  projectRevealFocus?.abort();projectRevealFocus=null;
+}
 $("team-threads").onclick=openHistory;
 // Display-only consumers can use the readable label directly. Contact and
 // mention bindings still compare the original member name.
@@ -1841,7 +1844,7 @@ function resetThread(){
 function clearBriefing(){
   resetThread();briefing=null;returningWork=undefined;
   maxWork=maxChats=6;chatPage=1;filterRemote=revealChats=false;
-  projectPage=1;revealProjects=false;
+  projectPage=1;revealProjects=false;clearProjectRevealFocus();
   decisionWait(null);
   $("initiatives").replaceChildren();$("conversations").replaceChildren();
   $("description").textContent=$("person").textContent="";
@@ -2830,7 +2833,10 @@ function drawBriefing(next){
     pagerHandoff?.();
     if(revealProjects){
       revealProjects=false;
-      $("initiatives-title").scrollIntoView({block:"start"});
+      const title=$("initiatives-title"),owner=projectRevealFocus;
+      const reveal=!owner||!owner.signal.aborted&&document.activeElement===title&&!owner.reader?.snapshot();
+      clearProjectRevealFocus();
+      if(reveal)title.scrollIntoView({block:"start"});
     }
   }
   if(!historyOpen())return;
@@ -2952,23 +2958,38 @@ for(const b of $("chat-filter").children)b.onclick=()=>{
   }
   const next=briefing;briefing=null;drawBriefing(next);
 };
-function changeProjectPage(next,passive=false){
-  const pagerHandoff=passive?captureWorkPager():null;
+function changeProjectPage(next,passive=false,keyboard=false){
+  // Explicit keyboard paging hides its own focused control too. Use the
+  // same exact reader handoff as a passive page retirement.
+  const pagerHandoff=passive||keyboard?captureWorkPager():null;
   projectPage=next;maxWork=6;version++;
   // A passive empty-page fallback is not a new page-navigation gesture.
   // Keep an earlier explicit request, but never give the refresh ownership.
-  if(!passive)revealProjects=true;
+  if(!passive){clearProjectRevealFocus();revealProjects=true;}
   briefing=null;
   $("initiatives").replaceChildren(showProgress(node("p","empty"),"Loading…","Still loading work items…"));
   $("project-back").hidden=$("show-more").hidden=true;
   pagerHandoff?.();
+  if(!passive&&keyboard&&pagerHandoff){
+    // Only the same keyboard visit to the neutral title can reveal the
+    // eventual page. Leaving it cancels this reveal, even after refocus.
+    const owner=projectRevealFocus=new AbortController(),title=$("initiatives-title");
+    if(document.activeElement!==title)owner.abort();
+    else{
+      owner.reader=watchReaderScroll({events:document,scrollEvents:window,
+        focused:()=>projectRevealFocus===owner&&!owner.signal.aborted&&document.activeElement===title?title:null,
+        position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+      owner.signal.addEventListener("abort",()=>owner.reader.close(),{once:true});
+      title.addEventListener("blur",()=>owner.abort(),{once:true,signal:owner.signal});
+    }
+  }
   refresh();
 }
-$("project-back").onclick=()=>changeProjectPage(Math.max(1,projectPage-1));
-$("show-more").onclick=()=>{
+$("project-back").onclick=e=>changeProjectPage(Math.max(1,projectPage-1),false,e.isTrusted&&e.detail===0);
+$("show-more").onclick=e=>{
   if(!briefing)return;
   const count=projectPage===1?briefing.items.length:briefing.items.filter(i=>i.category==="Project").length;
-  if(maxWork>=count&&briefing.more_projects){changeProjectPage(projectPage+1);return;}
+  if(maxWork>=count&&briefing.more_projects){changeProjectPage(projectPage+1,false,e.isTrusted&&e.detail===0);return;}
   const previous=maxWork,focused=document.activeElement===$("show-more");
   maxWork+=10;const next=briefing;briefing=null;drawBriefing(next);
   if(focused){

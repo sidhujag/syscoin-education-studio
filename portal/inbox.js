@@ -295,11 +295,19 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const decisionMarks=identitySuffixes(decisionRows,row=>decisionLabel(row.title),row=>"Decision #"+row.thread.slice(9),{
       labels:(row,mark)=>[memberDisplayName(name(row.sender))+" "+line(decisionLabel(row.title),mark)]
     });
+    // Former members do not participate in the live roster's name marks.
+    // Give otherwise identical direct conversation heads the existing
+    // exact message reference, regardless of the changing unread count.
+    const directRows=current.filter(row=>row.kind==="dm").map(row=>({id:row.thread,message:row.id,sender:row.sender}));
+    const directMarks=identitySuffixes(directRows,row=>memberDisplayName(name(row.sender)),row=>"Message #"+row.message,{
+      labels:(row,mark)=>[memberDisplayName(name(row.sender))+" "+line("Direct message",mark)]
+    });
     const rows=[...decisions,...current.filter(row=>row.kind!=="decision")].map((row,i)=>{
       const group=row.thread.startsWith("group:")?channelTitle(row.title,row.thread.slice(6),"",groups.get(row.thread.slice(6))):
         row.title||"channel #"+row.thread.slice(6);
       const decision=row.kind==="decision"?line(decisionLabel(row.title),decisionMarks.get(row.thread)):null;
-      const sender=name(row.sender),fields=[row.thread,row.id,row.sender,sender,row.kind,row.title,decision||group];
+      const directMark=directMarks.get(row.thread);
+      const sender=name(row.sender),fields=[row.thread,row.id,row.sender,sender,row.kind,row.title,decision||group,directMark];
       const action=JSON.stringify(fields),mark=JSON.stringify([...fields,row.count]);
       // An older read receipt changes the displayed count, not this exact
       // head's native action. Reading anchors still require the complete
@@ -319,9 +327,10 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       // may continue a keyboard visit only for the same exact question.
       if(row.kind==="decision")button.dataset.decisionIdentity=JSON.stringify([row.id,row.sender]);
       readingMarks.set(button,{action,reading:mark});
-      copy.append(setMemberName(node("strong"),sender),node("small","",
-        row.kind==="decision"?decision:
-          row.kind==="dm"?"Direct message":(row.kind==="mention"?"Mentioned you in ":"Replied in ")+group));
+      const subtitle=node("small","",row.kind==="decision"?decision:
+        row.kind==="dm"?"Direct message":(row.kind==="mention"?"Mentioned you in ":"Replied in ")+group);
+      if(directMark){const exact=node("bdi","",directMark);exact.dir="ltr";subtitle.append(" · ",exact);}
+      copy.append(setMemberName(node("strong"),sender),subtitle);
       button.append(copy);
       if(row.kind!=="decision")button.append(node("small","count",row.count));
       button.onclick=()=>jump(row);

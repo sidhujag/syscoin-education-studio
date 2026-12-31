@@ -60393,3 +60393,71 @@ for(const width of [320,1180])for(const mode of ["root","excerpt"])test("Owner C
  assert.deepEqual(posts,[]);
  assert.ok(observations.every(rows=>rows.every(x=>x.name.includes(x.caption[1]+" "+x.caption[2]+" · Message #"+x.root))&&rows[0].name!==rows[1].name),JSON.stringify(observations));
 });
+
+for(const width of [320,1180])for(const mode of ["selection","pointer"])test("Team Work · repeated identical Retry notice preserves "+mode+" at "+width,async t=>{
+ const {p,ready,board,handlers,reads,posts}=await boardDesk(t,width,{wheel:true});
+ await ready();
+ const original=handlers["team-board"],warning=board.locator("#board-status p"),retry=board.locator(".board-retry");
+ const failed=()=>({status:503,error:"Fictional outage"});
+ handlers["team-board"]=failed;await p.clock.fastForward(5200);
+ await board.getByText(/Work may be out of date/).waitFor();await retry.waitFor();await p.waitForSelector("#team-board:not([aria-busy])");
+ const count=()=>reads.filter(op=>op==="team-board").length;
+ const status=board.locator("#board-status"),before=await status.evaluate(e=>{
+  window.priorWarning=e.querySelector("p");window.priorRetry=e.querySelector("button");window.priorWarningNode=priorWarning.firstChild;
+  window.noticeMutations=[];const observer=new MutationObserver(entries=>noticeMutations.push(...entries.map(m=>m.type)));observer.observe(e,{childList:true,subtree:true,characterData:true});
+  return priorWarning.textContent;
+ });
+ let pointer;
+ if(mode==="selection")await warning.evaluate(e=>{
+  e.scrollIntoView({block:"center",behavior:"instant"});const n=e.firstChild;getSelection().setBaseAndExtent(n,n.length,n,0);
+ });
+ else{
+  await retry.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+  pointer=await retry.evaluate(e=>{const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return{x,y,hit:e.contains(document.elementFromPoint(x,y))};});
+  assert.ok(pointer.hit);await p.mouse.move(pointer.x,pointer.y);await p.mouse.down();
+ }
+ const read=Promise.withResolvers();handlers["team-board"]=()=>{read.resolve();return failed();};
+ const n=count();await p.clock.fastForward(5200);await read.promise;await p.waitForSelector("#team-board:not([aria-busy])");
+ assert.equal(count(),n+1);
+ const after=await status.evaluate((e,pointer)=>{
+  const note=e.querySelector("p"),button=e.querySelector("button"),n=note.firstChild,s=getSelection();
+  return {text:note.textContent,sameNote:note===priorWarning,sameNode:n===priorWarningNode,sameRetry:button===priorRetry,
+   copied:s.toString(),backward:s.anchorNode===n&&s.anchorOffset===n.length&&s.focusNode===n&&s.focusOffset===0,
+   hit:pointer?button.contains(document.elementFromPoint(pointer.x,pointer.y)):null,mutations:[...noticeMutations]};
+ },pointer);
+ console.log("TEAM_RETRY_IDENTICAL",JSON.stringify({width,mode,before,after}));
+ assert.equal(after.text,before);
+ handlers["team-board"]=original;
+ if(mode==="pointer"){
+  assert.ok(after.hit,JSON.stringify(after));
+  const requested=p.waitForRequest(req=>new URL(req.url()).searchParams.get("op")==="team-board",{timeout:1800}).then(()=>true,()=>false);
+  await p.mouse.up();
+  const activated=await requested;
+  console.log("TEAM_RETRY_HELD_POINTER",JSON.stringify({width,activated,same:after.sameRetry}));
+  assert.ok(activated,"A real pointer press spanning an identical passive failed read must still activate Retry.");
+ }else{
+  assert.ok(after.sameNote&&after.sameNode&&after.sameRetry&&after.backward,JSON.stringify(after));assert.equal(after.copied,before);assert.deepEqual(after.mutations,[]);
+  await retry.press("Enter");
+ }
+ await retry.waitFor({state:"detached"});assert.ok(await status.isHidden());await board.locator(".team-card").first().waitFor();
+ assert.equal(count(),n+2);
+ assert.ok(posts.every(post=>post.op==="apps"&&post.body?.action==="catalog"));
+});
+
+for(const width of [320,1180])test("Team Work · identical warning retires a rejected exact Retry cursor "+width,async t=>{
+ const {p,next,retry,press,requests,failures,handlers,visible,settle}=await turningBoard(t,width);
+ failures.push(503);await press(next);await retry.waitFor();assert.deepEqual(requests,["peer:3"]);
+ const old=await retry.elementHandle(),caption=await p.locator("#board-status p").textContent();
+ const original=handlers["team-board"],second=Promise.withResolvers();let calls=0;
+ handlers["team-board"]=(...args)=>{const result=original(...args);if(++calls===2)second.resolve();return result;};
+ // The current page is rejected, and the fresh overview also fails with
+ // the same warning. The next Retry must be a new exact overview action.
+ failures.push(409,503);await p.clock.fastForward(5200);await second.promise;await settle();
+ assert.equal(await p.locator("#board-status p").textContent(),caption);
+ assert.deepEqual(requests,["peer:3","peer:3",null]);
+ const retained=await old.evaluate(e=>e.isConnected);
+ console.log("TEAM_RETRY_REJECTED_CURSOR",JSON.stringify({width,retained,requests}));
+ assert.equal(retained,false,"The old exact page Retry may not survive a retired cursor.");
+ await press(retry);await retry.waitFor({state:"detached"});
+ assert.deepEqual(requests,["peer:3","peer:3",null,null]);assert.equal((await visible()).length,3);
+});

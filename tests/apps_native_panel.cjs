@@ -1621,6 +1621,7 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["clipped",
 
 for(const [width,height,nextWidth,nextHeight,mode="stationary",offset=0] of [[1180,340,1180,500],
  [1180,340,1180,500,"stationary",32],[1152,352,1152,520,"stationary",44],
+ [1096,361,640,318,"stationary",29],
  ...["raw before","wheel after","newer focus"].map(mode=>[1180,340,1180,500,mode,32]),
  ...[320,1180].flatMap(width=>["stationary","resize return","wheel before","wheel after","boundary after","raw before","raw after","raw after return","wheel after return","newer focus"].map(mode=>[width,340,568,300,mode]))])
 test("Pass28 Updates keyboard rotation "+mode+(offset?" from above the end":"")+" at "+width+"x"+height+"→"+nextWidth+"x"+nextHeight,async t=>{

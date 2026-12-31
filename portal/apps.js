@@ -1993,10 +1993,9 @@ export function createApps(host){
             target.focus({preventScroll:true});
             if(park.reveal){
               target.scrollIntoView({block:"nearest",behavior:"instant"});
-              const r=target.getBoundingClientRect(),b=body.getBoundingClientRect(),top=b.top+body.clientTop;
-              const bottom=top+body.clientHeight;
-              const delta=r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
-              if(document.activeElement===target&&r.height<=body.clientHeight&&delta&&Math.abs(delta)<=1)body.scrollTop+=delta;
+              // Scroll padding may not fit beside a tall row. Leave the row
+              // itself readable in the pane, or show its start if oversized.
+              if(document.activeElement===target)revealInPane(target,body);
             }else if(body.scrollTop!==park.scroll)body.scrollTop=park.scroll;
           }
         }

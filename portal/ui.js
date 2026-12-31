@@ -249,7 +249,9 @@ export function rememberPosition(box,{requireAnchor=false}={}){
     const rect=row.getBoundingClientRect();
     if(rect.bottom<=visibleTop)continue;
     if(visibleBottom<=visibleTop||rect.top>=visibleBottom)break;
-    anchors.set(id,rect.top-bounds.top);
+    // Compare the two row positions on the same pixel grid. Rounding each
+    // incremental scroll instead can move the reader on every round trip.
+    anchors.set(id,Math.round(rect.top-bounds.top));
   }
   return ()=>{
     if(focus?.full&&focusedPostControl(box)===active){
@@ -263,7 +265,8 @@ export function rememberPosition(box,{requireAnchor=false}={}){
     }
     if(end){box.scrollTop=box.scrollHeight;return;}
     const live=Array.from(box.children).find(el=>anchors.has(el.dataset.message||el.dataset.threadRoot));
-    if(live)box.scrollTop+=live.getBoundingClientRect().top-box.getBoundingClientRect().top-anchors.get(live.dataset.message||live.dataset.threadRoot);
+    if(live)box.scrollTop+=Math.round(live.getBoundingClientRect().top-box.getBoundingClientRect().top)-
+      anchors.get(live.dataset.message||live.dataset.threadRoot);
     // A freshly authorized page may cover a different part of history.
     // Let its caller offer paging instead of landing on an unrelated post.
     else if(requireAnchor&&anchors.size)return false;

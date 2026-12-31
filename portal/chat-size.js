@@ -2,7 +2,7 @@ import {$,node,elementPlacement,focusChatReader,watchReaderScroll} from "./ui.js
 
 // Keep both reading positions, including "at latest", across viewport and
 // pane reflows. Don't carry a saved position into a different conversation.
-function follow(box,{mediaOnly=false,navigation=false}={}){
+function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
   const id=row=>row.dataset.message||row.dataset.threadRoot;
   const atEnd=()=>box.scrollHeight-box.clientHeight-box.scrollTop<40;
   let width,height,top,end,anchor,offset,keepFocus,article,articleHeight,tabbed;
@@ -121,7 +121,8 @@ function follow(box,{mediaOnly=false,navigation=false}={}){
     if(article)resize.unobserve(article);
     article=articleHeight=tabbed=undefined;
   });
-  const resize=new ResizeObserver(()=>{
+  const resize=new ResizeObserver(entries=>{
+    fitQuotes?.(entries,resize);
     if(!box.clientHeight||!changed())return;
     // The top-layer menu places its own command. Moving the log now can
     // hide its trigger, closing the menu while the reader is using it.
@@ -189,6 +190,7 @@ function follow(box,{mediaOnly=false,navigation=false}={}){
     save();
   });
   resize.observe(box);
+  return resize;
 }
 
 function compactTools(modal){
@@ -321,7 +323,7 @@ function compactTools(modal){
   for(const el of [more,more.closest(".chat-head"),tools,modal])size.observe(el);
 }
 
-export function sizeChat({resize}){
+export function sizeChat({resize,fitQuotes}){
   const modal=$("detail"),side=$("chat-side"),body=$("chat-body"),main=$("chat-main");
   compactTools(modal);
   // Status changes can push the focused composer past the dialog edge.
@@ -478,7 +480,8 @@ export function sizeChat({resize}){
   $("messages").addEventListener("mousedown",e=>{
     if(!e.button&&e.target.closest("button:focus-visible"))e.preventDefault();
   });
-  for(const log of [$("messages"),modal.querySelector(".discussion-list")])follow(log);
+  const readers=new Map();
+  for(const log of [$("messages"),modal.querySelector(".discussion-list")])readers.set(log,follow(log,{fitQuotes}));
   follow($("side-shared"),{mediaOnly:true});
   follow($("rail-scroll"),{navigation:true});
   let width;
@@ -545,5 +548,5 @@ export function sizeChat({resize}){
     if(retires(grip)&&!event.relatedTarget&&!grip.getClientRects().length)
       queueMicrotask(()=>{if(document.activeElement===document.body)retiredGrip(grip);});
   });
-  return {syncSize,restoreDock};
+  return {syncSize,restoreDock,readers};
 }

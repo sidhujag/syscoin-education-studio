@@ -81,8 +81,9 @@ async function choicePage(t){
     document.querySelector("main").append(setup,card);
     const data={owner_portrait:"p01",founder_pending:false,members:[{id:"fictional-agent",name:"Fictional reader",appearance_managed:true,portrait:null}]};
     const state=()=>data,owner=()=>true,member=id=>data.members.find(p=>p.id===id);
-    const {update,showChoice}=Function("$","node","avatarInitials","elementPlacement","portraitStyle","card","setup","select","thumb","edit","appearanceStatus","state","owner","member",
-      paint+who+choice+";return {update,showChoice};")($,node,avatarInitials,elementPlacement,portraitStyle,card,setup,select,thumb,edit,appearanceStatus,state,owner,member);
+    // No portrait picker is open in this detached Settings row.
+    const {update,showChoice}=Function("$","node","avatarInitials","elementPlacement","portraitStyle","card","setup","select","thumb","edit","appearanceStatus","state","owner","member","picker",
+      paint+who+choice+";return {update,showChoice};")($,node,avatarInitials,elementPlacement,portraitStyle,card,setup,select,thumb,edit,appearanceStatus,state,owner,member,{update(){}});
     update();select.value="fictional-agent";showChoice();
     window.appearance={row:appearanceStatus,select,edit,data,update};
     window.choiceSnapshot=()=>({selected:select.value,status:appearanceStatus.textContent,statusHidden:appearanceStatus.hidden,editHidden:edit.hidden,edit:edit.textContent,portrait:thumb.dataset.portrait||null});

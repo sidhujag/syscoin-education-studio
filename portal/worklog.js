@@ -1954,7 +1954,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
   const gallery=threadFiles({root:targets.shared,api,name,jump:id=>openChat({id,thread:identity})});
   const discussion=discussionPanel({pane:targets.discussion,api,name,recipientLabels,rememberAudience,thread,ready,busy,version,changed,posted,settled,renderPost,edits,focusMessage,apps,
     seen,validate,decorate:decoratePosts,removed:gallery.removed,current:()=>inside()&&panel==="discussion",show:()=>setPanel("discussion"),channelActionState,channelRestricted,acceptThreadStatus});
-  const {syncSize,restoreDock}=sizeChat({resize});
+  const {syncSize,restoreDock,readers}=sizeChat({resize,fitQuotes});
   // WebKit can focus the dialog between a press and its click. Start each
   // profile at the active pane and only switch when a pane takes focus.
   const body=$("chat-body"),main=$("chat-main");
@@ -2092,27 +2092,46 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     source.focus({preventScroll:true});
     setPanel("work",item,message,person,null,source);
   }
-  function distinguishQuotes(container){
-    const groups=new Map();
+  function distinguishQuotes(container,reader){
+    const groups=new Map(),authors=new Map();
     for(const quote of container.querySelectorAll("article[data-message] > .bubble > button.quote[data-quote]")){
       const id=Number(quote.dataset.quote),copy=quote.querySelector(":scope > .quoted"),
         author=copy?.querySelector(":scope > strong"),body=copy?.querySelector(":scope > span");
       if(!Number.isSafeInteger(id)||id<=0||!author||!body)continue;
-      const key=JSON.stringify([visibleName(author.textContent),visibleName(body.textContent)]);
-      let group=groups.get(key);if(!group)groups.set(key,group={ids:new Set(),copies:[]});
-      group.ids.add(id);group.copies.push({id,copy});
+      const name=visibleName(author.textContent),key=JSON.stringify([name,visibleName(body.textContent)]);
+      let sources=authors.get(name);if(!sources)authors.set(name,sources=new Set());
+      let group=groups.get(key);if(!group)groups.set(key,group={ids:new Set(),copies:[],sources});
+      sources.add(id);group.ids.add(id);group.copies.push({id,copy,body});
     }
-    // The same visible quote can refer to different original events. Show
-    // the existing exact reference only when the caption is ambiguous; a
-    // retained row keeps its marker if a sibling leaves the current page.
-    for(const {ids,copies} of groups.values())if(ids.size>1)for(const {id,copy} of copies){
+    // Only compare different sources under the same displayed name.
+    // Identical captions need references even without a visible reader.
+    for(const {ids,copies,sources} of groups.values())for(const {id,copy,body} of copies){
       if(copy.querySelector(":scope > .quote-source-identity"))continue;
-      const marker=node("small","quote-source-identity","Message #"+id);marker.dir="ltr";
-      copy.prepend(marker);
+      if(ids.size>1)markQuote(copy,id);
+      if(ids.size===1&&sources.size>1)reader?.observe(body);
+      else reader?.unobserve(body);
+    }
+  }
+  function markQuote(copy,id){
+    const marker=node("small","quote-source-identity","Message #"+id);marker.dir="ltr";
+    copy.prepend(marker);
+  }
+  // Measure in the reader's normal resize pass, before changing any labels.
+  // A retained row keeps its reference after widening or a sibling leaving.
+  function fitQuotes(entries,reader){
+    const clipped=[];
+    for(const {target} of entries)if(target.matches(".quoted > span")){
+      if(!target.isConnected)reader.unobserve(target);
+      else if(target.clientWidth&&target.scrollWidth>target.clientWidth)clipped.push(target);
+    }
+    for(const body of clipped){
+      reader.unobserve(body);
+      const copy=body.parentElement;
+      markQuote(copy,copy.parentElement.dataset.quote);
     }
   }
   function decoratePosts(container,items){
-    distinguishQuotes(container);
+    distinguishQuotes(container,readers.get(container));
     // Keep the existing article and its players while adding task references.
     const rows=new Map(items.map(m=>[String(m.id),m]));
     for(const article of container.querySelectorAll("article[data-message]")){

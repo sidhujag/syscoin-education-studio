@@ -1,4 +1,4 @@
-import {$, node, pathIcon, elementPlacement, ownedReader} from "./ui.js";
+import {$, node, pathIcon, elementPlacement, ownedReader, watchFocusedReader} from "./ui.js";
 import {portraitImage} from "./portraits.js";
 import {createPortrait} from "./presence.js";
 import {createStage} from "./stage.js";
@@ -129,11 +129,11 @@ export function meetVideoSettings(api,member){
     else if(fromRetry)reader=progressFocus(retry,loading);
     else loading();
     if(!submitted&&!reader)reveal();
-    const at=pane.scrollTop,focus=document.activeElement;
+    const visit=!reader&&(!submitted||fromRetry)?watchFocusedReader(document.activeElement,{port:pane,current}):null;
     // Reopening the same member during a save must not read ahead of it.
     const pending=writing.get(id);
     if(pending)await pending.catch(()=>{});
-    if(!current()){reader?.close();return;}
+    if(!current()){reader?.close();visit?.close();return;}
     try{
       const data=await api("voice",{action:"visuals",member:id});
       if(!current())return;
@@ -148,14 +148,14 @@ export function meetVideoSettings(api,member){
       readback=null;
       reader?.beforeApply();display(data,message);
       if(reader)reader.handoff(submitted&&!fromRetry?status:!camera.disabled?camera:!present.disabled?present:summary);
-      else if((!submitted||fromRetry)&&pane.scrollTop===at&&document.activeElement===focus)reveal();
+      else if(visit?.reveal())reveal();
     }catch{
       if(!current())return;
       // An explicit check again must retain the exact unresolved save comparison.
       readback=submitted||null;
       reader?.beforeApply();status.textContent=submitted?"Save unconfirmed. Check the settings.":"Couldn’t load settings.";
       retry.hidden=false;reader?.handoff(retry);
-    }finally{reader?.close();}
+    }finally{reader?.close();visit?.close();}
   }
   panel.ontoggle=()=>panel.open?read():close();
   retry.onclick=()=>read(readback,null,true);

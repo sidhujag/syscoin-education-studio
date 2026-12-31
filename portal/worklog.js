@@ -1423,7 +1423,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     }
   }
   function clearPage(){
-    page=reload=null;
+    page=reload=null;log.ariaLabel="Thread replies";
     for(const file of log.querySelectorAll(".chat-file"))file.release();
     log.replaceChildren();
   }
@@ -1525,6 +1525,8 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     // The divider compares page boundaries. Inline cards then bind to the
     // validated thread they are being drawn in, including on the first read.
     page=next;
+    const identity="Message #"+next.root.id;
+    log.ariaLabel="Thread replies · "+identity;
     apps()?.updateQuestion(next);
     const author=id=>Object.hasOwn(next.names||{},id)?next.names[id]:name(id);
     const shortTime=shortTimeFormatter();
@@ -1541,7 +1543,11 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       }
       const article=renderPost(item,next,log,files,false,shortTime);
       article.key=key;
-      if(item.id===root)article.classList.add("discussion-root");
+      if(item.id===root){
+        article.classList.add("discussion-root");
+        const marker=node("small","discussion-identity",identity);marker.dir="ltr";
+        article.querySelector(".message-byline").append(marker);
+      }
       return article;
     });
     displayFormat=format;

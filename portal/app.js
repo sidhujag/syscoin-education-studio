@@ -3920,6 +3920,7 @@ function drawMessages(list,auth=session){
     recent.replaceChildren();
     if(last){
       const heading=node("h3","","Latest report · "+elapsed(last.created_at)),body=node("p","",last.title);
+      body.dir="auto";
       if(reportKey)recentReportKeys.set(body,reportKey);
       recent.append(heading,body);
     }

@@ -312,6 +312,8 @@ export function elementPlacement(target){
       top=Math.max(top,box.top+parent.clientTop);
       bottom=Math.min(bottom,box.top+parent.clientTop+parent.clientHeight);
     }
+    // A modal's native top layer escapes its outer DOM ancestors' clips.
+    if(parent.matches(":modal"))break;
   }
   return {rect,clip:{left,right,top,bottom},
     visible:Math.max(left,rect.left)<Math.min(right,rect.right)&&Math.max(top,rect.top)<Math.min(bottom,rect.bottom),

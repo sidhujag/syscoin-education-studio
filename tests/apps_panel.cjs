@@ -320,6 +320,34 @@ test("Snapshot, update feed and shared history stay distinct from private change
   assert.equal((await calls(p,"vote")).length,0);
 });
 
+for(const mode of ["current","missing","newer focus"])
+test("Back to a shared snapshot restores only its current private opener · "+mode,async t=>{
+  const p=await mount(t);
+  await p.evaluate(()=>{
+    fx.shared=[{event:8,app:fx.app.id,revision:fx.app.revision,name:fx.app.name,provider:fx.app.provider,
+      author:"Alma",mode:"snapshot",summary:"Build passed",data:{checks:24},updated:1800000000,
+      destination:fx.ctx.destination,audience:"Release thread",stamp:"v0"}];
+    fx.panel.shared();
+  });
+  const open=byName(p,"Open app privately"),close=byName(p,"Close Apps");
+  await p.locator('.ap-row[data-return-key="8"]').press("Enter");
+  await open.press("Enter");await byName(p,"Run privately").waitFor();
+  await p.evaluate(()=>{
+    fx.hook=d=>d.action==="shared"?new Promise(resolve=>{fx.resume=items=>resolve({items});}):null;
+  });
+  await byName(p,"Back").press("Enter");await p.waitForFunction(()=>!!fx.resume);
+  if(mode==="newer focus")await close.focus();
+  await p.evaluate(missing=>fx.resume(missing?[]:fx.shared),mode==="missing");
+  if(mode==="missing"){
+    await p.getByText("This shared item is no longer available.",{exact:true}).waitFor();
+    assert.equal(await open.count(),0);
+  }else await open.waitFor();
+  const target=mode==="missing"?p.locator(".ap-heading"):mode==="newer focus"?close:open;
+  assert.ok(await target.evaluate(el=>el===document.activeElement));
+  assert.deepEqual((await calls(p,"shared")).filter(d=>d.events).map(d=>d.events),[[8],[8]]);
+  assert.deepEqual(await calls(p,"call"),[]);
+});
+
 test("Read-only fallback is text only, author and audience survive, no background action",async t=>{
   const p=await mount(t,320,568,{guest:true});
   await p.evaluate(()=>{
@@ -3558,4 +3586,55 @@ for(const [width,dir] of [[320,"rtl"],[1180,"ltr"]])test("Inline passive snapsho
  assert.deepEqual(await p.evaluate(()=>[fx.writes.size,fx.shared.length]),[0,2]);
  assert.ok(observed.every(r=>r.groupName==="Updates · "+source+" · Shared by Ari · Release · 6 members · Message #"+r.event&&r.ax.includes(r.groupName)&&r.description===source+" · Message #"+r.event&&r.geometry?.dir==="ltr"&&r.geometry.items.length>0&&r.geometry.items.every(Boolean)),JSON.stringify(observed));
  assert.notEqual(observed[0].rendered,observed[1].rendered);
+});
+
+for(const width of [320,1180])test("Private saved result visible provenance and exact passive return "+width,async t=>{
+ const p=await mount(t,width,640),ids=["11111111-1111-4111-8111-111111111111","22222222-2222-4222-8222-222211111111"];
+ await p.evaluate(keys=>{
+  for(const [i,key] of keys.entries())fx.records.set(key,{app:fx.app.id,revision:fx.app.revision,tool:fx.tool.name,version:fx.tool.version,request_id:key,state:"succeeded",summary:"Current reading",updated:1800000000,present:false,data:{observation:"Recorded reading "+i}});
+  fx.open();
+ },ids);
+ await click(p,"My results");const selected=p.locator('.ap-row[data-return-key="'+ids[1]+'"]');await selected.waitFor();await selected.press("Enter");
+ const detail=p.locator(".ap-scroll");await detail.getByText("Recorded reading 1",{exact:true}).waitFor();
+ const caption=detail.locator(".ap-private"),marker=detail.locator(".ap-receipt-key");await caption.scrollIntoViewIfNeeded();
+ const state=await caption.evaluate(e=>{const n=[...e.childNodes].find(n=>n.nodeType===Node.TEXT_NODE&&n.data.trim()),r=new Range(),glyph=[];for(const m of n.data.matchAll(/\S/gu)){r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);const q=r.getBoundingClientRect();glyph.push(q.width>0&&q.height>0&&e.contains(document.elementFromPoint(q.x+q.width/2,q.y+q.height/2)));}return {text:e.innerText,glyphs:glyph.every(Boolean),count:glyph.length};});
+ const visible=await detail.innerText(),ax=await caption.ariaSnapshot(),identity=await marker.textContent();
+ console.log("PRIVATE_SAVED_RESULT_PROVENANCE",JSON.stringify({width,state,ax,identity,visible}));
+ assert.equal(identity,"Receipt #"+ids[1]);assert.match(visible,/Workshop/);assert.match(visible,/Recorded reading 1/);assert.doesNotMatch(visible,/Recorded reading 0/);
+ assert.ok(state.glyphs&&state.count>0);assert.ok(ax.includes(state.text));
+ await byName(p,"Back").press("Enter");await selected.waitFor();assert.ok(await selected.evaluate(e=>e===document.activeElement));
+ assert.deepEqual((await calls(p,"receipt")).map(d=>d.request_id),[ids[1]]);assert.deepEqual(await calls(p,"call"),[]);
+ assert.equal(state.text,"Saved result · Only you in Studio");
+});
+
+for(const [width,height,scale,dir] of [[320,420,2,"rtl"],[568,240,2,"ltr"]])
+test("Pass171 saved results local keyboard reopen lost read retry Back and Close "+width,async t=>{
+ const p=await mount(t,width,height),ids=["11111111-1111-4111-8111-111111111111","22222222-2222-4222-8222-222211111111"];
+ await p.evaluate(({ids,dir,scale})=>{
+   document.documentElement.dir=dir;
+   for(const [i,key] of ids.entries())fx.records.set(key,{app:fx.app.id,revision:fx.app.revision,tool:fx.tool.name,
+    version:fx.tool.version,request_id:key,state:"succeeded",summary:"Saved result",updated:1800000000,present:true,data:{observation:"Saved detail "+i}});
+   fx.lost="receipt";
+   const outside=document.createElement("button");outside.textContent="Open saved app";outside.id="pass171-launch";
+   outside.onclick=()=>fx.panel.open(structuredClone(fx.app),outside);document.querySelector(".apps-host").before(outside);
+   document.styleSheets[0].insertRule(".ap-panel,.ap-panel *{font-size:"+(14*scale)+"px!important}",document.styleSheets[0].cssRules.length);
+ },{ids,dir,scale});
+ const launch=byName(p,"Open saved app");await launch.press("Enter");const results=byName(p,"My results");await results.waitFor();
+ const records=[];
+ async function sample(el,label){const s=await el.evaluate(async(e,label)=>{const {rect:r,clip}= (await import("/ui.js")).elementPlacement(e);const title=e.querySelector(".ap-copy strong"),range=new Range();if(title)range.selectNodeContents(title);const first=title&&range.getClientRects()[0];return {label,oversized:r.height>clip.bottom-clip.top+1,titleFirst:first&&{rect:first.toJSON(),full:first.top>=clip.top-1&&first.bottom<=clip.bottom+1&&first.left>=clip.left-1&&first.right<=clip.right+1,hit:e.contains(document.elementFromPoint((first.left+first.right)/2,(first.top+first.bottom)/2))},focus:e===document.activeElement&&e.matches(":focus-visible"),full:r.left>=clip.left-1&&r.right<=clip.right+1&&r.top>=clip.top-1&&r.bottom<=clip.bottom+1,hit:e.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2)),rect:r.toJSON(),clip};},label);records.push(s);assert.ok(s.focus&&s.hit&&(s.full||s.oversized&&s.titleFirst?.full&&s.titleFirst?.hit),JSON.stringify(s));}
+ await results.focus();await p.keyboard.press("Enter");const row=p.locator('.ap-row[data-return-key="'+ids[1]+'"]');await row.waitFor();
+ await row.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");await sample(row,"Exact saved result row");
+ await p.keyboard.press("Enter");const retry=byName(p,"Try again"),marker=p.locator(".ap-scroll .ap-receipt-key");await retry.waitFor();
+ assert.equal(await marker.textContent(),"Receipt #"+ids[1]);assert.equal(await p.getByText(/Saved detail/).count(),0);
+ for(let i=0;i<12&&!await retry.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");await p.waitForTimeout(120);await sample(retry,"Retry");
+ await p.evaluate(()=>{fx.hook=d=>d.action==="receipt"?new Promise(resolve=>{fx.resume=()=>resolve({item:fx.records.get(d.request_id)});}):null;});
+ await p.keyboard.press("Enter");await p.waitForFunction(()=>!!fx.resume);assert.equal(await marker.textContent(),"Receipt #"+ids[1]);assert.equal(await p.getByText(/Saved detail/).count(),0);
+ await p.evaluate(()=>{const resume=fx.resume;fx.hook=null;resume();});await p.getByText("Saved detail 1",{exact:true}).waitFor();
+ assert.equal(await marker.textContent(),"Receipt #"+ids[1]);
+ const back=byName(p,"Back");await back.focus();await sample(back,"Back");await p.keyboard.press("Enter");await row.waitFor();await sample(row,"Return exact saved row");
+ await p.keyboard.press("Enter");await p.getByText("Saved detail 1",{exact:true}).waitFor();assert.equal(await marker.textContent(),"Receipt #"+ids[1]);assert.equal(await p.getByText("Saved detail 0",{exact:true}).count(),0);
+ const close=byName(p,"Close Apps");await close.focus();await sample(close,"Close Apps");await p.keyboard.press("Enter");await p.locator(".apps-host").waitFor({state:"hidden"});assert.ok(await launch.isVisible());assert.ok(await p.evaluate(()=>!document.activeElement.closest(".apps-host")));
+ console.log("PASS171_APP_HISTORY",JSON.stringify({width,height,scale,dir,records,actions:await p.evaluate(()=>fx.calls.map(d=>d.action))}));
+ assert.deepEqual((await calls(p,"receipt")).map(d=>d.request_id),[ids[1],ids[1],ids[1]]);
+ assert.ok(await p.evaluate(()=>fx.calls.every(d=>["catalog","tools","describe","results","receipt"].includes(d.action))&&fx.writes.size===0));
 });

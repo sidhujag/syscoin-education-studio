@@ -310,7 +310,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     else (current?search:title).focus();
   }
   search.oninput=list;
-  title.oninput=()=>{boundedName(title,72);count();};
+  title.oninput=()=>{boundedName(title,72);if(mode==="create")$("group-save").disabled=saving||!trimUnicodeWhitespace(title.value);else count();};
   $("group-add").onclick=()=>setMode("add");$("group-remove").onclick=()=>setMode("remove");
   $("group-close").onclick=close;
   dialog.onclose=()=>{if(!dialog.open&&reports)close();};

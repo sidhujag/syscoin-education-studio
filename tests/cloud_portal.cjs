@@ -23074,6 +23074,7 @@ for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const [scale,fo
   task:'<div class="task-filter"><button id="task" aria-pressed="true">Example A</button><button id="task-other" aria-pressed="false">Example B</button></div>',
   segment:'<div class="ap-panel" style="height:auto"><div class="ap-segments"><button id="segment" class="ap-btn ap-segment" aria-pressed="true">Example A</button><button id="segment-other" class="ap-btn ap-segment" aria-pressed="false">Example B</button></div></div>',
   library:'<div id="knowledge" open style="width:100%;height:auto"><div id="knowledge-filters"><button id="library" aria-pressed="true">Example A</button><button id="library-other" aria-pressed="false">Example B</button></div></div>',
+  media:'<div class="thread-shelf"><div class="shelf-tabs"><button id="media" class="shelf-tab" role="tab" aria-selected="true">Media</button><button id="media-other" class="shelf-tab" role="tab" aria-selected="false">Files</button><button class="shelf-tab" role="tab" aria-selected="false">Links</button></div></div>',
   shelf:'<div class="shelf-tabs"><button id="shelf" class="shelf-tab" role="tab" aria-selected="true">Example A</button><button id="shelf-other" class="shelf-tab" role="tab" aria-selected="false">Example B</button></div>'
  };
  const measure=item=>item.evaluate(el=>{
@@ -23082,16 +23083,17 @@ for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const [scale,fo
     rect:[r.width,r.height],focused:document.activeElement===el&&el.matches(":focus-visible"),root:document.documentElement.scrollWidth,
     hit:parts.length>0&&parts.every(q=>q.left>=-.5&&q.right<=innerWidth+.5&&q.top>=-.5&&q.bottom<=innerHeight+.5&&el.contains(document.elementFromPoint(q.x+q.width/2,q.y+q.height/2)))};
  });
- const ids=["task","segment","library","shelf","roster"],expected=forced==="active"?"underline":"none";
+ const ids=["task","segment","library","media","shelf","roster"],expected=forced==="active"?"underline":"none";
  for(const id of ids){
    await p.setContent(`<meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}</style><main class="shell">${groups[id]}</main>`);
    if(scale===2)await p.locator("main").evaluate(root=>{const nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));nodes.forEach((el,i)=>el.style.setProperty("font-size",sizes[i]*2+"px","important"));});
-   const item=p.locator("#"+id),attr=id==="shelf"?"aria-selected":"aria-pressed";await item.scrollIntoViewIfNeeded();
+   const tabs=id==="shelf"||id==="media";
+   const item=p.locator("#"+id),attr=tabs?"aria-selected":"aria-pressed";await item.scrollIntoViewIfNeeded();
    const on=await measure(item),selectedPixels=await item.screenshot({animations:"disabled"});
    await item.evaluate((el,attr)=>el.setAttribute(attr,"false"),attr);await p.waitForTimeout(160);
    const off=await measure(item),neutral=await item.screenshot({animations:"disabled"});
    await item.evaluate((el,attr)=>el.setAttribute(attr,"true"),attr);await p.waitForTimeout(160);
-   assert.equal(on.label,"Example A");assert.equal(off.label,on.label);assert.deepEqual(on.rect,off.rect);assert.ok(on.hit&&off.hit&&!on.focused&&!off.focused,JSON.stringify({id,on,off}));assert.equal(on.root,width);assert.equal(off.root,width);
+   assert.equal(on.label,id==="media"?"Media":"Example A");assert.equal(off.label,on.label);assert.deepEqual(on.rect,off.rect,JSON.stringify({id,on,off}));assert.ok(on.hit&&off.hit&&!on.focused&&!off.focused,JSON.stringify({id,on,off}));assert.equal(on.root,width);assert.equal(off.root,width);
    assert.notDeepEqual(selectedPixels,neutral,"The same static control must look different when selected");
    assert.equal(on.decoration,expected);assert.equal(off.decoration,"none");
    if(forced==="active"){
@@ -23103,9 +23105,12 @@ for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const [scale,fo
        el.append(probe);const value=getComputedStyle(probe).color;probe.remove();return value;
      });
      assert.equal(on.thickness,"2px");assert.equal(on.decorationColor,ink);
-     await item.evaluate(el=>el.style.textDecorationLine="none");
+   }
+   if(forced==="active"||tabs){
+     const marker=forced==="active"?"text-decoration-line":"box-shadow";
+     await item.evaluate((el,key)=>el.style.setProperty(key,"none"),marker);
      const unmarked=await item.screenshot({animations:"disabled"});
-     await item.evaluate(el=>el.style.removeProperty("text-decoration-line"));
+     await item.evaluate((el,key)=>el.style.removeProperty(key),marker);
      // The selected fill or a stronger weight alone can make the images
      // differ. Require a label width of ink at 3:1 against the undrawn frame.
      const inkPixels=await p.evaluate(async frames=>{
@@ -23126,7 +23131,7 @@ for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const [scale,fo
      },[selectedPixels,unmarked].map(buffer=>buffer.toString("base64")));
      assert.ok(inkPixels>=on.labelWidth,JSON.stringify({id,inkPixels,labelWidth:on.labelWidth}));
    }
-   if(id==="shelf")assert.notEqual(on.weight,off.weight,"Existing shelf selected font weight remains unchanged");
+   if(tabs)assert.equal(on.weight,off.weight,"Selection must not rewrap a tab label");
    if(process.env.STUDIO_PASS58_SHOTS){const fs=require("node:fs"),name=width+"-"+height+"-"+scale+"-"+forced+"-"+scheme+"-"+id;fs.writeFileSync(path.join(process.env.STUDIO_PASS58_SHOTS,name+"-on.png"),selectedPixels);fs.writeFileSync(path.join(process.env.STUDIO_PASS58_SHOTS,name+"-off.png"),neutral);}
    await nextAction(p);const selected=await measure(p.locator("#"+id));
    assert.ok(selected.focused&&selected.hit,JSON.stringify(selected));assert.deepEqual(selected.outline,["solid","2px"]);assert.equal(selected.decoration,expected);
@@ -67968,4 +67973,37 @@ for(const width of [320,1180])test("Passive Team hierarchy · exact branch discl
  assert.ok(observed.every(r=>r.name===r.expected&&(!r.native||visible(r.native.name)===visible(r.expected)&&!r.native.ignored)),JSON.stringify(observed));
  assert.equal(new Set(observed.map(r=>visible(r.native?.name??r.name))).size,2);
  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+
+// Mounted counterpart of the passive selected-control shelf geometry test.
+// Actual fixed categories, native keyboard selection, no synthetic labels.
+for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,2],[1180,340,2],[320,240,3]])
+test("Shared shelf · real selected tab geometry at "+width+"x"+height+" text="+scale,async t=>{
+  const {p,handlers,posts,enlarge}=await emojiProfile(t,width,height,true,false);
+  handlers.thread_files=(thread,_before,_job,q)=>({thread,category:q.get("category"),items:[],before:0});
+  await p.locator(".chat-size").press("ArrowUp");
+  await p.locator("#chat-tools").press("Enter");await p.locator("#open-shared").press("Enter");
+  const tabs=p.locator("#side-shared .shelf-tabs [role=tab]");
+  await tabs.first().waitFor();assert.deepEqual(await tabs.allTextContents(),["Media","Files","Links"]);
+  await enlarge(scale,"#side-shared,#side-shared *");
+  const measure=()=>tabs.evaluateAll(nodes=>nodes.map(el=>{
+    const r=el.getBoundingClientRect(),range=new Range();range.selectNodeContents(el);
+    const parts=[...range.getClientRects()].filter(q=>q.width&&q.height);
+    return {label:el.textContent,selected:el.getAttribute("aria-selected"),rect:[r.width,r.height],
+      labelFits:parts.length>0&&parts.every(q=>q.left>=r.left-.5&&q.right<=r.right+.5&&q.top>=r.top-.5&&q.bottom<=r.bottom+.5),
+      root:document.documentElement.scrollWidth};
+  }));
+  const initial=await measure();assert.equal(initial.length,3);
+  for(const [i,label] of ["Media","Files","Links"].entries()){
+    const tab=tabs.nth(i);
+    if(i===0){await tab.focus();await tab.press("Enter");}
+    else await p.keyboard.press("ArrowRight");
+    await p.waitForFunction(label=>document.activeElement?.textContent===label&&document.activeElement.getAttribute("aria-selected")==="true",label);
+    await composerTarget(p,"#side-shared [role=tab]:focus-visible");
+    const actual=await measure();console.log("REAL_SHELF_GEOMETRY",JSON.stringify({width,height,scale,label,initial,actual}));
+    assert.deepEqual(actual.map(v=>v.rect),initial.map(v=>v.rect),JSON.stringify({width,height,scale,label,initial,actual}));
+    assert.ok(actual.every(v=>v.labelFits&&v.root===width),JSON.stringify(actual));
+    assert.deepEqual(actual.map(v=>v.selected),["Media","Files","Links"].map(x=>String(x===label)));
+  }
+  assert.equal(await p.inputValue("#draft"),"Keep this draft ");assert.deepEqual(posts,[]);
 });

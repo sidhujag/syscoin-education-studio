@@ -173,3 +173,241 @@ class PrivateStatusCredentials(TestCase):
                 with cold.store() as db:
                     self.assertEqual([tuple(row) for row in db.execute(
                         "SELECT request_id,route,state,reserve,dispatches FROM agent_model_runs")],original)
+
+
+    def test_live_own_effects_use_all_pinned_actor_credentials(self):
+        actor=self.actor(ESCAPED,other_grant=True)
+        actor.memory(enabled=True)
+        cfg=SimpleNamespace(voice=True,live_route=ROUTE)
+        renderer="fictional-renderer-opaque-value"
+        from studio import agent_notepad
+        request="live:cross-route-credential"
+        with actor.store(write=True) as db:
+            agent_inference.grant(db,actor.actor,route="llama:timer-review",private=True,calls=20)
+        actor.continuation(dict(route="llama:timer-review",effort="low",steps=4,budget_micros=0))
+        with actor.store(write=True) as db:
+            generation,_=agent_reminders.approval(db,actor.actor)
+            tools=agent_reminders.contract(db,actor.actor,self.now,include_cancel=True)
+            db.execute("""INSERT INTO agent_model_runs(actor,request_id,kind,scope,started,state)
+                        VALUES(?,?,'live','private',?,'completed')""",(actor.actor,request,self.now))
+            row,keys=agent_live._source(db,actor,cfg)
+            self.assertNotIn(ESCAPED,keys)
+            self.assertIn(ESCAPED,agent_inference._disclosure_keys(db,row,keys))
+        grant=SimpleNamespace(_agent=actor,_reminder_generation=generation,_reminder_tools=tools,
+            ticket="synthetic-voice",context="meet",current=lambda db=None:True,
+            _cfg=cfg,_anam=SimpleNamespace(key=renderer),context_access=lambda db=None:True,
+            observer_current=lambda:True,local_recall_allowed=lambda:True)
+        receipt=dict(request=request,state="open",session="admitted-local-session")
+        with patch("studio.agent_live.time.time",return_value=self.now),patch(
+                "studio.agent_live._row",return_value=receipt),patch.object(
+                agent_reminders,"settle",wraps=agent_reminders.settle) as settle,patch.object(
+                agent_notepad,"write",wraps=agent_notepad.write) as write:
+            for i,secret in enumerate((ESCAPED,PLAIN,renderer)):
+                for j,form in enumerate((secret,json.dumps(secret)[1:-1])):
+                    with self.subTest(form=form):
+                        reason="Review "+form
+                        result=agent_live.Grant.local_reminder(grant,"schedule_reminder",f"timer-{i}-{j}",
+                            json.dumps(dict(at=self.now+60,reason=reason)))["result"]
+                        note=agent_live.Grant.local_notepad(grant,f"note-{i}-{j}",json.dumps(dict(text=reason)))["result"]
+                        self.assertIn("error",result)
+                        self.assertIn("error",note)
+            settle.assert_not_called()
+            write.assert_not_called()
+            ordinary="Review fictional-provider without any credential."
+            result=agent_live.Grant.local_reminder(grant,"schedule_reminder","valid",
+                json.dumps(dict(at=self.now+60,reason=ordinary)))["result"]
+            self.assertIn("id",result)
+            self.assertIn("id",agent_live.Grant.local_notepad(grant,"valid-note",json.dumps(dict(text=ordinary)))["result"])
+            self.assertEqual((settle.call_count,write.call_count),(1,1))
+
+
+    def test_live_private_read_uses_all_pinned_actor_credentials(self):
+        actor=self.actor(ESCAPED,other_grant=True)
+        actor.memory(enabled=True)
+        cfg=SimpleNamespace(voice=True,live_route=ROUTE)
+        grant=SimpleNamespace(_agent=actor,context="meet",current=lambda db=None:True,
+            _cfg=cfg,_anam=None,observer_current=lambda:True,local_recall_allowed=lambda:True)
+        healthy=actor.remember("An independent synthetic note remains readable.")
+        unsafe=actor.remember("Stored historical synthetic input "+ESCAPED)
+        def read(key):
+            return agent_live.Grant.local_recall(grant,json.dumps(dict(query="",cursor="",open=[key])))
+        self.assertEqual(read(healthy)["result"]["items"][0]["id"],healthy)
+        with self.assertRaises(ValueError):
+            read(unsafe)
+        actor.memory(core=[healthy])
+        frame,_=agent_live.Grant.turn_reminders(grant,"independent synthetic note",set())
+        self.assertIn("independent synthetic note",json.dumps(frame.projection()))
+        actor.memory(core=[unsafe])
+        self.assertIsNone(agent_live.Grant.turn_reminders(grant,"historical synthetic input",set()))
+
+
+    def test_ordinary_optional_effects_do_not_store_sibling_route_credentials(self):
+        actor=self.actor(ESCAPED,other_grant=True)
+        actor.memory(enabled=True)
+        goal=actor.goal("Complete unrelated work")
+        with actor.store(write=True) as db:
+            agent_inference.grant(db,actor.actor,route="llama:timer-review",private=True,calls=20)
+        actor.continuation(dict(route="llama:timer-review",effort="low",steps=4,budget_micros=0))
+        answer=agent_models.NativeTurn("The unrelated analysis is complete.",(
+            dict(id="timer",name="schedule_reminder",arguments=dict(at=self.now+60,reason="Review "+ESCAPED)),
+            dict(id="note",name="write_notepad",arguments=dict(text="Healthy working note."))))
+        with patch.object(agent_models,"complete",return_value=(answer,(30,8))) as model:
+            result=actor.run(goal=goal,route=ROUTE)
+        model.assert_called_once()
+        self.assertEqual(result["state"],"completed")
+        with actor.store() as db:
+            self.assertEqual(agent_reminders.pending(db),[])
+            note=db.execute("SELECT text FROM memories WHERE id='working-notepad'").fetchone()
+            self.assertEqual(note[0],"Healthy working note.")
+
+
+    def test_live_queued_read_and_recent_work_recheck_current_pinned_credentials(self):
+        from studio import agent_call_memory
+        actor=self.actor(ESCAPED,other_grant=True)
+        actor.memory(enabled=True)
+        second="anthropic:claude-sonnet-5-5"
+        with actor.store(write=True) as db:
+            agent_inference.revoke(db,actor.actor,second)
+        # At the earlier local stage this synthetic string was not a current
+        # credential. Its actual historical source must not be rewritten.
+        historical="Earlier synthetic result "+ESCAPED
+        goal=actor.goal("Earlier independent source")
+        with patch.object(agent_models,"complete",return_value=(agent_models.NativeTurn(historical),(30,8))):
+            self.assertEqual(actor.run(goal=goal,route=ROUTE)["state"],"completed")
+        healthy_work="Healthy independent recent work."
+        sibling=actor.goal("Separate recent local task")
+        with patch.object(agent_models,"complete",return_value=(agent_models.NativeTurn(healthy_work),(30,8))):
+            self.assertEqual(actor.run(goal=sibling,route=ROUTE)["state"],"completed")
+        safe=actor.remember("Healthy independent observation.")
+        unsafe=actor.remember(historical)
+        cfg=SimpleNamespace(voice=True,live_route=ROUTE)
+        grant=SimpleNamespace(_agent=actor,context="private",current=lambda db=None:True,
+            _cfg=cfg,_anam=None,api_key=OTHER,observer_current=lambda:True,
+            local_recall_allowed=lambda:True,_record={})
+        offered=agent_live.Grant.local_recall(grant,json.dumps(dict(query="",cursor="",open=[unsafe,safe])))
+        self.assertEqual({item["id"] for item in offered["result"]["items"]},{unsafe,safe})
+        seen=agent_call_memory.ContextPins()
+        before=agent_call_memory.live_context(grant,seen=seen)
+        self.assertTrue(client_json.contains_key(before,[ESCAPED]))
+        self.assertIn(healthy_work,before)
+        protected_id,=[body["id"] for body in seen.bodies if client_json.contains_key(body,[ESCAPED])]
+        healthy_id,=[body["id"] for body in seen.bodies if healthy_work in body["text"]]
+        grant.context_access=partial(agent_live.Grant.context_access,grant)
+        grant.private_keys=partial(agent_live.Grant.private_keys,grant)
+        provider=SimpleNamespace(send=AsyncMock(return_value=True))
+        relay=agent_live_sdk._Relay(grant,provider,None,set(),"synthetic-queued-source")
+        relay.renderer_context=seen.renderer_view(before)
+        initial,_,admit=relay._renderer_context("",set())
+        self.assertTrue(client_json.contains_key(initial,[ESCAPED]))
+        native=tuple(seen.native_parts(before))
+        window={key:stamp for key,stamp in seen.items() if stamp not in (None,"withdrawn")}
+        positive=SimpleNamespace(send=AsyncMock(return_value=True))
+        positive_relay=agent_live_sdk._Relay(grant,positive,None,set(),"synthetic-before-grant")
+        asyncio.run(positive_relay._append_context(native,window,agent_context.families(window)))
+        self.assertTrue(client_json.contains_key([c.args[0] for c in positive.send.call_args_list],[ESCAPED]))
+        # The source was selected before the new pin. Change the sibling
+        # during the actual awaited admission, before any provider bytes.
+        original_access=grant.context_access
+        pinned=[]
+        def regrant(*args,**kw):
+            if not pinned:
+                agent_cloud.grant_pool(actor,"independent-review-pool",route=second,private=True,
+                    provider_managed=True,input_rate=1,output_rate=2,efforts=["low"])
+                pinned.append(True)
+            return original_access(*args,**kw)
+        late=SimpleNamespace(send=AsyncMock(return_value=True))
+        late_relay=agent_live_sdk._Relay(grant,late,None,set(),"synthetic-during-admission")
+        grant.context_access=regrant
+        asyncio.run(late_relay._append_context(native,window,agent_context.families(window)))
+        grant.context_access=original_access
+        self.assertEqual(pinned,[True])
+        late.send.assert_not_awaited()
+        self.assertFalse(late_relay.context_seen)
+        page=agent_live.Grant.recall_current(grant,offered["result"],offered["pins"],{})
+        self.assertEqual([item["id"] for item in page["items"]],[safe])
+        fresh=agent_call_memory.ContextPins()
+        context=agent_call_memory.live_context(grant,seen=fresh)
+        self.assertIn(healthy_work,context)
+        self.assertFalse(client_json.contains_key(context,[ESCAPED]))
+        self.assertNotIn(protected_id,fresh)
+        self.assertEqual(fresh[healthy_id],seen[healthy_id])
+        admitted,_=admit()
+        self.assertIn(healthy_work,admitted)
+        asyncio.run(relay._append_context(native,window,agent_context.families(window)))
+        output=[c.args[0] for c in provider.send.call_args_list]
+        self.assertFalse(client_json.contains_key((admitted,output),[ESCAPED]))
+        self.assertTrue(any(historical in row["text"] for row in actor.history("Earlier synthetic result")["personal"]["items"]))
+
+    def test_later_pinned_credential_does_not_settle_optional_note(self):
+        actor=self.actor(ESCAPED,other_grant=True)
+        actor.memory(enabled=True)
+        second="anthropic:claude-sonnet-5-5"
+        goal=actor.goal("Complete unrelated work")
+        with actor.store(write=True) as db:
+            agent_inference.revoke(db,actor.actor,second)
+            agent_inference.grant(db,actor.actor,route="llama:timer-review",private=True,calls=20)
+        actor.continuation(dict(route="llama:timer-review",effort="low",steps=4,budget_micros=0))
+        def complete(route,prompt,**kw):
+            agent_cloud.grant_pool(actor,"independent-review-pool",route=second,private=True,
+                provider_managed=True,input_rate=1,output_rate=2,efforts=["low"])
+            return agent_models.NativeTurn("The unrelated analysis is complete.",(
+                dict(id="timer",name="schedule_reminder",arguments=dict(at=self.now+60,reason="Healthy timer")),
+                dict(id="note",name="write_notepad",arguments=dict(text="Review "+json.dumps(ESCAPED)[1:-1])))),(30,8)
+        with patch.object(agent_models,"complete",side_effect=complete) as model:
+            result=actor.run(goal=goal,route=ROUTE)
+        model.assert_called_once()
+        self.assertEqual(result["state"],"completed")
+        with actor.store() as db:
+            self.assertEqual([r["reason"] for r in agent_reminders.pending(db)],["Healthy timer"])
+            self.assertFalse(db.execute("SELECT 1 FROM memories WHERE id='working-notepad'").fetchone())
+
+
+    def test_ordinary_post_admission_rechecks_later_pinned_credential(self):
+        actor=self.actor(ESCAPED,other_grant=True)
+        actor.memory(enabled=True)
+        second="anthropic:claude-sonnet-5-5"
+        with actor.store(write=True) as db:
+            agent_inference.revoke(db,actor.actor,second)
+        goal=actor.goal("Earlier local input "+ESCAPED)
+        sent=[]
+        def complete(route,prompt,**kw):
+            agent_cloud.grant_pool(actor,"independent-review-pool",route=second,private=True,
+                provider_managed=True,input_rate=1,output_rate=2,efforts=["low"])
+            kw["before_post"]()
+            sent.append(True)
+            return agent_models.NativeTurn("No request should have left the worker."),(30,8)
+        with patch.object(agent_models,"complete",side_effect=complete) as model:
+            result=actor.run(goal=goal,route=ROUTE)
+        model.assert_called_once()
+        self.assertFalse(sent)
+        self.assertNotEqual(result["state"],"completed")
+        with actor.store() as db:
+            row,=db.execute("SELECT state,cost FROM agent_model_runs").fetchall()
+            self.assertEqual((row["state"],row["cost"]),("failed",0))
+
+
+    def test_late_protected_room_profile_keeps_healthy_selected_note(self):
+        actor=self.actor(ESCAPED,other_grant=True)
+        second="anthropic:claude-sonnet-5-5"
+        with actor.store(write=True) as db:
+            agent_inference.revoke(db,actor.actor,second)
+        healthy="Healthy independent profile note"
+        safe=actor.remember(healthy)
+        actor.memory(enabled=True,profile="Earlier ordinary profile "+ESCAPED,core=[safe])
+        grant=SimpleNamespace(_agent=actor,context="meet",current=lambda db=None:True,
+            _cfg=SimpleNamespace(voice=True,live_route=ROUTE),_anam=None,api_key=OTHER,
+            observer_current=lambda:True,local_recall_allowed=lambda:True,_record={},
+            source_snapshot=lambda batch,checks:({},set()))
+        grant.private_keys=partial(agent_live.Grant.private_keys,grant)
+        grant.turn_reminders=partial(agent_live.Grant.turn_reminders,grant)
+        grant.context_access=partial(agent_live.Grant.context_access,grant)
+        relay=agent_live_sdk._Relay(grant,None,None,set(),"synthetic-queued-profile")
+        initial,_,admit=relay._renderer_context(healthy,set())
+        self.assertIn(healthy,initial)
+        self.assertTrue(client_json.contains_key(initial,[ESCAPED]))
+        agent_cloud.grant_pool(actor,"independent-review-pool",route=second,private=True,
+            provider_managed=True,input_rate=1,output_rate=2,efforts=["low"])
+        final,_=admit()
+        self.assertFalse(client_json.contains_key(final,[ESCAPED]))
+        self.assertIn(healthy,final)
+        self.assertIn(safe,final)

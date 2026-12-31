@@ -153,7 +153,7 @@ class Reminders(TestCase):
                               observer_current=observer)
         receipt={"request":request,"state":"ready","session":None}
         with patch("studio.agent_live.time.time",return_value=now),patch(
-                "studio.agent_live._row",return_value=receipt),patch("studio.agent_live._source",return_value=(None,("synthetic-local-key",))):
+                "studio.agent_live._row",return_value=receipt),patch("studio.agent_live._private_keys",return_value=("synthetic-local-key",)):
             self.assertIsNone(Grant.local_reminder(grant,"schedule_reminder","voice-call",
                 json.dumps(dict(at=now+60,reason="Check another task"))))
             self.assertFalse(self.pending())
@@ -212,7 +212,7 @@ class Reminders(TestCase):
             observer_current=lambda: True)
         receipt=dict(request=request,state="open",session="admitted-local-session")
         with patch("studio.agent_live.time.time",return_value=now),patch("studio.agent_live._row",return_value=receipt),patch(
-                "studio.agent_live._source",return_value=(None,(provider,))),patch.object(
+                "studio.agent_live._private_keys",return_value=(provider,renderer)),patch.object(
                 agent_reminders,"settle",wraps=agent_reminders.settle) as settle,patch.object(
                 agent_notepad,"write",wraps=agent_notepad.write) as write:
             for secret in (provider,renderer):

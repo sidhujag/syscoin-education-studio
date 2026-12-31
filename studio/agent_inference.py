@@ -1396,11 +1396,11 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             return _hold(target, "This model has already attempted that check. Use its original receipt.")
         keys, pin = _credentials(db, row["key_env"], target)
         from .client_json import contains_key
-        contract = _json(functions or schema) if (functions or schema) and keys else ""
+        protected_keys=_disclosure_keys(db,row,keys) if memory_route or local_tools else keys
+        contract = _json(functions or schema) if (functions or schema) and protected_keys else ""
         guide=_presented_history(prompt,instructions,frame,prior)
         if (not hmac.compare_digest(pin, row["pin"])
-                or keys and contains_key((prompt,guide,contract,functions or schema),
-                    _disclosure_keys(db,row,keys) if memory_route or local_tools else keys)):
+                or protected_keys and contains_key((prompt,guide,contract,functions or schema),protected_keys)):
             return _hold(target, "Check the approved provider settings.")
         reserve = decision["reserve_micros"]
         if goal:
@@ -1543,6 +1543,9 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                                                     else f for f in functions)
                                 prompt=_json(body)
                                 refresh=True
+                    if current and (memory_route or local_tools):
+                        current=not contains_key((prompt,_presented_history(prompt,instructions,frame,prior),
+                            functions or schema),_disclosure_keys(tx,row,keys))
             except Exception:
                 current=False
             if not current:
@@ -1611,8 +1614,15 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 raise ValueError("Expected a completed native tool or text turn.")
             answer=models.native_turn(answer.text,answer.call,functions)
             calls=answer.call if isinstance(answer.call,tuple) else (answer.call,) if answer.call else ()
+            # Refuse a protected credential in just the optional local effect.
+            # Independent valid prose and other offered actions still settle.
+            safe_calls=tuple(c for c in calls if c["name"] not in (*agent_reminders.FUNCTIONS,agent_notepad.NAME)
+                             or not contains_key(c["arguments"],protected_keys))
+            if len(safe_calls)!=len(calls):
+                answer=models.NativeTurn(answer.text,safe_calls or None)
+            calls=safe_calls
             normalized=_json([answer.text,[{k:v for k,v in call.items() if k!="id"} for call in calls]])
-            if any(k in normalized for k in keys) or contains_key([answer.text,[{k:v for k,v in call.items() if k!="id"} for call in calls]],keys) or any(line in normalized for line in private_totals) or _unsafe(normalized):
+            if any(k in normalized for k in protected_keys) or contains_key([answer.text,[{k:v for k,v in call.items() if k!="id"} for call in calls]],protected_keys) or any(line in normalized for line in private_totals) or _unsafe(normalized):
                 raise ValueError("Unsafe model response.")
             reminder_calls=tuple(c for c in calls if c["name"] in agent_reminders.FUNCTIONS)
             note_call=next((c for c in calls if c["name"]==agent_notepad.NAME),None)
@@ -1642,7 +1652,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 elif reflection is not None:
                     selection=dict(reflected=True)
                     proposal=_json(selection)
-        if (not isinstance(answer, str) or (not answer.strip() and not native_mode) or _unsafe(answer) or any(k in answer for k in keys)
+        if (not isinstance(answer, str) or (not answer.strip() and not native_mode) or _unsafe(answer) or contains_key(answer,protected_keys)
                 or len(answer.encode()) > 64000 or counts[1] > output_limit):
             raise ValueError
         # Blank narration carries no words. Preserve actual authored text
@@ -1682,6 +1692,15 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             state, reason, text, proposal = "failed", agent_outcomes.GRANT_CHANGED, "", None
         if state == "completed" and frame and not frame.current(db,direct=direct):
             state, reason, text, proposal = "failed", agent_outcomes.CONTEXT_WITHDRAWN, "", None
+        if state=="completed" and (memory_route or local_tools):
+            # A sibling route may have been granted while this paid turn ran.
+            current_keys=_disclosure_keys(db,row,keys)
+            if contains_key((text,selection,reflection),current_keys):
+                state,reason,text,proposal="failed","Unsafe model response.","",None
+            else:
+                reminder_calls=tuple(c for c in reminder_calls if not contains_key(c["arguments"],current_keys))
+                if note_call and contains_key(note_call["arguments"],current_keys):
+                    note_call=None
         reminder_ready=(state=="completed" and bool(reminder_calls) and reminder_generation is not None)
         note_ready=(state=="completed" and note_call is not None)
         # A completed provider turn is not necessarily a usable goal result.

@@ -50376,7 +50376,7 @@ for(const width of [320,1180])for(const control of [".shelf-jump",".shelf-save",
   await tab.focus();
   for(let i=0;i<12&&!(await target.evaluate(el=>el===document.activeElement));i++)await p.keyboard.press("Tab");
   assert.ok(await target.evaluate(el=>el===document.activeElement),"trusted native Tab reaches target");
-  const original=await target.elementHandle();
+  const original=await target.elementHandle(),count=queries.length;
   let before=await mediaPagerFocus(p);
   if(width===1180&&control===".shelf-jump"&&!before.full&&before.hit){
     // Native Tab can leave the fractional bottom edge of a fully readable
@@ -50388,8 +50388,11 @@ for(const width of [320,1180])for(const control of [".shelf-jump",".shelf-save",
       const walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);let n;
       while(n=walker.nextNode())for(const part of n.data.matchAll(/\S/gu)){
         range.setStart(n,part.index);range.setEnd(n,part.index+part[0].length);
-        for(const box of range.getClientRects())glyphs.push(box.width>0&&box.height>0&&box.left>=c.left&&box.right<=c.right&&
-          box.top>=c.top&&box.bottom<=c.bottom&&el.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)));
+        const boxes=[...range.getClientRects()];
+        glyphs.push(boxes.length>0&&boxes.every(box=>box.width>0&&box.height>0&&
+          box.left>=Math.max(c.left,r.left)&&box.right<=Math.min(c.right,r.right)&&
+          box.top>=Math.max(c.top,r.top)&&box.bottom<=Math.min(c.bottom,r.bottom)&&
+          el.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2))));
       }
       return {focus:el===document.activeElement&&el.matches(":focus-visible"),miss:r.bottom-c.bottom,
         fits:r.left>=c.left-.5&&r.right<=c.right+.5&&r.top>=c.top-.5&&r.height<=c.bottom-c.top,
@@ -50404,7 +50407,7 @@ for(const width of [320,1180])for(const control of [".shelf-jump",".shelf-save",
     before=await mediaPagerFocus(p);assert.equal(before.scroll,edge.scroll+delta);
   }
   assert.ok(before.full&&before.hit,JSON.stringify(before));
-  const count=queries.length;
+  assert.equal(queries.length,count,"Correcting the reader must not start a metadata read");
   const held=state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
   t.after(()=>held.response.resolve(current));
   const poll=p.clock.fastForward(16000);await held.started.promise;

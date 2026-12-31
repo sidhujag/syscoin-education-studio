@@ -450,6 +450,40 @@ class Owner(_Wire,TestCase):
         return control.use(Agent(self.agent.path),entry,"Review sandbox work.",args or {},op,
                            current=lambda db:allow)
 
+    def test_owner_menu_skips_retired_session_epochs_and_grants(self):
+        def terminal(operation):
+            result=managed.use(self.agent,self.entry,base.PURPOSE,base.ARGS,operation,
+                               current=lambda db:True,owner=True)
+            self.assertEqual(result["state"],"waiting")
+            status=next(e for e in control.menu(self.agent) if e["method"]=="sandbox_status")
+            self.assertEqual(status["job"],result["job"])
+            self.records[-1]["status"]="idle"
+            self.records[-1]["spend_control"]["consumed"]=3
+            self.now+=61
+            self.assertEqual(managed.reconcile(Agent(self.agent.path)),"completed")
+            return status
+
+        old_epoch=terminal("sample")
+        self.agent.pause();self.agent.resume()
+        self.entry,=managed.menu(self.agent)
+        old_grant=terminal("generation-history")
+        self.grant()
+        current=terminal("current-history")
+        active=managed.use(self.agent,self.entry,base.PURPOSE,base.ARGS,"current-active",
+                           current=lambda db:True,owner=True)
+        self.assertEqual(active["state"],"waiting")
+        before=list(self.wire)
+        with patch.object(managed,"_live",wraps=managed._live) as checks:
+            offers=control.menu(self.agent)
+        self.assertEqual([e["job"] for e in offers],[active["job"]]*3+[current["job"]])
+        self.assertEqual([e["method"] for e in offers],[*control.METHODS,"sandbox_status"])
+        for i,entry in enumerate((old_epoch,old_grant)):
+            self.assertEqual(self.act(entry,op=f"retired-status-{i}"),dict(state="held"))
+            self.assertEqual(control.status(self.agent,entry["job"])["state"],"completed")
+        self.assertIn("completed",self.act(current,op="current-status")["summary"])
+        self.assertEqual(self.wire,before)
+        self.assertEqual(checks.call_count,2,"Owner session menu reopened retired plans")
+
     def test_only_owner_origin_and_the_exact_signed_seat_can_steer(self):
         choices = self.start()
         self.assertEqual(set(choices),set(control.METHODS))

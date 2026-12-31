@@ -252,9 +252,14 @@ def _offers(db, actor, scope):
         JOIN agent_model_runs r ON r.request_id=p.request WHERE r.actor=?
         AND json_extract(p.settings,'$.owner')=? AND json_extract(p.settings,'$.public')=0
         ORDER BY r.state='unknown' DESC,r.started DESC,p.rowid DESC""", (actor,scope))
+    # Retired epochs and replaced grants cannot pass _live(). Check these
+    # facts on each exact request without changing the ordered history scan.
+    current = managed._QUERY+""" AND EXISTS(SELECT 1 FROM person WHERE epoch=j.epoch AND NOT paused)
+        AND EXISTS(SELECT 1 FROM agent_model_grants
+                   WHERE actor=r.actor AND route=r.route AND generation=j.generation)"""
     history = 0
     for (ref,) in refs:
-        job = db.execute(managed._QUERY,(actor,ref)).fetchone()
+        job = db.execute(current,(actor,ref)).fetchone()
         if not job or not managed._live(db,job,status=True):
             continue
         if job["state"]!="unknown":

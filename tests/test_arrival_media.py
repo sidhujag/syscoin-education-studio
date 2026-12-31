@@ -389,10 +389,11 @@ class ReservationScale(TestCase):
                 self.assertEqual(cloud_media.usage(pg)['bytes'],expected)
                 self.assertLessEqual(indexed,baseline+20)
             self.assertIsNotNone(catalog(pg))
-            pg.execute('DROP INDEX studio_media_live_reservations')
-            pg.execute('ANALYZE studio_media'); unindexed=work(pg)
-            self.assertGreater(unindexed,indexed*10)
-            self.assertEqual(cloud_media.usage(pg)['bytes'],expected)
+            with pg.transaction(force_rollback=True):
+                pg.execute('DROP INDEX studio_media_live_reservations')
+                pg.execute('ANALYZE studio_media'); unindexed=work(pg)
+                self.assertGreater(unindexed,indexed*10)
+                self.assertEqual(cloud_media.usage(pg)['bytes'],expected)
         reopened=reopen_workspace(self,w)
         self.assertEqual(reopened.record_namespace,w.record_namespace)
         with reopened.pool.connection() as pg:

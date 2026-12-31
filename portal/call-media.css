@@ -9,6 +9,7 @@
 }
 #detail #call-bar.live>:not(#call-media){flex:none}
 #detail #call-bar.live #call-status{flex:none;font-size:13px;text-align:center}
+#detail #call-status:focus-visible{outline-offset:-2px}
 #detail #call-bar.live #screen-status{color:#ffda9c;text-align:center;font-size:12px;overflow-wrap:anywhere}
 #detail #call-tools button{
   width:46px;height:46px;min-width:44px;min-height:44px;padding:0;border:0;border-radius:50%;

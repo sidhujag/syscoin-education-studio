@@ -15,12 +15,12 @@ async function freshPage(t){
 async function setup(t){
   const page=await freshPage(t);
   await page.evaluate(async ({show,paint,ui,images})=>{
-    const {node,avatarInitials}=await import(ui),{portraitImage,portraitStyle}=await import(images);
+    const {$,node,avatarInitials,elementPlacement}=await import(ui),{portraitImage,portraitStyle}=await import(images);
     // Same local caption tree as workspacePortraits; the inert change button
     // has no action, and no stylesheet references the portrait background.
     const profile=node("div","portrait-profile"),avatar=node("span","avatar"),caption=node("div"),name=node("strong"),agent=node("small"),change=node("button","","Change portrait");
     avatar.ariaHidden="true";caption.append(name,agent);profile.append(avatar,caption,change);profile.hidden=true;document.querySelector("main").append(profile);
-    window.render=Function("profile","avatar","name","agent","change","portraitImage","portraitStyle","avatarInitials","owner",paint+show+"\nreturn show;")(profile,avatar,name,agent,change,portraitImage,portraitStyle,avatarInitials,()=>true);
+    window.render=Function("$","profile","avatar","name","agent","change","portraitImage","portraitStyle","avatarInitials","elementPlacement","owner","let currentProfile;\n"+paint+show+"\nreturn show;")($,profile,avatar,name,agent,change,portraitImage,portraitStyle,avatarInitials,elementPlacement,()=>true);
     window.labels={name,agent};
     window.snapshot=()=>({hidden:profile.hidden,id:profile.dataset.id||null,name:name.textContent,agent:agent.textContent,initials:avatar.textContent,portrait:avatar.dataset.portrait||null,style:avatar.style.getPropertyValue("--portrait"),changeHidden:change.hidden});
     window.expected=p=>{

@@ -124,6 +124,57 @@ class Resources(TestCase):
         self.assertEqual(self.inventory().json()["providers"]["runpod"]["revision"],1)
         self.assertEqual(self.edit("reveal","runpod",1).json()["value"],self.code)
 
+    def test_local_resource_save_cannot_commit_after_final_fresh_read(self):
+        from psycopg.pq import TransactionStatus
+
+        self.login()
+        self.assertEqual(self.edit("save","runpod",value=self.code).status_code,200)
+        token=self.client.cookies[cloud.SESSION]
+        replacement=self.code+"replacement"
+        def saved():
+            with self.pool.connection() as pg:
+                return tuple(pg.execute("SELECT * FROM studio_resources WHERE slot='runpod'").fetchone())
+        before=saved()
+        report,authorize=resources._report,resources._authorize
+        observed=[]
+        revoked=[]
+        def inspect(service,db,cipher):
+            value=report(service,db,cipher)
+            row=db.execute("SELECT slot,revision,updated_at,nonce,sealed FROM studio_resources WHERE slot='runpod'").fetchone()
+            self.assertEqual(row[1],2)
+            self.assertEqual(resources._open(cipher,row),replacement.encode("ascii"))
+            self.assertIs(self.pool.local.connection,db)
+            self.assertFalse(db.autocommit)
+            self.assertEqual(db.info.transaction_status,TransactionStatus.INTRANS)
+            observed.append(tuple(db.execute("SELECT * FROM studio_resources WHERE slot='runpod'").fetchone()))
+            return value
+        def revoke_after_read(current):
+            authorize(current)
+            if observed and not revoked:
+                with ThreadPoolExecutor(1) as worker:
+                    worker.submit(self.service.identity.logout,token).result(timeout=5)
+                self.assertIsNone(self.service.identity.validate(token))
+                revoked.append(True)
+        with patch.object(resources,"_report",side_effect=inspect), \
+                patch.object(resources,"_authorize",side_effect=revoke_after_read):
+            reply=self.edit("save","runpod",1,value=replacement)
+        self.assertEqual(len(observed),1)
+        self.assertEqual(revoked,[True])
+        self.assertIsNone(self.service.identity.validate(token))
+        if reply.status_code==200:
+            self.assertEqual(saved(),observed[0])
+            self.assertNotEqual(saved(),before)
+            self.fail("Local resource mutation committed after the exact owner session was revoked.")
+        self.assertEqual(reply.status_code,428,reply.text)
+        self.assertEqual(saved(),before)
+        self.assertNotIn(replacement,reply.text)
+        self.login()
+        self.assertEqual(self.edit("reveal","runpod",1).json()["value"],self.code)
+        result=self.edit("save","runpod",1,value=replacement)
+        self.assertEqual(result.status_code,200,result.text)
+        self.assertEqual(result.json()["providers"]["runpod"]["revision"],2)
+        self.assertEqual(self.edit("reveal","runpod",2).json()["value"],replacement)
+
     def test_resource_check_revoked_after_key_lookup_never_calls_provider(self):
         self.login()
         self.assertEqual(self.edit("save","runpod",value=self.code).status_code,200)

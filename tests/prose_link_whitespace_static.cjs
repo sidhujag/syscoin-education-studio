@@ -48,6 +48,11 @@ const cases=(()=>{
   cases.push([wrapped(url)+"後續。",[url]],[wrapped("https://example.invalid")+"…",["https://example.invalid"]],
    [wrapped(nested)+"and"+wrapped(other),[nested,other]],[wrapped(literal)+"完",[literal]],
    [wrapped(url)+"/"+wrapped(other),[url,other]],[wrapped("https://@example.invalid/bad")+"、"+wrapped(other),[other]]);
+  for(const separator of ["/","?","#"]){
+   const path=url+close+separator+wrapped("part")+"-2";
+   cases.push([wrapped(path)+"後續",[path]],[wrapped(url)+separator+"details",[url]],
+    [wrapped(url)+separator+"【"+other+"】後續",[url,other]]);
+  }
  }
  for(const s of ["\u0085","\ufeff"]){
   cases.push([s+url,[url]],[url+s,[url]],[s+url+s,[url]],[url+s+other,[url,other]],

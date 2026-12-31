@@ -24,21 +24,27 @@ def _links(body):
     while match := _URL.search(body, cursor):
         start, cursor = match.span()
         wrapper = body[start-1] if start else ""
-        # A matching outer delimiter can end a URL without intervening space.
+        # Only a later outer closer can make the previous one literal.
+        boundary = None
         depth = 0
         while cursor < len(body):
             c = body[cursor]
             if c.isspace() or c in '\ufeff<>"\x60':
+                break
+            if boundary is not None and c in _OPEN.values() and _URL.match(body, cursor+1):
                 break
             if c == wrapper:
                 depth += 1
             if _OPEN.get(c) == wrapper:
                 if depth:
                     depth -= 1
-                elif (not body.startswith(("/", "?", "#"), cursor+1)
-                      or body[cursor+2:cursor+3] in _OPEN.values()):
-                    break
+                else:
+                    boundary = cursor
+                    if not body.startswith(("/", "?", "#"), cursor+1):
+                        break
             cursor += 1
+        if boundary is not None:
+            cursor = boundary
         raw = body[start:cursor]
         counts = Counter(raw)
         end = len(raw)

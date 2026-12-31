@@ -323,6 +323,11 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
         cursor += " AND (r.answer IS NOT NULL OR r.member=%(actor)s)"
     if events is not None:
         cursor+=" AND r.event IN (SELECT value::bigint FROM jsonb_array_elements_text(%(events)s::jsonb))"
+    if rooms is not None:
+        # A route without a parent can only belong to its own room. Keep
+        # nested requests until their exact author/return-room join below.
+        cursor += """ AND (r.question IS NOT NULL OR r.room IN
+            (SELECT value::bigint FROM jsonb_array_elements_text(%(rooms)s::jsonb)))"""
     priority="e.member_id='owner' OR EXISTS(SELECT 1 FROM org_events q WHERE q.id=r.question AND q.member_id='owner')"
     seek = ""
     params = {}

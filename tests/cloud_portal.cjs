@@ -54221,6 +54221,50 @@ for(const width of [320,1180])test("Independent Work Inbox · reconnect preserve
  handlers.briefing=base;await p.clock.fastForward(16000);await stale.waitFor({state:"hidden"});const recovered=await inspect();assert.ok(recovered.hit&&Math.abs(recovered.top-before.top)<=1,JSON.stringify({before,recovered}));assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
 });
 
+// A fractional notice height must not move this reader a pixel on each
+// outage. The question can retire after recovery, while Inbox is still open.
+for(const width of [320,1180])test("Independent Work Inbox · repeated reconnect keeps the same visible head "+width,async t=>{
+ const {p,open,handlers,reads,posts}=await inboxFixture(t,width,{wheel:true});
+ const decision={category:"Decision",id:13,revision:18,lead_id:"eng",status:"needs_decision",title:"Release decision",
+   question:"Can we release the build?",recommendation:"Keep it internal.",updated_at:now,work_id:22,work_version:3};
+ const others=Array.from({length:30},(_,i)=>({thread:"group:"+(1+i),id:100-i,title:"Fixture channel "+(1+i),sender:"eng",count:1,kind:"mention"}));
+ let question=true,outage=false;
+ handlers.inbox=()=>{
+   const latest=question?[...others,{thread:"decision:13",id:18,kind:"decision",sender:"eng",title:decision.title,count:1}]:others;
+   return {unread:latest.length,latest};
+ };
+ handlers.briefing=()=>outage?{status:503,error:"Synthetic briefing unavailable"}:{
+   items:question?[decision]:[],threads:[],retired:[],
+   owner_wait:{open:Number(question),oldest_at:question?now:null,answered_30d:0,mean_seconds_30d:null,history:[]}};
+ await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await open("/#activity");
+ const attention=p.locator("#work-attention-open"),close=p.locator("#inbox-close"),list=p.locator("#inbox-items"),
+   row=list.locator('[data-thread="decision:13"]'),stale=p.locator("#inbox-stale");
+ await attention.waitFor();await p.locator("#open-inbox").focus();await p.keyboard.press("Tab");
+ assert.ok(await attention.evaluate(e=>e===document.activeElement));await p.keyboard.press("Enter");await row.waitFor();
+ const point=await list.evaluate(e=>{
+   const r=e.getBoundingClientRect(),d=e.closest("dialog").getBoundingClientRect();
+   e.addEventListener("scrollend",ev=>{if(ev.isTrusted&&e.scrollTop>100)window.inboxWheelDone=true;});
+   return {x:r.x+r.width/2,y:(Math.max(0,r.top,d.top)+Math.min(innerHeight,r.bottom,d.bottom))/2};
+ });
+ await p.mouse.move(point.x,point.y);await p.mouse.wheel(0,710);await p.waitForFunction(()=>window.inboxWheelDone);
+ const read=()=>list.evaluate((e,pt)=>{
+   const n=document.elementFromPoint(pt.x,pt.y)?.closest("[data-thread]");
+   return {thread:n?.dataset.thread,top:n?.getBoundingClientRect().top};
+ },point);
+ const initial=await read();assert.ok(initial.thread);
+ const check=async()=>{
+   const current=await read();
+   assert.ok(await close.evaluate(e=>e===document.activeElement));
+   assert.ok(current.thread===initial.thread&&Math.abs(current.top-initial.top)<=1,JSON.stringify({initial,current}));
+ };
+ for(let pass=0;pass<4;pass++){
+   outage=true;await p.clock.fastForward(16000);await stale.waitFor();await check();
+   outage=false;await p.clock.fastForward(16000);await stale.waitFor({state:"hidden"});await check();
+ }
+ question=false;await p.clock.fastForward(16000);await attention.waitFor({state:"hidden"});await row.waitFor({state:"detached"});await check();
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+});
+
 for(const width of [320,1180])for(const mode of ["top","closed","newer wheel"])test("Independent Work Inbox · reconnect reader control "+mode+" "+width,async t=>{
  const {p,open,handlers,posts,reads}=await inboxFixture(t,width,{wheel:true});await p.setViewportSize({width,height:340});
  const latest=Array.from({length:48},(_,i)=>({thread:"group:"+(i+1),id:150-i,title:"Fictional review "+(i+1),sender:"eng",count:1,kind:"mention"}));

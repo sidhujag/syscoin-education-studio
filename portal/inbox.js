@@ -234,8 +234,10 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     if(Math.abs(shift)>1&&(top>=bottom||left>=right||
        !middle.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2)))){
       list.scrollTop-=shift;
-      return middle;
     }
+    // Even ordinary scroll restoration can round by half a pixel. Keep
+    // the original marker across the notice so reconnects cannot add drift.
+    return middle;
   }
   function updateCounts(total){
     // All decision rows are returned, even when there are more than 64
@@ -386,8 +388,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const stationary=hidden&&previous&&previous.active===active&&previous.scroll===list.scrollTop&&
       previous.outer===dialog.scrollTop&&previous.row.isConnected&&readingMarks.get(previous.row)===previous.key&&
       Object.keys(clip).every(k=>clip[k]===previous.clip[k]);
-    // If the warning forced a relative placement, restore the same original
-    // reading position on recovery only while the reader remains there.
+    // Restore the original position only while the reader remains there.
     const markers=dialog.open&&!wasVisible&&list.scrollTop>0?(stationary?previous.markers:readingMarkers(prior,moved)):[];
     notice.hidden=hidden;
     if(!dialog.open||document.activeElement!==active)return;

@@ -1,4 +1,4 @@
-import { $, node, text, waitTime, showProgress, watchReaderScroll, ownedReader, setButtonDestination, identitySuffixes, line, selectedChildRange, trimUnicodeWhitespace } from "./ui.js";
+import { $, node, text, waitTime, showProgress, watchReaderScroll, ownedReader, setButtonDestination, identitySuffixes, line, selectedChildRange, trimUnicodeWhitespace, authoredDisplayName } from "./ui.js";
 import { storyboardPanel, storyboardSelection } from "./storyboard.js";
 
 const labels={
@@ -260,7 +260,8 @@ function initiative(item,{memberName,elapsed,ask,available,details,decide,storyb
   const clock=node("span","",elapsed(item.updated_at)),byline=node("small");
   if(item.category!=="Decision")clock.dataset.initiativeUpdated=String(item.updated_at||0);
   byline.append(memberName(item.lead_id)+" · ",clock);
-  const title=line(item.title,decisionMark);
+  const title=line(["Project","Case"].includes(item.category)?
+    authoredDisplayName(item.title)||item.category+" #"+item.id:item.title,decisionMark);
   card.append(node("small","",workStatus(item)),node("strong","",title),byline);
   if(item.held_fields?.length)card.append(node("small","needed","Some details are hidden because their evidence changed."));
   if(details&&["Project","Case"].includes(item.category))card.append(brief(item,details,memberName,storyboard,ask,available,selection));

@@ -2404,3 +2404,147 @@ test("App operation picker retains selected exact identity in opened form · "+w
  assert.deepEqual((await calls(p,"describe")).map(d=>d.tool),["status_a","status_b","ordinary","status_a"]);
  assert.equal((await calls(p,"call")).length,0);assert.equal((await calls(p,"preferences")).length,0);
 });
+// Read-only saved-result Share review, never invoke or confirm.
+for(const [width,height,scale,blank=false] of [[320,118,1],[320,118,3],[568,118,2],[320,180,3],[568,240,2],[640,640,1],[320,118,3,true]])for(const dir of ["ltr","rtl"])
+test("Pass79 share review short body "+[width,height,scale,dir,blank?"blank":"saved"].join(" "),async t=>{
+ const p=await mount(t,width,640),summary=blank?"Fictional blank form":"Fictional saved review",last=blank?"Only the blank form is shared. People with access can fill it privately. Your inputs and results stay out of the chat.":"Last marker omega";
+ await p.evaluate(({summary,last,blank})=>{
+   fx.records.set("fixture-review",{app:fx.app.id,revision:fx.app.revision,tool:fx.tool.name,version:fx.tool.version,
+     request_id:"fixture-review",state:"succeeded",summary,updated:1800000000,present:true,
+     data:{first:"Reference observation",review:"Compare the exact recorded output before sharing.",terminal_note:last}});
+   fx.hook=d=>d.action==="preview"?{audience:"Fictional review channel · Thread #93 · 6 members",stamp:"audience",choices:[],title:summary,...(blank?{form:true}:{})}:null;
+   fx.open();
+ },{summary,last,blank});
+ if(blank)await byName(p,"Share blank form…").press("Enter");
+ else{await click(p,"My results");await p.locator(".ap-row").filter({hasText:summary}).press("Enter");await byName(p,"Share…").press("Enter");}
+ await byName(p,blank?"Share form":"Share snapshot").waitFor();
+ const pane=p.locator(".ap-scroll"),title=blank?pane.getByText(summary,{exact:true}):pane.locator(".ap-answer"),end=pane.getByText(last,{exact:true});
+ await title.waitFor({state:"attached"});await end.waitFor({state:"attached"});
+ await p.evaluate(({scale,dir})=>{document.documentElement.dir=dir;const ns=[...document.querySelectorAll(".ap-panel,.ap-panel *")].filter(e=>e instanceof HTMLElement),sizes=ns.map(e=>parseFloat(getComputedStyle(e).fontSize));if(scale!==1)ns.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},{scale,dir});
+ await p.setViewportSize({width,height});await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ const sample=()=>p.evaluate(()=>{const body=document.querySelector(".ap-scroll"),bar=document.querySelector(".ap-bar"),top=document.querySelector(".ap-top"),panel=document.querySelector(".ap-panel"),r=body.getBoundingClientRect(),g=e=>e.getBoundingClientRect().toJSON();return {body:g(body),panel:g(panel),top:g(top),bar:g(bar),aperture:body.clientHeight,max:body.scrollHeight-body.clientHeight,scroll:body.scrollTop,bodyHit:r.height>0&&body.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),overflow:body.scrollWidth-body.clientWidth,outer:document.documentElement.scrollWidth-innerWidth,barInBody:bar.parentElement===body,panelScroll:panel.scrollTop,panelMax:panel.scrollHeight-panel.clientHeight};});
+ const initial=await sample(),glyphs=async (locator,which=".ap-scroll")=>locator.evaluate((e,which)=>{
+   const body=e.closest(which),b=body.getBoundingClientRect(),r=e.getBoundingClientRect(),n=[...e.childNodes].find(x=>x.nodeType===3&&x.data.trim()),out=[];
+   if(!n)return {text:e.textContent,box:r.toJSON(),glyphs:out};
+   const footer=e.closest(".ap-bar"),fb=footer?.getBoundingClientRect();
+   const top=Math.max(0,b.top+body.clientTop,fb?fb.top+footer.clientTop:0),bottom=Math.min(innerHeight,b.top+body.clientTop+body.clientHeight,fb?fb.top+footer.clientTop+footer.clientHeight:innerHeight),left=Math.max(0,b.left+body.clientLeft),right=Math.min(innerWidth,b.left+body.clientLeft+body.clientWidth);
+   for(const m of n.data.matchAll(/\S/gu)){const q=new Range();q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const g=q.getBoundingClientRect();out.push({id:m.index,c:m[0],x:g.x,y:g.y,w:g.width,h:g.height,full:g.width>0&&g.height>0&&g.top>=top-.5&&g.bottom<=bottom+.5&&g.left>=left-.5&&g.right<=right+.5,hit:e.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2))});}return {text:e.textContent,box:r.toJSON(),glyphs:out};
+ },which);
+ if(initial.panelMax>0){
+  const panel=p.locator(".ap-panel");
+  const delta=Math.min(initial.panelMax,Math.round(initial.body.top-initial.panel.top));
+  if(delta>0){
+    await panel.evaluate(e=>{window.outerReviewWheel=false;window.outerReviewEnd=false;e.addEventListener("wheel",ev=>{if(ev.isTrusted)window.outerReviewWheel=true},{once:true,passive:true});e.addEventListener("scrollend",()=>{if(window.outerReviewWheel)window.outerReviewEnd=true},{once:true});});
+    await p.mouse.move(initial.top.x+initial.top.width/2,initial.top.y+initial.top.height/2);await p.mouse.wheel(0,delta);
+    await p.waitForFunction(()=>window.outerReviewWheel&&window.outerReviewEnd,undefined,{timeout:2000});
+  }
+ }
+ const exposed=await sample(),readings=[];
+ async function readTarget(target,port,which){
+     const wanted=new Set(),painted=new Set();let nativeWheels=0;
+     const first=await glyphs(target,which);for(const g of first.glyphs)wanted.add(g.id);
+     for(const id of wanted){
+       let geo=await glyphs(target,which),g=geo.glyphs.find(x=>x.id===id);
+       if(!g.full||!g.hit){
+         const s=await port.evaluate(e=>{const b=e.getBoundingClientRect(),top=Math.max(0,b.top+e.clientTop),bottom=Math.min(innerHeight,b.top+e.clientTop+e.clientHeight),x=b.x+b.width/2,y=(top+bottom)/2;return {x,y,hit:top<bottom&&e.contains(document.elementFromPoint(x,y)),scroll:e.scrollTop,max:e.scrollHeight-e.clientHeight};});
+         const delta=Math.round(g.y+g.h/2-s.y),desired=Math.max(0,Math.min(s.max,s.scroll+delta));
+         if(Math.abs(desired-s.scroll)>1&&s.hit){
+           await port.evaluate(e=>{window.shareReviewWheel=false;window.shareReviewEnd=false;e.addEventListener("wheel",ev=>{if(ev.isTrusted)window.shareReviewWheel=true},{once:true,passive:true});e.addEventListener("scrollend",()=>{if(window.shareReviewWheel)window.shareReviewEnd=true},{once:true});});
+           await p.mouse.move(s.x,s.y);await p.mouse.wheel(0,desired-s.scroll);
+           await p.waitForFunction(()=>window.shareReviewWheel&&window.shareReviewEnd,undefined,{timeout:2000});nativeWheels++;
+         }
+         geo=await glyphs(target,which);g=geo.glyphs.find(x=>x.id===id);
+       }
+       if(!g.full||!g.hit||painted.has(id))continue;
+       const visible=geo.glyphs.filter(x=>x.full&&x.hit);
+       const clip={x:Math.max(0,Math.floor(Math.min(...visible.map(x=>x.x)))),y:Math.max(0,Math.floor(Math.min(...visible.map(x=>x.y))))};
+       clip.width=Math.min(width,Math.ceil(Math.max(...visible.map(x=>x.x+x.w))))-clip.x;clip.height=Math.min(height,Math.ceil(Math.max(...visible.map(x=>x.y+x.h))))-clip.y;
+       const before=await p.screenshot({clip,animations:"disabled",caret:"hide",scale:"css"}),saved=await target.getAttribute("style");
+       await target.evaluate(e=>e.style.setProperty("color","transparent","important"));let blank;
+       try{blank=await p.screenshot({clip,animations:"disabled",caret:"hide",scale:"css"})}finally{await target.evaluate((e,s)=>s===null?e.removeAttribute("style"):e.setAttribute("style",s),saved);}
+       assert.deepEqual(await glyphs(target,which),geo);
+       const ink=await p.evaluate(async({bytes,clip,visible})=>{
+         const decode=async bytes=>{const im=await createImageBitmap(new Blob([new Uint8Array(bytes)],{type:"image/png"}));const c=document.createElement("canvas");c.width=im.width;c.height=im.height;const ctx=c.getContext("2d");ctx.drawImage(im,0,0);return {w:c.width,h:c.height,d:ctx.getImageData(0,0,c.width,c.height).data};};
+         const [a,b]=await Promise.all(bytes.map(decode));return visible.filter(g=>{for(let y=Math.max(0,Math.floor(g.y-clip.y));y<Math.min(a.h,Math.ceil(g.y+g.h-clip.y));y++)for(let x=Math.max(0,Math.floor(g.x-clip.x));x<Math.min(a.w,Math.ceil(g.x+g.w-clip.x));x++){const i=4*(y*a.w+x);if(Math.max(...[0,1,2].map(j=>Math.abs(a.d[i+j]-b.d[i+j])))>16)return true;}return false;}).map(g=>g.id);
+       },{bytes:[[...before],[...blank]],clip,visible});for(const id of ink)painted.add(id);
+     }
+     return {text:first.text,total:wanted.size,ink:painted.size,nativeWheels,first,last:await glyphs(target,which)};
+ }
+ if(exposed.bodyHit&&exposed.aperture>0)for(const target of [title,end])readings.push(await readTarget(target,pane,".ap-scroll"));
+ else readings.push(await glyphs(title),await glyphs(end));
+ const destination=p.getByRole("region",{name:"Reviewed destination"}),share=byName(p,blank?"Share form":"Share snapshot"),close=byName(p,"Close Apps"),back=byName(p,"Back");
+ const control=el=>el.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),x=elementPlacement(e),r=e.getBoundingClientRect();return {text:e.textContent,focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:x?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r.toJSON(),clip:x?.clip};});
+ const controls=[];await back.focus();for(let i=0;i<12;i++){
+   await p.keyboard.press("Tab");
+   for(const [key,l] of [["close",close],["destination",destination],["share",share]])if(await l.evaluate(e=>e===document.activeElement)&&!controls.some(x=>x.key===key))controls.push({key,...await control(l)});
+   if(controls.length===3)break;
+ }
+ const footerReadings=[];
+ const bar=p.locator(".ap-bar");
+ assert.ok(await share.evaluate(e=>e===document.activeElement));footerReadings.push(await readTarget(share,bar,".ap-bar"));
+ await p.keyboard.press("Shift+Tab");assert.ok(await destination.evaluate(e=>e===document.activeElement));footerReadings.push(await readTarget(destination,destination,".ap-destination"));
+ const reversed=[];for(let i=0;i<12;i++){if(await close.evaluate(e=>e===document.activeElement)){reversed.push(await control(close));break;}await p.keyboard.press("Shift+Tab");}
+ console.log("PASS79_SHARE_SHORT",JSON.stringify({width,height,scale,dir,blank,initial,exposed,readings,controls,footerReadings,reversed,after:await sample()}));
+ assert.ok(readings.every(x=>x.total>0&&x.ink===x.total)&&footerReadings.every(x=>x.total>0&&x.ink===x.total),JSON.stringify({readings,footerReadings}));
+ assert.ok(controls.length===3&&controls.every(c=>c.focus&&c.keyboard&&c.hit&&(c.full||c.rect.height>c.clip.bottom-c.clip.top)));
+ assert.ok(reversed.length===1&&reversed[0].full&&reversed[0].hit);
+
+ assert.ok(await title.count()===1&&await end.count()===1);
+ assert.deepEqual(await calls(p,"call"),[]);assert.deepEqual(await calls(p,"share"),[]);assert.deepEqual(await calls(p,"preferences"),[]);
+ assert.equal((await calls(p,"preview")).length,1);
+});
+
+for(const dir of ["ltr","rtl"])for(const mode of ["same","changed","newer","newer pending"])test("Pass79 pressured reviewed destination reauthorization "+dir+" "+mode,async t=>{
+ const p=await mount(t,320,640),summary="Fictional saved review",audience="Fictional monthly coordination channel · Thread #93 · 6 members";
+ await p.evaluate(({summary,audience})=>{fx.records.set("fixture-review",{app:fx.app.id,revision:fx.app.revision,tool:fx.tool.name,version:fx.tool.version,request_id:"fixture-review",state:"succeeded",summary,updated:1800000000,present:true,data:{marker:"Last marker omega"}});fx.hook=d=>d.action==="preview"?{audience,stamp:"same",choices:[],title:summary}:null;fx.open();},{summary,audience});
+ await click(p,"My results");await p.locator(".ap-row").filter({hasText:summary}).press("Enter");await byName(p,"Share…").press("Enter");await byName(p,"Share snapshot").waitFor();
+ await p.addStyleTag({content:".ap-panel{font-size:45px!important}.ap-top h2{font-size:51px!important}.ap-panel .ap-btn{font-size:42px!important}.ap-destination{font-size:39px!important}.ap-result .ap-answer{font-size:51px!important}.ap-values{font-size:42px!important}.ap-title{font-size:48px!important}.ap-hint{font-size:39px!important}"});
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);await p.setViewportSize({width:320,height:118});
+ const destination=p.getByRole("region",{name:"Reviewed destination"}),back=byName(p,"Back"),close=byName(p,"Close Apps");
+ await back.focus();for(let i=0;i<12&&!(await destination.evaluate(e=>e===document.activeElement));i++)await p.keyboard.press("Tab");
+ const sample=()=>p.evaluate(async()=>{const e=document.querySelector(".ap-destination"),f=document.querySelector(".ap-panel"),b=document.querySelector(".ap-bar"),body=document.querySelector(".ap-scroll"),active=document.activeElement;
+  const {elementPlacement}=await import("/ui.js"),g=e&&elementPlacement(e),r=e?.getBoundingClientRect();return {outer:f.scrollTop,outerMax:f.scrollHeight-f.clientHeight,body:body.scrollTop,footer:b.scrollTop,destination:e?.scrollTop,focus:active===e?"destination":active.getAttribute("aria-label")||active.className,activeFull:elementPlacement(active)?.full,activeHit:(()=>{const a=active.getBoundingClientRect();return active.contains(document.elementFromPoint(a.x+a.width/2,a.y+a.height/2))})(),full:g?.full,hit:!!r&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const before=await sample();assert.ok(before.focus==="destination"&&before.full&&before.hit&&before.outer>0,JSON.stringify(before));
+ await p.keyboard.press("End");await p.waitForFunction(()=>{const e=document.querySelector(".ap-destination");return e.scrollTop>0&&Math.abs(e.scrollTop-(e.scrollHeight-e.clientHeight))<=1;});
+ const parked=await sample();
+ if(mode==="newer"){await close.focus();assert.ok(await close.evaluate(e=>e===document.activeElement));}
+ const old=await destination.elementHandle();
+ await p.evaluate(({summary,audience,mode})=>{const result={audience:mode==="changed"?audience+" (revised)":audience,stamp:mode==="changed"?"changed":"same",choices:[],title:summary};fx.hook=d=>d.action==="preview"?(mode==="newer pending"?new Promise(resolve=>fx.finishPreview=()=>resolve(result)):result):null;if(mode==="newer pending"){fx.panel.refresh("fresh-workspace-revision");return;}return fx.panel.refresh("fresh-workspace-revision");},{summary,audience,mode});
+ if(mode==="newer pending"){await p.waitForFunction(()=>typeof fx.finishPreview==="function");await close.focus();assert.ok(await close.evaluate(e=>e===document.activeElement));await p.evaluate(()=>fx.finishPreview());}
+ await p.waitForFunction(e=>!e.isConnected,old);await destination.waitFor();await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ const after=await sample();console.log("PRESSURED_DESTINATION",JSON.stringify({dir,mode,before,parked,after}));
+ if(mode==="same")assert.ok(after.focus==="destination"&&after.full&&after.hit&&Math.abs(after.outer-parked.outer)<=1&&Math.abs(after.destination-parked.destination)<=1,JSON.stringify({parked,after}));
+ if(mode==="changed")assert.ok(after.focus==="ap-heading"&&after.activeFull&&after.activeHit,JSON.stringify(after));
+ if(mode.startsWith("newer"))assert.ok(after.focus==="Close Apps"&&after.activeFull&&after.activeHit,JSON.stringify(after));
+ assert.deepEqual(await calls(p,"call"),[]);assert.deepEqual(await calls(p,"share"),[]);
+});
+
+for(const dir of ["ltr","rtl"])for(const mode of ["same","changed","newer"])test("Pass79 deliberate outer preview parking "+dir+" "+mode,async t=>{
+ const p=await mount(t,320,640),summary="Fictional saved review",audience="Fictional monthly coordination channel · Thread #93 · 6 members";
+ await p.evaluate(({summary,audience})=>{fx.records.set("fixture-review",{app:fx.app.id,revision:fx.app.revision,tool:fx.tool.name,version:fx.tool.version,request_id:"fixture-review",state:"succeeded",summary,updated:1800000000,present:true,data:{marker:"Last marker omega"}});fx.hook=d=>d.action==="preview"?{audience,stamp:"same",choices:[],title:summary}:null;fx.open();},{summary,audience});
+ await click(p,"My results");await p.locator(".ap-row").filter({hasText:summary}).press("Enter");await byName(p,"Share…").press("Enter");await byName(p,"Share snapshot").waitFor();
+ await p.addStyleTag({content:".ap-panel{font-size:45px!important}.ap-top h2{font-size:51px!important}.ap-panel .ap-btn{font-size:42px!important}.ap-destination{font-size:39px!important}.ap-result .ap-answer{font-size:51px!important}.ap-values{font-size:42px!important}.ap-title{font-size:48px!important}.ap-hint{font-size:39px!important}"});
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);await p.setViewportSize({width:320,height:118});
+ const close=byName(p,"Close Apps"),panel=p.locator(".ap-panel"),body=p.locator(".ap-scroll");
+ await close.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");assert.ok(await close.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const wheel=async(port,delta)=>{const x=await port.evaluate(e=>{const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2,scroll:e.scrollTop};});
+   await port.evaluate(e=>{window.passParkWheel=false;window.passParkEnd=false;e.addEventListener("wheel",e=>{if(e.isTrusted)window.passParkWheel=true},{once:true,passive:true});e.addEventListener("scrollend",e=>{if(window.passParkWheel&&e.target===e.currentTarget)window.passParkEnd=true},{once:true});});
+   await p.mouse.move(x.x,x.y);await p.mouse.wheel(0,delta);await p.waitForFunction(()=>window.passParkWheel&&window.passParkEnd);return x;
+ };
+ // Wheel on the header, not the nested body, to park the exact Close focus.
+ const head=await close.boundingBox();await panel.evaluate(e=>{window.passParkWheel=false;window.passParkEnd=false;e.addEventListener("wheel",e=>{if(e.isTrusted)window.passParkWheel=true},{once:true,passive:true});e.addEventListener("scrollend",()=>{if(window.passParkWheel)window.passParkEnd=true},{once:true});});
+ await p.mouse.move(head.x+head.width/2,head.y+head.height/2);await p.mouse.wheel(0,71);await p.waitForFunction(()=>window.passParkWheel&&window.passParkEnd);
+ await wheel(body,240);
+ const sample=()=>p.evaluate(async()=>{const frame=document.querySelector(".ap-panel"),pane=document.querySelector(".ap-scroll"),active=document.activeElement,pr=pane.getBoundingClientRect(),{elementPlacement}=await import("/ui.js"),g=elementPlacement(active),markers=[];
+   const walker=document.createTreeWalker(pane,NodeFilter.SHOW_TEXT);let n;while(n=walker.nextNode()){const parent=n.parentElement;if(!parent||!parent.getClientRects().length)continue;for(const m of n.data.matchAll(/\S/gu)){const q=new Range();q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const r=q.getBoundingClientRect();if(r.width>0&&r.height>0&&r.top>=Math.max(0,pr.top)&&r.bottom<=Math.min(innerHeight,pr.bottom)&&parent.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))){markers.push({text:n.data,id:m.index,top:r.top});break;}}}
+   return {outer:frame.scrollTop,body:pane.scrollTop,focus:active.getAttribute("aria-label"),full:g?.full,markers};});
+ const before=await sample();assert.ok(before.outer>50&&before.focus==="Close Apps"&&!before.full&&before.markers.length,JSON.stringify(before));
+ await p.evaluate(({summary,audience,mode})=>{const result={audience:mode==="changed"?audience+" (revised)":audience,stamp:mode==="changed"?"changed":"same",choices:[],title:summary};fx.hook=d=>d.action==="preview"?(mode==="newer"?new Promise(resolve=>fx.finishPreview=()=>resolve(result)):result):null;if(mode==="newer"){fx.panel.refresh("fresh-workspace-revision");return;}return fx.panel.refresh("fresh-workspace-revision");},{summary,audience,mode});
+ if(mode==="newer"){await p.waitForFunction(()=>typeof fx.finishPreview==="function");await byName(p,"Back").focus();assert.ok(await byName(p,"Back").evaluate(e=>e===document.activeElement));await p.evaluate(()=>fx.finishPreview());}
+ await p.getByRole("region",{name:"Reviewed destination"}).waitFor();await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ const after=await sample(),marker=before.markers[0],matched=after.markers.find(m=>m.id===marker.id&&m.text===marker.text);
+ console.log("PARKED_HEADER_PREVIEW",JSON.stringify({dir,mode,before,after,marker,matched}));
+ if(mode==="same")assert.ok(after.focus==="Close Apps"&&matched&&Math.abs(matched.top-marker.top)<=1&&after.outer===before.outer&&after.body===before.body,JSON.stringify({before,after,marker,matched}));
+ else assert.ok(after.focus===(mode==="newer"?"Back":"Close Apps")&&after.full&&after.outer===0,JSON.stringify({before,after}));
+ assert.deepEqual(await calls(p,"call"),[]);assert.deepEqual(await calls(p,"share"),[]);
+});

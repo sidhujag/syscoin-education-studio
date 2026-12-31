@@ -1519,17 +1519,35 @@ test("Updates keyboard · filtered page "+mode+" at "+width,async t=>{
 
 // An outward wheel at the end can keep moving for several frames after
 // the results arrive, even if the first frame had perfect focus placement.
-async function settledUpdateVisible(current){
- const bad=await current.evaluate(async target=>{
-   const pane=target.closest(".ap-scroll");
-   for(let i=0;i<16;i++){
-     await new Promise(requestAnimationFrame);
-     const r=target.getBoundingClientRect(),b=pane.getBoundingClientRect();
-     if(target!==document.activeElement||r.top<b.top||r.bottom>b.bottom)
-       return {frame:i,top:r.top,bottom:r.bottom,viewport:[b.top,b.bottom],focused:target===document.activeElement};
+async function updateMotionGeometry(el,frames=0){
+ const target=frames?el:null,pane=frames?el.closest(".ap-scroll"):el;
+ const sample=()=>{
+   const a=target||document.activeElement,r=a.getBoundingClientRect(),b=pane.getBoundingClientRect();
+   const hit=a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+   const oversized=r.height>b.bottom-b.top;
+   const title=a.querySelector(".ap-copy strong");
+   let titleFirstHit=false;
+   if(oversized&&title){
+     const range=new Range();range.selectNodeContents(title);
+     const first=[...range.getClientRects()].find(g=>g.width>0&&g.height>0);
+     if(first)titleFirstHit=first.top>=b.top&&first.bottom<=b.bottom&&first.left>=b.left&&first.right<=b.right&&
+       title.contains(document.elementFromPoint(first.x+first.width/2,first.y+first.height/2));
    }
-   return null;
- });
+   const focused=a===document.activeElement;
+   return {y:pane.scrollTop,max:pane.scrollHeight-pane.clientHeight,active:a.className,role:a.getAttribute("role"),text:a.textContent.slice(0,80),
+     top:r.top,bottom:r.bottom,paneTop:b.top,paneBottom:b.bottom,hit,focused,oversized,titleFirstHit,
+     visible:focused&&hit&&(oversized?titleFirstHit:r.top>=b.top&&r.bottom<=b.bottom)};
+ };
+ if(!frames)return sample();
+ for(let i=0;i<frames;i++){
+   await new Promise(requestAnimationFrame);
+   const geometry=sample();
+   if(!geometry.visible)return {frame:i,...geometry};
+ }
+ return null;
+}
+async function settledUpdateVisible(current){
+ const bad=await current.evaluate(updateMotionGeometry,16);
  assert.equal(bad,null,JSON.stringify(bad));
 }
 
@@ -1550,11 +1568,12 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["clipped",
  await button(p,"Show more").press("Enter");const retry=button(p,"Try again");await retry.waitFor();
  const filter=p.getByLabel("Filter shared updates"),pane=p.locator(".ap-scroll");await filter.fill("release");await retry.focus();
  await retry.evaluate(el=>el.scrollIntoView({block:"end",behavior:"instant"}));await pane.evaluate(el=>el.scrollTop=el.scrollHeight);
- const geometry=()=>pane.evaluate(el=>{const a=document.activeElement,r=a.getBoundingClientRect(),b=el.getBoundingClientRect();return {y:el.scrollTop,max:el.scrollHeight-el.clientHeight,active:a.className,role:a.getAttribute("role"),text:a.textContent.slice(0,80),top:r.top,bottom:r.bottom,paneTop:b.top,paneBottom:b.bottom,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const geometry=()=>pane.evaluate(updateMotionGeometry);
  if(mode==="clipped")await pane.evaluate(el=>el.scrollTop=0);
  const before=await geometry();assert.ok(before.active.includes("ap-btn")&&(mode==="clipped"?before.top>=before.paneBottom:before.hit&&before.y>50),JSON.stringify(before));
  await p.evaluate(()=>fx.phase="pending");await p.keyboard.press("Enter");await p.waitForFunction(()=>typeof fx.finish==="function");
  const pending=await geometry();assert.equal(pending.role,"status");
+ if(mode==="boundary wheel"||mode==="native return keys")assert.equal(pending.y,pending.max,JSON.stringify(pending));
  if(mode==="wheel"||mode==="boundary wheel"){
    const box=await pane.boundingBox();await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,mode==="wheel"?-10000:10000);
    if(mode==="wheel")await p.waitForFunction(()=>document.querySelector(".ap-scroll").scrollTop===0);
@@ -1571,17 +1590,29 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["clipped",
  }
  await p.waitForTimeout(150);const chosen=await geometry();
  if(mode==="clipped"||mode==="wheel")assert.equal(chosen.y,0);else assert.equal(chosen.y,pending.y,JSON.stringify({pending,chosen}));
- await pane.evaluate(el=>{window.updateFocusScroll={reveals:[],writes:[]};const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(el.contains(this)&&this.matches(".ap-row,.ap-btn,.ap-search input"))updateFocusScroll.reveals.push(this.className);return native.apply(this,args);};const position=Object.getOwnPropertyDescriptor(Element.prototype,"scrollTop");Object.defineProperty(el,"scrollTop",{configurable:true,get(){return position.get.call(this);},set(value){updateFocusScroll.writes.push(value);return position.set.call(this,value);}});});
+ await pane.evaluate(el=>{window.updateFocusScroll={reveals:[],writes:[],restores:[]};const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(el.contains(this)&&this.matches(".ap-row,.ap-btn,.ap-search input"))updateFocusScroll.reveals.push(this.className);return native.apply(this,args);};const position=Object.getOwnPropertyDescriptor(Element.prototype,"scrollTop");Object.defineProperty(el,"scrollTop",{configurable:true,get(){return position.get.call(this);},set(value){const before=position.get.call(this);updateFocusScroll.writes.push(value);const result=position.set.call(this,value);updateFocusScroll.restores.push({before,value,after:position.get.call(this),max:this.scrollHeight-this.clientHeight});return result;}});});
  await p.evaluate(()=>fx.finish());const current=p.locator(".ap-list .ap-row").filter({hasText:"Current exact release"});await current.waitFor();
  const after=await geometry(),motion=await p.evaluate(()=>updateFocusScroll);console.log("UPDATES_MOTION",JSON.stringify({width,mode,before,pending,chosen,after,motion}));
  assert.ok(await current.evaluate(el=>el===document.activeElement));
  if(mode==="boundary wheel"){
-   assert.ok(after.hit&&after.top>=after.paneTop&&after.bottom<=after.paneBottom,JSON.stringify(after));
+   assert.ok(after.visible,JSON.stringify(after));
    assert.equal(motion.reveals.length,1);
    await settledUpdateVisible(current);
  }else{
    assert.equal(after.y,Math.min(chosen.y,after.max),JSON.stringify({chosen,after}));
-   assert.deepEqual(motion.reveals,[]);assert.deepEqual(motion.writes,[]);
+   assert.deepEqual(motion.reveals,[]);
+   if(mode==="native return keys"){
+     // Native focus or content replacement may itself shift the viewport.
+     // Permit only a real correction to the reader’s chosen clamped offset.
+     const target=Math.min(chosen.y,after.max);
+     assert.ok(motion.writes.length<=1,JSON.stringify(motion));
+     assert.equal(motion.restores.length,motion.writes.length);
+     for(const restore of motion.restores){
+       assert.notEqual(restore.before,target);assert.equal(restore.value,target);
+       assert.equal(restore.after,target);assert.equal(restore.max,after.max);
+     }
+     if(motion.writes.length)assert.deepEqual(motion.writes,[target]);
+   }else assert.deepEqual(motion.writes,[]);
  }
  assert.equal(await filter.inputValue(),"release");
  assert.deepEqual((await calls(p,"updates")).map(d=>d.after??0),[0,12,12]);assert.deepEqual(await calls(p,"changes"),[]);assert.deepEqual(await calls(p,"call"),[]);assert.deepEqual(await calls(p,"acknowledge"),[]);
@@ -1589,7 +1620,7 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["clipped",
 
 
 for(const [width,height,nextWidth,nextHeight,mode="stationary"] of [[1180,340,1180,500],
- ...[320,1180].flatMap(width=>["stationary","resize return","wheel before","wheel after","boundary after","raw before","raw after","newer focus"].map(mode=>[width,340,568,300,mode]))])
+ ...[320,1180].flatMap(width=>["stationary","resize return","wheel before","wheel after","boundary after","raw before","raw after","raw after return","wheel after return","newer focus"].map(mode=>[width,340,568,300,mode]))])
 test("Pass28 Updates keyboard rotation "+mode+" at "+width+"x"+height+"→"+nextWidth+"x"+nextHeight,async t=>{
  const p=await mount(t,width,height);await p.evaluate(()=>{
    const card=(event,summary)=>({event,summary,name:"Planning",mode:"snapshot",author:"Finn",audience:"Studio"});
@@ -1607,7 +1638,7 @@ test("Pass28 Updates keyboard rotation "+mode+" at "+width+"x"+height+"→"+next
  await button(p,"Show more").press("Enter");const retry=button(p,"Try again");await retry.waitFor();
  const filter=p.getByLabel("Filter shared updates"),pane=p.locator(".ap-scroll");await filter.fill("release");await retry.focus();
  await retry.evaluate(el=>el.scrollIntoView({block:"end",behavior:"instant"}));await pane.evaluate(el=>el.scrollTop=el.scrollHeight);
- const geometry=()=>pane.evaluate(el=>{const a=document.activeElement,r=a.getBoundingClientRect(),b=el.getBoundingClientRect();return {y:el.scrollTop,max:el.scrollHeight-el.clientHeight,active:a.className,role:a.getAttribute("role"),text:a.textContent.slice(0,80),top:r.top,bottom:r.bottom,paneTop:b.top,paneBottom:b.bottom,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const geometry=()=>pane.evaluate(updateMotionGeometry);
  const before=await geometry();assert.ok(before.active.includes("ap-btn")&&before.hit&&before.top>=before.paneTop&&before.bottom<=before.paneBottom,JSON.stringify(before));
  await p.evaluate(()=>fx.phase="pending");await p.keyboard.press("Enter");await p.waitForFunction(()=>typeof fx.finish==="function");
  const pending=await geometry();assert.equal(pending.role,"status");
@@ -1620,7 +1651,14 @@ test("Pass28 Updates keyboard rotation "+mode+" at "+width+"x"+height+"→"+next
  if(mode==="wheel after")await wheel(-120,true);
  if(mode==="boundary after"){assert.equal(rotated.y,rotated.max);await wheel(10000,false);assert.equal((await geometry()).y,rotated.y);}
  if(mode==="raw after")await pane.evaluate(el=>el.scrollTop-=120);
- if(mode==="resize return"){await p.setViewportSize({width,height});await p.waitForTimeout(150);}
+ if(["resize return","raw after return","wheel after return"].includes(mode)){
+   await p.setViewportSize({width,height});await p.waitForTimeout(150);
+   if(mode==="raw after return"){
+     const returned=await geometry();await pane.evaluate(el=>el.scrollTop-=120);
+     await p.waitForTimeout(150);assert.ok((await geometry()).y<returned.y);
+   }
+   if(mode==="wheel after return")await wheel(-120,true);
+ }
  if(mode==="newer focus"){await filter.focus();await p.keyboard.type(" current");}
  const chosen=await geometry();
  await pane.evaluate(el=>{window.updateRotationReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(el.contains(this)&&this.matches(".ap-row,.ap-btn,.ap-search input"))updateRotationReveals.push(this.className);return native.apply(this,args);};});
@@ -1632,7 +1670,7 @@ test("Pass28 Updates keyboard rotation "+mode+" at "+width+"x"+height+"→"+next
  }else{
    assert.ok(await current.evaluate(el=>el===document.activeElement));
    if(["stationary","resize return","boundary after"].includes(mode)){
-     assert.ok(after.hit&&after.top>=after.paneTop&&after.bottom<=after.paneBottom,JSON.stringify(after));
+     assert.ok(after.visible,JSON.stringify(after));
      if(mode==="boundary after")await settledUpdateVisible(current);
    }else{
      assert.equal(after.y,Math.min(chosen.y,after.max),JSON.stringify({chosen,after}));assert.deepEqual(reveals,[]);

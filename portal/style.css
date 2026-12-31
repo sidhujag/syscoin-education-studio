@@ -14,6 +14,7 @@ button:hover:enabled{border-color:#85bd9e;background:#233f34}
 :focus-visible{outline:2px solid #ffcb7e;outline-offset:3px}
 button:disabled,input:disabled,select:disabled{opacity:.52;cursor:default}
 input:not([type=checkbox]),textarea,select{width:100%;background:#0b1513;font-size:16px}
+input::placeholder,textarea::placeholder{color:var(--muted);opacity:1}
 textarea{resize:vertical}
 input[type=checkbox]{width:18px;height:18px;flex:none;accent-color:var(--mint);margin:2px 0}
 /* One member lookup for native Apps and authorized Settings forms. */

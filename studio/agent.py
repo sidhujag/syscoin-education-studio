@@ -593,17 +593,25 @@ class Agent:
                     # the same step. Its receipt then owns recovery.
                     retry = failed_receipts.get((goal["id"], goal["step"] - 1), {}).get("decision") if goal["step"] else None
                     decision = retry or goal["state"] != "ready" and agent_local.initial_plan(db, goal)
-                    answer = goal["phase"] == "answer" and goal["state"] in ("failed", "help", "unknown")
-                    ordinary = agent_inference.receipt(db, self.actor, goal["request_id"]) if decision or answer else None
-                    if decision and not ordinary:
+                    unknown = goal["state"] == "unknown"
+                    answer = goal["phase"] == "answer" and goal["state"] in ("failed", "help")
+                    current = agent_inference.receipt(db, self.actor, goal["request_id"]) if decision or answer or unknown else None
+                    use_decision = decision and not current
+                    if use_decision:
                         key = agent_local.decision_key(self.identity, goal["id"], goal["step"])
-                        if retry or goal["state"] == "deciding" or agent_inference.receipt(db, self.actor, key):
+                        current = agent_inference.receipt(db, self.actor, key)
+                        if retry or goal["state"] == "deciding" or current:
                             goal["request_id"] = key
-                    elif answer and ordinary and ordinary["state"] != "unknown":
-                        # Only a failed goal can retry immediately. Otherwise
-                        # run by ID to checkpoint the current receipt first.
-                        if ordinary["state"] == goal["state"] == "failed":
-                            goal["reason"] = ordinary["reason"]
+                    # Settlement resolves this request, but only the worker can
+                    # accept its result. Recovered prose alone is not an action.
+                    if (unknown or answer and not use_decision) and current and current["state"] != "unknown":
+                        if current["state"] == goal["state"] == "failed":
+                            goal["reason"] = current["reason"]
+                        elif ((use_decision or goal["phase"] == "iterate") and current["state"] == "completed"
+                              and not current["proposal"]):
+                            goal.update(state="held", reason="The recovered receipt has no confirmed action. Review it first.")
+                        elif use_decision:
+                            goal.update(state="held", reason="Run this goal by ID with --decide to apply the saved decision receipt.")
                         else:
                             goal.update(state="held", reason="Run this goal by ID to apply the saved model receipt.")
                     if goal["state"] == "decision_retry":

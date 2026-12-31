@@ -839,7 +839,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     if(summary)box.append(passage("description",summary));
     if(data.expected)box.append(node("strong","task-kicker","Expected result"),passage("expected",data.expected));
     sectionHeading(box,"links",team?"Linked discussions":"Discussions");
-    if(!links.items.length)box.append(node("p","task-caption",card.historical?"No visible messages linked.":"No linked messages to show. In a chat, open ••• on a message and choose Link to task."));
+    if(!links.items.length)box.append(node("p","task-caption",page.links?.length||links.before?"No linked messages on this page.":
+      card.historical?"No visible messages linked.":"No linked messages to show. In a chat, open ••• on a message and choose Link to task."));
     // Age can converge and the three-line preview also clips the author.
     // Only the conversation title and amendment are always readable.
     const discussions=links.items.map(m=>({m,id:m.thread+":"+m.id,title:discussionTitle(m),

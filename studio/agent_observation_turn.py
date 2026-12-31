@@ -291,7 +291,7 @@ def _direction(original,source,scope):
     return "outgoing" if original.get("sender")==scope[2] else "incoming"
 
 
-def _item(source,scope,key,original,observed):
+def _item(source,scope,key,original,observed,*,pinned=None):
     # Bind mail to the stable reference, never to a second body in memory.
     preview=None
     if source=="personal_mail":
@@ -311,19 +311,26 @@ def _item(source,scope,key,original,observed):
     # Quiet controls scheduling only; it never changes an observed source's
     # identity, reflection or ordinary private memory.
     content={k:v for k,v in original.items() if k!="quiet"} if "quiet" in original else original
+    links={}
     if source=="studio_chat" and "at" in original and original.get("kind")!="coordination":
         from .agent_messages import observed_chat
         content=observed_chat(original)
-        # A signed reread can disclose the predecessor of the same message.
-        # Bind it to the view that saw it. A correction of this message
-        # (superseded_by or superseded) still changes the original evidence.
-        content.pop("supersedes",None)
+        # History and inbox can disclose different parents of the same
+        # message. A saved view binds every link it saw. Corrections of
+        # this message still change the underlying evidence.
+        for relation in ("reply_to","supersedes"):
+            if relation in content:
+                parent=content.pop(relation)
+                if pinned is None or relation in pinned.get("links",{}):
+                    links[relation]=parent
     item=dict(id=ident,source=source,source_id=key,scope=list(scope),observed=observed,
               stamp=agent_store.digest(content),body_stamp=agent_store.digest(body),body=body)
+    if links:
+        item["links"]=links
     if original.get("quiet"):
         item["quiet"]=True
-    if source=="studio_chat" and type(original.get("supersedes")) is int and not body.get("withheld"):
-        item["supersedes"]=body["supersedes"]=qualify(source,original["supersedes"],scope,{})
+    if type(links.get("supersedes")) is int and not body.get("withheld"):
+        body["supersedes"]=qualify(source,links["supersedes"],scope,{})
     body["direction"]=_direction(original,source,scope)
     if source=="personal_mail" and body["direction"]=="incoming" and not body.get("withheld"):
         if preview is not None:
@@ -599,11 +606,7 @@ def open_observation(db,agent,item,*,retained=False,pending=False):
     observed=row["observed"] if "observed" in row.keys() else original.get("observed",original.get("at"))
     if pending and item["source"]=="personal_mail":
         original["preview"]=row["preview"]
-    # Restore the exact view before fitting a bounded excerpt. Fresh reads
-    # use the current signed link. An already displayed link must still match.
-    if source=="studio_chat" and "supersedes" not in item and "supersedes" in original:
-        original={k:v for k,v in original.items() if k!="supersedes"}
-    fresh=_item(item["source"],item["scope"],item["source_id"],original,observed)
+    fresh=_item(source,item["scope"],item["source_id"],original,observed,pinned=item)
     # A bounded attention view pins its exact text range as well as the
     # entire original source. Reopen that view only for the unchanged source.
     if fresh["stamp"]==item.get("stamp") and pin_item(fresh)!=pin_item(item):

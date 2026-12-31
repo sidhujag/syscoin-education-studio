@@ -332,6 +332,15 @@ class Context(TestCase):
             self.assertEqual(fresh.open_observations(ids)["items"],expected)
             self.assertEqual({r["id"] for r in fresh.reflections()},{parent["id"],child["id"]})
 
+        # The direct inbox also discloses the reply parent after history has
+        # exposed the correction link. Neither changes the source words.
+        with self.subTest(change="inbox reply parent disclosed"):
+            polled=agent_messages.poll(fresh,self.p.exchange,observe=True)
+            incoming,=[msg for msg in polled["result"]["messages"] if msg["id"]==edit]
+            self.assertEqual(incoming["reply_to"],question)
+            self.assertEqual(Agent(a.path).open_observations(ids)["items"],expected)
+            self.assertEqual(Agent(a.path).open_observations([previous])["items"],[])
+
         # A later edit really replaces the lesson source. Even a failing
         # predecessor check above must not skip this independent negative control.
         with self.subTest(change="source replaced"):

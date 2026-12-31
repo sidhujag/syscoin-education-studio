@@ -1,5 +1,14 @@
 export const $ = id => document.getElementById(id);
 export const text = (id,value) => { $(id).textContent=value; };
+// Invitation addresses have a raw ASCII length limit on the server; do not
+// let native maxlength silently turn a pasted address into another target.
+export const emailLengthError=value=>value.length>254?"Use up to 254 characters.":"";
+export function validateEmailLength(input){
+  const error=emailLengthError(input.value);
+  input.setCustomValidity(error);
+  if(error)input.setAttribute("aria-invalid","true");
+  else input.removeAttribute("aria-invalid");
+}
 // Match Python strip for supported plain text (raw forbidden controls are
 // validated by the caller). Only scan the two edges: an interior run of
 // spaces can be arbitrarily long and must not backtrack as a suffix.
@@ -269,6 +278,17 @@ export function elementPlacement(target){
   return {rect,clip:{left,right,top,bottom},
     visible:Math.max(left,rect.left)<Math.min(right,rect.right)&&Math.max(top,rect.top)<Math.min(bottom,rect.bottom),
     full:left<=rect.left+.5&&right>=rect.right-.5&&top<=rect.top+.5&&bottom>=rect.bottom-.5};
+}
+
+// Retire only the exact focused launcher that is now hidden. A deliberately
+// parked reader keeps its viewport; a later focus choice owns the page.
+export function restoreRetiredLauncher(previous,next,reveal){
+  if(previous&&!previous.getClientRects().length&&
+     [previous,document.body].includes(document.activeElement)&&next.getClientRects().length){
+    next.focus({preventScroll:true});
+    if(reveal&&document.activeElement===next&&!elementPlacement(next)?.full)
+      next.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  }
 }
 
 // Unrounded distance from a known sole flow child's rendered end to the

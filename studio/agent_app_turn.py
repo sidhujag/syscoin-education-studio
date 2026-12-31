@@ -125,8 +125,12 @@ class Turn:
         with self.agent.store() as db:
             inputs=agent_messages.message_origins(self.agent,db,self.msg)
             earlier=tuple(_request(self.key,key) for key in _STEPS[:_STEPS.index(step)])
-        if self.evidence or offer.evidence:
-            self.client.check_answer(self.evidence or offer.evidence)
+        evidence = self.evidence or offer.evidence
+        def verify_source():
+            self.client.check_answer(evidence)
+            return True
+        if evidence:
+            verify_source()
         # The menu and schema reads were themselves bound to this pending
         # signed question. Avoid fetching the entire inbox again for them.
         with agent_store.database(self.agent.path, detached=True) as db:
@@ -134,7 +138,7 @@ class Turn:
                 request_id=request, now=agent_local.now(), route=self.choice["route"], effort=self.choice["effort"],
                 context="private", personal=offer, before_send=self._fresh_current, owner_control=True,
                 bind_context=True,memory=frame,input_origins=inputs,previous_requests=(self.initial,*earlier),
-                output_limit=2048 if step == "form" else 1024)
+                verify_source=verify_source if evidence else None,output_limit=2048 if step == "form" else 1024)
         if (outcome["state"] == "completed" and
                 (outcome["proposal"] or {}).get("action") not in ("answer", "defer")):
             return dict(state="ready")

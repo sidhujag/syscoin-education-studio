@@ -60442,3 +60442,160 @@ test("Work project page · explicit keyboard reader "+width+" "+mode,async t=>{
    assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.deepEqual(posts,[]);
  }finally{held=false;gate.resolve(targetPage===2?older:currentPage);}
 });
+
+// Caption language is a local transcript-reading control. An accepted
+// sibling Work update must not retire the reader's exact unchanged chooser.
+for(const width of [320,1180])for(const mode of ["sibling","quiet","newer","changed","removed"])
+test("Work passive · storyboard caption chooser "+width+" "+mode,async t=>{
+ const {p,open,user,handlers,media,posts,reads}=await storyboardPage(t,width);
+ user.conversations=false;
+ media.languages=["en","es"];
+ const original=handlers.briefing,caption="Inicio · fictional caption";
+ let detailReads=0,removed=false;
+ const sibling={id:18,category:"Case",lead_id:"eng",title:"Fictional second report",status:"active",updated_at:now-120};
+ handlers.briefing=(...args)=>{
+   const data=structuredClone(original(...args));
+   if(data.work){detailReads++;if(media.languages.includes("es"))data.work.story.subtitles={es:[caption]};}
+   else if(data.items){if(removed)data.items=[];data.items.push({...sibling});}
+   return data;
+ };
+ // No preview, export, review or external link is activated in this test.
+ await open("/#activity");const project=p.locator('#initiatives [data-key="Project-3"]');
+ await project.locator("summary").press("Enter");
+ const panel=project.locator(".storyboard"),language=panel.getByLabel("Caption language"),format=panel.getByLabel("Download format");
+ await language.waitFor();await language.selectOption("es");
+ await panel.getByText(caption,{exact:true}).waitFor();
+ await language.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ await pauseAfterSetup(p);
+ const before=await initiativeActionGeometry(language);
+ assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ assert.ok(await language.evaluate(el=>el.matches(":focus-visible")));
+ const old=await language.elementHandle(),oldPanel=await panel.elementHandle(),oldCard=await project.elementHandle();
+ const priorFormat=await format.inputValue(),priorReads=detailReads,prior=reads.filter(op=>op==="briefing").length;
+ if(mode!=="quiet")sibling.title="Fictional updated second report";
+ if(mode==="changed"){media.pin="e".repeat(64);media.languages=["en"];}
+ if(mode==="removed")removed=true;
+ let outside;
+ if(mode==="newer"){
+   outside=p.locator("#work-back");await outside.focus();
+   assert.ok(await outside.evaluate(el=>el===document.activeElement));
+ }
+ await passiveBriefingTick(p);
+ if(mode!=="quiet")await p.getByText(sibling.title,{exact:true}).waitFor();
+ if(mode==="changed")await panel.getByText("Start",{exact:true}).waitFor();
+ if(mode==="removed")await project.waitFor({state:"detached"});
+ const current=mode==="newer"?outside:mode==="removed"?p.locator("#initiatives-title"):mode==="changed"?project.locator("summary"):language,
+   after=await initiativeActionGeometry(current);
+ const exact=await old.evaluate(el=>({attached:el.isConnected,focus:el===document.activeElement,value:el.value}));
+ const samePanel=await oldPanel.evaluate(el=>el.isConnected),sameCard=await oldCard.evaluate(el=>el.isConnected);
+ console.log("WORK_STORYBOARD_CAPTION_FOCUS",JSON.stringify({mode,width,before,after,exact,samePanel,sameCard,detailReads,priorReads}));
+ if(mode==="removed"){
+   assert.equal(await project.count(),0);assert.ok(!exact.attached&&!samePanel);assert.equal(detailReads,priorReads);
+ }else if(mode==="changed"){
+   assert.equal(await language.inputValue(),"en");assert.equal(await panel.locator("li p").textContent(),"Start");
+   assert.ok(!exact.attached&&!samePanel);assert.equal(detailReads,priorReads+1);
+ }else{
+   assert.equal(await language.inputValue(),"es");
+   assert.equal(await panel.locator("li p").textContent(),caption);assert.equal(await format.inputValue(),priorFormat);
+   assert.ok(exact.attached&&samePanel);assert.equal(detailReads,priorReads);
+ }
+ assert.equal(reads.filter(op=>op==="briefing").length,prior+1+(mode==="changed"?1:0));assert.deepEqual(posts,[]);
+ assert.ok(after.focus&&after.full&&after.hit,JSON.stringify({before,after,exact,samePanel,sameCard}));
+ if(mode==="sibling"||mode==="quiet"){assert.ok(exact.focus&&sameCard);}
+ else assert.equal(exact.focus,false);
+});
+
+// Format selection is a local reader choice, not an export. An accepted
+// sibling Work update must not retire the reader's exact unchanged chooser.
+for(const width of [320,1180])for(const mode of ["sibling","quiet","newer","changed","removed","parked"])
+test("Work passive · storyboard format chooser "+width+" "+mode,async t=>{
+ const {p,open,user,handlers,media,posts,reads}=await storyboardPage(t,width,mode==="parked"?await portal(t,{width,wheel:true}):undefined);
+ user.conversations=false;
+ media.languages=["en","es"];
+ const original=handlers.briefing,caption="Inicio · fictional caption";
+ let detailReads=0,removed=false;
+ const sibling={id:18,category:"Case",lead_id:"eng",title:"Fictional second report",status:"active",updated_at:now-120};
+ handlers.briefing=(...args)=>{
+   const data=structuredClone(original(...args));
+   if(data.work){detailReads++;if(media.languages.includes("es"))data.work.story.subtitles={es:[caption]};}
+   else if(data.items){if(removed)data.items=[];data.items.push({...sibling});}
+   return data;
+ };
+ // No preview, export, review or external link is activated in this test.
+ await open("/#activity");const project=p.locator('#initiatives [data-key="Project-3"]');
+ await project.locator("summary").press("Enter");
+ const panel=project.locator(".storyboard"),language=panel.getByLabel("Caption language"),format=panel.getByLabel("Download format");
+ await language.waitFor();await language.selectOption("es");
+ await panel.getByText(caption,{exact:true}).waitFor();
+ await format.selectOption("json");await format.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ await format.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ await pauseAfterSetup(p);
+ const before=await initiativeActionGeometry(format);
+ assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ assert.ok(await format.evaluate(el=>el.matches(":focus-visible")));
+ const old=await format.elementHandle(),oldPanel=await panel.elementHandle(),oldCard=await project.elementHandle();
+ const priorFormat=await format.inputValue(),priorReads=detailReads,prior=reads.filter(op=>op==="briefing").length;
+ if(mode==="parked"){
+   await old.evaluate(el=>{
+     const add=el.addEventListener;
+     window.storyboardBlurListeners=0;
+     el.addEventListener=function(type,...args){if(type==="blur")window.storyboardBlurListeners++;return add.call(this,type,...args);};
+   });
+   await p.mouse.move(width/2,200);await boardWheel(p,-720);await p.clock.runFor(180);
+   const parked=await initiativeActionGeometry(format);
+   assert.ok(parked.focus&&!parked.full&&parked.top>parked.h&&parked.y<before.y,JSON.stringify({before,parked}));
+   for(let i=0;i<4;i++){
+     sibling.title="Fictional updated second report "+i;
+     await passiveBriefingTick(p);await p.getByText(sibling.title,{exact:true}).waitFor();
+     const retained=await initiativeActionGeometry(format);
+     assert.ok(retained.focus&&retained.y===parked.y&&retained.top===parked.top&&retained.top>retained.h,JSON.stringify({parked,retained}));
+     assert.ok(await old.evaluate(el=>el.isConnected&&el===document.activeElement&&el.value==="json"));
+   }
+   const count=await p.evaluate(()=>storyboardBlurListeners);
+   console.log("STORYBOARD_PARKED_CHOOSER",JSON.stringify({width,before,parked,count}));
+   assert.equal(count,1);assert.equal(detailReads,priorReads);
+   assert.equal(reads.filter(op=>op==="briefing").length,prior+4);assert.deepEqual(posts,[]);
+   // Real focus departure ends this carried lifetime. Refocus and make another
+   // actual wheel gesture; exactly one new listener may be installed.
+   await p.locator("#work-back").focus();
+   await format.focus();await format.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+   await p.mouse.move(width/2,200);await boardWheel(p,-720);await p.clock.runFor(180);
+   const next=await initiativeActionGeometry(format);assert.ok(next.focus&&next.top>next.h);
+   sibling.title="Fictional renewed reader report";
+   await passiveBriefingTick(p);await p.getByText(sibling.title,{exact:true}).waitFor();
+   const retained=await initiativeActionGeometry(format);assert.ok(retained.focus&&retained.y===next.y&&retained.top===next.top);
+   assert.equal(await p.evaluate(()=>storyboardBlurListeners),2);assert.deepEqual(posts,[]);
+   return;
+ }
+ if(mode!=="quiet")sibling.title="Fictional updated second report";
+ if(mode==="changed"){media.pin="e".repeat(64);media.languages=["en"];}
+ if(mode==="removed")removed=true;
+ let outside;
+ if(mode==="newer"){
+   outside=p.locator("#work-back");await outside.focus();
+   assert.ok(await outside.evaluate(el=>el===document.activeElement));
+ }
+ await passiveBriefingTick(p);
+ if(mode!=="quiet")await p.getByText(sibling.title,{exact:true}).waitFor();
+ if(mode==="changed")await panel.getByText("Start",{exact:true}).waitFor();
+ if(mode==="removed")await project.waitFor({state:"detached"});
+ const current=mode==="newer"?outside:mode==="removed"?p.locator("#initiatives-title"):mode==="changed"?project.locator("summary"):format,
+   after=await initiativeActionGeometry(current);
+ const exact=await old.evaluate(el=>({attached:el.isConnected,focus:el===document.activeElement,value:el.value}));
+ const samePanel=await oldPanel.evaluate(el=>el.isConnected),sameCard=await oldCard.evaluate(el=>el.isConnected);
+ console.log("WORK_STORYBOARD_FORMAT_FOCUS",JSON.stringify({mode,width,before,after,exact,samePanel,sameCard,detailReads,priorReads}));
+ if(mode==="removed"){
+   assert.equal(await project.count(),0);assert.ok(!exact.attached&&!samePanel);assert.equal(detailReads,priorReads);
+ }else if(mode==="changed"){
+   assert.equal(await language.inputValue(),"en");assert.equal(await panel.locator("li p").textContent(),"Start");
+   assert.ok(!exact.attached&&!samePanel);assert.equal(detailReads,priorReads+1);
+ }else{
+   assert.equal(await language.inputValue(),"es");
+   assert.equal(await panel.locator("li p").textContent(),caption);assert.equal(await format.inputValue(),priorFormat);
+   assert.ok(exact.attached&&samePanel);assert.equal(detailReads,priorReads);
+ }
+ assert.equal(reads.filter(op=>op==="briefing").length,prior+1+(mode==="changed"?1:0));assert.deepEqual(posts,[]);
+ assert.ok(after.focus&&after.full&&after.hit,JSON.stringify({before,after,exact,samePanel,sameCard}));
+ if(mode==="sibling"||mode==="quiet"){assert.ok(exact.focus&&sameCard);}
+ else assert.equal(exact.focus,false);
+});

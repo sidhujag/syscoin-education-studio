@@ -1592,7 +1592,11 @@ export function createApps(host){
     // or a real scroll (even back to the top) supersedes the saved view.
     const returnReader=returning&&document.activeElement?
       watchFocusedReader(document.activeElement,{port:body,current:()=>live(token),relocating:el=>el===movingFocus}):null;
-    if(returnReader&&document.activeElement===title)waitingReaders.set(loading,returnReader);
+    // An overlapping read must not replace the exact parked preview reader
+    // with the temporary loading view while that header still owns it.
+    const savedHeader=v.kind==="preview"&&v.previewHeaderReader,active=document.activeElement;
+    if(returnReader&&(active===title||savedHeader&&top.contains(active)&&active.dataset.panelControl===savedHeader.control))
+      waitingReaders.set(loading,returnReader);
     const render={directory:directory,shared:directory,updates:directory,match:matchPage,app:()=>appPage(v,token,refusal,loading),
       tool:()=>toolPage(v,token,inlineArgs,loading),
       results:history,result:receipt,preview:preview,card:detail,provider:providerPage,managed,install};

@@ -65699,6 +65699,65 @@ test("Work pager after cancelling History New channel · "+width+" "+(remote?"ol
  assert.equal(before.count,remote?1:8);
 });
 
+// A clipped author/body preview can hide the only differing character.
+// Keep source names and destinations exact regardless of the visual cue.
+for(const width of [320,1180])for(const mode of ["repeated source","identical","distinct prefix","hidden tail","last word"])
+test("Owner quote comparison at a clipped line · "+mode+" at "+width,async t=>{
+ const {p,items,link,row,posts,requests}=await editDesk(t,width);
+ const resize=mode==="last word";
+ const prefix=resize?"The delivery report is ready for review by the office in ":"Delivery report".padEnd(259," with another observation");
+ const source=(id,body)=>({id,member_id:"eng",body:body.slice(0,260),created_at:now-10+id});
+ const a=source(7,prefix+(resize?"Paris":"A")),b=mode==="repeated source"?a:
+   source(8,resize?prefix+"Rome":mode==="distinct prefix"?"Separate update "+a.body:mode==="hidden tail"?prefix+"B":a.body);
+ Object.assign(items.find(e=>e.id===9),{kind:"message",reply:{...a},reply_to:a.id});
+ items.unshift(...(a===b?[a]:[a,b]));
+ items.push({id:11,member_id:"owner",kind:"message",body:"Second review",created_at:now+11,reply_to:b.id,reply:{...b}});
+ link.changed();
+ const first=row.locator("button.quote"),other=p.locator('#messages [data-message="11"] button.quote');
+ await other.waitFor();await p.fill("#draft","Keep this separate draft.");
+ const draft=p.locator("#draft");
+ const selection=()=>draft.evaluate(e=>[e===document.activeElement,e.selectionStart,e.selectionEnd,e.selectionDirection]);
+ await draft.evaluate(e=>e.setSelectionRange(2,8,"backward"));
+ const markers=p.locator("#messages button.quote .quote-source-identity");
+ if(resize){
+   await p.clock.resume();
+   if(width===1180){
+     assert.ok(await first.locator(".quoted > span").evaluate(el=>el.scrollWidth<=el.clientWidth));
+     assert.equal(await markers.count(),0);
+     await resizeViewport(p,320,640);
+   }
+ }
+ for(const [button,src] of [[first,a],[other,b]]){
+   const label="View quoted message · Message #"+src.id;
+   assert.equal(await button.getAttribute("title"),label);
+   const author=await button.locator(".quoted > strong").textContent();
+   assert.equal(await button.getAttribute("aria-label"),[label,author,src.body].join(" · "));
+   const marker=button.locator(".quote-source-identity"),expected=mode!=="repeated source";
+   if(expected)await marker.waitFor();
+   assert.deepEqual(await marker.allTextContents(),expected?["Message #"+src.id]:[]);
+   const body=button.locator(".quoted > span");assert.equal(await body.textContent(),src.body);
+   if(mode==="hidden tail"||resize){
+     await button.scrollIntoViewIfNeeded();
+     assert.ok(await body.evaluate(el=>el.scrollWidth>el.clientWidth));
+     assert.ok(await marker.evaluate(m=>{
+       const r=m.getBoundingClientRect(),a=m.nextElementSibling.getBoundingClientRect();
+       return r.width>0&&r.top<a.bottom&&a.top<r.bottom&&m.closest("button.quote").contains(
+         document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+     }));
+   }
+ }
+ if(resize){
+   await resizeViewport(p,1180,640);
+   assert.ok(await first.locator(".quoted > span").evaluate(el=>el.scrollWidth<=el.clientWidth));
+   assert.deepEqual(await markers.allTextContents(),["Message #7","Message #8"]);
+ }
+ assert.deepEqual(await selection(),[true,2,8,"backward"]);
+ await first.press("Enter");await p.waitForSelector('#messages [data-message="7"].target-message:focus');
+ if(a!==b){await other.click();await p.waitForSelector('#messages [data-message="8"].target-message:focus');}
+ assert.equal(await p.inputValue("#draft"),"Keep this separate draft.");
+ assert.equal(requests("message").length,0);assert.deepEqual(posts,[]);
+});
+
 // Two parents can quote the same event. Follow only the original parent,
 // quoted event and authored caption when a refreshed page changes its marks.
 for(const width of [320,1180])

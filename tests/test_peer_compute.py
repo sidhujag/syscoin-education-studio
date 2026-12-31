@@ -103,6 +103,40 @@ class Queue(TestCase):
     def pull(self, db, now=NOW, ident=1):
         return self.member.call(db,now,action="pull",grant=self.token,id=ident)
 
+    def test_exact_cpu_actor_scope_preserves_signed_actions_and_runner_authority(self):
+        from studio import org_peer_access
+        self.grant(limit=2)
+        with self.write() as db:
+            expected=self.member.call(db,NOW,action="status")
+            original=cpu._View(db,NOW,"fixture")
+            actor=self.member.actor
+            # Parent managers still contribute the exact seat and grant pin.
+            self.assertEqual(set(original.members[actor][2]),{"protocol","engineering","coordinator"})
+            with patch.object(org_peer_access,"_roster_projection",wraps=org_peer_access._roster_projection) as roster:
+                packet=self.member.sign(action="status")
+                reply=org_arrivals.exchange(db,NOW,packet,handler=True,deployment="fixture")
+                self.assertEqual(wire._verify(self.member.workspace,b"reply",reply)["result"],expected)
+            selected=[c.args[1] if len(c.args)>1 else None for c in roster.call_args_list]
+            self.assertEqual(len(selected),1,selected)
+            self.assertIsNotNone(selected[0],"Exact signed CPU status opened the full roster")
+            self.assertEqual(set(selected[0]),{actor,"protocol","engineering","coordinator"})
+            job=self.submit(db)
+            task=self.claim(db)
+            with patch.object(org_peer_access,"_roster_projection",wraps=org_peer_access._roster_projection) as roster:
+                self.assertTrue(cpu.eligible(db,NOW,SLOT,1,task,deployment="fixture"))
+            selected=[c.args[1] if len(c.args)>1 else None for c in roster.call_args_list]
+            self.assertEqual(len(selected),1,selected)
+            self.assertEqual(set(selected[0]),{actor,"protocol","engineering","coordinator"})
+            self.assertTrue(self.start(db,task))
+            self.assertTrue(cpu.finish(db,NOW+1,SLOT,1,task,"[10,4]"))
+            result=self.pull(db,NOW+2,job["id"])
+            self.assertEqual(result["output"],"[10,4]")
+            self.assertEqual(cpu.inspect(db,NOW+2,job["id"])["request"],result["request"])
+            # A current reporting/approval action still needs the full view.
+            with patch.object(org_peer_access,"_roster_projection",wraps=org_peer_access._roster_projection) as roster:
+                self.assertTrue(cpu.owner(db,NOW+2,deployment="fixture")["actors"])
+            self.assertTrue(any(len(c.args)==1 for c in roster.call_args_list))
+
     def test_empty_claim_skips_roster_but_still_expires_other_jobs(self):
         with self.write() as db:
             with patch.object(cpu,"_View",wraps=cpu._View) as view, measure_reads() as work:

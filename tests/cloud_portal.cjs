@@ -25512,7 +25512,17 @@ for(const type of ["guide","note"])for(const [width,height] of [[568,280],[1180,
     Object.defineProperty(el,"scrollTop",{configurable:true,get(){return original.get.call(this);},set(value){writes.push(value);original.set.call(this,value);}});
     Object.defineProperty(el,"probeWrites",{configurable:true,value:writes});
   });
-  await p.setViewportSize({width:320,height:240});await frames();
+  const resize=async size=>{
+    await p.setViewportSize(size);
+    // The virtual clock can finish both frames before the browser has
+    // delivered the pane's new layout. Observe that layout independently.
+    await detail.evaluate(el=>new Promise(resolve=>{
+      const observer=new ResizeObserver(()=>{observer.disconnect();resolve();});
+      observer.observe(el);
+    }));
+    await frames();
+  };
+  await resize({width:320,height:240});
   const narrowed=await source.evaluate(el=>{
     const r=el.getBoundingClientRect(),d=el.closest("#knowledge-detail").getBoundingClientRect();
     return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,left:r.left,right:r.right,clipTop:d.top,clipBottom:d.bottom,y:el.closest("#knowledge-detail").scrollTop};
@@ -25520,7 +25530,7 @@ for(const type of ["guide","note"])for(const [width,height] of [[568,280],[1180,
   if(mode==="visible"){
     assert.ok(narrowed.focus&&narrowed.left>=0&&narrowed.right<=320&&narrowed.top>=Math.max(0,narrowed.clipTop)&&narrowed.bottom<=Math.min(240,narrowed.clipBottom),JSON.stringify({visible,narrowed}));
     // Widen back without a read or a focus handoff.
-    await p.setViewportSize({width,height});await frames();
+    await resize({width,height});
     const restored=await source.evaluate(el=>{const r=el.getBoundingClientRect(),d=el.closest("#knowledge-detail").getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,clipTop:d.top,clipBottom:d.bottom};});
     assert.ok(restored.focus&&restored.top>=Math.max(0,restored.clipTop)&&restored.bottom<=Math.min(height,restored.clipBottom),JSON.stringify(restored));
   }else if(mode==="newer"){

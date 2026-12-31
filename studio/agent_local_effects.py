@@ -1,0 +1,35 @@
+"""Actual private local tool results on the existing model/session receipt.
+
+This metadata never becomes operation arguments or a second paid request.
+"""
+import json
+from .agent_store import digest, encode, identifier, text
+
+FIELD="own_effects"
+SOURCES=("work","private_call","meet")
+
+def record(db, actor, request, call, name, result, *, at, source, origins):
+    """Record one exact completed local effect in the same writer as its action."""
+    if (source not in SOURCES or type(at) is not int or not isinstance(origins,dict)
+            or not isinstance(name,str) or not isinstance(result,dict)):
+        raise ValueError("Invalid local tool result.")
+    identifier(name)
+    text(encode(result),64000)  # Same exact local history value bound, never silently truncate.
+    row=db.execute("""SELECT kind,scope,proposed FROM agent_model_runs
+        WHERE actor=? AND request_id=?""",(actor,request)).fetchone()
+    if (not row or row["scope"]!="private"
+            or row["kind"]!=("ordinary" if source=="work" else "live")):
+        raise ValueError("Check the original private local tool request.")
+    proposal=json.loads(row["proposed"] or "{}")
+    if not isinstance(proposal,dict):
+        raise ValueError("Invalid local tool receipt.")
+    effects=proposal.setdefault(FIELD,[])
+    key=digest(call)
+    for prior in effects:
+        if prior["key"]==key:
+            if prior["name"]!=name or prior["result"]!=result or prior["source"]!=source:
+                raise ValueError("The original local tool result changed.")
+            return
+    effects.append(dict(key=key,name=name,result=result,at=at,source=source,origins=origins))
+    db.execute("UPDATE agent_model_runs SET proposed=? WHERE actor=? AND request_id=?",
+               (encode(proposal),actor,request))

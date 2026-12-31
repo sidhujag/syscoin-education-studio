@@ -893,7 +893,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     }
     const choice=selected();
     if(!choice?.proof||!fresh())return;
-    if(confirm("Connect Meet on "+choice.label+"? Invited agents will request admission automatically, even when "+pauseState()+". Agents use their own approved media provider and may inspect shared presentations. Studio does not save meeting transcripts; provider retention settings still apply. Confirm you have permission from the participants."))
+    if(confirm("Connect Meet on "+choice.label+"? Invited agents may choose to request admission, even when "+pauseState()+". Agents use their own approved media provider and may inspect shared presentations. Studio does not save meeting transcripts; provider retention settings still apply. Confirm you have permission from the participants."))
       request("set-meet-host",{action:"auto",revision:host.revision,slot:choice.slot,proof:choice.proof});
   };
   panel.ontoggle=()=>{if(!panel.open){setupEntry="";preserveGoal();}reset();if(active())request();};

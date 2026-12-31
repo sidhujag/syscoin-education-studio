@@ -5828,63 +5828,6 @@ test("Project details remain open on refresh, private details never enter a pref
   assert.equal(posts.length,0);
 });
 
-for(const width of [320,1180])test("Meet controls keep Leave apart from Join after a privacy request at "+width,async t=>{
-  const {p,user,handlers,posts,open}=await portal(t,{width});
-  user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
-  let meet={reference:"initial",state:"ready",actions:["leave","join"]};
-  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet});
-  handlers.voice=()=>({meet:meet={reference:"held",state:"staying out",actions:["join"]}});
-  await open();
-  await p.click('[data-member="coordinator"]');
-  await p.waitForSelector("#meet-leave");
-  const {x,y,width:w,height:h}=await p.locator("#meet-leave").boundingBox();
-  await p.mouse.click(x+w/2,y+h/2);
-  await p.waitForSelector('#meet-return:text-is("Join")');
-  assert.equal(await p.evaluate(([x,y])=>document.elementFromPoint(x,y)?.id,[x+w/2,y+h/2])==="meet-return",false);
-  await p.mouse.click(x+w/2,y+h/2);
-  assert.deepEqual(posts.map(x=>x.body.intent),["leave"]);
-});
-for(const width of [320,1180])test("Meet controls are scoped to the member, preserve drafts and never retry at "+width,async t=>{
-  const {p,user,handlers,posts,open}=await portal(t,{width});
-  user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
-  let meet={reference:"original",state:"connected",actions:["leave","rejoin"]};
-  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet:member==="coordinator"?meet:null});
-  handlers.voice=body=>{
-    assert.equal(body.action,"meet");assert.equal(body.member,"coordinator");
-    assert.equal(body.reference,meet.reference);
-    if(body.intent==="leave"){
-      meet={reference:"private",state:"staying out",actions:["join"]};
-      return "drop";
-    }
-    if(body.intent==="join")return {meet:meet={reference:"new",state:"connected",actions:["leave","rejoin"]}};
-    return {meet:meet={reference:"reconnecting",state:"return",actions:["leave"]}};
-  };
-  await open();
-  await p.click('[data-member="coordinator"]');
-  await p.waitForSelector("#meet-leave");
-  assert.ok(await p.isDisabled("#call"));
-  assert.equal(await p.innerText("#meet-return"),"Rejoin");
-  assert.equal(await p.evaluate(()=>document.querySelector("#meet-bar").scrollWidth<=document.querySelector("#meet-bar").clientWidth),true);
-  await p.fill("#draft","Keep this draft");
-  await p.click("#meet-leave");
-  await p.waitForSelector('#meet-return:text-is("Join")');
-  assert.ok(await p.isHidden("#meet-leave"));
-  assert.ok(await p.isEnabled("#call"));
-  assert.equal(posts.length,1);
-  await p.click("#meet-return");
-  await p.waitForSelector('#meet-return:text-is("Rejoin")');
-  await p.click("#meet-return");
-  await p.waitForSelector('#meet-status:text("rejoining")');
-  assert.ok(await p.isHidden("#meet-return"));
-  assert.equal(await p.inputValue("#draft"),"Keep this draft");
-  assert.deepEqual(posts.map(x=>x.body.intent),["leave","join","rejoin"]);
-  await p.fill("#draft","");
-  await p.click("#close");
-  await p.click('[data-member="eng"]');
-  await p.waitForSelector("#draft");
-  assert.ok(await p.isHidden("#meet-bar"));
-});
-
 
 // Only a freshly displayed visit in an owner's DM may receive the new text.
 async function meetChat(t,{width=390,direct=false,enabled=false,meet={}}={}){
@@ -5894,7 +5837,7 @@ async function meetChat(t,{width=390,direct=false,enabled=false,meet={}}={}){
   handlers.snapshot().members.forEach(m=>m.independent=true);
   fixture.config.enabled=enabled;
   if(direct)user.direct_model="test-model";
-  const current={reference:"a".repeat(20),state:"connected",ends:now+1800,actions:["leave","rejoin"],...meet};
+  const current={reference:"a".repeat(20),state:"connected",ends:now+1800,...meet};
   const rows=[{id:7,member_id:"coordinator",body:"Original words",created_at:now-3}];
   const page={voice:true,voice_transport:"worker_relay",meet_voice:true,meet:current,items:rows,before:7};
   handlers.messages=(member,before)=>member!=="coordinator"?{member,items:[]}:
@@ -5911,46 +5854,32 @@ async function meetChat(t,{width=390,direct=false,enabled=false,meet={}}={}){
   return {...fixture,current,page,rows,send};
 }
 
-for(const input of ["pointer","Space"])for(const change of ["unchanged","new visit","new intent","returned visit","unavailable"])
-test("Meet DM · press stays with the same invitation and action · "+input+" · "+change,async t=>{
-  const leave=change==="new visit"||change==="unavailable",join=change==="new intent";
-  const {p,rows,current,handlers,posts}=await meetChat(t,{width:input==="pointer"?320:1180,
-    meet:join?{state:"out",actions:["join"]}:{}});
-  const action=p.locator(leave?"#meet-leave":"#meet-return"),initial=current.reference;
-  const writes=()=>posts.filter(r=>r.op==="voice").map(r=>r.body);
-  const response=()=>p.waitForResponse(r=>r.url().includes("op=voice")&&r.request().postDataJSON()?.action==="meet");
-  handlers.voice=()=>({meet:current});
-  const poll=async changes=>{
-    Object.assign(current,changes);
-    rows[0].body+=" Updated.";
-    await p.clock.fastForward(5500);
-    await p.locator('#messages [data-message="7"]').getByText(rows[0].body,{exact:true}).waitFor();
+
+for(const width of [320,1180])test("Meet attendance is observation only · "+width,async t=>{
+  const {p,current,page,rows,posts}=await meetChat(t,{width});
+  const status=p.locator("#meet-status"),bar=p.locator("#meet-bar");
+  const noActions=async()=>{
+    assert.equal(await p.locator("#meet-leave,#meet-return,#meet-warning,#meet-dismiss,#meet-notice").count(),0);
+    assert.equal(await bar.locator("button,a,[role=button],[tabindex]").count(),0);
+    assert.deepEqual(posts,[]);
   };
-  await p.fill("#draft","Still editing");
-  assert.equal(await action.innerText(),leave?"Leave":join?"Join":"Rejoin");
-  if(input==="pointer"){await action.hover();await p.mouse.down();}
-  else{await action.focus();await p.keyboard.down("Space");}
-  if(change==="unavailable"){
-    await poll({actions:["rejoin"]});assert.ok(await action.isHidden());
-    await poll({actions:["leave","rejoin"]});
-  }else if(join)await poll({state:"connected",actions:["leave","rejoin"]});
-  else if(change==="unchanged")await poll({state:"connecting"});
-  else{
-    await poll({reference:"b".repeat(20)});
-    if(change==="returned visit")await poll({reference:initial});
+  await status.filter({hasText:"Meet · connected"}).waitFor();
+  assert.ok(await p.isDisabled("#call"));assert.ok(await p.isVisible("#meet-guidance"));
+  await p.fill("#draft","Keep this question for the agent");
+  await noActions();
+  for(const [state,label] of [["offered","invited"],["out","out of call"],["staying out","staying out"],["ready","waiting to join"],["connecting","connecting"],["return","rejoining"],["connected","connected"]]){
+    current.state=state;rows[0].body="Observed "+state;
+    await p.clock.fastForward(4100);
+    await p.getByText(rows[0].body,{exact:true}).waitFor();
+    assert.equal(await status.textContent(),"Meet · "+label);
+    assert.equal(await p.inputValue("#draft"),"Keep this question for the agent");
+    await noActions();
   }
-  assert.equal(await action.innerText(),leave?"Leave":"Rejoin");
-  assert.ok(await action.isEnabled());assert.deepEqual(writes(),[]);
-  const sent=response();
-  if(input==="pointer")await p.mouse.up();else await p.keyboard.up("Space");
-  if(change!=="unchanged"){
-    await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
-    assert.deepEqual(writes(),[]);
-    if(input==="pointer")await action.click();else await action.press("Space");
-  }
-  await (await sent).finished();
-  assert.deepEqual(writes(),[{action:"meet",member:"coordinator",reference:current.reference,intent:leave?"leave":"rejoin"}]);
-  assert.equal(await p.inputValue("#draft"),"Still editing");
+  page.meet=null;rows[0].body="Meeting ended";
+  await p.clock.fastForward(4100);await p.getByText(rows[0].body,{exact:true}).waitFor();
+  await bar.waitFor({state:"hidden"});assert.equal(await status.textContent(),"");
+  assert.ok(await p.isEnabled("#call"));assert.equal(await p.inputValue("#draft"),"Keep this question for the agent");
+  await noActions();
 });
 
 for(const width of [320,1180])test("Meet DM · one plain cue and server-only receipts at "+width,async t=>{
@@ -6043,7 +5972,7 @@ test("Meet DM · obsolete direct model flag cannot authorize a provider reply",a
   assert.deepEqual(posts,[saved]);
 });
 
-for(const state of ["return","staying out","connecting","leaving","ready","departure unconfirmed"])
+for(const state of ["offered","return","staying out","out","connecting","leaving","ready","dropped"])
 test("Meet DM · no cue while "+state,async t=>{
   const {p,send}=await meetChat(t,{meet:{state}});
   assert.ok(await p.isHidden("#meet-guidance"));
@@ -6051,17 +5980,17 @@ test("Meet DM · no cue while "+state,async t=>{
 });
 
 test("Meet DM · the draft stays bound across a visit change, including drafts made before joining",async t=>{
-  const {p,send,current}=await meetChat(t,{meet:{state:"connecting"}});
+  const {p,send,current,rows}=await meetChat(t,{meet:{state:"connecting"}});
   await p.fill("#draft","Before joining");
   current.state="connected";
   await p.clock.fastForward(3900);
   await p.waitForSelector('#meet-status:has-text("connected")');
   assert.equal("meet_reference" in (await send()).body,false);
   await p.fill("#draft","For visit one");
-  current.reference="b".repeat(20);
-  current.actions=["leave"];
+  current.reference="b".repeat(20);rows[0].body="Current visit changed";
   await p.clock.fastForward(3900);
-  await p.waitForSelector("#meet-return",{state:"hidden"});
+  await p.getByText(rows[0].body,{exact:true}).waitFor();
+  assert.ok(await p.isHidden("#meet-guidance"));
   await p.locator("#draft").press("End");await p.locator("#draft").press("!");
   assert.ok(await p.isHidden("#meet-guidance"));
   assert.equal("meet_reference" in (await send()).body,false);
@@ -6075,7 +6004,7 @@ for(const state of ["ready","connected"])test("Meet DM · lost "+state+" receipt
   await p.fill("#draft","One request");await p.click("#post");
   await p.waitForSelector('#receipt:has-text("No confirmation")');
   current.reference="b".repeat(20);
-  current.state="connected";current.actions=["leave"];
+  current.state="connected";
   await p.clock.fastForward(4200);
   await p.waitForSelector('#meet-status:has-text("connected")');
   assert.equal(posts.length,1);
@@ -6086,17 +6015,6 @@ for(const state of ["ready","connected"])test("Meet DM · lost "+state+" receipt
   assert.equal((await send("New request")).body.meet_reference,current.reference);
 });
 
-for(const intent of ["leave","rejoin"])test("Meet DM · no cue during pending or unconfirmed "+intent,async t=>{
-  const {p,send,handlers}=await meetChat(t);
-  const change=Promise.withResolvers();
-  handlers.voice=()=>change.promise;
-  await p.click(intent==="leave"?"#meet-leave":"#meet-return");
-  assert.ok(await p.isHidden("#meet-guidance"));
-  assert.equal("meet_reference" in (await send("While waiting")).body,false);
-  change.resolve("drop");
-  await p.waitForSelector('#meet-status:has-text("unconfirmed")');
-  assert.equal("meet_reference" in (await send("Before confirmation")).body,false);
-});
 
 test("Meet DM · stale, failed, expired and delayed polls do not route text to Live",async t=>{
   const {p,current,handlers,send}=await meetChat(t);
@@ -6144,7 +6062,7 @@ test("Meet DM · a lost save stays unbound after an unrelated member joins",asyn
   handlers.message=()=>receipt.promise;
   await p.fill("#draft","Have a look at the graph.");await p.click("#post");
   p.once("dialog",d=>d.accept());await p.click("#close");
-  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet:{reference:"b".repeat(20),state:"connected",ends:now+60,actions:["leave"]}});
+  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet:{reference:"b".repeat(20),state:"connected",ends:now+60}});
   await p.click("#branches button");await p.waitForSelector('#meet-status:has-text("connected")');
   await p.fill("#draft","New draft");
   receipt.resolve("drop");
@@ -6186,7 +6104,7 @@ test("Meet DM · paging, another member and group stay separate",async t=>{
 test("Meet DM · a caption on an actor-approved photo stays in chat",async t=>{
   const {p,page,user,handlers,posts}=await previewDM(t);
   user.voice=page.voice=page.meet_voice=true;
-  page.meet={state:"connected",reference:"e".repeat(20),ends:now+300,actions:["leave","rejoin"]};
+  page.meet={state:"connected",reference:"e".repeat(20),ends:now+300};
   await p.clock.fastForward(4100);await p.waitForSelector("#meet-guidance");
   handlers.upload=()=>({ok:true});handlers.message=()=>({event_id:17});
   await pasteMedia(p,false);await p.waitForSelector(".thumb img[src]");
@@ -7197,12 +7115,12 @@ test("Private call · a short authorized expiry still ends a longer conversation
 test("Private screen · absent in Meet and in a group conversation",async t=>{
   const {p,open,user,handlers,posts}=await portal(t,{width:320});
   user.voice=user.briefing=true;handlers.snapshot().members[0].independent=true;
-  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet:{reference:"existing",state:"connected",actions:["leave","rejoin"]}});
+  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet:{reference:"existing",state:"connected"}});
   handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:4",title:"Launch",created_at:now}]});
   handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","coordinator"]},items:[]});
   await open();
   await p.click("#ask-aster");
-  await p.waitForSelector("#meet-leave");
+  await p.waitForSelector('#meet-status:has-text("connected")');
   assert.ok(await p.isDisabled("#call")&&await p.isHidden("#share-screen"));
   await p.click("#close");await enterHistory(p);await p.click("#conversations button");
   await p.waitForSelector("#manage-group");
@@ -8029,7 +7947,7 @@ for(const [width,video] of [[320,false],[1180,true]])test("Independent previews 
   assert.doesNotMatch(await p.getAttribute("#files","accept"),/audio/);
   assert.match(await p.getAttribute("#attach","aria-label"),/preview/);
   user.voice=page.voice=page.meet_voice=true;
-  page.meet={state:"connected",reference:"e".repeat(20),ends:now+300,actions:["leave","rejoin"]};
+  page.meet={state:"connected",reference:"e".repeat(20),ends:now+300};
   await p.clock.fastForward(4100);await p.waitForSelector("#meet-guidance");
   let file;
   handlers.upload=body=>{file=body;return {ok:true};};
@@ -9397,11 +9315,11 @@ for(const width of [320,1180])test("Quiet group selection is independent of Tras
 });
 
 for(const width of [320,1180]){
-  test("Meet outage locks admission and expires Leave until a current observation "+width,async t=>{
+  test("Meet outage keeps status unconfirmed until a current observation "+width,async t=>{
     const {p,user,handlers,posts,open}=await portal(t,{width});
     user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
     await pauseBeforeOpen(p,1);
-    let meet={reference:"old",state:"connected",actions:["leave","rejoin"],ends:now+18};
+    let meet={reference:"old",state:"connected",ends:now+18};
     const read=handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet});
     await open();await p.click('[data-member="coordinator"]');
     await p.waitForSelector('#meet-status:has-text("connected")');
@@ -9409,16 +9327,15 @@ for(const width of [320,1180]){
     handlers.messages=()=>({status:503,error:"Unavailable"});
     await p.clock.fastForward(6000);
     await p.waitForSelector('#detail #meet-status:has-text("unconfirmed")');
-    assert.equal(await p.isEnabled("#meet-leave"),true);
-    assert.equal(await p.isDisabled("#meet-return"),true);
+    assert.equal(await p.locator("#meet-bar button").count(),0);
     await p.clock.fastForward(76000);
-    await p.waitForSelector("#meet-leave:disabled");
+    await p.waitForSelector('#meet-status:has-text("unconfirmed")');
     assert.equal(await p.isDisabled("#call"),true);
     assert.doesNotMatch(await p.innerText("#meet-status"),/connected|left|staying out/i);
     await p.waitForSelector('#alert:has-text("interrupted")');
     meet={...meet,reference:"new",ends:now+360};handlers.messages=read;
     await p.clock.fastForward(5000);
-    await p.waitForSelector('#meet-return:enabled');
+    await p.waitForSelector('#meet-status:has-text("connected")');
     assert.equal(await p.innerText("#meet-status"),"Meet · connected");
     meet=null;
     await p.clock.fastForward(5000);
@@ -9427,47 +9344,25 @@ for(const width of [320,1180]){
     assert.equal(await p.inputValue("#draft"),"Keep this private.");
     assert.deepEqual(posts,[]);
   });
-  test("Meet keeps a missing Leave receipt visible without carrying the command forward "+width,async t=>{
-    const {p,user,handlers,posts,open}=await portal(t,{width});
-    user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
-    let meet={reference:"first",state:"connected",actions:["leave","rejoin"],ends:now+300};
-    handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet});
-    handlers.voice=()=>{meet=null;return "drop";};
-    await open();await p.click('[data-member="coordinator"]');await p.click("#meet-leave");
-    await p.waitForSelector('#detail #meet-warning:has-text("Leave unconfirmed")');
-    assert.ok(await p.isHidden("#meet-bar"));
-    meet={reference:"different",state:"staying out",actions:["join"],ends:now+600};
-    await p.clock.fastForward(5000);
-    await p.waitForSelector('#meet-return:text-is("Join")');
-    assert.ok(await p.isVisible("#meet-warning"));
-    assert.ok(await p.locator("#meet-dismiss").evaluate(button=>{
-      const text=document.createRange();
-      text.selectNodeContents(button);
-      return text.getClientRects().length===1 && button.scrollWidth<=button.clientWidth+1;
-    }));
-    await p.click("#meet-dismiss");
-    assert.ok(await p.isHidden("#meet-warning"));
-    assert.deepEqual(posts.map(r=>r.body),[{action:"meet",intent:"leave",member:"coordinator",reference:"first"}]);
-  });
   test("A retired member loses Meet and composer actions without losing a private draft "+width,async t=>{
     const {p,user,handlers,config,posts,open}=await portal(t,{width});
     user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);user.direct_model=config.model;
-    handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet:{reference:"current",state:"staying out",actions:["join"],ends:now+120}});
+    handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet:{reference:"current",state:"out",ends:now+120}});
     await open();await p.click("#team-people");
-    await p.click('#people [data-member="dev-1"]');await p.waitForSelector("#meet-return:enabled");
+    await p.click('#people [data-member="dev-1"]');await p.waitForSelector("#meet-status");
     await p.fill("#draft","For Alex alone.");
     const snapshot=handlers.snapshot();
     handlers.snapshot=()=>({...snapshot,members:snapshot.members.map(m=>m.id==="dev-1"?{...m,id:"replacement"}:m)});
     await p.clock.fastForward(5100);
     await p.waitForSelector("#former-note");
     await p.clock.fastForward(5100);
-    assert.ok(await p.isHidden("#meet-return")&&await p.isHidden("#call")&&await p.isHidden("#direct-mode"));
+    assert.ok(await p.isHidden("#meet-bar")&&await p.isHidden("#call")&&await p.isHidden("#direct-mode"));
     assert.ok(await p.isDisabled("#post")&&await p.isVisible("#draft")&&!await p.isEditable("#draft"));
     await p.press("#draft","Enter");
     assert.equal(await p.inputValue("#draft"),"For Alex alone.");
     assert.deepEqual(posts,[]);
     p.once("dialog",d=>d.accept());await p.click("#close");await p.click('[data-member="replacement"]');
-    await p.waitForSelector("#meet-return:enabled");
+    await p.waitForSelector("#meet-status");
     assert.ok(await p.isEditable("#draft"));assert.equal(await p.inputValue("#draft"),"");
   });
 }
@@ -13537,10 +13432,6 @@ for(const width of [320,1180])test("Independent voice · a Calendar match alone 
   const calendar={state:"checked",meet_connector:"unknown",invitations:[calendarItem("Parks review",-60)]};
   let voice=false,meet;
   handlers.messages=member=>({member,items:[],calendar,voice,voice_transport:"worker_relay",meet_voice:voice,meet});
-  handlers.voice=body=>{
-    assert.equal(body.intent,"leave");
-    meet=null;return {meet};
-  };
   handlers.message=()=>({event_id:17});
   await open();await p.click("#branches button");await p.click("#profile-toggle");
   await p.waitForSelector("#member-calendar:has-text('Parks review')");
@@ -13551,91 +13442,62 @@ for(const width of [320,1180])test("Independent voice · a Calendar match alone 
   assert.match(await p.innerText("#member-meet"),/never checked in/);
   assert.ok(await p.isHidden("#meet-bar"));
   calendar.meet_connector="checked";
-  meet={reference:"e".repeat(20),state:"connected",actions:["leave","rejoin"],ends:now+600};
+  meet={reference:"e".repeat(20),state:"connected",ends:now+600};
   await p.clock.fastForward(4100);await p.waitForSelector("#meet-guidance");
   assert.match(await p.innerText("#member-meet"),/See attendance/);
-  assert.ok(await p.isDisabled("#call")&&await p.isEnabled("#meet-return"));
+  assert.ok(await p.isDisabled("#call"));assert.equal(await p.locator("#meet-bar button").count(),0);
   assert.ok(await p.locator("#meet-bar").evaluate(el=>el.scrollWidth<=el.clientWidth));
   assert.ok(await p.locator("#person-more").evaluate(el=>el.scrollWidth<=el.clientWidth));
   assert.deepEqual(posts,[]);
   await p.click("#profile-toggle");await p.fill("#draft","For this agent");
   voice=false;await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Text only')");
-  for(const id of ["#call","#meet-return","#meet-guidance"])assert.ok(await p.isHidden(id),id);
-  assert.ok(await p.isEnabled("#meet-leave"));
+  // The current server still reports the visit despite loss of permission.
+  // It is read-only, never a live destination or an owner action.
+  await p.waitForSelector('#meet-status:has-text("connected")');
+  assert.equal(await p.locator("#meet-bar button").count(),0);
+  for(const id of ["#call","#meet-guidance"])assert.ok(await p.isHidden(id),id);
   await p.click("#post");await p.waitForFunction(()=>!document.querySelector("#draft").value);
   assert.equal("meet_reference" in posts[0].body,false);
-  await p.click("#meet-leave");await p.waitForSelector("#meet-bar",{state:"hidden"});
-  assert.deepEqual(posts.map(r=>r.op),["message","voice"]);
-  assert.deepEqual(posts[1].body,{action:"meet",member:"eng",reference:"e".repeat(20),intent:"leave"});
+  assert.deepEqual(posts.map(r=>r.op),["message"]);
+  meet=null;await p.clock.fastForward(4100);await p.waitForSelector("#meet-bar",{state:"hidden"});
 });
 
-test("Independent voice · only a fresh admitted visit receives DM text and a late Rejoin cannot block Leave",async t=>{
-  const {p,user,handlers,open,posts}=await portal(t,{width:390});
-  user.voice=true;handlers.snapshot().members[0].independent=true;
-  const active={state:"connected",reference:"a".repeat(20),ends:now+300,actions:["leave","rejoin"]};
-  let voice=true,meet={state:"staying out",reference:"b".repeat(20),ends:now+300,actions:["join"]},release;
-  handlers.messages=member=>({member,items:[],voice,voice_transport:"worker_relay",meet_voice:voice,meet});
-  handlers.voice=body=>{
-    if(body.intent==="rejoin")return new Promise(resolve=>{release=()=>resolve({meet:active});});
-    meet=body.intent==="join"?active:null;
-    return {meet};
-  };
-  handlers.message=()=>({event_id:8});
-  await open();await p.click("#ask-aster");await p.click("#meet-return");
-  await p.waitForSelector("#meet-guidance");
-  await p.fill("#draft","The camera test is Friday.");await p.click("#post");
-  await p.waitForFunction(()=>!document.querySelector("#draft").value);
-  assert.equal(posts[1].body.meet_reference,active.reference);
-  await p.click("#meet-return");await p.waitForSelector("#meet-return:disabled");
-  voice=false;await p.clock.fastForward(4100);await p.waitForSelector("#meet-warning");
-  assert.ok(await p.isEnabled("#meet-leave")&&await p.isHidden("#meet-return"));
-  await p.click("#meet-leave");await p.waitForSelector("#meet-bar",{state:"hidden"});
-  release();await p.waitForTimeout(80);
-  assert.ok(await p.isHidden("#meet-bar")&&await p.isHidden("#call"));
-  assert.deepEqual(posts.map(r=>r.body.intent||r.op),["join","message","rejoin","leave"]);
-});
 
-for(const width of [320,1180])test("Independent Meet · private relay loss cannot hide a paired visit at "+width,async t=>{
+for(const width of [320,1180])test("Independent Meet · private relay loss cannot hide a reported visit at "+width,async t=>{
   const {p,user,handlers,open,posts}=await portal(t,{width});
   user.voice=true;handlers.snapshot().members[0].independent=true;
-  const active={reference:"c".repeat(20),state:"connected",ends:now+600,actions:["leave","rejoin"]};
-  let permitted=true,meet={reference:"a".repeat(20),state:"staying out",ends:now+600,actions:["join"]};
+  const active={reference:"c".repeat(20),state:"connected",ends:now+600};
+  let permitted=true,meet={reference:"a".repeat(20),state:"out",ends:now+600};
   handlers.messages=member=>({member,items:[],voice:false,voice_provider:"unavailable",meet_voice:permitted,meet});
-  handlers.voice=body=>{
-    assert.equal(body.action,"meet");assert.equal(body.member,"coordinator");
-    assert.equal(body.reference,meet.reference);
-    if(body.intent==="leave")meet={reference:"d".repeat(20),state:"staying out",ends:now+600,actions:[]};
-    else meet={reference:"b".repeat(20),state:"return",ends:now+600,actions:["leave"]};
-    return {meet};
-  };
   handlers.message=()=>({event_id:21});
-  await open();await p.click("#ask-aster");await p.waitForSelector("#meet-return:enabled");
+  await open();await p.click("#ask-aster");await p.waitForSelector('#meet-status:has-text("out of call")');
   assert.ok(await p.isHidden("#call"));
   assert.match(await p.innerText("#sector"),/Meet/);
-  await p.click("#meet-return");await p.waitForSelector('#meet-status:has-text("rejoining")');
+  meet={...active,state:"return"};await p.clock.fastForward(4100);await p.waitForSelector('#meet-status:has-text("rejoining")');
   meet=active;await p.clock.fastForward(4100);await p.waitForSelector("#meet-guidance");
   await p.fill("#draft","For this admitted visit");
   await p.click("#post");await p.waitForFunction(()=>!document.querySelector("#draft").value);
-  assert.equal(posts[1].body.meet_reference,active.reference);
-  await p.click("#meet-return");await p.waitForSelector('#meet-status:has-text("rejoining")');
+  assert.equal(posts[0].body.meet_reference,active.reference);
   // An unavailable private relay has not granted a stale or withdrawn Meet.
-  meet={...active,reference:"e".repeat(20),actions:["leave"]};permitted=false;
+  meet={...active,state:"leaving"};permitted=false;
   await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Text only')");
-  assert.ok(await p.isEnabled("#meet-leave")&&await p.isHidden("#meet-return"));
+  await p.waitForSelector('#meet-status:has-text("leaving")');
+  assert.equal(await p.locator("#meet-bar button").count(),0);
+  assert.ok(await p.isHidden("#meet-guidance"));
   await p.fill("#draft","Keep in Studio");await p.click("#post");
   await p.waitForFunction(()=>!document.querySelector("#draft").value);
-  assert.equal("meet_reference" in posts[3].body,false);
-  await p.click("#meet-leave");await p.waitForSelector("#meet-bar",{state:"hidden"});
-  assert.deepEqual(posts.map(x=>x.body.intent||x.op),["join","message","rejoin","message","leave"]);
+  assert.equal("meet_reference" in posts[1].body,false);
+  assert.deepEqual(posts.map(x=>x.op),["message","message"]);
+  meet=null;await p.clock.fastForward(4100);await p.waitForSelector("#meet-bar",{state:"hidden"});
 });
 
 test("Independent voice · returning from a hidden tab rechecks access and retirement removes call controls",async t=>{
   const {p,user,handlers,open,posts}=await portal(t,{width:320});
   user.voice=true;handlers.snapshot().members[0].independent=true;
   const read=handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],
-    meet:{reference:"e".repeat(20),state:"staying out",actions:["join"],ends:now+300}});
+    meet:{reference:"e".repeat(20),state:"out",ends:now+300}});
   await open();await p.click("#ask-aster");await p.waitForSelector("#call:enabled");
-  assert.ok(await p.isEnabled("#meet-return"));
+  await p.waitForSelector("#meet-status");assert.equal(await p.locator("#meet-bar button").count(),0);
   await p.fill("#draft","Leave this here");
   let resume;
   handlers.messages=member=>new Promise(resolve=>{resume=()=>resolve(read(member));});
@@ -13646,7 +13508,7 @@ test("Independent voice · returning from a hidden tab rechecks access and retir
     }
   });
   await p.waitForSelector("#call",{state:"hidden"});
-  assert.ok(await p.isHidden("#meet-return"));
+  await p.waitForSelector('#meet-status:has-text("unconfirmed")');
   for(let i=0;i<40&&!resume;i++)await p.waitForTimeout(10);
   handlers.messages=read;resume();await p.waitForSelector("#call:enabled");
   handlers.snapshot().members.shift();await p.clock.fastForward(4100);
@@ -13671,9 +13533,9 @@ test("Voice admission never falls back to an unplaced roster member or a missing
   user.voice=true;
   const candidate=handlers.snapshot().members[0];
   handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[{id:1,member_id:member,body:"Text works",created_at:now}],
-    meet:{reference:"a".repeat(20),state:"ready",actions:["join"],ends:now+300}});
+    meet:{reference:"a".repeat(20),state:"ready",ends:now+300}});
   await open();await p.click("#ask-aster");await p.waitForSelector("#messages:has-text('Text works')");
-  assert.ok(await p.isHidden("#call")&&await p.isHidden("#meet-return"));
+  assert.ok(await p.isHidden("#call")&&await p.isHidden("#meet-bar"));
   await pauseAfterSetup(p);
   candidate.independent=true;
   handlers.messages=member=>({member,items:[{id:2,member_id:member,body:"Fresh private read, no voice",created_at:now+1}]});
@@ -13684,14 +13546,14 @@ test("Voice admission never falls back to an unplaced roster member or a missing
   handlers.snapshot=()=>{started.resolve();return placement.promise;};
   await p.clock.fastForward(4100);await started.promise;
   await p.waitForSelector("#messages:has-text('Fresh private read, no voice')");
-  assert.ok(await p.isHidden("#call")&&await p.isHidden("#meet-return"));
+  assert.ok(await p.isHidden("#call")&&await p.isHidden("#meet-bar"));
   handlers.snapshot=snapshot;placement.resolve(snapshot());
   await p.waitForFunction(()=>document.getElementById("sector").textContent==="Independent worker");
-  assert.ok(await p.isHidden("#call")&&await p.isHidden("#meet-return"));
+  assert.ok(await p.isHidden("#call")&&await p.isHidden("#meet-bar"));
   // An ordinary subsequent private read supplies the negative permission
   // against the now-current roster, with neither call option ever offered.
   await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Text only')");
-  assert.ok(await p.isHidden("#call")&&await p.isHidden("#meet-return"));assert.deepEqual(posts,[]);
+  assert.ok(await p.isHidden("#call")&&await p.isHidden("#meet-bar"));assert.deepEqual(posts,[]);
 });
 
 test("Independent voice · require both current permissions and ignore delayed reads after a switch",async t=>{
@@ -13771,14 +13633,14 @@ for(const width of [320,1180])test("Calendar invitations · private connector he
   }
   calendar.invitations=[calendarItem("Release",-100)];
   await p.clock.fastForward(4100);await line.filter({hasText:/No current Meet invitation/}).waitFor();
-  meet={reference:"now",state:"ready",actions:["leave"]};
+  meet={reference:"now",state:"ready"};
   await p.clock.fastForward(4100);await p.waitForSelector('#meet-status:has-text("waiting to join")');
   assert.match(await line.innerText(),/See attendance/);
   calendar.meet_connector="stale";
-  meet={reference:"now",state:"connected",actions:["leave","rejoin"]};
+  meet={reference:"now",state:"connected"};
   await p.clock.fastForward(4100);await p.waitForSelector('#meet-status:has-text("connected")');
   assert.match(await line.innerText(),/needs attention.*current attendance/);
-  assert.ok(await p.isEnabled("#meet-leave")&&await p.isEnabled("#meet-return"));
+  assert.equal(await p.locator("#meet-bar button").count(),0);
   calendar.invitations=[];meet=undefined;
   await p.clock.fastForward(4100);await line.waitFor({state:"hidden"});
   assert.equal(await line.textContent(),"");
@@ -19622,7 +19484,7 @@ test("Live chat · an expired handshake falls back to HTTP and a different role 
 test("Live chat · mixed hints coalesce without postponing session and Meet renewal",async t=>{
   const {p,user,handlers,open,ready,requests,frames,until}=await streamPortal(t);
   user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
-  const meet={reference:"a".repeat(20),state:"connected",ends:now+1800,actions:["leave","rejoin"]};
+  const meet={reference:"a".repeat(20),state:"connected",ends:now+1800};
   handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,meet,items:[]});
   handlers.message=()=>({event_id:9});
   await open();const link=await ready();await p.click("#ask-aster");await p.waitForSelector("#meet-guidance");
@@ -21916,7 +21778,7 @@ test("Owner chats · a paused mailbox does not replace private call or Meet deli
   await p.click("#hangup");await p.evaluate(()=>emitLive({type:"session.closed",usage:{seconds:4}}));
   await p.waitForSelector("#call:enabled");
   const reference="b".repeat(20);
-  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet:{reference,state:"connected",ends:now+600,actions:["leave"]}});
+  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet:{reference,state:"connected",ends:now+600}});
   await p.clock.fastForward(4100);await p.waitForSelector("#meet-guidance");
   await p.fill("#draft","Please address this in the meeting");await p.click("#post");
   await p.waitForFunction(()=>!document.querySelector("#draft").value);
@@ -53551,68 +53413,6 @@ for(const width of [320,1180])for(const mode of ["visible","clipped","offscreen"
  else assert.ok(Math.abs(after.scroll-Math.min(before.scroll,after.max))<=1,JSON.stringify({before,after}));
 });
 
-for(const [width,height,scale,dir,nextMeet] of [
- [320,180,2,"ltr"],[320,180,3,"rtl"],[568,180,3,"ltr"],[1180,180,3,"rtl"],
- [320,340,1,"ltr"],[1180,760,1,"ltr"],[320,180,1,"ltr"],
- [320,240,2,"rtl","staying out"],[1180,220,3,"ltr","staying out"],
- [320,180,2,"ltr","connected"],[1180,220,3,"ltr","connected"]
-])test("Meet warning · enlarged short reader reach "+[width,height,scale,dir,nextMeet||"ended"].join(" "),async t=>{
- const connected=nextMeet==="connected",draft=connected?"":"Keep this private.";
- const {p,user,handlers,posts,open}=await portal(t,{width:width<=568?320:1180,wheel:true});
- user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
- let meet={reference:"first",state:"connected",actions:["leave","rejoin"],ends:now+300};
- handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet});
- handlers.voice=()=>{meet=null;return "drop";};
- await open();await p.click('[data-member="coordinator"]');if(draft)await p.fill("#draft",draft);await p.click("#meet-leave");
- const warning=p.locator("#meet-warning");await warning.waitFor();assert.equal(await warning.textContent(),"Earlier Meet Leave unconfirmed. Check Meet.");assert.ok(await p.isHidden("#meet-bar"));
- if(nextMeet){
-  meet={reference:"b".repeat(20),state:nextMeet,actions:connected?["leave","rejoin"]:["join"],ends:now+600};
-  await p.clock.fastForward(5000);
-  await p.waitForSelector(connected?"#meet-leave:enabled":'#meet-return:text-is("Join")');
-  assert.ok(await warning.isVisible());assert.ok(await p.isHidden("#meet-guidance"));
- }
- await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
- await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));d.scrollTop=0;},scale);
- const observe=()=>warning.evaluate(el=>{const d=el.closest("dialog"),dr=d.getBoundingClientRect(),er=el.getBoundingClientRect(),n=el.firstChild,r=new Range(),chars=[];const c={left:Math.max(0,dr.left+d.clientLeft),right:Math.min(innerWidth,dr.left+d.clientLeft+d.clientWidth),top:Math.max(0,dr.top+d.clientTop),bottom:Math.min(innerHeight,dr.top+d.clientTop+d.clientHeight)};
- for(const m of n.data.matchAll(/\S/gu)){r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);const b=r.getBoundingClientRect();if(b.width>0&&b.height>0&&b.top>=c.top-.5&&b.bottom<=c.bottom+.5&&b.left>=c.left-.5&&b.right<=c.right+.5&&el.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2)))chars.push(m.index);}
- return {chars,count:[...n.data.matchAll(/\S/gu)].length,scroll:d.scrollTop,max:d.scrollHeight-d.clientHeight,clip:c,warning:er.toJSON(),outer:getComputedStyle(d).overflowY};});
- let state=await observe(),seen=new Set(state.chars),first=state;
- // Pointer stays in the visible warning or header, never a real meeting action.
- for(let i=0;i<80&&seen.size<state.count&&state.scroll<state.max-.5;i++){
-  const y=Math.max(state.clip.top+4,Math.min(state.clip.bottom-4,state.warning.top+Math.min(state.warning.height,60)/2));
-  const x=Math.max(state.clip.left+4,Math.min(state.clip.right-4,state.warning.left+state.warning.width/2));
-  const old=state.scroll;await p.mouse.move(x,y);await p.mouse.wheel(0,Math.min(42,Math.max(18,(state.clip.bottom-state.clip.top)/4)));
-  try{await p.waitForFunction(old=>document.getElementById("detail").scrollTop>old+.5,old,{timeout:1000});}catch{break}
-  state=await observe();state.chars.forEach(x=>seen.add(x));
- }
- const close=p.locator("#meet-dismiss");await close.focus();const dismiss=await close.evaluate(el=>{const d=el.closest("dialog"),r=el.getBoundingClientRect(),s=d.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return {focused:el===document.activeElement,full:r.top>=s.top+d.clientTop-.5&&r.bottom<=s.top+d.clientTop+d.clientHeight+.5&&r.left>=s.left&&r.right<=s.right,hit:el.contains(document.elementFromPoint(x,y)),h:r.height,w:r.width,coarse:matchMedia("(any-pointer:coarse)").matches,rect:r.toJSON(),dialog:s.toJSON(),scroll:d.scrollTop};});
- console.log("MEET_WARNING_REACH",JSON.stringify({width,height,scale,dir,first,state,seen:seen.size,dismiss}));
- assert.equal(seen.size,state.count,JSON.stringify({first,state,seen:seen.size}));assert.ok(dismiss.focused&&dismiss.full&&dismiss.hit,JSON.stringify(dismiss));if(dismiss.coarse)assert.ok(dismiss.h>=44&&dismiss.w>=44,JSON.stringify(dismiss));
- await close.press("Enter");await p.waitForSelector("#meet-notice",{state:"hidden"});assert.equal(await p.inputValue("#draft"),draft);
- assert.equal(await p.getAttribute("#draft","aria-describedby"),connected?"meet-guidance":null);
- const returned=await p.evaluate(()=>{const d=document.getElementById("detail"),a=document.activeElement,edit=document.getElementById("draft"),r=edit.getBoundingClientRect();return {focus:a?.id||a?.tagName,outer:d.scrollTop,draft:r.toJSON(),hit:edit.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),overflow:getComputedStyle(d).overflowY}});
- console.log("MEET_WARNING_RETURN",JSON.stringify({width,height,scale,dir,nextMeet,returned}));assert.equal(returned.focus,"draft");assert.ok(returned.hit&&returned.overflow===(nextMeet?"auto":"hidden"),JSON.stringify(returned));
- if(connected){
-  const visible=()=>p.locator("#draft").evaluate(el=>{
-   const d=el.closest("dialog"),r=el.getBoundingClientRect(),top=d.getBoundingClientRect().top+d.clientTop;
-   return el===document.activeElement&&r.top>=top-.5&&r.bottom<=top+d.clientHeight+.5&&el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
-  });
-  assert.ok(await visible());await p.clock.runFor(370);assert.ok(await visible());
-  await p.keyboard.type("q");assert.equal(await p.inputValue("#draft"),"q");assert.ok(await visible());
- }
- if(nextMeet){
-  const reached=new Map();
-  for(let i=0;i<26&&(!reached.has("meet-return")||!reached.has("close"));i++){
-   await p.keyboard.press("Shift+Tab");
-   const active=await p.evaluate(()=>{const e=document.activeElement;if(!e?.id)return null;const z=e.getBoundingClientRect();return{id:e.id,hit:e.contains(document.elementFromPoint(z.left+z.width/2,z.top+z.height/2)),visible:z.width>0&&z.height>0&&z.left>=0&&z.right<=innerWidth&&z.top>=0&&z.bottom<=innerHeight};});
-   if(active)reached.set(active.id,active);
-  }
-  console.log("MEET_RETURN_TAB",JSON.stringify({width,height,scale,dict:Object.fromEntries(reached)}));
-  assert.ok(reached.get("meet-return")?.hit&&reached.get("close")?.hit,JSON.stringify(Object.fromEntries(reached)));
- }
- await p.setViewportSize({width:1180,height:760});await p.locator("#draft").focus();assert.ok(await p.isVisible("#draft:focus"));
- assert.deepEqual(posts.map(r=>r.body),[{action:"meet",intent:"leave",member:"coordinator",reference:"first"}]);
-});
 
 for(const [width,height,dir,draft] of [[320,180,"ltr",""],[1180,220,"rtl","Private draft"]])
 test("Meet arrival · focused DM survives incoming status at "+width,async t=>{
@@ -53636,8 +53436,8 @@ test("Meet arrival · focused DM survives incoming status at "+width,async t=>{
    full:r.top>=top-.5&&r.bottom<=top+d.clientHeight+.5,scroll:d.scrollTop,caret:e.selectionStart,value:e.value};
  });
  await p.clock.runFor(370);const before=await read();assert.ok(before.focused&&before.hit,JSON.stringify(before));
- meet={reference:"c".repeat(20),state:"connected",actions:["leave","rejoin"],ends:now+600};
- await p.clock.fastForward(5000);await p.waitForSelector("#meet-leave:enabled");
+ meet={reference:"c".repeat(20),state:"connected",ends:now+600};
+ await p.clock.fastForward(5000);await p.waitForSelector('#meet-status:has-text("connected")');
  await p.clock.runFor(370);const after=await read();
  assert.ok(after.focused&&after.full&&after.hit,JSON.stringify(after));
  assert.equal(after.caret,before.caret);assert.equal(after.value,draft);
@@ -53647,20 +53447,6 @@ test("Meet arrival · focused DM survives incoming status at "+width,async t=>{
  assert.deepEqual(posts,[]);
 });
 
-for(const [width,height,scale,dir] of [[320,340,1,"ltr"],[320,180,2,"ltr"],[1180,180,3,"rtl"]])test("Meet warning · former recipient Dismiss returns to Close "+[width,height,scale,dir].join(" "),async t=>{
- const {p,user,handlers,posts,open}=await portal(t,{width});user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
- let meet={reference:"first",state:"connected",actions:["leave","rejoin"],ends:now+300};
- handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet});handlers.voice=()=>{meet=null;return "drop";};
- await open();await p.click("#team-people");await p.click('#people [data-member="dev-1"]');await p.waitForSelector("#meet-leave:enabled");
- await p.fill("#draft","Keep this private.");await p.click("#meet-leave");await p.waitForSelector("#meet-warning");assert.equal(await p.textContent("#meet-warning"),"Earlier Meet Leave unconfirmed. Check Meet.");
- const snapshot=handlers.snapshot();handlers.snapshot=()=>({...snapshot,members:snapshot.members.map(m=>m.id==="dev-1"?{...m,id:"replacement"}:m)});
- await p.clock.fastForward(5100);await p.waitForSelector("#former-note");assert.ok(!await p.isEditable("#draft")&&await p.isDisabled("#post"));
- await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
- await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
- const dismiss=p.locator("#meet-dismiss");await dismiss.focus();assert.ok(await dismiss.evaluate(e=>e===document.activeElement));await dismiss.press("Enter");await p.waitForSelector("#meet-notice",{state:"hidden"});
- const result=await p.locator("#close").evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),{full,rect:r}=elementPlacement(e);return {focused:e===document.activeElement,active:document.activeElement?.id||document.activeElement?.tagName,full,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),draft:document.getElementById("draft").value}});
- console.log("MEET_FORMER_RETURN",JSON.stringify({width,height,scale,dir,result}));assert.ok(result.focused&&result.full&&result.hit,JSON.stringify(result));assert.equal(result.draft,"Keep this private.");assert.deepEqual(posts.map(r=>r.body),[{action:"meet",intent:"leave",member:"dev-1",reference:"first"}]);
-});
 
 for(const width of [320,1180])for(const mode of ["adjacent card","reordered","separate report","current changed","withdrawn"])
 test("Work exact open Case brief reader · "+mode+" at "+width,async t=>{
@@ -53706,7 +53492,7 @@ for(const [width,height,scale,dir] of [[320,180,3,"ltr"],[568,180,3,"rtl"],[1180
  const {p,open,handlers,posts}=await portal(t,{width:width===1180?1180:320});
  handlers.messages=member=>({member,items:[{id:81,member_id:member,body:"Fictional conversation.",created_at:now}]});
  await open();await p.locator("#ask-aster").press("Enter");await p.waitForSelector("#messages article");
- assert.ok(await p.isHidden("#rail-toggle")&&await p.isHidden("#chat-side")&&await p.isHidden("#meet-notice"));
+ assert.ok(await p.isHidden("#rail-toggle")&&await p.isHidden("#chat-side"));
  await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
  await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
  const draft=p.locator("#draft");await draft.focus();await p.keyboard.type("BM");
@@ -53722,7 +53508,7 @@ for(const [width,height,scale,dir] of [[568,180,3,"ltr"],[568,180,3,"rtl"]])test
  const {p,open,handlers,posts}=await portal(t,{width:1180});
  handlers.messages=member=>({member,items:[{id:81,member_id:member,body:"Fictional conversation.",created_at:now}]});
  await open();await p.locator("#ask-aster").press("Enter");await p.waitForSelector("#messages article");
- assert.ok(await p.isHidden("#rail-toggle")&&await p.isHidden("#chat-side")&&await p.isHidden("#meet-notice"));
+ assert.ok(await p.isHidden("#rail-toggle")&&await p.isHidden("#chat-side"));
  await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
  await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
  assert.ok(await p.evaluate(()=>matchMedia("(pointer:fine)").matches&&!matchMedia("(any-pointer:coarse)").matches));
@@ -53739,7 +53525,7 @@ for(const [width,height,scale,dir] of [[320,180,3,"ltr"],[320,181,3,"ltr"],[320,
  const {p,open,handlers,posts}=await portal(t,{width:1180});
  handlers.messages=member=>({member,items:[{id:81,member_id:member,body:"Fictional conversation.",created_at:now}]});
  await open();await p.locator("#ask-aster").press("Enter");await p.waitForSelector("#messages article");
- assert.ok(await p.isHidden("#rail-toggle")&&await p.isHidden("#chat-side")&&await p.isHidden("#meet-notice"));
+ assert.ok(await p.isHidden("#rail-toggle")&&await p.isHidden("#chat-side"));
  await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
  await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
  assert.ok(await p.evaluate(()=>matchMedia("(pointer:fine)").matches&&!matchMedia("(any-pointer:coarse)").matches));
@@ -53756,7 +53542,7 @@ for(const [width,height,scale,dir] of [[400,180,3,"ltr"],[400,180,3,"rtl"],[400,
  const {p,open,handlers,posts}=await portal(t,{width:1180});
  handlers.messages=member=>({member,items:[{id:81,member_id:member,body:"Fictional conversation.",created_at:now}]});
  await open();await p.locator("#ask-aster").press("Enter");await p.waitForSelector("#messages article");
- assert.ok(await p.isHidden("#rail-toggle")&&await p.isHidden("#chat-side")&&await p.isHidden("#meet-notice"));
+ assert.ok(await p.isHidden("#rail-toggle")&&await p.isHidden("#chat-side"));
  await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
  await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
  assert.ok(await p.evaluate(()=>matchMedia("(pointer:fine)").matches&&!matchMedia("(any-pointer:coarse)").matches));
@@ -55757,7 +55543,7 @@ for(const [width,height,scale,dir] of [[320,180,3,"ltr"],[320,180,3,"rtl"],[568,
  Object.assign(eng,{name:"Alex Reed",role:"Reviewer",sector:"engineering",independent:true,portrait:null});Object.assign(dev,{name:eng.name,role:eng.role,sector:eng.sector,independent:true,portrait:null});
  handlers.messages=member=>({member,items:[{id:81,member_id:member,body:"Fictional conversation.",created_at:now}]});
  await open();await p.click("#team-people");await p.locator('#people [data-member="eng"]').press("Enter");await p.waitForSelector("#messages article");
- assert.ok(await p.isHidden("#rail-toggle")&&await p.isHidden("#chat-side")&&await p.isHidden("#meet-notice")&&await p.isHidden("#meet-bar"));
+ assert.ok(await p.isHidden("#rail-toggle")&&await p.isHidden("#chat-side")&&await p.isHidden("#meet-bar"));
  assert.equal(await p.locator("#chat-member-key").textContent(),"eng");assert.equal(await p.getAttribute("#profile-toggle","aria-describedby"),"chat-member-key");
  await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
  await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
@@ -55777,7 +55563,7 @@ for(const [width,height,scale,long=false] of [[1180,181,2],[1180,200,2],[1180,22
  const id=long?"operations-review-member-001":"eng";if(long){eng.id=id;dev.id="operations-review-member-002";dev.manager_id=id;}
  handlers.messages=member=>({member,items:[{id:81,member_id:member,body:"Fictional conversation.",created_at:now}]});
  await open();await p.click("#team-people");await p.locator('#people [data-member="'+id+'"]').press("Enter");await p.waitForSelector("#messages article");
- assert.ok(await p.isHidden("#rail-toggle")&&await p.isHidden("#chat-side")&&await p.isHidden("#meet-notice")&&await p.isHidden("#meet-bar"));
+ assert.ok(await p.isHidden("#rail-toggle")&&await p.isHidden("#chat-side")&&await p.isHidden("#meet-bar"));
  assert.equal(await p.locator("#chat-member-key").textContent(),id);assert.equal(await p.getAttribute("#profile-toggle","aria-describedby"),"chat-member-key");
  await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
  await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
@@ -55796,7 +55582,7 @@ for(const [width,height,key,dir] of [[320,180,false,"ltr"],[560,180,false,"ltr"]
  const id="member-0123456789abcdef0123456789abcdef";Object.assign(eng,{id,name:"Alex Reed",role:"Reviewer",sector:"engineering",independent:true,portrait:null});Object.assign(dev,{id:"member-0123456789abcdef0123456789abcdee",name:eng.name,role:eng.role,sector:eng.sector,independent:true,portrait:null,manager_id:id});
  handlers.messages=member=>({member,items:[{id:81,member_id:member,body:"Fictional conversation.",created_at:now}]});
  await open();await p.click("#team-people");await p.locator('#people [data-member="'+id+'"]').press("Enter");await p.waitForSelector("#messages article");
- assert.ok(await p.isHidden("#rail-toggle")&&await p.isHidden("#chat-side")&&await p.isHidden("#meet-notice")&&await p.isHidden("#meet-bar"));await p.setViewportSize({width,height:key?760:height});
+ assert.ok(await p.isHidden("#rail-toggle")&&await p.isHidden("#chat-side")&&await p.isHidden("#meet-bar"));await p.setViewportSize({width,height:key?760:height});
  await p.evaluate(dir=>{document.documentElement.dir=dir;const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));},dir);
  const draft=p.locator("#draft");await draft.focus();await p.keyboard.type("B");
  if(key){await p.evaluate(height=>{Object.defineProperties(visualViewport,{height:{configurable:true,value:height},offsetTop:{configurable:true,value:0}});visualViewport.dispatchEvent(new Event("resize"));},height);await p.waitForFunction(()=>document.getElementById("detail").classList.contains("keyboard"));}
@@ -55822,7 +55608,7 @@ for(const [width,dir,len] of [[320,"ltr",39],[561,"rtl",38],[568,"ltr",39],[1180
  eng.id=id;dev.id=prefix+"abed20c593ba45cc830c247f0dfa65d1";dev.manager_id=id;
  handlers.messages=member=>({member,items:[{id:81,member_id:member,body:"Fictional conversation.",created_at:now}]});
  await open();await p.click("#team-people");await p.locator('#people [data-member="'+id+'"]').press("Enter");await p.waitForSelector("#messages article");
- assert.ok(await p.isHidden("#rail-toggle")&&await p.isHidden("#chat-side")&&await p.isHidden("#meet-notice")&&await p.isHidden("#meet-bar"));
+ assert.ok(await p.isHidden("#rail-toggle")&&await p.isHidden("#chat-side")&&await p.isHidden("#meet-bar"));
  assert.equal(await p.locator("#chat-member-key").textContent(),id);assert.equal(await p.getAttribute("#profile-toggle","aria-describedby"),"chat-member-key");
  await p.setViewportSize({width,height:760});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
  await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
@@ -58393,294 +58179,6 @@ for(const width of [320,1180])for(const mode of ["FEFF prefix","FEFF only","raw 
 });
 
 
-// Passive meeting status changes must not strand a focused control or
-// choose another meeting action. No meeting operation is sent.
-for(const width of [320,1180])for(const mode of ["withdraw","choice removed","expiry","same","newer draft"])
-test("Meet passive action retirement · "+mode+" at "+width,async t=>{
- const {p,user,handlers,reads,posts,open}=await portal(t,{width,wheel:true});
- user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
- let meet={reference:"c".repeat(20),state:"connected",actions:["leave","rejoin"],ends:now+600};
- handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet});
- await open();await p.click('[data-member="coordinator"]');
- const leave=p.locator("#meet-leave"),join=p.locator("#meet-return"),draft=p.locator("#draft"),status=p.locator("#meet-status");
- await leave.waitFor();await join.waitFor();
- await draft.fill("Keep this fictional private draft.");
- const target=mode==="withdraw"?leave:join;
- await target.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
- assert.ok(await target.evaluate(el=>document.activeElement===el&&el.matches(":focus-visible")));
- const before=await target.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),p=elementPlacement(el);return {full:p?.full,hit:el.contains(document.elementFromPoint(p.rect.x+p.rect.width/2,p.rect.y+p.rect.height/2))};});
- assert.ok(before.full&&before.hit,JSON.stringify(before));
- if(mode==="newer draft"){await draft.focus();await draft.evaluate(el=>el.setSelectionRange(3,8));}
- if(mode==="withdraw"||mode==="newer draft")meet=null;
- else if(mode==="choice removed")meet={...meet,actions:["leave"]};
- else if(mode==="expiry")meet={...meet,ends:now+3};
- const n=reads.filter(op=>op==="messages").length;
- const fresh=p.waitForResponse(r=>r.request().method()==="GET"&&new URL(r.url()).searchParams.get("op")==="messages");
- await p.clock.fastForward(5100);await (await fresh).finished();
- await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
- assert.ok(reads.filter(op=>op==="messages").length>n);
- if(mode==="withdraw"||mode==="newer draft")await p.locator("#meet-bar").waitFor({state:"hidden"});
- else if(mode==="choice removed")await join.waitFor({state:"hidden"});
- else if(mode==="expiry")await p.waitForFunction(()=>document.getElementById("meet-return").disabled);
- else await p.waitForFunction(()=>!document.getElementById("meet-return").disabled);
- const landing=mode==="withdraw"||mode==="newer draft"?draft:mode==="same"?join:status;
- const after=await landing.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),p=elementPlacement(el);
-  return {id:el.id,active:document.activeElement.id,focused:el===document.activeElement,full:p?.full,
-   hit:!!p&&el.contains(document.elementFromPoint(p.rect.x+p.rect.width/2,p.rect.y+p.rect.height/2))};});
- console.log("MEET_PASSIVE_RETIRE",JSON.stringify({width,mode,before,after}));
- assert.ok(after.focused&&after.full&&after.hit,JSON.stringify(after));
- assert.equal(await draft.inputValue(),"Keep this fictional private draft.");
- if(mode==="newer draft")assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);
- if(mode==="expiry"){
-  // The neutral status now owns the keyboard visit. If its bar vanishes
-  // on a later read, it needs the same safe retirement as the old action.
-  meet=null;
-  const next=p.waitForResponse(r=>r.request().method()==="GET"&&new URL(r.url()).searchParams.get("op")==="messages");
-  await p.clock.fastForward(5100);await (await next).finished();
-  await p.locator("#meet-bar").waitFor({state:"hidden"});
-  const landed=await draft.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),p=elementPlacement(el);
-   return {focused:el===document.activeElement,full:p?.full,hit:!!p&&el.contains(document.elementFromPoint(p.rect.x+p.rect.width/2,p.rect.y+p.rect.height/2))};});
-  assert.ok(landed.focused&&landed.full&&landed.hit,JSON.stringify(landed));
- }
- assert.deepEqual(posts,[]);
-});
-
-
-// A retained DOM button can represent a different invitation or operation.
-// Never let a passive redraw make the next key act on a different visit.
-for(const width of [320,1180])for(const mode of ["new invitation","new intent","same destination","newer draft","former","former newer draft"])
-test("Meet passive exact destination · "+mode+" at "+width,async t=>{
- const {p,user,handlers,reads,posts,open}=await portal(t,{width,wheel:true});
- user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
- let meet={reference:"c".repeat(20),state:"connected",actions:["leave","rejoin"],ends:now+600};
- handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet});
- await open();await p.click("#team-people");await p.click('#people [data-member="dev-1"]');
- const join=p.locator("#meet-return"),draft=p.locator("#draft"),status=p.locator("#meet-status"),close=p.locator("#close");
- await join.waitFor();await p.fill("#draft","Keep this fictional private draft.");
- await join.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
- assert.ok(await join.evaluate(el=>document.activeElement===el&&el.matches(":focus-visible")));
- const geometry=locator=>locator.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),p=elementPlacement(el);
-  return {active:document.activeElement.id,focused:el===document.activeElement,full:p?.full,
-   hit:!!p&&el.contains(document.elementFromPoint(p.rect.x+p.rect.width/2,p.rect.y+p.rect.height/2))};});
- const before=await geometry(join),old=await join.elementHandle();
- assert.ok(before.focused&&before.full&&before.hit,JSON.stringify(before));
- const newer=mode.includes("newer"),former=mode.startsWith("former");
- if(newer){await draft.focus();await draft.evaluate(el=>el.setSelectionRange(3,8));}
- if(former){
-  const snapshot=handlers.snapshot();
-  handlers.snapshot=()=>({...snapshot,members:snapshot.members.map(m=>m.id==="dev-1"?{...m,id:"replacement"}:m)});
- }else if(mode==="new intent")meet={...meet,actions:["leave","join"]};
- else if(mode==="same destination")meet={...meet,state:"dropped"};
- else meet={...meet,reference:"d".repeat(20)};
- const n=reads.filter(op=>op==="messages").length;
- const fresh=p.waitForResponse(r=>r.request().method()==="GET"&&new URL(r.url()).searchParams.get("op")===(former?"snapshot":"messages"));
- await p.clock.fastForward(5100);await (await fresh).finished();
- if(former){
-  await p.waitForSelector("#former-note");await p.locator("#meet-bar").waitFor({state:"hidden"});
-  assert.ok(await draft.evaluate(el=>el.readOnly));
- }else{
-  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
-  assert.ok(reads.filter(op=>op==="messages").length>n);
-  assert.equal(await join.textContent(),mode==="new intent"?"Join":"Rejoin");
-  assert.ok(await old.evaluate(el=>el.isConnected&&!el.hidden&&!el.disabled),"Same DOM node is still enabled");
- }
- const landing=newer?draft:former?close:mode==="same destination"?join:status,after=await geometry(landing);
- console.log("MEET_EXACT_DESTINATION",JSON.stringify({width,mode,before,after}));
- assert.ok(after.focused&&after.full&&after.hit,JSON.stringify(after));
- assert.equal(await draft.inputValue(),"Keep this fictional private draft.");
- if(newer)assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);
- assert.deepEqual(posts,[]);
-});
-
-// Only an already displayed, unconfirmed fictional visit is refreshed.
-// The next keyboard stop is the new warning, not another meeting control.
-for(const [width,dir,scale] of [[320,"ltr",2],[1180,"rtl",3]])for(const mode of ["owned warning","newer draft"])
-test(`Meet passive lost visit · warning reader ${width} ${dir} ${mode}`,async t=>{
- const {p,user,handlers,posts,open,reads}=await portal(t,{width,wheel:true});
- user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
- let meet={reference:"c".repeat(20),state:"connected",actions:["leave","rejoin"],ends:now+600};
- handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet});
- handlers.voice=()=>"drop";
- await open();await p.click('[data-member="coordinator"]');await p.setViewportSize({width,height:340});
- const leave=p.locator("#meet-leave"),warning=p.locator("#meet-warning"),draft=p.locator("#draft"),dismiss=p.locator("#meet-dismiss");
- await draft.fill("Keep this fictional private draft.");await leave.press("Enter");
- await p.waitForSelector('#meet-status:has-text("Leave unconfirmed")');await leave.waitFor();
- await p.waitForSelector("#meet-leave:enabled");assert.ok(await warning.isHidden());
- await leave.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
- assert.ok(await leave.evaluate(async el=>{const {elementPlacement}=await import("/ui.js");return el===document.activeElement&&el.matches(":focus-visible")&&elementPlacement(el)?.full;}));
- if(mode==="newer draft"){await draft.focus();await draft.evaluate(el=>el.setSelectionRange(3,8));}
- meet=null;const n=reads.filter(op=>op==="messages").length;
- await p.clock.fastForward(5100);await warning.waitFor();await p.locator("#meet-bar").waitFor({state:"hidden"});
- assert.equal(await warning.textContent(),"Earlier Meet Leave unconfirmed. Check Meet.");
- assert.ok(reads.filter(op=>op==="messages").length>n);
- assert.equal(await draft.inputValue(),"Keep this fictional private draft.");
- assert.deepEqual(posts.map(r=>r.body),[{action:"meet",intent:"leave",member:"coordinator",reference:"c".repeat(20)}]);
- if(mode==="newer draft"){
-  assert.ok(await draft.evaluate(el=>el===document.activeElement));assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);return;
- }
- assert.ok(await warning.evaluate(el=>el===document.activeElement&&el.tabIndex===-1));
- await p.setViewportSize({width,height:180});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
- await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));d.scrollTop=0;},scale);
- await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
- const observe=()=>warning.evaluate(el=>{const d=el.closest("dialog"),dr=d.getBoundingClientRect(),er=el.getBoundingClientRect(),n=el.firstChild,r=new Range(),chars=[];const clip={left:Math.max(0,dr.left+d.clientLeft),right:Math.min(innerWidth,dr.left+d.clientLeft+d.clientWidth),top:Math.max(0,dr.top+d.clientTop),bottom:Math.min(innerHeight,dr.top+d.clientTop+d.clientHeight)};let first;
- for(const m of n.data.matchAll(/\S/gu)){r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);const b=r.getBoundingClientRect();first??=b.toJSON();if(b.width>0&&b.height>0&&b.top>=clip.top-.5&&b.bottom<=clip.bottom+.5&&b.left>=clip.left-.5&&b.right<=clip.right+.5&&el.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2)))chars.push(m.index);}
- return {focus:document.activeElement===el,chars,count:[...n.data.matchAll(/\S/gu)].length,scroll:d.scrollTop,max:d.scrollHeight-d.clientHeight,clip,first,warning:er.toJSON()};});
- let state=await observe(),first=state,seen=new Set(state.chars);
- console.log("MEET_LOST_WARNING_START",JSON.stringify({width,dir,first}));assert.ok(first.focus&&first.first.width>0&&first.first.height>0&&first.first.top>=first.clip.top-.5,JSON.stringify(first));
- for(let i=0;i<80&&seen.size<state.count&&state.scroll<state.max-.5;i++){
-  const x=Math.max(state.clip.left+4,Math.min(state.clip.right-4,state.warning.left+state.warning.width/2)),y=Math.max(state.clip.top+4,Math.min(state.clip.bottom-4,state.warning.top+Math.min(state.warning.height,60)/2));
-  const old=state.scroll;await p.mouse.move(x,y);await p.mouse.wheel(0,Math.min(42,Math.max(18,(state.clip.bottom-state.clip.top)/4)));
-  try{await p.waitForFunction(old=>document.getElementById("detail").scrollTop>old+.5,old,{timeout:1000});}catch{break;}
-  state=await observe();state.chars.forEach(i=>seen.add(i));
- }
- assert.equal(seen.size,state.count,JSON.stringify({first,state,seen:seen.size}));
- await p.keyboard.press("Tab");assert.ok(await dismiss.evaluate(async el=>{const {elementPlacement}=await import("/ui.js");const r=el.getBoundingClientRect();return el===document.activeElement&&elementPlacement(el)?.full&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
- assert.equal(posts.length,1,"No extra meeting request or Dismiss activation");
-});
-
-// A passive warning inherits a retired keyboard visit without adopting a
-// fresh reveal when a real reader wheel already moved the old control.
-for(const [width,height,scale,dir] of [[1180,240,3,"rtl"],[320,180,2,"ltr"]])
-test(`Meet passive lost visit · parked warning reader ${width} ${dir}`,async t=>{
- const {p,user,handlers,posts,reads,open}=await portal(t,{width,wheel:true});
- user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
- let meet={reference:"c".repeat(20),state:"connected",actions:["leave","rejoin"],ends:now+600};
- handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet});handlers.voice=()=>"drop";
- await open();await p.click('[data-member="coordinator"]');
- const leave=p.locator("#meet-leave"),warning=p.locator("#meet-warning"),draft=p.locator("#draft"),dismiss=p.locator("#meet-dismiss");
- await draft.fill("Keep this fictional private draft.");await leave.press("Enter");
- await p.waitForSelector('#meet-status:has-text("Leave unconfirmed")');await p.waitForSelector("#meet-leave:enabled");assert.ok(await warning.isHidden());
- await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
- await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
- await leave.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
- await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
- const sample=target=>target.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),d=el.closest("dialog"),p=elementPlacement(el),r=el.getBoundingClientRect();
-  return {active:document.activeElement.id,focused:el===document.activeElement,keyboard:el.matches(":focus-visible"),full:p?.full,visible:p?.visible,clip:p?.clip,rect:r.toJSON(),scroll:d.scrollTop,max:d.scrollHeight-d.clientHeight};});
- const initial=await sample(leave);assert.ok(initial.focused&&initial.keyboard&&initial.visible&&initial.max>0,JSON.stringify(initial));
- const plan=await leave.evaluate(async el=>{const {rect:r,clip}= (await import("/ui.js")).elementPlacement(el),d=el.closest("dialog"),y=d.scrollTop,max=d.scrollHeight-d.clientHeight;
-  const steps=[max-y,Math.ceil(r.top-clip.top+r.height/2),Math.floor(r.bottom-clip.bottom-r.height/2)];
-  const candidates=steps.map(delta=>Math.max(-y,Math.min(max-y,delta))).filter(delta=>Math.abs(delta)>=2&&r.top-delta<clip.bottom&&r.bottom-delta>clip.top&&(r.top-delta<clip.top-.5||r.bottom-delta>clip.bottom+.5));
-  return {delta:candidates[0],x:(Math.max(r.left,clip.left)+Math.min(r.right,clip.right))/2,y:(Math.max(r.top,clip.top)+Math.min(r.bottom,clip.bottom))/2};});
- assert.ok(plan.delta,JSON.stringify({initial,plan}));
- await p.locator("#detail").evaluate(d=>{
-  window.parkedMeetWheel=[];window.parkedMeetEnd=null;
-  d.addEventListener("wheel",e=>{
-   window.parkedMeetWheel.push({trusted:e.isTrusted,delta:e.deltaY});
-   if(e.isTrusted)d.addEventListener("scrollend",function settled(event){
-    if(event.isTrusted&&d.scrollHeight-d.clientHeight-d.scrollTop<=1){
-     window.parkedMeetEnd=d.scrollTop;d.removeEventListener("scrollend",settled);
-    }
-   });
-  },{once:true,capture:true,passive:true});
- });
- await p.mouse.move(plan.x,plan.y);await p.mouse.wheel(0,plan.delta);
- await p.waitForFunction(y=>{const d=document.getElementById("detail");return window.parkedMeetEnd!==null&&Math.abs(d.scrollTop-y)>1&&d.scrollHeight-d.clientHeight-d.scrollTop<=1;},initial.scroll);
- const chosen=await sample(leave);assert.ok(chosen.focused&&chosen.visible&&!chosen.full&&chosen.scroll!==initial.scroll&&chosen.max-chosen.scroll<=1,JSON.stringify({initial,plan,chosen}));
- assert.deepEqual(await p.evaluate(()=>window.parkedMeetWheel),[{trusted:true,delta:plan.delta}]);
- meet=null;const n=reads.filter(op=>op==="messages").length;await p.clock.fastForward(5100);await warning.waitFor();await p.locator("#meet-bar").waitFor({state:"hidden"});
- // Observer delivery, including the shared sizing observer, must settle.
- await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done)))));
- const early=await sample(warning);await p.waitForTimeout(300);const after=await sample(warning);
- console.log("MEET_PARKED_WARNING",JSON.stringify({width,dir,initial,plan,chosen,early,after}));
- assert.ok(after.focused&&after.keyboard);assert.ok(Math.abs((after.max-after.scroll)-(chosen.max-chosen.scroll))<=1&&after.scroll===early.scroll,JSON.stringify({chosen,early,after}));
- assert.equal(await warning.textContent(),"Earlier Meet Leave unconfirmed. Check Meet.");assert.equal(await draft.inputValue(),"Keep this fictional private draft.");
- assert.ok(reads.filter(op=>op==="messages").length>n);assert.deepEqual(posts.map(r=>r.body),[{action:"meet",intent:"leave",member:"coordinator",reference:"c".repeat(20)}]);
- // A genuine later reader gesture owns the viewport, not the inherited
- // parked end. Bring the first warning glyph into view without refocusing.
- const delta=-Math.min(after.scroll,Math.ceil(after.clip.top-after.rect.top+5));
- assert.ok(delta<-2,JSON.stringify(after));
- await p.locator("#detail").evaluate(d=>{
-   window.nextMeetWheel=new Promise(resolve=>d.addEventListener("wheel",e=>{
-     if(e.isTrusted)d.addEventListener("scrollend",()=>resolve(d.scrollTop),{once:true});
-   },{once:true,capture:true,passive:true}));
- });
- await p.mouse.move((Math.max(after.rect.left,after.clip.left)+Math.min(after.rect.right,after.clip.right))/2,
-   (Math.max(after.rect.top,after.clip.top)+Math.min(after.rect.bottom,after.clip.bottom))/2);
- await p.mouse.wheel(0,delta);await p.waitForFunction(y=>window.nextMeetWheel.then(next=>next<y-1),after.scroll);
- const reading=await sample(warning);await p.waitForTimeout(300);const settled=await sample(warning);
- const first=await warning.evaluate(async e=>{
-   const {elementPlacement}=await import("/ui.js"),n=e.firstChild,m=[...n.data.matchAll(/\S/gu)][0],q=new Range();
-   q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const g=q.getBoundingClientRect(),c=elementPlacement(e).clip;
-   return g.width>0&&g.height>0&&g.left>=c.left-.5&&g.right<=c.right+.5&&g.top>=c.top-.5&&g.bottom<=c.bottom+.5&&e.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2));
- });
- console.log("MEET_PARKED_WARNING_NEW_READER",JSON.stringify({width,dir,after,delta,reading,settled,first}));
- assert.ok(settled.focused&&settled.keyboard&&settled.scroll<after.scroll-1&&settled.scroll===reading.scroll&&first,JSON.stringify({after,reading,settled,first}));
- // A genuine later keyboard visit retires the inherited parked ownership.
- await p.keyboard.press("Tab");const fresh=await sample(dismiss);assert.ok(fresh.focused&&fresh.keyboard&&fresh.full,JSON.stringify(fresh));
- assert.ok(await dismiss.evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
- assert.equal(posts.length,1);
-});
-
-// A stationary warning remains readable when the native viewport shrinks.
-for(const [width,height] of [[320,180],[390,180],[390,160]])for(const dir of ["ltr","rtl"])
-test(`Meet passive lost visit · natural warning rotation ${width}x${height} ${dir}`,async t=>{
- const {p,user,handlers,posts,open,reads}=await portal(t,{width,wheel:true});
- user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
- let meet={reference:"c".repeat(20),state:"connected",actions:["leave","rejoin"],ends:now+600};
- handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet});
- handlers.voice=()=>"drop";
- await open();await p.click('[data-member="coordinator"]');await p.setViewportSize({width,height:340});
- const leave=p.locator("#meet-leave"),warning=p.locator("#meet-warning"),draft=p.locator("#draft"),dismiss=p.locator("#meet-dismiss");
- await draft.fill("Keep this fictional private draft.");await leave.press("Enter");
- await p.waitForSelector('#meet-status:has-text("Leave unconfirmed")');await leave.waitFor();
- await p.waitForSelector("#meet-leave:enabled");assert.ok(await warning.isHidden());
- await leave.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
- assert.ok(await leave.evaluate(async el=>{const {elementPlacement}=await import("/ui.js");return el===document.activeElement&&el.matches(":focus-visible")&&elementPlacement(el)?.full;}));
- meet=null;const n=reads.filter(op=>op==="messages").length;
- await p.clock.fastForward(5100);await warning.waitFor();await p.locator("#meet-bar").waitFor({state:"hidden"});
- assert.equal(await warning.textContent(),"Earlier Meet Leave unconfirmed. Check Meet.");
- assert.ok(reads.filter(op=>op==="messages").length>n);
- assert.equal(await draft.inputValue(),"Keep this fictional private draft.");
- assert.deepEqual(posts.map(r=>r.body),[{action:"meet",intent:"leave",member:"coordinator",reference:"c".repeat(20)}]);
- assert.ok(await warning.evaluate(el=>el===document.activeElement&&el.tabIndex===-1));
- await p.evaluate(dir=>document.documentElement.dir=dir,dir);
- await p.evaluate(()=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));});
- await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
- // Natural resize: neither refocus nor assign scrollTop.
- await p.setViewportSize({width,height});
- await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
- const observe=()=>warning.evaluate(el=>{const d=el.closest("dialog"),dr=d.getBoundingClientRect(),er=el.getBoundingClientRect(),n=el.firstChild,r=new Range(),chars=[];const clip={left:Math.max(0,dr.left+d.clientLeft),right:Math.min(innerWidth,dr.left+d.clientLeft+d.clientWidth),top:Math.max(0,dr.top+d.clientTop),bottom:Math.min(innerHeight,dr.top+d.clientTop+d.clientHeight)};let first;
- for(const m of n.data.matchAll(/\S/gu)){r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);const b=r.getBoundingClientRect();first??=b.toJSON();if(b.width>0&&b.height>0&&b.top>=clip.top-.5&&b.bottom<=clip.bottom+.5&&b.left>=clip.left-.5&&b.right<=clip.right+.5&&el.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2)))chars.push(m.index);}
- return {focus:document.activeElement===el,chars,count:[...n.data.matchAll(/\S/gu)].length,scroll:d.scrollTop,max:d.scrollHeight-d.clientHeight,clip,first,warning:er.toJSON()};});
- let state=await observe(),first=state,seen=new Set(state.chars);
- const oversized=first.warning.height>first.clip.bottom-first.clip.top;
- console.log("MEET_NATURAL_WARNING_START",JSON.stringify({width,height,dir,oversized,first}));assert.ok(first.focus&&first.chars.includes(0),JSON.stringify(first));
- if(!oversized)assert.equal(seen.size,first.count,JSON.stringify(first));
- for(let i=0;i<80&&seen.size<state.count&&state.scroll<state.max-.5;i++){
-  const x=Math.max(state.clip.left+4,Math.min(state.clip.right-4,state.warning.left+state.warning.width/2)),y=Math.max(state.clip.top+4,Math.min(state.clip.bottom-4,state.warning.top+Math.min(state.warning.height,60)/2));
-  const delta=Math.min(42,Math.max(18,(state.clip.bottom-state.clip.top)/4));
-  await p.locator("#detail").evaluate((d,delta)=>{
-   window.naturalMeetWheel=[];window.naturalMeetStart=null;window.naturalMeetEnd=null;window.naturalMeetCompletions=[];
-   d.addEventListener("wheel",e=>{
-    window.naturalMeetWheel.push({trusted:e.isTrusted,delta:e.deltaY});
-    if(!e.isTrusted||e.deltaY!==delta)return;
-    // Native resize anchoring may settle after the fixture's prior sample.
-    // Measure this actual gesture's start at its trusted dispatch.
-    const old=d.scrollTop,max=d.scrollHeight-d.clientHeight,target=Math.min(max,old+delta);
-    window.naturalMeetStart={old,max,target};
-    d.addEventListener("scrollend",function end(event){
-     window.naturalMeetCompletions.push({trusted:event.isTrusted,exactTarget:event.target===d,at:d.scrollTop});
-     if(!event.isTrusted||event.target!==d||d.scrollTop<=old+.5||Math.abs(d.scrollTop-target)>1)return;
-     window.naturalMeetEnd=d.scrollTop;d.removeEventListener("scrollend",end);
-    });
-   // Require dispatch before the native default scroll. Do not prevent it.
-   },{once:true,capture:true,passive:false});
-  },delta);
-  await p.mouse.move(x,y);await p.mouse.wheel(0,delta);
-  try{
-   await p.waitForFunction(()=>{const d=document.getElementById("detail"),start=window.naturalMeetStart;return start&&window.naturalMeetEnd!==null&&d.scrollTop>start.old+.5&&Math.abs(d.scrollTop-start.target)<=1&&d.scrollTop===window.naturalMeetEnd;});
-  }catch(error){
-   console.log("MEET_NATURAL_WHEEL_TIMEOUT",JSON.stringify({width,height,dir,i,delta,before:state,gesture:await p.evaluate(()=>({wheel:window.naturalMeetWheel,start:window.naturalMeetStart,completions:window.naturalMeetCompletions,end:window.naturalMeetEnd})),actual:await observe()}));throw error;
-  }
-  assert.deepEqual(await p.evaluate(()=>window.naturalMeetWheel),[{trusted:true,delta}]);
-  state=await observe();state.chars.forEach(i=>seen.add(i));
- }
- assert.equal(seen.size,state.count,JSON.stringify({first,state,seen:seen.size}));
- if(oversized)assert.ok(state.scroll>first.scroll+1&&state.focus,JSON.stringify({first,state}));
- await p.waitForTimeout(300);const settled=await observe();assert.equal(settled.scroll,state.scroll,JSON.stringify({state,settled}));
- await p.keyboard.press("Tab");assert.ok(await dismiss.evaluate(async el=>{const {elementPlacement}=await import("/ui.js");const r=el.getBoundingClientRect();return el===document.activeElement&&elementPlacement(el)?.full&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
- assert.equal(posts.length,1,"No extra meeting request or Dismiss activation");
-});
 
 for(const width of [320,1180])test("Chats rail · exact Unicode native search "+width,async t=>{
   const {p,start,handlers,queries,reads,posts}=await chatDesk(t,width);
@@ -60562,6 +60060,37 @@ for(const [width,scale,dir] of [[320,2,"ltr"],[320,2,"rtl"],[1180,1,"ltr"],[1180
   }
  }
  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+});
+
+for(const width of [320,1180])test("Meet observation · unchanged status retains native selection "+width,async t=>{
+ const {p,user,handlers,posts,reads,open}=await portal(t,{width});
+ user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
+ let meet={reference:"c".repeat(20),state:"connected",ends:now+600},observed=0;
+ handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[{id:21,member_id:member,created_at:now,body:"Fictional conversation update "+observed}],meet});
+ await open();await p.click('[data-member="coordinator"]');
+ const status=p.locator("#meet-status");await p.waitForSelector('#meet-status:text-is("Meet · connected")');
+ await status.evaluate(e=>{
+  e.scrollIntoView({block:"center",behavior:"instant"});const n=e.firstChild;
+  window.statusTextNode=n;window.statusMutations=[];
+  getSelection().setBaseAndExtent(n,n.length,n,0);
+  const observer=new MutationObserver(entries=>statusMutations.push(...entries.map(m=>m.type)));
+  observer.observe(e,{childList:true,characterData:true,subtree:true});
+ });
+ const state=()=>status.evaluate(e=>{const s=getSelection(),n=e.firstChild,r=e.getBoundingClientRect();return {text:e.textContent,same:n===statusTextNode,
+  copy:s.toString(),backward:s.anchorNode===n&&s.anchorOffset===n.length&&s.focusNode===n&&s.focusOffset===0,
+  visible:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight,mutations:[...statusMutations]};});
+ const selected=await state();assert.ok(selected.same&&selected.backward&&selected.visible,JSON.stringify(selected));assert.equal(selected.copy,"Meet · connected");
+ const n=reads.filter(op=>op==="messages").length;
+ observed=1;await p.clock.fastForward(5100);await p.getByText("Fictional conversation update 1",{exact:true}).waitFor();
+ const later=await state();assert.ok(reads.filter(op=>op==="messages").length>n);
+ console.log("MEET_STATUS_IDENTICAL",JSON.stringify({width,selected,later}));
+ assert.ok(later.same&&later.backward&&later.visible,JSON.stringify(later));assert.equal(later.copy,selected.copy);assert.deepEqual(later.mutations,[]);
+ observed=2;await p.clock.fastForward(5100);await p.getByText("Fictional conversation update 2",{exact:true}).waitFor();const repeated=await state();
+ assert.ok(repeated.same&&repeated.backward);assert.equal(repeated.copy,selected.copy);assert.deepEqual(repeated.mutations,[]);
+ meet={...meet,state:"out"};observed=3;
+ await p.clock.fastForward(5100);await p.waitForSelector('#meet-status:text-is("Meet · out of call")');
+ const changed=await state();assert.equal(changed.text,"Meet · out of call");assert.ok(changed.mutations.length>0);
+ assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])for(const mode of ["success","failure","removed"])

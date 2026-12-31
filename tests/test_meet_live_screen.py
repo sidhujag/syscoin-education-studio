@@ -107,6 +107,8 @@ class LiveScreen(IsolatedAsyncioTestCase):
 
             self.enterContext(patch.object(cloud_operator_live,"meeting",side_effect=client))
             async with asyncio.timeout(15),asyncio.TaskGroup() as group:
+                from tests.meet_fixtures import choose_join
+                choose_join(service,invite)
                 visit=group.create_task(cloud_meet.visit(service,api,lobby,invite,cloud_meet.Floor()))
                 plan=await api.plans.get()
                 settings=plan["websocket_settings"]

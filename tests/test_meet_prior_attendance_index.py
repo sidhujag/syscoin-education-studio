@@ -68,7 +68,7 @@ class Scenario:
         with self.team.db() as db:
             return "org_attendance_prior_bot" in relations(db,"i")
 
-    def test_repeated_sync_and_owner_action_skip_existing_index_ddl(self):
+    def test_repeated_sync_and_actor_action_skip_existing_index_ddl(self):
         p=self.team
         invite=self.register()
         with store.database(p.path) as db:
@@ -77,8 +77,8 @@ class Scenario:
         with store.database(p.path,write=True) as db:
             statements=[]
             with measured(db,sql=statements):
-                self.assertIn(self.actor,org_attendance.sync(db,{self.actor:invite},p.now))
-                result=org_attendance.request(db,self.actor,p.now,visit['reference'],'leave',owner=True)
+                self.assertNotIn(self.actor,org_attendance.sync(db,{self.actor:invite},p.now))
+                result=org_attendance.request(db,self.actor,p.now,visit['reference'],'leave')
         self.assertTrue(result['accepted'])
         with store.database(p.path) as db:
             self.assertEqual(org_attendance.view(db,self.actor,p.now)['state'],'staying out')
@@ -95,7 +95,7 @@ class Scenario:
         roster,roster_work=self.measured(lambda:self.page())
         exact,exact_work=self.measured(lambda:self.page(member=self.actor))
         self.assertEqual(roster['data']['items'],exact['data']['items'])
-        self.assertEqual(exact['data']['items'][0]['state'],'ready')
+        self.assertEqual(exact['data']['items'][0]['state'],'offered')
         self.archive()
         with p.db() as db:
             db.execute('ANALYZE org_attendance')
@@ -123,7 +123,7 @@ class Scenario:
             db.execute('ANALYZE')
         page=self.page()
         current,work=self.measured(lambda:self.page(member=self.actor))
-        self.assertEqual(current['data']['items'][0]['state'],'ready')
+        self.assertEqual(current['data']['items'][0]['state'],'offered')
         f.owner(action='preferences',**f.app,subscribed=True)
         follow,follow_work=self.measured(lambda:f.owner(action='changes'))
         self.assertEqual(follow['items'],[])
@@ -162,7 +162,10 @@ class Scenario:
         # inside its originally authorized cleanup bound. Neither is age-only.
         def blocked():
             item=self.page(member=self.actor)['data']['items'][0]
-            self.assertEqual((item['state'],item['actions']),('prior departure unconfirmed',['leave']))
+            self.assertEqual(item['state'],'prior departure unconfirmed')
+            self.assertNotIn('actions',item)
+            with p.db() as db:
+                self.assertEqual(org_attendance.view(db,self.actor,p.now)['actions'],['leave'])
             change,=f.owner(action='changes')['items']
             f.owner(action='acknowledge',**f.app,stamp=change['stamp'])
         def confirmed(ticket):

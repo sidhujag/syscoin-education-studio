@@ -13,17 +13,16 @@ _last = {}
 def install(db):
     # The idle reporter needs only outstanding work. Keep its unchanged
     # existence checks independent of completed goals and settled receipts.
-    db.execute("""CREATE INDEX IF NOT EXISTS agent_activity_leases ON goals(deadline)
+    db.execute("""CREATE INDEX agent_activity_leases ON goals(deadline)
         WHERE lease!=''""")
     # The constant key keeps the original rowid scan within unfinished goals.
     # Ordering by deadline or state could scan every declined help item before
     # an earlier genuine wait, or mix expired terminal leases into this check.
-    db.execute("""CREATE INDEX IF NOT EXISTS agent_activity_unfinished
+    db.execute("""CREATE INDEX agent_activity_unfinished
         ON goals((state NOT IN ('completed','failed')))
         WHERE state NOT IN ('completed','failed')""")
-    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_model_runs'").fetchone():
-        db.execute("""CREATE INDEX IF NOT EXISTS agent_activity_unknown ON agent_model_runs(actor)
-            WHERE state='unknown'""")
+    db.execute("""CREATE INDEX agent_activity_unknown ON agent_model_runs(actor)
+        WHERE state='unknown'""")
 
 
 def _state(result):

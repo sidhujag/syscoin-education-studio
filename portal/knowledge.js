@@ -316,14 +316,15 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(document.activeElement===search&&!elementPlacement(search)?.full)
       search.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
   }
+  function focusSearch(){
+    search.focus({preventScroll:true});
+    revealSearch();
+  }
   function toResults(keyboard=false){
     const reveal=keyboard&&returnVisible&&innerWidth>=860;
     resetDetail();
     const y=offsetOf(target);
-    if(y===undefined){
-      search.focus({preventScroll:true});revealSearch();
-      return;
-    }
+    if(y===undefined)return focusSearch();
     target.focus({preventScroll:true});
     const anchored=Number.isFinite(anchor)&&anchor<scroll.clientHeight&&anchor+target.offsetHeight>0;
     if(anchored)scroll.scrollTop+=y-anchor;
@@ -830,7 +831,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
           // WebKit lays out the new rows. Keep the reader's chosen offsets.
           next.focus({preventScroll:true});
           restore(retained);
-        }else resultFocus.focus(next);
+        }else if(next===search)focusSearch();
+        else resultFocus.focus(next);
       }else if(revealStatus&&readingStatus&&!elementPlacement(status)?.full)
         status.scrollIntoView({block:"nearest",behavior:"instant"});
       resultFocus.loaded(request);

@@ -63259,6 +63259,42 @@ test("Work project page · pointer then document "+key+" "+width,async t=>{
  assert.deepEqual(requests,[2]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const failed of [false,true])
+test("Work project page · return before pending "+(failed?"failure ":"success ")+width,async t=>{
+ const {p,items,data,handlers,posts,reads}=await passiveCurrentBriefing(t,width);
+ await p.setViewportSize({width,height:340});
+ const first={...data,more_projects:true},older={...data,items:[{...items[0],id:99,title:"Older fictional project"}],more_projects:false};
+ const gate=Promise.withResolvers(),started=Promise.withResolvers(),requests=[];
+ t.after(()=>gate.resolve(older));
+ handlers.briefing=(_,before,job,q)=>{
+  const page=Number(q.get("project_page")||1);requests.push(page);
+  if(page===1)return first;
+  started.resolve();return gate.promise;
+ };
+ await passiveBriefingTick(p);
+ const more=p.locator("#show-more"),back=p.locator("#project-back"),title=p.locator("#initiatives-title");
+ await more.getByText("More projects",{exact:true}).waitFor();requests.length=0;
+ await more.click();await started.promise;
+ assert.ok(await back.isVisible()&&await back.isEnabled());
+ assert.equal(await p.locator("#initiatives").getAttribute("aria-busy"),"true");
+ await back.press("Enter");
+ const current=p.locator('#initiatives [data-key="Project-17"]');
+ await current.waitFor();await more.waitFor();
+ const accepted=await current.elementHandle();
+ const late=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="briefing"&&
+  new URL(r.url()).searchParams.get("project_page")==="2");
+ gate.resolve(failed?{status:503,error:"Temporary page outage"}:older);
+ const response=await late;assert.equal(response.status(),failed?503:200);
+ await response.finished();await p.clock.runFor(160);
+ assert.deepEqual(requests,[2,1]);assert.ok(await accepted.evaluate(e=>e.isConnected));
+ assert.equal(await title.innerText(),"Work updates");assert.ok(await title.evaluate(e=>document.activeElement===e));
+ assert.ok(!await back.isVisible()&&await more.isVisible());
+ assert.equal(await p.locator("#workspace-notice [data-work-retry]").count(),0);
+ assert.equal(await p.locator('#initiatives [data-key="Project-99"]').count(),0);
+ assert.equal(await p.locator("#initiatives").getAttribute("aria-busy"),null);
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const retry of [false,true])
 test("Work project page · pointer then newer keyboard choice "+width+(retry?" retry":" first read"),async t=>{
  const {p,items,data,handlers,posts}=await passiveCurrentBriefing(t,width);

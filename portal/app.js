@@ -3069,7 +3069,10 @@ function changeProjectPage(next,passive=false,keyboard=false){
   }
   briefing=null;
   loadProjectPage();
-  $("project-back").hidden=$("show-more").hidden=true;
+  // The previous page is known before the response. Keep that escape
+  // available and the list in place while the requested page loads.
+  $("project-back").hidden=projectPage===1;
+  $("show-more").hidden=true;
   pagerHandoff?.();
   const title=$("initiatives-title"),handedOff=keyboard&&pagerHandoff;
   if(!passive&&(!handedOff||document.activeElement===title)){

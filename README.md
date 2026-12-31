@@ -11,7 +11,7 @@
 - [How members remember, investigate and review each other’s work](docs/cloud-members.md)
 - [Understand independent member identity, private settings and shared records](docs/member-pods.md)
 - [Deploy the portal and configure the worker](docs/cloud-portal.md)
-- [Give Engineering a pinned repository and review a tested change](docs/cloud-members.md#engineering)
+- [Give an agent a pinned repository and review a tested change](docs/cloud-members.md#engineering)
 - [Connect a separate Google Meet participant service](docs/cloud-members.md#google-meet)
 
 ## How the team shares tools and skills

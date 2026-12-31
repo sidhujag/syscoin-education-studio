@@ -1017,13 +1017,17 @@ class Tasks(TestCase):
         self.act(self.aster,"volunteer")
         with self.p.db() as db:
             with trace_statements() as trace:
-                internal = org_peers.Board(org_peer_access.Scope(db,self.p.now,"coordinator")).page(limit=None,_all=True)
-            self.assertEqual(len(internal["records"]),16)
-            self.assertFalse(internal["before"])
+                board = org_peers.Board(org_peer_access.Scope(db,self.p.now,"coordinator"))
+                first = board.page()
+            expected = [r["id"] for r in first["records"]]
+            self.assertEqual(len(expected),16)
+            self.assertFalse(first["before"])
             self.assertEqual(sum("FROM org_peer_task_events" in q or "JOIN org_peer_task_events" in q for q in trace),1)
+            self.assertRaises(ValueError,board.page,limit=None)
             self.assertRaises(ValueError,org_peers.owner,db,self.p.now,limit=None)
         pages = list(self.aster.pages())
-        self.assertEqual(sum(len(p["records"]) for p in pages),16)
+        self.assertEqual([r["id"] for page in pages for r in page["records"]],expected)
+        self.assertFalse(pages[-1]["before"])
         for page in pages:
             self.assertEqual(len(page["people"]),99)
             self.assertLess(len(encode(page).encode()),240000)

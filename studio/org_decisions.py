@@ -60,12 +60,17 @@ def _eligible(db,now,row):
             and _available(db,now,row))
 
 
-_QUESTIONS = """SELECT e.*,m.active,(e.id IN (SELECT id FROM org_simulated_events))::int AS simulated,
-           q.action,q.queued_at,q.retry_at,q.answer_id,a.body AS escalation,a.created_at AS escalated_at
+_QUESTION_META = """m.active,(e.id IN (SELECT id FROM org_simulated_events))::int AS simulated,
+           q.action,q.queued_at,q.retry_at,q.answer_id"""
+_QUESTION_FROM = """
     FROM org_events e LEFT JOIN org_members m ON m.id=e.member_id
     LEFT JOIN org_decision_queue q ON e.id=q.event_id
     LEFT JOIN org_events a ON a.id=q.answer_id
     WHERE e.attention=1"""
+_QUESTIONS = "SELECT e.*,"+_QUESTION_META+",a.body AS escalation,a.created_at AS escalated_at"+_QUESTION_FROM
+# Numeric waits need the same current work/source authorization and clocks,
+# never the private question or recommendation text.
+_QUESTION_METRICS = "SELECT e.id,e.member_id,e.work_id,e.created_at,e.resolved_at,"+_QUESTION_META+",a.created_at AS escalated_at"+_QUESTION_FROM
 _OPEN = _QUESTIONS+" AND e.resolved_at IS NULL"
 
 
@@ -93,7 +98,7 @@ def pending(db, now):
     return next((r for r in _pending(db,now) if r["retry_at"]<=now),None)
 
 
-def _routed(db,now,ident=None,*,history=False,member=None):
+def _routed(db,now,ident=None,*,history=False,member=None,aggregate=False):
     """Each queue row is one owner clock. Coordinator processing time is not owner wait."""
     where=(" AND (e.resolved_at IS NULL OR e.resolved_at>%s)" if history else " AND e.resolved_at IS NULL")
     params=(now-30*store.DAY,) if history else ()
@@ -103,7 +108,8 @@ def _routed(db,now,ident=None,*,history=False,member=None):
     if member is not None:
         where+=" AND e.member_id=%s"
         params+=member,
-    rows=db.execute(_QUESTIONS+""" AND e.kind IN ('delegate','owner')
+    projection = _QUESTION_METRICS if aggregate else _QUESTIONS
+    rows=db.execute(projection+""" AND e.kind IN ('delegate','owner')
         AND ((q.action='direct' AND e.kind='owner' AND q.answer_id IS NULL)
           OR (q.action='escalate' AND a.member_id IN (SELECT id FROM org_members WHERE rank='coordinator') AND a.kind='decision'
               AND a.reply_to=e.id AND (a.peer_id IS NULL OR a.peer_id='owner')
@@ -192,7 +198,7 @@ def owner_board(db,now,*,aggregate=False):
           AND d.created_at=e.resolved_at AND d.created_at>%s AND d.id>coalesce(q.answer_id,e.id)
           AND d.work_id IS NOT DISTINCT FROM e.work_id AND d.body!='' AND d.id NOT IN (SELECT id FROM org_simulated_events)""",
         (now-30*store.DAY,))}
-    rows=list(_routed(db,now,history=True))
+    rows=list(_routed(db,now,history=True,aggregate=aggregate))
     versions={} if _bulk_stable(db,rows) else None
     visible=_visible(db,now,rows,replies,work_versions=versions)
     for row in rows:

@@ -105,6 +105,68 @@ class OwnerWait(TestCase):
         self.assertIsNone(self.wait()["mean_seconds_30d"])
 
 
+    def test_numeric_wait_projects_no_private_question_or_recommendation_text(self):
+        from unittest.mock import patch
+        from studio import org_outcome_costs
+        f=self.f
+        question="Fictional question "+("界α😀e\u0301"*220)
+        recommendation="Synthetic recommendation "+("文β🙂a\u0301"*220)
+        expected_open={}
+        with store.database(f.path,write=True) as db:
+            for i in range(24):
+                when=f.now+i
+                key=store.event(db,when,"engineering","owner","Synthetic choice "+str(i),question,attention=True)
+                archived.direct(db,when,key)
+                if i==23:
+                    db.execute("INSERT INTO org_simulated_events VALUES(%s)",(key,))
+                elif i%2:
+                    org_decisions.owner_answer(db,when+1,dict(event_id=key,revision=key,member_id="engineering",
+                        work_id=0,work_version=0,body="Hold."))
+                else:
+                    expected_open[key]=(question,"")
+        f.now+=30
+        for i in range(4):
+            key=self.route.request("marketing",draft=(i==3),body=question)
+            self.route.recommend(key,body=recommendation)
+            if i==0:
+                item=next(item for item in self.route.work() if item["id"]==key)
+                self.route.answer(self.route.payload(item))
+            else:
+                expected_open[key]=(question,recommendation)
+        f.now+=90
+        with store.database(f.path) as db:
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            execute=db.execute
+            projected=[]
+            def observed(sql,params=None):
+                result=execute(sql,params)
+                if not isinstance(sql,str) or "ORDER BY coalesce(e.resolved_at,a.created_at,e.created_at)" not in sql:
+                    return result
+                rows=list(result)
+                payload_bytes=0
+                for row in rows:
+                    fields=dict(row)
+                    payload_bytes+=sum(len((fields.get(key) or "").encode("utf-8")) for key in ("title","body","escalation","sources"))
+                projected.append((len(rows),payload_bytes))
+                return rows
+            with patch.object(db,"execute",side_effect=observed):
+                cards,full=org_decisions.owner_board(db,f.now)
+                numeric=org_decisions.wait_summary(db,f.now)
+            self.assertEqual({item["id"]:(item["question"],item["recommendation"]) for item in cards},expected_open)
+            self.assertEqual(len(full["history"]),12)
+            self.assertEqual((full["open"],full["answered_30d"]),(len(expected_open),12))
+            expected={k:v for k,v in full.items() if k not in ("oldest_at","history")}
+            expected["oldest_seconds"]=f.now-full["oldest_at"]
+            self.assertEqual(numeric,expected)
+            self.assertEqual(org_outcome_costs.oversight(db,f.now)["progress"]["owner_wait"],numeric)
+            self.assertEqual(len(projected),2)
+            normal,aggregate=projected
+            self.assertEqual(normal[0],aggregate[0])
+            self.assertGreater(normal[1],70000)
+            print("OWNER_WAIT_PROJECTED_TEXT_UTF8_BYTES",normal,aggregate,flush=True)
+            with self.subTest(projection="numeric-only oversight"):
+                self.assertEqual(aggregate[1],0)
+
     def test_oversight_only_contains_counts_and_seconds(self):
         from studio import org_outcome_costs
         f=self.f

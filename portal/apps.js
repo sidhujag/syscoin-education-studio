@@ -3102,7 +3102,8 @@ export function createApps(host){
     ++serial;
     view.opened=false;
     stopProvider();
-    replaceContent(status(text));
+    const warning=status(text);warning.classList.add("ap-provider-recovery");
+    replaceContent(warning);
     const exit=button("Back to Studio",back);
     bar.replaceChildren(exit);
     if(retry)bar.append(button("Open again",()=>paint()));
@@ -3125,6 +3126,7 @@ export function createApps(host){
     },"ap-primary");
     open.dataset.providerReceipt="";
     const note=status("Check the receipt to see whether this request finished. This won’t run it again.");
+    note.classList.add("ap-provider-recovery");
     replaceContent(div("identity",logo(v.provider.name),div("copy",node("strong","",appSource(v.provider)),
       hint(v.tool.title||label(v.tool.name)))),heading("Private request"),note);
     bar.replaceChildren(button("Back to Studio",back),open);

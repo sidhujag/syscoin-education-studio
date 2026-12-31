@@ -195,6 +195,10 @@ function focusedInitiativeAction(){
   const active=document.activeElement;
   return initiativeActions.has(active)&&active.closest("#initiatives")?active:null;
 }
+function focusedStoryboardChoice(){
+  const active=document.activeElement;
+  return active.matches('#initiatives > .initiative > details[open] .storyboard :is(.caption-language select,select[aria-label="Download format"])')?active:null;
+}
 function focusedInitiativeTitle(){
   const active=document.activeElement;
   return active.matches("#initiatives > .initiative > strong[tabindex]")?active:null;
@@ -214,7 +218,7 @@ function focusedWorkPager(){
 }
 function watchWorkReader(){
   return initiativeReader??=watchReaderScroll({events:document,scrollEvents:window,
-    focused:()=>focusedInitiativeAction()||focusedInitiativeTitle()||focusedInitiativeSummary()||focusedDecisionSummary()||focusedWorkPager(),
+    focused:()=>focusedInitiativeAction()||focusedStoryboardChoice()||focusedInitiativeTitle()||focusedInitiativeSummary()||focusedDecisionSummary()||focusedWorkPager(),
     position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
 }
 // A passive read can retire either page control. Capture its ownership
@@ -310,7 +314,7 @@ export function reconcileWorkContacts(available,root=$("initiatives")){
 export function drawWork(items,actions,previous=expandedWork()){
   const root=$("initiatives"),active=document.activeElement,action=focusedInitiativeAction(),title=focusedInitiativeTitle();
   watchWorkReader();
-  const tracked=action||title||focusedInitiativeSummary();
+  const chooser=focusedStoryboardChoice(),tracked=action||chooser||title||focusedInitiativeSummary();
   const prior=root.contains(active)&&tracked&&active.closest("article.initiative");
   const uniquePrior=prior&&[...root.children].filter(card=>card.dataset.key===prior.dataset.key).length===1;
   const moved=carriedActionMotion.has(active)||tracked&&initiativeReader.focused()===active;
@@ -320,7 +324,7 @@ export function drawWork(items,actions,previous=expandedWork()){
       const detail=row.querySelector(":scope > details[open]");
       return detail&&detail.contains(selection.anchorNode)&&detail.contains(selection.focusNode)&&
         (active===document.body||detail.contains(active));
-    });
+    })||chooser?.closest("article.initiative");
   const readerKey=reader?.dataset?.key;
   const uniqueReader=readerKey&&[...root.children].filter(card=>card.dataset.key===readerKey).length===1&&
     items.filter(item=>item.category+"-"+item.id===readerKey).length===1;
@@ -342,12 +346,12 @@ export function drawWork(items,actions,previous=expandedWork()){
         // Recheck its current contacts before putting it back on the page.
         if(!old.isConnected)reconcileWorkContacts(actions.available,old);
         if(["Project","Case"].includes(item.category)&&uniqueReader&&reader.dataset.key===card.dataset.key&&old.parentElement===reader){
-          // Moving a selected brief through a detached card clears native
-          // selection even if its original text and nodes are reused. Leave
-          // that exact current brief attached and replace its surrounding
-          // labels and action controls with the fresh card's children.
+          // Moving a selected brief or its focused storyboard chooser through
+          // a detached card clears native selection or focus. Keep that
+          // exact current brief attached; refresh only surrounding controls.
           reconcileWorkContacts(actions.available,old);
-          if(selection.rangeCount===1&&!selection.isCollapsed&&old.contains(selection.anchorNode)&&old.contains(selection.focusNode)){
+          if(chooser&&document.activeElement===chooser&&old.contains(chooser)||
+             selection?.rangeCount===1&&!selection.isCollapsed&&old.contains(selection.anchorNode)&&old.contains(selection.focusNode)){
             const children=[...card.children],at=children.indexOf(detail);
             for(const child of [...reader.children])if(child!==old)child.remove();
             children.forEach((child,i)=>{if(child!==detail)reader.insertBefore(child,i<at?old:null);});
@@ -374,15 +378,15 @@ export function drawWork(items,actions,previous=expandedWork()){
       (uniquePrior&&matches.length===1?card.querySelector(":scope > strong"):null):card?.querySelector(":scope > details > summary");
     // An expanded, unchanged brief retains its exact authorized controls.
     // A changed brief returns to its summary rather than a new draft action.
-    if(action?.closest("details"))current=uniquePrior&&matches.length===1?
-      (card.contains(action)?action:card.querySelector(":scope > details > summary")):null;
+    if(action?.closest("details")||chooser)current=uniquePrior&&matches.length===1?
+      (card.contains(chooser||action)?chooser||action:card.querySelector(":scope > details > summary")):null;
     const target=current||$("initiatives-title");
     if(!current||title)target.tabIndex=-1;
     if(document.activeElement!==target)focusWorkRead(target,reveal);
     else if(reveal&&!visibleWorkRead(target))focusWorkRead(target,true);
     // Replacing the exact control does not end a reader's deliberate scroll
     // lifetime. An actual later blur/refocus does.
-    if(moved&&current&&document.activeElement===current){
+    if(moved&&current&&document.activeElement===current&&!carriedActionMotion.has(current)){
       carriedActionMotion.add(current);
       current.addEventListener("blur",()=>carriedActionMotion.delete(current),{once:true});
     }

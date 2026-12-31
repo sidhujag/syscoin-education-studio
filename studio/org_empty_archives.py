@@ -47,10 +47,14 @@ def candidates(db, rooms):
     posts = {r["id"]:r for r in db.execute("""SELECT e.* FROM org_events e
         JOIN org_chat_log l ON l.event_id=e.id
         WHERE e.id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb)) AND l.inferred=0""", (store.compact(ids),))}
-    involved = {r[0] for r in db.execute("""SELECT room FROM org_group_actions
-              WHERE action='checked' OR (actor='owner' AND action NOT IN ('archived','restored'))""")}
+    candidates = sorted({g["id"] for g in selected})
+    involved = {r[0] for r in db.execute("""SELECT DISTINCT room FROM org_group_actions
+        WHERE room=ANY(%s::bigint[]) AND
+          (action='checked' OR (actor='owner' AND action NOT IN ('archived','restored')))""",
+        (candidates,))}
     if db.table_exists("org_chat_changes"):
-        involved.update(r[0] for r in db.execute("SELECT room FROM org_chat_changes WHERE actor='owner'"))
+        involved.update(r[0] for r in db.execute("""SELECT DISTINCT room FROM org_chat_changes
+            WHERE room=ANY(%s::bigint[]) AND actor='owner'""",(candidates,)))
     rows = []
     for g in sorted(selected, key=lambda x:x["id"]):
         if g["id"] in involved or g["last"] in important or org_chat.owner_tag(g["title"]):

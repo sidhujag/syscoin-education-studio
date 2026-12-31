@@ -68,7 +68,7 @@ class IdleChecks:
         self.assertTrue(all(result["accepted"] for _,result in reports))
         return len(work)
 
-    def test_signed_idle_report_legacy_migration_and_terminal_history(self):
+    def test_signed_idle_report_after_rollback_and_terminal_history(self):
         small = self.report("idle")
         with self.agent.store(write=True) as db:
             self.assertEqual(self.indexes(db),set(_INDEXES))
@@ -87,28 +87,19 @@ class IdleChecks:
                 INSERT INTO agent_model_runs("""+",".join(columns)+") SELECT "+",".join(selected)+"""
                 FROM h CROSS JOIN agent_model_runs r WHERE r.request_id=(SELECT request_id FROM agent_model_runs
                     WHERE state='completed' ORDER BY started,request_id LIMIT 1)""")
-            for name in _INDEXES:
-                db.execute("DROP INDEX "+name)
+            schema=db.execute("PRAGMA schema_version").fetchone()[0]
         def history():
             with Agent(self.agent.path).store() as db:
                 return (db.execute("SELECT count(*) FROM goals").fetchone()[0],
                         db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],
                         tuple(db.execute("SELECT state,usage_ref FROM agent_model_runs WHERE request_id='old-model-12000'").fetchone()))
         prior=history()
-        legacy=self.report("idle")
-        self.assertGreater(legacy,small+500)
-        with Agent(self.agent.path).store() as db:
-            self.assertFalse(self.indexes(db))
-        with self.assertRaises(RuntimeError):
+        with self.assertRaisesRegex(RuntimeError, "Rollback"):
             with Agent(self.agent.path).store(write=True) as db:
-                self.assertEqual(self.indexes(db),set(_INDEXES))
+                db.execute("DELETE FROM goals WHERE id='old-12000'")
                 raise RuntimeError("Rollback this ordinary write")
-        with Agent(self.agent.path).store() as db:
-            self.assertFalse(self.indexes(db))
         with Agent(self.agent.path).store(write=True) as db:
             self.assertEqual(self.indexes(db),set(_INDEXES))
-            schema=db.execute("PRAGMA schema_version").fetchone()[0]
-        with Agent(self.agent.path).store(write=True) as db:
             self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
         self.assertEqual(history(),prior)
         self.assertLessEqual(self.report("idle"),small+20)

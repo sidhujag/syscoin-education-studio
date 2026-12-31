@@ -25,6 +25,8 @@ const heading=text=>node("h3","ap-title",text);
 // Names and providers need not be unique. Keep the installation visible
 // from selection through review, even when it is the sole search hit.
 export const appSource=a=>line(a.provider,!a.native&&(a.app||a.id));
+// Keep the exact current shared-message identity in both list and reader.
+const sharedEventReference=c=>Number.isSafeInteger(c.event)&&c.event>0?"Message #"+c.event:"";
 // The search API counts Unicode code points. Native maxlength clips UTF-16
 // units and can silently send a different query. Local filters send nothing.
 export function appQueryError(query){
@@ -2029,7 +2031,7 @@ export function createApps(host){
       item:c=>{
         const kind=c.mode==="interactive"?"Interactive":c.mode==="form"?"Form":c.mode==="live"?"Live":"Snapshot";
         const entry=row(c.summary||c.name,line(c.name,kind,c.author,c.audience),()=>openCard(c),c.name);
-        const source=appSource(c),reference=Number.isSafeInteger(c.event)&&c.event>0?"Message #"+c.event:"";
+        const source=appSource(c),reference=sharedEventReference(c);
         if(source||reference){
           const meta=node("span",source?"ap-kind":"ap-hint",source);
           if(reference){
@@ -3431,7 +3433,12 @@ export function createApps(host){
       v.card=c;v.projection=projection;
     }
     if(v.justShared)main.append(div("private",icon("ok"),"Shared in chat"));
-    main.append(hint(line("Shared by "+c.author,c.audience)));
+    const provenance=hint(line("Shared by "+c.author,c.audience)),reference=sharedEventReference(c);
+    if(reference){
+      const marker=node("bdi","",reference);marker.dir="ltr";
+      provenance.append(" · ",marker);
+    }
+    main.append(provenance);
     const slot=div("slot");main.append(slot);
     card(slot,c,true,v);
   }

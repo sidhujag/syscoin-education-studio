@@ -180,4 +180,11 @@ def conversation(swarm,thread,before,root=None):
         if page["group"]:
             from . import cloud_people
             cloud_people.audience(db,result,items)
+        # Work, chat and discussion roots share this owner-authorized page.
+        # Historical bylines never add a former member to the current audience.
+        from . import org_people_view
+        authors={item["member_id"] for item in items if not item.get("simulated")} - {"owner","studio"}
+        authors.difference_update(result.get("names", {}))
+        if names:=org_people_view.former_names(db,authors):
+            result.setdefault("names",{}).update(names)
         return result

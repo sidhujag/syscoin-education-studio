@@ -642,7 +642,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .message-actions{position:fixed;inset:auto;width:min(222px,100vw - 16px);max-height:calc(100dvh - 16px);margin:0;overflow:auto;
  background:#172822;color:var(--fg);border:1px solid #395249;border-radius:13px;box-shadow:0 8px 26px #0005;
  padding:5px;overscroll-behavior:contain;scrollbar-width:thin}
-.message-actions button{display:flex;align-items:center;gap:12px;text-align:left;min-height:44px;width:100%;padding:8px 10px;
+.message-actions button{display:flex;align-items:center;gap:12px;text-align:start;min-height:44px;width:100%;padding:8px 10px;
  color:inherit;border:0;background:transparent;overflow-wrap:anywhere;font-weight:500}
 /* Leave room for touch rounding at the boundary between commands. */
 .message-actions button+button{margin-block-start:4px}
@@ -1470,6 +1470,13 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #detail.maximized #messages .chat-file{width:min(780px,68vw);max-width:100%}
 #detail .side-trigger svg{fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
 #detail .side-trigger[aria-expanded=true],#detail #expand-chat[data-maximized=true]{color:var(--mint);background:#244236}
+@media(forced-colors:active){
+  /* Keep the opened reader's mark separate from the keyboard outline. */
+  #detail .side-trigger[aria-expanded=true]{position:relative}
+  #detail .side-trigger[aria-expanded=true]::before{
+    content:"";position:absolute;inset:5px;border:1px solid ButtonText;border-radius:inherit;pointer-events:none
+  }
+}
 #detail #open-work{display:flex;gap:5px;align-items:center;justify-content:center;width:auto;
  padding:0 11px 0 9px;border-radius:10px;font-size:14px}
 #detail #open-work span{max-width:10em;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
@@ -1567,7 +1574,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-update{padding:11px 0;border-top:1px solid var(--hair)}
 .task-update small{display:block;font-size:12px}
 .task-update p{margin:6px 0 0}
-.task-target{background:#203d32;border-left:3px solid var(--mint);padding-inline:10px;border-radius:0 8px 8px 0}
+.task-target{background:#203d32;border-inline-start:3px solid var(--mint);padding-inline:10px;border-radius:0;border-start-end-radius:8px;border-end-end-radius:8px}
 #directory-work .task-page:has(.task-title){max-width:750px;margin:12px auto}
 #team-task[open]{display:flex;flex-direction:column;padding:0;width:min(94vw,760px);height:min(88dvh,860px);
  overflow:hidden;background:var(--bg);--inset:clamp(16px,4vw,32px)}
@@ -3064,4 +3071,9 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail[data-side=profile] #copy-calendar-tag{padding-block:2px;line-height:1.25}
  #detail[data-side=profile] #copy-calendar-tag>span:first-child{display:none}
  #detail[data-side=profile] #copy-calendar-tag .compact-calendar-copy{display:inline}
+}
+
+/* Keep native disclosure markers inside narrow RTL Work readers. */
+@media(max-width:520px){
+ #work-tools>details[data-work-tool]>summary:dir(rtl){list-style-position:outside;margin-inline-start:1.1em}
 }

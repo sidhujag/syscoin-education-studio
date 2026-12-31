@@ -3853,7 +3853,7 @@ function drawMeet(meet,stale=false){
 function stoppedReceipt(ids){
   workReceipt(workKind(ids));
 }
-const recentReportKeys=new WeakMap();
+const recentReportKeys=new WeakMap(),recentEmailKeys=new WeakMap();
 function drawMessages(list,auth=session){
   if((thread?list.thread:list.member)!==selected)return;
   // A new audience review can shrink the log before chat.draw replaces
@@ -3909,18 +3909,29 @@ function drawMessages(list,auth=session){
       previous.id?{thread:conversation(),...previous}:null);
   };
   $("latest").onclick=e=>openPage(null,[],$("latest"),e.detail===0);
-  const last=list.reports?.[0],recent=$("recent"),title=recent.lastElementChild;
-  // The latest report is independent of the current message page. Keep its
-  // exact current title attached while unrelated reads update the history.
+  const last=list.reports?.[0],recent=$("recent"),title=recent.querySelector(":scope > p:not(.member-email)");
+  // Contact and report are independent current readers. Preserve each exact
+  // paragraph through unrelated updates, but retire its changed identity.
+  const emailKey=owner()&&!thread&&list.email?JSON.stringify([session.email,selected,list.email]):null;
+  const email=recent.querySelector(":scope > .member-email");
+  if(!emailKey||recentEmailKeys.get(email)!==emailKey){
+    email?.remove();
+    if(!thread&&list.email){
+      const address=node("p","member-email",list.email);
+      if(emailKey)recentEmailKeys.set(address,emailKey);
+      recent.prepend(address);
+    }
+  }
   const reportKey=owner()&&!thread&&last?.id!=null?
-    JSON.stringify([session.email,selected,last.id,last.title,last.kind,last.created_at,list.email||""]):null;
+    JSON.stringify([session.email,selected,last.id,last.title,last.kind,last.created_at]):null;
   if(reportKey&&recentReportKeys.get(title)===reportKey)
     statusText(title.previousElementSibling,"Latest report · "+elapsed(last.created_at));
   else{
-    recent.replaceChildren();
-    if(!thread&&list.email)recent.append(node("p","member-email",list.email));
+    recent.querySelector(":scope > h3")?.remove();
+    title?.remove();
     if(last){
       const heading=node("h3","","Latest report · "+elapsed(last.created_at)),body=node("p","",last.title);
+      body.dir="auto";
       if(reportKey)recentReportKeys.set(body,reportKey);
       recent.append(heading,body);
     }

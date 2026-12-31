@@ -35,6 +35,13 @@ def self_status(db,actor,now,goal="",*,starting=False):
     if starting and goal and state != "paused":
         state="working"
     status=dict(source="actor_local_activity",status=state)
+    # Ordinary inference also runs without the optional signed Live SDK.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_live_calls'").fetchone():
+        from importlib.util import find_spec
+        if find_spec("cryptography") is not None:
+            from . import agent_live
+            if live_session:=agent_live.known_open_session(db,actor,now):
+                status["local_live_session"]=live_session
     if state=="working":
         # A new active task may not yet have authored history. Read only
         # existing local work leases, not queued tasks, briefs or arguments.

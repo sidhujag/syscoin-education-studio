@@ -691,9 +691,11 @@ def _valid(db, origins, memo=None, *, historical_work=False):
 
 def _discarded_input(db, direct):
     """Only the exact active signed message's explicit local tombstone."""
+    if not direct:
+        return set()
     from . import agent_messages, agent_observation_turn as attention
     scope=agent_messages._scope(db)
-    if not scope or not direct or not agent_messages._has_observations(db):
+    if not scope or not agent_messages._has_observations(db):
         return set()
     rows=set()
     for ident in direct:

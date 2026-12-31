@@ -472,7 +472,7 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
     status.setAttribute("role","status");
     remove.onclick=async()=>{
       if(!valid()||remove.ariaDisabled==="true")return;
-      if(!confirm("Remove this attachment from Studio? The message and previous replies will stay."))return;
+      if(!confirm("Remove "+attachment+"? The attachment will be permanently removed from Studio. The message and previous replies will stay."))return;
       remove.ariaDisabled="true";
       frame.append(showProgress(status,"Removing…","Still removing…",{announce:false}));
       try{

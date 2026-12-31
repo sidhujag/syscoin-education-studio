@@ -28,14 +28,14 @@ function result(item){
   return valid(payload)?payload:null;
 }
 
-function mountView(slot,{resource,tool,title,request,active,ready,failed}){
+function mountView(slot,{resource,tool,title,request,active,ready,failed,paused}){
   const saved=Object.hasOwn(resource,"summary"),preview=saved?result(resource):null;
   // Only an explicitly opened private form can propose one of its own calls.
   const schema=tool&&{name:tool.name,title:tool.title||tool.name,inputSchema:tool.inputSchema};
   if((schema&&!valid(schema))||(saved&&!preview)){
     failed(schema?"Use the standard Studio form to keep the exact values.":
       "Return to the Studio result to see the exact values.");
-    return ()=>{};
+    return;
   }
   const frame=document.createElement("iframe");
   frame.className="ap-view-frame";
@@ -50,6 +50,7 @@ function mountView(slot,{resource,tool,title,request,active,ready,failed}){
   const live=()=>phase!=="closed"&&frame.isConnected&&active();
   const send=body=>frame.contentWindow?.postMessage({jsonrpc:"2.0",...body},"*");
   const notify=(method,params)=>send({method,params});
+  const visibility=()=>notify(sandbox+"visibility",{paused:paused()});
   const size=()=>({containerDimensions:{width:frame.clientWidth,height:frame.clientHeight}});
   const observer=new ResizeObserver(()=>{
     if(phase==="ready"&&live())notify("ui/notifications/host-context-changed",size());
@@ -78,7 +79,7 @@ function mountView(slot,{resource,tool,title,request,active,ready,failed}){
     const deny=(code=-32601,message="This action is unavailable here.")=>send({id,error:{code,message}});
     if(method===sandbox+"proxy-ready"&&phase==="relay"&&id===undefined){
       phase="start";
-      notify(sandbox+"resource-ready",{...rules,html:resource.html});
+      notify(sandbox+"resource-ready",{...rules,html:resource.html,paused:paused()});
       return;
     }
     if(method==="ui/initialize"&&phase==="start"&&validId(id)){
@@ -97,6 +98,8 @@ function mountView(slot,{resource,tool,title,request,active,ready,failed}){
       phase="ready";
       clearTimeout(timeout);
       observer.observe(frame);
+      // Reconcile focus changes which arrived while the document loaded.
+      visibility();
       // A blank form starts empty. A saved result reopens without the
       // original caller's arguments, even in that caller's own conversation.
       notify("ui/notifications/tool-input",{arguments:{}});
@@ -134,7 +137,7 @@ function mountView(slot,{resource,tool,title,request,active,ready,failed}){
   }
   addEventListener("message",receive);
   slot.append(frame);
-  return close;
+  return {close,visibility};
 }
 
 const button=(text,press,style="")=>control(text,press,"ap-btn "+style);
@@ -154,7 +157,7 @@ function details(args,tool){
 
 // All approval controls live in Studio, outside the provider's document.
 // The caller owns the request ID, deduplication and private receipt.
-export function present({main,bar,resource,tool,source,active,submit,recheck,receipt,exit}){
+export function present({main,bar,resource,tool,source,active,submit,recheck,receipt,restoreControlFocus,exit}){
   const identity=node("div","ap-view-identity");
   const context=hint(tool?"Private form · Review in Studio before sending.":"Saved result · Only you see this view.");
   identity.append(caption(source),context);
@@ -175,7 +178,12 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
     note.textContent=reason||"The interactive view didn’t open. The standard view is still available.";
     bar.replaceChildren(button("Back to Studio",exit));
   }
-  const close=mountView(slot,{resource,tool,title:"App from "+source,request,active:live,ready:done,failed});
+  const paused=()=>slot.hidden||suspended;
+  const view=mountView(slot,{resource,tool,title:"App from "+source,request,active:live,ready:done,failed,paused});
+  function updateView(hidden=slot.hidden){
+    slot.hidden=hidden;
+    view?.visibility();
+  }
   main.classList.add("ap-view");
   // An input in a nested document can focus itself even when the host
   // frame is inert. Keep the document mounted but out of layout while
@@ -185,11 +193,22 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
     if(live()&&slot.isConnected&&!slot.hidden&&field?.matches("input,textarea,select,[contenteditable=true]")&&
        !main.contains(field)&&!bar.contains(field))pause();
   }
+  // A suspended frame still receives its reply. Some browsers let a
+  // nested result take focus even through a hidden ancestor. Restore only
+  // the control it displaced, never a later choice or a different window.
+  function protectHost({target,relatedTarget}){
+    if(relatedTarget||!paused())return;
+    queueMicrotask(()=>{
+      if(live()&&paused()&&slot.contains(document.activeElement)&&
+         document.hasFocus()&&target.isConnected)target.focus({preventScroll:true});
+    });
+  }
+  document.addEventListener("focusout",protectHost);
   document.addEventListener("focusin",protectEditor);
   protectEditor();
   function focusFeedback(target,reveal){
     if(!target||!target.getClientRects().length)return;
-    if(document.activeElement!==target)target.focus({preventScroll:true});
+    if(document.activeElement!==target)restoreControlFocus(target,reveal);
     if(reveal&&!elementPlacement(target)?.full)target.scrollIntoView({block:"nearest",behavior:"instant"});
   }
   function suspend(){
@@ -197,6 +216,7 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
     const prior=document.activeElement,owned=main.contains(prior)||bar.contains(prior);
     const reveal=owned&&elementPlacement(prior)?.full;
     suspended=true;
+    updateView();
     // Keep the private frame mounted but out of layout. An unrelated
     // snapshot must never restore these inputs or dispatch a request.
     main.classList.add("ap-view-paused");
@@ -227,6 +247,7 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
       const show=wasVisible&&pane.scrollTop===reading&&bar.scrollTop===actions;
       if(!checked){wait();if(stayed)focusFeedback(retry,show);return;}
       suspended=false;
+      updateView();
       main.classList.remove("ap-view-paused");
       notice.remove();
       bar.replaceChildren(...controls);
@@ -249,7 +270,7 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
       focusFeedback(retry,reveal);
   }
   function request(args){
-    if(slot.hidden||suspended)return;
+    if(paused())return;
     return new Promise(resolve=>{
       respond=resolve;
       const focused=slot.contains(document.activeElement);
@@ -259,7 +280,7 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
       review.append(title,hint("Send to "+source+" · "+tool.name),
         details(args,tool),hint("Only these inputs go to the provider. Nothing is posted to chat."));
       // Preserve the form and its place while Studio asks for consent.
-      slot.hidden=true;
+      updateView(true);
       main.append(review);
       const edit=button("Go back",()=>finish(null));
       const run=button("Run privately",async()=>{
@@ -312,15 +333,15 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
           answer=saved?item.summary:null;
           const blocked=!saved&&!refused;
           if(blocked||moved)pause(blocked,item?.state);
-          else slot.hidden=false;
-        }else slot.hidden=false;
+          else updateView(false);
+        }else updateView(false);
         if(restore&&!outcome?.requestId)slot.querySelector("iframe")?.focus({preventScroll:true});
         resolve(outcome);
       }
     });
   }
   function pause(blocked=false,state){
-    slot.hidden=true;
+    updateView(true);
     slot.inert=blocked;
     if(blocked)slot.querySelector("iframe")?.setAttribute("tabindex","-1");
     const before=context.textContent;
@@ -334,16 +355,17 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
     if(!blocked)summary.append(button("Return to app",()=>{
       summary.remove();
       context.textContent=before;
-      slot.hidden=false;
+      updateView(false);
       slot.querySelector("iframe")?.focus({preventScroll:true});
     }));
     main.append(summary);
   }
   function stop(){
     closed=true;
+    document.removeEventListener("focusout",protectHost);
     document.removeEventListener("focusin",protectEditor);
     respond?.(null);
-    close();
+    view?.close();
     main.classList.remove("ap-view","ap-view-paused");
   }
   return {close:stop,suspend};

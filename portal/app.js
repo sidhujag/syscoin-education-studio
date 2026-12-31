@@ -3853,7 +3853,7 @@ function drawMeet(meet,stale=false){
 function stoppedReceipt(ids){
   workReceipt(workKind(ids));
 }
-const recentReportKeys=new WeakMap();
+const recentReportKeys=new WeakMap(),recentEmailKeys=new WeakMap();
 function drawMessages(list,auth=session){
   if((thread?list.thread:list.member)!==selected)return;
   // A new audience review can shrink the log before chat.draw replaces
@@ -3917,10 +3917,21 @@ function drawMessages(list,auth=session){
   if(reportKey&&recentReportKeys.get(title)===reportKey)
     statusText(title.previousElementSibling,"Latest report · "+elapsed(last.created_at));
   else{
-    recent.replaceChildren();
-    if(!thread&&list.email)recent.append(node("p","member-email",list.email));
+    // A selected contact address is independent of the latest report.
+    // Keep the exact current address attached even without a report or
+    // when that unrelated reader changes. Retire changed addresses normally.
+    const emailKey=owner()&&!thread&&list.email?JSON.stringify([session.email,selected,list.email]):null;
+    const email=recent.querySelector(":scope > .member-email");
+    const retained=emailKey&&recentEmailKeys.get(email)===emailKey?email:null;
+    for(const child of [...recent.children])if(child!==retained)child.remove();
+    if(!retained&&!thread&&list.email){
+      const address=node("p","member-email",list.email);
+      if(emailKey)recentEmailKeys.set(address,emailKey);
+      recent.prepend(address);
+    }
     if(last){
       const heading=node("h3","","Latest report · "+elapsed(last.created_at)),body=node("p","",last.title);
+      body.dir="auto";
       if(reportKey)recentReportKeys.set(body,reportKey);
       recent.append(heading,body);
     }

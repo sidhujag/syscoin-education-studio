@@ -44,12 +44,18 @@ export function resourcePanel({api,visible,expires}){
   const providerIdentity=()=>JSON.stringify([serviceSlot(),selectedProvider().revision]);
   const retiredList=$("retired-mail-items"),removeKey=$("compute-remove"),summary=$("resources").querySelector(":scope > summary");
   const removal=control=>control===removeKey||control.matches("#retired-mail-items button");
-  function update(){
+  function captureFocus(){
+    const control=document.activeElement;
+    return resourceVisible()&&$("resources").contains(control)?{control,reveal:elementPlacement(control)?.full}:null;
+  }
+  function update(prior){
     // A Settings refresh can retire editing rights without a new report.
     const active=document.activeElement;
     const retiring=!fresh()&&resourceVisible()&&$("resources").contains(active)&&
       active.matches("button,input,select,textarea");
-    const reveal=retiring&&elementPlacement(active)?.full;
+    // A newly shown confirmation notice may reflow an otherwise visible
+    // reader before its editing rights are retired. Keep that same visit.
+    const reveal=retiring&&(prior?.control===active?prior.reveal:elementPlacement(active)?.full);
     if(retiring&&removal(active)){
       refresh.focus({preventScroll:true});
       if(reveal&&document.activeElement===refresh)revealResourceControl(refresh);
@@ -730,5 +736,5 @@ export function resourcePanel({api,visible,expires}){
   };
   for(const [id,action] of Object.entries({pair:"pair",revoke:"revoke","compute-check":"check",
     "compute-show":"reveal"}))$(id).onclick=()=>resourcesRequest(action);
-  return {reset:resetResources,hide:hideResources,update};
+  return {reset:resetResources,hide:hideResources,update,captureFocus};
 }

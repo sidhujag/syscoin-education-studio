@@ -21,7 +21,7 @@ import { teamBoard } from "./team-board.js";
 const labels={progress:"Reported progress",blocked:"Needs help",waiting:"Waiting for input",work:"Added work",interruption:"Turn interrupted"};
 let session, state, config, view="team", filter="", selected=null, currentUser, busy=false, retired=false;
 let tick,viewRead,version=0,refreshNumber=0,pendingPost=null;
-let sessionTimer,lastWorkspaceUpdate="";
+let sessionTimer,freshTimer,lastWorkspaceUpdate="";
 let roster=new Map(), reportsByManager=new Map(), rosterLabels=new Map();
 let rosterLabelProjection;
 const branchChoices=new Map();
@@ -815,7 +815,7 @@ function clean(){
   workReturning=false;workOrigin="team";returnHistory=focusHistory=null;closeHistory(false);
   chatPage=1;chatKind="";maxChats=6;filterRemote=revealChats=false;
   portraits.close();
-  clearTimeout(sessionTimer);
+  clearTimeout(sessionTimer);clearTimeout(freshTimer);
   appLoad=null;apps?.clear();apps=null;
   for(const row of $("alert").querySelectorAll(".delivery-notice"))row.remove();
   notice();
@@ -846,12 +846,35 @@ function clean(){
 function signedOut(){
   clean(); location.replace("/signin.html");
 }
+function confirmationWarning(needed){
+  const warning=$("reauth"),prior=needed&&warning.hidden?pool.captureFocus():null;
+  warning.hidden=!needed;
+  return prior;
+}
 // A slow response can postpone the next poll. Expire everything already
 // on screen on its own clock, including an open conversation.
 function useSession(user){
   if(retired)return;
   const unchanged=session&&session.expires_at===user.expires_at;
+  const freshChanged=session?.fresh_until!==user.fresh_until;
   session=user;
+  if(freshChanged){
+    clearTimeout(freshTimer);
+    const stamp=user.fresh_until;
+    // A slow snapshot cannot extend the already known recent-confirmation
+    // deadline. Retire its visible Settings controls without another read.
+    function expireFresh(){
+      if(retired||session?.fresh_until!==stamp)return;
+      const left=stamp*1000-Date.now();
+      if(left>0){freshTimer=setTimeout(expireFresh,Math.min(left,2147483647));return;}
+      if(owner()&&view==="settings"){
+        const prior=confirmationWarning(true);
+        hosting.update();
+        if($("resources").open)pool.update(prior);
+      }
+    }
+    if(Number.isFinite(stamp))expireFresh();
+  }
   if(teamEnabled&&!operatingRoster())teamLayout(false);
   if(teamTask&&!teamTaskAllowed())closeTeamTask();
   syncApps();
@@ -896,6 +919,7 @@ const chatReads=new WeakMap();
 let nextRead=0;
 const questionRead=page=>page?chatReads.get(page)??0:++nextRead;
 async function api(op, body, query="", keepalive=false,signal){
+  const confirmation=session?.fresh_until;
   const read=["messages","conversation","channel-read"].includes(op)&&questionRead();
   const timeout=AbortSignal.timeout(op==="resource"&&body?.action==="prepare_cpu"?135000:18000);
   const sent=!keepalive&&!signal&&stream.request(op,body,query);
@@ -905,7 +929,9 @@ async function api(op, body, query="", keepalive=false,signal){
     body:body?JSON.stringify(body):undefined,cache:"no-store",redirect:"error",
     signal:signal&&AbortSignal.any?AbortSignal.any([signal,timeout]):timeout});
   if(res.status===401){signedOut();throw Error("Session expired.");}
-  if(res.status===428){
+  // A refusal from before a newer accepted, still-current confirmation
+  // belongs to its original request. Do not reset the renewed workspace.
+  if(res.status===428&&!retired&&!(session?.fresh_until>confirmation&&Date.now()<expires())){
     $("reauth").hidden=false;
     pool.reset();hosting.suspend($("reauth").querySelector("a"));learning.lock();
     notice("You’re signed in. Confirm with Google for this change.");
@@ -1784,7 +1810,8 @@ function render(scrollFocus=null,updatedAt="",directoryFocus=teamDirectoryFocus(
 }
 function waitForSettings(){
   delete $("settings").dataset.ready;
-  if($("resources").open)pool.update();
+  const prior=owner()&&Date.now()>=expires()?confirmationWarning(true):null;
+  if($("resources").open)pool.update(prior);
   hosting.hideInvitation();
   drawConnections();
   $("heartbeat").textContent="Checking Studio service…";
@@ -1839,7 +1866,7 @@ function drawSettings(next){
   const reauth=$("reauth"),renewed=session.fresh_until*1000>Date.now(),confirmation=reauth.querySelector("a");
   const retiring=renewed&&!reauth.hidden&&document.activeElement===confirmation;
   const reveal=retiring&&elementPlacement(confirmation)?.full;
-  reauth.hidden=renewed;
+  const prior=confirmationWarning(!renewed);
   // Renewal in another client can retire the focused confirmation link.
   // Hand off to the next neutral Settings heading without following a parked reader.
   if(retiring){
@@ -1862,7 +1889,7 @@ function drawSettings(next){
     if($("media-usage").textContent!==usage)text("media-usage",usage);
   }
   hosting.update();
-  if($("resources").open)pool.update();
+  if($("resources").open)pool.update(prior);
 }
 
 let thread=null, audience=null, briefing=null, maxWork=6, maxChats=6, chatKind="";

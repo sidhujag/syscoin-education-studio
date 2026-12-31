@@ -743,6 +743,32 @@ class ConversationIdentity(TestCase):
                  next(row["id"] for row in self.exact.values() if row["id"].startswith(f"studio_chat:{original['id']}:")),
                  original["thread"],text) for event,original,text in cases]
 
+    def test_model_history_validates_only_competitive_decisions(self):
+        a=self.agent
+        a.memory(enabled=True)
+        a.consume_observations(list(self.exact),retain=False)
+        with a.store(write=True) as db:
+            agent_inference.grant(db,a.actor,route=practice.ROUTE,payer="own",calls=18,private=True)
+        goals=[]
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture) as model:
+            for i in range(18):
+                goal=a.goal(f"Review cargo {i}.")
+                model.return_value=practice.response("answer","Cormorant checked." if i==0 else "Manifest checked.")
+                self.assertEqual(a.run(goal=goal,route=practice.ROUTE,decide=True)["state"],"completed")
+                goals.append(goal)
+        with a.store() as db:
+            def read(query="",cursor=""):
+                with patch.object(recall,"_work_candidates",wraps=recall._work_candidates) as check:
+                    page=recall.model_page(db,a,dict(query=query,cursor=cursor,open=[]))
+                # The selected decisions still recheck their own dependencies.
+                direct=[call.kwargs["ident"] for call in check.call_args_list if call.kwargs.get("memo") is None]
+                self.assertLessEqual(len(direct),len(page["items"])+bool(page.get("cursor")))
+                return [row["id"] for row in page["items"]],page.get("cursor","")
+            self.assertEqual(read("Cormorant"),([goals[0]],""))
+            first,cursor=read()
+            self.assertEqual(first,goals[-6:][::-1])
+            self.assertEqual(read(cursor=cursor)[0],goals[-12:-6][::-1])
+
     def test_corrected_context_retires_ordinary_answers_from_model_history_only(self):
         a=self.agent
         a.memory(enabled=True)

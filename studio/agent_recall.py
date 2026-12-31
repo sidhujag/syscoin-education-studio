@@ -759,7 +759,7 @@ def _note_source(key,text,origin,at,order):
     return key,source,at,order,(text,),meta
 
 
-def _sources(db, agent=None, *, terms=(), include_observations=True, include_reflections=True,memo=None,only=None,current_work=False):
+def _sources(db, agent=None, *, terms=(), include_observations=True, include_reflections=True,memo=None,only=None,current_work=False,work_filter=None):
     from . import agent_observation_turn as attention, agent_memory
     # A previously selected page names exact local IDs. Reopen only those
     # records, including any original note dependencies of a work result.
@@ -851,12 +851,21 @@ def _sources(db, agent=None, *, terms=(), include_observations=True, include_ref
     eligible=agent_memory.retired_work_clause(db) if current_work else ""
     context=("CASE WHEN json_valid(c.receipt) THEN json_extract(c.receipt,'$.memory_context') IS NOT NULL ELSE 1 END"
              if current_work else "0")
+    # Visit recent completions first to establish the cutoff for same-score
+    # matches. Keep exact reads on the goal index.
+    newest=" ORDER BY c.recorded DESC,c.rowid DESC" if work_filter and native is None else ""
+    index="INDEXED BY agent_checkpoint_time" if newest else ""
     for order, key, question, brief, result, inputs, phase, at, assigned, bound in db.execute(f"""
             SELECT c.rowid,g.id,g.objective,g.brief,g.result,g.memories,c.phase,c.recorded,{assignment},{context}
-            FROM goals g JOIN checkpoints c ON c.goal=g.id AND c.step=g.step-1
+            FROM goals g JOIN checkpoints c {index} ON c.goal=g.id AND c.step=g.step-1
             WHERE g.id IN ({local}) AND g.state='completed' AND g.phase='done'
-            AND c.phase IN ('answer','decision','summarize','iterate'){eligible}""",
+            AND c.phase IN ('answer','decision','summarize','iterate'){eligible}{newest}""",
             () if native is None else (agent_store.encode(native),)):
+        if not _safe(key, question, brief, result) or not set(json.loads(inputs)) <= notes:
+            continue
+        item=(key, "work", at, order, *_completed_work(question, brief, result, assigned))
+        if work_filter and not work_filter(item):
+            continue
         # Revalidate context-bound answers for model search, exact opens and
         # replay. Plain inputs keep their own checks. Exact tool deliveries
         # already appear as observations and require no authored summary.
@@ -868,9 +877,7 @@ def _sources(db, agent=None, *, terms=(), include_observations=True, include_ref
             continue
         if (assigned and phase != "iterate" or phase == "iterate" and not iteration_receipt(db,key,memo,experience=True)):
             continue
-        if not _safe(key, question, brief, result) or not set(json.loads(inputs)) <= notes:
-            continue
-        yield key, "work", at, order, *_completed_work(question, brief, result, assigned)
+        yield item
 
 
 def _completed_work(objective, brief, result, assigned):
@@ -1766,30 +1773,47 @@ def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None,c
     if query and not terms:
         return result
 
-    def ranked():
-        for key, source, at, order, fields, meta in _sources(db,agent,terms=terms,only=only,current_work=current_work):
-            if key == exclude or only is not None and key not in only:
-                continue
-            attribution=_attribution(meta) if query else ""
-            score=_score(fields,terms,identifiers,soft=soft,attribution=attribution) if query else 0
-            if query and not score:
-                continue
-            parts,fallback = _ranked_parts(source,fields,terms,identifiers,soft,meta)
-            # Rank only visible evidence; fallback fragments keep a source
-            # discoverable without displacing an equal complete match.
-            if query and parts != fields:
-                score=_score(parts,terms,identifiers,soft=soft,attribution=attribution)
-            if not any(parts) or query and not score:
-                result["truncated"] = True
-                continue
-            # Rows from different tables have unrelated row numbers. At equal
-            # relevance and time, prefer a direct note to a prior answer.
-            rank = score-int(bool(query and fallback)), at, source.endswith("note"), order, key, source
-            if before is None or rank<before:
-                yield rank, key, source, parts, parts != fields, meta
+    capacity=min(limit, _BUDGET // 40) + 1
+    candidates=[]
+    def project(item):
+        key, source, at, order, fields, meta=item
+        if key == exclude or only is not None and key not in only:
+            return None
+        attribution=_attribution(meta) if query else ""
+        score=_score(fields,terms,identifiers,soft=soft,attribution=attribution) if query else 0
+        if query and not score:
+            return None
+        parts,fallback = _ranked_parts(source,fields,terms,identifiers,soft,meta)
+        # Rank only visible evidence; fallback fragments keep a source
+        # discoverable without displacing an equal complete match.
+        if query and parts != fields:
+            score=_score(parts,terms,identifiers,soft=soft,attribution=attribution)
+        if not any(parts) or query and not score:
+            return ()
+        # Rows from different tables have unrelated row numbers. At equal
+        # relevance and time, prefer a direct note to a prior answer.
+        rank = score-int(bool(query and fallback)), at, source.endswith("note"), order, key, source
+        if before is not None and rank>=before or len(candidates)==capacity and rank<=candidates[0][0]:
+            return None
+        return rank, key, source, parts, parts != fields, meta
 
-    # Retain just the top candidates, even for a large personal history.
-    candidates = heapq.nlargest(min(limit, _BUDGET // 40) + 1, ranked())
+    # Only validated records can raise the page cutoff. A lower ranked
+    # result can never displace them, even if newer work is later rejected.
+    # An unreadable match still needs validation before marking truncation.
+    def competitive(item):
+        return project(item) is not None
+
+    for item in _sources(db,agent,terms=terms,only=only,current_work=current_work,
+                         work_filter=competitive if current_work else None):
+        candidate=project(item)
+        if candidate==():
+            result["truncated"]=True
+        elif candidate:
+            if len(candidates)<capacity:
+                heapq.heappush(candidates,candidate)
+            else:
+                heapq.heapreplace(candidates,candidate)
+    candidates.sort(reverse=True)
     last=None
     more=False
     for rank, key, source, parts, excerpt, meta in candidates:

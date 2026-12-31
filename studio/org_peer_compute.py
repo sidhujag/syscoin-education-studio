@@ -344,13 +344,13 @@ def _report(view, actor=None):
                 summary["alert"] = alert
         result["grants"].append(summary)
     if selected:
-        for job in db.execute("""SELECT * FROM org_peer_cpu_jobs
+        for job in db.execute("""SELECT id,grant_id,state,created,started,finished,program_sha256,
+                request::jsonb->'data'->>'purpose' AS purpose FROM org_peer_cpu_jobs
                 WHERE grant_id = ANY(%s::bigint[]) ORDER BY id DESC LIMIT 64""",
                 (list(selected),)):
             grant = selected[job["grant_id"]]
-            data = json.loads(job["request"])["data"]
             result["jobs"].append(dict(_summary(job),actor=grant["actor"],name=grant["name"],
-                                       purpose=data["purpose"],program_sha256=job["program_sha256"]))
+                                       purpose=job["purpose"],program_sha256=job["program_sha256"]))
     return result
 
 
@@ -449,7 +449,8 @@ def _status(view, actor):
             limit=row["quota"],used=row["used"],state=view.state(row),
             available=view.hosts[row["slot"]]["available"]))
         result["jobs"].extend(_summary(job) for job in view.db.execute(
-            "SELECT * FROM org_peer_cpu_jobs WHERE grant_id=%s ORDER BY id DESC",(row["id"],)))
+            """SELECT id,grant_id,state,created,started,finished FROM org_peer_cpu_jobs
+            WHERE grant_id=%s ORDER BY id DESC""",(row["id"],)))
     return result
 
 

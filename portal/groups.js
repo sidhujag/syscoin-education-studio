@@ -120,7 +120,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     const name=remove?null:boundedName(person,60);
     if(!remove&&name===null){person.reportValidity();return;}
     if(!remove){validateEmailLength(email);if(!email.reportValidity())return;}
-    const here=epoch,{id,revision}=group;
+    const here=epoch,{id,revision}=group,confirmation=session?.()?.fresh_until;
     const data={group_id:id,revision,...(remove?{action:"remove",id:remove.id}:
       {action:"add",name,email:email.value.trim()})};
     const current=()=>here===epoch&&dialog.open&&editing();
@@ -140,7 +140,11 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     }
     if(status===400||status===428){
       unlock();
-      showPeople("Check the Google email and choose a distinct display name.",status===428||expired());
+      // A refused old request did not change this channel. Keep its
+      // details, but do not require a second sign-in after a newer one.
+      const renewed=status===428&&session?.()?.fresh_until>confirmation&&!expired();
+      showPeople(renewed?"The earlier access change was not confirmed. Your sign-in is current. Review before trying again.":
+        "Check the Google email and choose a distinct display name.",status===428&&!renewed||expired());
       handoff.finish(confirm.hidden?person:confirm);
       return;
     }

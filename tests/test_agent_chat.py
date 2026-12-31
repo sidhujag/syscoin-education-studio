@@ -1549,6 +1549,35 @@ class Scenarios:
         self.team.share(True)
         self.assertEqual(read("owner")["items"],[])
 
+    def test_exact_signed_card_visibility_reads_only_selected_current_names(self):
+        from studio import org_agent_history, org_app_chat
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        key=self.ada.chat.interactive(self.ada.chat.get(room),self.attachment(),
+                                      operation="exact-names-card")["event_id"]
+        actor=self.ids["Ada"]
+        thread="group:"+str(room)
+        peer=self.ids["Bob"]
+        pair=self.ada.post(peer,"Exact signed colleague note.",operation="exact-names-pair")["result"]["event"]
+        with self.team.db() as db:
+            names=org_agent_history._names(db)
+            self.assertGreater(len(names),3)
+            visible=org_app_chat.signed_visible
+            samples=((thread,[key],{"owner",actor}), (org_chat.pair(actor,peer),[pair],{"owner",actor,peer}))
+            used=[]
+            read_names=org_agent_history._names
+            def names_read(*args,**kwargs):
+                result=read_names(*args,**kwargs)
+                used.append(set(result))
+                return result
+            for selected,ids,_ in samples:
+                self.assertTrue(visible(db,self.team.now,actor,selected,ids,names=dict(names),committed=True))
+                with patch.object(org_agent_history,"_names",side_effect=names_read):
+                    self.assertTrue(visible(db,self.team.now,actor,selected,ids,committed=True))
+            self.assertFalse(visible(db,self.team.now,self.ids["Cam"],thread,[key],committed=True))
+            self.assertTrue(visible(db,self.team.now,actor,thread,[],committed=True))
+            self.assertEqual(used,[want for _,_,want in samples],"bounded exact current names")
+
     def test_interactive_exact_lost_post_and_private_callback_cold_replay(self):
         from studio import org_app_chat,agent_messages,agent_observation_turn
         body=self.attachment()

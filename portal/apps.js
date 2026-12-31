@@ -2013,6 +2013,20 @@ export function createApps(host){
   // The same field browses the catalog until Studio advertises discovery.
   // Followed, enabled and pinned remain personal filters on apps alone.
   function browse(v,token){
+    const referenceLabels=new WeakMap();
+    function distinguishReferences(out){
+      const rows=[...out.children].filter(el=>referenceLabels.has(el)).map(el=>({el,...referenceLabels.get(el)}));
+      const marks=identitySuffixes(rows,row=>row.parts.join(" "),row=>"Reference "+row.id,{
+        labels:(row,mark)=>[[...row.parts,mark].filter(Boolean).join(" ")]
+      });
+      for(const {el,id} of rows){
+        const copy=el.querySelector(".ap-copy"),old=copy.querySelector(".ap-find-reference"),mark=marks.get(id);
+        if(mark){
+          if(old){if(old.textContent!==mark)old.textContent=mark;}
+          else{const marker=node("bdi","ap-kind ap-find-reference",mark);marker.dir="ltr";copy.append(marker);}
+        }else old?.remove();
+      }
+    }
     const options=["enabled","pinned","subscribed"];
     const authorKinds=["method","tool","note"];
     function filters(filter,input){
@@ -2079,11 +2093,15 @@ export function createApps(host){
       const counts=hit.kind==="tool"&&hit.release?line(hit.version&&"Revision "+hit.version,releaseUsage(hit)):
         Number.isInteger(hit.checks)&&Number.isInteger(hit.uses)&&operatorGroupEvidence(hit.checks,hit.uses);
       if(counts)result.querySelector(".ap-copy").append(node("small","",counts));
+      // Published Knowledge references already have readable exact keys.
+      // Distinguish matching list captions without exposing opaque IDs.
+      if(["method","solution","note","guide","tool"].includes(kind)&&hit.reference===id)
+        referenceLabels.set(result,{id,parts:[...result.querySelector(".ap-copy").children].map(el=>el.textContent)});
       if(kind!=="person")return result;
       const contact=contactAction(id,token,{ref,labelNode:result.querySelector("strong")});
       return contact.length?div("person-result",result,...contact):result;
     }
-    const ready=list(v,token,{name:"Find in Studio",filters,read,item,empty:v.author?"No published references found.":"No apps available here."});
+    const ready=list(v,token,{name:"Find in Studio",filters,read,item,distinguish:distinguishReferences,empty:v.author?"No published references found.":"No apps available here."});
     if(v.searchOnOpen&&live(token)){
       delete v.searchOnOpen;
       const input=main.querySelector(".ap-search input");

@@ -1461,15 +1461,17 @@ export const line=(...items)=>items.filter(Boolean).join(" · ");
 export const countLabel=(n,noun)=>n+" "+noun+(n===1?"":"s");
 export const operatorGroupEvidence=(checks,uses)=>"Other operator groups: "+checks+" checked · "+uses+" used";
 export const localTimestamp=seconds=>new Date(seconds*1000).toLocaleString();
-// Share lazy native short-time formatting for one synchronous reader draw.
+// Share lazy native short-time and short-date formatting for one synchronous reader draw.
 export function shortTimeFormatter(){
   const options={hour:"numeric",minute:"2-digit"};
-  let clock;
+  let clock,day;
   const current=()=>clock??=new Intl.DateTimeFormat([],options);
   const format=date=>Number.isFinite(date.getTime())?current().format(date):date.toLocaleTimeString([],options);
   // Retained rows share the same locale, calendar, hour cycle and zone
   // as a newly drawn row. The current DST offset is not a format change.
   format.key=()=>JSON.stringify(current().resolvedOptions());
+  const dayOptions={month:"short",day:"numeric"};
+  format.day=date=>Number.isFinite(date.getTime())?(day??=new Intl.DateTimeFormat([],dayOptions)).format(date):date.toLocaleDateString([],dayOptions);
   return format;
 }
 export const calendarDate=(seconds,utc=false)=>seconds?new Date(seconds*1000).toLocaleDateString(undefined,{

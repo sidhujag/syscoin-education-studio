@@ -64840,9 +64840,20 @@ for(const width of [320,1180])test("Parked draft dismissal preserves deliberate 
  await dismiss.waitFor();await dismiss.focus();await dismiss.scrollIntoViewIfNeeded();
  const initial=await log.evaluate(el=>el.scrollTop),bounds=await log.boundingBox();
  assert.ok(initial>300);
+ // Sample the deliberate position only after its native wheel motion ends.
+ await log.evaluate(el=>{
+  window.dismissWheel=false;window.dismissEnd=false;
+  el.addEventListener("wheel",e=>{window.dismissWheel=e.isTrusted;window.dismissEnd=false;},{capture:true,passive:true});
+  el.addEventListener("scrollend",e=>{if(window.dismissWheel&&e.isTrusted)window.dismissEnd=true;},{passive:true});
+ });
  await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await p.mouse.wheel(0,-250);
  await p.waitForFunction(initial=>document.getElementById("messages").scrollTop<initial-100,initial);
- await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ await p.waitForFunction(()=>window.dismissWheel&&window.dismissEnd);
+ await p.waitForFunction(async()=>{
+  const el=document.getElementById("messages"),top=el.scrollTop;
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  return el.scrollTop===top;
+ });
  const parked=await log.evaluate(el=>el.scrollTop);
  assert.ok(await dismiss.evaluate(el=>{const r=el.getBoundingClientRect(),log=el.closest("#messages").getBoundingClientRect();return el===document.activeElement&&r.top>=log.bottom;}),JSON.stringify({initial,parked}));
  const writes=posts.length;

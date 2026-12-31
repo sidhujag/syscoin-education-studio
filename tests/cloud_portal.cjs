@@ -59699,3 +59699,53 @@ test("Knowledge disputes · alternate exact reader "+width+" "+mode,async t=>{
  }
  assert.deepEqual(calls,["list","contested",first.key,second.key]);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["success","failure","removed"])
+test("Member inspection · fresh read retains current expanded sections "+width+" "+mode,async t=>{
+ const {p,handlers,reads,posts}=await inspectionChat(t,width);
+ const record=(member,next=false)=>{
+  const result=inspectionReceipt(member,"fictional:read-only");
+  result.permissions=[];result.tools=[];result.attention=[];
+  if(next){
+   result.model.recent.unshift({...result.model.recent[0],turn:9,route:"fictional:latest"});
+   result.usage=[...result.usage,{kind:"ordinary",attempts:1,unknown:0,outcomes:1,reported_micros:0}];
+   if(mode==="removed"){result.model.recent=[];result.tools=[{id:"peer-1234506",name:"Fictional read-only review",version:1,skill:true,state:"pending",awaiting:member,reviews_left:1}];}
+  }
+  return result;
+ };
+ let actor,updated=false,fail=false;
+ handlers["member-inspection"]=member=>{actor=member;return fail?{status:503,error:"Fictional read temporarily unavailable"}:record(member,updated);};
+ const report=p.locator("#inspection-report"),outer=p.locator("#member-inspection > summary"),refresh=p.locator("#inspection-refresh"),status=p.locator("#inspection-status");
+ await p.fill("#draft","Keep this fictional private draft");
+ await outer.press("Enter");await report.getByText("Agent-managed model",{exact:true}).waitFor();
+ const section=label=>report.locator(":scope > details").filter({has:p.locator("summary").filter({hasText:label})});
+ const historical=section("Historical hosted model receipts"),usage=section("Recorded usage and outcomes"),decisions=section("Recorded decisions");
+ for(const group of [historical,usage]){await group.locator("summary").press("Enter");assert.ok(await group.evaluate(e=>e.open));}
+ assert.ok(!await decisions.evaluate(e=>e.open));
+ const previous=await report.locator(":scope > details").evaluateAll(es=>es.map(e=>({title:e.querySelector("summary").textContent,open:e.open})));
+ const old=await usage.elementHandle();
+ updated=true;fail=mode==="failure";
+ await refresh.focus();await p.keyboard.press("Enter");
+ if(fail){
+   await status.getByText(/Refresh to retry/).waitFor();
+   assert.equal(await report.locator(":scope > details").count(),0);
+   assert.ok(await refresh.evaluate(e=>e===document.activeElement));fail=false;
+   await p.keyboard.press("Enter");
+ }
+ await usage.locator("summary").filter({hasText:"· 4"}).waitFor();
+ const actual=await report.locator(":scope > details").evaluateAll(es=>es.map(e=>({title:e.querySelector("summary").textContent,open:e.open})));
+ console.log("INSPECTION_DISCLOSURE_REFRESH",JSON.stringify({width,mode,previous,actual}));
+ assert.ok(!await old.evaluate(e=>e.isConnected));assert.ok(await refresh.evaluate(e=>e===document.activeElement));
+ assert.ok(await usage.evaluate(e=>e.open)&&await usage.getByText("Ordinary model calls",{exact:true}).isVisible());
+ assert.ok(!await decisions.evaluate(e=>e.open));
+ if(mode==="removed"){
+   assert.equal(await historical.count(),0);assert.ok(!await section("Assigned tool and skill reviews").evaluate(e=>e.open));
+ }else{
+   assert.ok(await historical.evaluate(e=>e.open));assert.ok(await historical.getByText("#9 · fictional:latest",{exact:true}).isVisible());
+ }
+ await outer.press("Enter");await report.locator(":scope > details").first().waitFor({state:"detached"});
+ await outer.press("Enter");await usage.locator("summary").waitFor();assert.ok(!await usage.evaluate(e=>e.open));
+ assert.ok((await report.locator(":scope > details").evaluateAll(es=>es.every(e=>!e.open))));
+ assert.ok(actor);assert.equal(reads.filter(op=>op==="member-inspection").length,mode==="failure"?4:3);
+ assert.equal(await p.inputValue("#draft"),"Keep this fictional private draft");assert.deepEqual(posts,[]);
+});

@@ -66,7 +66,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   min-height:min(4.5em,65dvh);overscroll-behavior-y:auto;
 }
 #participant-home .ph-main{flex:1}
-#participant-home .ph-side{flex:0 0 clamp(320px,30vw,416px);border-left:1px solid var(--hair);background:#131e1b}
+#participant-home .ph-side{flex:0 0 clamp(320px,30vw,416px);border-inline-start:1px solid var(--hair);background:#131e1b}
 #participant-home .ph-panel{display:flex;flex-direction:column;height:100%}
 /* A long public identity must not squeeze its read-only detail to a
    fraction of a line. Keep the content's own scroller and let an

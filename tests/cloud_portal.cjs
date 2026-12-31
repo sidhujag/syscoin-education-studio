@@ -20989,7 +20989,18 @@ for(const width of [320,1180])for(const mode of ["all","search"])test("Chats rai
   if(term){
     await field.fill(term);await p.clock.fastForward(151);
     await p.waitForSelector('#rail-channels [data-thread="group:25"]');await idle();
-  }else await p.waitForSelector(channel);
+  }else {
+    await p.waitForSelector(channel);await idle();
+    // The unfiltered directory initially shows six of the legal 48 rows.
+    // Explicitly expand it just as a reader must before paging.
+    const expand=p.locator("#rail-expand");
+    assert.equal(await expand.getAttribute("aria-expanded"),"false");
+    assert.equal(await expand.innerText(),"Show 42 more");
+    assert.ok(await older.isHidden());
+    await expand.press("Enter");
+    assert.equal(await expand.getAttribute("aria-expanded"),"true");
+    assert.equal(await p.locator("#rail-channels [data-thread]").count(),48);
+  }
   const count=queries.length;
   assert.ok(await older.isVisible());
   empty=true;await older.focus();await p.keyboard.press("Enter");await status.waitFor();await idle();

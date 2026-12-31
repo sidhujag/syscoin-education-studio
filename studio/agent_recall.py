@@ -1307,6 +1307,15 @@ def work_text(fields, meta):
         reduced|=private!=fields[1]
     if not answer and not result.get("own_private_text"):
         return {}
+    # A checkpoint's exact work source also names the objective. Its own
+    # answer may only mention pausing or continuing; retain that source label
+    # without changing the authored words or adding any new task status.
+    if meta.get("goal") and fields[0] and not any(fields[0] in value for value in result.values()):
+        from .agent_context import _excerpt
+        objective=fields[0] if len(fields[0].encode())<=512 else _excerpt(fields[0])
+        if objective:
+            result["objective"]=objective
+        reduced|=objective!=fields[0]
     if reduced:
         result["excerpt"]=True
     return result

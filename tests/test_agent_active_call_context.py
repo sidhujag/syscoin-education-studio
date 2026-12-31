@@ -130,6 +130,68 @@ class ActiveCallContext(TestCase):
         call.settle({"seconds":3},final=True)
         call.end_observer(sid,closed=True)
 
+
+    def test_paused_objective_crosses_private_meet_and_dm_without_external_disclosure(self):
+        from studio import agent_context, agent_recall
+        from studio.agent import Agent
+        self.agent.continuation(dict(route=experience.ROUTE,effort="low",steps=5,budget_micros=0))
+        objective="Verify the private September release checksum"
+        other="Measure the independent archive readiness"
+        first=self.agent.goal(objective)
+        second=self.agent.goal(other)
+        words="I will continue after this interruption."
+        other_words="I have kept the other check open."
+        for goal,prose in ((first,words),(second,other_words)):
+            reply=agent_models.NativeTurn(prose,dict(id="pause",name="work_tool",
+                arguments=dict(choice="pause",text="Continue on a later poll.",next="keep")))
+            with patch.object(agent_models,"complete",return_value=(reply,(30,8))) as model:
+                self.assertEqual(self.agent.run(goal=goal)["state"],"ready")
+            model.assert_called_once()
+        cold=Agent(self.agent.path)
+        key=agent_recall.work_observation_id(first,0)
+        with cold.store() as db:
+            original=agent_recall.record_pin(db,key,cold)
+            exact=agent_recall.exact_record(db,key,cold)
+            self.assertIn(objective,exact["text"])
+            self.assertIn(words,exact["text"])
+        call=self.meeting()
+        sid="active-meeting"
+        call.begin_observer(sid)
+        with patch.object(agent_live.Grant,"observer_current",return_value=True), \
+             patch("studio.agent_arrival.https",return_value=self.f.transport):
+            seen={}
+            context=call.live_context("",seen)
+            self.assertEqual(context.count(objective),1)
+            self.assertEqual(context.count(other),1)
+            self.assertIn(words,context)
+            self.assertIn(other_words,context)
+            self.assertIn(key,seen)
+            self.assertEqual(call.live_context("",seen),"")
+        def dm(route,prompt,**kwargs):
+            self.assertTrue(call.current())
+            body=json.loads(prompt)
+            work=[r for r in body["your_memory"]["recent_observations"] if r["source"]=="work"]
+            self.assertEqual([r["objective"] for r in work if r.get("objective")==objective],[objective])
+            self.assertEqual([r["objective"] for r in work if r.get("objective")==other],[other])
+            self.assertIn(words,[r["text"] for r in work])
+            self.assertIn(other_words,[r["text"] for r in work])
+            return json.dumps(dict(action="answer",text="I will check that separately.")),(30,8)
+        self.f.owner("message",member_id="coordinator",body="Can you consider this independent question?")
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=dm) as model:
+            self.assertEqual(agent_arrival_mail.idle(self.agent,self.f.transport,mail_tools=True),"completed")
+        model.assert_called_once()
+        self.assertNotIn(objective,str(self.f.team.sent))
+        self.assertNotIn(other,str(self.f.team.sent))
+        self.assertNotIn(words,str(self.f.team.sent))
+        call.settle({"seconds":1},final=True)
+        call.end_observer(sid,closed=True)
+        with patch.object(agent_models,"complete",return_value=(agent_models.NativeTurn("Checksum verified."),(30,8))):
+            self.assertEqual(cold.run(goal=first)["state"],"completed")
+        with cold.store() as db:
+            self.assertEqual(db.execute("SELECT state FROM goals WHERE id=?",(second,)).fetchone()[0],"loop_ready")
+            self.assertEqual(agent_recall.record_pin(db,key,cold),original)
+            self.assertEqual(agent_recall.exact_record(db,key,cold),exact)
+
     def test_full_window_carries_a_private_cross_source_reflection_on_the_same_paid_turn(self):
         from studio import agent_context, agent_observation_turn, agent_store
         from studio.agent import Agent

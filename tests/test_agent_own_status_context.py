@@ -72,6 +72,100 @@ class OwnStatus(TestCase):
         with self.agent.store() as db:
             self.assertIsNone(agent_context.self_status(db,"another-actor",self.now))
 
+
+    def test_paused_work_context_preserves_bounded_objectives_without_rewriting_own_words(self):
+        from studio import agent_context, agent_models, agent_inference, agent_local
+        route="llama:objective-context"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=12,payer="own")
+        self.agent.prefer(route)
+        self.agent.memory(enabled=True)
+        self.agent.continuation(dict(route=route,effort="low",steps=5,budget_micros=0))
+        objective="Verify the unique release checksum after the meeting"
+        second="Investigate the unrelated server build"
+        first=self.agent.goal(objective)
+        sibling=self.agent.goal(second)
+        def pause(goal,text,key):
+            with patch.object(agent_models,"complete",return_value=(agent_models.NativeTurn(text,
+                dict(id=key,name="work_tool",arguments=dict(choice="pause",text="Continue later.",next="keep"))),(30,8))) as mocked:
+                self.assertEqual(self.agent.run(goal=goal)["state"],"ready")
+            mocked.assert_called_once()
+        pause(first,"I will continue after the interruption.","first")
+        pause(sibling,"Resume the separate check later.","second")
+        pause(first,"I have preserved the progress.","third")
+        duplicate="Check the local build metadata"
+        third=self.agent.goal(duplicate)
+        pause(third,duplicate,"fourth")
+        cold=Agent(self.agent.path)
+        from studio import agent_recall
+        key=agent_recall.work_observation_id(first,0)
+        with cold.store() as db:
+            self.assertEqual(agent_context.self_status(db,cold.actor,agent_local.now())["status"],"waiting")
+            exact=agent_recall.exact_record(db,key,cold)
+            original=agent_recall.record_pin(db,key,cold)
+            self.assertIn(objective,exact["text"])
+            self.assertIn("I will continue after the interruption.",exact["text"])
+            items,more=agent_context.recent(db,cold,("work",))
+            views=[agent_context.payload(i) for i in items]
+            self.assertEqual([r["objective"] for r in views if r.get("objective")==objective],[objective,objective])
+            self.assertEqual([r["objective"] for r in views if r.get("objective")==second],[second])
+            self.assertEqual({r["text"] for r in views},{"I will continue after the interruption.",
+                "Resume the separate check later.","I have preserved the progress.",duplicate})
+            self.assertFalse(any(r.get("objective")==duplicate for r in views))
+            selected,_=agent_context.pack([(i,agent_context.payload(i)) for i in items])
+            self.assertLessEqual(len(json.dumps([r for _,r in selected],separators=(",",":"),ensure_ascii=False).encode()),3600)
+            self.assertEqual(agent_recall.record_pin(db,key,cold),original)
+            self.assertEqual(agent_recall.exact_record(db,key,cold),exact)
+            self.assertFalse(agent_context.recent(db,cold,("reflection",))[0])
+        with patch.object(agent_models,"complete",return_value=(agent_models.NativeTurn("Final comparison finished."),(30,8))):
+            self.assertEqual(cold.run(goal=first)["state"],"completed")
+        with cold.store() as db:
+            self.assertEqual(db.execute("SELECT state FROM goals WHERE id=?",(sibling,)).fetchone()[0],"loop_ready")
+            self.assertEqual(agent_recall.exact_record(db,key,cold),exact)
+
+
+    def test_tight_private_context_keeps_objective_on_each_selectable_work_source(self):
+        from studio import agent_inference, agent_models
+        route="llama:packed-objective"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=5,payer="own")
+        self.agent.prefer(route)
+        self.agent.memory(enabled=True)
+        self.agent.continuation(dict(route=route,effort="low",steps=4,budget_micros=0))
+        objective="Verify the unique release checksum following the interruption"
+        goal=self.agent.goal(objective)
+        for key,text in (("short","Pause for now."),("long","This is another detailed note about progress. "*24)):
+            reply=agent_models.NativeTurn(text,dict(id=key,name="work_tool",
+                arguments=dict(choice="pause",text="Continue later.",next="keep")))
+            with patch.object(agent_models,"complete",return_value=(reply,(30,8))) as model:
+                self.assertEqual(self.agent.run(goal=goal)["state"],"ready")
+            model.assert_called_once()
+        cold=Agent(self.agent.path)
+        with cold.store() as db:
+            rows,_=agent_context.recent(db,cold,("work",))
+            entries=[(r,agent_context.payload(r)) for r in rows]
+            self.assertEqual(len(entries),2)
+            for budget in (400,500,600,700):
+                with self.subTest(budget=budget):
+                    selected,omitted=agent_context.pack(entries,budget=budget)
+                    self.assertTrue(omitted)
+                    (_,record),=selected
+                    self.assertEqual((record["text"],record.get("objective")),("Pause for now.",objective))
+                    self.assertLessEqual(len(json.dumps([record],ensure_ascii=False,separators=(",",":")).encode()),budget)
+            # A prior small context item reduces the remaining room before
+            # the two work sources compete, without changing either source.
+            prefix=dict(source="reflection",text="Prior bounded context.")
+            selected,omitted=agent_context.pack([("earlier",prefix),*entries],budget=500)
+            self.assertTrue(omitted)
+            self.assertEqual(selected[0],("earlier",prefix))
+            self.assertEqual(selected[1][1].get("objective"),objective)
+            self.assertEqual(selected[1][1]["text"],"Pause for now.")
+            from studio import agent_recall
+            for row,record in entries:
+                exact=agent_recall.exact_record(db,row["id"],cold)
+                self.assertIn(objective,exact["text"])
+                self.assertIn(record["text"],exact["text"])
+
     def test_own_route_allowance_uses_actual_window_peer_reserve_and_no_private_payer_data(self):
         from studio import agent_inference as ai
         route="openai:synthetic-allowance"

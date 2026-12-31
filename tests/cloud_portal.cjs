@@ -60993,3 +60993,41 @@ test(`Knowledge copy normal receipt and newer focus ${width}`,async t=>{
   assert.ok(await close.evaluate(e=>document.activeElement===e));assert.equal(await feedback.getByRole("textbox",{name:"Reference text"}).inputValue(),item.citation);
   assert.deepEqual(await p.evaluate(()=>kbCopyCalls),[item.citation,item.citation]);assert.deepEqual(posts,[]);
 });
+
+// Initial eligible Community read failure is not proof that no projects exist.
+for(const [width,role,mode] of [[320,"viewer","project"],[1180,"owner","project"],[320,"owner","empty"],[1180,"viewer","empty"],[320,"viewer","known empty"],[1180,"owner","known empty"],[320,"owner","ineligible"],[1180,"viewer","ineligible"]])
+test(`Community first read recovery ${width} ${role} ${mode}`,async t=>{
+ const {p,open,user,handlers,reads,posts}=await portal(t,{width,role});user.community=mode!=="ineligible";
+ const project={id:"fictional",label:"Fictional reading group",brief:"Neutral reading summary.",kind:"general",start:now-5,initial_end:now+600,end:now+1200,evidence:[],members:role==="owner"?[]:[{id:9,revision:1,state:"active",posts:[]}]};
+ let fail=mode==="project"||mode==="empty";
+ handlers.community=()=>fail?{status:503,error:"Synthetic unavailable"}:{owner:role==="owner",can_invite:false,now,projects:mode==="project"?[project]:[]};
+ const response=mode!=="ineligible"?p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="community"):null;
+ await open("/#activity");if(response)await (await response).finished();
+ const root=p.locator("#community"),panel=p.locator("#community-panel"),summary=root.locator(":scope > summary"),status=panel.locator("[data-community-read]"),refresh=panel.locator("[data-community-refresh]");
+ await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+ if(fail)await status.filter({hasText:"Could not refresh projects"}).waitFor({state:"attached"});
+ else if(mode==="known empty")await refresh.waitFor({state:"attached"});
+ await pauseAfterSetup(p);
+ const initial=await root.evaluate(e=>({hidden:e.hidden,open:e.open,status:e.querySelector("[data-community-read]")?.textContent??null,refresh:!!e.querySelector("[data-community-refresh]"),count:e.querySelectorAll("[data-project],form").length}));
+ console.log("COMMUNITY_FIRST_READ",JSON.stringify({width,role,mode,initial,reads:reads.filter(s=>s==="community").length}));
+ if(!fail){
+   assert.ok(initial.hidden&&!initial.open);assert.equal(initial.status,null);assert.equal(reads.filter(s=>s==="community").length,mode==="ineligible"?0:1);
+   if(mode==="known empty"){
+     fail=true;await passiveCommunityPulse(p);await status.filter({hasText:"Could not refresh projects"}).waitFor({state:"attached"});
+     assert.ok(await root.evaluate(e=>e.hidden&&!e.open));assert.ok(!await status.isVisible()&&!await refresh.isVisible());
+     assert.equal(reads.filter(s=>s==="community").length,2);
+   }
+   assert.deepEqual(posts,[]);return;
+ }
+ assert.ok(!initial.hidden&&initial.refresh&&initial.count===0,JSON.stringify(initial));
+ assert.equal(initial.status,"Could not refresh projects. Try again.");
+ await summary.scrollIntoViewIfNeeded();await summary.press("Enter");await status.waitFor({state:"visible"});await refresh.waitFor({state:"visible"});
+ assert.equal(await status.getAttribute("role"),"status");assert.equal(await panel.locator("form,[data-project]").count(),0);
+ await refresh.scrollIntoViewIfNeeded();await refresh.focus();
+ const retry=()=>{const answer=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="community");return Promise.all([refresh.press("Enter"),answer.then(r=>r.finished())]);};
+ await retry();await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);assert.equal(await status.textContent(),initial.status);assert.ok(await refresh.evaluate(e=>e===document.activeElement));
+ fail=false;await retry();await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);await status.waitFor({state:"detached"});
+ if(mode==="empty"){assert.ok(await root.evaluate(e=>e.hidden));assert.ok(await p.locator("#heading").evaluate(e=>e===document.activeElement));}
+ else{assert.ok(await root.isVisible());assert.ok(await panel.getByText(project.label,{exact:true}).isVisible());assert.ok(await refresh.evaluate(e=>e===document.activeElement));}
+ assert.equal(reads.filter(s=>s==="community").length,3);assert.deepEqual(posts,[]);
+});

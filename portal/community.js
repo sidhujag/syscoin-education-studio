@@ -100,6 +100,10 @@ export function communityPanel(api){
   info.setAttribute("role","status");readInfo.setAttribute("role","status");
   readInfo.dataset.communityRead="true";
   const refreshControl=()=>panel.querySelector("[data-community-refresh]");
+  function refreshButton(){
+    const refresh=button("Refresh projects",()=>update(),"quiet");
+    refresh.dataset.communityRefresh="true";return refresh;
+  }
   function restoreFocus(target,from=document.body,reveal=true){
     if(document.activeElement!==from||!target?.getClientRects().length||target.disabled)return;
     target.focus({preventScroll:true});
@@ -354,6 +358,11 @@ export function communityPanel(api){
           "Could not confirm the update. Try again or refresh.";
       }
       if(!feedback.isConnected)panel.prepend(feedback);
+      // Before the first accepted projection, a read failure is not an empty list.
+      if(!payload&&!last){
+        root.hidden=false;
+        if(!refreshControl())panel.append(refreshButton());
+      }
       if(fieldReading)restoreParkedField(fieldReading,fieldReading.field);
       if(restoreRead)restoreFocus(readInfo.querySelector("a")||refreshControl());
     }finally{
@@ -513,9 +522,7 @@ export function communityPanel(api){
     if(sectionTitle.textContent!=="Community projects")sectionTitle.textContent="Community projects";
     // A refreshed list is not a receipt for a pending submission.
     if(sent||!retry)info.textContent=sent?.action==="invite"?"Invitation saved in Studio.":sent?.action==="answer"?"Reply shared with the contributor.":"";
-    const refresh=button("Refresh projects",()=>update(),"quiet");
-    refresh.dataset.communityRefresh="true";
-    const children=[info,refresh];
+    const children=[info,refreshButton()];
     if(readInfo.textContent)children.unshift(readInfo);
     const projectNames=projectLabels(projects);
     if(can_invite)children.push(invitation(null,projects,now,projectNames));

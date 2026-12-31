@@ -60457,6 +60457,8 @@ test("Learning reviewed service receipt · exact passive evidence selection "+wi
  }else{
    assert.ok(!after.row&&!after.node&&!after.anchor&&!after.focus,JSON.stringify(after));
    assert.notEqual(after.text,digest);
+   // A retired receipt must not remap its native selection to fresh text.
+   if(mode!=="newer")assert.ok(after.collapsed&&after.text===""&&after.activeBody,JSON.stringify(after));
    if(mode==="newer")assert.ok(await outer.evaluate(e=>e===document.activeElement));
  }
  assert.equal(after.other,false); // No old neighboring editor survives.

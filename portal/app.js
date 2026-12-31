@@ -2056,6 +2056,7 @@ function resetThread(){
   delivery=null;
   tools.reset(!!selected&&$("detail").open);
   profileAssignment(null);
+  profileStale(false);
   guidance.reset();inspection.reset();portraits.show(null);
   // Release the local previews before revoking the previous member's
   // preview mode. Otherwise teardown redraws an image during pagehide.
@@ -3529,7 +3530,13 @@ function memberStatus(){
   const shift=at?.visible?reports.getBoundingClientRect().top-at.rect.top:0;
   if(shift)channelReader.scrollTop+=shift;
 }
+// The workspace warning sits outside the active Profile dialog.
+function profileStale(stale){
+  const cue=$("profile-stale"),hidden=!(stale&&selected&&!thread);
+  if(cue.hidden!==hidden)cue.hidden=hidden;
+}
 function updateMemberStatus(){
+  profileStale($("alert").dataset.offline);
   const p=roster.get(selected);
   portraits.show(p);
   $("profile-methods").hidden=!(apps&&owner()&&!thread&&p);
@@ -4259,6 +4266,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     // Keep one reading position across both layout changes.
     const directoryFocus=teamDirectoryFocus();
     clearOfflineNotice();
+    profileStale(false);
     // Local redraws also expire stale activity; only a successful current
     // snapshot may advance the workspace freshness clock. Stamp within the
     // existing render capture order so recovery keeps the reader anchored.
@@ -4301,6 +4309,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     if(sync.childNodes.length!==1||sync.firstChild.nodeType!==Node.TEXT_NODE||sync.firstChild.data!==freshness)text("sync",freshness);
     const retryFocus=takeWorkRetry();
     $("alert").dataset.offline="true";
+    profileStale(true);
     const reconnect=lastWorkspaceUpdate?
       "Connection interrupted. The last update may be stale. Reconnecting…":
       "Connection interrupted before the first workspace update. Reconnecting…",copy=$("workspace-notice");

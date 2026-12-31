@@ -1046,6 +1046,11 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       // focus from the failed view. Explicit navigation keeps its usual reveal.
       const restore=quiet||ownsFocus(focus),refocused=refocusedStatus(focus);
       const reveal=!active||!signature.startsWith("error:")||inView(focus);
+      // A selection can move to another reader while the request is in flight.
+      // Take its current endpoints immediately before this synchronous redraw.
+      const range=quiet&&previous===page&&page.item&&!m&&document.hasFocus()?document.getSelection():null;
+      const ends=range?.rangeCount===1&&!range.isCollapsed&&
+        [range.anchorNode,range.anchorOffset,range.focusNode,range.focusOffset];
       if(quiet&&previous===page&&!warning){
         if(page.item&&!m)box=selectedReadingPage(box);
         else if(grid&&!selection&&!linking){
@@ -1061,6 +1066,12 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
         if(quiet&&!active)root.scrollTop=top;
         else if(!firstIndex&&restore)position(box,active||at,focusPage,reveal);
       }
+      // WebKit can clear even an unchanged selection when focus returns to
+      // the replacement control. Only original, still-live text can resume.
+      if(ends&&range.isCollapsed&&document.hasFocus()&&ends[0].isConnected&&ends[2].isConnected&&
+         ends[0].nodeType===Node.TEXT_NODE&&ends[2].nodeType===Node.TEXT_NODE&&
+         ends[1]<=ends[0].length&&ends[3]<=ends[2].length)
+        range.setBaseAndExtent(...ends);
       // Restore the reader's position first. Follow new keyboard visits to
       // detail actions, including the linked discussion and its Back button.
       const actions=page.item||page.message?box:box.querySelector(".task-refresh");

@@ -63164,11 +63164,12 @@ for(const width of [320,1180])test("Rail late-page exact reader "+width+" wheel 
  const original=handlers.conversations,cursor="c".repeat(34),started=Promise.withResolvers(),release=Promise.withResolvers();
  let attempts=0;t.after(()=>release.resolve());
  handlers.conversations=async(...args)=>{
+  const page=original(...args); // Record the request even when this attempt fails.
   if(args[1]===cursor){
    if(++attempts===1)return {status:503,error:"Older rooms unavailable"};
    started.resolve();await release.promise;
   }
-  return original(...args);
+  return page;
  };
  await p.setViewportSize({width,height:380});await start();
  const pane=p.locator("#rail-scroll"),retry=p.locator("#rail-retry");
@@ -63198,6 +63199,7 @@ for(const width of [320,1180])test("Rail late-page exact reader "+width+" wheel 
  const after=await position();
  assert.equal(await p.evaluate(()=>document.activeElement.getAttribute("aria-controls")),"rail-room-list");
  assert.ok(after.hit&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+ assert.equal(attempts,2);
  assert.deepEqual(queries.filter(q=>q.before),Array(2).fill({before:cursor,search:""}));
  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
 });

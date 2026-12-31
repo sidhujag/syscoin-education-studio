@@ -65191,3 +65191,39 @@ test("Learning · rate limited exact owner request "+width+" "+mode,async t=>{
  assert.equal(retryPrompt,prompt);assert.deepEqual(posts.map(x=>x.body),[original,original]);assert.ok(await retry.isHidden());
  if(!study)assert.equal(data.grants.length,1);
 });
+
+// An ordinary failed workspace read has already retired the current editor's
+// controls. A subsequent tab return is not a fresh successful workspace read.
+for(const width of [320,1180])
+test("Standing permission · offline draft stays locked through visibility recheck at "+width,async t=>{
+ const {p,handlers,posts}=await learningPage(t,width,"settings");
+ const panel=p.locator("#service-permission"),summary=panel.locator(":scope > summary");
+ const editor=panel.locator("input[name=evidence]"),review=panel.getByRole("button",{name:"Review permission",exact:true});
+ await summary.press("Enter");await selectGrantMember(p,"eng");
+ await p.selectOption(grantForm+"[name=target]","0");
+ await p.fill(grantForm+"[name=limit]","2.00");await p.fill(grantForm+"[name=max]","0.50");
+ await p.fill(grantForm+"[name=remedy]","Revoke read access");await editor.fill("Keep this offline draft");
+ assert.ok(await editor.isEditable()&&await review.isEnabled());
+ const snapshot=handlers.snapshot;
+ handlers.snapshot=()=>({status:503,error:"Synthetic workspace offline."});
+ await p.clock.fastForward(5200);
+ await p.locator('#alert[data-offline="true"]').waitFor({state:"attached"});
+ assert.ok(await editor.isDisabled()&&await review.isDisabled());
+ const held=Promise.withResolvers(),started=Promise.withResolvers();
+ t.after(()=>held.resolve());
+ handlers.snapshot=async(...args)=>{started.resolve();await held.promise;return snapshot(...args);};
+ await p.evaluate(()=>{
+  for(const value of [true,false]){
+   Object.defineProperty(document,"hidden",{value,configurable:true});
+   document.dispatchEvent(new Event("visibilitychange"));
+  }
+ });
+ await started.promise;
+ assert.ok(await editor.isDisabled(),"A visibility recheck must not unlock an already offline draft.");
+ assert.ok(await review.isDisabled());
+ assert.equal(await editor.inputValue(),"Keep this offline draft");assert.deepEqual(posts,[]);
+ held.resolve();
+ await p.waitForFunction(()=>document.querySelector("#service-permission form button.primary")?.matches(":enabled"));
+ assert.ok(await editor.isEditable()&&await review.isEnabled());
+ assert.equal(await editor.inputValue(),"Keep this offline draft");assert.deepEqual(posts,[]);
+});

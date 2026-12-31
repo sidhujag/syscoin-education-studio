@@ -62,11 +62,11 @@ def history(db, now, actor, lookup, *, exclude=0, intent=None, vector=None, chec
     return _fit(page)
 
 
-def _private_scope(db, now, who, applicant, msg):
+def _private_scope(db, now, who, applicant, msg, *, actor_only=False):
     """The signed seat and owner message supply all authority, never the selector."""
     actor = who["id"]
     context = dict(you={"id":actor}, messages=[msg])
-    scope = org_peer_resources._scope(db, now, actor)
+    scope = org_peer_resources._scope(db, now, actor, actor_only=actor_only)
     if (applicant["sponsor"] or not scope or not scope.direction
             or msg["sender"] != "owner" or msg["kind"] != "message"
             or dialogue._scope(db, who, context, now, applicant=applicant) != "owner"):
@@ -77,7 +77,9 @@ def _private_scope(db, now, who, applicant, msg):
 def recall(db, now, who, applicant, msg, ids, *, media=None):
     """Resolve signed Studio references without receiving the worker's private notes."""
     from . import org_agent_history
-    _private_scope(db, now, who, applicant, msg)
+    # Exact recall uses only the current actor and reporting lineage. No
+    # Board grant or other member projection is consumed by this check.
+    _private_scope(db, now, who, applicant, msg, actor_only=True)
     items = org_agent_history.anchors(db, now, who["id"], msg["id"], ids,
                                       pending_after=applicant["placed_after"])
     if media:

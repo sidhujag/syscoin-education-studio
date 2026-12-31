@@ -63,7 +63,7 @@ test("Actual high-volume list callbacks prepare once per current term",()=>{
   assert.match(read("app.js"),/const matches=memberMatcher\(term\),people=team.filter\(p=>\(.*?\)&&matches\(p\)\);/);
   assert.match(read("groups.js"),/\.filter\(memberMatcher\(term\)\)/);
   assert.match(read("chat-nav.js"),/const term=searchText\(\),problem=searchProblem\(term\),matches=memberMatcher\(term,\{unicodeWhitespace:true\}\);/);
-  assert.match(read("participants.js"),/members=overview.members.filter\(memberMatcher\(term\)\)/);
+  assert.match(read("participants.js"),/members=overview.members.filter\(memberMatcher\(term,\{unicodeWhitespace:true\}\)\)/);
   assert.match(source,/\(match\?\?=memberMatcher\(term\)\)\(person\)/);
 });
 

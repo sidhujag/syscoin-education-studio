@@ -200,6 +200,7 @@ def open_ids(db,agent,approved,ids):
 
 def _personal(db,agent,approved,exclude,origins,skipped):
     from . import agent_memory, agent_recall
+    db=agent_recall._recall_read(db)
     if "work" in approved:
         for record,stamp in agent_recall.recent_work(db,agent,authored=True,skipped=skipped,exclude=exclude):
             key=record["id"]

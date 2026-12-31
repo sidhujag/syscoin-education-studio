@@ -60832,6 +60832,286 @@ for(const width of [320,1180])test("Community owner singleton reply keeps its or
  assert.match(question,/only with this contributor/);assert.equal(await field.inputValue(),"Fictional unsent reply");assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["retry original","separate project"])
+test("Community uncertain new invitation · "+mode+" at "+width,async t=>{
+ const {p,open,user,handlers,posts}=await portal(t,{role:"owner",width});user.community=true;
+ const projects=[],receipts=new Map(),questions=[],answers=[];
+ const fresh=()=>({owner:true,can_invite:true,now,projects});handlers.community=fresh;
+ handlers.contribute=body=>{
+  if(receipts.has(body.request_id)){assert.deepEqual(body,receipts.get(body.request_id));return fresh();}
+  assert.equal(body.action,"invite");assert.equal(body.project,"");receipts.set(body.request_id,body);
+  const id=String(projects.length+1).padStart(32,"0");projects.push({id,label:body.label,brief:body.brief,kind:"general",start:now,
+    initial_end:now+604800,end:now+1209600,evidence:[],members:[{id:projects.length,revision:1,state:"invited",credit:"",posts:[]}]});
+  return projects.length===1?{status:503,error:"Response lost after synthetic commit"}:fresh();
+ };
+ p.on("dialog",d=>{questions.push(d.message());return answers.shift()?d.accept():d.dismiss();});
+ await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),form=panel.locator('[data-key="new"] form'),label=form.locator('[name="label"]'),brief=form.locator('[name="brief"]'),email=form.locator('[name="email"]'),submit=form.getByRole("button",{name:"Invite in Studio",exact:true});
+ await panel.locator('[data-key="new"] > summary').press("Enter");
+ await label.fill("Original fictional cohort");await brief.fill("First reviewed brief");await email.fill("reader@example.invalid");
+ answers.push(true);await submit.press("Enter");
+ const warning=panel.getByText("Could not confirm the update. Try again or refresh.",{exact:true});await warning.waitFor();
+ assert.equal(projects.length,1);assert.equal(posts.length,1);const original=posts[0].body;
+ assert.equal(questions[0],"Share this brief with reader@example.invalid in Studio? No email will be sent.");
+ // A readback can show the first committed project but is not its receipt.
+ await panel.getByRole("button",{name:"Refresh projects",exact:true}).press("Enter");
+ await panel.locator('[data-project="'+projects[0].id+'"]').waitFor();assert.ok(await warning.isVisible());
+ assert.equal(await label.inputValue(),original.label);
+ await label.fill("Edited fictional cohort");await brief.fill("New unsent brief");
+ answers.push(mode==="separate project");await submit.press("Enter");
+ if(mode==="separate project")await panel.locator('[data-project="00000000000000000000000000000002"]').waitFor();
+ const confirmation=questions.at(-1);console.log("COMMUNITY_UNCERTAIN",JSON.stringify({width,mode,confirmation,projects:projects.length,requests:posts.length}));
+ assert.match(confirmation,/earlier invitation may already have created a project/);assert.match(confirmation,/separate project and invitation/);
+ if(mode==="separate project"){
+  assert.equal(projects.length,2);assert.equal(posts.length,2);assert.notEqual(posts[1].body.request_id,original.request_id);
+  assert.equal(posts[1].body.label,"Edited fictional cohort");return;
+ }
+ assert.equal(projects.length,1);assert.equal(posts.length,1);assert.equal(await label.inputValue(),"Edited fictional cohort");
+ const retry=panel.getByRole("button",{name:"Retry original update",exact:true});
+ assert.equal(await retry.getAttribute("aria-description"),'Invite in Studio · Project: "Original fictional cohort" · Recipient: "reader@example.invalid" · Brief: "First reviewed brief"');
+ assert.ok(await panel.getByText(/Original invitation.*Original fictional cohort.*reader@example.invalid/).isVisible());
+ await retry.press("Enter");
+ await panel.getByText("Invitation saved in Studio.",{exact:true}).waitFor();assert.equal(questions.length,2);
+ assert.equal(posts.length,2);assert.deepEqual(posts[1].body,original);assert.equal(projects.length,1);
+ assert.equal(await label.inputValue(),"Edited fictional cohort");assert.equal(await brief.inputValue(),"New unsent brief");
+ assert.equal(await email.inputValue(),"reader@example.invalid");assert.equal(await retry.count(),0);
+ assert.ok(await panel.getByRole("button",{name:"Refresh projects",exact:true}).evaluate(el=>el===document.activeElement));
+});
+
+for(const width of [320,1180])for(const second of [400,403,503,200])
+test("Community independent invitation receipts · second "+second+" at "+width,async t=>{
+ const {p,open,user,handlers,posts}=await portal(t,{role:"owner",width});user.community=true;
+ const projects=[],receipts=new Map(),questions=[];
+ const view=()=>({owner:true,can_invite:true,now,projects});
+ handlers.community=view;
+ handlers.contribute=body=>{
+  if(receipts.has(body.request_id)){assert.deepEqual(body,receipts.get(body.request_id));return view();}
+  if(posts.length===2&&second<500&&second!==200)return {status:second,error:"Declined separate invitation"};
+  receipts.set(body.request_id,structuredClone(body));
+  projects.push({id:String(projects.length+1).padStart(32,"0"),label:body.label,brief:body.brief,kind:"general",
+    start:now,initial_end:now+604800,end:now+1209600,evidence:[],
+    members:[{id:projects.length,revision:1,state:"invited",credit:"",posts:[]}]});
+  return projects.length===1||second===503?{status:503,error:"Lost response"}:view();
+ };
+ p.on("dialog",d=>{questions.push(d.message());return d.accept();});
+ await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),start=panel.locator('[data-key="new"]'),form=start.locator("form");
+ const retry=panel.locator("[data-community-retry]");
+ const send=async brief=>{
+  if(!await form.isVisible())await start.locator("summary").press("Enter");
+  await form.locator('[name="label"]').fill("Fictional reading group");
+  await form.locator('[name="email"]').fill("reader@example.invalid");
+  await form.locator('[name="brief"]').fill(brief);
+  await form.getByRole("button",{name:"Invite in Studio",exact:true}).press("Enter");
+  await p.waitForFunction(()=>!document.getElementById("community-panel").inert);
+ };
+ await send("First brief");await retry.waitFor();
+ await send("Second brief");
+ assert.match(questions[1],/separate project and invitation/);
+ assert.notEqual(posts[0].body.request_id,posts[1].body.request_id);
+ assert.equal(await retry.count(),second===503?2:1);
+ if(second===503){
+  assert.match(await retry.first().getAttribute("aria-description"),/First brief/);
+  assert.match(await retry.last().getAttribute("aria-description"),/Second brief/);
+  assert.equal(await panel.getByRole("button",{name:/Retry original update.*First brief/}).count(),1);
+  assert.equal(await panel.getByRole("button",{name:/Retry original update.*Second brief/}).count(),1);
+  assert.ok(await panel.getByText(/Original invitation.*First brief/).isVisible());
+  assert.ok(await panel.getByText(/Original invitation.*Second brief/).isVisible());
+  const first=await retry.first().evaluate(e=>({name:e.getAttribute("aria-label"),description:e.getAttribute("aria-description"),visible:e.nextElementSibling.innerText}));
+  await retry.last().press("Enter");
+  await p.waitForFunction(()=>!document.getElementById("community-panel").inert);
+  assert.deepEqual(posts[2].body,posts[1].body);assert.equal(await retry.count(),1);
+  assert.deepEqual(await retry.evaluate(e=>({name:e.getAttribute("aria-label"),description:e.getAttribute("aria-description"),visible:e.nextElementSibling.innerText})),first,
+    "Remaining invitation must keep its exact accessible identity after sibling settlement");
+ }
+ await send("First brief");
+ assert.deepEqual(posts.at(-1).body,posts[0].body);
+ assert.equal(projects.length,second===200||second===503?2:1);
+ assert.equal(await retry.count(),0);
+});
+
+for(const width of [320,1180])for(const mode of ["distinct","collision","multiline"])
+test("Community independent contribution retry identity · "+mode+" at "+width,async t=>{
+ const {p,open,user,handlers,posts}=await portal(t,{role:"viewer",width});user.community=true;
+ const person={id:9,revision:1,state:"active",credit:"",posts:[]};
+ const project={id:"fictional-trial",label:"Feedback",brief:"Synthetic feedback",kind:"general",
+   start:now-10,initial_end:now+604790,end:now+1209590,members:[person]};
+ const fresh=()=>({owner:false,can_invite:false,now,projects:[project]});
+ const receipts=new Map(),questions=[];
+ handlers.community=fresh;
+ handlers.contribute=body=>{
+  if(receipts.has(body.request_id)){assert.deepEqual(body,receipts.get(body.request_id));return fresh();}
+  assert.equal(body.action,"question");assert.equal(body.member,person.id);assert.equal(body.revision,person.revision);
+  receipts.set(body.request_id,structuredClone(body));person.revision++;
+  person.posts.push({id:person.posts.length+1,kind:"question",body:body.body,source:"",state:"pending",ticket:person.posts.length+1});
+  return {status:503,error:"Synthetic response lost after commit"};
+ };
+ p.on("dialog",d=>{questions.push(d.message());return d.accept();});
+ await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),form=panel.locator('[data-key="post-9"]'),body=form.locator("[name=body]"),
+   retry=panel.locator("[data-community-retry]"),refresh=panel.getByRole("button",{name:"Refresh projects",exact:true});
+ const texts=mode==="distinct"?["First fictional question","Second fictional question"]:
+   mode==="multiline"?["Shared line\nFirst   distinct tail","Shared line\nSecond  distinct tail"]:
+   ["Shared prefix ".repeat(8)+"First tail","Shared prefix ".repeat(8)+"Second tail"];
+ const send=async text=>{
+  await form.locator("[name=action]").selectOption("question");await body.fill(text);
+  await form.getByRole("button",{name:"Share with the owner",exact:true}).press("Enter");
+  await p.waitForFunction(()=>!document.getElementById("community-panel").inert);
+ };
+ await send(texts[0]);await retry.waitFor();await refresh.press("Enter");
+ await p.waitForFunction(()=>!document.getElementById("community-panel").inert);
+ await send(texts[1]);assert.equal(await retry.count(),2);
+ assert.equal(questions.length,1);assert.match(questions[0],/separate update/);
+ assert.notEqual(posts[0].body.request_id,posts[1].body.request_id);
+ const desc=await retry.evaluateAll(els=>els.map(e=>({name:e.getAttribute("aria-label"),description:e.getAttribute("aria-description"),
+   visible:e.nextElementSibling?.innerText||""})));
+ for(const row of desc){
+  assert.ok(row.name&&row.visible,"Pending contribution needs its own visible and accessible identity: "+JSON.stringify(row));
+  assert.match(row.name,/Retry original update · Question · Contributor #9/);
+  assert.equal(row.name,"Retry original update · "+row.description);
+  assert.equal(row.visible,"Original update · "+row.description);
+ }
+ assert.notEqual(desc[0].description,desc[1].description);
+ for(let i=0;i<2;i++){
+  assert.equal(desc[i].description,'Question · Contributor #9 · Text: "'+texts[i]+'" · Revision '+posts[i].body.revision);
+  assert.ok(!desc[i].description.includes(posts[i].body.request_id));
+ }
+ await body.fill("New unsent draft");
+ await panel.getByRole("button",{name:desc[1].name,exact:true}).press("Enter");
+ await p.waitForFunction(()=>!document.getElementById("community-panel").inert);
+ assert.deepEqual(posts[2].body,posts[1].body);assert.equal(await retry.count(),1);
+ assert.equal(await body.inputValue(),"New unsent draft");
+ assert.equal(await retry.getAttribute("aria-description"),desc[0].description);
+ assert.equal(await retry.evaluate(e=>e.nextElementSibling?.innerText),"Original update · "+desc[0].description);
+ assert.equal(await retry.getAttribute("aria-label"),desc[0].name,
+   "Remaining contribution must keep its exact accessible identity after sibling settlement");
+ await panel.getByRole("button",{name:desc[0].name,exact:true}).press("Enter");
+ await p.waitForFunction(()=>!document.getElementById("community-panel").inert);
+ assert.deepEqual(posts[3].body,posts[0].body);assert.equal(await retry.count(),0);
+ assert.equal(person.posts.length,2);assert.equal(await body.inputValue(),"New unsent draft");
+});
+
+
+// Authoritative Community read denial is not a transient transport failure.
+// Keep an uncertain mutation pending until the actual reader loses authority.
+for(const width of [320,1180])test("Community owner read denial retires private projection and original retry "+width,async t=>{
+ const {p,open,user,handlers,posts}=await portal(t,{role:"owner",width});user.community=true;
+ const first={id:"00000000000040008000000000000001",label:"Private original project",brief:"Private earlier observation",kind:"general",
+   start:now-5,initial_end:now+600,end:now+1200,evidence:[],members:[]};
+ const latest={...first,id:"00000000000040008000000000000002",label:"Authorized replacement project",brief:"Current authorized observation"};
+ let projects=[first];const fresh=()=>({owner:true,can_invite:true,now,projects});handlers.community=fresh;
+ await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),refresh=panel.getByRole("button",{name:"Refresh projects",exact:true}),readInfo=panel.locator("[data-community-read]");
+ const retry=panel.getByRole("button",{name:"Retry original update",exact:true});
+ await panel.locator('[data-project="'+first.id+'"] > summary').press("Enter");
+ await panel.getByText(first.brief,{exact:true}).waitFor();
+ await panel.locator('[data-key="new"] > summary').press("Enter");
+ const form=panel.locator('[data-key="new"] form'),label=form.locator('[name="label"]');
+ await label.fill("Private uncertain project");await form.locator('[name="brief"]').fill("Private unsent brief");await form.locator('[name="email"]').fill("reader@example.invalid");
+ handlers.contribute=()=>({status:503,error:"Original response lost"});
+ p.once("dialog",d=>d.accept());await form.getByRole("button",{name:"Invite in Studio",exact:true}).press("Enter");
+ await retry.waitFor();assert.equal(posts.length,1);const original=posts[0].body;
+ handlers.contribute=()=>({status:403,error:"Mutation denied"});
+ await retry.press("Enter");await panel.getByText("Check your invitation and the exact viewer address.",{exact:true}).waitFor();
+ assert.equal(posts.length,2);assert.deepEqual(posts[1].body,original);assert.ok(await retry.isVisible());
+ assert.ok(await panel.getByText(first.brief,{exact:true}).isVisible());
+ handlers.community=()=>({status:503,error:"Temporary read failure"});
+ await refresh.press("Enter");await readInfo.filter({hasText:"Could not refresh projects"}).waitFor();
+ assert.ok(await retry.isVisible());assert.equal(await label.inputValue(),original.label);
+ handlers.community=()=>({status:403,error:"Read authority denied"});
+ const denial=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="community"&&r.status()===403);
+ await refresh.press("Enter");await (await denial).finished();await readInfo.waitFor();
+ await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+ const denied=await panel.evaluate(el=>({text:el.textContent,projects:el.querySelectorAll("[data-project]").length,
+   forms:el.querySelectorAll("form").length,retry:!!el.querySelector("[data-community-retry]"),
+   focused:document.activeElement===el.querySelector("[data-community-refresh]")}));
+ console.log("COMMUNITY_OWNER_DENIED_READ",JSON.stringify({width,denied,posts:posts.length}));
+ assert.equal(denied.projects,0);assert.equal(denied.forms,0);assert.equal(denied.retry,false);
+ assert.doesNotMatch(denied.text,/Private original project|Private earlier observation|Private uncertain project|reader@example.invalid/);
+ assert.match(denied.text,/Community access is unavailable/);assert.ok(denied.focused);assert.equal(posts.length,2);
+ projects=[latest];handlers.community=fresh;await refresh.press("Enter");
+ await panel.locator('[data-project="'+latest.id+'"]').waitFor();assert.equal(await retry.count(),0);
+ assert.equal(await panel.locator('[data-key="new"] [name="label"]').inputValue(),"");assert.equal(posts.length,2);
+});
+for(const width of [320,1180])for(const mode of ["retired field","newer focus"])
+test("Community viewer denied passive read retires previous private project "+width+" "+mode,async t=>{
+ const {p,open,user,handlers,posts}=await portal(t,{role:"viewer",width});user.community=true;
+ const member={id:9,revision:1,state:"active",first_action:null,returned:null,posts:[]};
+ const project={id:"00000000000040008000000000000003",label:"Private reader project",brief:"Private reader observation",kind:"general",
+   start:now-5,initial_end:now+600,end:now+1200,evidence:[],members:[member]};
+ let projects=[project];const fresh=()=>({owner:false,can_invite:false,now,projects});handlers.community=fresh;
+ await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),refresh=panel.getByRole("button",{name:"Refresh projects",exact:true}),note=panel.locator('[data-key="post-9"] [name="body"]');
+ await note.fill("Private unsent question");await note.focus();await pauseAfterSetup(p);
+ const held=Promise.withResolvers(),started=Promise.withResolvers();
+ t.after(()=>held.resolve(fresh()));handlers.community=()=>{started.resolve();return held.promise;};
+ const pulse=passiveCommunityPulse(p);await started.promise;
+ if(mode==="newer focus")await p.locator("#heading").evaluate(e=>{e.tabIndex=-1;e.focus();});
+ else {await note.focus();assert.ok(await note.evaluate(e=>e===document.activeElement));}
+ held.resolve({status:403,error:"Read authority denied"});await pulse;
+ await panel.locator("[data-community-read]").waitFor();
+ await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+ const denied=await panel.evaluate(el=>({text:el.textContent,projects:el.querySelectorAll("[data-project]").length,forms:el.querySelectorAll("form").length,
+   focus:document.activeElement===el.querySelector("[data-community-refresh]")?"refresh":document.activeElement.id}));
+ console.log("COMMUNITY_VIEWER_DENIED_READ",JSON.stringify({width,mode,denied,posts:posts.length}));
+ assert.equal(denied.projects,0);assert.equal(denied.forms,0);assert.doesNotMatch(denied.text,/Private reader project|Private reader observation|Private unsent question/);
+ assert.match(denied.text,/Community access is unavailable/);assert.equal(denied.focus,mode==="newer focus"?"heading":"refresh");assert.deepEqual(posts,[]);
+ projects=[{...project,id:"00000000000040008000000000000004",label:"Replacement authorized project",brief:"New authorized observation",members:[{...member,id:10}]}];
+ handlers.community=fresh;await refresh.press("Enter");await panel.locator('[data-project="'+projects[0].id+'"]').waitFor();
+ assert.equal(await panel.locator('[data-key="post-10"] [name="body"]').inputValue(),"");assert.deepEqual(posts,[]);
+});
+
+// Distinct semantic fields can flatten to exactly the same human text.
+// A retained Retry must identify the actual original, not the joined string.
+for(const width of [320,1180])for(const mode of ["separator","label lookalike"])
+test("Community independent retry semantic field boundaries "+width+" "+mode,async t=>{
+ const {p,open,user,handlers,posts}=await portal(t,{role:"viewer",width});user.community=true;
+ const person={id:9,revision:7,state:"active",posts:[]},project={id:"00000000000040008000000000000009",label:"Two unfinished questions",brief:"Questions",kind:"general",start:now-5,initial_end:now+600,end:now+1200,evidence:[],members:[person]};
+ const fresh=()=>({owner:false,can_invite:false,now,projects:[project]});handlers.community=fresh;
+ const receipts=new Map(),questions=[];
+ handlers.contribute=body=>{
+  if(!receipts.has(body.request_id)){receipts.set(body.request_id,structuredClone(body));return {status:503,error:"Unconfirmed pre-commit request"};}
+  assert.deepEqual(body,receipts.get(body.request_id));
+  if(body.body!==secondText)return {status:409,error:"Current member changed"};
+  person.revision++;person.posts.push({id:1,kind:"question",body:body.body,source:body.source,state:"pending",ticket:1});return fresh();
+ };
+ p.on("dialog",d=>{questions.push(d.message());return d.accept();});
+ const url="https://github.com/example/example/issues/1",secondText="A",firstText=mode==="separator"?"A · "+url:'A" · Source: "'+url;
+ await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),form=panel.locator('[data-key="post-9"]'),note=form.locator('[name="body"]'),source=form.locator('[name="source"]'),
+   retry=panel.locator("[data-community-retry]");
+ const send=async(text,link)=>{
+  await form.locator('[name="action"]').selectOption("question");await note.fill(text);await source.fill(link);
+  await form.getByRole("button",{name:"Share with the owner"}).press("Enter");
+  await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+ };
+ await send(firstText,"");await retry.waitFor();await send(secondText,url);
+ assert.equal(posts.length,2);assert.equal(posts[0].body.revision,posts[1].body.revision);
+ assert.equal(posts[0].body.body,firstText);assert.equal(posts[0].body.source,"");
+ assert.equal(posts[1].body.body,secondText);assert.equal(posts[1].body.source,url);
+ assert.notEqual(posts[0].body.request_id,posts[1].body.request_id);assert.equal(await retry.count(),2);
+ assert.match(questions.at(-1),/separate update/);
+ const rows=await retry.evaluateAll(nodes=>nodes.map(e=>({name:e.getAttribute("aria-label"),description:e.getAttribute("aria-description"),visible:e.nextElementSibling.innerText})));
+ console.log("COMMUNITY_RETRY_FIELD_BOUNDARIES",JSON.stringify({width,mode,rows}));
+ assert.notEqual(rows[0].description,rows[1].description);
+ assert.match(rows[0].description,/Text: "/);assert.ok(!rows[0].description.includes(' · Source: "'+url+'"'));
+ assert.match(rows[1].description,/Text: "A"/);assert.ok(rows[1].description.includes('Source: "'+url+'"'));
+ for(let i=0;i<2;i++){assert.equal(rows[i].name,"Retry original update · "+rows[i].description);assert.equal(rows[i].visible,"Original update · "+rows[i].description);assert.ok(!rows[i].description.includes(posts[i].body.request_id));}
+ await note.fill("A newer unsent body");await source.fill("");
+ await panel.getByRole("button",{name:rows[1].name,exact:true}).press("Enter");
+ await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+ assert.deepEqual(posts[2].body,posts[1].body);assert.equal(await retry.count(),1);
+ assert.equal(await retry.getAttribute("aria-label"),rows[0].name);
+ assert.equal(await retry.getAttribute("aria-description"),rows[0].description);
+ assert.equal(await retry.evaluate(e=>e.nextElementSibling.innerText),rows[0].visible);
+ assert.equal(await note.inputValue(),"A newer unsent body");
+ await panel.getByRole("button",{name:rows[0].name,exact:true}).press("Enter");
+ await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+ assert.deepEqual(posts[3].body,posts[0].body);assert.equal(await retry.count(),1);
+ assert.equal(await retry.getAttribute("aria-label"),rows[0].name);assert.equal(await note.inputValue(),"A newer unsent body");
+ assert.equal(person.posts.length,1);assert.equal(posts.length,4);
+});
+
 for(const width of [320,1180])for(const mode of ["new","existing"])test("Community invite email preserves oversize raw address "+width+" "+mode,async t=>{
  const {p,user,open,handlers,posts,reads}=await portal(t,{role:"owner",width});user.community=true;
  const id="00000000000040008000000000000001";

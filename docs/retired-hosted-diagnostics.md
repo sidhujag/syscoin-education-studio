@@ -450,6 +450,6 @@ The shared PostgreSQL schema has no transcript archive. The participant retains 
 The previous central voice window, speaker-note joins and keyword-based episode lenses are retired. The old tests created those rows with a test-only transcript writer. Current coverage follows the available sources.
 
 - `test_meet_text` and `test_meet_receipts` exercise the live caption stream, corrections, split speakers, joined amounts, expiry and isolation between visits.
-- `test_org_voice_window` checks typed DM order, visible quotes across the recent window, read-only reopen and the exact owner source accepted during a call.
+- `test_org_voice_window` checks group and direct source labels in a private call and Meet. After thirteen DMs, the latest reply appears on the first read. Two reads together return each message once. Withdrawing the grant stops further updates.
 - `test_agent_speech_history`, `test_agent_call`, `test_meet_dialogue` and `test_actor_local_voice` exercise worker memory, forgetting, interruption and signed text during a call. `test_app_meet_worker` checks that visit details expose attendance without a speech history.
 - `test_native_pg_workspace` checks fresh creation, restart and refusal of unsupported formats without rewriting the database.

@@ -139,9 +139,23 @@ def _item(row, fields, *, search=None):
         # Screen the surrounding text independently of the approved URL syntax.
         if not _safe(_LINK.sub("link", text)):
             return None
-        item[key] = _LINK.sub(_public, text)
-        if search is not None and item[key]!=text:
-            search[key]=_search_field(text)
+        if search is None:
+            item[key] = _LINK.sub(_public, text)
+            continue
+        # Build the ranking projection in the same URL pass, and only once
+        # a link changes. Authored text, including omission labels, is kept.
+        parts, offset = [], 0
+        def project(match):
+            nonlocal offset
+            value=_public(match)
+            if parts or value!=match[0]:
+                parts.extend((text[offset:match.start()], "\0" if value=="[link omitted]" else value))
+                offset=match.end()
+            return value
+        item[key] = _LINK.sub(project, text)
+        if item[key]!=text:
+            parts.append(text[offset:])
+            search[key]="".join(parts)
     return item
 
 

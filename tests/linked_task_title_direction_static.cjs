@@ -4,9 +4,11 @@ const fs=require("node:fs"),path=require("node:path"),a=require("node:assert/str
 const read=f=>fs.readFileSync(path.join(__dirname,"../portal",f),"utf8"),src=read("worklog.js"),ui=read("ui.js");
 const slice=(s,x,y)=>{const i=s.indexOf(x),j=s.indexOf(y,i);a.ok(i>=0&&j>i,x);return s.slice(i,j);};
 const defs=[slice(ui,"export const visibleName=","// Reserved angle brackets"),slice(ui,"export function node(","export function pathIcon("),ui.match(/^export const line=.*$/m)[0]].join("\n").replace(/\bexport /g,"");
-const actual=slice(src,"      const refs=(row.tasks||[])","      for(const chip of links.values()){");
+// Run cleanup and focus restoration too. Moving a retained button while
+// removing a sibling can temporarily give focus to the document body.
+const actual=slice(src,"      const active=document.activeElement;\n      let next=null;\n      const refs=(row.tasks||[])","\n    }\n  }\n  function updateSide(");
 const handler="()=>postTask(chip,ref.key)";a.equal(actual.split(handler).length,2);
-const create=defs+`\nreturn (row,article)=>{const links=new Map([...article.querySelectorAll(":scope > .linked-task")].map(chip=>[chip.dataset.workTrigger,chip]));let next=null;${actual.replace(handler,"null")} };`;
+const create=defs+`\nreturn (row,article)=>{const container=article.parentElement,links=new Map([...article.querySelectorAll(":scope > .linked-task")].map(chip=>[chip.dataset.workTrigger,chip]));${actual.replace(handler,"null")} };`;
 const W=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;
 before(async()=>browser=await(W?webkit:chromium).launch(W?{}:{executablePath:process.env.CHROME_PATH}));after(()=>browser?.close());
 const hash=b=>createHash("sha256").update(b).digest("hex");

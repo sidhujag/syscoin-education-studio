@@ -25,9 +25,9 @@ const geometry=page=>page.evaluate(()=>{
  return {list:[list.clientWidth,list.scrollWidth],rows:[...list.querySelectorAll(".rail-link")].map(r=>{
    const face=r.firstElementChild,copy=r.children[1],name=r.querySelector(".rail-name"),role=r.querySelector(".rail-contact-detail"),badge=r.querySelector(".count"),b=rect(r),f=rect(face),c=rect(copy);
    const ranges=(el,tail=false)=>{if(!el)return [];const q=new Range();q.selectNodeContents(el);if(tail&&el.textContent.endsWith(" Name"))q.setStart(el.firstChild,el.textContent.length-4);return [...q.getClientRects()].filter(x=>x.width&&x.height)};
-   const glyphs=[...ranges(name,true),...ranges(role)],count=ranges(badge);
+   const nameGlyphs=ranges(name,true),roleGlyphs=ranges(role),glyphs=[...nameGlyphs,...roleGlyphs],count=ranges(badge);
    return {face:[f.x-b.x,f.y-b.y,f.width,f.height],row:[b.width,b.height],copy:c.width,photo:face.hasAttribute("data-portrait"),
-     name:name.textContent,mark:face.textContent,faceInside:inside(f,b),copyInside:inside(c,b),
+     name:name.textContent,mark:face.textContent,nameCount:nameGlyphs.length,roleCount:roleGlyphs.length,faceInside:inside(f,b),copyInside:inside(c,b),
      nameInside:glyphs.length>0&&glyphs.every(x=>inside(x,c)&&inside(x,b)),
      nameHit:glyphs.every(x=>r.contains(document.elementFromPoint(x.x+x.width/2,x.y+x.height/2))),
      countInside:!badge||inside(rect(badge),b)&&count.every(x=>inside(x,b)&&r.contains(document.elementFromPoint(x.x+x.width/2,x.y+x.height/2)))};
@@ -91,7 +91,15 @@ test(`Chat rail oversized mark retains reading aperture ${width}/${rail} ${scale
    await page.setContent(markup(dir,rail,row(giant,{count})));await enlarge(page,scale);
    const result=await geometry(page),g=result.rows[0];
    assert.equal(g.name,giant);assert.equal(g.mark,initials(giant));assert.equal(result.list[0],result.list[1],JSON.stringify(result));
-   assert.ok(g.faceInside&&g.copyInside&&g.copy>=30&&g.nameInside&&g.nameHit&&g.countInside,JSON.stringify(result));
+   const readable=g=>g.nameCount>0&&g.roleCount>0&&g.nameInside&&g.nameHit;
+   assert.ok(g.faceInside&&g.copyInside&&g.copy>=30&&readable(g)&&g.countInside,JSON.stringify(result));
+   // An independently hidden name or role must fail even when the other is visible.
+   if(width===320&&scale===3&&count==="99+")for(const [selector,missing,surviving] of [[".rail-name","nameCount","roleCount"],[".rail-contact-detail","roleCount","nameCount"]]){
+     const label=page.locator(selector),prior=await label.evaluate(e=>{const old=e.style.cssText;e.style.setProperty("display","none","important");return old;});
+     try{const absent=(await geometry(page)).rows[0];assert.equal(absent.name,giant);assert.equal(absent[missing],0);assert.ok(absent[surviving]>0&&!readable(absent),JSON.stringify(absent));}
+     finally{await label.evaluate((e,style)=>e.style.cssText=style,prior);}
+     assert.deepEqual(await geometry(page),result);
+   }
  }
  // The direct name variant still anchors ordinary visible text next to
  // its mark in both directions when the new flex aperture grows.

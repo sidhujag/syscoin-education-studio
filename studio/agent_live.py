@@ -48,6 +48,9 @@ def _install(db):
     # terminal history or exhausted browser polls. Install on admission.
     db.execute(f"""CREATE INDEX IF NOT EXISTS {_RECOVERY_INDEX} ON agent_live_calls(channel,seat,poll)
         WHERE state IN ('unknown','open') AND (channel='Meet' OR polls<{client_live.LENGTH // 30 + 4})""")
+    # Own activity reads only currently open local receipts, not settled history.
+    db.execute("""CREATE INDEX IF NOT EXISTS agent_live_open_receipt ON agent_live_calls(expires)
+        WHERE state='open' AND session IS NOT NULL""")
     db.execute("""CREATE TABLE IF NOT EXISTS agent_live_responses(
         ticket TEXT REFERENCES agent_live_calls(ticket), response TEXT PRIMARY KEY,
         inputs INTEGER, outputs INTEGER, cached INTEGER)""")
@@ -83,10 +86,14 @@ def _revoked(db,call):
 
 
 def _seat(db, agent):
+    return _seat_identity(db, agent.identity)
+
+
+def _seat_identity(db, identity):
     link = wire._link(db)
     _require(link and link["state"] == "placed" and link["id"] and link["member"])
     return dict(workspace=link["workspace"], reference=link["reference"], member=link["member"],
-                identity=agent.identity, public_key=wire.seed(db), origin=link["origin"])
+                identity=identity, public_key=wire.seed(db), origin=link["origin"])
 
 
 def _child_slot(parent, cfg, record, *, socket=False):
@@ -104,10 +111,15 @@ def _child_slot(parent, cfg, record, *, socket=False):
 
 
 def _source(db, agent, cfg):
-    _require(cfg.voice is True and cfg.live_route.startswith("openai:") and not any(
+    _require(cfg.voice is True)
+    return _route_source(db, agent.actor, cfg.live_route)
+
+
+def _route_source(db, actor, route):
+    _require(route.startswith("openai:") and not any(
         os.getenv(k) for k in ("OPENAI_CUSTOM_HEADERS", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID")))
     row = db.execute("""SELECT * FROM agent_model_grants WHERE actor=? AND route=?
-                         AND private=1 AND budget IS NULL""", (agent.actor, cfg.live_route)).fetchone()
+                         AND private=1 AND budget IS NULL""", (actor, route)).fetchone()
     _require(row and row["key_env"].startswith("~") and "low" in json.loads(row["efforts"]))
     keys, pin = pools.resolve(row["key_env"], row["route"])
     _require(keys and pin == row["pin"])
@@ -145,7 +157,11 @@ def _authorization(db, agent, cfg, record, child, media_id=""):
         _require(db.execute("SELECT 1 FROM operator_start WHERE reference=?", (who["reference"],)).fetchone())
     _, _, epoch = hiring._authority(db, cfg)
     row, keys = _source(db, agent, cfg)
-    instructions = _private(db) if record["channel"] == "Studio call" else ""
+    return _approval(db, who, epoch, row, keys, record["channel"], media_id)
+
+
+def _approval(db, who, epoch, row, keys, channel, media_id):
+    instructions = _private(db) if channel == "Studio call" else ""
     _require(not media_id or media_id.startswith("anam-"))  # Reference worker installs only Anam.
     account = agent_anam_account.current(db) if media_id else None
     media = agent_anam_account.selected(db,account,media_id) if account else None
@@ -159,6 +175,30 @@ def _authorization(db, agent, cfg, record, child, media_id=""):
     pin = digest([who, epoch, row["generation"], voice, instructions] +
                  ([account.authority] if account else []))
     return row, keys, pin, instructions, account, media
+
+
+def known_open_session(db, actor, now):
+    """The current local open receipt, not a remote attendance assertion."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_live_calls'").fetchone():
+        return None
+    call=db.execute("""SELECT c.*,r.route FROM agent_live_calls c CROSS JOIN agent_model_runs r
+        ON r.request_id=c.request WHERE r.actor=? AND r.kind='live' AND c.state='open' AND c.session IS NOT NULL
+        AND c.expires>?""",(actor,now)).fetchone()
+    if not call or _revoked(db,call):
+        return None
+    person=db.execute("SELECT identity,epoch FROM person WHERE actor=? AND NOT paused",(actor,)).fetchone()
+    if not person:
+        return None
+    try:
+        who=_seat_identity(db,person["identity"])
+        _require(digest(who)==call["seat"])
+        row,keys=_route_source(db,actor,call["route"])
+        media_id="" if call["model"]==client_live.MODEL else call["model"]
+        _,_,pin,_,_,_=_approval(db,who,person["epoch"],row,keys,call["channel"],media_id)
+        _require(pin==call["approval"])
+    except (ValueError,OSError):
+        return None
+    return dict(channel=call["channel"],state="open")
 
 
 def _remaining(db, row, now):

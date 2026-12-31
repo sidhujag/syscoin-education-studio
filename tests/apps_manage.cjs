@@ -11,13 +11,13 @@ const button=(p,name)=>p.getByRole("button",{name,exact:true});
 const select=p=>p.locator(".ap-row").filter({hasText:"Release checks"});
 const review=async p=>{await button(p,"Manage").click();await select(p).click();};
 
-async function mount(t,width=390,height=844,{guest=false,manage=true,clock=false}={}){
+async function mount(t,width=390,height=844,{guest=false,manage=true,clock=false,shortConfirmation=false}={}){
   const p=await browser.newPage({viewport:{width,height},hasTouch:width<600,offline:true,serviceWorkers:"block"});
   p.setDefaultTimeout(3500);
   const now=Math.floor(Date.now()/1000),calls=[],errors=[],receipts=new Map();
   if(clock)await p.clock.install({time:new Date(now*1000)});
   const user={role:guest?"participant":"owner",channels:guest,conversations:true,apps:true,
-    email:"person@example.invalid",expires_at:now+3600,fresh_until:now+3600};
+    email:"person@example.invalid",expires_at:now+3600,fresh_until:now+(shortConfirmation?60:3600)};
   const channel={id:3,title:"Releases",latest:1,revision:1,updated_at:now};
   const members=[{id:"coordinator",rank:"coordinator",name:"Aster",role:"Coordinator",sector:"studio"}];
   const item={id:"build",name:"Release checks",provider:"Harbor",description:"Check a build before shipping.",
@@ -303,3 +303,66 @@ for(const width of [390,1280]){
     }
   });
 }
+
+
+// A delayed definitive refusal from an expired owner confirmation must
+// not require signing in again when the mounted workspace already accepted
+// a newer deadline. The operation route is intercepted and never applied.
+for(const width of [320,1180])for(const installed of [false,true])for(const renewed of [true,false])
+test("Manage · delayed prior confirmation refusal "+width+" "+installed+" "+renewed,async t=>{
+  const fx=await mount(t,width,650,{clock:true,shortConfirmation:true});
+  const {p,user,item,changes,receipts}=fx,original=user.fresh_until;
+  item.installed=installed;
+  const deadline=await p.evaluate(()=>Date.now());
+  await p.clock.pauseAt(deadline+1000);
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  fx.hook=async(data,route)=>{
+    if(data.action!=="install_change")return;
+    started.resolve(data);await release.promise;
+    await route.fulfill({status:428,json:{error:"Fictional expired owner confirmation."}});
+    return true;
+  };
+  t.after(()=>release.resolve());
+  await review(p);
+  const action=button(p,installed?"Remove from workspace":"Install for workspace");
+  await action.press("Enter");const request=await started.promise;
+  assert.equal(request.installed,!installed);assert.equal(request.app,item.id);
+  assert.ok((await p.evaluate(()=>Date.now()))<original*1000);
+  await p.clock.setSystemTime(original*1000+50);
+  const settle=async stamp=>{
+    const previous=await p.textContent("#sync");
+    const session=p.waitForResponse(async r=>r.url().endsWith("op=session")&&r.status()===200&&
+      (await r.json()).fresh_until===stamp);
+    await p.clock.fastForward(5100);await session;
+    await p.waitForFunction(previous=>document.getElementById("sync").textContent!==previous&&
+      document.getElementById("sync").textContent.startsWith("Updated "),previous);
+    await p.clock.runFor(100);
+  };
+  await settle(original);
+  if(renewed){user.fresh_until=original+300;await settle(user.fresh_until);}
+  const response=p.waitForResponse(r=>r.url().endsWith("op=apps")&&r.status()===428);
+  release.resolve();await response;
+  const retry=button(p,installed?"Retry same removal":"Retry same install");
+  await retry.waitFor();assert.ok(await retry.isEnabled());
+  const panel=p.locator(".ap-panel"),link=panel.getByRole("link",{name:"Confirm with Google"});
+  const observed=await panel.evaluate(e=>({copy:e.querySelector(".ap-bar").textContent,
+    links:e.querySelectorAll('a[href="/signin.html?confirm=1"]').length,
+    global:document.getElementById("workspace-notice").textContent,
+    focused:document.activeElement.textContent}));
+  console.log("MANAGE_RENEWED_REFUSAL",JSON.stringify({width,installed,renewed,observed}));
+  assert.equal(item.installed,installed);assert.equal(receipts.size,0);
+  assert.deepEqual(changes(),[request]);
+  if(renewed){
+    assert.equal(await link.count(),0);
+    assert.match(observed.copy,/earlier .*not confirmed/i);
+    assert.match(observed.copy,/sign-in is current/i);
+    assert.doesNotMatch(observed.global,/Confirm with Google/);
+  }else assert.equal(await link.getAttribute("href"),"/signin.html?confirm=1");
+  assert.equal(observed.focused,await retry.textContent());
+  // An explicit close and return must never replay or change the pending
+  // request. The same refusal remains truthful in the reopened review.
+  await button(p,"Close Apps").click();await p.locator(".apps-directory").click();await review(p);
+  await retry.waitFor();assert.ok(await retry.isEnabled());
+  assert.equal(await link.count(),renewed?0:1);
+  assert.deepEqual(changes(),[request]);assert.equal(receipts.size,0);
+});

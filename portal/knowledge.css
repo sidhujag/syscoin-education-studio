@@ -214,3 +214,21 @@
   position:fixed;inset-block:var(--visible-top) auto;margin-block:0;
   height:var(--visible-height);max-height:var(--visible-height)
 }
+/* A short enlarged browse header can leave less than one search field.
+   Let the header scroll only when that reader minimum otherwise cannot fit. */
+@media(max-height:220px){
+  #knowledge[open]:not(.kb-selected){overflow-y:auto;overscroll-behavior-y:contain}
+  #knowledge:not(.kb-selected) .kb-body{min-height:max(44px,calc(1.9em + 2px))}
+  #knowledge:not(.kb-selected) .kb-browser{overscroll-behavior-y:auto}
+}
+
+/* In an exceptionally short selected reader, let the header scroll away
+   rather than leaving less than a line of the selected reference. */
+@media(max-height:220px){
+  #knowledge[open].kb-selected{overflow-y:auto;overscroll-behavior-y:contain}
+  #knowledge.kb-selected .kb-body{min-height:min(100dvh,max(44px,calc(2.3em + 2px)))}
+  #knowledge.kb-selected :is(.kb-browser,#knowledge-detail){overscroll-behavior-y:auto}
+  @container library (width <= 740px){
+    #knowledge.kb-selected .kb-body{min-height:min(100dvh,max(44px,calc(1.9em + 2px)))}
+  }
+}

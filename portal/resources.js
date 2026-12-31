@@ -69,10 +69,25 @@ export function resourcePanel({api,visible,expires}){
     for(const item of previous.values())item.remove();
     $("retired-mail").hidden=!retiredList.childElementCount;
   }
+  // The server counts trimmed Unicode codepoints, not UTF-16 code units.
+  function checkServerLabel(){
+    const input=$("ssh-label");
+    // Preserve the existing outbound trim, then account for Python strip's
+    // additional edge whitespace (including U+001C–1F).
+    const value=input.value.trim(),space=/[\p{White_Space}\x1c-\x1f]/u;
+    let start=0,end=value.length;
+    while(start<end&&space.test(value[start]))start++;
+    while(end>start&&space.test(value[end-1]))end--;
+    const label=value.slice(start,end);
+    input.setCustomValidity([...label].length>47?"Use up to 47 characters.":"");
+    return input.validity.customError?null:label;
+  }
+  $("ssh-label").addEventListener("input",checkServerLabel);
   function closeLogin(){
     const close=()=>{
       if($("ssh").contains(status))placeStatus(refresh,true);
       $("ssh").reset();
+      checkServerLabel();
       $("ssh").hidden=true;
       $("ssh-open").hidden=false;
       $("ssh-key").value=$("ssh-phrase").value="";
@@ -88,6 +103,7 @@ export function resourcePanel({api,visible,expires}){
     if(!replace){
       loginRevision=server?.revision||0;
       $("ssh-label").value=serverLabel($("server").value,server);
+      checkServerLabel();
       $("ssh-host").value=server?.host||"";
       $("ssh-user").value=server?.username||"ubuntu";
       $("ssh-unit").value=server?.unit||"";
@@ -137,10 +153,12 @@ export function resourcePanel({api,visible,expires}){
       text("resource-status","This server changed while you were editing. Cancel and reopen the editor to review it.");
       return;
     }
+    const label=checkServerLabel();
+    if(label===null){$("ssh-label").reportValidity();return;}
     const epoch=++resourceEpoch;
-    const payload=reporter?{slot,revision,action:"pair",label:$("ssh-label").value.trim()}:
+    const payload=reporter?{slot,revision,action:"pair",label}:
       {slot,revision,action:login?"connect":"update",unit:$("ssh-unit").value.trim(),
-      label:$("ssh-label").value.trim(),jobs:$("ssh-jobs").checked};
+      label,jobs:$("ssh-jobs").checked};
     const current=()=>epoch===resourceEpoch&&resourceVisible()&&fresh()&&slot===$("server").value;
     const save=$("ssh-save"), origin=document.activeElement;
     const reader=event.isTrusted&&event.submitter===save&&saveOrigin(origin)?

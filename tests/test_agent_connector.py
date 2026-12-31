@@ -113,6 +113,57 @@ class Connector(TestCase):
         self.assertNotIn("Local crate clue", (self.root / "snapshot").read_text())
         self.assertNotIn(DRAFT, (self.root / "snapshot").read_text())
 
+    def test_mutable_working_pad_cannot_be_frozen_by_a_share_snapshot(self):
+        from studio import agent_notepad
+        self.a.memory(enabled=True)
+        first, second = "Fictional ZirconPad private scratch.", "Fictional AmberPad revised scratch."
+        with self.a.store(write=True) as db:
+            self.assertTrue(agent_notepad.write(db,self.a.actor,dict(text=first),now=NOW)["updated"])
+        refused=False
+        try:
+            operation=self.a.share("memory",agent_notepad.ID)
+        except ValueError:
+            refused=True
+        else:
+            # The old producer accepts the actual pad, even with no network
+            # and no automatic dispatch. Its exact synthetic share/withdraw
+            # confirms the old selection can no longer have any active effect.
+            self.assertEqual(self.a.sync()[0]["state"],"shared")
+            self.assertEqual(self.b.retrieve(self.b.search("ZirconPad")[0])["text"],first)
+            self.assertTrue(self.a.withdraw(operation))
+            self.assertFalse(self.b.search("ZirconPad"))
+        with self.a.store(write=True) as db:
+            selected=db.execute("SELECT count(*) FROM selected WHERE kind='memory' AND ref=?",
+                                (agent_notepad.ID,)).fetchone()[0]
+            try:
+                updated=agent_notepad.write(db,self.a.actor,dict(text=second),now=NOW+1)["updated"]
+            except ValueError:
+                updated=False
+            actual=db.execute("SELECT text FROM memories WHERE id=?",(agent_notepad.ID,)).fetchone()[0]
+        # Deliberate communication can still select an immutable ordinary note.
+        key=self.a.remember("Fictional Sapphire chosen share.")
+        normal=self.a.share("memory",key)
+        self.assertEqual(self.a.sync()[0]["state"],"shared")
+        self.assertEqual(self.b.retrieve(self.b.search("Sapphire")[0])["text"],"Fictional Sapphire chosen share.")
+        self.assertTrue(self.a.withdraw(normal))
+        self.assertFalse(self.b.search("ZirconPad"))
+        self.assertFalse(self.b.search("AmberPad"))
+        print("WORKING_PAD_SHARE_WITNESS",dict(refused=refused,updated=updated,selected=selected,actual=actual))
+        self.assertEqual((refused,updated,selected,actual),(True,True,0,second))
+
+    def test_working_pad_explicit_goal_pin_releases_on_completion(self):
+        from studio import agent_notepad
+        self.a.memory(enabled=True)
+        with self.a.store(write=True) as db:
+            self.assertTrue(agent_notepad.write(db,self.a.actor,dict(text="Zircon evidence is blue."),now=NOW)["updated"])
+        goal=self.a.goal("Find Zircon evidence",text="Zircon evidence is blue.",memories=[agent_notepad.ID])
+        with self.a.store(write=True) as db:
+            self.assertRaises(ValueError,agent_notepad.write,db,self.a.actor,dict(text="Amber scratch"),now=NOW+1)
+        self.assertEqual(self.a.run(goal=goal)["state"],"completed")
+        with self.a.store(write=True) as db:
+            self.assertTrue(agent_notepad.write(db,self.a.actor,dict(text="Amber scratch"),now=NOW+2)["updated"])
+            self.assertEqual(db.execute("SELECT text FROM memories WHERE id=?",(agent_notepad.ID,)).fetchone()[0],"Amber scratch")
+
     def test_lost_share_ack_reuses_one_receipt_and_preserves_withdrawal(self):
         operation = self.a.share("memory", self.a.remember("Worked example"))
         send = self.host.send

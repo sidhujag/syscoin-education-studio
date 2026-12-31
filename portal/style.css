@@ -560,6 +560,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #role-note{flex:1 1 110px}
 #role-conflict{padding:9px 0}
 #role-current{margin:5px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+#member-inspection>.row{flex-wrap:wrap}
 #inspection-refresh{padding:8px 12px;flex:none}
 #inspection-report .inspection-model{padding:8px 0}
 #inspection-report strong,#inspection-report small{display:block;overflow-wrap:anywhere}

@@ -5,8 +5,9 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 from tests.native_work_fixture import NativeMemoryFixture,actual_functions
+from tests import test_agent_decisions as decisions
 
-from studio import agent_inference, agent_local, agent_models
+from studio import agent_inference, agent_local, agent_models, source_ref
 from studio.agent import Agent
 
 
@@ -145,6 +146,109 @@ class InspectUnresolved(TestCase):
 
     def test_confirmed_failure_is_not_unknown(self):
         self.settled("", "failed")
+
+    def test_settled_decision_status_belongs_to_its_own_request(self):
+        failed, review = [self.a.goal(OBJECTIVE, text=TEXT) for _ in range(2)]
+        with patch.object(agent_models, "complete", side_effect=TimeoutError):
+            first, second = [self.a.run(goal=g, route=ROUTE, decide=True) for g in (failed, review)]
+        _, before = self.snapshot()
+        with self.a.store(write=True) as db:
+            agent_inference.reconcile(db, self.a.actor, first["request_id"], now=NOW,
+                                      evidence="missing-answer", spent_micros=0)
+        snap, mixed = self.snapshot()
+        self.assertEqual([r["request_id"] for r in snap["unreconciled"]], [second["request_id"]])
+        self.assertEqual(mixed[review], before[review])
+        self.assertEqual(mixed[failed]["state"], "held")
+        self.assertIn("--decide", mixed[failed]["reason"])
+        with self.a.store(write=True) as db:
+            agent_inference.reconcile(db, self.a.actor, second["request_id"], now=NOW,
+                                      evidence="text-only", spent_micros=0, text="Private recovered text.")
+        snap, settled = self.snapshot()
+        self.assertEqual(snap["unreconciled"], [])
+        self.assertEqual(settled[failed], mixed[failed])
+        self.assertEqual(settled[review]["state"], "held")
+        self.assertIn("no confirmed action", settled[review]["reason"])
+        self.assertNotIn("Private recovered text.", str(settled))
+        with patch.object(agent_models, "complete") as model:
+            self.assertEqual(self.cold().run(goal=failed, decide=True)["state"], "failed")
+            self.assertEqual(self.cold().run(goal=review, decide=True)["state"], "held")
+            model.assert_not_called()
+
+    def test_restored_decision_only_offers_available_recovery(self):
+        goal = self.a.goal(OBJECTIVE, text=TEXT)
+        with patch.object(agent_models, "complete", side_effect=TimeoutError) as send:
+            request = self.a.run(goal=goal, route=ROUTE, decide=True)["request_id"]
+            for settle_first in (False, True):
+                with self.subTest(settle_first=settle_first), TemporaryDirectory() as folder:
+                    def settle(worker):
+                        with worker.store(write=True) as db:
+                            agent_inference.reconcile(db, worker.actor, request, now=NOW,
+                                                      evidence="missing-answer", spent_micros=0)
+                    if settle_first:
+                        settle(self.a)
+                    root = Path(folder)
+                    self.a.export(root / "archive")
+                    restored = Agent.restore(root / "worker", root / "archive")
+                    with restored.store(write=True) as db:
+                        agent_inference.grant(db, restored.actor, route=ROUTE, payer="own", calls=5, private=True)
+                    restored.resume()
+                    if not settle_first:
+                        settle(restored)
+                    snapshot = restored.inspect()
+                    self.assertFalse(snapshot["unreconciled"])
+                    item, = snapshot["goals"]
+                    self.assertEqual(item["request_id"], request)
+                    self.assertEqual(item["state"], "held")
+                    self.assertNotIn("--decide", item["reason"])
+                    self.assertIn("locally", item["reason"])
+                    refused = restored.run(goal=goal, decide=True)
+                    self.assertEqual(refused["reason"], item["reason"])
+            self.assertEqual(send.call_count, 1)
+
+    def test_restored_failed_tool_decision_needs_a_new_goal(self):
+        goals = [self.a.goal(OBJECTIVE, text=TEXT, **options)
+                 for options in (dict(tool="auto"), dict(examples=decisions.CASES))]
+        with patch.object(agent_models, "complete", side_effect=TimeoutError) as send:
+            keys = [self.a.run(goal=g, route=ROUTE, decide=True)["request_id"] for g in goals]
+            root = Path(self.enterContext(TemporaryDirectory()))
+            self.a.export(root / "archive")
+            restored = Agent.restore(root / "worker", root / "archive")
+            with restored.store(write=True) as db:
+                for key in keys:
+                    agent_inference.reconcile(db, restored.actor, key, now=NOW,
+                                              evidence="missing-" + key, spent_micros=0)
+            restored.resume()
+            before = restored.inspect()["goals"]
+            for item, key in zip(before, keys):
+                self.assertEqual((item["state"], item["request_id"]), ("held", key))
+                self.assertIn("new goal", item["reason"])
+                self.assertNotIn("continue locally", item["reason"])
+                for options in ({}, dict(route="local:extractive"), dict(decide=True)):
+                    result = Agent(restored.path).run(goal=item["id"], **options)
+                    self.assertEqual((result["state"], result["request_id"], result["reason"]),
+                                     ("held", key, item["reason"]))
+            self.assertEqual(Agent(restored.path).inspect()["goals"], before)
+            self.assertEqual(send.call_count, len(goals))
+
+    @decisions.ENGINE
+    def test_settled_summary_needs_a_named_run_not_another_bill(self):
+        self.a.synthesize("reader", decisions.CASES, objective=OBJECTIVE)
+        goal = self.a.goal(OBJECTIVE, tool="reader", **source_ref.record(decisions.LOG))
+        self.assertEqual(self.a.run(goal=goal, steps=2)["state"], "ready")
+        with patch.object(agent_models, "complete", side_effect=TimeoutError):
+            pending = self.a.run(goal=goal, route=ROUTE)
+        self.assertEqual(pending["state"], "unknown")
+        with self.a.store(write=True) as db:
+            agent_inference.reconcile(db, self.a.actor, pending["request_id"], now=NOW,
+                                      evidence="summary", spent_micros=0, text="stdio")
+        snap, goals = self.snapshot()
+        self.assertEqual(snap["unreconciled"], [])
+        self.assertEqual(goals[goal]["state"], "held")
+        self.assertIn("Run this goal by ID", goals[goal]["reason"])
+        self.assertNotIn("--decide", goals[goal]["reason"])
+        with patch.object(agent_models, "complete") as model:
+            self.assertEqual(self.cold().run(goal=goal)["text"], "stdio")
+            model.assert_not_called()
 
     def test_delayed_retry_is_not_an_unknown_model_request(self):
         route = "llama:inspect-rolling-limit"

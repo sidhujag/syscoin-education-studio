@@ -253,35 +253,17 @@ class Attempt:
     shared: str = "not_required"
 
 
-def _failed(db, actor, goal, root, state):
-    # retry() checkpoints the failed request (possibly a continuation) before
-    # clearing the goal state. A later failure belongs only to its own root.
-    if db.execute("""SELECT 1 FROM checkpoints c JOIN agent_model_steps s
-            ON s.goal=c.goal AND s.usage_ref=json_extract(c.receipt,'$.usage_ref')
-            WHERE c.goal=? AND c.phase='failed' AND s.actor=? AND s.root=?""",
-            (goal, actor, root)).fetchone():
+def _failed(db, actor, goal, root, charges):
+    # The goal can still describe an earlier attempt. Require this chain's
+    # own failed model receipt, failed checkpoint or decision requesting help.
+    if any(c["state"] == "failed" for c in charges):
         return True
-    if state not in ("failed", "help"):
-        return False
-    latest = db.execute("""SELECT root FROM agent_model_steps WHERE actor=? AND goal=?
-        AND task!='tool' ORDER BY rowid DESC LIMIT 1""", (actor, goal)).fetchone()
-    return bool(latest and latest[0] == root)
-
-
-def _discarded(db, actor, goal, ref, reason):
-    # Older billing imports replaced known failure reasons. Recover only
-    # the checkpoint for this exact call, or its still-current goal status.
-    if reason == NO_ANSWER:
-        prior = db.execute("""SELECT json_extract(value,'$') FROM checkpoints
-            WHERE goal=? AND phase='failed' AND json_extract(receipt,'$.usage_ref')=?""",
-            (goal["id"], ref)).fetchone()
-        if prior:
-            reason = prior[0]
-        elif goal["state"] == "failed" and goal["reason"] in DISCARDED:
-            current = db.execute("""SELECT usage_ref FROM agent_model_steps WHERE actor=? AND goal=?
-                AND task!='tool' ORDER BY rowid DESC LIMIT 1""", (actor, goal["id"])).fetchone()
-            return bool(current and current[0] == ref)
-    return reason in DISCARDED
+    return bool(db.execute("""SELECT 1 FROM checkpoints c JOIN agent_model_steps s
+        ON s.goal=c.goal AND s.usage_ref=coalesce(json_extract(c.receipt,'$.usage_ref'),
+                                                json_extract(c.receipt,'$.tool_receipt.usage_ref'))
+        WHERE c.goal=? AND s.actor=? AND s.root=? AND (c.phase='failed' OR
+            c.phase='decision' AND json_extract(c.value,'$.state')='help')""",
+        (goal, actor, root)).fetchone())
 
 
 def _worker(db, actor, row, now):
@@ -290,7 +272,7 @@ def _worker(db, actor, row, now):
     from .agent_store import digest
     goal, root = row["goal"], row["usage_ref"]
     charges = list(db.execute("""SELECT p.cost_micros,coalesce(p.cost_micros,m.estimate,m.reserve),
-        m.elapsed_ms,m.usage_ref,m.reason
+        m.elapsed_ms,m.reason,m.state
         FROM agent_model_steps s JOIN org_cost_usage u ON u.usage_ref=s.usage_ref AND u.actor=s.actor
         LEFT JOIN org_cost_receipts p ON p.charge_ref=u.charge_ref
         LEFT JOIN agent_model_runs m ON m.usage_ref=s.usage_ref
@@ -311,7 +293,7 @@ def _worker(db, actor, row, now):
         # Composite deliveries remain unranked; an exact single terminal
         # standing decision is comparable to other individual decisions.
         return attempt
-    discarded = any(_discarded(db, actor, result, c["usage_ref"], c["reason"]) for c in charges)
+    discarded = any(c["reason"] in DISCARDED for c in charges)
     # A queued question leaves the goal waiting for another participant.
     # Match its exact decision so any earlier failed step still counts.
     question = row["task"] == "decision" and db.execute("""SELECT 1 FROM checkpoints
@@ -332,20 +314,21 @@ def _worker(db, actor, row, now):
     if discarded:
         attempt.personal = "inactive"
         return attempt
-    if question or not (attempt.delivered or row["state"] == "failed" or
-                        _failed(db, actor, goal, root, result["state"])):
+    if question or not (attempt.delivered or _failed(db, actor, goal, root, charges)):
         attempt.personal = "pending"
         return attempt
     attempt.personal = "inactive"
     if check["material"] != _material(db, result) or db.execute(
             "SELECT 1 FROM checkpoints WHERE goal=? AND phase='replan'", (goal,)).fetchone():
         return attempt
-    # Verify each tool receipt against the current local version.
+    # A failed execution stores its tool receipt inside the failed checkpoint.
     current_local = True
-    for tool, in db.execute("SELECT receipt FROM checkpoints WHERE goal=? AND phase='tool'", (goal,)):
+    for tool, in db.execute("""SELECT receipt FROM checkpoints WHERE goal=? AND
+            (phase='tool' OR phase='failed' AND json_type(receipt,'$.tool_receipt')='object')""", (goal,)):
         receipt = json.loads(tool)
+        ref = receipt.get("tool_receipt", receipt)["usage_ref"]
         try:
-            if agent_tools.comparison(db, actor, receipt["usage_ref"], now=now) != "current":
+            if agent_tools.comparison(db, actor, ref, now=now) != "current":
                 current_local = False
         except ValueError:
             return attempt

@@ -566,6 +566,9 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
         if prior and prior["state"] == "unknown":
             db.execute("UPDATE goals SET state='unknown',reason=? WHERE id=?", (prior["reason"], goal))
             return dict(hold(prior["reason"], "unknown"), receipt=agent_local.decision_usage(prior))
+        notice = agent_local.decision_origin_notice(db, row, prior)
+        if prior and notice:
+            return unavailable(notice)
         replan = not route and not prior
         choice = ai.choose(db, agent.actor, objective=objective, route=route, effort=effort,
                            context="private", task="answer" if row["phase"] == "answer" else "plan",
@@ -585,8 +588,8 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
                 # override of its current evidence or original allowance.
                 return handoff(effort=requested_effort,routing=True,local_preference=True)
             return handoff(route,effort,routing=True)
-        if not db.execute("SELECT 1 FROM originated WHERE goal=?", (goal,)).fetchone():
-            return unavailable("A restored goal can continue locally. Use a new goal for a new decision.")
+        if notice:
+            return unavailable(notice)
         if restricted:
             return unavailable(f"For minimal context or selected memories use run --goal {goal} without --decide.")
         try:

@@ -525,11 +525,23 @@ class SignedRecords(TestCase):
                                                   grant=self.grant_b, operation="queued")
         left = agent_arrival.call(self.w.reopen(1), "leave", {}, self.w.transport)
         self.assertEqual(left["state"], "left")
-        cold = Client(self.w.reopen(1), self.w.transport)
+        # The reopened worker knows it left. It may check receipts for old
+        # actions but must refuse fresh work before reaching the transport.
+        requests = []
+        def transport(packet):
+            data = packet["data"]
+            requests.append((packet["action"], data["action"], data.get("operation")))
+            return self.w.transport(packet)
+
+        cold = Client(self.w.reopen(1), transport)
         delivered = cold.resume("seen")
         self.assertIsNone(cold.reconcile("queued"))
-        self.reject(cold.resume, "queued")
-        self.reject(cold.sync)
+        with self.assertRaisesRegex(ValueError, "current Studio placement"):
+            cold.resume("queued")
+        with self.assertRaisesRegex(ValueError, "current Studio placement"):
+            cold.sync()
+        self.assertEqual(requests, [("board", "receipt", operation)
+                                    for operation in ("seen", "queued", "queued")])
         self.assertTrue(cold.agent.recall("rosemary"))
         items = records(self.a.sync())
         self.assertEqual(set(items), {root, delivered["id"]})

@@ -369,7 +369,7 @@ def _read(db, now, applicant, scope, data):
             # Every valid invitation belongs to an existing chat group. For a
             # small complete group set, seek live room invitations instead of
             # scanning the recipient's expired and settled event history.
-            # Large or older stores retain the original event-ordered stream.
+            # Larger sets use the event-ordered stream.
             rooms=[r[0] for r in db.execute("SELECT id FROM org_chat_groups LIMIT %s",(page_size+1,))]
             if len(rooms)<=page_size:
                 if not rooms:

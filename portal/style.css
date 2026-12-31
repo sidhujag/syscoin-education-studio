@@ -502,6 +502,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #chat-inbox h2{margin:0}
 @media(any-pointer:coarse){#inbox-close,#inbox-notify{min-width:44px;min-height:44px}}
 #inbox-items{margin:18px 0;max-height:max(44dvh,1lh + 16px);overflow:auto}
+#inbox-items .lineitem{text-align:start}
 /* Keep the focused full-width row visible inside its clipped scrollport. */
 #inbox-items .lineitem:focus-visible{outline-offset:-2px}
 #inbox-hint{flex:1 1 200px}

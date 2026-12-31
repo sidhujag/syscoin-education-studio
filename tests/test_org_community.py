@@ -606,13 +606,13 @@ class Community(TestCase):
         actors={"allowed":self.b,"second":self.c,"owner":self.a,"old":self.a}
         def validate(token,fresh=False):
             return actors.get(token) if not fresh or token!="old" else None
-        def confirm_owner_commit(token,expected,pg):
+        def confirm_owner_commit(token,expected,pg,*,fresh=True):
             from psycopg.pq import TransactionStatus
             # Only the external Google identity is synthetic. The final
             # owner confirmation must occur inside the current native writer.
             self.assertIs(service.pool.local.connection,pg)
             self.assertEqual(pg.info.transaction_status,TransactionStatus.INTRANS)
-            return validate(token,fresh=True)==expected==self.a
+            return validate(token,fresh=fresh)==expected==self.a
         service.identity=SimpleNamespace(validate=validate,confirm_owner_commit=confirm_owner_commit)
         app=cloud.routes(service)
         before=self.empty_state()

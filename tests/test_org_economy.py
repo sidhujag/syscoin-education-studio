@@ -18,7 +18,7 @@ class CurrentOwnerReceiptBoundary(TestCase):
             with self.assertRaisesRegex(ValueError,"Choose one owner decision"):
                 cloud_learning.decide(db,NOW,request)
             with self.assertRaisesRegex(ValueError,"Unknown owner action"):
-                organization._modify(db,store.settings(db),request,NOW)
+                organization._modify(db,request,NOW)
             self.assertEqual(db.execute("SELECT count(*) FROM org_receipts").fetchone()[0],before)
             self.assertFalse(db.existing_tables("org_economy","org_economy_history","org_contributions",
                                                 "org_priority_debits","org_priority_grants"))

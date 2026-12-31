@@ -361,7 +361,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
   function draw(expander,firstNewRow){
     if(!visible())return;
     const people=roster(),order=new Set([...(page?.recent||[]),...people.keys()]);
-    const term=searchText(),problem=searchProblem(term),matches=memberMatcher(term,{unicodeWhitespace:true});
+    const term=searchText(),problem=searchProblem(term),matches=memberMatcher(term);
     const contacts=problem?[]:Array.from(order,id=>people.get(id)).filter(p=>p&&matches(p));
     announceSearch(contacts.length);
     const list=contacts.slice(0,limit);

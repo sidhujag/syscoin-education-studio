@@ -2,7 +2,8 @@
 const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict");
 const {test}=require("node:test");
 const ui=fs.readFileSync(path.join(__dirname,"../portal/ui.js"),"utf8");
-const source=ui.match(/^export const departmentName=.*$/m)[0].replace("export ","")+"\n"+
+const source=ui.match(/export function trimUnicodeWhitespace\([\s\S]*?\n\}/)[0].replace("export ","")+"\n"+
+  ui.match(/^export const departmentName=.*$/m)[0].replace("export ","")+"\n"+
   ui.match(/^export const memberSearchText=.*$/m)[0].replace("export ","")+"\n"+
   ui.slice(ui.indexOf("// Prepare one query per list traversal"),ui.indexOf("// Keep the first eight display matches")).replaceAll("export function","function");
 const {match,prepare}=Function(source+"\nreturn {match:matchesMember,prepare:memberMatcher};")();

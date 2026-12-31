@@ -21,7 +21,13 @@ for(const [width,height,scale,dir] of layouts)test("Detached member paging "+[wi
   const {selected,list}=memberLookup(input,()=>roster);input.closest("fieldset").append(selected,list);
   window.measurePlacement=elementPlacement;window.fixtureSubmitted=0;document.querySelector("form").onsubmit=e=>{e.preventDefault();window.fixtureSubmitted++;};
  },{ui,people});
- const input=p.locator("#query");await input.focus();await input.fill("Fictional");
+ const input=p.locator("#query");await input.focus();
+ await input.fill("\ufeffFictional");
+ assert.equal(await p.getByRole("option").count(),0);
+ await input.fill("Fictional\u0085Alexandra");
+ assert.deepEqual(await p.getByRole("option").evaluateAll(rows=>rows.map(row=>row.dataset.member)),[people[0].id]);
+ assert.equal(await input.evaluate(el=>el.validity.valid),false);
+ await input.fill("Fictional");
  const popup=p.getByRole("listbox");await popup.waitFor();
  await p.evaluate(scale=>{
   const root=document.querySelector(".learn"),nodes=[root,...root.querySelectorAll("*")].filter(e=>e instanceof HTMLElement);

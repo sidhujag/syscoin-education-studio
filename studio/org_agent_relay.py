@@ -49,7 +49,7 @@ def _member(db, actor):
 
 def _contact(db, actor, peer):
     from . import org_brain, org_store
-    return peer in org_brain._contacts(db, org_store.member(db, actor))
+    return peer in org_brain._contacts(db, org_store.member(db, actor), activity=False)
 
 
 def _stamp(actor, identity, revision):

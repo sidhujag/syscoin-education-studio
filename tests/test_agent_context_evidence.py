@@ -30,20 +30,22 @@ class ContextEvidence(TestCase):
         note=self.agent.remember("Review after lunch.")
         with self.agent.store(write=True) as db:
             self.assertIsNotNone(agent_messages._scope(db))
-            # The current observation reader inspects the signed reply schema.
-            # Exercise it through actual recorded offline message material.
             agent_messages._reply_receipt(db,agent_messages._scope(db),11)
             origins=dict(local_records={self.sent:agent_recall.record_pin(db,self.sent)},
                          notes={note:agent_store.digest(agent_memory._seed(db,note))})
-            self.assertTrue(agent_memory._valid(agent_recall._recall_read(db),origins))
+            memo=agent_recall._recall_read(db)
+            self.assertTrue(agent_memory._valid(memo,origins))
             db.execute("INSERT INTO selected VALUES('op','memory',?,'d','w',1,'withdrawing','',1)",(note,))
             trace=[]
             db.set_trace_callback(trace.append)
             try:
-                self.assertFalse(agent_memory._valid(agent_recall._recall_read(db),origins))
+                # An uncached statement invalidates even this same read memo.
+                memo.execute("PRAGMA schema_version").fetchone()
+                self.assertFalse(agent_memory._valid(memo,origins))
             finally:
                 db.set_trace_callback(None)
-            self.assertTrue(any("PRAGMA table_info(arrival_observation_receipts)" in sql for sql in trace))
+            self.assertTrue(any("PRAGMA schema_version" in sql for sql in trace))
+            self.assertFalse(any("PRAGMA table_info(arrival_observation_receipts)" in sql for sql in trace))
 
     def test_read_memo_keeps_distinct_sqlite_parameter_types(self):
         with self.agent.store() as db:

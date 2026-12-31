@@ -3585,6 +3585,14 @@ function drawMemberDescription(person){
   const wasVisible=same&&focused&&prior.dataset.from===person.id&&prior.matches(":focus-visible")&&elementPlacement(prior)?.full;
   const prefix=rosterRole(person)+(manager?" · Reports to ":"");
   const suffix=" · "+(activityLabel(person)||lastActivity(person));
+  // Do not let a native range silently shrink onto a different caption
+  // when its selected prose changes. Unchanged sibling text stays selected.
+  const selection=document.getSelection(),range=same&&selection?.rangeCount===1&&!selection.isCollapsed&&
+    box.contains(selection.anchorNode)&&box.contains(selection.focusNode)?selection.getRangeAt(0):null;
+  if(range&&(profileActivity.textContent!==suffix&&range.intersectsNode(profileActivity)||
+     prior&&manager&&range.intersectsNode(prior)&&prior.textContent!==memberDisplayName(rosterContact(manager))||
+     box.firstChild instanceof Text&&box.firstChild.data!==prefix&&range.intersectsNode(box.firstChild)))
+    selection.removeAllRanges();
   if(profileActivity.textContent!==suffix)profileActivity.textContent=suffix;
   if(manager&&prior?.dataset.manager===manager.id&&prior.dataset.from===person.id){
     setMemberName(prior,rosterContact(manager));

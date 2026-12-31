@@ -106,7 +106,7 @@ def reply(db,actor,report):
         LEFT JOIN org_meet_chat c ON c.message=a.message AND (q.reply_to IS NULL OR EXISTS(
             SELECT 1 FROM org_meet_chat src JOIN org_events e ON e.id=src.message
             WHERE src.message=q.reply_to AND src.call=c.call AND src.reference=c.reference
-            """+org_chat.replay_filter(db)+"""))
+            """+org_chat.replay_filter()+"""))
         LEFT JOIN org_calls v ON v.id=c.call
         WHERE e.id=%s AND e.member_id=%s AND e.body!=''
         GROUP BY e.id HAVING count(*)=count(c.call) AND count(DISTINCT c.call)=1
@@ -143,7 +143,7 @@ def _exposure_current(db, call, reference, ids):
     visible={r[0] for r in db.execute("""SELECT c.message FROM org_meet_chat c
         JOIN org_events e ON e.id=c.message
         WHERE c.call=%s AND c.reference=%s AND c.message IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))"""
-        +org_chat.replay_filter(db),(call,reference,store.compact(sorted(ids))))}
+        +org_chat.replay_filter(),(call,reference,store.compact(sorted(ids))))}
     return visible==set(ids) and not _private_media(db,*ids)
 
 
@@ -248,7 +248,7 @@ def claim(db,now,invite,bot,deployment,revision,*,config=None):
 def current(db,invite,message,now):
     """Read the DM only after the committed claim and a fresh attendance check."""
     from . import org_chat_sources
-    row=db.execute("""SELECT c.call,c.reference,e.member_id,e.body,(TRUE """+org_chat.replay_filter(db)+""") AS visible
+    row=db.execute("""SELECT c.call,c.reference,e.member_id,e.body,(TRUE """+org_chat.replay_filter()+""") AS visible
         FROM org_meet_chat c
         JOIN org_calls v ON v.id=c.call JOIN org_events e ON e.id=c.message
         JOIN org_chat_log l ON l.event_id=e.id AND l.thread=%s
@@ -270,7 +270,7 @@ def current(db,invite,message,now):
                 and db.execute("""SELECT 1 FROM org_arrival_references r WHERE r.report=%s
                     AND NOT EXISTS (SELECT 1 FROM org_meet_chat src JOIN org_events e ON e.id=src.message
                         WHERE src.message=r.message AND src.call=%s AND src.reference=%s
-                        """+org_chat.replay_filter(db)+""") LIMIT 1""",
+                        """+org_chat.replay_filter()+""") LIMIT 1""",
                     (message,row["call"],row["reference"])).fetchone()):
             return
         if not fresh(call,now):

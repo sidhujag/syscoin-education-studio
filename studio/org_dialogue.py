@@ -33,7 +33,7 @@ def _eligible(db, actor, now, ids=None, *, direct=False, pending=False):
     reader = db.execute("SELECT 1 FROM org_reading WHERE member_id=%s",(actor,)).fetchone() is not None
     # A new join starts a new visibility interval. An author's own posts are
     # known immediately, even while other incoming mail waits for a turn.
-    restrictions = org_chat.replay_filter(db)
+    restrictions = org_chat.replay_filter()
     # Drive each cursor by its existing descending index. Sorting all visible
     # events together would visit the entire history before yielding one row.
     def stream(source,scope,order="e.id",*,group=None,revision=None,**params):

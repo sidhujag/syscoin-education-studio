@@ -87,7 +87,7 @@ def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
         if msg["reply_to"]:
             original = db.execute(f"""SELECT id,title,body FROM org_events e WHERE id=%s AND
                     (member_id=%s OR (%s AND member_id='owner' AND peer_id=%s AND kind='message'))
-                    {org_chat.replay_filter(db)}""",
+                    {org_chat.replay_filter()}""",
                     (msg["reply_to"],actor,msg["sender"]=="owner" and msg["kind"]=="message",actor)).fetchone()
             if original:
                 msg["answers"] = dict(original)
@@ -170,7 +170,7 @@ def recent(db, actor, *, standup=False):
     kinds = "kind IN ('progress','blocked','reading','waiting','owner')" if standup else "kind!='standup'"
     return [dict(r) for r in db.execute(f"""SELECT {fields} FROM org_events e
             LEFT JOIN org_chat_log c ON c.event_id=e.id
-            WHERE e.member_id=%s AND {kinds} {org_chat.replay_filter(db)}
+            WHERE e.member_id=%s AND {kinds} {org_chat.replay_filter()}
             AND (c.thread IS NULL OR c.thread NOT LIKE 'trash:%%')
             ORDER BY e.id DESC LIMIT %s""",
             (actor,6 if standup else 5))]

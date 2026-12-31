@@ -1,5 +1,5 @@
 """Owner display of immutable text edits. Raw events and paging stay in chat order."""
-from . import org_chat_sources, org_task_threads
+from . import org_task_threads
 
 
 # Bound expansion across one page. An incomplete chain must never supply a
@@ -90,7 +90,7 @@ def annotate(db, now, thread, items, discussion):
     roots = {r["discussion"]["root"]:r["discussion"] for r in items if "discussion" in r}
     if not roots and not seeds:
         return
-    if not org_chat_sources.installed(db) or not seeds and not db.execute(
+    if not seeds and not db.execute(
             "SELECT 1 FROM org_chat_corrections LIMIT 1").fetchone():
         return
     replies = _discussion_edits(db,discussion,roots)

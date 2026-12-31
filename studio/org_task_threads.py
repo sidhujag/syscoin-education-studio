@@ -139,7 +139,7 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False, c
     safe = org_peer_dialogue.reference_safe if history else org_peer_dialogue._safe
     extra = ""
     if not owner:
-        extra += " AND e.work_id IS NULL"+chat.replay_filter(db)
+        extra += " AND e.work_id IS NULL"+chat.replay_filter()
     if wire:
         from . import org_agent_history
         extra += org_agent_history.source_filter(db)

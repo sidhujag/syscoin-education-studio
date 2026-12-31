@@ -2,13 +2,9 @@
 from . import org_store as store
 
 
-def installed(db):
-    return db.table_exists("org_chat_corrections")
-
-
 def install(db):
     """Install immutable same-conversation authored amendment links."""
-    db.execute("""CREATE TABLE IF NOT EXISTS org_chat_corrections(
+    db.execute("""CREATE TABLE org_chat_corrections(
         event BIGINT PRIMARY KEY REFERENCES org_events(id),
         target BIGINT NOT NULL UNIQUE REFERENCES org_events(id))""")
 
@@ -28,8 +24,7 @@ def add(db, now, actor, event, target):
           AND v.id NOT IN (SELECT id FROM org_simulated_events)""",(event,target,actor)).fetchone()
     if not row or not org_task_threads._messages(db,now,actor,[target],history=True,wire=actor!="owner"):
         raise store.Conflict("Choose your own available message in this conversation.")
-    if (db.table_exists("org_app_cards")
-            and db.execute("SELECT 1 FROM org_app_cards WHERE event=%s",(target,)).fetchone()):
+    if db.execute("SELECT 1 FROM org_app_cards WHERE event=%s",(target,)).fetchone():
         raise store.Conflict("Use the card action to update a structured record.")
     thread=row[0]
     if thread.startswith("group:"):
@@ -38,8 +33,7 @@ def add(db, now, actor, event, target):
         room=int(thread[6:])
         after=db.execute("SELECT coalesce(max(joined_after),0) FROM org_chat_members WHERE group_id=%s",(room,)).fetchone()[0]
         if org_agent_chat.native(db,room):
-            if db.table_exists("org_people_channels"):
-                after=max(after,db.execute("SELECT coalesce(max(joined_after),0) FROM org_people_channels WHERE group_id=%s",(room,)).fetchone()[0])
+            after=max(after,db.execute("SELECT coalesce(max(joined_after),0) FROM org_people_channels WHERE group_id=%s",(room,)).fetchone()[0])
         if not org_replies.visible_parent(db,now,room,target,after):
             raise store.Conflict("Choose a message visible to the whole current audience.")
     if db.execute("SELECT 1 FROM org_chat_corrections WHERE target=%s",(target,)).fetchone():
@@ -49,8 +43,6 @@ def add(db, now, actor, event, target):
 
 def pending_revision(db, thread, after, question, visit):
     """Newest edit rooted in the conversation available through this question."""
-    if not installed(db):
-        return
     # An edit may itself be edited. Each immutable link points to an earlier
     # event by the same author in the same thread, with at most one successor.
     audience = ""
@@ -69,12 +61,12 @@ def pending_revision(db, thread, after, question, visit):
 
 
 def amendment(db, event):
-    return installed(db) and db.execute(
+    return db.execute(
         "SELECT target FROM org_chat_corrections WHERE event=%s",(event,)).fetchone()
 
 
 def replaced(db, ids):
-    if not ids or not installed(db):
+    if not ids:
         return set()
     return {r[0] for r in db.execute("""SELECT target FROM org_chat_corrections
         WHERE target IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",(store.compact(list(ids)),))}
@@ -84,7 +76,7 @@ def annotate(db, now, actor, items, *, task=False, committed=False, retain_autho
              applicant=None):
     """Link visible corrections to readable messages or this placement's own acknowledged IDs."""
     from . import org_task_threads
-    if not items or not installed(db):
+    if not items:
         return
     ids={i["id"]:i for i in items}
     rows=list(db.execute("""SELECT event,target FROM org_chat_corrections WHERE
@@ -103,7 +95,7 @@ def annotate(db, now, actor, items, *, task=False, committed=False, retain_autho
     if applicant is not None and applicant["member"]==actor:
         hidden=[target for event,target in rows if event in ids and event in visible
                 and target not in visible and target>applicant["placed_after"]]
-        if hidden and db.table_exists("org_arrival_mail"):
+        if hidden:
             answered={row[0] for row in db.execute("""SELECT q.id FROM unnest(%s::bigint[]) q(id)
                 JOIN org_arrival_mail m ON m.applicant=%s AND m.operation='reply:'||q.id::text
                 JOIN org_events r ON r.id=m.event AND r.member_id=%s AND r.reply_to=q.id AND r.id>q.id""",

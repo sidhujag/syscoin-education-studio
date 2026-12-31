@@ -125,7 +125,7 @@ class Context(TestCase):
             self.assertEqual({r[0] for r in db.execute("SELECT event FROM org_private_exchanges")},
                              {sent["event"], source["event"]})
             self.assertFalse(db.table_exists("org_turns"))
-            self.assertFalse(db.execute("SELECT 1 FROM org_events e WHERE e.id IN (%s,%s)"+org_chat.replay_filter(db),
+            self.assertFalse(db.execute("SELECT 1 FROM org_events e WHERE e.id IN (%s,%s)"+org_chat.replay_filter(),
                                         (sent["event"], source["event"])).fetchone())
 
     def test_owner_wording_is_bound_to_the_current_dm_and_never_opens_a_source(self):

@@ -408,12 +408,12 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     // If a member, channel or page action is gone, do not silently leave
     // keyboard focus on the body or move it to a different conversation.
     // The section's own disclosure is a safe return point, but a reader
-    // who moved a conversation row out of view has not requested a reveal.
+    // who moved a row or action out of view has not requested a reveal.
     if(section&&(!active.isConnected||!active.getClientRects().length||document.activeElement!==active)){
       const target=restored||[...sections].find(b=>b.getAttribute("aria-controls")===section.id);
       if(target&&document.activeElement!==target){
         target.focus({preventScroll:true});
-        if(!focus||focusVisible)target.scrollIntoView({block:"nearest"});
+        if(focusVisible)target.scrollIntoView({block:"nearest"});
       }
     }else if(focusVisible&&!elementPlacement(active)?.full){
       // Moving other rows can keep the focused node connected yet clip it.

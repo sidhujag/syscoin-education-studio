@@ -2382,10 +2382,10 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 @container chat (max-width:500px){
  /* Reserve the actual wrapped action and its focus outline when controls
     use a larger font than their surrounding Profile. */
- #detail[data-side=profile] #chat-side:has(details button:focus-visible),
+ #detail[data-side=profile] #chat-side:has(:is(details,.portrait-profile) button:focus-visible),
  #detail[data-side=profile] #chat-side:has(#copy-calendar-tag:focus-visible){
   min-height:min(100%,max(58px,3.5em,calc(var(--profile-control,100%) + 8px)))}
- #detail[data-side=profile] #person-more details button{
+ #detail[data-side=profile] #person-more :is(details,.portrait-profile) button{
   min-height:44px;line-height:1.25;padding-block:5px;scroll-margin-block:4px;outline-offset:1px}
 }
 @container chat (max-height:320px) and (max-width:500px){
@@ -2731,10 +2731,10 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   container:short-side / size;display:grid;grid-template:auto minmax(0,1fr) / minmax(0,1fr)
  }
  @media(width < 860px){
-  /* A landscape phone has no pane grip. Give a wrapped disclosure action
+  /* A landscape phone has no pane grip. Give a wrapped Profile action
      that space and keep Close beside the reader in the shortest panels. */
   #detail[data-side=profile] #person-more:has(>details[open]){padding-inline:4px 14px}
-  #detail[data-side=profile] #person-more details button{
+  #detail[data-side=profile] #person-more :is(details,.portrait-profile) button{
    min-height:45px;line-height:1.25;padding:5px;scroll-margin-block:4px;outline-offset:1px}
   @container chat (height < 240px){
    #detail:not(.view-only)[data-side=profile] #chat-side:has(#profile-work:not([hidden])):has(#person-more>details[open]){

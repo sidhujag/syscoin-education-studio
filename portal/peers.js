@@ -46,7 +46,12 @@ function record(item,library,authorContact){
       fact("Other operator groups",item.checks+" checked · "+item.uses+" used");
     fact("Assessment",item.reason);
     if(library&&item.state==="active"&&item.audience==="studio"&&methods[item.format]){
-      entry.append(button("View evidence",()=>library((item.format==="recipe"?"method":item.format)+":"+item.id),"quiet"));
+      const reference=(item.format==="recipe"?"method":item.format)+":"+item.id;
+      const action=button("View evidence",()=>library(reference),"quiet");
+      // Keep the compact visible action but identify its exact record when
+      // several expanded contributions expose the same button to AT.
+      action.ariaLabel="View evidence · "+kind+" #"+item.id;
+      entry.append(action);
     }
   }
   if(evidence)fact("Reported cost",dollars(item.cost_micros));
@@ -290,7 +295,7 @@ export function peerPanel({api,owner,library,contact}){
     const origin=document.activeElement;
     const source=origin===reload?"refresh":origin===older?"older":origin===newer?"newer":
       origin&&origin===attentionControl()?"attention":null;
-    let settled=false,readingPosition;
+    let settled=false,failed=false,readingPosition;
     // A terminal result may reset this very snapshot. Only an already
     // sampled current response may return its owned keyboard launcher.
     const owned=()=>{
@@ -301,7 +306,7 @@ export function peerPanel({api,owner,library,contact}){
     const reader=source?ownedReader(origin,{current:owned}):null;
     const rememberPosition=()=>{reader?.beforeApply();readingPosition=scrollY;settled=true;};
     function restoreFocus(){
-      const control=source==="refresh"?reload:source==="older"?older:source==="newer"?newer:attentionControl();
+      const control=failed?reload:source==="refresh"?reload:source==="older"?older:source==="newer"?newer:attentionControl();
       const target=control&&!control.disabled&&control.getClientRects().length?control:reload;
       // This board replaces the snapshot rather than keeping an article
       // anchor. Retain the reader's chosen offset only on a non-reveal handoff.
@@ -353,7 +358,17 @@ export function peerPanel({api,owner,library,contact}){
       older.hidden=!next;newer.hidden=!pages.length;
     }catch{
       if(!current())return;
-      rememberPosition();reset();status.textContent="Couldn’t load peer work. Refresh to try again.";
+      rememberPosition();reset();failed=true;
+      // The failed result retires its rows, not the requested filter.
+      // Refresh explicitly retries the first page of that same selection.
+      attentionOnly=flagged;
+      status.textContent=flagged?"Couldn’t load peer work needing attention. Refresh to try again.":
+        "Couldn’t load peer work. Refresh to try again.";
+      if(flagged){
+        const toggle=button("Show all records",()=>read([],false),"quiet");
+        toggle.dataset.peerAttention="true";
+        totals.append(toggle);
+      }
     }finally{
       if(current())reload.disabled=older.disabled=newer.disabled=false;
       restoreFocus();

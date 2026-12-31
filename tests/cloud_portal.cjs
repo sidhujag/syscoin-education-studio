@@ -9868,6 +9868,41 @@ async function ordinaryPeerFixture(t,width){
  handlers.peers=fresh;await open("/#activity");await p.click("#peers > summary");await p.getByText("Try a smaller sample",{exact:true}).waitFor();
  return {...page,data,earlier,fresh,panel:p.locator("#peers"),refresh:p.locator("#peer-refresh")};
 }
+for(const width of [320,1180])test("Peer work · Refresh retries the failed attention filter without silently switching at "+width,async t=>{
+  const {p,handlers,fresh,panel,refresh,posts,reads}=await ordinaryPeerFixture(t,width);
+  const query=[];let fail=true;
+  handlers.peers=(...args)=>{
+    const resource=args[3]?.get("resource")||"all";
+    query.push(resource);
+    return fail&&resource==="attention"?{status:503,error:"Fixture private failure"}:fresh(...args);
+  };
+  const status=p.locator("#peer-status"),flag=panel.getByRole("button",{name:"1 needs attention",exact:true});
+  const before=reads.filter(op=>op==="peers").length;
+  await flag.focus();await p.keyboard.press("Enter");await status.filter({hasText:"Couldn’t load peer work"}).waitFor();
+  const error=await status.innerText();
+  const choice=await panel.getByRole("button",{name:"Show all records",exact:true}).count();
+  assert.equal(await p.textContent("#peer-records"),"");
+  assert.ok(await refresh.evaluate(el=>el===document.activeElement&&!el.disabled));
+  fail=false;await p.keyboard.press("Enter");
+  await status.filter({hasText:"As of"}).waitFor();await p.waitForSelector("#peer-refresh:enabled");
+  // A retry must not reopen an unfiltered page, even though the old
+  // filtered list never arrived successfully.
+  assert.deepEqual(query,["attention","attention"]);
+  assert.match(error,/peer work needing attention/);assert.equal(choice,1);
+  await panel.getByText("Flagged ordinary note",{exact:true}).waitFor();
+  assert.equal(await panel.getByText("Try a smaller sample",{exact:true}).count(),0);
+  assert.ok(await refresh.evaluate(el=>el===document.activeElement));
+  fail=true;await p.keyboard.press("Enter");
+  await status.filter({hasText:"Couldn’t load peer work needing attention"}).waitFor();
+  const escape=panel.getByRole("button",{name:"Show all records",exact:true});await escape.focus();await p.keyboard.press("Enter");
+  await panel.getByText("Try a smaller sample",{exact:true}).waitFor();
+  await p.waitForSelector("#peer-refresh:enabled");
+  assert.deepEqual(query,["attention","attention","attention","all"]);
+  assert.equal(await panel.getByText("Flagged ordinary note",{exact:true}).count(),0);
+  assert.equal(reads.filter(op=>op==="peers").length,before+4);
+  assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const mode of ["success","failure","empty"])test("Peer work keyboard · read-only Refresh retains visible keyboard context after "+mode+" at "+width,async t=>{
  const {p,refresh,handlers,data,panel,posts,reads}=await ordinaryPeerFixture(t,width),pending=Promise.withResolvers(),started=Promise.withResolvers();const n=reads.filter(op=>op==="peers").length;
  handlers.peers=()=>{started.resolve();return pending.promise;};await refresh.focus();await p.keyboard.press("Enter");await started.promise;assert.ok(await refresh.isDisabled());
@@ -16225,6 +16260,79 @@ async function independentCPU(t,{width=390,fresh=300,existing=false,wheel=false}
   };
   return Object.assign(f,{box,pick,actor,server,grant,job,compute,inspection});
 }
+
+for(const width of [320,1180])test("Independent CPU · show exact observed grant pressure without inferring job status "+width,async t=>{
+  const {p,box,compute,grant,server,posts,reads,actor}=await independentCPU(t,{width,existing:true});
+  const siblingActor={actor:"external-two",name:"Kai",scope:"d".repeat(64)};
+  compute.actors.push(siblingActor);
+  // Owner results are newest-first. The historical same-host grant was
+  // revoked before the observed pressure; it cannot inherit a current alert.
+  const sibling={...grant,...siblingActor,id:25,used:0,completed:0,state:"revoked",
+    revoked:now-40,reason:"Revoked by owner."};
+  compute.grants=[sibling,grant];
+  function sample(load100,ram_available_mib,issue){
+    Object.assign(server,{load100,ram_available_mib,issue,available:!issue});
+    for(const row of compute.grants)Object.assign(row,{load100,cores:server.cores,ram_available_mib,available:server.available});
+  }
+  const low="Low available memory, Sustained CPU load";
+  sample(500,500,low);
+  grant.alert={issue:low,since:now-30,checked:now};
+  const before=reads.filter(r=>r==="assembly").length;
+  const refresh=async()=>{await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");};
+  const pressure=box.getByText(/CPU pressure ·/);
+  const headings=()=>box.locator("strong").evaluateAll(rows=>rows.map(el=>el.textContent).filter(s=>/^#(?:24|25|26) · /.test(s)));
+  const exactAlert=async(row)=>{
+    assert.equal(await pressure.count(),1);
+    const times=await p.evaluate(({since,checked})=>[since,checked].map(t=>new Date(t*1000).toLocaleString()),row.alert);
+    assert.equal(await pressure.innerText(),"CPU pressure · "+row.alert.issue+" · Observed since "+times[0]+" · Checked "+times[1]);
+    assert.equal(await pressure.evaluate(el=>el.previousElementSibling?.previousElementSibling?.querySelector("strong")?.textContent),
+      "#"+row.id+" · "+row.name+" · "+row.state);
+    assert.equal(await box.getByText(/Check build totals · completed/).count(),1);
+    assert.equal(await box.evaluate(el=>el.scrollWidth-el.clientWidth),0);
+    assert.deepEqual(posts,[]);
+  };
+  await refresh();
+  assert.deepEqual(await headings(),["#25 · Kai · revoked","#24 · Ren · active"]);
+  await exactAlert(grant);
+  assert.equal(reads.filter(r=>r==="assembly").length,before+1);
+  const original=await pressure.elementHandle();
+  await refresh();await exactAlert(grant);
+  assert.ok(await original.evaluate(el=>el.isConnected));
+  // Take an actual healthy sample before representing a new owner-issued
+  // grant. The backend cannot issue a permission during unavailable pressure.
+  await p.clock.fastForward(1000);
+  const recoveredAt=await p.evaluate(()=>Math.floor(Date.now()/1000));
+  delete grant.alert;grant.state="revoked";grant.revoked=recoveredAt;grant.reason="Revoked by owner.";
+  sample(125,2048,"");actor.scope="e".repeat(64);
+  const newer={...sibling,...siblingActor,id:26,state:"active",revoked:0,reason:"",expires:recoveredAt+600};
+  siblingActor.scope="f".repeat(64);
+  compute.grants=[newer,sibling,grant];sample(125,2048,"");
+  await refresh();
+  assert.equal(await pressure.count(),0);
+  assert.ok(await original.evaluate(el=>!el.isConnected));
+  assert.deepEqual(await headings(),["#26 · Kai · active","#25 · Kai · revoked","#24 · Ren · revoked"]);
+  assert.equal(await box.getByText(/Check build totals · completed/).count(),1);
+  // A separate CPU episode starts after the new grant and remains observed
+  // for the actual minimum duration. Neither old same-host grant is current.
+  await p.clock.fastForward(1000);
+  const since=await p.evaluate(()=>Math.floor(Date.now()/1000));
+  assert.ok(since>recoveredAt);
+  sample(500,2048,"Sustained CPU load");
+  await p.clock.fastForward(26000);
+  const checked=await p.evaluate(()=>Math.floor(Date.now()/1000));
+  assert.ok(checked-since>=25&&checked<newer.expires);
+  newer.alert={issue:"Sustained CPU load",since,checked};
+  await refresh();await exactAlert(newer);
+  assert.deepEqual(await headings(),["#26 · Kai · active","#25 · Kai · revoked","#24 · Ren · revoked"]);
+  await p.clock.fastForward(1000);
+  delete newer.alert;sample(125,2048,"");
+  await refresh();
+  assert.equal(await pressure.count(),0);
+  assert.equal(await box.getByText(/Check build totals · completed/).count(),1);
+  assert.equal(reads.filter(r=>r==="assembly").length,before+5);
+  assert.equal(await box.evaluate(el=>el.scrollWidth-el.clientWidth),0);
+  assert.deepEqual(posts,[]);
+});
 
 for(const width of [320,1180])test("Independent CPU · bounded grant and immediate revoke "+width,async t=>{
   const f=await independentCPU(t,{width}),{p,box,pick,posts,compute,actor,grant,team}=f;
@@ -34918,7 +35026,7 @@ for(const [width,height] of [[320,240],[568,300],[1180,340]])test("Peer author c
  const cdp=await p.context().newCDPSession(p);await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
  await contact.evaluate(el=>el.style.setProperty("font-size","28px","important"));
  assert.equal(await contact.innerText(),"Message "+item.name+" · "+item.actor);
- await card.getByRole("button",{name:"View evidence",exact:true}).focus();await p.keyboard.press("Tab");
+ await card.getByRole("button",{name:"View evidence · Tool #"+item.id,exact:true}).focus();await p.keyboard.press("Tab");
  const geometry=()=>contact.evaluate((el,key)=>{const r=el.getBoundingClientRect(),t=el.firstChild,range=new Range();
    range.setStart(t,t.length-key.length);range.setEnd(t,t.length);
    return {focus:el===document.activeElement,w:r.width,h:r.height,viewport:innerHeight,viewWidth:innerWidth,wide:document.scrollingElement.scrollWidth,
@@ -35352,6 +35460,67 @@ for(const width of [320,1180])for(const mode of ["link","stale","retry","pages",
   }else assert.deepEqual(posts,[]);
   if(mode!=="directory")await kept();
 });
+
+for(const width of [320,1180])test("Work task search · empty older page retains earlier matches and exact query "+width,async t=>{
+  const {p,user,handlers,open,reads,posts}=await portal(t,{width});user.briefing=true;
+  handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  // The backend exposes 16 results and an opaque next cursor only when
+  // a seventeenth matching task exists. Only that older task changes.
+  const query="matching reference",cards=Array.from({length:17},(_,i)=>({
+    key:"peer:"+(31+i),title:"Synthetic matching reference "+(i+1),updated:now-123-i,state:"working",closed:false,
+    creator:"dev-1",supervisor:"coordinator",assignees:["eng"],stamp:"stable",audience:"studio"}));
+  const seen=[],last=cards[15],olderCard=cards[16];
+  // Match the actual ASCII synthetic goal/query/epoch digest and exact
+  // last shown order; the browser must treat this cursor as opaque.
+  const hash=value=>require("node:crypto").createHash("sha256").update(value).digest("hex");
+  const pin=hash(JSON.stringify(["work-title","",query,"goal:"+hash("Check SDK builds.").slice(0,32),["shared",1]]));
+  const cursor=pin+":"+last.updated+":"+last.key;
+  handlers.worklog=(member,before,_job,q)=>{
+    const search=q.get("search")||"";
+    seen.push([search,before||""]);
+    const matching=cards.filter(card=>!search||card.title.toLowerCase().includes(search)).sort((a,b)=>b.updated-a.updated);
+    if(before)assert.equal(before,cursor);
+    const eligible=before?matching.filter(card=>card.updated<last.updated):matching;
+    const shown=eligible.slice(0,16);
+    return {now,member:member||"",search,names:{eng:"Sam","dev-1":"Alex Reed",coordinator:"Aster"},
+      items:shown,before:eligible.length>16?(search?cursor:last.updated+":"+last.key):""};
+  };
+  await open("/#activity");await p.locator("#task-directory > summary").press("Enter");
+  const scope=p.locator("#directory-work"),field=scope.getByRole("searchbox",{name:"Search tasks by title or ID"});
+  const first=scope.locator(".task-card[data-key='peer:31']"),rows=scope.locator(".task-card"),status=scope.locator(".task-search [role=status]");
+  await first.waitFor();
+  await field.fill(query);await field.press("Enter");
+  const older=scope.getByRole("button",{name:"Earlier tasks",exact:true});await older.waitFor();
+  await p.waitForFunction(()=>document.querySelector("#directory-work .task-search [role=status]").textContent==="16 matching tasks on this page.");
+  assert.equal(await rows.count(),16);assert.equal(await field.inputValue(),query);
+  assert.deepEqual(await rows.evaluateAll(els=>els.map(el=>el.dataset.key)),cards.slice(0,16).map(c=>c.key));
+  // A separate real title revision can remove the only older match while
+  // leaving the first page and its already-issued cursor unchanged.
+  olderCard.title="A different synthetic task";olderCard.updated=now+1;
+  await older.focus();await p.keyboard.press("Enter");
+  const empty=scope.locator(".task-empty"),newer=scope.getByRole("button",{name:"Newer",exact:true});
+  await empty.waitFor();
+  assert.equal(await empty.innerText(),"No matching tasks on this page. Choose Newer to review the previous page.");
+  assert.ok(await newer.isVisible());assert.equal(await field.inputValue(),query);
+  assert.equal(await rows.count(),0);
+  assert.ok(await scope.locator(".task-refresh").evaluate(el=>el===document.activeElement));
+  assert.equal(await status.textContent(),""); // paging is not a new explicit search announcement
+  assert.deepEqual(seen,[["",""],[query,""],[query,cursor]]);
+  await newer.focus();await p.keyboard.press("Enter");
+  await first.waitFor();
+  assert.equal(await rows.count(),16);assert.equal(await older.count(),0);
+  assert.ok(await first.evaluate(el=>el===document.activeElement));
+  assert.equal(await field.inputValue(),query);assert.deepEqual(seen.at(-1),[query,""]);
+  await field.fill("absent reference");await field.press("Enter");await empty.waitFor();
+  assert.equal(await empty.innerText(),"No matching tasks. Try a shorter title or exact ID.");
+  assert.equal(await newer.count(),0);assert.deepEqual(seen.at(-1),["absent reference",""]);
+  await p.waitForFunction(()=>document.querySelector("#directory-work .task-search [role=status]").textContent==="No tasks matched this search.");
+  assert.ok(await field.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(seen,[["",""],[query,""],[query,cursor],[query,""],["absent reference",""]]);
+  assert.equal(reads.filter(op=>op==="worklog").length,seen.length);
+  assert.deepEqual(posts,[]);
+});
+
 
 for(const width of [320,1180])for(const scale of [1,2])for(const mode of ["empty","count","error retry","newer draft","first blur","superseded","passive","button"])test("Pass63 Task search current accessible status "+width+" text="+scale+" "+mode,async t=>{
  const {p,user,handlers,open,reads,posts}=await portal(t,{width});user.briefing=true;
@@ -66019,6 +66188,42 @@ test("Knowledge author read denial preserves newer independent evidence",async t
  assert.equal(await evidence.getAttribute("aria-expanded"),"true");assert.deepEqual(posts,[]);
 });
 
+// Independent expanded records can have the same title, body and author.
+// The action's native accessible name must identify the exact record.
+for(const width of [320,1180])test("Peer evidence · exact accessible record actions "+width,async t=>{
+ const {p,open,user,handlers,posts}=await portal(t,{width});
+ Object.assign(user,{conversations:true,briefing:true});handlers.briefing=()=>({items:[],threads:[],retired:[]});handlers.inbox=()=>({unread:0,latest:[]});
+ const data=peerPage(),sample=data.records.find(r=>r.kind==="contribution");
+ const records=[{...sample,id:61,format:"note",title:"Fictional same note",body:"Fictional same evidence",checks:0,uses:0,recommended:false,name:"Sam"},
+   {...sample,id:62,format:"note",title:"Fictional same note",body:"Fictional same evidence",checks:0,uses:0,recommended:false,name:"Sam"}];
+ handlers.peers=()=>({...data,enabled:true,before:0,records,counts:{...data.counts,active:2}});
+ const exact=[];
+ const item=id=>({key:"note:"+id,kind:"note",title:"Fictional same note",byline:"Sam",timestamp:now-40,summary:"Fictional same evidence",
+   scope:"Studio",status:"untested",revision:1,body:"Fictional same evidence",checks:0,uses:0,local_checks:0,local_uses:0,evidence:[]});
+ handlers.knowledge=(_m,_b,_j,q)=>{
+   if(q.has("item")){const key=q.get("item");exact.push(key);return {item:item(Number(key.split(":")[1]))};}
+   return {items:records.map(r=>item(r.id)),before:"",total:2,disputed:0};
+ };
+ await open("/#activity");await p.click("#peers > summary");
+ const cards=p.locator("#peer-records details");await cards.nth(1).waitFor();
+ await cards.nth(0).locator("summary").press("Enter");await cards.nth(1).locator("summary").press("Enter");
+ const observed=[];
+ for(const card of await cards.all()){
+   const action=card.locator("button").filter({hasText:"View evidence"});
+   await action.waitFor();await action.focus();
+   observed.push({visible:await action.textContent(),ax:await action.ariaSnapshot(),label:await action.getAttribute("aria-label"),focus:await action.evaluate(el=>el===document.activeElement)});
+ }
+ console.log("PEER_EVIDENCE_ACTION_IDENTITIES",JSON.stringify({width,observed}));
+ assert.deepEqual(observed.map(x=>x.label),["View evidence · Note #61","View evidence · Note #62"]);
+ assert.ok(observed.every(x=>x.visible==="View evidence"&&x.focus&&x.ax.includes(x.label)));
+ for(const record of records){
+   const action=p.getByRole("button",{name:"View evidence · Note #"+record.id,exact:true});assert.equal(await action.count(),1);
+   await action.press("Enter");const detail=p.locator("#knowledge-detail");await detail.getByRole("heading",{name:"Fictional same note",exact:true}).waitFor();
+   assert.ok((await detail.innerText()).includes("note:"+record.id));await p.locator("#knowledge-close").press("Enter");
+ }
+ assert.deepEqual(exact,records.map(r=>"note:"+r.id));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const mode of ["visible","visibility return"])
 test("Team profile · known report expiry during delayed read "+mode+" at "+width,async t=>{
  const {p,ready,members,handlers,reads,posts}=await boardDesk(t,width);
@@ -66731,4 +66936,179 @@ test("Workspace and Resources · actual visible Tab retry origin "+width+" "+dir
  handlers.resources=()=>inventory;await p.keyboard.press("Enter");await p.waitForSelector("#resource-body");
  assert.equal(await status.textContent(),"");assert.ok(await refresh.evaluate(e=>e===document.activeElement));
  assert.equal(reads.filter(op=>op==="resources").length,prior+2);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+// Diagnostic: a background invitation observation should not interrupt an
+// independent locally edited CPU form while the same current scope is known.
+// No grant is submitted, and the dispatch control remains disabled.
+for(const width of [320,1180])test("Independent CPU · healthy held invitation observation preserves local draft editing "+width,async t=>{
+  const f=await independentCPU(t,{width}),{p,box,team,handlers,reads,posts,pick}=f;
+  team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}]};
+  await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
+  await pick();
+  const field=box.getByLabel("Job limit"), allow=box.getByRole("button",{name:"Grant CPU access"});
+  await field.focus();
+  const state=()=>field.evaluate(el=>({value:el.value,focused:el===document.activeElement,disabled:el.matches(":disabled"),readOnly:el.readOnly}));
+  const initial=await state();assert.deepEqual(initial,{value:"3",focused:true,disabled:false,readOnly:false});
+  assert.ok(await allow.isEnabled());
+  const started=Promise.withResolvers(), pending=Promise.withResolvers();
+  let calls=0;
+  handlers.assembly=body=>{assert.equal(body,null);calls++;started.resolve();return pending.promise;};
+  t.after(()=>pending.resolve(team));
+  const updated=await p.textContent("#sync");
+  await p.clock.fastForward(16100);await started.promise;
+  await p.waitForFunction(previous=>document.getElementById("sync").textContent!==previous,updated);
+  const held=await state();
+  assert.ok(await allow.isDisabled(),"A held read must still block actual dispatch");
+  await p.keyboard.press("ArrowUp");
+  const edited=await state();
+  assert.deepEqual(posts,[]);
+  const response=p.waitForResponse(r=>r.url().endsWith("op=assembly")&&r.request().method()==="GET");
+  pending.resolve(team);await (await response).finished();
+  await p.waitForSelector("#hosting-refresh:enabled");
+  const recovered=await state();
+  console.log("CPU_HELD_DRAFT",JSON.stringify({width,initial,held,edited,recovered,calls}));
+  assert.equal(calls,1);assert.deepEqual(posts,[]);
+  assert.ok(await allow.isEnabled());
+  assert.deepEqual(held,{value:"3",focused:true,disabled:false,readOnly:false});
+  assert.deepEqual(edited,{value:"4",focused:true,disabled:false,readOnly:false});
+  assert.deepEqual(recovered,edited);
+});
+
+// Only a healthy passive read permits continued local editing. Explicit
+// Refresh still locks the entire form; a failed authority read retires it
+// until an accepted current snapshot. No mutation is made by either read.
+for(const width of [320,1180])test("Independent CPU · explicit held refresh and offline recovery retire stale draft controls "+width,async t=>{
+  const f=await independentCPU(t,{width}),{p,box,team,handlers,posts,pick}=f;
+  await pick();
+  const field=box.getByLabel("Job limit"),allow=box.getByRole("button",{name:"Grant CPU access"});
+  assert.ok(await field.isEnabled()&&await allow.isEnabled());
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();
+  const recovery=Promise.withResolvers(),recovering=Promise.withResolvers();
+  t.after(()=>{pending.resolve(team);recovery.resolve(team);});
+  let calls=0;
+  handlers.assembly=body=>{
+    assert.equal(body,null);calls++;
+    if(calls===1){started.resolve();return pending.promise;}
+    recovering.resolve();return recovery.promise;
+  };
+  await p.click("#hosting-refresh");await started.promise;
+  assert.ok(await field.isDisabled()&&await allow.isDisabled());
+  pending.resolve({status:503,error:"Temporary assembly read failure"});
+  await box.waitFor({state:"detached"});
+  await p.waitForSelector("#hosting-refresh:enabled");
+  assert.deepEqual(posts,[]);
+  await p.click("#hosting-refresh");await recovering.promise;
+  assert.equal(await box.count(),0);
+  assert.deepEqual(posts,[]);
+  recovery.resolve(team);
+  await box.waitFor();await p.waitForSelector("#hosting-refresh:enabled");
+  await box.locator(":scope > summary").click();await pick();
+  assert.equal(await field.inputValue(),"3");
+  assert.ok(await field.isEnabled()&&await allow.isEnabled());
+  assert.equal(calls,2);assert.deepEqual(posts,[]);
+});
+
+// A new keyboard destination during a passive observation owns the local
+// draft and its focus. A delayed read must not restore the old number field.
+for(const width of [320,1180])test("Independent CPU · healthy held invitation observation respects newer local focus "+width,async t=>{
+  const f=await independentCPU(t,{width}),{p,box,team,handlers,posts,pick}=f;
+  team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}]};
+  await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
+  await pick();
+  const jobs=box.getByLabel("Job limit"),minutes=box.getByLabel("Minutes"),allow=box.getByRole("button",{name:"Grant CPU access"});
+  await jobs.focus();
+  assert.ok(await jobs.evaluate(el=>el===document.activeElement));assert.ok(await allow.isEnabled());
+  const started=Promise.withResolvers(),pending=Promise.withResolvers();
+  t.after(()=>pending.resolve(team));
+  let calls=0;
+  handlers.assembly=body=>{assert.equal(body,null);calls++;started.resolve();return pending.promise;};
+  const updated=await p.textContent("#sync");
+  await p.clock.fastForward(16100);await started.promise;
+  await p.waitForFunction(previous=>document.getElementById("sync").textContent!==previous,updated);
+  assert.ok(await allow.isDisabled());
+  assert.ok(await jobs.evaluate(el=>el===document.activeElement&&!el.matches(":disabled")));
+  await p.keyboard.press("Tab");
+  assert.ok(await minutes.evaluate(el=>el===document.activeElement&&!el.matches(":disabled")));
+  await p.keyboard.press("ArrowUp");
+  assert.equal(await minutes.inputValue(),"11");
+  assert.equal(await jobs.inputValue(),"3");
+  const response=p.waitForResponse(r=>r.url().endsWith("op=assembly")&&r.request().method()==="GET");
+  pending.resolve(team);await (await response).finished();
+  await p.waitForSelector("#hosting-refresh:enabled");
+  assert.ok(await minutes.evaluate(el=>el===document.activeElement));
+  assert.equal(await minutes.inputValue(),"11");assert.equal(await jobs.inputValue(),"3");
+  assert.ok(await allow.isEnabled());assert.equal(calls,1);assert.deepEqual(posts,[]);
+});
+
+// Distinct local parked text drafts can have identical body text and
+// different original quote IDs. Keep exact recovery identity, without
+// adding labels to an ordinary singleton or distinct visible bodies.
+for(const width of [320,1180])for(const [mode,ids,chosen,attachment] of [
+ ["distinct quotes",[4,5],0,false],["distinct quotes",[4,5],1,true],
+ ["same quote",[4,4],1,false],["no quote",[null,null],0,false],
+ ["different text",[4,5],1,false]
+])test("Parked text draft recovery identity "+width+" "+mode+" "+chosen,async t=>{
+ const {p,user,handlers,posts,enter}=await channelFixture(t,width);
+ user.channel_previews=true;user.direct_model="gpt-6.3-astra";
+ await enter();
+ const rows=p.locator("#messages .unsent"),draft=p.locator("#draft"),body="Please check this.";
+ const texts=mode==="different text"?[body,"Please check another."]:[body,body];
+ for(const [i,id] of ids.entries()){
+   const started=Promise.withResolvers(),reply=Promise.withResolvers();
+   t.after(()=>reply.resolve({status:400,error:"Synthetic refused."}));
+   handlers["group-message"]=request=>{started.resolve(request);return reply.promise;};
+   if(id)await chooseMessageAction(p,id,"Quote in chat");
+   await draft.fill(texts[i]);await draft.press("Enter");
+   const request=await started.promise;
+   assert.equal(request.body,texts[i]);assert.equal(request.reply_to,id??undefined);assert.ok(!request.media);
+   await p.keyboard.type("Newer unsent note "+i);
+   assert.ok(await p.locator("#quote").isHidden());
+   reply.resolve({status:400,error:"Synthetic refused."});
+   await p.waitForFunction(n=>document.querySelectorAll("#messages .unsent").length===n,i+1);
+   await p.waitForSelector("#post:enabled");
+   assert.equal(await draft.inputValue(),"Newer unsent note "+i);
+   if(i===0){
+     assert.equal(await rows.first().getByRole("button",{name:"Restore draft",exact:true}).count(),1);
+     assert.doesNotMatch(await rows.first().innerText(),/Text draft|Original quote/);
+   }
+ }
+ const sends=()=>posts.filter(x=>x.op==="group-message").map(x=>x.body);
+ assert.deepEqual(sends().map(x=>[x.body,x.reply_to]),ids.map((id,i)=>[texts[i],id??undefined]));
+ assert.notEqual(sends()[0].request_id,sends()[1].request_id);
+ const labels=mode==="different text"?["",""]:mode==="distinct quotes"?ids.map(id=>"Original quote · Message #"+id):
+   ids.map((id,i)=>"Text draft "+(i+1)+(id?" · Original quote · Message #"+id:""));
+ const readout=()=>rows.evaluateAll(es=>es.map(el=>({text:el.innerText,buttons:[...el.querySelectorAll("button")].map(b=>b.ariaLabel)})));
+ console.log("PARKED_TEXT_IDENTITIES",JSON.stringify({width,mode,chosen,rows:await readout()}));
+ const restore=(index,scope=rows.nth(index))=>scope.getByRole("button",{name:"Restore draft"+(labels[index]?" · "+labels[index]:""),exact:true});
+ const dismiss=(index,scope=rows.nth(index))=>scope.getByRole("button",{name:"Dismiss unsent copy"+(labels[index]?" · "+labels[index]:""),exact:true});
+ for(let i=0;i<2;i++){
+   if(labels[i])assert.ok(await rows.nth(i).getByText(labels[i],{exact:true}).isVisible());
+   else assert.doesNotMatch(await rows.nth(i).innerText(),/Text draft|Original quote/);
+   assert.equal(await restore(i).count(),1);assert.equal(await dismiss(i).count(),1);
+ }
+ if(mode==="distinct quotes")assert.ok(labels.every(label=>!label.startsWith("Text draft")));
+ let preview;
+ const thumb=p.locator("#file-previews .thumb");
+ if(attachment){
+   await pasteMedia(p);await thumb.locator("img[src]").waitFor();
+   preview=await thumb.evaluate(el=>[el.querySelector("img").src,el.querySelector("button").ariaLabel]);
+ }
+ await restore(chosen).press("Enter");assert.equal(await rows.count(),2);
+ assert.equal(await draft.inputValue(),"Newer unsent note 1");
+ await dismiss(1-chosen).press("Enter");assert.equal(await rows.count(),1);
+ assert.equal(await draft.inputValue(),"Newer unsent note 1");
+ assert.equal(await restore(chosen,rows.first()).count(),1);
+ if(labels[chosen])assert.ok(await rows.first().getByText(labels[chosen],{exact:true}).isVisible());
+ if(preview){
+   assert.deepEqual(await thumb.evaluate(el=>[el.querySelector("img").src,el.querySelector("button").ariaLabel]),preview);
+   await thumb.getByRole("button",{name:preview[1],exact:true}).press("Enter");
+   await thumb.waitFor({state:"detached"});
+ }
+ await draft.fill("");await restore(chosen,rows.first()).press("Enter");
+ assert.equal(await rows.count(),0);assert.equal(await draft.inputValue(),texts[chosen]);
+ if(ids[chosen])assert.match(await p.locator("#quote").innerText(),ids[chosen]===4?/What needs testing\?/:/A separate question/);
+ else assert.ok(await p.locator("#quote").isHidden());
+ assert.ok(await draft.evaluate(e=>e===document.activeElement));
+ assert.equal(sends().length,2);assert.ok(posts.every(x=>x.op==="group-message"));
 });

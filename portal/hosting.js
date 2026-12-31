@@ -52,6 +52,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   const recent=()=>active()&&fresh()&&Date.now()<freshUntil();
   const canView=()=>recent()&&settings();
   const cpu=peerCompute({freshUntil,settings,canView,followFocus,ready:()=>!inFlight&&canView(),
+    editable:()=>canView()&&(!inFlight||inFlight==="pulse"),
     send:(fields,beforeInspect)=>{hideInvitation();return request("assembly",{batch:team.batch,...fields},beforeInspect);}});
   const say=message=>text("assembly-message",message);
   const address=$("invite-address"), invitations=$("email-invitations");
@@ -763,7 +764,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       // Polls lock every action but keep a current inspection open. Inspect
       // itself already cleared the old view before capturing its request ID.
       if(kind!=="pulse"&&body?.action!=="compute_inspect")cpu.clear();
-      inFlight=true;clearTimeout(timer);lock(sharedAction);
+      inFlight=kind;clearTimeout(timer);lock(sharedAction);
       if(cpuAction)cpu.busy(body.action==="compute_inspect"?"Checking CPU job…":"Updating CPU access…");
       else if(sharedAction){
         checking={...body,batch:team.batch,founderRevision:team.founder_revision};

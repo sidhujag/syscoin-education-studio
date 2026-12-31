@@ -121,6 +121,10 @@ def _begin(db, actor, objective, request_id, now, kind, payload):
             retained TEXT NOT NULL, proof TEXT NOT NULL)""")
         db.execute("""CREATE INDEX agent_peer_tool_scope
             ON agent_peer_tool_receipts(actor,fingerprint,goal,seq)""")
+        # The current pin inventory and cross-objective receipts share this table.
+        db.execute("""CREATE INDEX agent_peer_tool_pins
+            ON agent_peer_tool_receipts(actor,goal,fingerprint)
+            WHERE kind IN ('evaluate','pin','suspend')""")
     row = db.execute("SELECT * FROM agent_peer_tool_receipts WHERE ref=?", (action.ref,)).fetchone()
     if row and row["signature"] != signature:
         raise ValueError("This request already has a different method receipt.")
@@ -148,14 +152,6 @@ def _save(db, action, result, *, artifact=None, inputs=(), retain=False):
               wasm.canonical(artifact) if retain else ""]
     db.execute("INSERT INTO agent_peer_tool_receipts VALUES(NULL,?,?,?,?,?,?,?,?,?,?)",
                (*fields, wasm.digest(fields)))
-    # Current pin inventory groups one objective's validation heads. The
-    # fingerprint-first index above still serves cross-objective input checks.
-    # Upgrade only on a new validation receipt, in the same transaction.
-    if action.kind in ("evaluate", "pin", "suspend") and not db.execute(
-            "SELECT 1 FROM pragma_index_list('agent_peer_tool_receipts') WHERE name='agent_peer_tool_pins'").fetchone():
-        db.execute("""CREATE INDEX agent_peer_tool_pins
-            ON agent_peer_tool_receipts(actor,goal,fingerprint)
-            WHERE kind IN ('evaluate','pin','suspend')""")
     return response
 
 

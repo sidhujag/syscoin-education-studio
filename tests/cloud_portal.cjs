@@ -56779,7 +56779,7 @@ for(const width of [320,1180])for(const [action,mode] of [
  await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
  const panel=p.locator("#community-panel"),first=panel.locator(action==="new"?':scope > [data-key="new"]':'[data-project="first"]'),summary=first.locator(":scope > summary");
  await summary.click();if(action==="invite")await first.getByText("Invite one more viewer",{exact:true}).click();
- const target=first.getByRole("button",{name:action==="invite"||action==="new"?"Invite in Studio":action==="answer"?"Share reply":"Remove invitation",exact:true}).first();
+ const target=first.getByRole("button",{name:action==="invite"||action==="new"?"Invite in Studio":action==="answer"?"Share reply":"Remove participant",exact:true}).first();
  const field=action==="invite"||action==="new"?first.locator('input[name="email"]').first():first.locator('textarea[name="body"]').first();
  const draft=action==="answer"?"Fictional unsent answer":"reader@example.invalid";
  if(action==="new"){await first.locator('[name="label"]').fill("Fictional new project");await first.locator('[name="brief"]').fill("Fictional unsent description");if(mode.startsWith("baseline "))await first.locator('[name="baseline"]').selectOption("prior");}
@@ -64443,4 +64443,197 @@ for(const width of [320,1180])test("Whole team accessible names reserve authored
  const search=p.locator("#group-find");await search.fill(lead.name);await exact.waitFor();assert.equal((await read()).find(x=>x.id===lead.id&&x.team).name,leadTeam.name);
  await search.fill("");assert.deepEqual(await read(),rows);
  assert.deepEqual(posts,[]);
+});
+
+// Same-title external releases can be cited together. The visible links
+// must identify the exact current permitted reference without changing the
+// authored title or the native accessible name; read-only lookup only.
+for(const width of [320,1180])test("Chat Knowledge citation · exact visible linked destinations "+width,async t=>{
+ const {p,start,aster,handlers,posts}=await chatDesk(t,width);
+ const base={kind:"tool",skill:false,published:true,byline:"Fictional author",timestamp:now-40,scope:"Studio",status:"proven",state:"approved",revision:2,checks:3,uses:1,evidence:[]};
+ const pair=[
+   {...base,key:"peer:5:2",release:"peer:5:2",title:"Release checklist",body:"Fictional first source.",summary:"First release."},
+   {...base,key:"peer:6:2",release:"peer:6:2",title:"Release checklist",body:"Fictional second source.",summary:"Second release."},
+   {...base,key:"peer:7:2",release:"peer:7:2",title:"Release checklist · peer:5:2",body:"Fictional authored suffix.",summary:"Third release."},
+   {...base,key:"peer:8:2",release:"peer:8:2",title:"Independent reference",body:"Fictional ordinary source.",summary:"Ordinary release."},
+ ];
+ const citations=[pair[0],pair[1],pair[2],pair[3],pair[0]],line=item=>item.key+" · "+item.title+" · Revision 2";
+ handlers.messages=member=>({member,items:[{id:78,member_id:member,created_at:now,body:citations.map(line).join("\n")}]});
+ const requested=[];handlers.knowledge=(_m,_b,_j,q)=>{if(q.has("item")){requested.push(q.get("item"));return {item:pair.find(row=>row.key===q.get("item"))};}return {items:pair,total:pair.length,disputed:0,before:""};};
+ await start();await p.click(aster);const links=p.locator('#messages [data-message="78"] .kb-link');await links.nth(4).waitFor();assert.equal(await links.count(),5);
+ await p.fill("#draft","Keep the unrelated local draft.");
+ const labels=await links.evaluateAll(es=>es.map(e=>({text:e.textContent,title:e.title,aria:e.getAttribute("aria-label"),width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height})));
+ console.log("CHAT_KNOWLEDGE_CITATION_IDENTITY",JSON.stringify({width,labels}));
+ assert.deepEqual(labels.map(x=>x.title),citations.map(line));
+ assert.deepEqual(labels.map(x=>x.aria),citations.map(c=>"Open knowledge · "+line(c)));
+ // Every distinct visible title/destination remains unique, including an
+ // authored title already ending in the first generated exact reference.
+ assert.equal(new Set(labels.slice(0,4).map(x=>x.text)).size,4,JSON.stringify(labels));
+ assert.equal(labels[4].text,labels[0].text,"Repeated same destination is not a new identity.");
+ assert.equal(labels[3].text,pair[3].title,"Unique ordinary link remains compact.");
+ for(const i of [0,1,2]){
+   const link=links.nth(i),marker=link.locator("bdi");
+   assert.equal(await marker.count(),1);assert.ok((await marker.textContent()).includes(pair[i].key));
+   await link.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+   const evidence=await marker.evaluate(e=>{
+     const button=e.closest("button"),n=e.firstChild,out=[];
+     for(const m of n.data.matchAll(/\S/gu)){const r=new Range();r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);const q=r.getBoundingClientRect();out.push({c:m[0],full:q.width>0&&q.height>0&&q.top>=0&&q.bottom<=innerHeight&&q.left>=0&&q.right<=innerWidth,hit:button.contains(document.elementFromPoint(q.x+q.width/2,q.y+q.height/2))});}
+     return {text:e.textContent,dir:e.dir,glyphs:out};
+   });
+   assert.ok(evidence.dir==="ltr"&&evidence.glyphs.length>0&&evidence.glyphs.every(g=>g.full&&g.hit),JSON.stringify(evidence));
+ }
+ // Only the existing read-only current-source action is activated.
+ const detail=p.locator("#knowledge-detail");
+ for(const i of [0,1,2,3]){
+   const link=links.nth(i);await link.press("Enter");
+   await detail.getByText(pair[i].body,{exact:true}).waitFor();
+   assert.ok((await detail.innerText()).includes(pair[i].key));
+   await p.locator("#knowledge-close").press("Enter");
+   assert.equal(await p.inputValue("#draft"),"Keep the unrelated local draft.");
+ }
+ assert.deepEqual(requested,pair.map(x=>x.key));assert.deepEqual(posts,[]);
+});
+
+// A printable braille-blank title survives the source title validator,
+// but contributes no visible identity. Compare the actual separator too.
+for(const width of [320,1180])test("Chat Knowledge citation · visibly blank title separator collision "+width,async t=>{
+ const {p,start,aster,handlers,posts}=await chatDesk(t,width);
+ const base={kind:"tool",skill:false,published:true,byline:"Fictional author",timestamp:now-40,scope:"Studio",status:"proven",state:"approved",revision:2,checks:3,uses:1,evidence:[]};
+ const items=[
+   {...base,key:"peer:5:2",release:"peer:5:2",title:"\u2800",body:"Fictional blank-titled source.",summary:"Blank release."},
+   {...base,key:"peer:6:2",release:"peer:6:2",title:"· peer:5:2",body:"Fictional dot-titled source.",summary:"Authored separator release."},
+ ];
+ const line=item=>item.key+" · "+item.title+" · Revision 2";
+ handlers.messages=member=>({member,items:[{id:78,member_id:member,created_at:now,body:items.map(line).join("\n")}]});
+ const requested=[];handlers.knowledge=(_m,_b,_j,q)=>{if(q.has("item")){requested.push(q.get("item"));return {item:items.find(row=>row.key===q.get("item"))};}return {items,total:items.length,disputed:0,before:""};};
+ await start();await p.click(aster);const links=p.locator('#messages [data-message="78"] .kb-link');await links.nth(1).waitFor();assert.equal(await links.count(),2);
+ const labels=await links.evaluateAll(async es=>{const {visibleName}=await import("/ui.js");return es.map(e=>({raw:e.textContent,visible:visibleName(e.textContent),title:e.title,aria:e.getAttribute("aria-label"),marker:e.querySelector("bdi")?.textContent}));});
+ console.log("CHAT_KNOWLEDGE_CITATION_BLANK",JSON.stringify({width,labels}));
+ assert.deepEqual(labels.map(x=>x.title),items.map(line));assert.deepEqual(labels.map(x=>x.aria),items.map(c=>"Open knowledge · "+line(c)));
+ assert.notEqual(labels[0].visible,labels[1].visible,"Actual rendered separator may collide with an authored title");
+ assert.deepEqual(labels.map(x=>x.marker),items.map(x=>x.key));
+ await p.fill("#draft","Keep another local draft.");
+ const detail=p.locator("#knowledge-detail");for(const [i,item] of items.entries()){
+   const link=links.nth(i),marker=link.locator("bdi");
+   await link.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+   assert.ok(await marker.evaluate(e=>{const r=e.getBoundingClientRect();return e.dir==="ltr"&&r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&e.closest("button").contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+   await link.press("Enter");await detail.getByText(item.body,{exact:true}).waitFor();assert.ok((await detail.innerText()).includes(item.key));
+   await p.locator("#knowledge-close").press("Enter");assert.equal(await p.inputValue("#draft"),"Keep another local draft.");
+ }
+ assert.deepEqual(requested,items.map(x=>x.key));assert.deepEqual(posts,[]);
+});
+
+
+for(const width of [320,1180])for(const kind of ["project","case"])
+test("Worklog authored heading · readable exact list and focused detail "+kind+" at "+width,async t=>{
+ const {p,open,handlers,posts,reads}=await chatDesk(t,width,{rasterScreenshot:true});
+ await p.setViewportSize({width,height:480});
+ // The generic title validation fixture uses these same legal blank titles.
+ const titles=["\u2800","\u200b","\u115f","\u1160","Café","\u2800Café\u2800","회의"];
+ const category=kind==="project"?"Project":"Case",baseRead=handlers.worklog,requested=[],rows=titles.map((title,i)=>({
+  key:kind+":"+(100+i),title,updated:now-i,state:kind==="project"?"active":"unanswered",
+  closed:false,creator:"coordinator",supervisor:"coordinator",assignees:["eng"],stamp:"fictional-"+kind+"-"+i
+ }));
+ // An ordinary different category is a non-target control, not a new task.
+ rows.push({...rows[4],key:"peer:900",title:"Fictional shared task",state:"working",stamp:"fictional-peer"});
+ const expected=rows.map((row,i)=>i<4?category+" #"+(100+i):row.title);
+ const raw=JSON.stringify(rows);
+ handlers.worklog=(...args)=>{
+  const response=baseRead(...args),key=args[3].get("item");
+  if(!key)return {...response,items:rows};
+  requested.push(key);
+  const card=rows.find(row=>row.key===key);assert.ok(card,key);
+  return {...response,card,links:{items:[]},events:[],commitments:[],summary:"Fictional read-only task description."};
+ };
+ await open();await p.click("#workspace-work");
+ const root=p.locator("#directory-work"),cards=root.locator(".task-card");
+ await cards.nth(rows.length-1).waitFor();await pauseAfterSetup(p);
+ const actual=await cards.evaluateAll(es=>es.map(el=>({key:el.dataset.key,title:el.querySelector(":scope > strong").textContent})));
+ const listAX=await Promise.all(rows.map((_,i)=>cards.nth(i).ariaSnapshot()));
+ const {rasterChange}=require("./support/static_raster.cjs");
+ async function ink(target){
+  const box=await target.boundingBox();if(!box||box.width<1||box.height<1)return {sameSize:true,changed:0,maxRGB:0};
+  await target.scrollIntoViewIfNeeded();await p.clock.runFor(48);
+  const shot=()=>controlPixels(p,target,{animations:"disabled"}),shown=await shot();
+  const saved=await target.evaluate(el=>{
+   const old=el.style.getPropertyValue("-webkit-text-fill-color"),priority=el.style.getPropertyPriority("-webkit-text-fill-color");
+   el.style.setProperty("-webkit-text-fill-color","transparent","important");return {old,priority};
+  });
+  let blank;
+  try{blank=await shot();}finally{await target.evaluate((el,{old,priority})=>{
+   if(old)el.style.setProperty("-webkit-text-fill-color",old,priority);else el.style.removeProperty("-webkit-text-fill-color");
+  },saved);}
+  return rasterChange(p,shown,blank);
+ }
+ const sampled=[0,1,4],listInk=[];
+ for(const i of sampled)listInk.push({i,...await ink(cards.nth(i).locator(":scope > strong"))});
+ const details=[];
+ for(const i of [0,1,2,3,4,5,6,7]){
+  const card=root.locator('.task-card[data-key="'+rows[i].key+'"]');
+  await card.focus();await p.keyboard.press("Enter");
+  const title=root.locator(".task-title");
+  await title.waitFor({state:"attached"});await p.waitForSelector("#directory-work:not([aria-busy])");
+  const placement=await title.evaluate(el=>{
+   const r=el.getBoundingClientRect();
+   return {title:el.textContent,control:el.dataset.workControl,focused:el===document.activeElement,
+    full:r.width>0&&r.height>0&&r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight,
+    hit:r.width>0&&r.height>0&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+  });
+  const ax=await title.ariaSnapshot(),paint=sampled.includes(i)?await ink(title):null;
+  await root.locator(".task-back").press("Enter");await card.waitFor();await p.waitForSelector("#directory-work:not([aria-busy])");
+  const returned=await card.evaluate(el=>el===document.activeElement);
+  details.push({i,...placement,ax,paint,returned});
+ }
+ console.log("WORKLOG_VISIBLE_HEADING",JSON.stringify({width,kind,engine:p.context().browser().browserType().name(),actual,listAX,listInk,details,requested}));
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+ assert.equal(JSON.stringify(rows),raw);assert.deepEqual(requested,rows.map(row=>row.key));
+ assert.deepEqual(actual,rows.map((row,i)=>({key:row.key,title:expected[i]})));
+ for(let i=0;i<4;i++)assert.ok(listAX[i].includes(expected[i]),listAX[i]);
+ assert.ok(listAX[4].includes("Café")&&listAX[5].includes("Café")&&listAX[6].includes("회의")&&listAX[7].includes("Fictional shared task"));
+ for(const detail of details){
+  const {i}=detail;assert.equal(detail.title,expected[i]);assert.equal(detail.control,"detail:title:"+rows[i].key);
+  assert.ok(detail.focused&&detail.full&&detail.hit&&detail.returned,JSON.stringify(detail));
+  assert.ok(detail.ax.includes(i===5?"Café":expected[i]),detail.ax);
+  if(detail.paint)assert.ok(detail.paint.sameSize&&detail.paint.changed>3&&detail.paint.maxRGB>=24,JSON.stringify(detail.paint));
+ }
+ assert.ok(listInk.every(paint=>paint.sameSize&&paint.changed>3&&paint.maxRGB>=24),JSON.stringify(listInk));
+});
+
+
+for(const width of [320,1180])for(const surface of ["chat task","Work task","Team task"])test("Work detail pagers · unique native section names "+surface+" "+width,async t=>{
+ const f=surface==="chat task"?await taskChat(t,width):await chatDesk(t,width);
+ const {p,handlers,posts}=f,original=handlers.worklog,queries=[];
+ const cursors={links:"44",outputs:"60",events:"14"},params={links:"linked_before",outputs:"outputs_before",events:"before"};
+ const source=(id,earlier)=>({id,member_id:"eng",thread:"dm:eng",title:(earlier?"Earlier":"Current")+" linked discussion "+id,body:"Fictional linked message.",created_at:now-id,explicit:false});
+ const output=(id,earlier)=>({id,version:1,title:(earlier?"Earlier":"Current")+" submission "+id,name:"Sam",body:"Fictional evidence.",checks:1,uses:0});
+ const event=(id,earlier)=>({id,kind:"update",actor:"eng",at:now-id,body:(earlier?"Earlier":"Current")+" update "+id});
+ handlers.worklog=(...args)=>{
+   const data=original(...args),q=args[3];if(!data.card)return data;
+   const selected=Object.fromEntries(Object.entries(params).map(([k,v])=>[k,q.get(v)]));queries.push(selected);
+   return {...data,links:{items:selected.links?[source(33,true),source(32,true)]:[source(45,false),source(44,false)],before:selected.links?null:44},
+     outputs:selected.outputs?[output(50,true),output(49,true)]:[output(61,false),output(60,false)],outputs_before:selected.outputs?null:60,
+     events:selected.events?[event(12,true),event(11,true)]:[event(15,false),event(14,false)],before:selected.events?null:14};
+ };
+ await p.setViewportSize({width,height:640});let scope;
+ if(surface==="chat task"){await p.click(".linked-task");scope=p.locator("#side-work");}
+ else if(surface==="Work task"){await f.open();await p.click("#workspace-work");scope=p.locator("#directory-work");await scope.locator(".task-card").first().press("Enter");}
+ else{await f.open();await p.click("#branches .task-jump");scope=p.locator("#team-task-work");}
+ await scope.locator(".task-title").waitFor();await pauseAfterSetup(p);
+ const names={links:surface==="Team task"?"linked discussions":"discussions",outputs:"submissions",events:"updates"};
+ const read=()=>scope.locator('button[data-work-control*=":older:"],button[data-work-control*=":newer:"]').evaluateAll(es=>es.map(e=>({control:e.dataset.workControl,visible:e.textContent,name:e.ariaLabel||e.textContent})));
+ const initial=await read();console.log("WORK_DETAIL_PAGER_NAMES",JSON.stringify({width,surface,initial}));
+ assert.deepEqual(initial.map(x=>[x.visible,x.name]),Object.values(names).map(name=>["Older","Older "+name]));
+ const selected={links:null,outputs:null,events:null};
+ for(const direction of ["Older","Newer"]){
+   for(const field of Object.keys(names)){
+     const name=direction+" "+names[field],control=scope.getByRole("button",{name,exact:true});
+     assert.equal(await control.count(),1);assert.equal(await control.textContent(),direction);assert.match(await control.ariaSnapshot(),new RegExp(name));
+     await control.focus();assert.ok(await control.evaluate(e=>{const r=e.getBoundingClientRect();return e===document.activeElement&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+     const n=queries.length;selected[field]=direction==="Older"?cursors[field]:null;
+     await p.keyboard.press("Enter");
+     await scope.getByRole("button",{name:(direction==="Older"?"Newer":"Older")+" "+names[field],exact:true}).waitFor();
+     assert.deepEqual(queries.slice(n),[{...selected}]);
+   }
+ }
+ assert.deepEqual((await read()).map(x=>[x.visible,x.name]),Object.values(names).map(name=>["Older","Older "+name]));assert.deepEqual(posts,[]);
 });

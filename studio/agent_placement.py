@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from . import agent_inference as ai, agent_local, agent_memory, agent_peer_work as work, agent_store
 from . import client_expenses, client_roster
 from .agent_decisions import Choices, native_calls, native_function
-from .agent_initiative import _replay
+from .agent_initiative import _current_approval, _replay
 from .agent_store import digest, encode, identifier, text
 
 
@@ -221,7 +221,7 @@ def approve(agent, *, operation, objective, calls, transport=None, allow_paid=Fa
             spent INTEGER NOT NULL DEFAULT 0, run TEXT, last_result TEXT NOT NULL DEFAULT '')""")
         old = db.execute("SELECT approval FROM peer_placement WHERE operation=?", (operation,)).fetchone()
         if old:
-            _replay(db, "review", operation, old[0], spec, spec | terms)
+            _replay(db, "review", operation, old[0], spec | terms)
             return operation
         if db.execute("SELECT 1 FROM peer_placement WHERE state='active'").fetchone():
             raise ValueError("Stop the existing placement approval first.")
@@ -289,7 +289,7 @@ def idle(agent, transport=None, *, distinguish_wait=False):
         epoch, paused = db.execute("SELECT epoch,paused FROM person").fetchone()
         if paused:
             return "paused"
-        if work._link(db) != cfg["link"]:
+        if not _current_approval("review",cfg) or work._link(db) != cfg["link"]:
             return "held"
         run = json.loads(row["run"]) if row["run"] else None
         prior = json.loads(row["last_result"]).get("_review",{}) if row["last_result"] else {}

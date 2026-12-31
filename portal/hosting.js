@@ -567,7 +567,11 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   };
   const canSucceed=()=>!inFlight&&recent()&&settings()&&team?.independent&&!founder()&&Number.isSafeInteger(team.founder_revision);
   $("succession-invite").onclick=()=>{
-    if(!canSucceed()||!confirm("Pause shared work and invite a new coordinator? When they accept, the old agent is retired. Identities, private history and permissions will not transfer."))return;
+    if(!canSucceed())return;
+    const question=team.succession_pending?
+      "Replace the pending successor invitation? The previous code will stop working. Shared work stays paused.":
+      "Pause shared work and invite a new coordinator?";
+    if(!confirm(question+" When they accept, the old agent is retired. Identities, private history and permissions will not transfer."))return;
     hideInvitation();
     request("assembly",{action:"succession_invite",batch:team.batch,founder_revision:team.founder_revision});
   };

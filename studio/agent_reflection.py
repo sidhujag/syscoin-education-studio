@@ -195,7 +195,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
                 exact,pin=agent_recall.record_evidence(db,ident,current_work=True)
                 if not pin:
                     continue
-                internal=row["source"] in ("reflection","note","transferred note","practice","work")
+                internal=row["source"] in ("reflection","note","practice","work")
                 # A ranked excerpt may only include the byline as prose.
                 # Use its exact current source's structured attribution
                 # without widening the selected excerpt or changing its pin.

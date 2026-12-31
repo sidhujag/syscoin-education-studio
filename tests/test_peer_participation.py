@@ -571,37 +571,49 @@ class Personal(TestCase):
         self.assertEqual(wake(2),"idle")
         self.assertEqual(self.local.request.call_count,2)
 
-    def test_renewing_an_older_approval_keeps_team_text_out(self):
+    def test_incomplete_current_approval_cannot_expand_its_team_scope(self):
+        from studio import agent_initiative
         self.invite(private=True)
         self.grant()
         self.approve()
         with self.w.reopen(0).store(write=True) as db:
             db.execute("UPDATE peer_initiative SET approval=json_remove(approval,'$.team_tasks')")
-        self.approve(calls=None)
-        self.answer(decision("accept","I can check this."))
-        self.assertEqual(self.wake(),"ready")
-        self.assertNotIn("indigo",str(self.wire()))
-        self.assertEqual(self.wake(),"waiting")
-        self.local.request.assert_called_once()
+            prior = db.execute("SELECT approval FROM peer_initiative").fetchone()[0]
+            with self.assertRaises(ValueError):
+                agent_initiative.renew(db,"volunteer","build",prior)
+        with self.assertRaises(ValueError):
+            self.approve(calls=None)
+        self.assertEqual(self.wake(),"held")
+        self.local.request.assert_not_called()
+        self.assertEqual(self.status()["calls"],0)
+        with self.w.reopen(0).store() as db:
+            self.assertEqual(db.execute("SELECT approval FROM peer_initiative").fetchone()[0],prior)
 
-    def test_older_pending_invitation_keeps_its_original_stamp(self):
+    def test_current_pending_invitation_keeps_its_original_assignment_stamp(self):
+        from studio.agent_store import digest
         self.invite(private=True)
         self.grant()
         self.approve()
-        with self.w.reopen(0).store(write=True) as db:
-            db.execute("UPDATE peer_initiative SET approval=json_remove(approval,'$.team_tasks')")
+        task = next(r["task"] for r in self.a.sync()["records"] if r["id"]==1)
+        mine = next(r for r in task["commitments"] if r["member"]==self.w.members[0])
+        original = task.get("assignment_stamp",task["stamp"])
+        signal = digest(["invitation",mine["offer_id"]])
         with patch.object(ai,"infer",side_effect=OSError):
             self.assertEqual(self.wake(),"check slot")
-        original = self.history()["task"]["stamp"]
         with self.w.reopen(0).store() as db:
             run = json.loads(db.execute("SELECT run FROM peer_initiative").fetchone()[0])
         self.assertEqual(run["stamps"]["1"],original)
-        self.assertNotIn("assignment",run["stamps"])
+        self.assertEqual(run["stamps"]["assignment"],signal)
         self.answer(decision("accept","I can compare the profiles."))
         self.assertEqual(self.wake(),"ready")
         self.assertNotIn("indigo",str(self.wire()))
-        self.assertEqual(self.wake(),"waiting")
         self.local.request.assert_called_once()
+        self.answer(decision("submit","Both profiles passed."))
+        self.assertEqual(self.wake(),"completed")
+        self.assertIn("indigo",str(self.wire()[0]))
+        self.assertIn("submit_1",self.wire()[1])
+        self.assertEqual(self.wake(),"idle")
+        self.assertEqual(self.local.request.call_count,2)
 
     def test_suspended_revision_is_offered_once_when_actionable(self):
         self.need()

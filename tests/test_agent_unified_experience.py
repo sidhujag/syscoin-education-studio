@@ -582,6 +582,12 @@ class UnifiedExperience(TestCase):
         with self.agent.store() as db:
             self.assertIsNone(agent_inference.receipt(db,self.agent.actor,deferred["request_id"]))
         self.agent=Agent(self.slot)
+        self.agent.pause()
+        self.agent.resume()
+        self.agent.resume(recover=True)
+        with self.agent.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT lease,deadline FROM goals WHERE id=?",
+                (deferred["goal"],)).fetchone()),("",deferred["retry_at"]))
         with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture) as model:
             self.assertEqual(self.agent.run()["state"],"idle")
             model.assert_not_called()

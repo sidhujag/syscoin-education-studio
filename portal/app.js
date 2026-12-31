@@ -124,6 +124,7 @@ function syncApps(){
   load.then(({appShell})=>{
     if(load!==appLoad||!allowed())return;
     apps=appShell({allowed,api:data=>api("apps",data),owner:owner(),questionRead,
+      confirmation:()=>session?.fresh_until,
       members:()=>allowed()&&owner()&&state?roster:null,
       memberLabel:(id,name)=>memberContact.label(id,name),
       knowledge:owner()&&session.conversations?key=>api("knowledge",null,"&item="+encodeURIComponent(key)):null,

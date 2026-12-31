@@ -698,7 +698,7 @@ def _available(db, actor, row, shared_only, now):
     return None
 
 
-def discover(db, actor, query="", *, shared_only=False, now=None, reader_metadata=True):
+def discover(db, actor, query="", *, shared_only=False, now=None, reader_metadata=True, own_only=False, selector=None):
     """Only approved active versions leave an author's private inventory."""
     _actor(db, actor)
     if not installed(db):
@@ -706,10 +706,18 @@ def discover(db, actor, query="", *, shared_only=False, now=None, reader_metadat
     terms = set(re.findall(r"[^\W_]+", text_rules.canonical_casefold(query)[:4096]))
     # Seek the active pointers by the version primary key, not every retained
     # failed, withdrawn or superseded revision. The full row is read once.
+    filters, args = [], [actor, shared_only]
+    if own_only:
+        filters.append("t.author=?")
+        args.append(actor)
+    if selector is not None:
+        filters.append("(t.id=? OR t.name=?)")
+        args.extend((selector,selector))
+    extra = "".join(" AND "+term for term in filters)
     rows = db.execute("""SELECT t.*,v.* FROM agent_tools t CROSS JOIN agent_tool_versions v
                          WHERE v.tool=t.id AND v.version IN (
-                             t.shared,CASE WHEN t.author=? AND NOT ? THEN t.personal END)
-                         ORDER BY v.created DESC,v.version DESC,t.id""", (actor, shared_only))
+                             t.shared,CASE WHEN t.author=? AND NOT ? THEN t.personal END)"""+extra+"""
+                         ORDER BY v.created DESC,v.version DESC,t.id""", args)
     return _discover_rows(db, actor, rows, terms, shared_only, now, reader_metadata=reader_metadata)
 
 

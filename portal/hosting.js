@@ -64,7 +64,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   const newEmail=()=>maySend()&&!emailPending();
   const mayManual=()=>mayInvite()&&!emailPending();
   const watching=()=>team?.succession_pending||manualPending()||emailPending()||mail()?.invites.some(i=>i.state==="pending"&&["queued","sending"].includes(i.delivery));
-  const ready=()=>!inFlight&&validScope()&&mail()&&recent()&&settings();
+  const ready=()=>!inFlight&&!waitingDraft&&validScope()&&mail()&&recent()&&settings();
   const date=stamp=>Number.isSafeInteger(stamp)&&stamp>0?new Date(stamp*1000).toLocaleString():"";
   function sendMail(action,fields){
     if(!ready()||(!maySend()&&action!=="email_revoke"&&action!=="email_dismiss"))return;
@@ -247,7 +247,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     $("invite-suggestions").hidden=!proposals.length;
     const same=target===draftTarget(team,prior);
     suggestion.value=same&&proposals.some(p=>String(p.id)===prior)?prior:"";
-    if(unavailable&&canView()&&(address.value||message.value)){
+    if(unavailable&&recent()&&(address.value||message.value)){
       waitingDraft={choice:prior,target};
     }else{
       waitingDraft=null;
@@ -258,10 +258,16 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     invitations.hidden=!invitations.childElementCount;
   }
   function lockMail(){
-    if(!canView())clearDraft();
-    message.disabled=address.disabled=!newEmail()||!recent()||!settings();
+    if(!recent())clearDraft();
+    else if(!settings()&&!waitingDraft&&(address.value||message.value)){
+      // Keep only a reference to the reviewed target until it can be
+      // checked again. The unsent values stay in the disabled form.
+      const choice=suggestion.value;
+      waitingDraft={choice,target:draftTarget(team,choice)};
+    }
+    message.disabled=address.disabled=!!waitingDraft||!newEmail()||!canView();
     send.disabled=address.disabled||inFlight;
-    suggestion.disabled=inFlight;
+    suggestion.disabled=inFlight||!canView()||!!waitingDraft;
     const locked=!ready();
     $("dismiss-proposal").disabled=locked;
     for(const b of invitations.querySelectorAll("button"))b.disabled=locked;
@@ -587,6 +593,9 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     request("assembly",{action:"founder_revoke",batch:team.batch,...founderFields()});
   };
   const lock=(changingGoal=false)=>{
+    const prior=document.activeElement;
+    const retireInvite=!inFlight&&active()&&$("team-invitations").contains(prior)&&prior.matches(":enabled");
+    const show=retireInvite&&elementPlacement(prior)?.full&&goalReader.snapshot()!==prior;
     if(secret)validSecret();
     lockMail();
     lockShared(changingGoal);
@@ -605,6 +614,10 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     const reveal=retiring&&elementPlacement(confirmation)?.full;
     auth.hidden=renewed;
     if(retiring)restoreRetiredLauncher(confirmation,$("sharing-title"),reveal);
+    if(retireInvite&&prior.matches(":disabled")&&[prior,document.body].includes(document.activeElement)&&heading.getClientRects().length){
+      if(show&&!elementPlacement(heading)?.full)focusOn(heading);
+      else heading.focus({preventScroll:true});
+    }
     goalChanged(goalState());
   };
   function reset(){
@@ -804,7 +817,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     }else begin();
     try{
       if(full||kind==="pulse"){
-        const checkHost=full||host?.slot, checkTeam=full||watching();
+        const checkHost=full||host?.slot, checkTeam=full||watching()||!!waitingDraft;
         const [h,a]=await Promise.allSettled([
           checkHost&&api("meet-host"),checkTeam&&api("assembly")
         ]);
@@ -915,7 +928,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   refresh.onclick=()=>request();
   return {
     hasDraft,goalState,reviewGoal,
-    hideInvitation(){hideInvitation();clearDraft();cpu.clear();},
+    hideInvitation(){hideInvitation();if(!recent())clearDraft();cpu.clear();},
     suspend(destination){
       const prior=document.activeElement;
       const handoff=destination&&active()&&(inside(prior)||
@@ -931,7 +944,10 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       const data=settings()?.shared_work;
       if(data&&data!==settingsAccess){settingsAccess=data;overview(data);}
       else overview(null,false);
-      if(panel.open)lock();
+      if(panel.open){
+        lock();
+        if(waitingDraft&&team&&canView()&&!inFlight)request("pulse");
+      }
     }
   };
 }

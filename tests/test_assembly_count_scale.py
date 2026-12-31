@@ -13,6 +13,106 @@ from tests.native_pg_metrics import index_exists, trace_statements
 
 class AssemblyCount(TestCase):
 
+    def test_owner_status_counts_skip_never_submitted_archive(self):
+        from hashlib import sha256
+        from studio import org_store
+        from tests.native_pg_fixture import reopen_workspace
+        from tests.native_pg_metrics import is_pure_read, measure_reads, plan_blocks
+
+        w=self.enterContext(peer_workspace())
+        self.enterContext(patch.object(assembly,"time",SimpleNamespace(time=lambda:w.now)))
+        for i in range(2):
+            with w.db(write=True) as db:
+                token=org_arrivals.invite(db,w.now,batch=w.batch)
+            agent=Agent.create(w.root/f"count-{i}",f"Synthetic recruit {i}")
+            result=agent_arrival.join(agent,token,dict(name=f"Synthetic recruit {i}",role="Build verification",
+                region="Global",qualifications="Local release checks.",introduction="Compare build logs."),w.transport)
+            self.assertEqual(result["state"],"submitted")
+        page=w.founder.work.placements()
+        refs={a["name"]:a["application"] for a in page["packet"]["applications"]}
+        self.assertEqual(w.founder.work.place(page,dict(partial=True,placements=[defer(refs["Synthetic recruit 0"])]),
+                                             operation="defer-count")["declined"],1)
+        departing=w.members[1]
+        self.assertEqual(agent_arrival.call(w.reopen(1),"leave",{},w.transport)["state"],"left")
+
+        def unused(db,start,end):
+            # Expired invitations retain the ordinary unsubmitted row shape.
+            db.execute("""INSERT INTO org_arrivals(batch,reference,invite_hash,expires)
+                SELECT %s,md5('status-unused:'||i::text),
+                    encode(sha256(convert_to('status-fixture:'||i::text,'UTF8')),'hex'),%s
+                FROM generate_series(%s::integer,%s::integer) i""",(w.batch,w.now-org_arrivals.TTL,start,end))
+
+        def read():
+            with w.db() as db:
+                self.assertTrue(db.repeatable_snapshot)
+                with measure_reads() as work:
+                    result=assembly._status(w.service,db,w.now)
+                assert_read_only(work.statements)
+                queries=[q for q in work.statements if is_pure_read(q)]
+                self.assertEqual(len(queries),len(work.plans))
+                blocks,=[plan_blocks(plan) for q,plan in zip(queries,work.plans)
+                         if "count(*) FILTER(WHERE submitted>0)" in q]
+                return result,blocks
+
+        def counts(result):
+            return tuple(result[key] for key in ("placed","submitted","declined","pending"))
+
+        with w.db(write=True) as db:
+            org_arrivals.invite(db,w.now-org_arrivals.TTL-1,batch=w.batch)
+        small,small_blocks=read()
+        self.assertEqual(counts(small),(5,8,1,1))
+        self.assertLessEqual(small_blocks,4)
+        with w.db(write=True) as db:
+            # Scale the actual signed departure, not fictitious live seats.
+            member=dict(db.execute("SELECT * FROM org_members WHERE id=%s",(departing,)).fetchone())
+            arrival=dict(db.execute("SELECT * FROM org_arrivals WHERE member=%s",(departing,)).fetchone())
+            self.assertEqual((member["active"],arrival["state"]),(0,"left"))
+            fields=[k for k in member if k!="ordinal"]
+            arr_fields=[k for k in arrival if k!="id"]
+            def former(i):
+                return dict(member,id=f"former-count-{i:032x}",name=f"Former synthetic member {i}")
+            db.executemany(f"INSERT INTO org_members({','.join(fields)}) VALUES({','.join('%s' for _ in fields)})",
+                           (tuple(former(i)[k] for k in fields) for i in range(4000)))
+            def prior(i):
+                row=former(i)
+                return dict(arrival,member=row["id"],name=row["name"],identity=f"{i+20000:032x}",
+                            public_key=f"{i+20000:064x}",reference=f"{i+20000:032x}",invite_hash=f"{i+20000:064x}")
+            db.executemany(f"INSERT INTO org_arrivals({','.join(arr_fields)}) VALUES({','.join('%s' for _ in arr_fields)})",
+                           (tuple(prior(i)[k] for k in arr_fields) for i in range(4000)))
+            unused(db,1,4000)
+            db.execute("ANALYZE org_arrivals,org_members")
+        bounded,bounded_blocks=read()
+        self.assertEqual(counts(bounded),(5,4008,1,1))
+        with w.db(write=True) as db:
+            unused(db,4001,24000)
+            # Even a retained state with an unusual submitted clock keeps
+            # the original aggregate semantics; another batch is excluded.
+            for i,(batch,state,submitted) in enumerate(((w.batch,"declined",0),(w.batch,"submitted",0),
+                    (w.batch,"left",1),("unrelated-batch","submitted",1))):
+                key=sha256(f"count anomaly {i}".encode()).hexdigest()
+                db.execute("""INSERT INTO org_arrivals(batch,reference,invite_hash,expires,state,submitted)
+                    VALUES(%s,%s,%s,%s,%s,%s)""",(batch,key[:32],key,w.now,state,submitted))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE batch=%s",(w.batch,)).fetchone()[0],28012)
+            db.execute("ANALYZE org_arrivals")
+        dense,dense_blocks=read()
+        self.assertEqual(counts(dense),(5,4009,2,2))
+        self.assertLessEqual(dense_blocks,bounded_blocks+80)
+        print(f"owner assembly counts native blocks: {small_blocks} -> {bounded_blocks} -> {dense_blocks}")
+        with w.db() as db:
+            self.assertTrue(index_exists(db,"org_arrival_status_counts"))
+        with w.db(write=True) as db:
+            db.execute("DROP INDEX org_arrival_status_counts")
+            schema=native_schema(db)
+        self.assertEqual(read()[0],dense)
+        with w.db() as db:
+            self.assertEqual(native_schema(db),schema)
+            self.assertFalse(index_exists(db,"org_arrival_status_counts"))
+        cold=reopen_workspace(self,w.workspace)
+        with org_store.database(cold) as db:
+            self.assertTrue(index_exists(db,"org_arrival_status_counts"))
+            self.assertEqual(assembly._status(w.service,db,w.now),dense)
+        w.service.swarm.org_api_request.assert_not_called()
+
     def test_current_roster_counts_with_retained_applications_and_departures(self):
         w = self.enterContext(peer_workspace())
         self.enterContext(patch.object(assembly, "time", SimpleNamespace(time=lambda: w.now)))

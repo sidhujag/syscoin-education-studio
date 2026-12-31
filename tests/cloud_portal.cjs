@@ -65030,10 +65030,13 @@ test("Owner transcript quote exact accessible destination "+width+" "+mode,async
   const quotes=p.locator("#messages button.quote");await quotes.last().waitFor();assert.equal(await quotes.count(),3);
   const observed=await quotes.evaluateAll(rows=>rows.map(b=>({title:b.title,aria:b.getAttribute("aria-label"),
     author:b.querySelector(".quoted strong").textContent,body:b.querySelector(".quoted > span").textContent,
-    visible:b.innerText})));
+    markers:[...b.querySelectorAll(".quoted > .quote-source-identity")].map(m=>m.textContent),visible:b.innerText})));
   const expected=observed.map((q,i)=>"View quoted message · Message #"+(i===1?42:41)+" · "+q.author+" · "+body);
   assert.deepEqual(observed.map(q=>q.body),[body,body,body]);
-  assert.ok(observed.every(q=>q.visible===observed[0].visible&&q.author===observed[0].author));
+  assert.ok(observed.every(q=>q.author===observed[0].author));
+  assert.deepEqual(observed.map(q=>q.markers),[41,42,41].map(id=>["Message #"+id]));
+  assert.ok(observed.every(q=>q.visible.startsWith(q.markers[0])&&q.visible.endsWith(body)));
+  assert.equal(observed[0].visible,observed[2].visible);assert.notEqual(observed[0].visible,observed[1].visible);
   const names=[];
   for(let i=0;i<3;i++)names.push(await p.locator('#messages [data-message="'+replies[i].id+'"]').getByRole("button",{name:expected[i],exact:true}).count());
   // Verify the existing exact target action independently of the name oracle.
@@ -65694,6 +65697,67 @@ test("Work pager after cancelling History New channel · "+width+" "+(remote?"ol
  assert.equal(before.title,remote?"Work updates · page 2":"Work updates");
  assert.equal(after.title,before.title);
  assert.equal(before.count,remote?1:8);
+});
+
+// Two parents can quote the same event. Follow only the original parent,
+// quoted event and authored caption when a refreshed page changes its marks.
+for(const width of [320,1180])
+for(const mode of ["arrival","withdrawal","different source","changed caption","same joined label","missing parent","newer focus"])
+test("Owner quote marker refresh · "+mode+" at "+width,async t=>{
+ const {p,items,link,row,requests,posts,handlers}=await editDesk(t,width);
+ const source=id=>({id,member_id:"eng",body:"Same report · Message #999",created_at:now-10+id});
+ const reply=(id,to)=>({id,member_id:"owner",kind:"message",body:"Response "+id,created_at:now+id,reply_to:to,reply:source(to)});
+ const selected=items.find(r=>r.id===9);
+ Object.assign(selected,{kind:"message",reply:source(8),reply_to:8});
+ items.unshift(source(7),source(8));items.push(reply(11,8));
+ if(mode!=="arrival")items.push(reply(12,7));
+ link.changed();
+ const button=row.locator("button.quote"),sibling=p.locator('#messages [data-message="11"] button.quote');
+ const draft=p.locator("#draft"),reader=p.locator("#messages");
+ await sibling.waitFor();await draft.fill("Keep the separate draft");
+ const sample=b=>b.evaluate(e=>({id:e.dataset.quote,caption:e.getAttribute("aria-label"),
+   focused:e===document.activeElement,markers:[...e.querySelectorAll(".quote-source-identity")].map(m=>m.textContent)}));
+ await button.focus();
+ const old=await button.elementHandle(),before=await sample(button);
+ assert.ok(before.focused);assert.equal(before.id,"8");
+ assert.deepEqual(before.markers,mode==="arrival"?[]:["Message #8"]);
+ if(mode==="newer focus"){await draft.focus();await draft.evaluate(e=>e.setSelectionRange(2,8,"backward"));}
+ if(mode==="arrival")items.push(reply(12,7));
+ if(mode==="withdrawal"||mode==="newer focus")items.pop();
+ if(mode==="different source"){selected.reply=source(7);selected.reply_to=7;}
+ if(mode==="changed caption")selected.reply.body="New display of this source";
+ if(mode==="same joined label"){
+   // The author and text have changed even though their joined accessible label has not.
+   const messages=handlers.messages;
+   handlers.messages=(...args)=>({...messages(...args),names:{eng:"Sam · Same report"}});
+   selected.reply.body="Message #999";
+ }
+ if(mode==="missing parent"){
+   items.splice(items.indexOf(selected),1);
+   items.push({id:13,member_id:"eng",body:"Page refreshed",created_at:now+13});
+ }else amendOwnerPost(items,13,{reply_to:9,supersedes:9,body:"Revised in another tab"});
+ link.changed();
+ if(mode==="missing parent")await p.locator('#messages [data-message="13"]').waitFor();
+ else await p.locator('#messages [data-current="13"]').waitFor();
+ assert.equal(await old.evaluate(e=>e.isConnected),false);
+ const after=mode==="missing parent"?null:await sample(button);
+ console.log("QUOTE_MARKER_REFRESH",JSON.stringify({mode,width,before,after,active:await p.evaluate(()=>document.activeElement.id)}));
+ assert.equal((await sample(sibling)).focused,false);
+ if(mode==="newer focus"){
+   assert.deepEqual(await draft.evaluate(e=>[e===document.activeElement,e.selectionStart,e.selectionEnd,e.selectionDirection]),[true,2,8,"backward"]);
+ }else if(["different source","changed caption","same joined label","missing parent"].includes(mode)){
+   if(mode==="different source")assert.equal(after.id,"7");
+   if(mode==="changed caption"){assert.equal(after.id,"8");assert.notEqual(after.caption,before.caption);}
+   if(mode==="same joined label"){assert.equal(after.id,"8");assert.equal(after.caption,before.caption);}
+   assert.ok(await reader.evaluate(e=>e===document.activeElement));
+ }else{
+   assert.equal(after.id,before.id);assert.equal(after.caption,before.caption);
+   assert.deepEqual(after.markers,mode==="arrival"?["Message #8"]:[]);
+   assert.ok(after.focused);
+   await p.keyboard.press("Enter");await p.waitForSelector('#messages [data-message="8"].target-message:focus');
+ }
+ assert.equal(await draft.inputValue(),"Keep the separate draft");
+ assert.equal(requests("message").length,0);assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])for(const mode of ["changed","unchanged","newer","parked","retired","renamed"])test("Owner quoted post focus · "+mode+" at "+width,async t=>{
@@ -69355,4 +69419,48 @@ test("Knowledge · system colors keep the current command clear of its content "
  }
  await trigger.press("Enter");await p.waitForSelector("#knowledge",{state:"hidden"});
  assert.equal(await trigger.getAttribute("aria-expanded"),"false");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Owner transcript passive quote target visual collision "+width,async t=>{
+ const f=await portal(t,{width}),{p,handlers,posts}=f,caption="Matching note";
+ const sources=[{id:8,member_id:"eng",body:caption,created_at:now-20},{id:9,member_id:"eng",body:caption,created_at:now-20},{id:10,member_id:"eng",body:"Other note",created_at:now-20}];
+ const replies=[8,9,8,10].map((id,i)=>({id:11+i,member_id:"owner",body:"Matching response",created_at:now,reply:{id,member_id:"eng",body:sources.find(x=>x.id===id).body}}));
+ let rows=[...sources,...replies];handlers.messages=member=>({member,items:rows,names:{eng:"Sam",owner:"You"}});
+ await f.open();await p.click("#branches button");await p.waitForSelector("#messages [data-message='14'] button.quote");
+ await p.setViewportSize({width,height:640});
+ const collect=async id=>{
+  const article=p.locator('#messages [data-message="'+id+'"]'),quote=article.locator('button.quote');await quote.scrollIntoViewIfNeeded();
+  const text=await quote.innerText(),context=await article.innerText(),native=(await quote.ariaSnapshot()).split("\n")[0];
+  const glyphs=await quote.evaluate(e=>{const marker=e.querySelector('.quote-source-identity');if(!marker)return null;const n=marker.firstChild,r=document.createRange(),glyph=[];for(let i=0;i<n.length;i++){r.setStart(n,i);r.setEnd(n,i+1);for(const box of r.getClientRects()){if(box.width&&box.height)glyph.push(e.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)));}}return {count:glyph.length,all:glyph.every(Boolean)};});
+  return {id,text,context,native,glyphs};
+ };
+ const before=[];for(const id of [11,12,13,14])before.push(await collect(id));
+ const [a,b,c,d]=before;
+ console.log("QUOTE_PASSIVE_VISUAL_IDENTITY",JSON.stringify({width,before}));
+ assert.ok(a.native.includes('Message #8')&&b.native.includes('Message #9')&&c.native===a.native&&d.native.includes('Message #10'));
+ assert.equal(a.text,c.text);assert.equal(a.context,c.context);assert.ok(a.text.endsWith(caption)&&b.text.endsWith(caption));
+ assert.equal(a.context.replace(a.text,""),b.context.replace(b.text,""));assert.deepEqual(posts,[]);
+ assert.ok(a.text.startsWith("Message #8\n")&&b.text.startsWith("Message #9\n")&&c.text.startsWith("Message #8\n"),JSON.stringify(before));
+ assert.ok([a,b,c].every(x=>x.glyphs?.count>=9&&x.glyphs.all));assert.ok(!d.text.includes("Message #"));
+});
+
+for(const [width,height,scale,dir] of [[240,360,3,"ltr"],[240,360,3,"rtl"],[320,240,3,"rtl"],[568,220,3,"ltr"],[1180,500,1,"rtl"]])
+test("Pass157 Knowledge passive category keyboard label aperture "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,box,strip,filter,reads,posts,scripts}=await passiveKnowledgeFilters(t,width,height,1);
+ await p.emulateMedia({forcedColors:"active",colorScheme:"light"});
+ await box.evaluate((root,{scale,dir})=>{document.documentElement.dir=dir;const nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*scale+"px","important");},{scale,dir});
+ await filter("").focus();const records=[];
+ for(const kind of ["tool","writing","guide"]){
+   await p.keyboard.press("Tab");const control=filter(kind);
+   await p.clock.runFor(100);
+   const state=await control.evaluate(async e=>{
+     const {rect:r,clip}= (await import("/ui.js")).elementPlacement(e),s=getComputedStyle(e),range=document.createRange();range.selectNodeContents(e);
+     const glyphs=[...range.getClientRects()].filter(q=>q.width&&q.height).map(q=>({rect:q.toJSON(),full:q.left>=clip.left-1&&q.right<=clip.right+1&&q.top>=clip.top-1&&q.bottom<=clip.bottom+1,hit:e.contains(document.elementFromPoint((q.left+q.right)/2,(q.top+q.bottom)/2))}));
+     return {label:e.textContent,focus:e===document.activeElement&&e.matches(":focus-visible"),full:r.left>=clip.left-1&&r.right<=clip.right+1&&r.top>=clip.top-1&&r.bottom<=clip.bottom+1,hit:e.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2)),glyphs,outline:[s.outlineStyle,s.outlineWidth,s.outlineOffset],rect:r.toJSON(),clip,scroll:e.parentElement.scrollLeft,horizontal:document.documentElement.scrollWidth-innerWidth};
+   });
+   records.push(state);
+ }
+ console.log("PASS157_KNOWLEDGE_FILTERS",JSON.stringify({width,height,scale,dir,records}));
+ assert.ok(records.every(s=>s.focus&&s.full&&s.hit&&s.glyphs.length&&s.glyphs.every(q=>q.full&&q.hit)&&s.horizontal===0&&s.outline[0]==="solid"),JSON.stringify(records));
+ assert.equal(await filter("").getAttribute("aria-pressed"),"true");assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
 });

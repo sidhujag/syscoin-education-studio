@@ -1806,8 +1806,11 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       const quoted=action.matches(".quote"),quoteId=Number(action.dataset.quote);
       const replacement=summary?box.querySelector('.thread-summary[data-root="'+returnTo+'"]'):
         row?.querySelector(quoted?".quote":action.matches(".edit-history")?".edit-history":".message-more");
+      // A source marker depends on the other quotes on this page. Compare
+      // the authored lines separately, even if they contain separators.
+      const sameLine=selector=>replacement.querySelector(selector).textContent===action.querySelector(selector).textContent;
       const next=replacement&&(!quoted||Number.isSafeInteger(quoteId)&&quoteId>0&&
-        replacement.dataset.quote===action.dataset.quote&&replacement.textContent===action.textContent)?replacement:box;
+        replacement.dataset.quote===action.dataset.quote&&sameLine(".quoted > strong")&&sameLine(".quoted > span"))?replacement:box;
       if(next===box)box.tabIndex=-1;
       // The resize observer samples the new reading position on focus.
       if(reveal&&next!==box)next.scrollIntoView({block:"nearest",behavior:"instant"});

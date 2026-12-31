@@ -1,4 +1,4 @@
-import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, readerBounds, fullyInReader, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line, trimUnicodeWhitespace, selectedChildRange } from "./ui.js";
+import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, readerBounds, fullyInReader, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line, trimUnicodeWhitespace, selectedChildRange, visibleName } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton, refreshPostTime } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
@@ -2063,7 +2063,27 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     source.focus({preventScroll:true});
     setPanel("work",item,message,person,null,source);
   }
+  function distinguishQuotes(container){
+    const groups=new Map();
+    for(const quote of container.querySelectorAll("article[data-message] > .bubble > button.quote[data-quote]")){
+      const id=Number(quote.dataset.quote),copy=quote.querySelector(":scope > .quoted"),
+        author=copy?.querySelector(":scope > strong"),body=copy?.querySelector(":scope > span");
+      if(!Number.isSafeInteger(id)||id<=0||!author||!body)continue;
+      const key=JSON.stringify([visibleName(author.textContent),visibleName(body.textContent)]);
+      let group=groups.get(key);if(!group)groups.set(key,group={ids:new Set(),copies:[]});
+      group.ids.add(id);group.copies.push({id,copy});
+    }
+    // The same visible quote can refer to different original events. Show
+    // the existing exact reference only when the caption is ambiguous; a
+    // retained row keeps its marker if a sibling leaves the current page.
+    for(const {ids,copies} of groups.values())if(ids.size>1)for(const {id,copy} of copies){
+      if(copy.querySelector(":scope > .quote-source-identity"))continue;
+      const marker=node("small","quote-source-identity","Message #"+id);marker.dir="ltr";
+      copy.prepend(marker);
+    }
+  }
   function decoratePosts(container,items){
+    distinguishQuotes(container);
     // Keep the existing article and its players while adding task references.
     const rows=new Map(items.map(m=>[String(m.id),m]));
     for(const article of container.querySelectorAll("article[data-message]")){

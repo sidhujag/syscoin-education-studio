@@ -60457,7 +60457,9 @@ test("Profile standing · native consecutive passive selection "+width+" "+mode,
    return {text:s.toString(),anchor:nodes.indexOf(s.anchorNode),focus:nodes.indexOf(s.focusNode),
      anchorOffset:s.anchorOffset,focusOffset:s.focusOffset,collapsed:s.isCollapsed,
      active:document.activeElement.id||document.activeElement.tagName,attached:window.standingCrossRows.map(row=>row.isConnected),
-     start:nodes.indexOf(range?.startContainer),end:nodes.indexOf(range?.endContainer)};
+     start:nodes.indexOf(range?.startContainer),end:nodes.indexOf(range?.endContainer),
+     currentEndpoints:[s.anchorNode,s.focusNode].map(n=>({connected:!!n?.isConnected,inReport:!!n&&document.querySelector("#profile-standing").contains(n)})),
+     rangeRects:range?[...range.getClientRects()].filter(r=>r.width>0&&r.height>0).length:0};
  });
  const before=await state(),backward=mode==="sibling backward"||mode==="removed";
  assert.ok(!before.collapsed&&before.start===0&&before.end===(backward?2:1)&&

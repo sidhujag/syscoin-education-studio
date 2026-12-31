@@ -1759,7 +1759,12 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       for(const row of previous)if(!keep.has(row))row.remove();
       for(const [i,row] of fresh.entries())
         if(i<index||i>=index+selected.length)standing.insertBefore(row,i<index?selected[0]:null);
-    }else standing.replaceChildren(next);
+    }else{
+      // A native Range can otherwise migrate onto different replacement
+      // facts. Retire only the invalid passage wholly owned by this report.
+      if(start>=0&&end>=start)selection.removeAllRanges();
+      standing.replaceChildren(next);
+    }
     let restored;
     if(focus){
       const same=focus.tagName==="BUTTON"&&Array.from(standing.querySelectorAll("button"))

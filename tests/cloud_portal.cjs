@@ -60836,7 +60836,7 @@ test("Inbox alerts · queued native browser lock uses current heads · "+width+"
  };
  const change=async rows=>{latest=rows;await p.clock.fastForward(5200);await unread(latest.reduce((sum,r)=>sum+r.count,0));};
  const pending=()=>p.waitForFunction(async()=>{const state=await navigator.locks.query();return state.held.some(l=>l.name==="studio-inbox")&&state.pending.some(l=>l.name==="studio-inbox");});
- const done=()=>p.waitForFunction(async()=>{const state=await navigator.locks.query();return ![...state.held,...state.pending].some(l=>l.name==="studio-inbox");});
+ const done=async()=>{await p.waitForFunction(async()=>{const state=await navigator.locks.query();return ![...state.held,...state.pending].some(l=>l.name==="studio-inbox");});await p.evaluate(()=>navigator.locks.request("studio-inbox",()=>{}));};
  await change([row(101,"eng")]);await pending();assert.equal(await p.evaluate(()=>notices.length),0);
  if(mode==="removed")await change([]);
  else if(mode==="replacement")await change([{...row(102,"eng"),count:2}]);

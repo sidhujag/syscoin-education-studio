@@ -765,3 +765,77 @@ class AppTurn(TestCase):
             self.assertEqual(self.wake(), "failed")
         self.check_delivery(3, 1, 0)
         self.assertFalse(self.f.calls or self.answers())
+
+class AppReportSourcePost(TestCase):
+    """Recheck the exact signed report evidence at the actual model POST boundary."""
+    def exercise(self, change="", *, native=False):
+        import os
+        from studio import client_provider
+        from tests import provider_fixtures as http
+        actual=agent_models.complete
+        f=setup_fixture(self,AppTurn())
+        route="openai:report-source-fixture"
+        self.enterContext(patch.dict(os.environ,APP_REPORT_FIXTURE_KEY="synthetic-app-report-credential"))
+        with f.agent.store(write=True) as db:
+            agent_inference.grant(db,f.agent.actor,route=route,key_env="APP_REPORT_FIXTURE_KEY",
+                private=True,payer="synthetic-report",budget_micros=100000,input_rate=1,output_rate=2,
+                efforts=["low"],calls=25)
+        f.agent.prefer(route)
+        if native:
+            f.inventory()
+        else:
+            f.start();f.ready(3)
+        connection=self.enterContext(patch.object(client_provider,"HTTPSConnection")).return_value
+        phase="before-connect";checks=[]
+        def connect():
+            nonlocal phase
+            phase="connected"
+            if change=="withdraw":f.withdraw(f.stock)
+            if change=="renew":f.cycle()
+        def post(*args,**kwargs):
+            nonlocal phase
+            self.assertEqual(phase,"connected")
+            phase="posted"
+        connection.connect.side_effect=connect
+        connection.request.side_effect=post
+        answer="Use the east entrance." if native else "The check passed."
+        connection.getresponse.return_value=http.reply(dict(status="completed",
+            usage=dict(input_tokens=30,output_tokens=8,cost_micros=7),output=[dict(type="message",
+                role="assistant",status="completed",content=[dict(type="output_text",text=answer)])]))
+        def send(packet):
+            data=packet["data"]
+            if packet["action"]=="apps" and data.get("action")=="check_answer":
+                checks.append((phase,data["evidence"]))
+                if phase=="connected" and change=="lost":
+                    f.f.exchange(packet)
+                    raise TimeoutError("Lost the checked source receipt.")
+            return f.f.exchange(packet)
+        with patch.object(agent_models,"complete",wraps=actual) as model:
+            state=f.wake(send=send)
+            connection.connect.assert_called_once()
+            self.assertEqual(model.call_count,1)
+            self.assertEqual(f.actions().count("call"),1)
+            self.assertEqual(len(f.f.calls),0 if native else 1)
+            with f.agent.store() as db:
+                run,=db.execute("""SELECT route,state,reason,cost,inputs,outputs FROM agent_model_runs
+                    WHERE request_id LIKE 'mail-app-read:%'""")
+            if change:
+                connection.request.assert_not_called();connection.getresponse.assert_not_called()
+                self.assertEqual([e for when,e in checks if when=="connected"],[checks[0][1]])
+                self.assertEqual(tuple(run),(route,"failed",agent_inference.SOURCE_REFUSED,0,0,0))
+                self.assertFalse(f.answers())
+            else:
+                connection.request.assert_called_once()
+                self.assertIn("Passed build 735",connection.request.call_args.kwargs["body"].decode())
+                self.assertEqual(tuple(run),(route,"completed","",7,30,8))
+                self.assertEqual(state,"completed")
+                self.assertEqual(f.answers(),[answer])
+            f.wake()  # A cold wake is not a new report or app invocation.
+            self.assertEqual(model.call_count,1)
+            self.assertEqual(f.actions().count("call"),1)
+            self.assertEqual(connection.request.call_count,0 if change else 1)
+
+    def test_current_app_result_reaches_model_and_owner_once(self):self.exercise()
+    def test_reapproved_app_cannot_share_old_result_after_connect(self):self.exercise("renew")
+    def test_withdrawn_native_source_cannot_reach_model_after_connect(self):self.exercise("withdraw",native=True)
+    def test_lost_exact_source_read_does_not_dispatch(self):self.exercise("lost")

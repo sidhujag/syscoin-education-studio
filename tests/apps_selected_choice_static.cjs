@@ -36,7 +36,7 @@ async function setup(t,width,height,dir){
  await p.setContent('<!doctype html><html dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><main style="height:100dvh"><div class="ap-panel"><header class="ap-top">Fictional form</header><div></div><div class="ap-scroll"><div class="ap-content"><div class="ap-form" id="fields"></div></div></div></div></main></html>');
  await p.evaluate(async ({uiURL,code})=>{
   const ui=await import(uiURL);
-  const names=['line','visibleName','identitySuffixes','memberDisplayName'];
+  const names=['line','visibleName','identitySuffixes','memberDisplayName','decimalKey'];
   Function(...names,code)(...names.map(name=>ui[name]));
  },{uiURL,code});return p;
 }
@@ -109,4 +109,19 @@ test('Lossless numeric wording and ordinary number/placeholder retirement remain
  for(const [i,value,visible] of [['0',{raw:'9007199254740992'},'Selected exact value: 9007199254740992'],['1',{raw:'9007199254740993'},'Selected exact value: 9007199254740993'],['2',7,null],['',undefined,null]]){
   await sel.selectOption(i);await settle(p);assert.deepEqual((await p.evaluate(()=>state())).value,value);await context(p,visible);
  }
+});
+
+test("Shared decimal key preserves large exact spellings without dropping significant digits",async()=>{
+ const {decimalKey}=await import(uiURL);
+ for(const [raw,canonical] of [["3.000","3"],["3e0","3"],["300e-2","3"],["0.3e1","3"],["-0.00","0"],["-12.000e2","-1200"],["1.00000000000000001","1.00000000000000001"]])
+  assert.equal(decimalKey(raw),decimalKey(canonical));
+ assert.notEqual(decimalKey("3.00000000000000001"),decimalKey("3"));
+ for(const n of [1000,16000,500000]){
+  const significant="3"+"0".repeat(n)+"1",raw=significant+"e-"+(n+1);
+  assert.equal(Number(raw),3);assert.equal(decimalKey(raw),raw);
+  assert.equal(decimalKey("8"+"0".repeat(n)+"e-"+n),decimalKey("8"));
+ }
+ assert.equal(decimalKey("1e"+"0".repeat(16000)+"0"),decimalKey("1"));
+ assert.equal(decimalKey("0e"+"9".repeat(16000)),"0");
+ assert.equal(Number("1e"+"9".repeat(16000)),Infinity);
 });

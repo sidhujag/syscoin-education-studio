@@ -617,9 +617,9 @@ export function communityPanel(api){
       const known=readOnly&&same&&readingProjects.has(same)?same:null;
       const prior=passiveReader&&known;
       // A sole new project opens initially. Preserve a surviving unique
-      // project's deliberate disclosure state on a background read, even
+      // project's deliberate disclosure state on a read, even
       // when the participant's current answers or membership are changing.
-      const choice=passive?same:known;
+      const choice=same;
       box.open=choice?choice.open:open.has(p.id)||(!owner&&projects.length===1)||sent?.project===p.id;
       box.append(node("p","answer",p.brief));
       box.append(node("small","","Initial week · "+(projectNames.get(p.id)?.when??date(p.start))+" – "+date(p.initial_end)),

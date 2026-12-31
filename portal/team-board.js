@@ -113,7 +113,9 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       const group=lane.contains(item)?rows:others;
       group.push({item,top:r.top+y,bottom:r.bottom+y});
     }
-    reading={id:focusMarker(el),width:innerWidth,height:innerHeight,rows,others};
+    const rect=el.getBoundingClientRect();
+    reading={id:focusMarker(el),width:innerWidth,height:innerHeight,rows,others,
+      top:rect.top+y,bottom:rect.bottom+y};
     rememberLayout();
   }
   root.addEventListener("focusin",remember);
@@ -139,6 +141,40 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   // A passive wheel can arrive after the compositor has moved the page.
   document.addEventListener("wheel",rememberLayout,{capture:true,passive:true});
   window.addEventListener("scrollend",rememberLayout,{passive:true});
+  // Native Tab can center a card larger than the viewport and hide its
+  // exact task title. Follow only the new keyboard landing; a subsequent
+  // wheel, pointer or different focus keeps its own reading position.
+  let titleVisit;
+  function cancelTitleVisit(){titleVisit?.abort();titleVisit=null;}
+  document.addEventListener("keydown",event=>{
+    cancelTitleVisit();
+    if(!visible()||!event.isTrusted||event.key!=="Tab"||event.altKey||event.ctrlKey||event.metaKey||
+       event.target.closest?.("dialog"))return;
+    const from=event.target,visit=titleVisit=new AbortController(),options={capture:true,passive:true,signal:visit.signal};
+    for(const type of ["wheel","touchstart","pointerdown"])document.addEventListener(type,cancelTitleVisit,options);
+    window.addEventListener("blur",cancelTitleVisit,{signal:visit.signal});
+    let entered;
+    document.addEventListener("focusin",e=>{
+      if(entered&&entered!==e.target||!root.contains(e.target))cancelTitleVisit();
+      else if(e.target!==from)entered=e.target;
+    },options);
+    document.addEventListener("focusout",e=>{if(e.target===entered)cancelTitleVisit();},options);
+    document.addEventListener("keyup",release=>{
+      if(release.key!=="Tab")return;
+      const target=document.activeElement;
+      cancelTitleVisit();
+      if(!release.isTrusted||event.defaultPrevented||target!==entered||target===from||!visible()||
+         target!==release.target||!target.matches(".team-card:focus-visible")||!root.contains(target))return;
+      const title=target.querySelector(":scope > .team-objective"),place=elementPlacement(target);
+      if(!title||!place||place.rect.height<=place.clip.bottom-place.clip.top)return;
+      const range=new Range();range.selectNodeContents(title);
+      const first=[...range.getClientRects()].find(box=>box.width>0&&box.height>0);
+      if(!first||first.top>=place.clip.top&&first.bottom<=place.clip.bottom)return;
+      title.scrollIntoView({block:title.getBoundingClientRect().height<=place.clip.bottom-place.clip.top?"center":"start",
+        inline:"nearest",behavior:"instant"});
+      rememberLayout();
+    },options);
+  });
   // Native Tab can reveal the target after focusin but defer the scroll
   // event until the next layout. Record the result while it is still current.
   root.addEventListener("keyup",event=>{if(event.key==="Tab")rememberLayout();});
@@ -171,10 +207,11 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       const y=reading.position??scrollY;
       const visibleRow=rows=>rows.find(r=>r.top>=y&&r.bottom<=y+reading.height&&r.top<y+innerHeight)||
         rows.find(r=>r.top<=y&&r.bottom>y);
-      // Only a stacked layout separates neighboring lanes. Aligning one
-      // in a grid can bring an offscreen focused card back in the same row.
-      const row=visibleRow(reading.rows)??(stacked.matches?visibleRow(reading.others):null);
-      if(row?.item.isConnected)anchor={key:marker(row.item),top:row.top-y};
+      const above=reading.bottom<=y,below=reading.top>=y+reading.height;
+      // In a grid, an unrelated lane should not move a reader who has
+      // returned to the focused row. Follow it only after scrolling away.
+      const row=visibleRow(reading.rows)??(stacked.matches||above||below?visibleRow(reading.others):null);
+      if(row?.item.isConnected)anchor={key:marker(row.item),top:row.top-y,above,below};
       // If no prior row is available, restore the raw starting position
       // before draw's ordinary visible-row alignment.
       // Do not overwrite that later reader anchor with the old offset.
@@ -185,7 +222,18 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       // Stacking lanes can replace or move the old card. Restore the same
       // reading row in the final layout, before sampling its new geometry.
       const row=anchor.key&&[...root.querySelectorAll(".team-card,.board-decision")].find(item=>marker(item)===anchor.key);
-      if(row)align(row,anchor.top);
+      if(row){
+        let top=anchor.top;
+        // When lanes come alongside each other, rows can now share space
+        // with the control left behind. Stop short of revealing it again.
+        const focus=focused();
+        if(!vertical&&focus&&(anchor.above||anchor.below)){
+          const rect=focus.getBoundingClientRect(),start=row.getBoundingClientRect().top;
+          if(anchor.above)top=Math.min(top,start-Math.ceil(rect.bottom));
+          if(anchor.below)top=Math.max(top,start-Math.floor(rect.top-innerHeight));
+        }
+        align(row,top);
+      }
     }
     const current=document.activeElement;
     if(before?.visible&&root.contains(current)&&focusMarker(current)===before.id&&!elementPlacement(current)?.full)

@@ -222,7 +222,7 @@ html:has(#team-board:focus-within){overflow-anchor:none}
 #team-board .team-card{
   width:100%;padding:12px;border-radius:12px;border:1px solid var(--hair);background:var(--surface);text-align:start;
   display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto 1fr auto auto;
-  align-items:start;min-height:140px;gap:9px 4px;line-height:1.35;
+  align-items:start;min-height:140px;gap:9px 4px;line-height:1.35;overflow-x:clip;
 }
 #team-board .team-card:hover{background:#1a3029;border-color:#669880}
 .team-objective,.team-update,.team-owner,.team-meta{grid-column:1/-1}
@@ -249,9 +249,9 @@ html:has(#team-board:focus-within){overflow-anchor:none}
 /* Attention stays on a single row; leave reading space beside oversized art.
    Retain normal marks when they already fit and room for two enlarged faces. */
 #team-board [data-lane=attention] .team-owner .team-faces{max-width:max(min(100%,2.5em),calc(100% - min(4em,45%) - 6px))}
-/* Clip the straight text span, not the rounded avatar. Its inline bleed
-   preserves ordinary glyph overhang and the existing portrait paint. */
-.team-face-mark{display:block;min-width:0;max-width:calc(100% + .3em);padding-inline:.15em;margin-inline:-.15em;overflow-x:clip}
+/* Give ordinary initials room for ink overhang without widening the
+   avatar. Bound oversized marks here and their scroll area at the card. */
+.team-face-mark{display:block;min-width:0;max-width:100%;clip-path:inset(-.15em)}
 .team-faces .avatar,.team-faces>svg{height:24px;width:24px;border:1px solid var(--surface);font-size:10px}
 .tool-author .avatar,.team-owner .avatar{width:max-content;min-width:max(24px,1.5em);height:auto;aspect-ratio:1;white-space:nowrap;line-height:1.4}
 .team-faces :is(.avatar,svg)+.avatar{margin-inline-start:-7px}
@@ -569,11 +569,14 @@ html:has(#team-board:focus-within){overflow-anchor:none}
   #directory.team-operating .roster-mode{margin:0}
   #team-board{padding-top:4px}
   #team-board .board-decision{--inset:12px;padding-block:4px}
-  #board-lanes:has([data-lane=attention] .team-card){
+  /* Base the grid on the space and type size of the lanes, never the
+     current task count. When six compact tracks fit but five roomy ones
+     do not, use the spare track for the blocked owner. */
+  #board-lanes{
     container:lanes / inline-size;
     grid-template-columns:repeat(auto-fit,minmax(min(100%,8em),1fr));
   }
-  @container lanes (width >= 52em){
+  @container lanes (52em <= width < calc(70em + 48px)){
     [data-lane=attention]{grid-column:span 2}
   }
   #team-board .decision-review>span{display:none}

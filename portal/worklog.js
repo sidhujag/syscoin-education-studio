@@ -1887,8 +1887,11 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     pendingReview?.abort();
     const cycle=pendingReview=new AbortController();
     const valid=()=>pendingReview===cycle&&active();
+    // A background recovery supersedes the old refusal too. Retire its
+    // Retry action while the same read is pending, not after it settles.
+    retrySource||=background?standing.querySelector(":scope > button[data-standing-retry]"):null;
     const owned=retrySource&&document.activeElement===retrySource;
-    if(!background||standing.hidden)showStanding(showProgress(node("small"),"Checking…","Still checking…"));
+    if(!background||standing.hidden||retrySource)showStanding(showProgress(node("small"),"Checking…","Still checking…"));
     standing.hidden=false;
     // The explicit retry owns its temporary heading only until focus leaves.
     let retryAnchor=owned&&document.activeElement===standing.firstElementChild?standing.firstElementChild:null;
@@ -1902,6 +1905,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     }catch(error){
       if(valid()){
         const retry=button("Retry reviews",()=>loadStanding(actor,false,retry));
+        retry.dataset.standingRetry="";
         showStanding(retry,retryAnchor);
       }
     }finally{

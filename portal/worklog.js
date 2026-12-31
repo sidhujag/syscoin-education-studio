@@ -2067,7 +2067,8 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
         if(mark){
           let titleText=chip.querySelector(":scope > .linked-task-title"),keyText=chip.querySelector(":scope > .linked-task-key");
           if(!titleText||!keyText){
-            titleText=node("span","linked-task-title",title);keyText=node("small","linked-task-key",mark);
+            titleText=node("span","linked-task-title",title);titleText.dir="auto";
+            keyText=node("small","linked-task-key",mark);
             chip.replaceChildren(titleText,keyText);
           }else{
             if(titleText.textContent!==title)titleText.textContent=title;

@@ -200,18 +200,24 @@ def open_ids(db,agent,approved,ids):
 
 def _personal(db,agent,approved,exclude,origins,skipped):
     from . import agent_memory, agent_recall
+    db=agent_recall._recall_read(db)
     if "work" in approved:
-        for record,stamp in agent_recall.recent_work(db,agent,authored=True,skipped=skipped):
+        for record,stamp in agent_recall.recent_work(db,agent,authored=True,skipped=skipped,exclude=exclude):
             key=record["id"]
             if key not in exclude:
                 pin=private_pin(db,agent,approved,key,authored=True,origins=origins)
                 if pin and pin.stamp==stamp:
                     yield record,pin
     if "reflection" in approved:
-        for card in agent_memory.recent_reflections(db):
+        admitted=0
+        for card in agent_memory.recent_reflections(db,limit=3,exclude=exclude):
             view=card["view"]
             key=view["source_id"]
-            if key not in exclude and (pin:=private_pin(db,agent,approved,key,origins=origins)):
+            if pin:=private_pin(db,agent,approved,key,origins=origins):
+                if admitted==2:
+                    skipped[key]=pin.stamp
+                    continue
+                admitted+=1
                 yield dict(id=key,source="reflection",audience=view["audience"],at=view["at"],
                            text=view["topic"]+"\n"+view["thought"],tentative=True,
                            provenance=view["provenance"]),pin
@@ -474,7 +480,7 @@ def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_e
         for key,stamp in skipped.items():
             if key in excluded or key in projected:
                 continue
-            pin=private_pin(db,agent,approved,key,authored=True)
+            pin=private_pin(db,agent,approved,key,authored=source(key)=="work")
             if pin and pin.stamp==stamp:
                 omitted=True
                 break

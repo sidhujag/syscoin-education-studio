@@ -254,14 +254,16 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     // The result and its details may disappear, but an intentional move to
     // a surviving control (such as Close) must still belong to the reader.
     const focused=document.activeElement,selected=key===item.key;
-    const losesFocus=b?.closest(".kb-entry")?.contains(focused)||
-      activeRow?.inline.contains(focused)||(selected&&(focused===back||detail.contains(focused)))||
+    const entry=b?.closest(".kb-entry");
+    const independentInline=entry&&activeRow&&!entry.contains(activeRow.control);
+    const losesFocus=entry?.contains(focused)||
+      !independentInline&&activeRow?.inline.contains(focused)||(selected&&(focused===back||detail.contains(focused)))||
       (!b&&(list.contains(focused)||[first,more,issues].includes(focused)));
-    resetInline();
+    if(!independentInline)resetInline();
     // An alternate result can be reviewed beside an existing selected
     // reference. Its resolution retires only that exact reader, not the
-    // different selection (which may still be opening).
-    if(selected)resetDetail();
+    // different selection or independently opened inline reader.
+    if(selected)resetDetail(independentInline);
     present(b,null);
     if(!key||selected)target=null;
     status.textContent=total?"This entry is no longer disputed.":"No disputed entries.";
@@ -289,10 +291,11 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     activeRow?.inline.replaceChildren();
     activeRow=null;
   }
-  function resetDetail(){
+  function resetDetail(preserveInline=false){
     returnVisible=false;
     sourceFocus=authorContact=displayed=null;
-    resetInline();pick?.abort();key="";detail.replaceChildren();detail.scrollTop=0;
+    if(!preserveInline)resetInline();
+    pick?.abort();key="";detail.replaceChildren();detail.scrollTop=0;
     back.hidden=true;box.classList.remove("kb-selected");
     list.querySelector("[aria-current]")?.removeAttribute("aria-current");
   }
@@ -463,9 +466,17 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
             document.activeElement===feedback?"Author checked. Choose Message again to open the chat.":"";
         }catch(e){
           if(current()){
-            const lost=[403,404,409].includes(e.status);
-            feedback.textContent=lost?"This reference is no longer available.":"Couldn’t check the author. Try again.";
-            if(lost)message.hidden=true;
+            if([403,404,409].includes(e.status)){
+              const focused=document.activeElement,card=target;
+              const restoreFocus=detail.contains(focused)||focused===back||card?.closest(".kb-entry")?.contains(focused);
+              const independentInline=activeRow&&!card?.closest(".kb-entry")?.contains(activeRow.control);
+              resetDetail(independentInline);target=null;present(card,null);
+              status.textContent="This reference is no longer available.";
+              if(restoreFocus){
+                const refresh=$("knowledge-refresh");
+                refresh.focus({preventScroll:true});refresh.scrollIntoView({block:"nearest"});
+              }
+            }else feedback.textContent="Couldn’t check the author. Try again.";
           }
         }finally{
           if(readerTransfer===transfer)readerTransfer=null;

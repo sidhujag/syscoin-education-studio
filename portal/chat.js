@@ -1029,7 +1029,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   const author=id=>id==="owner"?"You":people.get(id)||name(id);
   let target=null,signature="",active=null,speaking=null,draftVisit,threadDay,displayFormat;
   const unsent=new Map();
-  let unsentMediaSerial=0;
+  let unsentMediaSerial=0,unsentTextSerial=0;
   const clearFirst=prompt();
   // Remember only references explicitly picked for this draft. A pasted
   // snippet, copied line or ordinary mention remains normal message text.
@@ -1412,7 +1412,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     if($("preview-details").open)$("preview-details").close();
   }
   function reset(){
-    sending=null;unsent.clear();unsentMediaSerial=0;cited.clear();
+    sending=null;unsent.clear();unsentMediaSerial=unsentTextSerial=0;cited.clear();
     offered=used=0;question.textContent="";question.hidden=true;
     members=[];people.clear();humanPortraits.clear();closePickers();editor.reset();
     edits.reset();
@@ -1914,6 +1914,17 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
             const context=[ordinal,...names].join(" · ");
             remove.ariaLabel="Dismiss unsent copy · "+context;
             recover.ariaLabel="Restore draft · "+context;
+          }else{
+            // Keep the original quote identity, not the possibly withdrawn
+            // quote text or a promise that the current quote can be restored.
+            submitted.textOrdinal=++unsentTextSerial;
+            submitted.originalQuote=Number.isSafeInteger(quote?.id)&&quote.id>0?quote.id:null;
+            submitted.markParked=label=>{
+              submitted.parkedLabel=label;
+              recover.before(node("p","bubble",label));
+              remove.ariaLabel="Dismiss unsent copy · "+label;
+              recover.ariaLabel="Restore draft · "+label;
+            };
           }
           recover.onclick=()=>{
             if(busy()||!active?.owner||input.readOnly||input.disabled)return;
@@ -1923,7 +1934,23 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
             restore();input.focus();
           };
           row.append(recover);
-          unsent.set(row,submitted);box.append(row);box.scrollTop=box.scrollHeight;
+          unsent.set(row,submitted);
+          if(!files.length){
+            // The body already distinguishes ordinary text drafts. Only
+            // matching bodies need an extra recovery identity; once named,
+            // a surviving draft keeps that exact marker as siblings retire.
+            const textDrafts=[...unsent.values()].filter(d=>d.markParked),matches=textDrafts.filter(d=>d.raw===raw);
+            if(matches.length>1){
+              const used=new Set(textDrafts.map(d=>d.parkedLabel).filter(Boolean));
+              for(const d of matches)if(!d.parkedLabel){
+                const context=d.originalQuote?"Original quote · Message #"+d.originalQuote:"No original quote";
+                const numbered=used.has(context)||matches.filter(other=>other.originalQuote===d.originalQuote).length>1;
+                const label=numbered?"Text draft "+d.textOrdinal+(d.originalQuote?" · "+context:""):context;
+                d.markParked(label);used.add(label);
+              }
+            }
+          }
+          box.append(row);box.scrollTop=box.scrollHeight;
         }
       },
       saved(){

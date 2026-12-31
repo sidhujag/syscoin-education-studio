@@ -35,7 +35,7 @@ const choiceLabel=control=>control.value?control.selectedOptions[0]?.textContent
 const choiceContext=(agent,machine)=>line(choiceLabel(agent)&&"Agent: "+choiceLabel(agent),choiceLabel(machine)&&"Host: "+choiceLabel(machine));
 
 // The host panel owns authentication and serializes these actions with other assembly changes.
-export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}){
+export function peerCompute({ready,editable,canView,send,freshUntil,settings,followFocus}){
   const box=node("details","learn learn-item"),description=node("p"),form=node("form"),fields=node("fieldset");
   const agent=node("select"),machine=node("select"),limit=number(1),minutes=number(15),load=node("small");
   const grant=node("button","primary","Grant CPU access"),list=node("div"),detail=node("div");
@@ -163,7 +163,8 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
   function lock(){
     if(shown&&(!data||!box.open||!canView()||shown.scope!==scope()||
        shown.job!==JSON.stringify(data.jobs.find(job=>job.id===shown.id))))clear();
-    fields.disabled=!ready();
+    // A healthy passive observation locks dispatch, not local draft editing.
+    fields.disabled=!editable();
     for(const button of list.querySelectorAll("button"))button.disabled=!ready();
     const existing=prior();
     load.textContent=line(choiceContext(agent,machine),existing?"Revoke permission #"+existing.id+" first or refresh after it expires.":capacity(host()));

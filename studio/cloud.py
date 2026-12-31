@@ -222,7 +222,7 @@ class Service:
             return response(organization.act(self.swarm,dict(data,action="decision")))
         if op in ("inbox","seen","cleanup"):
             from . import org_chat_cleanup
-            writing=op=="seen" or (op=="cleanup" and bool(data) and set(data)!={"page"})
+            writing=op=="seen" or (op=="cleanup" and _cleanup_write(data))
             with org_store.database(self.swarm.db_path,write=writing) as db:
                 now=int(time.time())
                 if op=="inbox":
@@ -420,13 +420,28 @@ class Service:
             actor = "owner" if user.role == "owner" else cloud_people.actor(user, self)
             if not actor:
                 return error(403, "Choose a portrait for your own profile.")
-            with org_store.database(self.swarm.db_path, write=True) as db:
-                if auth.validate(session) != user or int(time.time()) >= user.expires_at:
-                    return error(401, "Sign in to Studio.")
-                try:
-                    return response(org_portraits.portal(db, actor, data))
-                except PermissionError:
-                    return error(403, "Check your current profile or team.")
+            try:
+                # Keep this ordinary session's workspace edit open until its
+                # exact auth row is fenced by the same committing transaction.
+                owner=user.role=="owner"
+                with ((controls(self.pool) if owner else self.pool.connection())
+                      if isinstance(self.swarm.db_path,Workspace) else nullcontext()) as pg:
+                    with org_store.database(self.swarm.db_path,write=True) as db:
+                        if auth.validate(session)!=user or int(time.time())>=user.expires_at:
+                            raise cloud_identity.Denied()
+                        result=org_portraits.portal(db,actor,data)
+                        if auth.validate(session)!=user or int(time.time())>=user.expires_at:
+                            raise cloud_identity.Denied()
+                    if pg is not None:
+                        confirmed=(auth.confirm_owner_commit(session,user,pg,fresh=False) if owner
+                                   else auth.confirm_current_commit(session,user,pg))
+                        if not confirmed:
+                            raise cloud_identity.Denied()
+                return response(result)
+            except cloud_identity.Denied:
+                return error(401, "Sign in to Studio.")
+            except PermissionError:
+                return error(403, "Check your current profile or team.")
         if op == "channel-people":
             if user.role != "owner":
                 return error(403, "Only the owner can manage channel access.")
@@ -616,12 +631,31 @@ class Service:
                 return self.owner_action(op,data,member,authorize=authorize,authorize_commit=commit)
             except PermissionError:
                 return error(428, "You’re signed in. Confirm with Google for this change.")
+        if op in ("task-link","decision") or op=="cleanup" and _cleanup_write(data):
+            # These are local ordinary owner edits. Retain the same workspace
+            # transaction until the exact current session commits with it.
+            try:
+                with controls(self.pool) if isinstance(self.swarm.db_path,Workspace) else nullcontext() as pg:
+                    if auth.validate(session)!=user:
+                        raise cloud_identity.Denied()
+                    result=self.owner_action(op,data,member)
+                    if auth.validate(session)!=user:
+                        raise cloud_identity.Denied()
+                    if pg is not None and not auth.confirm_owner_commit(session,user,pg,fresh=False):
+                        raise cloud_identity.Denied()
+                return result
+            except cloud_identity.Denied:
+                return error(401,"Sign in to Studio.")
         result = self.owner_action(op, data, member)
         if op in ("media", "thread_files", "team-board") and auth.validate(session) != user:
             # Recheck after releasing the projection so an intervening
             # logout cannot disclose private attachments or owner decisions.
             return error(401, "Sign in to Studio.")
         return result
+
+
+def _cleanup_write(data):
+    return bool(data) and set(data)!={"page"}
 
 
 def cookie(out, name, value, ttl):

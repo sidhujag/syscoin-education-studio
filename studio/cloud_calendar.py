@@ -23,9 +23,7 @@ class Invitation:
 
     @property
     def ticket(self):
-        # Keep existing first-attempt receipts valid across upgrades.
-        suffix=f":{self.attempt}" if self.attempt else ""
-        return sha256(f"{self.room}:{self.actor}{suffix}".encode()).hexdigest()
+        return sha256(f"{self.room}:{self.actor}:{self.attempt}".encode()).hexdigest()
 
     @property
     def physical(self):

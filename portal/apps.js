@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,releaseUsage,reviewProgress,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,displayMark,memberDisplayName,setMemberName,setButtonDestination,trimUnicodeWhitespace,decimalKey} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,releaseUsage,reviewProgress,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,exactKeyLabels,displayMark,memberDisplayName,setMemberName,setButtonDestination,trimUnicodeWhitespace,decimalKey} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -366,12 +366,20 @@ function resultBody(result,choose,restoreDetails=false){
         const wrap=div("table-wrap",scroll,tip);
         // Column count is not a measure of overflow. The panel can resize,
         // use larger text, or be docked inside a narrower conversation.
+        // Showing the hint resizes the enclosing message. Let its own
+        // resize observer finish before changing that layout.
+        let hintFrame;
         const observer=new ResizeObserver(()=>{
-          if(!wrap.isConnected){observer.disconnect();return;}
-          const clipped=scroll.clientWidth>0&&scroll.scrollWidth>scroll.clientWidth+1;
-          tip.hidden=!clipped;
-          if(clipped)scroll.setAttribute("aria-describedby",tip.id);
-          else scroll.removeAttribute("aria-describedby");
+          if(hintFrame!==undefined)return;
+          hintFrame=requestAnimationFrame(()=>{
+            hintFrame=undefined;
+            if(!wrap.isConnected){observer.disconnect();return;}
+            const clipped=scroll.clientWidth>0&&scroll.scrollWidth>scroll.clientWidth+1;
+            if(tip.hidden===!clipped)return;
+            tip.hidden=!clipped;
+            if(clipped)scroll.setAttribute("aria-describedby",tip.id);
+            else scroll.removeAttribute("aria-describedby");
+          });
         });
         observer.observe(scroll);observer.observe(table);
         return wrap;
@@ -595,7 +603,10 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
       else form.append(hint(title+" is optional and will be omitted."));
       continue;
     }
-    const wrap=node("label","ap-field",title),input=entry.input;
+    // Even an empty title owns a text node. Replacing it must never remove
+    // the first hint or input from the label.
+    const wrap=node("label","ap-field"),caption=document.createTextNode(title),input=entry.input;
+    wrap.append(caption);
     if(!needed)wrap.append(node("small","","Optional"));
     else if(entry.allowsEmpty)wrap.append(node("small","","Can be blank"));
     input.required=needed&&!entry.allowsEmpty;input.ariaLabel=title;input.dataset.returnKey="field:"+key;
@@ -621,27 +632,27 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
     wrap.append(input);
     if(entry.exactChoice)wrap.append(entry.exactChoice);
     if(s.description)wrap.append(node("small","ap-detail",s.description));
-    form.append(wrap);if(picker)form.append(picker.selected,picker.list);controls.push([key,entry]);
+    form.append(wrap);if(picker)form.append(picker.selected,picker.list);controls.push({id:key,entry,caption,title:input.ariaLabel});
   }
-  // Signed responses have distinct, non-sensitive field keys. Retain
-  // the authored title unless its visible identity collides with another
-  // rendered input; the exact key then distinguishes both the label and AX.
-  if(interaction){
-    const fields=controls.map(([id,{input}])=>({id,input,title:input.ariaLabel}));
-    const marks=identitySuffixes(fields,field=>field.title,field=>field.id);
-    for(const {id,input,title} of fields){
+  // Provider and signed-response field titles are not argument keys.
+  // Retain the authored title unless a visible collision requires the
+  // exact schema key in both the rendered label and AX name.
+  {
+    const keys=exactKeyLabels(controls.map(field=>field.id));
+    const marks=identitySuffixes(controls,field=>field.title,field=>keys.get(field.id));
+    for(const {id,entry,caption,title} of controls){
       const mark=marks.get(id);
       if(!mark)continue;
       const name=authoredDisplayName(title),marker=node("bdi","",mark);
       marker.dir="ltr";
-      input.closest("label").firstChild.replaceWith(...(name?[node("bdi","",name)," · "]:[]),marker);
-      input.ariaLabel=line(name,mark);
+      caption.replaceWith(...(name?[node("bdi","",name)," · "]:[]),marker);
+      entry.input.ariaLabel=line(name,mark);
     }
   }
   // A named-field editor cannot supply a required minimum number of keys
   // beyond its actual controls and the exact already selected arguments.
   if(!draft3Schema(schema)&&Number.isSafeInteger(schema.minProperties)&&
-     new Set([...Object.keys(choice?.arguments||{}),...controls.map(([key])=>key)]).size<schema.minProperties)supported=false;
+     new Set([...Object.keys(choice?.arguments||{}),...controls.map(field=>field.id)]).size<schema.minProperties)supported=false;
   if(!supported){
     form.append(hint("This operation needs an input that Studio can’t display yet."));
     return {form};
@@ -678,7 +689,7 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
   form.onsubmit=e=>{
     e.preventDefault();
     const args=Object.assign(Object.create(null),choice?.arguments);
-    for(const [key,entry] of controls){
+    for(const {id:key,entry} of controls){
       if(entry.validate&&!entry.validate()){entry.input.reportValidity();return;}
       const value=entry.value();
       if(value!==undefined)args[key]=value;
@@ -761,7 +772,14 @@ export function createApps(host){
     // At an exact fit an integral scroll offset can clip either edge.
     const footerClips=reading&&Array.from(bar.querySelectorAll("button")).some(el=>
       Math.ceil(el.getBoundingClientRect().height)>bar.clientHeight);
-    const pane=box?.open||footerClips||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
+    // A newly resolved form can add its footer below a previously readable
+    // refusal while the reader is deliberately at the top. The refusal
+    // may fit alone but its position below the installation identity does
+    // not. Keep the actions in the existing body reader in that case.
+    const refusal=main.querySelector(":scope>.ap-preference-refusal");
+    const refusalClips=refusal&&Math.ceil(refusal.getBoundingClientRect().bottom-
+      body.getBoundingClientRect().top+body.scrollTop)>room;
+    const pane=box?.open||footerClips||refusalClips||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
     const active=document.activeElement,focused=bar.contains(active);
     // Do not reparent controls on a normal press or while reading the
     // footer. A previously fully visible keyboard action that is clipped
@@ -2722,7 +2740,7 @@ export function createApps(host){
       },
       item:tool=>{
         const entry=row(tool.title||label(tool.name),tool.description,()=>push({kind:"tool",title:a.name,app:a,tool,
-          operationIdentity:!!entry.querySelector(".ap-operation-key")}));
+          operationIdentity:entry.querySelector(".ap-operation-key")?.textContent||""}));
         if(a.native)entry.querySelector(".ap-copy").prepend(node("span","ap-effect",line(
           tool.effect==="change"?"Change":tool.effect==="read"?"Private view":"Check access",
           tool.fresh?"Recent sign-in":"")));
@@ -2856,10 +2874,10 @@ export function createApps(host){
     const draft=draftFor(app,key,choice,invite),formId=draft.id;
     const note=status(),{form,run,actions}=review?changeReview(app,item,review,submit,back,retry,choice):
       draftForm(app,item,draft,submit,choice);
-    // Preserve the exact operation key that distinguished this chooser row
-    // in the current form or its review, using the validated description.
+    // Keep the selected row's visible marker, including any option number.
+    // Dispatch and sharing still use the exact described operation.
     if(view.operationIdentity){
-      const mark=node("bdi","ap-kind ap-operation-key",item.name);
+      const mark=node("bdi","ap-kind ap-operation-key",view.operationIdentity);
       mark.dir="ltr";form.querySelector(".ap-title")?.after(mark);
     }
     const action=run?.textContent;
@@ -2885,7 +2903,7 @@ export function createApps(host){
         ...formRef(invite),arguments:args,request_id:id()};
       const {request_id}=body,record={request_id,pending:true,formId},check=accessRead;
       if(change)view.submission=record;
-      if(app.native)record.again={body,tool,choice,operationIdentity:view.operationIdentity===true};
+      if(app.native)record.again={body,tool,choice,operationIdentity:view.operationIdentity};
       calls.set(key,record);
       if(!retry)draft.edited=false;
       for(const entry of form.elements)entry.disabled=true;
@@ -2951,7 +2969,8 @@ export function createApps(host){
     if(!app.native&&app.enabled&&app.permissions.invoke&&app.permissions.present&&item.present&&
        origin.destination&&!origin.readOnly){
       main.append(button("Share blank form…",()=>push({kind:"preview",title:"Share blank form",app,
-        source:item.form_source||"form:"+item.version+":"+item.name,blank:true}),"ap-link ap-blank"));
+        source:item.form_source||"form:"+item.version+":"+item.name,blank:true,
+        operationIdentity:view.operationIdentity}),"ap-link ap-blank"));
     }
     if(!run)return;
     bar.append(actions,note);
@@ -3177,7 +3196,8 @@ export function createApps(host){
       if(live(token)&&!record.pending&&!record.refusal)showReceipt(v.provider,record.request_id,null,true);
     },"ap-primary");
     open.dataset.providerReceipt="";
-    const note=status("Check the receipt to see whether this request finished. This won’t run it again.");
+    const receiptCopy="Check the receipt to see whether this request finished. This won’t run it again.";
+    const note=status(receiptCopy);
     note.classList.add("ap-provider-recovery");
     replaceContent(div("identity",logo(v.provider.name),div("copy",node("strong","",appSource(v.provider)),
       hint(v.tool.title||label(v.tool.name)))),heading("Private request"),note);
@@ -3187,8 +3207,9 @@ export function createApps(host){
       progressInStatus(note,"Submitting…","Still waiting. Your request won’t be sent again.");
       record.resume=()=>{
         if(!live(token)||!bar.contains(open))return;
-        open.remove();
-        providerReceipt(v);
+        if(record.refusal){providerReceipt(v);return;}
+        note.textContent=receiptCopy;
+        open.disabled=false;
       };
     }
   }
@@ -3309,8 +3330,16 @@ export function createApps(host){
     // never a changed audience, result or confirmation stamp.
     recipient.dataset.returnKey=JSON.stringify(["reviewed-destination",key,view.stamp,view.audience]);
     const confirmation=div("confirmation",recipient,send);
-    if(v.blank)main.append(heading(view.title),help);
-    else main.append(help,resultBody(item));
+    if(v.blank){
+      main.append(heading(view.title));
+      // The authorized caption can be identical for two forms. Preserve
+      // the exact operation key that distinguished this reviewed selection.
+      if(v.operationIdentity){
+        const mark=node("bdi","ap-kind ap-operation-key",v.operationIdentity);
+        mark.dir="ltr";main.append(mark);
+      }
+      main.append(help);
+    }else main.append(help,resultBody(item));
     bar.append(confirmation,notice);
     // The pending view had no outer preview scrollport. A current header
     // control must remain in view when that scrollport becomes available.
@@ -3700,14 +3729,16 @@ export function createApps(host){
     slot.dataset.appFull=String(full);
     if(c.mode==="interactive")return interactiveCard(slot,c,full,entry,view);
     const livePoll=c.mode==="live",blank=c.mode==="form";
-    const source=appSource(c);
+    const source=appSource(c),reference=livePoll?sharedEventReference(c):"";
     const header=div("card-head",logo(c.name),div("copy",node("strong","",c.name),node("small","",source)),
       node("span",livePoll?"ap-live":"ap-snapshot",livePoll?"Live poll":blank?"Form":"Snapshot"));
     const box=div("card",header,full&&!blank?resultBody(c):node("p","ap-summary",c.summary));
     box.setAttribute("role","group");
-    box.ariaLabel=line(c.name,source,"Shared by "+c.author,c.audience);
+    box.ariaLabel=line(c.name,source,"Shared by "+c.author,c.audience,reference);
     if(!full){
-      box.append(hint(c.destination?.thread.startsWith("owner:")?c.audience:line(c.author,c.audience)));
+      const provenance=hint(c.destination?.thread.startsWith("owner:")?c.audience:line(c.author,c.audience));
+      if(reference){const marker=node("bdi","",reference);marker.dir="ltr";provenance.append(" · ",marker);}
+      box.append(provenance);
     }
     const notice=status(),options=[],time=node("small","",when(c.updated));
     const pollChoices=(livePoll&&c.choices||[]).map((label,id)=>({id,label}));
@@ -3732,7 +3763,7 @@ export function createApps(host){
     }else if(livePoll)notice.textContent="Only the shared summary is available.";
     if(!full){
       const open=button("Open",e=>{if(session===entry)openCard(c,false,e.currentTarget);},"ap-open");
-      open.dataset.returnKey="open-card";open.ariaDescription=source;
+      open.dataset.returnKey="open-card";open.ariaDescription=line(source,reference);
       if(blank&&c.can_fill)box.append(div("foot",formButton(c,box,notice,open),open));
       else box.append(div("foot",time,open));
     }
@@ -3753,7 +3784,7 @@ export function createApps(host){
     function showCounts(){
       for(const [index,b] of options.entries()){
         b.lastChild.textContent=c.counts[index];
-        b.ariaLabel=line(pollLabel(index),String(c.counts[index])+" votes",c.choice===index?"Withdraw vote":"Vote",source);
+        b.ariaLabel=line(pollLabel(index),String(c.counts[index])+" votes",c.choice===index?"Withdraw vote":"Vote",source,reference);
       }
     }
     function renderVote(attempt,item,error){
@@ -3788,7 +3819,7 @@ export function createApps(host){
       else if(changed)notice.textContent="Poll changed. "+(c.choice==null?"No vote is selected.":"Your current choice is "+pollLabel(c.choice)+".");
       else if(job){
         const retry=button("Retry same vote",e=>vote(job.body.choice,job,e.currentTarget),"ap-link");
-        retry.ariaDescription=source;
+        retry.ariaDescription=line(source,reference);
         retry.dataset.returnKey="retry-vote:"+c.event;
         notice.append("Vote unconfirmed. ",retry);
       }else if(same&&error)notice.textContent=error;

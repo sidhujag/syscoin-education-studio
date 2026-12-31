@@ -1467,3 +1467,92 @@ for(const role of ["owner","participant"])for(const width of [320,1180])test("Na
  assert.deepEqual(await form.locator("input").evaluateAll(els=>els.map(e=>[e.dataset.returnKey,e.value])),Object.keys(properties).map((key,i)=>["field:"+key,"fictional input "+i]));
  assert.deepEqual(log("respond"),[]);assert.deepEqual(log("call"),[]);assert.deepEqual(log("describe"),[]);
 });
+
+// Actual iframe handshake; the host reviews but never dispatches the mock
+// operation. Distinct valid schema keys can render as the same caption.
+for(const [role,width] of [["owner",1180],["participant",320]])test("Provider view review · exact visible argument keys "+role+" "+width,async t=>{
+ const self=await mount(t,role,width,"on",false),{p,tool,state,log}=self;
+ const args={"":"First fictional value","\u2800":"Second fictional value",ordinary:"Ordinary fictional value"};
+ tool.inputSchema={type:"object",properties:{"":{type:"string",title:"Location"},"\u2800":{type:"string",title:"Location"},ordinary:{type:"string"}},required:Object.keys(args)};
+ Object.assign(tool,{provider_view:true,provider_stamp:"b".repeat(32)});
+ state.html=viewFixture.replace('arguments:{build:document.querySelector("#build").value,stage:"Test"}','arguments:'+JSON.stringify(args));
+ await pick(p,role==="owner");
+ const open=button(p,"Open interactive view"),frame=p.frameLocator(".ap-view-frame").frameLocator("iframe");
+ await open.click();await frame.locator("#ask:enabled").waitFor();await frame.locator("#ask").click();
+ const review=p.locator(".ap-view-review"),fields=review.locator(".ap-view-fields");
+ await fields.waitFor();const actual=await fields.evaluate(async el=>{
+   const {visibleName}=await import("/ui.js");
+   return [...el.querySelectorAll("dt")].map(term=>({label:visibleName(term.textContent),key:term.querySelector("code")?.textContent??null,value:term.nextElementSibling.textContent}));
+ });
+ console.log("PROVIDER_REVIEW_EXACT_KEYS",JSON.stringify({role,width,actual,ax:await fields.ariaSnapshot()}));
+ assert.deepEqual(actual,[{label:'Location""',key:'""',value:'"First fictional value"'},{label:'Location"\\u{2800}"',key:'"\\u{2800}"',value:'"Second fictional value"'},{label:"ordinary",key:null,value:'"Ordinary fictional value"'}]);
+ assert.deepEqual(log("call"),[]);await button(p,"Go back").click();await frame.getByText("Cancelled").waitFor();
+ assert.deepEqual(log("call"),[]);assert.deepEqual(log("share"),[]);
+});
+
+// The actual iframe review shares the same key presentation as the host form,
+// without changing the provider's raw argument map or approving dispatch.
+for(const [role,width] of [["owner",1180],["participant",320]])test("Provider view review · readable exact key collisions "+role+" "+width,async t=>{
+ const self=await mount(t,role,width,"on",false),{p,tool,state,log}=self;
+ const literal='"\\u{2800}"',keys=["欄位.值","normal.path","two words","two  words","\u2800",literal];
+ const names=["欄位.值","normal.path",'"two\\u{20}words"','"two\\u{20}\\u{20}words"','"\\u{2800}"',JSON.stringify(literal)];
+ const args=Object.fromEntries(keys.map((key,i)=>[key,"Fictional value "+i]));
+ tool.inputSchema={type:"object",properties:Object.fromEntries(keys.map(key=>[key,{type:"string",title:"Value"}])),required:keys};
+ Object.assign(tool,{provider_view:true,provider_stamp:"b".repeat(32)});
+ state.html=viewFixture.replace('arguments:{build:document.querySelector("#build").value,stage:"Test"}','arguments:'+JSON.stringify(args));
+ await pick(p,role==="owner");
+ const open=button(p,"Open interactive view"),frame=p.frameLocator(".ap-view-frame").frameLocator("iframe");
+ await open.click();await frame.locator("#ask:enabled").waitFor();await frame.locator("#ask").click();
+ const fields=p.locator(".ap-view-review .ap-view-fields");await fields.waitFor();
+ const actual=await fields.evaluate(el=>[...el.querySelectorAll("dt")].map(term=>[
+   term.querySelector("code")?.textContent??null,term.nextElementSibling.textContent]));
+ assert.deepEqual(actual,names.map((name,i)=>[name,JSON.stringify("Fictional value "+i)]));
+ assert.deepEqual(log("call"),[]);await button(p,"Go back").click();await frame.getByText("Cancelled").waitFor();
+ assert.deepEqual(log("call"),[]);assert.deepEqual(log("share"),[]);
+});
+
+// Returning before a hidden provider request settles keeps the already
+// mounted receipt and its exact exit control. A refusal retires that request
+// by the existing explicit refusal path, never an unrelated newer focus.
+for(const [role,width] of [["owner",1320],["participant",320]])for(const outcome of ["accepted","lost","refused"])for(const focus of ["Back","newer Close"])
+test("Hidden provider receipt settlement preserves "+focus+" "+role+" "+outcome,async t=>{
+ const {p,frame,log,start,state}=await interactive(t,role,width,true);
+ await start();await frame.locator("#ask").click();
+ let release;
+ state.wait="call";state.gate=new Promise(ok=>{release=ok;});t.after(release);
+ if(outcome==="lost")state.drop="call";
+ if(outcome==="refused"){state.fail="call";state.status=400;}
+ const approve=button(p,"Run privately");await approve.waitFor();assert.ok(await approve.isEnabled());
+ const [call]=await Promise.all([p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON()?.action==="call"),approve.click()]);
+ const original=call.postDataJSON();
+ await visibility(p,true);await visibility(p,false);
+ const receipt=button(p,"Check receipt"),back=button(p,"Back to Studio"),close=button(p,"Close Apps");
+ await receipt.waitFor();assert.ok(await receipt.isDisabled());
+ const backNode=await back.elementHandle(),checkNode=await receipt.elementHandle();
+ const target=focus==="Back"?back:close,targetNode=await target.elementHandle();
+ await target.focus();assert.ok(await targetNode.evaluate(el=>el===document.activeElement));
+ assert.deepEqual(log("receipt"),[]);assert.deepEqual(log("share"),[]);
+ const settled=p.waitForEvent(outcome==="lost"?"requestfailed":"requestfinished",r=>r===call);
+ release();await settled;
+ if(outcome==="refused"){
+   await p.getByText(/Request declined/).waitFor();
+   assert.equal(await receipt.count(),0);
+   if(focus==="Back")assert.ok(await back.evaluate(el=>el===document.activeElement));
+   else assert.deepEqual(await targetNode.evaluate(el=>[el.isConnected,el===document.activeElement]),[true,true]);
+ }else{
+   await p.getByText("Check the receipt to see whether this request finished. This won’t run it again.",{exact:true}).waitFor();
+   await p.waitForSelector("[data-provider-receipt]:not(:disabled)");
+   assert.deepEqual(await targetNode.evaluate(el=>[el.isConnected,el===document.activeElement]),[true,true]);
+   if(focus==="Back"){
+     assert.ok(await backNode.evaluate(el=>el.isConnected));
+     assert.ok(await checkNode.evaluate(el=>el.isConnected&&!el.disabled));
+   }
+ }
+ assert.equal(log("call").length,1);assert.equal(log("view").length,1);
+ assert.deepEqual(log("receipt"),[]);assert.deepEqual(log("share"),[]);
+ if(outcome!=="refused"){
+   await receipt.click();await p.locator(".ap-answer").waitFor();
+   assert.deepEqual(log("receipt").map(r=>r.request_id),[original.request_id]);
+   assert.equal(log("call").length,1);assert.equal(log("view").length,1);assert.deepEqual(log("share"),[]);
+ }
+});

@@ -150,6 +150,6 @@ The sample keeps up to 128 automatic reflections. Pin essential notes separately
 
 ## Test continuity
 
-Save a private reflection about a packaging decision from a DM. After a correction in a private call, check that the new reflection’s `replaces` field points to the earlier one. Change provider and restart. Ask what to ship, where that came from and what remains uncertain. Forget the replacement and check that automatic recall leaves the earlier reflection retired. The original DM can still appear in history. Repeat with an unrelated member and a shared audience. Neither should receive the private lesson.
+Save a private reflection about a packaging decision from a DM. Correct it in a private call. On a later private turn that offers `remember_reflection` and shows the earlier reflection, use the recorded correction to revise it. In `agent.reflections()`, check that the new entry’s `replaces` field matches the earlier entry’s ID. Change provider and restart. Ask what to ship, where that came from and what remains uncertain. Forget the replacement and check that automatic recall leaves the earlier reflection retired. The original DM can still appear in history. Repeat with an unrelated member and a shared audience. Neither should receive the private lesson.
 
 For a stronger test, compare the same new task with and without the lesson. Measure the verified result, retries and time. A useful memory should change a decision when the evidence warrants it.

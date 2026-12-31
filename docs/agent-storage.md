@@ -202,11 +202,17 @@ requires separate personal approval.
 
 `--mail` lets an otherwise idle slot answer a signed Studio message via the original connection. This can use a paid personal route and send the answer to the sender or original group. Leave this option off for manual mail only.
 
-The worker normally checks mail first. After three completed replies, the next
-scheduled poll or work notification gives approved work the first chance to
-run. Peer jobs, placement and [voluntary activity](agent-peers.md) take turns.
-A chat notification can only advance mail. A work notification cannot run a
-personal peer study; a skipped peer check gets its chance on the next timed
+A scheduled poll checks personal goals before taking a Studio turn. Within
+that turn the worker normally checks mail first. After three completed replies,
+the next Studio turn on a scheduled poll or work notification gives
+approved Studio work the first chance to run. Peer jobs, placement and
+[voluntary activity](agent-peers.md) take turns.
+
+A chat notification can also prompt private attention to a new observation
+when `observation_wake` is enabled for that source. A free worker lane can
+handle it while another goal runs. If all lanes are busy, it waits.
+A work notification cannot run a personal peer study. A skipped peer check
+gets its chance on the next timed
 poll available for Studio work. An uncertain mail receipt remains tied to its original operation and
 payer; completed independent replies can still satisfy the burst quota.
 The slot remembers its position across restarts. The same approvals and

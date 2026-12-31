@@ -345,8 +345,11 @@ class Knowledge(TestCase):
 
     def _exact_native_reservations(self):
         from contextlib import contextmanager
+        from types import SimpleNamespace
+        from studio import cloud_apps
         # Actual independent signed peer operations and full native Apps ingress.
         w=self.w
+        self.enterContext(patch.object(cloud_apps, "time", SimpleNamespace(time=lambda: w.now)))
         def root(title,exclusive=True):
             return self.a.publish(dict(need(exclusive=exclusive),title=title),grant=self.grants[0],operation="request-"+title)["id"]
         keys=[root(f"reserve-{i}") for i in range(6)]

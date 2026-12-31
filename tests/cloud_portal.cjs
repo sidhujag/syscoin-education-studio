@@ -14670,6 +14670,37 @@ test("Shared work · missing state cannot confirm a lost goal receipt",async t=>
   assert.equal(posts.length,1);
 });
 
+for(const width of [320,1180])for(const newer of [false,true])
+test("Owner Settings · workspace offline locks cached shared authority "+width+" "+(newer?"newer focus":"owned action"),async t=>{
+ const access={...accessView,enabled:false,revision:3,goal:"Track releases",preview:"shared-3"};
+ const f=await assemblyPage(t,{width,status:{...activeAssembly,independent:true,founder_pending:false,founder_revision:6,placed:2,access,
+   email:{enabled:true,invites:[],proposals:[]}},configuration:{independent:true,founder_pending:false,shared_work:access}});
+ const {p,handlers,posts}=f,goal=p.locator("#shared-goal"),save=p.locator("#shared-save"),
+   refresh=p.locator("#hosting-refresh"),summary=p.locator("#sharing-title"),draft="Keep this local unsaved direction";
+ await goal.fill(draft);assert.ok(await save.isEnabled());
+ assert.ok(await p.locator("#invite-agent").isEnabled());assert.ok(await p.locator("#succession-invite").isEnabled());assert.ok(await p.locator("#invite-address").isEditable());
+ await save.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ assert.ok(await save.evaluate(el=>el===document.activeElement));
+ if(newer)await summary.focus();
+ const snap=handlers.snapshot;handlers.snapshot=()=>({status:503,error:"Workspace interrupted"});
+ await p.clock.fastForward(5100);await p.waitForSelector('#alert[data-offline="true"]');
+ const observe=()=>p.evaluate(()=>({draft:document.getElementById("shared-goal").value,
+   readOnly:document.getElementById("shared-goal").readOnly,saveDisabled:document.getElementById("shared-save").disabled,
+   inviteDisabled:document.getElementById("invite-agent").disabled,successorDisabled:document.getElementById("succession-invite").disabled,
+   addressDisabled:document.getElementById("invite-address").disabled,refreshDisabled:document.getElementById("hosting-refresh").disabled,
+   hint:document.getElementById("shared-hint").textContent,focus:document.activeElement.id}));
+ const offline=await observe();console.log("HOSTING_WORKSPACE_OFFLINE",JSON.stringify({width,newer,offline,posts}));
+ assert.equal(offline.draft,draft);assert.ok(offline.readOnly&&offline.saveDisabled&&offline.inviteDisabled&&offline.successorDisabled&&offline.addressDisabled);
+ assert.equal(offline.refreshDisabled,false);assert.match(offline.hint,/Changes are currently unavailable/);
+ assert.equal(offline.focus,newer?"sharing-title":"shared-goal");
+ await refresh.press("Enter");await p.waitForFunction(()=>!document.getElementById("hosting-refresh").disabled);
+ assert.ok((await observe()).saveDisabled);assert.deepEqual(posts,[]);
+ handlers.snapshot=snap;await p.clock.fastForward(5100);
+ await p.waitForFunction(()=>!document.getElementById("alert").dataset.offline&&document.getElementById("settings").dataset.ready==="true");
+ const recovered=await observe();assert.equal(recovered.draft,draft);assert.ok(!recovered.readOnly&&!recovered.saveDisabled&&!recovered.inviteDisabled&&!recovered.successorDisabled&&!recovered.addressDisabled);
+ assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Shared goal draft survives a declined navigation and is discarded only on confirmation at "+width,async t=>{
   const f=await assemblyPage(t,{width,status:{...activeAssembly,access:{...accessView,goal:"Current direction"}}}),{p,posts}=f;
   await p.fill("#shared-goal","Unsent improvement");

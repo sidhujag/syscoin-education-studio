@@ -68625,3 +68625,37 @@ test("Community held exact owner "+action+" · "+width+" "+driver+" "+mode,async
  }
  assert.deepEqual(posts,[]);
 });
+
+// The same reader distinguishes incoming and own replies by logical edges.
+for(const [width,height,scale,dir] of [[320,480,1,"ltr"],[390,560,1,"rtl"],[320,340,1.5,"rtl"],[390,420,1.5,"ltr"]])
+test("Discussion logical reply alignment and exact keyboard return "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,state,enter,posts}=await channelFixture(t,width);
+ state.replies.push({id:13,member_id:"owner",body:"Own note",created_at:now-340});
+ state.replies.push({id:14,member_id:"eng",body:"Peer note",created_at:now-339});
+ await enter();await p.fill("#draft","Keep this channel draft");
+ const launch=p.locator("#messages .thread-summary").first();
+ await launch.press("Enter");const log=p.locator(".discussion-list");
+ const own=log.locator('[data-message="13"]'),other=log.locator('[data-message="14"]');
+ await own.waitFor();await other.waitFor();
+ await p.evaluate(({scale,dir})=>{
+  document.documentElement.dir=dir;
+  const d=document.querySelector(".discussion-list"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
+  els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },{scale,dir});
+ await p.setViewportSize({width,height});
+ const snap=()=>log.evaluate(log=>{
+  const b=log.getBoundingClientRect(),css=getComputedStyle(log),left=b.left+log.clientLeft+parseFloat(css.paddingLeft),right=b.left+log.clientLeft+log.clientWidth-parseFloat(css.paddingRight);
+  const read=id=>{const e=log.querySelector('[data-message="'+id+'"]'),r=e.getBoundingClientRect(),bubble=e.querySelector(".bubble"),box=bubble.getBoundingClientRect();return {id,mine:e.matches(".mine"),left:r.left-left,right:right-r.right,width:r.width,bubble:box.toJSON(),body:bubble.textContent.trim()};};
+  return {own:read(13),peer:read(14),width:right-left,direction:css.direction,overflow:log.scrollWidth-log.clientWidth};
+ });
+ const layout=await snap();
+ console.log("PASS141_DISCUSSION_EDGES",JSON.stringify({width,height,scale,dir,layout}));
+ assert.equal(layout.own.mine,true);assert.equal(layout.peer.mine,false);
+ assert.equal(layout.own.body,"Own note");assert.equal(layout.peer.body,"Peer note");
+ assert.ok(layout.overflow<=1,JSON.stringify(layout));
+ const start=dir==="rtl"?"right":"left",end=dir==="rtl"?"left":"right";
+ assert.ok(layout.own[end]<=1&&layout.own[start]>=12&&layout.peer[start]<=1&&layout.peer[end]>=12,JSON.stringify(layout));
+ await p.keyboard.press("Escape");await p.waitForSelector("#detail[data-side=discussion]",{state:"hidden"});
+ assert.ok(await launch.evaluate(e=>e===document.activeElement));
+ assert.equal(await p.inputValue("#draft"),"Keep this channel draft");assert.deepEqual(posts,[]);
+});

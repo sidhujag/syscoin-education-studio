@@ -64967,3 +64967,72 @@ test("Channel members · large roster exact add/remove selection without repeate
  assert.equal(observed,0,"Current membership must not repeatedly scan the full array");
  assert.deepEqual(posts,[]);
 });
+
+// The global obsolete-428 guard and this local People explanation must
+// agree. All access mutation and sign-in routes in the fixture are fake;
+// the refusal is definitive, so no membership change or replay occurs.
+for(const width of [320,1180])for(const action of ["add","remove"])for(const renewed of [true,false])
+test("Channel People · prior confirmation refusal after current renewal "+width+" "+action+" "+renewed,async t=>{
+ const {p,user,state,enter,handlers,posts,reads}=await channelFixture(t,width);
+ await pauseBeforeOpen(p,2);user.fresh_until=now+6;
+ const person={id:"human-"+"1".repeat(32),name:"Fictional member"};
+ state.group.people=[person];const revision=state.group.revision;
+ const pending=Promise.withResolvers(),started=Promise.withResolvers(),refusal={status:428,error:"Confirm your Google sign-in to change channel access."};
+ handlers["channel-people"]=body=>{started.resolve(body);return pending.promise;};t.after(()=>pending.resolve(refusal));
+ await enter();
+ if(!await p.locator("#manage-group").isVisible())await p.locator("#chat-tools").press("Enter");
+ await p.locator("#manage-group").press("Enter");await p.locator("#group-humans").press("Enter");
+ const name=p.locator("#people-name"),email=p.locator("#people-email"),add=p.locator("#people-add"),
+   confirm=p.locator("#people-confirm"),status=p.locator("#people-status"),rows=p.locator("#people-list .contact");
+ await rows.first().waitFor();assert.ok(await confirm.isHidden());
+ const target=action==="add"?add:rows.first().getByRole("button",{name:"Remove "+person.name,exact:true});
+ if(action==="add"){await name.fill("Fictional draft person");await email.fill("fictional@example.invalid");}
+ await target.press("Enter");const body=await started.promise;
+ assert.deepEqual(body,{group_id:state.group.id,revision,action,...(action==="add"?{name:"Fictional draft person",email:"fictional@example.invalid"}:{id:person.id})});
+ // Reach the deadline without running an earlier poll. Observe the
+ // actual completed expired snapshot, then a separate accepted renewal.
+ const time=()=>p.evaluate(()=>Date.now()),current=await time();
+ assert.ok(current<(now+6)*1000);
+ await p.clock.setSystemTime((now+6)*1000+50);
+ const settle=async stamp=>{
+   const previous=await p.textContent("#sync");
+   const sr=p.waitForResponse(async r=>r.url().endsWith("op=session")&&r.status()===200&&
+     (await r.json()).fresh_until===stamp),
+     cr=p.waitForResponse(r=>r.url().includes("op=conversation")&&r.status()===200);
+   await p.clock.fastForward(5100);await Promise.all([sr,cr]);
+   await p.waitForFunction(previous=>document.getElementById("sync").textContent!==previous&&
+     document.getElementById("sync").textContent.startsWith("Updated "),previous);
+   await p.clock.runFor(100);
+ };
+ await settle(now+6);
+ if(renewed){user.fresh_until=now+300;await settle(now+300);}
+ assert.ok(await p.locator("#group-picker").isVisible());
+ const count=reads.filter(op=>op==="conversation").length;
+ const response=p.waitForResponse(r=>r.url().endsWith("op=channel-people")&&r.status()===428);
+ pending.resolve(refusal);await response;
+ await p.waitForFunction(()=>document.getElementById("people-status").textContent!=="Updating access…");
+ const observed=await p.evaluate(()=>({status:document.getElementById("people-status").textContent,
+   confirmation:!document.getElementById("people-confirm").hidden,
+   addDisabled:document.getElementById("people-add").disabled,
+   active:document.activeElement.id,
+   name:document.getElementById("people-name").value,email:document.getElementById("people-email").value,
+   global:document.getElementById("workspace-notice").textContent}));
+ console.log("PEOPLE_RENEWED_REFUSAL",JSON.stringify({width,action,renewed,observed}));
+ assert.equal(observed.name,action==="add"?"Fictional draft person":"");
+ assert.equal(observed.email,action==="add"?"fictional@example.invalid":"");
+ assert.deepEqual(await rows.locator("strong").allTextContents(),[person.name]);
+ if(renewed){
+   assert.ok(!observed.confirmation&&!observed.addDisabled,JSON.stringify(observed));
+   assert.match(observed.status,/earlier access change was not confirmed/i);
+   assert.match(observed.status,/sign-in is current/i);
+   assert.doesNotMatch(observed.global,/Confirm with Google/);
+   assert.equal(observed.active,"people-name");
+   assert.ok(await rows.first().getByRole("button",{name:"Remove "+person.name,exact:true}).isEnabled());
+ }else{
+   assert.ok(observed.confirmation&&observed.addDisabled);
+   assert.match(observed.status,/Confirm with Google before changing access/);
+   assert.equal(observed.active,"people-confirm");
+ }
+ assert.equal(state.group.revision,revision);assert.equal(reads.filter(op=>op==="conversation").length,count);
+ assert.deepEqual(posts,[{op:"channel-people",body}]);
+});

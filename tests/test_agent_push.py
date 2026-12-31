@@ -328,7 +328,7 @@ class Push(TestCase):
             question, answer = org_chat.history(db, self.now + 2, "dm:coordinator")["items"]
             self.assertEqual((question["body"], answer["reply_to"], answer["body"]),
                              ("Which build passed?", event, "Build seven."))
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         self.run_links.http.assert_not_called()
 
     def test_owner_message_uses_one_model_call_and_only_a_signed_delivery(self):

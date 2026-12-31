@@ -594,7 +594,7 @@ class Arrival(TestCase):
         with self.db() as db:
             self.assertEqual(list(map(tuple, db.execute(
                 "SELECT body FROM org_events WHERE reply_to=%s", (event,)))), [("Build 2 failed.",)])
-            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0], 0)
+            self.assertFalse(db.table_exists("org_turns"))
             second = org_store.event(db, self.now, "owner", "message", "Retest",
                                      "Will you retest?", peer=member, notify=True)
         self.assertEqual(run("poll")["result"]["messages"][0]["id"], second)

@@ -124,7 +124,7 @@ class Context(TestCase):
                              [(sent["event"], source["event"])])
             self.assertEqual({r[0] for r in db.execute("SELECT event FROM org_private_exchanges")},
                              {sent["event"], source["event"]})
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertFalse(db.execute("SELECT 1 FROM org_events e WHERE e.id IN (%s,%s)"+org_chat.replay_filter(db),
                                         (sent["event"], source["event"])).fetchone())
 

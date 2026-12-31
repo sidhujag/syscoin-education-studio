@@ -10,13 +10,6 @@ from copy import deepcopy
 from . import org_store as store
 
 
-def _visible_origin(db, actor, origin):
-    from . import org_knowledge
-    who = store.member(db,actor,active=False)
-    return who["active"] and org_knowledge.visible(db,[origin],member_id=actor,
-        sector=who["sector"],group_ids=store.ancestors(db,who))
-
-
 def _alerts(db, ids):
     return tuple(tuple(row) for row in db.execute("""SELECT id,title,unread,resolved_at,peer_id
         FROM org_events WHERE kind='infrastructure' AND id IN
@@ -59,7 +52,6 @@ class Inputs:
     def __init__(self):
         self.alerts = None
         self.note_ids = ()
-        self.focus_source = None
         self.usage_prices = None
         self.verified = ()
         self.guides = set()
@@ -70,26 +62,7 @@ class Inputs:
         self.peer_view = None
         self.calendar_current = None
 
-    def focus(self, db, now, who):
-        """Use only this member's current step and its explicitly credited source."""
-        actor,step = who["id"],who["focus"]
-        if not step:
-            return ""
-        if db.table_exists("org_influences"):
-            last = db.execute("""SELECT step,origin FROM org_influences
-                WHERE member_id=%s ORDER BY turn_id DESC LIMIT 1""",(actor,)).fetchone()
-            if last and last["step"]==step:
-                source = actor,last["origin"]
-                if not _visible_origin(db,*source):
-                    return ""
-                # Tool reads can replace note_ids. A displayed objective still
-                # depends on its source even if that note was never recalled.
-                self.focus_source = source
-        return step
-
     def current(self, db, now, *, departure_only=False):
-        if self.focus_source and not _visible_origin(db,*self.focus_source):
-            return False
         if not departure_only and self.calendar_current and not self.calendar_current(db,now):
             return False
         if self.member_route and not self.member_route(db,now):
@@ -153,8 +126,6 @@ class Inputs:
         if alerts:
             self.alerts = alerts, _alerts(db,alerts)
         self._practice(db,context)
-        if context["you"].get("focus"):
-            context["you"]["focus"] = self.focus(db,now,context["you"])
 
     @contextmanager
     def recording(self, db, now, *, question=None, actor=None):

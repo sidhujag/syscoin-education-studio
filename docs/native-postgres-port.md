@@ -276,7 +276,7 @@ test_coordinator_succession.py test_cpu_readiness.py test_department_funding.py
 test_department_plan_updates.py test_department_sessions.py test_department_upgrade.py
 test_developer_outcomes.py test_email_invites.py test_empty_archives.py
 test_empty_department_leave.py test_event_replay.py test_event_replay_scale.py
-test_exact_external.py test_expense_migration.py test_expense_reconciliation.py
+test_exact_external.py test_voice_receipts.py test_expense_reconciliation.py
 test_explicit_communication_replay.py test_field_report_scale.py
 test_generic_workspace.py test_git_artifacts.py test_github_pages.py
 test_group_history_selector_scale.py test_group_status_scale.py test_guide_metadata_dates.py
@@ -356,7 +356,7 @@ test_session_budgets.py test_shared_work.py test_signed_library_history_scope.py
 test_signed_recruitment.py test_signed_task_discussion_scope.py test_signup_returns.py
 test_status_context.py
 test_studio_apps.py test_study_deployment.py test_task_link_scale.py test_task_threads.py
-test_thread_files.py test_thread_link_page.py test_unspent_status.py
+test_thread_files.py test_thread_link_page.py
 test_vercel_http.py test_voice_contact_projection_scale.py test_voice_enrollment.py
 test_voice_followup.py test_voice_language.py test_voice_reminder_reply.py test_worker_memory.py
 test_worker_push.py test_worker_stream.py test_worker_voice_control.py test_worklog.py

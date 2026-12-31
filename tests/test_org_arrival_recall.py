@@ -380,15 +380,11 @@ class Recall(TestCase):
         f.owner("add_group", group_id=room, revision=2, members=[f.b])
         self.assertEqual(f.call(self.bob, "poll", data), {"event":0})
 
-    def test_receipt_respects_busy_paused_and_superseded_mail(self):
+    def test_receipt_respects_paused_and_superseded_mail(self):
         source = self.ask("The Cypress budget is 0.250 SYS.")
         reply = dict(source, body="Cypress has 0.250 SYS.")
         answer = self.deliver(reply)
         self.assertEqual(self.receipt(reply), answer)
-        with self.p.db() as db:
-            db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-                VALUES(%s,0,%s,%s,'local','preparing')""", (self.f.b, self.p.now, self.p.now+5))
-        self.assertEqual(self.receipt(reply), 0)
         self.p.now += 6
         self.assertEqual(self.receipt(reply), answer)
         self.p.share(False)

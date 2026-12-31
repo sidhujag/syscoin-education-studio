@@ -41,7 +41,7 @@ def preview(db,now,*,page=1):
     info=dict(deleted=_deleted(db), quiet=org_groups.quiet(db,now,current=current))
     archives=org_empty_archives.candidates(db,current)
     if archives:
-        info["empty_archives"]=org_empty_archives.preview(archives,_stopped(db,now),page)
+        info["empty_archives"]=org_empty_archives.preview(archives,not store.settings(db)["enabled"],page)
     return info
 
 
@@ -52,13 +52,8 @@ def suppressed(db,key):
                  jsonb_array_elements_text(t.originals::jsonb->%s) j""",(key,))]
 
 
-def _stopped(db,now):
-    return not store.settings(db)["enabled"] and not db.execute(
-            "SELECT 1 FROM org_turns WHERE status IN ('preparing','working') AND deadline>%s",(now,)).fetchone()
-
-
 def move(db,now,data):
-    if not _stopped(db,now):
+    if store.settings(db)["enabled"]:
         raise store.Conflict("Stop work and let current turns finish first.")
     if set(data)=={"restore"}:
         return _restore(db,data["restore"])

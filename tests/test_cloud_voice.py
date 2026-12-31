@@ -166,7 +166,7 @@ class Live(TestCase):
         self.assertEqual([(m["member_id"],m["body"]) for m in items],[(self.actor,"¡Listo! Here are the two steps.")])
         self.assertFalse(json.loads(cold.owner_action("messages",{},self.f.members["engineering"]).body)["items"])
         with store.database(cold.swarm.db_path) as db:
-            self.assertFalse(db.table_exists("org_turns") and db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         self.ticket=secrets.token_urlsafe(24)
         self.assertNotIn("¡Listo!",str(self.start()))
 

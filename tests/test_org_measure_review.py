@@ -67,7 +67,7 @@ class MeasureReview(TestCase):
         with store.database(f.path) as db:
             self.assertEqual(cloud_learning.view(db,f.now)["studies"][0]["observed"],
                              {k:row["observed"][k] for k in ("numerator","denominator","missing")})
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         f.submit(self.people[0],"withdraw")
         restart_community(self,f)
         report=self.read(row)

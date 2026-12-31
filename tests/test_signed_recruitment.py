@@ -73,7 +73,7 @@ class Recruitment(TestCase):
         with self.t.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals").fetchone()[0], 2)
             self.assertFalse(db.execute("SELECT 1 FROM org_arrival_receipts WHERE action='recruit'").fetchone())
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             retained=stored_text(db)
             for value in (first, fresh, self.private["operation"]):
                 self.assertNotIn(value,retained)

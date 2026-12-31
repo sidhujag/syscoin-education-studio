@@ -87,7 +87,7 @@ class OperatorVoice(TestCase):
             self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE body='Private paired speech.'").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE body='Private paired speech.'").fetchone())
             self.assertIsNone(cloud_usage.summary(db,self.team.now+4)["voice_seconds"])
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         self.worker_consent(False)
         status=wire.call(self.team.agent,"voice",{"ticket":setup.PRIVATE},self.team.exchange)
         self.assertEqual(status["result"],dict(state="ended",seconds=None,final=False))

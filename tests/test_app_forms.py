@@ -57,7 +57,7 @@ class Forms(TestCase):
         self.assertFalse(f.room.poll())
         with f.p.db() as db:
             self.assertFalse(org_replies.pending(db, f.p.now))
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertEqual(db.execute("SELECT count(*) FROM org_app_results").fetchone()[0],0)
         f.api(fixture.reviewed_preference(f.api,self.app,"guest",enabled=True,from_event=card["event"]), "guest")
         current, = f.api(dict(action="shared", destination=f.dest), "guest")["items"]
@@ -344,7 +344,7 @@ class Forms(TestCase):
         self.assertRaises(ValueError, self.worker(reader=True).shared, destination)
         self.assertFalse(f.room.poll())
         with f.p.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertFalse(org_replies.pending(db, f.p.now))
         f.discovery.assert_not_called()
         f.transport.assert_not_called()

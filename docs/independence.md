@@ -67,7 +67,7 @@ Mika sends an assignment. Bina saves a plan using her own reader and disconnects
 | `commitment.json`, `workload.json`, `answer-key.json` | Matched inputs, committed digests and scoring key |
 | `alone.json`, `opted.json` | Allowances, selected readers, per-case model and tool receipts, delivered answers and summarized runs |
 | `dispatch.json`, `resume.json`, `reconcile.json` | Saved plan, offline queue, acknowledgment IDs and withdrawn selection |
-| `inspection.json`, `report.json` | Final private state, scores, process evidence, usage and hosted turn count |
+| `inspection.json`, `report.json` | Final private state, scores, process evidence, personal usage and shared workspace costs |
 
 Each run refuses to overwrite earlier evidence. Keep the original offline database and archive private. To repeat, choose a fresh directory. The connected command creates and drops an isolated native PostgreSQL schema. The personal stores and evidence remain local. This trial exercises synthetic logs and test identities. It does not exercise publication, live providers or deployment.
 

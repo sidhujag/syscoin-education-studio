@@ -106,7 +106,7 @@ class StandingRoles(TestCase):
             self.assertEqual((who["rank"], who["parent_id"], who["role"]),
                              ("staff", "coordinator", "Documentation researcher"))
             self.assertFalse(org_store.settings(db)["enabled"])
-            for table in ("org_turns", "org_milestones", "org_reasoning"):
+            for table in ("org_milestones",):
                 self.assertFalse(db.execute("SELECT 1 FROM "+table).fetchone())
         self.assertNotIn("task_work", member(self.preview()["packet"])["evidence"])
 

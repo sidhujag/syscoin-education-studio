@@ -41,7 +41,7 @@ class VercelHTTP(TestCase):
 
     def assert_no_hosted(self):
         with org_store.database(self.service.swarm.db_path) as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)
+            self.assertFalse(db.table_exists("org_turns"))
 
     def open(self, service=None, cookies=None):
         return self.enterContext(TestClient(cloud.routes(service or self.service),
@@ -103,7 +103,7 @@ class VercelHTTP(TestCase):
                 self.assertIsNone(db.execute("""SELECT 1 FROM information_schema.columns
                     WHERE table_schema=current_schema() AND table_name='org_work' AND column_name='story'""").fetchone())
                 counts=tuple(db.execute("SELECT count(*) FROM "+table).fetchone()[0]
-                             for table in ("org_events","org_receipts","org_turns","studio_media"))
+                             for table in ("org_events","org_receipts","studio_media"))
                 return schema(db),counts,path.revision()
         before=snapshot()
         inventory=self.client.get(API+"resources")

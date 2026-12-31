@@ -24,7 +24,7 @@ class AgentStudies(TestCase):
         self.path=seeded_roster.init(self,NOW)
         self.now=NOW
         self.db=self.enterContext(store.database(self.path,write=True))
-        self.db.execute("UPDATE org_control SET enabled=1,budget=96")
+        self.db.execute("UPDATE org_control SET enabled=1")
 
     def propose(self,actor="rpc",**extra):
         return studies.act(self.db,self.now,actor,dict(DESIGN,**extra))
@@ -50,7 +50,7 @@ class AgentStudies(TestCase):
     def test_explicit_study_action_never_starts_central_work(self):
         row=self.propose()
         self.assertEqual(row["status"],"proposed")
-        self.assertFalse(self.db.execute("SELECT 1 FROM org_turns").fetchone())
+        self.assertFalse(self.db.table_exists("org_turns"))
         for table in ("org_study_offers","org_study_turns"):
             self.assertFalse(self.db.table_exists(table))
 
@@ -89,8 +89,8 @@ class AgentStudies(TestCase):
         assigned=dict(private,assigned_reviewers=[actor])
         self.assertTrue(visible(assigned))
         self.assertFalse(visible(dict(assigned,status="stopped")))
-        self.assertFalse(guide.db.execute("SELECT 1 FROM org_turns").fetchone())
-        self.assertFalse(self.db.execute("SELECT 1 FROM org_turns").fetchone())
+        self.assertFalse(guide.db.table_exists("org_turns"))
+        self.assertFalse(self.db.table_exists("org_turns"))
 
     def test_negative_verification_can_share_but_never_adopt(self):
         row=self.close_window(self.paired(),1)

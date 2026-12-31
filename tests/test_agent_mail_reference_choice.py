@@ -175,7 +175,7 @@ class MailReferenceChoice(TestCase):
                 return reply
             # A deferred DM can leave this wake available for addressed groups.
             data=wire._verify(self.dm.scope[0],b"reply",reply)
-            data["result"]=dict(enabled=True,busy=False,messages=[],contacts=[])
+            data["result"]=dict(enabled=True,messages=[],contacts=[])
             return wire._signed(self.dm.signer,b"reply",data)
         with patch.object(agent_mailbox.Tools,"open",revoke):
             self.assertEqual(self.wake(send=inbox),"held")

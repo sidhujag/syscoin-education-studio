@@ -107,7 +107,7 @@ class AppChat(TestCase):
         self.assertEqual(self.room.poll(), [])
         with self.p.db() as db:
             self.assertFalse(org_replies.pending(db, self.p.now))
-            self.assertFalse(list(db.execute("SELECT * FROM org_turns")))
+            self.assertFalse(db.table_exists("org_turns"))
             rows = list(db.execute("SELECT body,unread FROM org_events WHERE id>=%s", (card["event"],)))
             self.assertEqual([tuple(r) for r in rows], [(chat._BODY, 0)] * 2)
             self.assertFalse(unvalidated_fks(db))
@@ -184,7 +184,7 @@ class AppChat(TestCase):
         self.assertNotIn(_SUMMARY,str(self.p.sent[before:]))
         self.assertNotIn(chat._BODY,str(self.p.sent[before:]))
         with self.p.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertEqual(db.execute("SELECT count(*) FROM org_chat_answers WHERE message=%s",(ticket,)).fetchone()[0],1)
 
     def test_live_vote_replay_retraction_and_filtered_updates(self):

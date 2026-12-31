@@ -41,7 +41,7 @@ class Assignments(TestCase):
                     self.assertIn(client_dialogue.JUDGMENT,profile["instructions"])
                     self.assertEqual(GUIDANCE in profile["instructions"],name==actor)
                     self.assertNotIn(thought,str(profile))
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns WHERE charged=1").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
 
     def test_one_current_recipient_in_text_and_calls_after_restart(self):
         with store.database(self.team.path, write=True) as db:
@@ -72,7 +72,7 @@ class Assignments(TestCase):
             self.assertNotEqual(briefs.current(db,actor),ctx["role_brief"])
             with self.assertRaises(store.Conflict):
                 briefs.save(db, saved)
-        self.assertFalse(self.team.rows("SELECT 1 FROM org_turns WHERE charged=1"))
+        self.assertFalse(self.team.rows("SELECT 1 WHERE to_regclass('org_turns') IS NOT NULL"))
 
     def test_new_role_then_return_and_replacement_do_not_inherit_instructions(self):
         with store.database(self.team.path, write=True) as db:

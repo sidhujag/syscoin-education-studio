@@ -205,7 +205,7 @@ class Placement(TestCase):
         lead, staff = [agent_arrival.call(a,"status",{},self.exchange)["member"] for a in (ada,bob)]
         with self.db() as db:
             self.assertFalse(store.settings(db)["enabled"])
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertEqual(store.member(db, staff)["parent_id"], lead)
             self.assertEqual(store.member(db, staff)["role"], "QA")
             self.assertEqual(org_arrival_mail.external(db), {"coordinator",lead,staff})
@@ -355,7 +355,7 @@ class Placement(TestCase):
         self.assertNotIn("llama:test", str(self.sent))
         with self.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_placement_receipts").fetchone()[0], 1)
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
 
     def stale_intake(self, *, lost=False, revoked=False):
         self.approve(calls=None,review=True)
@@ -625,7 +625,7 @@ class Placement(TestCase):
             self.assertIsNone(receipt["cost_micros"])
         self.assertNotIn("synthetic-local-fixture", str(self.sent))
         with self.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
 
     def test_long_intake_preserves_each_candidate_and_binds_full_profile(self):
         # These are valid individually, but together exceed both the model

@@ -401,4 +401,4 @@ class Scale(TestCase):
         self.assertTrue({i["id"] for i in current["items"]}<=checks)
         self.assertLessEqual(work,3)
         with store.database(f.team.path) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))

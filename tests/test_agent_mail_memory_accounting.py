@@ -71,9 +71,9 @@ class LocalHistoryAccounting(TestCase):
         action,data = p["action"],p["data"]
         self.requests.append(action)
         if action=="poll" and set(data)<= {"media_previews"}:
-            result = dict(enabled=True,busy=False,messages=list(self.queue),contacts=[])
+            result = dict(enabled=True,messages=list(self.queue),contacts=[])
         elif action=="poll" and set(data)=={"event","source"}:
-            result = dict(enabled=True,busy=False,contacts=[],messages=[m for m in self.queue
+            result = dict(enabled=True,contacts=[],messages=[m for m in self.queue
                           if (m["id"],m["source"])==(data["event"],data["source"])])
         elif action=="poll" and set(data)=={"delivered","checksum"}:
             found = self.delivered.get(data["delivered"])

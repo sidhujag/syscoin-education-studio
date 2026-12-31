@@ -147,7 +147,7 @@ class PeerWorkspace:
             self.goal,self.epoch=shared["goal"],ctl["epoch"]
             if self.goal!=goal or not shared["enabled"] or ctl["enabled"]:
                 raise AssertionError("Use only the current independent shared-work approval.")
-            if db.execute("SELECT 1 FROM org_turns").fetchone():
+            if db.table_exists("org_turns"):
                 raise AssertionError("An independent fixture never uses a Studio model turn.")
 
     def share(self, enabled, goal=None):

@@ -18,4 +18,4 @@ class MemberSchedule(TestCase):
         page=json.loads(response.body)
         self.assertNotIn("schedule",page)
         self.assertNotIn("schedule",page.get("preferences",{}))
-        self.assertFalse(f.rows("SELECT 1 FROM org_turns"))
+        self.assertFalse(f.rows("SELECT 1 WHERE to_regclass('org_turns') IS NOT NULL"))

@@ -51,7 +51,7 @@ class Activity(TestCase):
         self.assertNotIn("independent", public["members"][0])
         with self.team.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrival_receipts").fetchone()[0],0)
-            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)
+            self.assertFalse(db.table_exists("org_turns"))
         self.team.now += org_presence.TTL
         self.assertEqual(self.read(), {})
         owner = cloud_view.snapshot(self.team.service.swarm,self.team.now,owner=True)

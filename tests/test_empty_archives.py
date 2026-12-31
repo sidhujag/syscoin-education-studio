@@ -127,7 +127,7 @@ class EmptyArchives(TestCase):
         def facts():
             with self.db() as db:
                 return {t:[tuple(r) for r in db.execute("SELECT * FROM "+t)] for t in
-                        ("org_minds","org_notes","org_turns","org_agenda","org_control","org_events")}
+                        ("org_minds","org_notes","org_agenda","org_control","org_events")}
         before=facts()
         result=self.submit(archives=self.info()["empty_archives"]["digest"],all=True)
         self.assertFalse(self.listed("stale"))
@@ -188,7 +188,6 @@ class EmptyArchives(TestCase):
             self.assertEqual((current["last"],current["count"],current["archived"]),(event,1,True))
 
     def test_empty_archive_cleanup_never_claims_an_unrelated_poll_or_reminder(self):
-        self.f.update("UPDATE org_control SET started_at=%s", self.f.now)
         self.empty()
         title="How many people have a connected inbox?"
         actor="community-spanish"

@@ -12,7 +12,7 @@ Use aggregate, non-personal references. In **Add observation** or **Record final
 | --- | --- |
 | One $1.25 bill covers two metrics | Enter $1.25 and the same invoice reference for both reports. Leave both shares blank. **Experiment findings** shows one $1.25 expense. |
 | Two experiments share a bill | Enter $1.25 on both. Enter a $0.45 share on one report and $0.80 on the other. Each experiment uses its share. Any unassigned remainder stays visible and unattributed. |
-| The expense already has a Studio receipt | Copy the full reference from **Recent confirmed charges**, such as `usage:turn:12`, and enter that confirmed amount. This requires a settled charge on the same objective. The original usage retains the cost. |
+| The expense already has a Studio receipt | Copy the full reference from **Recent confirmed charges**, such as `usage:voice:12`, and enter that confirmed amount. This requires a settled charge on the same objective. The original usage retains the cost. |
 | A separate invoice covers each report | Use distinct invoice references. Without a separate reference Studio groups matching report references within one cohort, across metrics. |
 | The price is missing | Leave it blank. Use zero only for confirmed free work. |
 

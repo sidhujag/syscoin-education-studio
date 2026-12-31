@@ -10,7 +10,7 @@ def _pushed(agent, mail):
     if not isinstance(mail, Mail) or not mail.current():
         return
     inbox = mail.inbox
-    if not inbox["enabled"] or inbox["busy"] or len(inbox["messages"]) != 1:
+    if not inbox["enabled"] or len(inbox["messages"]) != 1:
         return
     msg = inbox["messages"][0]
     if not automatic_reply(msg) or msg.get("media"):
@@ -341,8 +341,6 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                          **({"observe":True} if automatic else {}))["result"]
         if not inbox["enabled"]:
             return {"state": "paused"}
-        if inbox["busy"]:
-            return {"state": "busy"}
         if not any(automatic_reply(m) for m in inbox["messages"]):
             if after:
                 with agent.store(write=True) as db:
@@ -356,8 +354,8 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 # An empty group-only page can also mean a new private
                 # question invalidated its cursor. Do not give away that poll.
                 direct = agent_arrival.call(agent, "poll", {"mail_after":after} if after else {}, transport)["result"]
-                if not direct["enabled"] or direct["busy"]:
-                    return {"state": "busy" if direct["busy"] else "paused"}
+                if not direct["enabled"]:
+                    return {"state": "paused"}
                 if _direct_cursor(direct["messages"]) != scope["groups_after"]:
                     return {"state": fallback["state"]}
                 with agent.store() as db:

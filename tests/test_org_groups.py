@@ -86,7 +86,7 @@ class Groups(TestCase):
             self.assertTrue(all(r in org_replies.pending(db,self.f.now) for r in pending))
             self.assertEqual(inbox,org_chat.inbox(db,self.f.now))
         self.assertEqual(len(self.page(g)["items"]),1)
-        self.assertFalse(self.f.rows("SELECT 1 FROM org_turns"))
+        self.assertFalse(self.f.rows("SELECT 1 WHERE to_regclass('org_turns') IS NOT NULL"))
         self.f.request.assert_not_called()
         self.decide(g,"owner","restore_group")
         with self.db() as db:
@@ -139,7 +139,7 @@ class Groups(TestCase):
         self.decide(g,lead,"check_group",member_id="spanish-examples")
         self.assertEqual(len(self.page(g)["items"]),1)
         self.assertEqual(self.page(g)["group"]["changes"][-1]["action"],"checked")
-        self.assertFalse(f.rows("SELECT 1 FROM org_turns"))
+        self.assertFalse(f.rows("SELECT 1 WHERE to_regclass('org_turns') IS NOT NULL"))
         f.request.assert_not_called()
         f.restart()
         with self.assertRaises(store.Conflict):

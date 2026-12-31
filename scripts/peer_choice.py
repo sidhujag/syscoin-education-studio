@@ -8,7 +8,7 @@ import json
 import os
 import time
 
-from scripts.peer_build import _review, _sample, _verify, _cost, _hosted, _reconcile, TOPIC
+from scripts.peer_build import _review, _sample, _verify, _cost, _workspace_costs, _reconcile, TOPIC
 from studio import agent_inference, agent_peers, agent_peer_work as work
 
 
@@ -78,7 +78,7 @@ def run(model, port):
     if len({c["output"] for c in reader + author + examples + checks}) != 7:
         raise RuntimeError("Generated cases overlapped.")
     with peer_workspace(goal=GOAL) as team:
-        before = _hosted(team)
+        before = _workspace_costs(team)
         for i, agent in enumerate(team.agents):
             with agent.store(write=True) as db:
                 agent_inference.grant(db, agent.actor, route=route, private=True, port=port,
@@ -96,12 +96,12 @@ def run(model, port):
         adoption = joint[1].pop("attempts")
         _reconcile(team, 0, creation)
         _reconcile(team, 1, local + adoption)
-        if before != _hosted(team):
-            raise RuntimeError("A hosted turn ran after placement.")
+        if before != _workspace_costs(team):
+            raise RuntimeError("Shared accounting changed during private execution.")
     lifecycle = {name: _cost([a for a in creation + adoption if a["kind"] == name])
                  for name in ("create", "own", "check", "reuse")}
     return dict(model=route, storage="postgres", limits=LIMITS,
-                hosted_calls_after_placement=0, solo=solo[1], solo_ns=solo_ns, creator=joint[0],
+                workspace_costs=before, solo=solo[1], solo_ns=solo_ns, creator=joint[0],
                 reader=joint[1], together=_cost(creation + adoption), together_ns=joint_ns,
                 stages=lifecycle, reviews=reviews, evidence=records)
 

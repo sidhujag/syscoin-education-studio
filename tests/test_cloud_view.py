@@ -14,15 +14,6 @@ NOW = 1_800_000_000
 PRIVATE = "Owner-only detail"
 
 
-def historical_marker(db, actor, turn, label, *, threads=(), groups=()):
-    # Historical fixture only; native independent presence ignores turn markers.
-    db.execute("""INSERT INTO org_activity_now VALUES(%s,%s,%s,%s,%s)
-                  ON CONFLICT(actor,source) DO UPDATE SET ref=excluded.ref,
-                  phase=excluded.phase,detail=excluded.detail""",
-               (actor,"turn",turn,label,org_store.compact({
-                   "threads":list(threads),"groups":list(groups),"at":0})))
-
-
 class CloudView(TestCase):
     def setUp(self):
         self.path = seeded_roster.init(self, NOW)
@@ -54,9 +45,9 @@ class CloudView(TestCase):
 
         with patch.object(Database,"execute",guarded):
             data = self.read()
-        self.assertEqual(set(data), {"now","enabled","version","usage","members","projects","cases","activity"})
+        self.assertEqual(set(data), {"now","enabled","version","members","projects","cases","activity"})
         self.assertEqual((data["now"],data["enabled"],data["version"]), (NOW,False,1))
-        self.assertEqual(data["usage"], dict(calls=0,budget=0,reserve=0))
+        self.assertNotIn("usage",data)
         self.assertEqual((data["projects"], data["cases"], data["activity"]), ([], [], []))
         self.assertIsNone(data["members"][0]["manager_id"])
         for member in data["members"]:
@@ -128,149 +119,3 @@ class CloudView(TestCase):
         self.assertNotIn("auxpow", members)
         self.assertEqual(members["engineering"]["last_at"], NOW-10)
         self.assertIsNone(members["marketing"]["last_at"])
-
-    def test_roster_fences_old_epoch_work_without_releasing_its_receipt(self):
-        from studio import cloud_presence, org_shared_work
-        def working(db):
-            epoch = org_store.settings(db)["epoch"]
-            turn = db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,result)
-                VALUES('engineering',%s,%s,%s,'fixture','working','Org worker 1') RETURNING id""",
-                (epoch,NOW-1,NOW+60)).fetchone()[0]
-            historical_marker(db,"engineering",turn,"Thinking")
-            return turn
-        def roster(owner=False):
-            snapshot=cloud_view.snapshot(self.swarm,NOW,owner=owner)
-            return next(person for person in snapshot["members"] if person["id"]=="engineering")
-        with org_store.database(self.path, write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1")
-            old=working(db)
-        self.assertFalse(roster()["working"])
-        self.assertNotIn("live",roster(True))
-        with org_store.database(self.path, write=True) as db:
-            org_shared_work.change(db,NOW,org_store.settings(db)["goal"],False,initial=True)
-            org_shared_work.change(db,NOW,"Review the new build.",True)
-            self.assertEqual(cloud_presence.read(db,NOW),{})
-        # Goal changes advance the authorization epoch. An unresolved old
-        # attempt can retain its receipt for billing, but isn't current work.
-        self.assertFalse(roster()["working"])
-        self.assertFalse(roster(True)["working"])
-        self.assertNotIn("live",roster(True))
-        with org_store.database(self.path) as db:
-            self.assertEqual(tuple(db.execute("SELECT status,epoch,deadline FROM org_turns WHERE id=%s",
-                                              (old,)).fetchone()),("working",0,NOW+60))
-        with org_store.database(self.path,write=True) as db:
-            org_store.interrupt(db,NOW,"engineering")
-            new=working(db)
-        self.assertFalse(roster()["working"])
-        self.assertNotIn("live",roster(True))
-        with org_store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_turns SET deadline=%s WHERE id=%s",(NOW,new))
-        self.assertFalse(roster()["working"])
-        self.assertNotIn("live",roster(True))
-
-    def test_restored_turn_marker_never_reveals_group_activity(self):
-        from studio import cloud_presence, org_chat
-        with org_store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1")
-            key=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,result)
-                VALUES('engineering',%s,%s,%s,'fixture','working','Org worker 1') RETURNING id""",
-                (org_store.settings(db)["epoch"],NOW-1,NOW+60)).fetchone()[0]
-            room=org_chat.change(db,NOW,dict(action="create_group",title="Release review",
-                                            members=["engineering","protocol"]))["group_id"]
-            def revision():
-                return db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
-            def mark(ref=key):
-                historical_marker(db,"engineering",ref,"Reading messages",
-                                     threads=[f"group:{room}"],groups=[(room,revision())])
-            def read():
-                return cloud_presence.read(db,NOW).get("engineering")
-            mark()
-            self.assertIsNone(read())
-            org_chat.change(db,NOW,dict(action="add_group",group_id=room,revision=revision(),members=["rpc"]))
-            self.assertIsNone(read())
-            mark()
-            self.assertIsNone(read())
-            # A current-looking marker for the wrong turn cannot reveal a
-            # thread, and a fresh group revision cannot restore an old stay.
-            mark(key+1)
-            self.assertIsNone(read())
-            mark()
-            org_chat.change(db,NOW,dict(action="remove_group",group_id=room,revision=revision(),members=["engineering"]))
-            mark()
-            self.assertIsNone(read())
-
-    def test_historical_provider_block_retains_billing_without_live_activity(self):
-        def turn(db, actor, result, *, private=False):
-            epoch=org_store.settings(db)["epoch"]
-            key=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,result)
-                VALUES(%s,%s,%s,%s, 'fixture','working',%s) RETURNING id""",(actor,epoch,NOW-1,NOW+60,result)).fetchone()[0]
-            if private:
-                db.execute("INSERT INTO org_reasoning VALUES(%s,'low','Private reply')",(key,))
-            else:
-                historical_marker(db,actor,key,"Thinking")
-            return key
-        def members(owner=False):
-            return {p["id"]:p for p in cloud_view.snapshot(self.swarm,NOW,owner=owner)["members"]}
-        with org_store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1")
-            old=turn(db,"engineering","Org worker 1")
-        self.assertFalse(members()["engineering"]["working"])
-        self.assertNotIn("live",members(True)["engineering"])
-        with org_store.database(self.path,write=True) as db:
-            # Explicit retained historical state; current Studio has no
-            # centralized provider control writer. Preserve its old unresolved
-            # billing metadata and the exact event the current read can see.
-            self.assertEqual(db.execute("""UPDATE org_control SET enabled=0,stopped_at=%s,
-                version=version+1,issue=%s WHERE enabled=1 AND epoch=0""",
-                (NOW,"Provider needs attention.")).rowcount,1)
-            org_store.event(db,NOW,"studio","control","Provider needs attention","Provider needs attention.")
-            self.assertFalse(org_store.settings(db)["enabled"])
-            # Blocking a provider is not a new authorization epoch and must
-            # preserve the unresolved original turn for late billing.
-            self.assertEqual(tuple(db.execute("SELECT status,epoch,deadline FROM org_turns WHERE id=%s",(old,)).fetchone()),
-                             ("working",0,NOW+60))
-            turn(db,"marketing","",private=True)
-        public,owner=members(),members(True)
-        self.assertFalse(public["engineering"]["working"])
-        self.assertFalse(owner["engineering"]["working"])
-        self.assertNotIn("live",owner["engineering"])
-        self.assertFalse(public["marketing"]["working"])
-        self.assertFalse(owner["marketing"]["working"])
-        self.assertNotIn("live",owner["marketing"])
-        # A legacy hosted restart advances the epoch; an old receipt must
-        # never renew public activity simply because the provider recovers.
-        with org_store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1,epoch=epoch+1")
-        owner=members(True)
-        self.assertFalse(owner["engineering"]["working"])
-        self.assertFalse(owner["marketing"]["working"])
-        with org_store.database(self.path,write=True) as db:
-            org_store.interrupt(db,NOW,"engineering")
-            new=turn(db,"engineering","Org worker 1")
-        self.assertFalse(members()["engineering"]["working"])
-        self.assertNotIn("live",members(True)["engineering"])
-        with org_store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_turns SET deadline=%s WHERE id=%s",(NOW,new))
-        self.assertFalse(members()["engineering"]["working"])
-        self.assertNotIn("live",members(True)["engineering"])
-
-    def test_rolling_total_counts_all_calls_without_identifying_voice_participants(self):
-        with org_store.database(self.path, write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1,version=3,budget=96,reserve=24,goal=%s,issue=%s",
-                       (PRIVATE,PRIVATE))
-            def turn(actor, slot, sent=NOW-1, deadline=NOW+60, charged=1):
-                return db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,
-                              sent_at,result,charged) VALUES(%s,0,%s,%s,%s,'working',%s,%s,%s) RETURNING id""",
-                              (actor,sent,deadline,PRIVATE,sent,slot,charged)).fetchone()[0]
-            turn("engineering","Org worker 1")
-            turn("protocol","Org worker 2",sent=NOW-org_store.DAY,deadline=NOW)
-            turn("rpc","Org worker 3",charged=0,deadline=NOW)
-            spoken = turn("coordinator","")
-            db.execute("INSERT INTO org_reasoning VALUES(%s,'low','Live spoken reply')",(spoken,))
-            turn("marketing","Org voice")
-        data = self.read()
-        self.assertTrue(data["enabled"])
-        self.assertEqual(data["version"], 3)
-        self.assertEqual(data["usage"], dict(calls=3,budget=96,reserve=24))
-        self.assertEqual([m["id"] for m in data["members"] if m["working"]], [])
-        self.assertEqual(data["activity"], [])

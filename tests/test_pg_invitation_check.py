@@ -375,7 +375,7 @@ class InvitationCheck(TestCase):
                 cloud_apps.portal(service,"synthetic-viewer",viewer,dict(action="call",**app,
                     tool="invitations",version=tool["version"],arguments=dict(member=actor),request_id=uuid4().hex))
         self.assertEqual(self.fetch.call_count,1)
-        self.assertFalse(self.f.rows(service,"SELECT 1 FROM org_turns"))
+        self.assertFalse(self.f.rows(service,"SELECT 1 WHERE to_regclass('org_turns') IS NOT NULL"))
 
     def test_member_cache_read_projects_only_the_requested_calendar(self):
         from hashlib import sha256

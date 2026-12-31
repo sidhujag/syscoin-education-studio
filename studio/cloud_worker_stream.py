@@ -107,7 +107,7 @@ def _changed(service, link, area, sequence):
             now = int(time.time())
             media = org_arrival_media.Previews(path, {})
             poll = org_arrival_mail.handle(db, now, applicant, "poll", {}, media=media)
-            if not poll["enabled"] or poll["busy"] or not poll["messages"]:
+            if not poll["enabled"] or not poll["messages"]:
                 return hint
             context = None
             if "context" in options:

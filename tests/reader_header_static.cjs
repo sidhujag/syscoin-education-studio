@@ -76,20 +76,54 @@ test(id+" · "+width+"x"+height+" text="+scale+" "+direction+" "+forcedColors,as
     assert.ok(pixels.ink>20&&pixels.outside===0,JSON.stringify({pixels,b}));
   }
   await heading.scrollIntoViewIfNeeded();
-  const shot=()=>heading.screenshot({scale:"css",animations:"disabled"});
+  // Forced colors can override transparent text fill. Hide only the inline
+  // text in that mode, using a stable locator while its accessible name is hidden.
+  const glyphHeading=page.locator("dialog>.row>h2");
+  const shot=()=>glyphHeading.screenshot({scale:"css",animations:"disabled"});
   const painted=c=>c.sameSize&&!c.alphaChanged&&c.changed>20&&c.maxRGB>32;
   const ink=async()=>{
-    const before=await shot(),original=await heading.evaluate(e=>{const prior=e.style.cssText;e.style.setProperty("opacity","0","important");return prior;});
+    const before=await shot();
+    if(forcedColors==="active"){
+      const geometry=()=>glyphHeading.evaluate(e=>{
+        const text=e.firstElementChild?.firstChild||e.firstChild,r=new Range();r.selectNodeContents(text);
+        return {text:e.textContent,box:e.getBoundingClientRect().toJSON(),ranges:[...r.getClientRects()].map(q=>q.toJSON())};
+      });
+      const original=await geometry();
+      await glyphHeading.evaluate(e=>{const span=document.createElement("span");span.append(...e.childNodes);e.append(span);});
+      try{
+        assert.deepEqual(await geometry(),original);
+        assert.deepEqual(await rasterChange(page,before,await shot()),{sameSize:true,changed:0,maxRGB:0,alphaChanged:0});
+        await glyphHeading.evaluate(e=>e.firstElementChild.style.visibility="hidden");
+        assert.deepEqual(await geometry(),original);
+        return await rasterChange(page,before,await shot());
+      }finally{await glyphHeading.evaluate(e=>{const span=e.firstElementChild;span.replaceWith(...span.childNodes);});}
+    }
+    const original=await glyphHeading.evaluate(e=>{const prior=e.style.cssText;e.style.setProperty("-webkit-text-fill-color","transparent","important");return prior;});
     try{return await rasterChange(page,before,await shot());}
-    finally{await heading.evaluate((e,prior)=>e.style.cssText=prior,original);}
+    finally{await glyphHeading.evaluate((e,prior)=>e.style.cssText=prior,original);}
   };
   const before=await shot(),change=await ink();
   assert.ok(painted(change),JSON.stringify({title,change}));
   restoredRaster(await rasterChange(page,before,await shot()));
-  if(id==="message-history"&&width===320&&height===240&&scale===2&&direction==="ltr"&&forcedColors==="none"){
-    await heading.evaluate(e=>e.style.setProperty("opacity","0","important"));
-    const absent=await ink();assert.ok(!painted(absent),"An invisible heading must fail the ink oracle");restoredRaster(absent);
-    await heading.evaluate(e=>e.style.removeProperty("opacity"));restoredRaster(await rasterChange(page,before,await shot()));
+  if(id==="message-history"&&width===320&&height===240&&scale===2&&direction==="ltr"){
+    if(forcedColors==="none"){
+      await heading.evaluate(e=>e.style.setProperty("opacity","0","important"));
+      const absent=await ink();assert.ok(!painted(absent),"An invisible heading must fail the ink oracle");restoredRaster(absent);
+      await heading.evaluate(e=>e.style.removeProperty("opacity"));restoredRaster(await rasterChange(page,before,await shot()));
+    }
+    // An opaque heading background is not evidence that any glyph is painted.
+    const prior=await heading.evaluate(e=>{
+      const saved=e.style.cssText;
+      e.style.setProperty("background-color","#d34f96","important");
+      e.style.setProperty("color","transparent","important");
+      e.style.setProperty("-webkit-text-fill-color","transparent","important");
+      e.style.setProperty("forced-color-adjust","none","important");
+      return saved;
+    });
+    try{
+      const absent=await ink();assert.ok(!painted(absent),"An opaque background is not glyph ink");restoredRaster(absent);
+    }finally{await heading.evaluate((e,prior)=>e.style.cssText=prior,prior);}
+    restoredRaster(await rasterChange(page,before,await shot()));
   }
   assert.deepEqual(requests,[]);
 });

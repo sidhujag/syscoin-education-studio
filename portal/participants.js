@@ -756,8 +756,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
   }
   function directory(){
-    const term=input.value.trim(),q=memberSearchText(term),match=(...texts)=>memberSearchText(texts.join(" ")).includes(q);
-    const channels=overview.channels.filter(g=>match(g.title)),members=overview.members.filter(memberMatcher(term));
+    const term=trimUnicodeWhitespace(input.value),fold=value=>trimUnicodeWhitespace(memberSearchText(value)).replace(/\p{White_Space}+/gu," ");
+    const q=fold(term),match=(...texts)=>fold(texts.join(" ")).includes(q);
+    const channels=overview.channels.filter(g=>match(g.title)),members=overview.members.filter(memberMatcher(term,{unicodeWhitespace:true}));
     const tasks=q?(overview.tasks||[]).filter(t=>match(t.title,t.state,taskState(t.state))):[];
     // A filtered-out namesake can affect a visible label. Include names of
     // workers on matching tasks even when those members are themselves hidden.

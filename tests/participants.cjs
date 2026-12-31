@@ -7011,3 +7011,36 @@ for(const width of [320,1180])for(const mode of ["forward","backward","newer","c
    assert.equal(await p.evaluate(()=>fixture.calls.at(-1).query),"&member=group:1&root=40");await noParticipantWrites(p);
  }
 });
+
+for(const width of [320,1180])test("Participant workspace · significant Unicode search markers "+width,async t=>{
+ const p=await mount(t,width,undefined,{height:760,passiveDirectory:true});
+ const marker="\ufeff",nel="\u0085";
+ await p.evaluate(marker=>{
+  fixture.info.channels=[{id:71,title:marker+"Review",latest:0,revision:1,updated_at:0},{id:72,title:"Review",latest:0,revision:1,updated_at:0},{id:73,title:"Alex Reed",latest:0,revision:1,updated_at:0}];
+  fixture.info.tasks=[{key:"peer:11",title:marker+"Review",state:"working",workers:[],links:[]},{key:"peer:12",title:"Review",state:"open",workers:[],links:[]},{key:"peer:13",title:"Alex Reed notes",state:"open",workers:[],links:[]}];
+  fixture.info.members=[{id:"ana",name:"Alex Reed",role:"Engineer"},{id:"kai",name:"Kai Lee",role:"Coordinator"}];
+  return home.refresh();
+ },marker);
+ await menu(p,width);
+ await p.evaluate(()=>fixture.calls.length=0);
+ const field=p.getByRole("searchbox"),rows=p.locator(".ph-list button[data-anchor]");
+ const cases=[
+  [marker+"Review",["channel:71","task:peer:11"]],
+  [marker,["channel:71","task:peer:11"]],
+  [nel+"Review"+nel,["channel:71","channel:72","task:peer:11","task:peer:12"]],
+  ["Alex"+nel+"Reed",["channel:73","member:ana","task:peer:13"]],
+  [nel,["tasks","channel:71","channel:72","channel:73","member:ana","member:kai"]],
+  ["  Review  ",["channel:71","channel:72","task:peer:11","task:peer:12"]],
+  ["Alex Reed",["channel:73","member:ana","task:peer:13"]]
+ ];
+ const results=[];
+ for(const [raw,expected] of cases){
+  await field.fill("");await field.focus();await p.keyboard.insertText(raw);
+  assert.equal(await field.inputValue(),raw);
+  const actual=await rows.evaluateAll(es=>es.map(e=>e.dataset.anchor));
+  console.log("PARTICIPANT_SEARCH_MARKERS",JSON.stringify({width,raw:[...raw].map(c=>c.codePointAt(0)),actual,expected}));
+  results.push({raw,actual,expected});assert.ok(await field.evaluate(e=>e===document.activeElement));
+ }
+ assert.deepEqual(await p.evaluate(()=>fixture.calls),[]);
+ for(const {raw,actual,expected} of results)assert.deepEqual(actual,expected,JSON.stringify([...raw].map(c=>c.codePointAt(0))));
+});

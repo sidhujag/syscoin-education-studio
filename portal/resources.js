@@ -236,8 +236,12 @@ export function resourcePanel({api,visible,expires}){
       outcome=reporter?"Paired. Waiting for a report.":"SSH login verified. Server saved.";
     }catch(e){
       if(!current())return;
-      outcome=e.status?e.message:"No confirmation. Refresh before trying again.";
-      if(!e.status||e.status===409){close=true;inventory=null;}
+      // Once the write is dispatched, a gateway or interrupted receipt
+      // cannot establish that a new server was not created. Its one-time
+      // pairing code is not recoverable by re-sending the enrollment.
+      const uncertain=clear&&(!e.status||e.status>=500||[408,429].includes(e.status));
+      outcome=uncertain||!e.status?"No confirmation. Refresh before trying again.":e.message;
+      if(uncertain||!e.status||e.status===409){close=true;inventory=null;}
     }finally{
       delete payload.key; delete payload.passphrase;
       if(resourceEpoch===epoch){

@@ -187,15 +187,26 @@ class Inbox:
     def take(self, limit=None, exclude=()):
         with self.lock:
             pending = {}
-            for name in list(self.pending):
-                if name not in exclude and (limit is None or len(pending)<limit):
-                    pending[name] = self.pending.pop(name)
+            for name, area in self.pending.items():
+                if name in exclude:
+                    continue
+                if limit is not None and not len(pending)<limit:
+                    break
+                pending[name] = area
+            for name in pending:
+                del self.pending[name]
             # A genuine new hint keeps its ordinary meaning. Replay-only
             # work stays separate and bounded, not a synthetic chat wake.
-            for name, stamp in list(self.replay.items()):
-                if name not in pending and name not in exclude and (limit is None or len(pending)<limit):
-                    pending[name] = ("replay", stamp)
-                    del self.replay[name]
+            replay = []
+            for name, stamp in self.replay.items():
+                if name in pending or name in exclude:
+                    continue
+                if limit is not None and not len(pending)<limit:
+                    break
+                pending[name] = ("replay", stamp)
+                replay.append(name)
+            for name in replay:
+                del self.replay[name]
             if not (self.pending or self.replay):
                 self.event.clear()
             return pending

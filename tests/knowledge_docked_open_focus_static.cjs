@@ -68,7 +68,9 @@ for(const [width,height,paneH,sideW,scale,needsReveal] of [
  console.log("KNOWLEDGE_DOCK_OPEN",JSON.stringify({width,height,paneH,sideW,scale,dir,needsReveal,before,first,retryBefore,retryPending,parked,loaded}));
  assert.ok(first.selected&&first.focused==="knowledge-detail"&&first.focusVisible&&first.visible&&first.full,JSON.stringify(first));
  if(needsReveal)assert.ok(first.outer>before.outer&&first.outer===first.outerMax,JSON.stringify({before,first}));
- else assert.equal(first.outer,before.outer);
+ // Selection can shrink the scrollable range. A fitting reader must keep
+ // the original offset up to the new maximum, without any additional motion.
+ else assert.equal(first.outer,Math.min(before.outer,first.outerMax));
  assert.equal(first.chatScroll,before.chatScroll);
  assert.equal(retryPending.focused,"knowledge-detail");assert.equal(retryPending.outer,retryBefore.outer);
  assert.equal(loaded.focused,"knowledge-close");assert.equal(loaded.outer,parked.outer);

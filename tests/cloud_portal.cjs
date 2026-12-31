@@ -841,7 +841,9 @@ for(const width of [320,1180])test("Community focus · repeated read warning and
  await note.fill("Unsent draft.");await pauseAfterSetup(p);handlers.community=()=>({status:428,error:"Confirmation needed"});
  await p.clock.fastForward(23000);const link=area.locator('[data-community-read] a');await link.waitFor();await link.focus();const old=await link.elementHandle();
  const repeated=p.waitForResponse(r=>r.url().endsWith("op=community"));
- await p.clock.fastForward(23000);await repeated;await p.waitForFunction(el=>!el.isConnected,old);
+ await p.clock.fastForward(23000);await repeated;
+ // Identical passive confirmation keeps the actual warning and its visit.
+ assert.ok(await old.evaluate(el=>el.isConnected&&el===document.activeElement));
  assert.ok(await link.evaluate(el=>el===document.activeElement));
  const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.community=()=>{started.resolve();return pending.promise;};
  const tick=p.clock.fastForward(23000);await started.promise;await note.focus();handlers.community=fresh;pending.resolve(fresh());await tick;
@@ -59698,4 +59700,92 @@ test("Knowledge disputes · alternate exact reader "+width+" "+mode,async t=>{
    assert.ok(await (mode==="newer"?back:issues).evaluate(e=>e===document.activeElement));
  }
  assert.deepEqual(calls,["list","contested",first.key,second.key]);assert.deepEqual(posts,[]);
+});
+
+// A repeated identical passive read refusal still describes the same warning.
+// Never follow its confirmation link; the exact current reader owns focus,
+// native selection and its chosen viewport while a repeated response settles.
+for(const width of [320,1180])for(const mode of ["parked","selected","newer","changed"])
+test("Community repeat identical warning · "+width+" "+mode,async t=>{
+ const {p,open,user,handlers,posts,reads}=await portal(t,{role:"viewer",width,wheel:true});user.community=true;
+ const projects=Array.from({length:16},(_,i)=>({
+   id:"00000000000040008000"+i.toString(16).padStart(12,"0"),
+   label:"Generic feedback project "+i,brief:"Review ordinary workflow feedback.",kind:"general",
+   start:now-1000-i*10,initial_end:now+604000-i*10,end:now+1208000-i*10,
+   members:[{id:i+5,revision:1,state:i===4?"active":"invited",credit:"",first_action:null,returned:null,posts:[]}]
+ }));
+ const fresh=()=>({owner:false,can_invite:false,now,projects});
+ handlers.community=fresh;
+ await p.setViewportSize({width,height:480});await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community>summary");
+ const panel=p.locator("#community-panel"),warning=panel.locator("[data-community-read]"),link=warning.getByRole("link",{name:"Confirm with Google",exact:true});
+ const project=panel.locator('[data-project="'+projects[4].id+'"]>summary'),note=panel.locator('[data-key="post-9"] [name="body"]');
+ await project.press("Enter");await note.fill("Exact unsent fictional draft");
+ const response=status=>({status,error:"Synthetic project read unavailable"});
+ handlers.community=()=>response(mode==="selected"?503:428);
+ await p.clock.fastForward(23000);await warning.waitFor();
+ const state=locator=>locator.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect();
+   const range=new Range();range.selectNodeContents(e);
+   const fragments=[...range.getClientRects()].filter(q=>q.width>0&&q.height>0);
+   const hit=fragments.length?fragments.some(q=>e.contains(document.elementFromPoint(q.x+q.width/2,q.y+q.height/2))):e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+   return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:g?.full,hit,top:r.top,bottom:r.bottom,y:scrollY};
+ });
+ let original,marker,chosen,before,selection;
+ if(mode==="selected"){
+   await warning.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+   const point=await warning.evaluate(e=>{
+     const text=e.firstChild,i=text.data.indexOf("refresh")+2,r=new Range();r.setStart(text,i);r.setEnd(text,i+1);const b=r.getBoundingClientRect();
+     return {x:b.x+b.width/2,y:b.y+b.height/2,hit:e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))};
+   });
+   assert.ok(point.hit);await p.mouse.dblclick(point.x,point.y);
+   await warning.evaluate(e=>window.warningText=e.firstChild);
+   selection=()=>p.evaluate(()=>{const s=getSelection();return {text:String(s),anchor:s.anchorOffset,focus:s.focusOffset,owned:s.anchorNode===warningText&&s.focusNode===warningText,connected:warningText.isConnected,y:scrollY};});
+   before=await selection();assert.ok(before.text==="refresh"&&before.owned&&before.connected,JSON.stringify(before));
+ }else{
+   await link.waitFor();await link.focus();
+   await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+   await link.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+   before=await state(link);assert.ok(before.focus&&before.keyboard&&before.full&&before.hit,JSON.stringify(before));
+   original=await link.elementHandle();
+   if(mode==="parked"){
+     const delta=await panel.locator('[data-project="'+projects[10].id+'"]>summary').evaluate(e=>Math.round(e.getBoundingClientRect().top-160));
+     assert.ok(delta>500);
+     await p.evaluate(delta=>{window.warningWheel=[];window.warningEnd=false;document.addEventListener("wheel",e=>warningWheel.push([e.isTrusted,e.deltaY]),{once:true,passive:true});function end(e){if(e.isTrusted&&warningWheel.some(([trust,dy])=>trust&&dy===delta)){warningEnd=true;document.removeEventListener("scrollend",end);}}document.addEventListener("scrollend",end);},delta);
+     await p.mouse.move(6,160);await p.mouse.wheel(0,delta);await p.waitForFunction(()=>warningEnd);
+     assert.deepEqual(await p.evaluate(()=>warningWheel),[[true,delta]]);
+     chosen=await state(link);assert.ok(chosen.focus&&!chosen.full&&!chosen.hit&&chosen.y>before.y,JSON.stringify({before,chosen}));
+     marker=await panel.evaluate(el=>{
+       for(const s of el.querySelectorAll(":scope > [data-project] > summary")){
+         const r=s.getBoundingClientRect();
+         if(r.top>=0&&r.bottom<=innerHeight&&s.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))return {id:s.parentElement.dataset.project,top:r.top,text:s.textContent};
+       }
+     });assert.ok(marker,JSON.stringify(chosen));
+   }
+ }
+ const began=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve(response(503)));
+ handlers.community=()=>{began.resolve();return held.promise;};const count=reads.filter(op=>op==="community").length;
+ const tick=p.clock.fastForward(23000);await began.promise;
+ if(mode==="newer"){await note.focus();await note.evaluate(e=>e.setSelectionRange(2,8,"backward"));chosen=await state(note);assert.ok(chosen.focus);}
+ held.resolve(response(["selected","changed"].includes(mode)?503:428));await tick;await p.clock.runFor(60);
+ if(mode==="parked"){
+   const after=await state(link),landmark=await panel.locator('[data-project="'+marker.id+'"]>summary').evaluate(e=>{const r=e.getBoundingClientRect();return {top:r.top,text:e.textContent,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+   const retained=await original.evaluate(e=>e.isConnected&&e===document.activeElement);
+   console.log("COMMUNITY_WARNING_WHEEL",JSON.stringify({width,before,chosen,after,marker,landmark,retained}));
+   assert.ok(retained&&after.focus&&!after.full&&!after.hit&&after.y===chosen.y&&landmark.hit&&landmark.text===marker.text&&Math.abs(landmark.top-marker.top)<=1,JSON.stringify({chosen,after,marker,landmark,retained}));
+ }else if(mode==="selected"){
+   const after=await selection();console.log("COMMUNITY_WARNING_SELECTION",JSON.stringify({width,before,after}));assert.deepEqual(after,before);
+ }else if(mode==="newer"){
+   assert.ok(await original.evaluate(e=>e.isConnected));
+   const after=await state(note);assert.ok(after.focus&&after.y===chosen.y,JSON.stringify({chosen,after}));
+   assert.deepEqual(await note.evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection]),[2,8,"backward"]);
+ }else{
+   await link.waitFor({state:"detached"});assert.ok(!await original.evaluate(e=>e.isConnected));
+   assert.equal(await warning.textContent(),"Could not refresh projects. Try again.");
+   const refresh=panel.getByRole("button",{name:"Refresh projects",exact:true});assert.ok((await state(refresh)).focus);
+ }
+ assert.equal(await note.inputValue(),"Exact unsent fictional draft");
+ assert.equal(reads.filter(op=>op==="community").length,count+1);
+ // A genuinely changed response must still retire a stale confirmation.
+ handlers.community=fresh;await p.clock.fastForward(23000);await warning.waitFor({state:"detached"});
+ assert.equal(await note.inputValue(),"Exact unsent fictional draft");assert.equal(reads.filter(op=>op==="community").length,count+2);assert.deepEqual(posts,[]);
 });

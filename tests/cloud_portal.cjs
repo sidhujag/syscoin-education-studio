@@ -68719,3 +68719,83 @@ test("Discussion logical reply alignment and exact keyboard return "+[width,heig
  assert.ok(await launch.evaluate(e=>e===document.activeElement));
  assert.equal(await p.inputValue("#draft"),"Keep this channel draft");assert.deepEqual(posts,[]);
 });
+
+// The contact address is a separate ordinary reader, even if no report is
+// shown or the latest report changes. Every address is synthetic here.
+for(const width of [320,1180])for(const mode of ["no report","changed report","removed report","changed email","removed email"])
+test("Profile contact address · native exact selected text "+width+" "+mode,async t=>{
+ const {p,start,handlers,reads,posts}=await chatDesk(t,width);
+ let email="reader@example.invalid";
+ const reports=mode==="no report"?[]:[{id:70,title:"Release evidence is available.",kind:"progress",created_at:now-90}];
+ const rows=[{id:78,member_id:"eng",body:"A fictional private note.",created_at:now-10}];
+ handlers.messages=member=>({member,email,items:rows,reports});
+ await start();await p.click('#rail-dms [data-thread="dm:eng"]');await p.waitForSelector('#messages [data-message="78"]');
+ await p.click("#profile-toggle");await pauseAfterSetup(p);
+ const address=p.locator("#recent .member-email");await address.waitFor();assert.equal(await address.textContent(),email);
+ await address.scrollIntoViewIfNeeded();
+ await p.evaluate(()=>{window.contactAddressDoubles=[];document.addEventListener("dblclick",e=>{if(e.isTrusted&&e.target.closest(".member-email"))contactAddressDoubles.push(true);},true);});
+ const point=await address.evaluate(e=>{const range=new Range();range.setStart(e.firstChild,2);range.setEnd(e.firstChild,3);const r=range.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return {x,y,hit:e.contains(document.elementFromPoint(x,y)),width:r.width,height:r.height,select:getComputedStyle(e).userSelect};});
+ assert.ok(point.hit&&point.width>0&&point.height>0&&point.select!=="none",JSON.stringify(point));
+ await p.mouse.dblclick(point.x,point.y);
+ const selection=await address.evaluate(e=>{const s=getSelection();window.savedContactAddress={el:e,anchor:s.anchorNode,focus:s.focusNode,a:s.anchorOffset,f:s.focusOffset,text:s.toString()};return {text:s.toString(),owned:e.contains(s.anchorNode)&&e.contains(s.focusNode),collapsed:s.isCollapsed};});
+ assert.ok(selection.owned&&!selection.collapsed&&selection.text,JSON.stringify(selection));assert.deepEqual(await p.evaluate(()=>contactAddressDoubles),[true]);
+ rows.push({id:79,member_id:"eng",body:"Another fictional private note.",created_at:now});
+ if(mode==="changed report")reports.unshift({id:80,title:"A revised ordinary report.",kind:"progress",created_at:now});
+ if(mode==="removed report")reports.length=0;
+ if(mode==="changed email")email="other@example.invalid";
+ if(mode==="removed email")email=undefined;
+ const stamp=await p.textContent("#sync"),prior=reads.filter(op=>op==="messages").length;
+ const accepted=p.waitForResponse(r=>{const q=new URL(r.url()).searchParams;return q.get("op")==="messages"&&q.get("member")==="eng"&&!q.has("before");});
+ await p.clock.fastForward(4100);await (await accepted).finished();await p.waitForFunction(prior=>document.getElementById("sync").textContent!==prior,stamp);
+ await p.waitForSelector('#messages [data-message="79"]');
+ const report=p.locator("#recent > p:not(.member-email)");
+ if(reports.length)assert.equal(await report.textContent(),reports[0].title);else assert.equal(await report.count(),0);
+ if(email)assert.equal(await address.textContent(),email);else assert.equal(await address.count(),0);
+ const after=await p.evaluate(()=>{const s=getSelection(),old=savedContactAddress;return {selected:s.toString(),connected:old.el.isConnected,same:old.el===document.querySelector("#recent .member-email"),owned:old.el.contains(s.anchorNode)&&old.el.contains(s.focusNode),endpoints:old.anchor===s.anchorNode&&old.focus===s.focusNode&&old.a===s.anchorOffset&&old.f===s.focusOffset};});
+ console.log("PASS144_CONTACT_SELECTION",JSON.stringify({width,mode,selection,after}));
+ if(mode.endsWith("email"))assert.ok(!after.connected&&!after.same&&!after.owned&&!after.endpoints&&after.selected!==selection.text,JSON.stringify(after));
+ else assert.ok(after.connected&&after.same&&after.owned&&after.endpoints&&after.selected===selection.text,JSON.stringify(after));
+ assert.equal(reads.filter(op=>op==="messages").length,prior+1);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const dir of ["ltr","rtl"])
+test("Profile latest report · authored direction and retained selection "+width+" "+dir,async t=>{
+ const {p,start,handlers,reads,posts}=await chatDesk(t,width);
+ const title=dir==="ltr"?"مرحبا!":"Ready!",authored=dir==="ltr"?"rtl":"ltr";
+ const reports=[{id:70,title,kind:"progress",created_at:now-90}],rows=[{id:78,member_id:"eng",body:"Fictional private note.",created_at:now-10}];
+ handlers.messages=member=>({member,items:rows,reports});
+ await start();await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.click('#rail-dms [data-thread="dm:eng"]');await p.waitForSelector('#messages [data-message="78"]');
+ await p.click("#profile-toggle");await pauseAfterSetup(p);
+ const report=p.locator("#recent > p:not(.member-email)");await report.waitFor();await report.scrollIntoViewIfNeeded();
+ async function measure(){
+   return report.evaluate(e=>{
+     const n=e.firstChild,word=document.createRange(),punct=document.createRange();
+     word.setStart(n,0);word.setEnd(n,n.length-1);punct.setStart(n,n.length-1);punct.setEnd(n,n.length);
+     const a=word.getBoundingClientRect(),b=punct.getBoundingClientRect(),s=getComputedStyle(e);
+     const target=document.createRange();target.setStart(n,1);target.setEnd(n,2);
+     const r=target.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+     const fits=e.contains(document.elementFromPoint(x,y))&&e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+     return {dir:s.direction,markup:e.dir,word:{left:a.left,right:a.right,top:a.top},punct:{left:b.left,right:b.right,top:b.top},
+       x,y,fits,text:e.textContent};
+   });
+ }
+ const before=await measure();assert.ok(before.fits&&before.word.top===before.punct.top,JSON.stringify(before));
+ await p.mouse.dblclick(before.x,before.y);
+ const selected=await report.evaluate(e=>{const s=getSelection();window.profileReportSelection={el:e,anchor:s.anchorNode,focus:s.focusNode,a:s.anchorOffset,f:s.focusOffset,text:s.toString()};return {owned:e.contains(s.anchorNode)&&e.contains(s.focusNode),value:s.toString(),collapsed:s.isCollapsed};});
+ assert.ok(selected.owned&&!selected.collapsed&&selected.value.trim(),JSON.stringify(selected));
+ rows.push({id:79,member_id:"eng",body:"Another fictional private note.",created_at:now});
+ const stamp=await p.textContent("#sync"),prior=reads.filter(op=>op==="messages").length;
+ const accepted=p.waitForResponse(r=>{const q=new URL(r.url()).searchParams;return q.get("op")==="messages"&&q.get("member")==="eng"&&!q.has("before");});
+ await p.clock.fastForward(4100);await (await accepted).finished();
+ await p.waitForFunction(prior=>document.getElementById("sync").textContent!==prior,stamp);
+ await p.waitForSelector('#messages [data-message="79"]');
+ const after=await measure();
+ const retained=await report.evaluate(e=>{const s=getSelection(),old=profileReportSelection;return old.el===e&&old.anchor===s.anchorNode&&old.focus===s.focusNode&&old.a===s.anchorOffset&&old.f===s.focusOffset&&old.text===s.toString();});
+ console.log("PROFILE_REPORT_AUTHORED_DIRECTION",JSON.stringify({width,dir,authored,before,after,retained}));
+ assert.equal(await report.textContent(),title);assert.ok(retained);
+ assert.equal(reads.filter(op=>op==="messages").length,prior+1);
+ assert.deepEqual(posts,[]);
+ const direction=metric=>metric.dir===authored&&(authored==="rtl"?metric.punct.right<=metric.word.left+.5:metric.punct.left>=metric.word.right-.5);
+ assert.ok(direction(before)&&direction(after),JSON.stringify({before,after}));
+});

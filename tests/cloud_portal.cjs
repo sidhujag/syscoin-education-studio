@@ -62797,3 +62797,90 @@ test(`Chats Tasks board reader severe aperture ${width} ${height} ${scale} ${dir
   assert.ok(backState.focus&&backState.full&&backState.hit&&closeState.focus&&closeState.full&&closeState.hit,JSON.stringify({backState,closeState}));
   assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
 });
+
+
+for(const width of [320,1180])for(const mode of ["sibling update","selected update","selected removed"])
+test("History native held preview row · "+width+" "+mode,async t=>{
+ const {p,threads,posts,reads}=await passiveCurrentBriefing(t,width);
+ await p.setViewportSize({width,height:480});
+ threads[0].preview="Fictional current preview words";await passiveBriefingTick(p);await enterHistory(p);
+ const row=p.locator('#conversations [data-thread="dm:eng"]'),sibling=p.locator('#conversations [data-thread="dm:dev-1"]');
+ await row.scrollIntoViewIfNeeded();await row.focus();
+ const old=await row.elementHandle(),priorSibling=await sibling.elementHandle();
+ const point=await row.evaluate(async e=>{
+  const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+  return {x,y,full:!!elementPlacement(e)?.full,hit:e.contains(document.elementFromPoint(x,y)),focus:e===document.activeElement};
+ });
+ assert.ok(point.full&&point.hit&&point.focus,JSON.stringify(point));
+ await old.evaluate(e=>{
+  window.heldHistoryPress=null;window.heldHistoryClicks=[];
+  document.addEventListener("pointerdown",event=>heldHistoryPress={trusted:event.isTrusted,exact:e.contains(event.target)},{capture:true,once:true});
+  // Capture the actual native click destination, without opening a conversation.
+  document.addEventListener("click",event=>{
+   if(!event.target.closest("#chat-history"))return;
+   heldHistoryClicks.push({trusted:event.isTrusted,exact:e.contains(event.target),thread:event.target.closest("[data-thread]")?.dataset.thread||null});
+   event.preventDefault();event.stopImmediatePropagation();
+  },true);
+ });
+ await p.mouse.move(point.x,point.y);await p.mouse.down();t.after(()=>p.mouse.up().catch(()=>{}));
+ assert.deepEqual(await p.evaluate(()=>heldHistoryPress),{trusted:true,exact:true});
+ const count=reads.filter(op=>op==="briefing").length,changed=mode!=="sibling update",removed=mode==="selected removed";
+ if(removed)threads.shift();
+ else threads[changed?0:1].preview="Fictional updated "+(changed?"selected":"sibling")+" preview";
+ await passiveBriefingTick(p);
+ if(removed)await row.waitFor({state:"detached"});
+ else await (changed?row:sibling).getByText(threads[changed?0:1].preview,{exact:true}).waitFor();
+ const observation=await old.evaluate((e,{x,y})=>{
+  const target=document.elementFromPoint(x,y)?.closest("button[data-thread]");
+  return {connected:e.isConnected,same:target===e,thread:target?.dataset.thread||null};
+ },point);
+ if(!changed)assert.ok(!await priorSibling.evaluate(e=>e.isConnected));
+ await p.mouse.up();
+ const clicks=await p.evaluate(()=>heldHistoryClicks);
+ console.log("HISTORY_HELD_PREVIEW",JSON.stringify({width,engine:p.context().browser().browserType().name(),mode,point,observation,clicks}));
+ assert.equal(reads.filter(op=>op==="briefing").length,count+1);
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+ if(changed)assert.ok(!observation.connected&&clicks.every(click=>!click.exact&&!click.thread),JSON.stringify({observation,clicks}));
+ else{
+  assert.ok(observation.connected&&observation.same,JSON.stringify({observation,clicks}));
+  assert.deepEqual(clicks,[{trusted:true,exact:true,thread:"dm:eng"}]);
+ }
+});
+
+
+for(const width of [320,1180])for(const beforeSibling of [false,true])
+test("History current selected range survives sibling update · "+width+" "+(beforeSibling?"earlier":"later"),async t=>{
+ const {p,threads,posts,reads}=await passiveCurrentBriefing(t,width);
+ await p.setViewportSize({width,height:480});
+ const selected=beforeSibling?1:0,other=1-selected;threads[selected].preview="Fictional current preview words";
+ await passiveBriefingTick(p);await enterHistory(p);
+ const row=p.locator('#conversations [data-thread="'+threads[selected].thread+'"]'),preview=row.locator(".copy small"),
+   sibling=p.locator('#conversations [data-thread="'+threads[other].thread+'"]');
+ await row.focus();await preview.scrollIntoViewIfNeeded();
+ const engine=p.context().browser().browserType().name(),nativeDrag=engine!=="webkit";
+ const oldRow=await row.elementHandle(),oldPreview=await preview.elementHandle(),oldSibling=await sibling.elementHandle();
+ if(nativeDrag){
+  const glyphs=await preview.evaluate(e=>{const n=e.firstChild,r=new Range(),rect=i=>{r.setStart(n,i);r.setEnd(n,i+1);const b=r.getBoundingClientRect();return {x:b.left,y:b.top+b.height/2,right:b.right,hit:e.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2))}};return {first:rect(0),last:rect(8)};});
+  assert.ok(glyphs.first.hit&&glyphs.last.hit&&Math.abs(glyphs.first.y-glyphs.last.y)<1,JSON.stringify(glyphs));
+  await p.evaluate(()=>{window.historySiblingDrag=false;document.addEventListener("pointermove",e=>{if(e.isTrusted&&e.buttons===1)historySiblingDrag=true;},{capture:true});});
+  await p.mouse.move(glyphs.first.x+.5,glyphs.first.y);await p.mouse.down();await p.mouse.move(glyphs.last.right-.5,glyphs.last.y,{steps:10});
+  t.after(()=>p.mouse.up().catch(()=>{}));assert.ok(await p.evaluate(()=>historySiblingDrag));
+ }else{
+  // This WebKit's native button drag does not initiate text selection.
+  // Exercise the real DOM Range lifetime without claiming a pointer drag.
+  await preview.evaluate(e=>{const n=e.firstChild,r=new Range(),s=getSelection();r.setStart(n,0);r.setEnd(n,9);s.removeAllRanges();s.addRange(r);});
+ }
+ const state=()=>preview.evaluate(e=>{const s=getSelection(),r=e.getBoundingClientRect();
+  return {text:s.toString(),owns:e.contains(s.anchorNode)&&e.contains(s.focusNode),range:s.rangeCount,
+   focused:e.closest("button")===document.activeElement,top:r.top,scroll:document.getElementById("chat-history").scrollTop};});
+ const initial=await state();assert.ok(initial.owns&&initial.text==="Fictional"&&initial.range===1&&initial.focused,JSON.stringify(initial));
+ const count=reads.filter(op=>op==="briefing").length;
+ threads[other].preview="Fictional sibling preview with more current educational reading materials for review";
+ await passiveBriefingTick(p);await sibling.getByText(threads[other].preview,{exact:true}).waitFor();
+ const after=await state(),identity={row:await oldRow.evaluate(e=>e.isConnected),preview:await oldPreview.evaluate(e=>e.isConnected),sibling:await oldSibling.evaluate(e=>e.isConnected)};
+ console.log("HISTORY_SELECTED_SIBLING",JSON.stringify({width,engine,nativeDrag,beforeSibling,initial,after,identity}));
+ assert.equal(reads.filter(op=>op==="briefing").length,count+1);
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+ if(nativeDrag){await p.mouse.move(5,5);await p.mouse.up();}
+ assert.ok(identity.row&&identity.preview&&!identity.sibling&&after.owns&&after.text===initial.text&&after.focused,JSON.stringify({initial,after,identity}));
+});

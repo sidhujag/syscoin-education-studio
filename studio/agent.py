@@ -602,6 +602,9 @@ class Agent:
                         current = agent_inference.receipt(db, self.actor, key)
                         if retry or goal["state"] == "deciding" or current:
                             goal["request_id"] = key
+                        if (goal["state"] in ("deciding", "held") and current and current["proposal"]
+                                and (notice := agent_local.decision_origin_notice(db, goal, current))):
+                            goal.update(state="held", reason=notice)
                     # Settlement resolves this request, but only the worker can
                     # accept its result. Recovered prose alone is not an action.
                     if (unknown or answer and not use_decision) and current and current["state"] != "unknown":

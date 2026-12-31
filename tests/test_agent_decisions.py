@@ -185,6 +185,40 @@ class Decisions(TestCase):
         self.assertEqual(self.llama.request.call_count, 1)
 
     @ENGINE
+    def test_restored_proposal_is_not_a_saved_decision(self):
+        self.a.synthesize("reader", CASES, objective=OBJECTIVE)
+        answer = self.a.goal(OBJECTIVE, text=LOG)
+        plan = self.a.goal(OBJECTIVE, text=LOG, tool="auto", exact=True)
+        with patch.object(decisions, "_save", side_effect=OSError("lost checkpoint")):
+            self.reply("answer", "Proposed answer.")
+            with self.assertRaises(OSError):
+                self.a.run(goal=answer, decide=True, route=LLAMA)
+            self.reply("select:1", body="crate[stdio]", line=2)
+            with self.assertRaises(OSError):
+                self.a.run(goal=plan, decide=True, route=LLAMA)
+        self.a.export(self.root / "archive")
+        for renew in (False, True):
+            restored = Agent.restore(self.root / str(renew), self.root / "archive")
+            if renew:
+                with restored.store(write=True) as db:
+                    ai.grant(db, restored.actor, route=LLAMA, private=True)
+            restored.resume()
+            before = restored.inspect()["goals"]
+            for item in before:
+                self.assertEqual(item["state"], "held")
+                self.assertIn("new goal", item["reason"])
+                self.assertNotIn("continue locally", item["reason"])
+                for decide in (False, True):
+                    result = Agent(restored.path).run(goal=item["id"], decide=decide)
+                    self.assertEqual((result["state"], result["reason"], result["request_id"]),
+                                     ("held", item["reason"], item["request_id"]))
+            self.assertEqual(restored.inspect()["goals"], before)
+            explicit = restored.run(goal=answer, route="local:extractive")
+            self.assertEqual(explicit["state"], "held" if renew else "completed")
+            self.assertNotEqual(explicit.get("text"), "Proposed answer.")
+        self.assertEqual(self.llama.request.call_count, 2)
+
+    @ENGINE
     def test_summary_retries_preserve_the_underlying_choice(self):
         from studio.model import StepError
         self.a.synthesize("Artifact", CASES, objective=OBJECTIVE)

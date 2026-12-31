@@ -58,9 +58,9 @@ def _step(identity, row):
 
 def decision_origin_notice(db, row, receipt):
     if not db.execute("SELECT 1 FROM originated WHERE goal=?", (row["id"],)).fetchone():
-        if receipt and receipt["state"] == "failed" and row["phase"] != "answer":
-            return "The decision failed before a tool was approved. Start a new goal with your chosen input."
-        return "A restored goal can continue locally. Use a new goal for a new decision."
+        if receipt and receipt["state"] == "failed" and row["phase"] == "answer":
+            return "A restored goal can continue locally. Use a new goal for a new decision."
+        return "This worker cannot apply a decision to a restored goal. Start a new goal with your chosen input."
     return ""
 
 
@@ -658,7 +658,8 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
                        or (row["state"] in ("unknown", "held") or retry or revoked) and prior and prior["proposal"])
             if pending and not local and not agent_inference.receipt(db, agent.actor, _step(agent.identity, row).key):
                 return dict(state="held", goal=row["id"], request_id=key,
-                            reason="Recover the personal decision with the original options first.")
+                            reason=decision_origin_notice(db, row, prior) or
+                            "Recover the personal decision with the original options first.")
         if (row["state"] in ("routing", "route_check") and (not goal or not route)
                 and not (local_preference and row["state"] == "routing")):
             key = _step(agent.identity, row).key

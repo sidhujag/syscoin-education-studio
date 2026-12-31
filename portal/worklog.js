@@ -205,7 +205,24 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
   }
   // A visual reading position can differ from keyboard focus. Keep an exact
   // current article, not a raw scroll offset, when offscreen detail focus survives.
-  function outputAnchor(){
+  let outputRemainder;
+  const outputAperture=()=>{
+    const b=readingBounds();
+    return [innerWidth,innerHeight,scroller.clientWidth,scroller.clientHeight,b.top,b.bottom,b.left,b.right].join("/");
+  };
+  // A genuine departure, even one followed by a return to the same offset,
+  // starts a new read. A queued scroll from our own restoration sees its
+  // already-recorded actual position and leaves the remainder intact.
+  (embedded?document:root).addEventListener("scroll",()=>{
+    if(outputRemainder&&scroller.scrollTop!==outputRemainder.scroll)outputRemainder=null;
+  },{passive:true});
+  root.addEventListener("focusout",e=>{
+    if(outputRemainder?.active===e.target)outputRemainder=null;
+  });
+  function outputAnchor(active,carry){
+    const old=outputRemainder;outputRemainder=null;
+    const aperture=outputAperture(),prior=carry&&old?.active===active&&old.page===page&&old.scroll===scroller.scrollTop&&
+      old.aperture===aperture?old:null;
     const rows=[...root.querySelectorAll(".task-update")].filter(row=>outputKeys.has(row));
     const b=readingBounds(),anchors=[];
     for(const row of rows){
@@ -215,16 +232,23 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       const key=outputKeys.get(row);
       if(rows.filter(el=>outputKeys.get(el)===key).length===1)anchors.push({key,y:offset(row)});
     }
-    return anchors.length?anchors:undefined;
+    return anchors.length?{anchors,prior,aperture,page,carry}:undefined;
   }
-  function restoreOutputAnchor(box,anchors){
-    if(!anchors)return false;
-    const rows=[...box.querySelectorAll(".task-update")];
-    for(const at of anchors){
+  function restoreOutputAnchor(box,captured,active){
+    if(!captured)return false;
+    const rows=[...box.querySelectorAll(".task-update")],aperture=outputAperture();
+    for(const at of captured.anchors){
       const same=rows.filter(row=>outputKeys.get(row)===at.key);
       if(same.length!==1)continue;
       const delta=offset(same[0])-at.y;
-      if(Math.abs(delta)>1)scroller.scrollTop+=delta;
+      const carry=captured.carry&&captured.page===page&&captured.aperture===aperture&&captured.prior?.key===at.key?
+        captured.prior.residual:0;
+      const ideal=scroller.scrollTop+delta+carry,max=Math.max(0,scroller.scrollHeight-scroller.clientHeight);
+      const bounded=Math.max(0,Math.min(max,ideal));
+      scroller.scrollTop=bounded;
+      const actual=scroller.scrollTop,residual=ideal-actual;
+      if(captured.carry&&captured.page===page&&document.activeElement===active&&ideal===bounded&&actual>0&&actual<max&&Math.abs(residual)<=1)
+        outputRemainder={active,page,key:at.key,scroll:actual,aperture,residual};
       return true;
     }
     return false;
@@ -249,7 +273,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     selected.at(-1).after(...children.slice(at+selected.length));
     return old;
   }
-  function anchor(el){
+  function anchor(el,carryOutput=false){
     // A focused Retry still belongs to the requested page of this stream.
     if(el.dataset.workControl==="retry"&&page.landing)return page.landing;
     const action=el.dataset.workControl,at={key:el.dataset.key,source:el.dataset.source,action,y:offset(el)};
@@ -260,7 +284,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     else if(action?.startsWith("detail:")||at.source||action==="refresh"||
       (page?.item&&!signature.startsWith("error:")&&(action==="back"||/^(links|outputs|events):(older|newer):/.test(action||""))))
       at.reading=readingFocus(el);
-    if(at.reading?.offscreen)at.article=outputAnchor();
+    if(at.reading?.offscreen)at.article=outputAnchor(el,carryOutput);
+    else outputRemainder=null;
     return at;
   }
   function action(caption,run,key,cls){
@@ -317,7 +342,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
         if(at.reading.fullyVisible)scroller.scrollTop+=offset(row)-at.y;
         const keepAnchor=at.reading.offscreen&&!!at.article;
         focusReading(row,at.reading,keepAnchor);
-        if(keepAnchor&&document.activeElement===row&&!restoreOutputAnchor(box,at.article))
+        if(keepAnchor&&document.activeElement===row&&!restoreOutputAnchor(box,at.article,row))
           scroller.scrollTop=at.reading.scroll;
         return;
       }
@@ -359,7 +384,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     if(team&&page?.message)text("team-task-close",backLabel());
     if(team)showTaskList(false);
     request?.abort();suspended=request=page=pendingReturn=parkedStatus=null;
-    signature="";busy=linking=false;lastRead=0;selection=null;member="";
+    signature="";busy=linking=false;lastRead=0;selection=null;member="";outputRemainder=null;
     setSearch("");clearSearchStatus();root.replaceChildren();root.removeAttribute("aria-busy");
   }
   // A chat or hidden tab can outlive both the assignment and permissions.
@@ -988,7 +1013,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       else if(page.item)detail(box,data,contacts);
       else grid=list(box,data);
       const top=root.scrollTop,focus=document.activeElement;
-      const active=quiet&&root.contains(focus)&&focus.matches(".task-card,.task-conversation,[data-work-control]")?anchor(focus):null;
+      const active=quiet&&root.contains(focus)&&focus.matches(".task-card,.task-conversation,[data-work-control]")?anchor(focus,true):null;
       if(active?.key&&page.search){
         if(readingIds.get(focus)?.())active.followId=true;
         else active.reading={fullyVisible:false,scroll:scroller.scrollTop};

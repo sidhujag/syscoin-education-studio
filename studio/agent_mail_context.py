@@ -25,11 +25,6 @@ class _Mail(Choices):
     card: str = ""  # Exact current signed card offer, independent of ordinary source.
     signed_sender: bool = False
 
-    @property
-    def local_effect_source(self):
-        # This offer comes only from an actual signed Studio message.
-        return "group" if self.channel else "direct"
-
     def native_enabled(self):
         return True
 
@@ -651,6 +646,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
                                request_id=request,now=agent_local.now(),route=choice["route"],
                                effort=choice["effort"],context="private",personal=offer,
                                before_send=selected,memory=frame,input_origins=inputs,previous_requests=earlier,
+                               local_effect_source=agent_messages.reply_source(msg),
                                owner_control="resources" in methods or "apps" in methods,
                                verify_source=verify_source if attachments or check and not local_check else None,
                                mail_turn=key if local_check else None,**attachments)

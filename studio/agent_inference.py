@@ -1114,7 +1114,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
           tools=(), delegate=False, modality="text", allow_external=True, check_id="", kind="ordinary",
           output_limit=1024, before_send=None, plan_digest=None, select_line=False, personal=None,
           goal="", replan=False, memory=None, previews=(), public_visuals=(), owner_control=False, dialogue=False, bind_context=False,
-          verify_source=None, mail_turn=None, peer_reply=False, input_origins=None, previous_requests=()):
+          verify_source=None, mail_turn=None, peer_reply=False, input_origins=None, previous_requests=(),
+          local_effect_source="work"):
     """Reserve once. Repeating a request, including after a crash, only returns its receipt.
 
     A signed personal source verifier must confirm current evidence after
@@ -1145,7 +1146,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             raise ValueError("Choose a single tested local tool for this plan.")
     elif select_line:
         raise ValueError("Choose a local tool before selecting its input.")
-    request = [prompt, options, kind, check_id, output_limit]
+    request = [prompt, options, kind, check_id, output_limit, local_effect_source]
     if previous_requests:
         # Existing earlier receipt identities, not a saved or projected prompt.
         # A replay keeps the same request even if local memory has since changed.
@@ -1692,7 +1693,6 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                  AND state='unknown' AND ended IS NULL""",
                  (now+elapsed//1000, state, reason, text, proposal, elapsed, inputs, outputs, cost,
                   estimate, estimate or 0, actor, request_id))
-        local_effect_source=getattr(personal,"local_effect_source","work")
         if updated.rowcount and reminder_ready and not input_retired:
             # Settle the private one-shot intent atomically with the exact
             # terminal provider receipt. An invalid optional timer cannot

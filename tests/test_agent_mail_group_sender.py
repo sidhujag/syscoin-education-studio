@@ -16,7 +16,7 @@ class GroupSender(TestCase):
         self.root=Path(self.enterContext(TemporaryDirectory()))
         for target in ('socket.socket.connect','socket.getaddrinfo'):
             self.enterContext(patch(target,side_effect=AssertionError('Offline only')))
-    def run_mail(self,structured,automatic=True,*,contacts=PEERS,kind='group',senders=None,priced=False,history=False,lose_once=False,memory_enabled=True,refresh=False,pre_dispatch_loss=False,group_only=False,human=False,route="llama:test",body=BODY,answer="Received.",local_effect=False):
+    def run_mail(self,structured,automatic=True,*,contacts=PEERS,kind='group',senders=None,priced=False,history=False,lose_once=False,memory_enabled=True,refresh=False,pre_dispatch_loss=False,group_only=False,human=False,route="llama:test",body=BODY,answer="Received.",local_effect=False,reply_options=None):
         a=Agent.create(self.root/('worker'+str(len(list(self.root.iterdir())))),'Reader')
         signer=wire.Ed25519PrivateKey.generate(); workspace=wire._public(signer); ref='c'*32; member='reader'; origin='https://studio.invalid:443'
         if structured and memory_enabled:a.memory(enabled=True)
@@ -89,7 +89,9 @@ class GroupSender(TestCase):
                         reason='Check the pending fictional result')),
                     dict(id='note',name='write_notepad',arguments=dict(text='Private next check.')))),(8,2)
             return (agent_models.NativeTurn('Received.') if structured else 'Received.'),(8,2)
-        def wake():return mail.run_one(Agent(a.path),send,automatic=automatic,mail_tools=True,decide=True)
+        if reply_options is None:
+            reply_options=dict(mail_tools=True,decide=True)
+        def wake():return mail.run_one(Agent(a.path),send,automatic=automatic,**reply_options)
         with patch.object(agent_models,'complete',side_effect=complete),patch.object(agent_inference,'message_bound',wraps=agent_inference.message_bound) as price:
             for position,m in enumerate(originals):
                 if pre_dispatch_loss and position==0:
@@ -102,7 +104,7 @@ class GroupSender(TestCase):
                     with self.assertRaises(TimeoutError):wake()
                 result=wake()
                 self.assertEqual({k:result[k] for k in ('state','event','reply')},dict(state='delivered',event=m['id'],reply=m['id']+100))
-            self.assertEqual(mail.run_one(Agent(a.path),send,automatic=automatic,mail_tools=True,decide=True)['state'],'held' if group_only else 'idle')
+            self.assertEqual(wake()['state'],'held' if group_only else 'idle')
         if group_only:self.assertTrue(any(set(data)=={'groups_after'} for act,data in requests if act=='poll'))
         if priced:
             self.assertEqual(price.call_count,len(originals))
@@ -155,11 +157,17 @@ class GroupSender(TestCase):
         self.assertNotIn('private@example.invalid',prompt)
         self.assertNotIn('secret-seat',prompt)
     def test_local_effect_source_context_of_signed_message(self):
+        self.check_local_effect_source(dict(mail_tools=True,decide=True))
+
+    def test_local_effect_source_context_with_default_reply_options(self):
+        self.check_local_effect_source({})
+
+    def check_local_effect_source(self,options):
         from studio import agent_context, agent_recall
         for kind,source in [('message','direct'),('group','group')]:
             with self.subTest(kind=kind):
                 before=set(self.root.iterdir())
-                self.run_mail(True,kind=kind,senders=[PEERS[0]['id']],local_effect=True)
+                self.run_mail(True,kind=kind,senders=[PEERS[0]['id']],local_effect=True,reply_options=options)
                 path,=set(self.root.iterdir())-before
                 a=Agent(path)
                 with a.store() as db:

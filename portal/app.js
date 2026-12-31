@@ -3077,7 +3077,7 @@ function changeProjectPage(next,passive=false,keyboard=false){
     // so the next focus choice ends its reveal. Both respect reader travel.
     const owner=projectRevealFocus=new AbortController();
     owner.reader=watchReaderScroll({events:document,scrollEvents:window,
-      focused:()=>title,position:()=>scrollY,
+      focused:()=>document.activeElement,position:()=>scrollY,
       limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
     owner.signal.addEventListener("abort",()=>owner.reader.close(),{once:true});
     (handedOff?title:document).addEventListener(handedOff?"blur":"focusin",clearProjectRevealFocus,

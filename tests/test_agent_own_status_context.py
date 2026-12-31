@@ -197,12 +197,46 @@ class OwnStatus(TestCase):
                     (_,packed),=selected
                     self.assertTrue(omitted)
                     self.assertTrue(packed["excerpt"])
-                    self.assertEqual(packed.get("objective"),objective if needs_field else None)
+                    self.assertEqual(packed.get("objective"),objective)
                     self.assertTrue(objective in packed["text"] or packed.get("objective")==objective)
                     exact=agent_recall.exact_record(db,key,self.agent)
                     self.assertIn(prose,exact["text"])
                     self.assertIn(objective,exact["text"])
                     self.assertEqual(agent_recall.record_pin(db,key,self.agent),row["body_stamp"].stamp)
+
+
+    def test_short_objective_is_not_deduplicated_by_a_substring_of_own_words(self):
+        from studio import agent_inference, agent_models, agent_recall
+        route="llama:objective-whole"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=6,payer="own")
+        self.agent.prefer(route)
+        self.agent.memory(enabled=True)
+        self.agent.continuation(dict(route=route,effort="low",steps=4,budget_micros=0))
+        for objective,prose,expected in (("art","Restart after lunch.","art"),
+                ("sync","Continue asynchronously.","sync"),("Exact next step","Exact next step",None)):
+            with self.subTest(objective=objective):
+                goal=self.agent.goal(objective)
+                reply=agent_models.NativeTurn(prose,dict(id="pause",name="work_tool",
+                    arguments=dict(choice="pause",text="Continue later.",next="keep")))
+                with patch.object(agent_models,"complete",return_value=(reply,(30,8))) as model:
+                    self.assertEqual(self.agent.run(goal=goal)["state"],"ready")
+                model.assert_called_once()
+                cold=Agent(self.agent.path)
+                key=agent_recall.work_observation_id(goal,0)
+                with cold.store() as db:
+                    rows,_=agent_context.recent(db,cold,("work",))
+                    row,=[r for r in rows if r["id"]==key]
+                    view=agent_context.payload(row)
+                    self.assertEqual(view["text"],prose)
+                    self.assertEqual(view.get("objective"),expected)
+                    selected,_=agent_context.pack([(row,view)],budget=500)
+                    (_,packed),=selected
+                    self.assertEqual(packed["text"],prose)
+                    self.assertEqual(packed.get("objective"),expected)
+                    exact=agent_recall.exact_record(db,key,cold)
+                    self.assertIn("Work objective\n"+objective,exact["text"])
+                    self.assertEqual(agent_recall.record_pin(db,key,cold),row["body_stamp"].stamp)
 
     def test_own_route_allowance_uses_actual_window_peer_reserve_and_no_private_payer_data(self):
         from studio import agent_inference as ai

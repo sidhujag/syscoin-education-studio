@@ -8860,3 +8860,40 @@ for(const width of [320,1280])test("Participant preview labels follow matching p
  assert.deepEqual(await markers(),[]);
  assert.deepEqual((await previewCalls(p)).map(({event,slot})=>[event,slot]),[[43,0]]);
 });
+for(const width of [1180,1280])test("Participant public selected task distinguishes off-page from complete absence "+width,async t=>{
+ const p=await mount(t,width,"UTC",{passiveDirectory:true});
+ await p.evaluate(async()=>{
+   const first={key:"reading-1",title:"Fictional first public outcome",state:"open",workers:[],links:[]};
+   const older={key:"reading-2",title:"Fictional older public outcome",state:"open",workers:[],links:[]};
+   fixture.pages={first:{tasks:[first],before:"older:key"},"older:key":{tasks:[older],before:null}};
+   await home.refresh();fixture.calls.length=0;
+ });
+ const main=p.locator(".ph-main"),side=p.locator(".ph-side"),selected=main.locator('[data-anchor="task:reading-1"]');
+ await selected.press("Enter");await side.getByText("Fictional first public outcome",{exact:true}).waitFor();
+ assert.ok(await main.isVisible()&&await side.isVisible());
+ const older=main.getByRole("button",{name:"Older tasks",exact:true});
+ await older.press("Enter");await main.getByText("Fictional older public outcome",{exact:true}).waitFor();
+ const missing=side.locator(".ph-empty");
+ await missing.waitFor();
+ const off=await missing.evaluate(e=>{
+   const r=e.getBoundingClientRect();return {text:e.innerText,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),focus:document.activeElement.textContent};
+ });
+ assert.doesNotMatch(await side.innerText(),/Fictional first public outcome/);
+ await main.getByRole("button",{name:"Newer tasks",exact:true}).press("Enter");
+ await side.getByText("Fictional first public outcome",{exact:true}).waitFor();
+ const returned=await side.innerText();
+ await p.evaluate(async()=>{
+   fixture.pages.first={tasks:fixture.pages["older:key"].tasks,before:null};
+   await home.refresh();
+ });
+ await missing.waitFor();const terminal=await missing.innerText();
+ await side.getByRole("button",{name:"Back",exact:true}).press("Enter");
+ const focus=await p.evaluate(()=>({text:document.activeElement.innerText,tag:document.activeElement.tagName}));
+ const calls=await p.evaluate(()=>fixture.calls);
+ console.log("PUBLIC_TASK_PAGE_STATE",JSON.stringify({width,off,returned,terminal,focus,calls}));
+ assert.equal(off.text,"This task is not on the current public tasks page.");assert.ok(off.hit);
+ assert.match(returned,/Fictional first public outcome/);assert.equal(terminal,"This item is no longer available.");
+ assert.equal(focus.tag,"H2");assert.equal(focus.text,"Tasks");
+ assert.ok(calls.every(c=>c.body==null));
+ assert.deepEqual(calls.map(c=>[c.op,c.query]),[["channel-list","&before=older%3Akey"],["channel-list",""],["channel-list",""]]);
+});

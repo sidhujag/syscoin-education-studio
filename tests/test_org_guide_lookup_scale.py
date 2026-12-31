@@ -166,3 +166,46 @@ class GuideLookupScale(TestCase):
         self.f.path=self.f.service.swarm.db_path=reopen_workspace(self,previous)
         previous.pool.close()
         self.check()
+
+
+class PublicGuideProjection(TestCase):
+    def test_owner_browse_only_reprojects_public_verdicts(self):
+        f = GuideLookupScale()
+        f.count = 12
+        share = f.share
+        def subset(db, index, *, action="share_studio", revision=0, **extra):
+            if not revision and index > 2:
+                action = "share"
+            return share(db, index, action=action, revision=revision, **extra)
+        f.share = subset
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        with f.f.db() as db:
+            f.share(db, 1, action="trial_revision", revision=1, summary="Public candidate")
+            f.share(db, 3, action="trial_revision", revision=1, summary="Team candidate")
+        with store.database(f.f.path) as db:
+            before = f.f.path.revision()
+            who = store.member(db, f.reader)
+            with patch.object(studies, "_report", wraps=studies._report) as report:
+                page = org_library_view.page(db, f.now, kind="guide")
+            owner_reports = report.call_count
+            self.assertEqual(page["total"], 2)
+            self.assertEqual({row["key"] for row in page["items"]}, {"guide:1:1", "guide:2:1"})
+            self.assertEqual(f.point(db, 1)["revision"], 1)
+            with self.assertRaises(store.Conflict):
+                f.point(db, 1, 2)
+            with patch.object(studies, "_report", wraps=studies._report) as report:
+                with self.assertRaises(store.Conflict):
+                    f.point(db, 3)
+            private_reports = report.call_count
+            team = list(org_guides._visible(db, who, f.now, explicit=True, key=3))
+            self.assertEqual([row["revision"] for row in team], [1, 2])
+            self.assertEqual(team[0]["verified_study"]["id"], f.trials[2]["id"])
+            public, = f.guide(db, 1)
+            self.assertEqual(public["verified_study"]["id"], f.trials[0]["id"])
+            self.assertEqual(public["trial_revision"], 2)
+            self.assertFalse(f.guide(db, 3))
+            self.assertEqual(f.f.path.revision(), before)
+            # Each of the two visible public verdicts reopens its own pilot.
+            # Unrelated team-only trials cannot add another report projection.
+            self.assertEqual((owner_reports, private_reports), (4, 0))

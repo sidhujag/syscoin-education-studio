@@ -331,6 +331,8 @@ def _report(view, actor=None):
                     SELECT state,count(*) AS n FROM org_peer_cpu_jobs
                     WHERE grant_id=g.id GROUP BY state) j""",(list(selected),)):
             by_grant[key][state] = count
+    from . import org_peer_cpu_alerts
+    pressure=org_peer_cpu_alerts.reader(db,view.now)
     for row in selected.values():
         host = view.hosts.get(row["slot"])
         matching = host and host["revision"]==row["revision"]
@@ -344,8 +346,7 @@ def _report(view, actor=None):
                        cores=host["cores"] if matching else None,
                        ram_available_mib=host["ram_available_mib"] if matching else None)
         if summary["state"] in ("active","exhausted"):
-            from . import org_peer_cpu_alerts
-            if alert := org_peer_cpu_alerts.alert(db,row,view.now):
+            if alert := pressure(row):
                 summary["alert"] = alert
         result["grants"].append(summary)
     if selected:

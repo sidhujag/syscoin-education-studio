@@ -186,10 +186,24 @@ _AMOUNTS = """coalesce(sum(spent_micros),0),
                       WHEN outcome='unknown' THEN greatest(max_micros-spent_micros,0) ELSE 0 END),0)"""
 
 
+_USAGE = f"""{_AMOUNTS},
+    count(*) FILTER (WHERE started>%s OR outcome IN ('pending','unknown'))"""
+
+
 def _usage(db, now, key):
-    return tuple(int(value) for value in db.execute(f"""SELECT {_AMOUNTS},
-        count(*) FILTER (WHERE started>%s OR outcome IN ('pending','unknown'))
+    return tuple(int(value) for value in db.execute(f"""SELECT {_USAGE}
         FROM org_grant_claims WHERE grant_id=%s""", (now-store.DAY, key)).fetchone())
+
+
+def _usages(db, now, keys):
+    """Bounded exact allowance summaries for already validated grant IDs."""
+    result={}
+    for start in range(0,len(keys),256):
+        for key,spent,held,used in db.execute(f"""SELECT g.id,u.* FROM unnest(%s::bigint[]) g(id)
+            CROSS JOIN LATERAL (SELECT {_USAGE} FROM org_grant_claims WHERE grant_id=g.id) u""",
+            (keys[start:start+256],now-store.DAY)):
+            result[key]=(int(spent),int(held),int(used))
+    return result
 
 
 def view(db, now):

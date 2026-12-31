@@ -1315,11 +1315,26 @@ document.addEventListener("keydown",event=>{
   filters.addEventListener("focusin",reveal,{once:true});
   setTimeout(()=>filters.removeEventListener("focusin",reveal),0);
 });
+// The resize can clip the old filter before the media query replaces it.
+// Remember only the current focus sample from its previous breakpoint.
+let filterBreakpoint=narrowRoster.matches,visibleFilter=null;
+function rememberFilterFocus(){
+  if(narrowRoster.matches!==filterBreakpoint)return;
+  const control=directoryReaderControl();
+  visibleFilter=control?.closest("#filters")&&directoryFocusVisible(control)?control:null;
+}
+document.addEventListener("focusin",rememberFilterFocus);
+document.addEventListener("keyup",event=>{if(event.key==="Tab")rememberFilterFocus();});
+window.addEventListener("scroll",rememberFilterFocus,{passive:true});
+window.addEventListener("resize",rememberFilterFocus);
 narrowRoster.addEventListener("change",()=>{
-  if(!teamEnabled||!state)return;
+  if(!teamEnabled||!state){filterBreakpoint=narrowRoster.matches;visibleFilter=null;return;}
   const anchor=teamDirectoryFocus();
+  if(anchor?.group!=null&&!anchor.moved&&visibleFilter===anchor.focused)anchor.visible=true;
   departmentControls();
   if(anchor)restoreTeamDirectoryFocus(anchor);
+  filterBreakpoint=narrowRoster.matches;
+  rememberFilterFocus();
 });
 function selectDepartment(group){
   filter=group;

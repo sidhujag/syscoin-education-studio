@@ -18,12 +18,15 @@ for(const locale of ["en-US","ar-EG","ja-JP","de-DE","hi-IN","fa-IR"])for(const 
     const instrumented={DateTimeFormat:new Proxy(Intl.DateTimeFormat,{construct(target,args){allocations++;return Reflect.construct(target,args);}})};
     const factory=Function("Intl",source+";return shortTimeFormatter")(instrumented);
     const empty=factory(),emptyCount=allocations;empty(new Date(NaN));const invalidCount=allocations;
-    const first=factory(),one=values.map(first),firstCount=allocations;
-    const second=factory(),secondBefore=allocations,two=values.map(second),secondCount=allocations;
-    return {expected,one,two,emptyCount,invalidCount,firstCount,secondBefore,secondCount};
+    const expectedKey=JSON.stringify(new Intl.DateTimeFormat([],options).resolvedOptions());
+    const first=factory(),firstKey=first.key(),one=values.map(first),firstCount=allocations;
+    const second=factory(),secondBefore=allocations,two=values.map(second),secondKey=second.key(),secondCount=allocations;
+    const keys=[firstKey,secondKey,first.key(),second.key()],afterKeys=allocations;
+    return {expected,one,two,emptyCount,invalidCount,firstCount,secondBefore,secondCount,expectedKey,keys,afterKeys};
   },{source,dates});
   assert.deepEqual(actual.one,actual.expected);assert.deepEqual(actual.two,actual.expected);
-  assert.deepEqual([actual.emptyCount,actual.invalidCount,actual.firstCount,actual.secondBefore,actual.secondCount],[0,0,1,1,2]);
+  assert.deepEqual([actual.emptyCount,actual.invalidCount,actual.firstCount,actual.secondBefore,actual.secondCount,actual.afterKeys],[0,0,1,1,2,2]);
+  assert.deepEqual(actual.keys,Array(4).fill(actual.expectedKey),"Retained timestamps are keyed by the actual current locale and time zone.");
   assert.deepEqual(requests,[]);
 });
 // Preserve the exposed reader renderer's original four-argument contract.

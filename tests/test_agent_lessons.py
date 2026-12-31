@@ -93,7 +93,7 @@ class Lessons(TestCase):
         self.assertEqual(packet["lessons"][0]["id"],note["id"])
         self.assertEqual(packet["lessons"][0]["topic"],"AiDA")
         with self.f.db(True) as db:
-            org_guide_catalog.upgrade(db)
+            org_guide_catalog.publish(db)
             self.assertEqual(list(org_guide_catalog.sources(db)),official)
         self.assertFalse(self.manager.resource(dict(action="guide_check",reference=known["reference"]))["current"])
 

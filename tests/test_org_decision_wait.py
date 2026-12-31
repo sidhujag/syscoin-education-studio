@@ -81,8 +81,6 @@ class OwnerWait(TestCase):
         f=self.f
         self.question(draft=True)
         card,=self.route.work()
-        with store.database(f.path,write=True) as db:
-            org_grants.install(db)
         f.now+=8
         self.route.answer(dict(self.route.payload(card),body="Publish this release."))
         with store.database(f.path,write=True) as db:

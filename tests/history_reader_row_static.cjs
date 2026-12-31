@@ -16,10 +16,13 @@ test(`History row reading aperture · ${width}×${height} ${scale}× ${dir}`,asy
   await p.evaluate(({construction,scale})=>{
     const d=document.querySelector("#chat-history"),list=document.querySelector("#conversations");
     const node=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;};
-    const make=new Function("node","row","title","elapsed",construction+"return btn;");
+    const historyRowMarks=new WeakMap(),make=new Function("node","row","title","elapsed","historyRowMarks","identity",construction+"return btn;");
     const rows=[["Release review","Example!"],["Release review","اختبار!"],["مراجعة النتيجة","Example!"],["مراجعة النتيجة","اختبار!"]];
     for(const [index,[title,preview]] of rows.entries()){
-      const row={thread:"group:"+(index+1),preview,created_at:1,archived:true};list.append(make(node,row,"# "+title,()=>"Just now"));
+      const row={thread:"group:"+(index+1),preview,created_at:1,archived:true},identity=undefined,caption="# "+title;
+      const btn=make(node,row,caption,()=>"Just now",historyRowMarks,identity);
+      if(historyRowMarks.get(btn)!==JSON.stringify([row,identity,caption]))throw Error("Missing exact History row projection mark");
+      list.append(btn);
     }
     d.showModal();
     const all=[d,...d.querySelectorAll("*")].filter(el=>el instanceof HTMLElement),sizes=all.map(e=>parseFloat(getComputedStyle(e).fontSize));

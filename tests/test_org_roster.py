@@ -13,18 +13,29 @@ from tests import seeded_roster
 
 class RosterTests(TestCase):
     def test_workspace_bootstrap_rolls_back_schema_and_team_together(self):
-        from studio import org_store
+        from studio import org_discussions, org_store
         with pg_pool(shared=True) as pool:
             with seeded_roster.workspace("demo",now=100):
-                with patch("studio.org_chat.upgrade",side_effect=RuntimeError("interrupted")):
+                with patch.object(org_discussions,"upgrade",side_effect=RuntimeError("interrupted")):
                     with self.assertRaisesRegex(RuntimeError,"interrupted"):
                         pg_workspace.Workspace(pool)
                 with pool.connection() as pg:
                     self.assertIsNone(pg.execute("SELECT to_regclass('org_members')").fetchone()[0])
-                w=pg_workspace.Workspace(pool)
-                cold=pg_workspace.Workspace(pool)
+                install=org_discussions.upgrade
+                def fresh(db):
+                    self.assertEqual(db.execute("SELECT count(*) FROM org_events").fetchone()[0],0)
+                    self.assertEqual(db.execute("SELECT count(*) FROM org_chat_log").fetchone()[0],0)
+                    self.assertFalse(db.table_exists("org_chat_origin"))
+                    return install(db)
+                with patch.object(org_discussions,"upgrade",side_effect=fresh) as startup:
+                    w=pg_workspace.Workspace(pool)
+                    cold=pg_workspace.Workspace(pool)
+                startup.assert_called_once()
             with org_store.database(cold) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM org_members").fetchone()[0],len(self.members()))
+                self.assertTrue(db.table_exists("org_discussion_rooms"))
+                self.assertTrue(db.table_exists("org_discussion_posts"))
+                self.assertFalse(db.table_exists("org_chat_origin"))
 
     def setUp(self):
         self.pool=self.enterContext(pg_pool())

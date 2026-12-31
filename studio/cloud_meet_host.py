@@ -99,7 +99,7 @@ def status(service):
         return _view(service, pg, cipher)
 
 
-def change(service, data, *, authorize):
+def change(service, data, *, authorize, authorize_commit=None):
     """No host or shell string comes from a member or an API caller."""
     action = data.get("action")
     if (action not in ("auto","disable") or type(data.get("revision")) is not int
@@ -135,7 +135,10 @@ def change(service, data, *, authorize):
             state=excluded.state,seen=NULL,worker=''""", (revision+1,slot,version,binding,state))
         if not slot:
             _receipt(pg,MEET_DISCONNECTED,False)
-        return _view(service,pg,cipher)
+        result = _view(service,pg,cipher)
+        if authorize_commit is not None and not authorize_commit(pg):
+            raise PermissionError()
+        return result
 
 
 def current(service):

@@ -3,11 +3,16 @@
 const {before,after,test}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
 const {chromium}=require("playwright-core"),read=f=>fs.readFileSync(path.resolve(__dirname,"../portal",f),"utf8"),app=read("app.js"),ui=read("ui.js"),css=read("style.css");
 function extract(src,name){const m=new RegExp("^function "+name+"\\(","m").exec(src),a=m?.index,b=src.indexOf("\n}",a);assert.ok(a>=0&&b>a,name);return src.slice(a,b+2);}
-const names=app.includes("function teamDirectoryFocus(")?["teamDirectoryFocus","restoreTeamDirectoryFocus"]:["viewerDirectoryFocus","restoreViewerDirectoryFocus"];
-const presentation=["memberFocus","restoreMemberFocus",app.includes("function directoryFocusVisible(")?"directoryFocusVisible":"viewerDirectoryVisible",...names,
- ...(app.includes("function watchDirectoryReaders(")?["directoryReaderControl","watchDirectoryReaders"]:[])].map(n=>extract(app,n)).join("\n");
-const reader=ui.slice(ui.indexOf("export function watchReaderScroll("),ui.indexOf("// A surviving focused control")).replace("export function","function");
-const code='const $=id=>document.getElementById(id),view="team",tools={workContactFocus:()=>null,restoreWorkContact:()=>{window.forbidden++}},owner=()=>mode!=="viewer",hasRail=()=>mode==="owner rail";let mode,filter="temporary",directoryReaders;const directoryMotion=new WeakSet();'+reader+presentation+`
+const names=["teamDirectoryFocus","restoreTeamDirectoryFocus"];
+const presentation=["memberFocus","memberControl","restoreMemberFocus","directoryFocusVisible",...names,
+ "directoryReaderControl","directoryReadingMarker","restoreDirectoryReading","watchDirectoryReaders"].map(n=>extract(app,n)).join("\n");
+const reader=extract(ui.replace("export function watchReaderScroll","function watchReaderScroll"),"watchReaderScroll"),placement=extract(ui.replace("export function elementPlacement","function elementPlacement"),"elementPlacement");
+const slice=(src,start,end)=>{const a=src.indexOf(start),b=src.indexOf(end,a);assert.ok(a>=0&&b>a,[start,end]);return src.slice(a,b);};
+// Keep real parking and marker lifetimes in the inert fixed-breakpoint layout.
+const directoryState=slice(app,"let directoryReaders;","// A parked viewer reading a different card"),breakpoint=app.match(/^const narrowRoster=matchMedia\([^\n]+;$/m)?.[0];
+assert.ok(breakpoint);
+const filterState=slice(app,"let filterBreakpoint=","narrowRoster.addEventListener(\"change\"");
+const code='const $=id=>document.getElementById(id),view="team",tools={workContactFocus:()=>null,restoreWorkContact:()=>{window.forbidden++}},owner=()=>mode!=="viewer",hasRail=()=>mode==="owner rail";let mode,filter="temporary",onlyWorking=false,rosterMode="hierarchy";'+[reader,placement,presentation,directoryState,breakpoint,filterState].join("\n")+`
 return {
  setup(role){mode=role;${names[0]}();},
  refresh(rebuild){const viewerFocus=${names[0]}(),active=memberFocus();rebuild();if(viewerFocus)${names[1]}(viewerFocus);else restoreMemberFocus(active);},
@@ -16,7 +21,7 @@ return {
 `;
 let browser;before(async()=>browser=await chromium.launch({executablePath:process.env.CHROME_PATH}));after(()=>browser?.close());
 for(const width of [320,1180])for(const kind of ["owner","owner rail","viewer"])for(const mode of ["removed visible filter","surviving moved filter","removed clipped filter","compound wheel return","repeat same focus","repeat then refocus","newer refocus","untrusted wheel","hidden clear","newer search",...(width===320?["horizontal wheel return"]:[]),...(kind==="owner rail"?["newer rail"]:[])])test("Team inert department reader "+width+" "+kind+" "+mode,async t=>{
- const p=await browser.newPage({viewport:{width,height:460},offline:true,serviceWorkers:"block"});t.after(()=>p.close());const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort()});
+ const p=await browser.newPage({viewport:{width,height:460},offline:true,serviceWorkers:"block"}),errors=[];p.on("pageerror",error=>errors.push(error.message));t.after(async()=>{try{assert.deepEqual(errors,[],"no detached reader event errors");}finally{await p.close();}});const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort()});
  await p.setContent('<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'\nbody{display:block;overflow:auto}#directory{max-width:940px;margin:16px auto}#earlier{height:550px}#later{height:1100px}</style></head><body><div id="earlier"><button id="rail-control" hidden>Fictional Chats</button></div><section id="directory" class="panel"><h2>Team directory</h2><input id="find" type="search" placeholder="Search members"><div id="filters" class="segments" role="group" aria-label="Departments"></div><p id="department-purpose" hidden></p><div class="row directory-results"><p id="directory-count" role="status">Fictional department</p><button class="quiet" id="directory-clear" type="button">Clear search and filters</button></div><div id="people"></div></section><div id="later"></div><dialog id="detail"></dialog></body></html>');
  await p.evaluate(({code,kind})=>{
    window.forbidden=0;window.fixture=new Function(code)();document.getElementById("directory").hidden=true;fixture.setup(kind);document.getElementById("directory").hidden=false;document.getElementById("rail-control").hidden=kind!=="owner rail";

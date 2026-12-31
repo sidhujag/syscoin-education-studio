@@ -2,7 +2,8 @@
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),{test,before,after}=require('node:test'),{chromium,webkit}=require('playwright-core');
 const portal=path.resolve(__dirname,'../portal'),read=f=>fs.readFileSync(path.join(portal,f),'utf8'),source=process.env.STUDIO_PARTICIPANT_HANDOFF_PARENT?fs.readFileSync(process.env.STUDIO_PARTICIPANT_HANDOFF_PARENT,'utf8'):read('participants.js'),css=read('style.css')+'\n'+read('participants.css');
 const extract=(s,a,b)=>{const i=s.indexOf(a),j=s.indexOf(b,i);assert.ok(i>=0&&j>i);return s.slice(i,j).replace(/^export /,'')};
-const placement=extract(read('ui.js'),'export function elementPlacement(','// Unrounded distance');
+const placement=extract(read('ui.js'),'export function elementPlacement(target){','\n}\n')+'\n}';
+assert.ok(placement.startsWith('function elementPlacement(target){')&&!placement.includes('\nexport '));
 const reader=extract(read('ui.js'),'export function watchReaderScroll(','// A current native text selection');
 const navigation=extract(source,'function focusNavigation(','function showMenu(');
 const layoutSource=extract(source,'function layout(event)','function memberButton(');

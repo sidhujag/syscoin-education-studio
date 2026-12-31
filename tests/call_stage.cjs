@@ -569,7 +569,7 @@ test("Only approved clip identifiers resolve. The agent's clip is muted and rele
     return invalid.every(obj=>!player.offer(obj));
   },deck),true);
   assert.deepEqual(reads,[]);
-  await p.evaluate(()=>player.offer({clip:"paper"}));
+  await p.evaluate(()=>{window.offeredAt=performance.now();player.offer({clip:"paper"});});
   await p.waitForFunction(()=>document.querySelector("video")?.currentTime>0);
   assert.ok(reads.length>0&&reads.every(m=>m==="GET"));
   assert.equal(await p.locator("video").evaluate(v=>v.muted&&v.playsInline),true);
@@ -577,13 +577,91 @@ test("Only approved clip identifiers resolve. The agent's clip is muted and rele
   const position=await p.locator("video").evaluate(v=>{window.playing=v;return v.currentTime;});
   await button(p,"Hide Mika’s screen").click();
   assert.equal(await p.locator("video").isVisible(),false);
-  await p.waitForFunction(t=>playing.currentTime>t+.1,position);
+  // WebKit can suspend a hidden muted video's native clock without
+  // reporting a pause. Verify the same node rejoins the real presenter
+  // timeline when shown; the independent longer-clip test below also
+  // checks genuine native Chromium progress after the screen is hidden.
+  await p.waitForTimeout(350);
   await button(p,"Show Mika’s screen").click();
-  assert.ok(await p.locator("video").evaluate((v,t)=>v===playing&&v.currentTime>t,position));
+  await p.waitForFunction(t=>{
+    const v=document.querySelector("video"),at=Math.min((performance.now()-offeredAt)/1000,v.duration);
+    return v===playing&&v.currentTime>t&&v.readyState>=2&&!v.seeking&&v.currentTime>=at-.15;
+  },position);
+  assert.deepEqual(reads,["GET"]);
   await p.evaluate(()=>{window.video=document.querySelector("video");video.muted=false;});
   await p.waitForFunction(()=>video.muted);
   await p.evaluate(()=>player.offer(null));
   assert.deepEqual(await p.evaluate(()=>[video.paused,video.hasAttribute("src"),video.isConnected]),[true,false,false]);
+});
+
+
+test("A revealed native clip preserves its node and presenter timeline without another fetch",async t=>{
+  const p=await mount(t,320),file="/clips/team-portraits.webm",
+    body=readFileSync(path.join(__dirname,"../portal",file)),reads=[];
+  await p.route(site+file,route=>{
+    reads.push(route.request().method());
+    return route.fulfill({status:200,contentType:"video/webm",body});
+  });
+  await p.evaluate(()=>{window.offeredAt=performance.now();player.offer({clip:"team-portraits"});});
+  await p.waitForFunction(()=>document.querySelector("video")?.currentTime>.35);
+  await p.evaluate(()=>{
+    window.clipNode=document.querySelector("video");window.seekCount=0;window.playCount=0;
+    clipNode.addEventListener("seeking",()=>seekCount++);
+    clipNode.addEventListener("play",()=>playCount++);
+    document.addEventListener("click",event=>{
+      if(!event.target.closest(".stage-toggle")||!document.querySelector("#stage").hidden)return;
+      window.revealProbe={lag:(performance.now()-offeredAt)/1000-clipNode.currentTime,paused:clipNode.paused,
+        seeks:seekCount,plays:playCount};
+    },true);
+  });
+  await button(p,"Hide Mika’s screen").click();
+  assert.equal(await p.locator("video").isVisible(),false);
+  const hiddenPosition=await p.evaluate(()=>clipNode.currentTime);
+  await p.waitForTimeout(650);
+  const hiddenTime=await p.evaluate(()=>clipNode.currentTime);
+  // This samples only after the screen is truly hidden, unlike a value
+  // sampled before a native click that might itself consume the interval.
+  if(p.context().browser().browserType().name()==="chromium")assert.ok(hiddenTime>hiddenPosition+.1);
+  await button(p,"Show Mika’s screen").click();
+  await p.waitForFunction(()=>{
+    const v=document.querySelector("video"),at=Math.min((performance.now()-offeredAt)/1000,v.duration);
+    return v===clipNode&&v.readyState>=2&&!v.seeking&&!v.paused&&v.muted&&v.currentTime>=at-.15&&v.currentTime<=at+.25;
+  });
+  const state=await p.evaluate(()=>({probe:revealProbe,time:clipNode.currentTime,elapsed:(performance.now()-offeredAt)/1000,
+    seeks:seekCount,plays:playCount,muted:clipNode.muted}));
+  assert.equal(state.muted,true);
+  if(state.probe.lag<.05&&!state.probe.paused){
+    assert.equal(state.seeks,state.probe.seeks,"An already aligned clip must not seek");
+    assert.equal(state.plays,state.probe.plays,"An already playing clip must not restart");
+  }
+  console.log("STAGE_NATIVE_REVEAL",JSON.stringify({engine:p.context().browser().browserType().name(),hiddenPosition,hiddenTime,state}));
+  assert.deepEqual(reads,["GET"]);
+  await p.evaluate(()=>player.offer(null));
+  assert.deepEqual(await p.evaluate(()=>[clipNode.paused,clipNode.hasAttribute("src"),clipNode.isConnected]),[true,false,false]);
+});
+
+test("Replacing a hidden native clip never resumes the retired node or refetches its source",async t=>{
+  const p=await mount(t,320),file="/clips/team-portraits.webm",
+    body=readFileSync(path.join(__dirname,"../portal",file)),reads=[];
+  for(const name of ["first-clip","next-clip"])await p.route(site+"/clips/"+name+".webm",route=>{
+    reads.push(name);
+    return route.fulfill({status:200,contentType:"video/webm",body});
+  });
+  await p.evaluate(()=>player.offer({clip:"first-clip"}));
+  await p.waitForFunction(()=>document.querySelector("video")?.currentTime>.35);
+  await p.evaluate(()=>{window.oldClip=document.querySelector("video");});
+  await button(p,"Hide Mika’s screen").click();
+  await p.evaluate(()=>{window.nextOfferedAt=performance.now();player.offer({clip:"next-clip"});});
+  assert.deepEqual(await p.evaluate(()=>[oldClip.paused,oldClip.hasAttribute("src"),oldClip.isConnected]),[true,false,false]);
+  assert.deepEqual(reads,["first-clip"]);
+  await p.waitForTimeout(350);
+  await button(p,"Show Mika’s screen").click();
+  await p.waitForFunction(()=>{
+    const v=document.querySelector("video"),at=v&&Math.min((performance.now()-nextOfferedAt)/1000,v.duration);
+    return v&&v!==oldClip&&v.readyState>=2&&!v.seeking&&v.muted&&!v.paused&&v.currentTime>=at-.15;
+  });
+  assert.deepEqual(await p.evaluate(()=>[oldClip.paused,oldClip.hasAttribute("src"),oldClip.isConnected]),[true,false,false]);
+  assert.deepEqual(reads,["first-clip","next-clip"]);
 });
 
 test("Showing a replacement joins its timeline even on a full-file response",async t=>{

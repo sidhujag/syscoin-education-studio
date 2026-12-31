@@ -60393,3 +60393,34 @@ for(const width of [320,1180])for(const mode of ["root","excerpt"])test("Owner C
  assert.deepEqual(posts,[]);
  assert.ok(observations.every(rows=>rows.every(x=>x.name.includes(x.caption[1]+" "+x.caption[2]+" · Message #"+x.root))&&rows[0].name!==rows[1].name),JSON.stringify(observations));
 });
+for(const width of [320,1180])test("Pass75 directory parked reader repeated removal "+width,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{role:"viewer",width,wheel:true});
+ const members=handlers.snapshot().members;
+ for(let i=0;i<48;i++)members.push({id:"reader-"+i,name:"Reader QA "+i,sector:"testing",manager_id:"eng",role:"Reviewer"});
+ await p.setViewportSize({width,height:460});await open();await p.fill("#find","Reader QA");
+ const focused=p.locator('#people [data-member="reader-12"]');await focused.focus();await pauseAfterSetup(p);
+ const start=await p.evaluate(()=>scrollY);await p.mouse.move(width/2,300);await boardWheel(p,680);await p.clock.runFor(200);await p.waitForFunction(y=>scrollY>y,start);
+ const sample=()=>p.evaluate(()=>{const active=document.activeElement;const rows=[...document.querySelectorAll('#people button.person')];const visible=rows.filter(e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))});return {focus:active.dataset.member,y:scrollY,activeTop:active.getBoundingClientRect().top,markers:visible.map(e=>[e.dataset.member,e.getBoundingClientRect().top])};});
+ const before=await sample();assert.equal(before.focus,"reader-12");assert.ok(before.activeTop<0&&before.markers.length,JSON.stringify(before));
+ const marker=before.markers[0];const results=[];
+ for(let i=0;i<3;i++){
+   members.splice(members.findIndex(m=>m.id==="reader-"+i),1);
+   await p.clock.fastForward(5200);await p.locator('#people [data-member="reader-'+i+'"]').waitFor({state:"detached"});
+   const after=await sample(), top=await p.locator('#people [data-member="'+marker[0]+'"]').evaluate(e=>e.getBoundingClientRect().top);results.push({after,top,drift:top-marker[1]});
+ }
+ console.log("DIRECTORY_PARKED",JSON.stringify({width,before,marker,results}));assert.deepEqual(posts,[]);
+ assert.ok(results.every(r=>r.after.focus==="reader-12"&&Math.abs(r.drift)<=1&&r.after.markers.some(([id])=>id===marker[0])),JSON.stringify(results));
+ // A same-height changed row after the retained landmark needs no scroll.
+ const settled=await sample();members.find(m=>m.id==="reader-47").name="Reader QA revised";
+ await p.clock.fastForward(5200);await p.getByText("Reader QA revised",{exact:true}).waitFor();assert.equal((await sample()).y,settled.y);
+ // A later actual gesture replaces the earlier reading position.
+ await p.mouse.move(width/2,300);await boardWheel(p,375);await p.clock.runFor(200);
+ await p.waitForFunction(y=>scrollY>y,settled.y);const moved=await sample();
+ assert.equal(moved.focus,"reader-12");const current=moved.markers[0];assert.ok(current&&current[0]!==marker[0],JSON.stringify(moved));
+ members.splice(members.findIndex(m=>m.id==="reader-3"),1);await p.clock.fastForward(5200);await p.locator('#people [data-member="reader-3"]').waitFor({state:"detached"});
+ const next=await sample();const currentTop=await p.locator('#people [data-member="'+current[0]+'"]').evaluate(e=>e.getBoundingClientRect().top);
+ assert.ok(next.focus==="reader-12"&&next.markers.some(([id])=>id===current[0])&&Math.abs(currentTop-current[1])<=1,JSON.stringify({moved,next,currentTop}));
+ // If the visible landmark itself retires, do not invent a sibling anchor.
+ members.splice(members.findIndex(m=>m.id===current[0]),1);await p.clock.fastForward(5200);await p.locator('#people [data-member="'+current[0]+'"]').waitFor({state:"detached"});
+ const retired=await sample();console.log("DIRECTORY_PARKED_CONTROLS",JSON.stringify({width,settled,moved,next,currentTop,retired}));assert.equal(retired.y,next.y);assert.equal(retired.focus,"reader-12");assert.deepEqual(posts,[]);
+});

@@ -12,8 +12,9 @@ from . import agent_arrival as wire, agent_arrival_mail, agent_cloud, agent_stre
 from .agent import Agent
 
 
-def _members(fleet, args, slots, host):
+def _members(fleet, args, slots, host, *, only=None):
     """Derive the audience from this operator's current configuration, never an incoming frame."""
+    candidates = slots if only is None else [name for name in slots if name in only]
     children = {}
     if host:
         try:
@@ -22,7 +23,8 @@ def _members(fleet, args, slots, host):
             team._parent(parent, host)
             with parent.store() as db:
                 terms = None
-                for row in team._slots(db,placed_only=True):
+                selected = None if only is None else set(only).difference(slots)
+                for row in team._slots(db,placed_only=True,only=selected):
                     if row["slot"] in slots:
                         continue
                     recorded = row["terms"]
@@ -34,14 +36,14 @@ def _members(fleet, args, slots, host):
             # A failed host cannot authorize its children or voice socket.
             # Explicit independent slots still use their own local grants.
             host, children = None, {}
-    eligible = {name: None for name in slots if name not in args.pending and
+    eligible = {name: None for name in candidates if name not in args.pending and
                 (args.mail or args.mail_tools or args.participate != 0 or getattr(args, "live_route", None) or
                  host and name == host.parent)}
     from . import agent_observation_turn, agent_memory
     # Natural memory receives conversation events independently of paid wake.
     # An explicit shared observation-wake grant makes a text-only listener
     # useful even if automatic semantic replies or voluntary work stay off.
-    for name in slots:
+    for name in candidates:
         if name not in eligible and name not in args.pending:
             try:
                 agent=Agent(fleet.slot(name))
@@ -262,7 +264,7 @@ class Inbox:
         with agent_cloud.deployment() as fleet:
             if plan:
                 for name in slots:
-                    if name not in plan.slots:
+                    if name not in changes or name not in plan.slots:
                         continue
                     # Missing or unreadable enrollment state cannot authorize
                     # a wake, but must not discard another slot's signed hint.
@@ -274,7 +276,7 @@ class Inbox:
                                 args.pending.remove(name)
                     except Exception:
                         continue
-            seats, host = _members(fleet, args, slots, host)
+            seats, host = _members(fleet, args, slots, host,only=changes)
 
             def advance(name):
                 try:

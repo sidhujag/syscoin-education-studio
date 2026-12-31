@@ -221,12 +221,17 @@ def _sponsored(db, cfg, row, transport):
     return wire._bound(transport, dict(workspace=workspace, reference=reference)), current
 
 
-def _slots(db, *, placed_only=False):
+def _slots(db, *, placed_only=False, only=None):
+    if only is not None and not only:
+        return []
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='operator_hires'").fetchone():
         return []
-    where = " WHERE state='placed'" if placed_only else ""
-    return db.execute("SELECT * FROM operator_hires"+where+" ORDER BY rowid").fetchall()
-
+    where = ["state='placed'"] if placed_only else []
+    args = ()
+    if only is not None:
+        where.append("slot IN (SELECT value FROM json_each(?))")
+        args = (encode(sorted(only)),)
+    return db.execute("SELECT * FROM operator_hires"+(" WHERE "+" AND ".join(where) if where else "")+" ORDER BY rowid",args).fetchall()
 
 def _slot(db, operation):
     if isinstance(operation, str) and db.execute("SELECT 1 FROM sqlite_master WHERE name='operator_hires'").fetchone():

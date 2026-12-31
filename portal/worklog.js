@@ -1959,7 +1959,8 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       work.reset();gallery.reset();
       if(panel==="profile"){clearInspection();clearStanding();}
     }
-    workOrigin=next==="work"&&log.contains(document.activeElement)?document.activeElement.dataset.workTrigger:null;
+    const opener=document.activeElement;
+    workOrigin=next==="work"&&log.contains(opener)?opener.dataset.workTrigger:null;
     panel=next;
     reposition(()=>{
       if(panel==="profile")anchorProfile(document.activeElement);
@@ -1978,6 +1979,12 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
         work:"Close tasks",shared:"Close shared items",discussion:"Close thread",knowledge:"Close knowledge"})[panel]||"Close side panel";
       exit.title=exit.ariaLabel=label;
     });
+    // Move into the reader before the request starts. Its launcher may
+    // disappear now or on resize. A later user focus change still wins.
+    if(workOrigin&&(document.activeElement===opener||document.activeElement===document.body)){
+      side.tabIndex=-1;
+      side.focus({preventScroll:true});
+    }
     if(panel==="profile")loadStanding(person);
     if(panel==="work")work.show(member,item,message,back);
     if(panel==="shared"){gallery.open(identity);mediaRefresh=Date.now();}

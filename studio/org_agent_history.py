@@ -23,8 +23,8 @@ def _placed_at(db, actor):
 
 
 def _placement_scope(db, now, actor, *, communication=False):
-    # Scope checks the active seat, blind reading and effective sharing
-    # switch, including legacy workspaces where this still follows Start.
+    # Communication reads use the current seat. Shared work also needs
+    # its own explicit approval.
     return _placed_at(db, actor), org_peer_access.Scope(db, now, actor, read_only=communication)
 
 

@@ -17751,6 +17751,48 @@ for(const [width,height] of [[320,220],[568,240],[1180,220]])for(const mode of [
  assert.equal(reads.filter(op=>op==="worklog").length,count+(mode==="retry"?2:1));assert.deepEqual(posts,[]);await kept();
 });
 
+for(const [start,end] of [[390,390],[1180,320],[320,1180]])for(const mode of ["open","retry","newer focus"])
+test("Chat linked task · delayed handoff "+start+" to "+end+" "+mode,async t=>{
+ const {p,handlers,reads,posts,kept,card}=await taskChat(t,start);
+ const viewport=width=>({width,height:width===1180?350:width===390?240:220});
+ await p.setViewportSize(viewport(start));
+ const read=handlers.worklog,held=Promise.withResolvers(),started=Promise.withResolvers();
+ t.after(()=>held.resolve());
+ let attempts=0;
+ handlers.worklog=async(...args)=>{
+   if(args[3].get("item")!==card.key)return read(...args);
+   if(++attempts===1){
+     started.resolve();await held.promise;
+     if(mode==="retry")return {status:503,error:"Temporarily unavailable"};
+   }
+   return read(...args);
+ };
+ const count=reads.filter(op=>op==="worklog").length;
+ const trigger=p.locator("#messages .linked-task"),close=p.locator("#side-close");
+ await trigger.press("Enter");await started.promise;
+ await p.waitForSelector("#chat-side:focus");
+ if(mode==="newer focus")await close.focus();
+ if(start!==end){
+   await p.setViewportSize(viewport(end));
+   await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ }
+ held.resolve();
+ if(mode==="retry"){
+   const retry=p.locator("#side-work").getByRole("button",{name:"Retry",exact:true});
+   await retry.waitFor();assert.ok(await retry.evaluate(el=>el===document.activeElement));
+   await p.keyboard.press("Enter");
+ }
+ const heading=p.locator("#side-work .task-title");
+ await heading.waitFor();assert.equal(await heading.textContent(),card.title);
+ const target=mode==="newer focus"?close:heading;
+ assert.ok(await target.evaluate(el=>el===document.activeElement));
+ await close.press("Enter");
+ assert.ok(await trigger.evaluate(el=>el===document.activeElement));
+ await kept();
+ assert.equal(reads.filter(op=>op==="worklog").length-count,mode==="retry"?2:1);
+ assert.deepEqual(posts,[]);
+});
+
 for(const [width,height] of [[320,340],[1180,340]])for(const kind of ["unlink","add"])for(const mode of ["owned","newer focus"])test("Pass27 task linkage keyboard "+kind+" "+mode+" at "+width,async t=>{
  const {p,kept,posts,handlers}=await taskChat(t,width);await p.setViewportSize({width,height});
  await p.click(".linked-task");await p.waitForSelector("#side-work .task-unlink");
@@ -34251,7 +34293,7 @@ for(const width of [320,568,1180])for(const scale of [1,2])for(const key of ["En
 test("Agent permissions · duplicate long member IDs remain readable at 320x220 text=2",async t=>{
  const {p,inspect,posts,reads}=await learningPage(t,320,"settings",data=>{
   for(const n of ["001","002"]){const id="education-curriculum-research-"+n;data.roster.push({id,name:"Cristina Alexandra Fernández de la Vega",role:"Independent curriculum researcher",rank:"staff",manager_id:"eng",simulated:false});data.service_members.push(id);}
- });
+ },{wheel:true});
  await p.setViewportSize({width:320,height:220});await inspect("New permission");
  const actor=p.locator(grantForm+"[name=actor]");await actor.scrollIntoViewIfNeeded();await actor.focus();await actor.fill("cristina");
  const picker=p.locator("#permissions [role=listbox]");await picker.waitFor();
@@ -67546,6 +67588,80 @@ for(const width of [320,1180])test("Edit history · exact opened chain identity 
  assert.equal(await heading.textContent(),"Edit history");
  assert.equal(await p.inputValue("#draft"),"Keep this fictional separate draft.");
  assert.deepEqual(requests("message"),[]);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Shared Links · same-message canonical lookalikes retain exact link choices "+width,async t=>{
+ const {p,open,handlers,reads,posts}=await portal(t,{width});
+ const urls=["https://example.invalid/café","https://example.invalid/cafe\u0301",
+   "https://example.invalid/café\u2800Link\u28001","https://example.invalid/other",
+   "https://example.invalid","https://example.invalid/"];
+ // Backend _links retains distinct raw spellings, but an actual repeat is
+ // deduplicated. The two final aliases normalize to the same URL in the UI.
+ const item={id:15,member_id:"owner",created_at:now,body:[...urls,urls[0]].join(" ")};
+ handlers.messages=member=>({member,items:[item]});
+ handlers.thread_files=(thread,before,job,q)=>({thread,category:q.get("category"),before:0,
+   items:q.get("category")==="links"?[{id:item.id,member_id:item.member_id,created_at:item.created_at,links:urls}]:[]});
+ const external=[],popups=[];
+ p.context().on("request",r=>{if(new URL(r.url()).hostname==="example.invalid")external.push(r.url());});
+ p.context().on("page",page=>popups.push(page));
+ await open();await p.click("#branches button");await p.waitForSelector('#messages [data-message="15"]');
+ await p.fill("#draft","Keep this exact local draft.");
+ await p.click("#open-shared");const tab=p.getByRole("tab",{name:"Links",exact:true});
+ await tab.focus();await p.keyboard.press("Enter");
+ const links=p.locator(".shelf-link");await links.nth(4).waitFor();
+ assert.equal(await links.count(),5);
+ const expected=urls.slice(0,5),markers=["Link 1","Link 2","Link 3",null,null];
+ const observed=await links.evaluateAll(rows=>rows.map(a=>({
+   raw:a.querySelector("small").textContent,href:a.href,marker:a.querySelector(".shelf-link-key")?.textContent??null,target:a.target,rel:a.rel
+ })));
+ assert.deepEqual(observed,expected.map((raw,i)=>({raw,href:new URL(raw).href,marker:markers[i],target:"_blank",rel:"noopener noreferrer"})));
+ const ax=[];
+ for(let i=0;i<5;i++){
+   const row=links.nth(i),mark=row.locator(".shelf-link-key");
+   const name="example.invalid ↗ "+expected[i]+(markers[i]?" "+markers[i]:"");
+   assert.equal(await p.getByRole("link",{name,exact:true}).count(),1);
+   ax.push((await row.ariaSnapshot()).split("\n")[0]);
+   if(markers[i]){
+     await mark.scrollIntoViewIfNeeded();
+     assert.ok(await mark.evaluate(el=>{
+       const r=new Range();r.selectNodeContents(el);
+       const parts=[...r.getClientRects()];
+       return parts.length>0&&parts.every(g=>g.width>0&&g.height>0&&el.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)));
+     }));
+   }
+ }
+ assert.equal(new Set(ax.map(name=>name.normalize("NFC").replace(/\u2800/g," "))).size,5);
+ const selected=links.nth(1),original=await selected.elementHandle();
+ await selected.focus();await pauseAfterSetup(p);
+ const prior=reads.filter(op=>op==="thread_files").length;
+ const update=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="thread_files");
+ await p.clock.fastForward(16000);await update;await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ assert.equal(reads.filter(op=>op==="thread_files").length,prior+1);
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+ assert.deepEqual(await links.evaluateAll(rows=>rows.map(a=>[a.href,a.querySelector(".shelf-link-key")?.textContent??null])),expected.map((raw,i)=>[new URL(raw).href,markers[i]]));
+ assert.equal(await p.inputValue("#draft"),"Keep this exact local draft.");
+ assert.deepEqual(external,[]);assert.deepEqual(popups,[]);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Shared Links · repeated choices keep their destination across messages "+width,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width});
+ const a="https://example.invalid/café",b="https://example.invalid/cafe\u0301";
+ const rows=[[15,[a,b]],[14,[b,a]]].map(([id,links])=>({id,member_id:"owner",created_at:now,links}));
+ handlers.messages=member=>({member,items:rows.map(({links,...m})=>({...m,body:links.join(" ")})).reverse()});
+ handlers.thread_files=(thread,before,job,q)=>({thread,category:q.get("category"),before:0,
+   items:q.get("category")==="links"?rows:[]});
+ await open();await p.click("#branches button");await p.waitForSelector('#messages [data-message="15"]');
+ await p.click("#open-shared");await p.getByRole("tab",{name:"Links",exact:true}).click();
+ const links=p.locator(".shelf-link");await links.nth(3).waitFor();
+ const names=new Map();
+ for(const [i,url] of [a,b,b,a].entries()){
+   const link=links.nth(i),name=(await link.ariaSnapshot()).split("\n")[0].normalize("NFC");
+   assert.equal(await link.evaluate(el=>el.href),new URL(url).href);
+   if(names.has(url))assert.equal(name,names.get(url));
+   names.set(url,name);
+ }
+ assert.notEqual(names.get(a),names.get(b));
+ assert.deepEqual(posts,[]);
 });
 
 async function currentTitleDesk(t,width,options){

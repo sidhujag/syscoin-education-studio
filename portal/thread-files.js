@@ -1,9 +1,30 @@
-import {node,citation,citationURL,showProgress,watchReaderScroll,watchFocusedReader,renderedEndGap,elementPlacement,fullyInReader,visibleName} from "./ui.js";
+import {node,citation,citationURL,showProgress,watchReaderScroll,watchFocusedReader,renderedEndGap,elementPlacement,fullyInReader,visibleName,identitySuffixes} from "./ui.js";
 import {mediaViewer,validMedia} from "./media.js";
 
 const categories={media:"Media",files:"Files",links:"Links"};
 const positive=value=>Number.isSafeInteger(value)&&value>0;
 const endings={"image/jpeg":"jpg","audio/mpeg":"mp3","audio/mp4":"m4a","video/quicktime":"mov"};
+
+// A link list can be read independently of the surrounding message buttons.
+// Keep one marker per exact destination across the shelf, even if two
+// messages list the same lookalike links in opposite orders.
+function linkLabelChanges(links){
+  const choices=links.map(row=>row.shelfTime);
+  if(choices.length<2)return [];
+  const initial=new Map(choices.filter(link=>link.marker).map(link=>[link.id,link.marker]));
+  const used=new Set(initial.values());
+  let ordinal=0;
+  function nextLabel(){
+    let label;
+    do{label="Link "+(++ordinal);}while(used.has(label));
+    return label;
+  }
+  const marks=identitySuffixes(choices,link=>link.raw,nextLabel,{
+    initial,labels:(link,mark)=>[[link.host,link.raw,mark].filter(Boolean).join(" ")]
+  });
+  return choices.filter(link=>marks.has(link.id)&&link.marker!==marks.get(link.id))
+    .map(link=>[link,marks.get(link.id)]);
+}
 
 function button(cls,text){
   const b=node("button",cls,text);
@@ -434,8 +455,9 @@ export function threadFiles({root,api,name,jump}){
           card(url.href,row=>{
             const a=citation(raw);
             a.className="shelf-link";
-            row.shelfTime.link=raw;
-            a.replaceChildren(node("strong","",url.host+" ↗"),node("small","",raw));
+            const host=url.host+" ↗";
+            Object.assign(row.shelfTime,{raw,id:url.href,anchor:a,host});
+            a.replaceChildren(node("strong","",host),node("small","",raw));
             row.append(a);
           });
         }
@@ -450,15 +472,16 @@ export function threadFiles({root,api,name,jump}){
     // Repeated URLs can come from distinct messages. When their visible
     // author, timestamp and URL coincide, show the existing exact message
     // reference. Keep that distinction for retained rows during this visit.
-    const links=[...rows.values()].filter(row=>row.shelfTime?.link!==undefined),linkCounts=new Map();
+    const links=[...rows.values()].filter(row=>row.shelfTime?.raw!==undefined),linkCounts=new Map();
     // Use the visible text equivalence only for collision detection.
     // Raw URL, actual href and authored source caption remain unchanged.
-    const linkKey=row=>JSON.stringify([visibleName(row.shelfTime.link),visibleName(row.shelfTime.when)]);
+    const linkKey=row=>JSON.stringify([visibleName(row.shelfTime.raw),visibleName(row.shelfTime.when)]);
     for(const row of links){const key=linkKey(row);linkCounts.set(key,(linkCounts.get(key)||0)+1);}
     const linkMarkers=links.filter(row=>!row.shelfTime.marked&&linkCounts.get(linkKey(row))>1);
+    const linkChanges=linkLabelChanges(links);
     const linkCaption=(metadata,event)=>metadata.when+(metadata.marked?" · Message #"+event:"");
     // An unchanged page needs no layout measurements or DOM edits.
-    if(!markers.length&&!linkMarkers.length&&!relabels.length&&!metadataRelabels.length&&rows.size===entries.size&&[...rows.values()].every((row,i)=>list.children[i]===row))return;
+    if(!markers.length&&!linkMarkers.length&&!linkChanges.length&&!relabels.length&&!metadataRelabels.length&&rows.size===entries.size&&[...rows.values()].every((row,i)=>list.children[i]===row))return;
     const active=document.activeElement;
     if(entryControl(active)&&
        Array.from(entries).some(([id,row])=>!rows.has(id)&&row.contains(active)))parkReaderFocus(active);
@@ -478,6 +501,12 @@ export function threadFiles({root,api,name,jump}){
     }
     for(const row of markers){row.back.textContent=row.day+" · "+row.filename.slice("attachment-".length);row.marked=true;}
     for(const row of linkMarkers){const metadata=row.shelfTime;metadata.marked=true;metadata.back.textContent=linkCaption(metadata,row.dataset.event);}
+    for(const [link,mark] of linkChanges){
+      if(!link.badge){
+        link.badge=node("small","shelf-link-key");link.badge.dir="ltr";link.anchor.append(link.badge);
+      }
+      link.marker=link.badge.textContent=mark;
+    }
     for(const [id,row] of entries)if(!rows.has(id)){row.release?.(true);row.remove();}
     entries=rows;
     let i=0;

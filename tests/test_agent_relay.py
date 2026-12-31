@@ -376,3 +376,134 @@ class Relay(TestCase):
         self.b.sync()
         self.a.sync()
         self.assertEqual([r["text"] for r in self.a.inbox()], ["For team one."])
+
+
+
+class ContactProjectionScale(TestCase):
+    """Actual portable manager/staff relay reads, no network or hosted model."""
+    def setUp(self):
+        self.root=Path(self.enterContext(TemporaryDirectory()))
+        self.path=seeded_roster.init(self,NOW)
+        self.manager=Agent.create(self.root/"manager","Measured manager")
+        self.staff=Agent.create(self.root/"staff","Measured staff")
+        self.manager_studio=Studio(self.path,"engineering",clock=lambda:NOW)
+        self.staff_studio=Studio(self.path,"auxpow",clock=lambda:NOW)
+        self.manager_peers=("coordinator","engineering-team","protocol")
+        self.manager_studio.authorize(self.manager,kinds=["relay"],hosted_peers=self.manager_peers,expires=NOW+1000)
+        self.staff_studio.authorize(self.staff,kinds=["relay"],hosted_peers=["protocol"],expires=NOW+1000)
+        self.manager.connect(self.manager_studio,reconcile=False)
+        self.staff.connect(self.staff_studio,reconcile=False)
+
+    def _actual_read(self,studio,agent):
+        binding=studio.session(agent.identity)
+        roles=studio.directory(binding)
+        return binding.peers,roles
+
+    def metrics(self,studio,agent):
+        from contextlib import contextmanager
+        from statistics import median
+        from time import perf_counter_ns
+        from tests.native_pg_metrics import is_pure_read
+
+        original=studio._db
+        plans=[];queries=[];visited={}
+        def scanned(node):
+            kind=node["Node Type"]
+            if "Scan" in kind or "Join" in kind:
+                rows=node.get("Actual Loops",0)*(node.get("Actual Rows",0)+node.get("Rows Removed by Filter",0)
+                    +node.get("Rows Removed by Join Filter",0)+node.get("Rows Removed by Index Recheck",0))
+                if relation:=node.get("Relation Name"):
+                    visited[relation]=visited.get(relation,0)+rows
+            for child in node.get("Plans",()):
+                scanned(child)
+
+        @contextmanager
+        def observed(write=False):
+            self.assertFalse(write)
+            with original(write=write) as db:
+                execute=db.execute
+                def read(sql,params=None):
+                    queries.append(str(sql))
+                    if is_pure_read(sql):
+                        plan=execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+sql,params).fetchone()[0][0]["Plan"]
+                        plans.append(plan);scanned(plan)
+                    return execute(sql,params)
+                with patch.object(db,"execute",side_effect=read):
+                    yield db
+        with patch.object(studio,"_db",side_effect=observed):
+            data=self._actual_read(studio,agent)
+        from tests.native_signed_checks import assert_read_only
+        assert_read_only(queries)
+        samples=[]
+        for _ in range(5):
+            start=perf_counter_ns();self.assertEqual(self._actual_read(studio,agent),data)
+            samples.append((perf_counter_ns()-start)/1e6)
+        return data,dict(queries=len(queries),work_rows=int(visited.get("org_work",0)),
+            event_rows=int(visited.get("org_events",0)),shared_blocks=sum(
+                p.get("Shared Hit Blocks",0)+p.get("Shared Read Blocks",0) for p in plans),
+            median_ms=round(median(samples),3))
+
+    def add_history(self,count):
+        # The two current direct reports retain ordinary settled, root-version
+        # one work records and corresponding authored work events. This is
+        # ordinary sustained history, not a pile of open/held or unrelated rows.
+        with org_store.database(self.path,write=True) as db:
+            for actor in ("protocol","engineering-team"):
+                rows=db.execute("""INSERT INTO org_work(member_id,root,version,created_at,kind,title,body,
+                    source_code,ok,sources,reader)
+                    SELECT %s,NULL,1,%s-i,'brief','Recorded check','Synthetic settled report evidence.',
+                        '',NULL,'[]','' FROM generate_series(1,%s) i RETURNING id,created_at""",
+                    (actor,NOW-100,count)).fetchall()
+                ids=[row[0] for row in rows]
+                db.execute("UPDATE org_work SET root=id WHERE id=ANY(%s::bigint[])",(ids,))
+                db.executemany("""INSERT INTO org_events(member_id,kind,title,body,work_id,created_at,unread)
+                    VALUES(%s,'work','Recorded check','Synthetic settled report evidence.',%s,%s,0)""",
+                    ((actor,row[0],row[1]) for row in rows))
+            db.execute("ANALYZE org_work")
+            db.execute("ANALYZE org_events")
+
+    def test_current_relay_contact_projection_scale(self):
+        import json,os
+        from studio import org_brain,org_agent_relay
+        from studio.agent_relay import _HOST
+
+        # Compare all role/member relations before measuring the real reads.
+        # The old optional activity projection must not determine inclusion.
+        with org_store.database(self.path) as db:
+            for actor in ("coordinator","engineering","auxpow"):
+                who=org_store.member(db,actor)
+                full=org_brain._contacts(db,who)
+                light=org_brain._contacts(db,who,activity=False)
+                self.assertEqual({k:v["relation"] for k,v in full.items()},
+                                 {k:v["relation"] for k,v in light.items()})
+                for peer in full:
+                    self.assertTrue(org_agent_relay._contact(db,actor,peer))
+                self.assertFalse(org_agent_relay._contact(db,actor,"absent-manager"))
+        expected_manager={k:_HOST for k in self.manager_peers}
+        expected_staff={"protocol":_HOST}
+        samples=[]
+        for n,added in [(0,0),(120,120),(1200,1080)]:
+            if added:self.add_history(added)
+            manager,m=self.metrics(self.manager_studio,self.manager)
+            staff,s=self.metrics(self.staff_studio,self.staff)
+            self.assertEqual(dict(manager[0]),expected_manager)
+            self.assertEqual(dict(staff[0]),expected_staff)
+            self.assertEqual({k:v[0] for k,v in manager[1].items()},expected_manager)
+            self.assertEqual({k:v[0] for k,v in staff[1].items()},expected_staff)
+            if samples:
+                self.assertEqual([manager,staff],samples[0]["identity"])
+            samples.append(dict(n=n,manager=m,staff=s,identity=[manager,staff]))
+        print("RELAY_CONTACT_SCALE",json.dumps([{k:v for k,v in row.items() if k!="identity"} for row in samples]),flush=True)
+        # Explicit role ACL is unchanged. A staff member cannot use another
+        # sector's lead as a hosted destination, even when histories grow.
+        with self.assertRaises(ValueError):
+            self.staff_studio.authorize(self.staff,kinds=["relay"],hosted_peers=["marketing"],expires=NOW+1000)
+        self.assertEqual(dict(self.staff_studio.session(self.staff.identity).peers),expected_staff)
+        mode=os.environ.get("LANE","corrected")
+        if mode=="baseline":
+            self.assertGreaterEqual(samples[1]["manager"]["work_rows"],120)
+            self.assertGreaterEqual(samples[2]["manager"]["work_rows"],10*samples[1]["manager"]["work_rows"])
+        else:
+            self.assertEqual([x["manager"]["work_rows"] for x in samples],[0,0,0])
+            self.assertEqual([x["manager"]["event_rows"] for x in samples],[0,0,0])
+        self.assertEqual([x["staff"]["work_rows"] for x in samples],[0,0,0])

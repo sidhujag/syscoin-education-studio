@@ -278,7 +278,10 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const place=assigned.length?people:[person(item.creator)].filter(Boolean);
     const sectors=[...new Set(place.map(p=>p.sector).filter(Boolean))];
     const departments=total>owners.length?item.department_count:sectors.length;
-    const location=departments>1?departments+" departments":departments===1?departmentName(sectors[0])||"":"";
+    const single=sectors[0],blank=departments===1&&single&&!visibleName(single)?departmentKeyMark(single):"";
+    // Keep the exact printable mark first in a wholly blank department's
+    // compact caption; the descriptive prefix belongs to its full label.
+    const location=departments>1?departments+" departments":departments===1?blank||departmentName(single)||"":"";
     const b=action("",()=>task(item.key,b),"team-card");
     b.dataset.taskKey=item.key;b.setAttribute("aria-haspopup","dialog");
     const title=copy("strong","team-objective",item.title);
@@ -308,11 +311,13 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const meta=node("span","team-meta");
     if(location){
       const sector=copy("span","team-place",location);
+      const completeLocation=blank?line("Department",blank):location;
+      if(blank)sector.prepend(node("span","sr","Department · "));
       // Owner identities are already shown on this card. Newlines and @
       // cannot occur within validated names, so each pair stays readable
       // across assignment changes, including literal commas.
-      if(total>owners.length)sector.title=location;
-      else if(departments===1)sector.title=(!assigned.length?"Created in ":"")+location;
+      if(total>owners.length)sector.title=completeLocation;
+      else if(departments===1)sector.title=(!assigned.length?"Created in ":"")+completeLocation;
       else{
         const labels=departmentTitles(sectors),titles=new Map(sectors.map((key,i)=>[key,labels[i]]));
         const rows=members.flatMap((member,i)=>titles.has(member?.sector)?

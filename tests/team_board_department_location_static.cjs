@@ -6,17 +6,17 @@ const portal=path.resolve(__dirname,"../portal"),read=name=>fs.readFileSync(path
 const source=read("team-board.js"),start=source.indexOf("    const who=id=>person(id)?contact(person(id),true):");
 const end=source.indexOf('    const b=action("",()=>task(item.key,b),"team-card");',start);
 assert.ok(start>=0&&end>start);
-const block=source.slice(start,end),tooltipStart=source.indexOf("      if(total>owners.length)sector.title=location;",end);
-const tooltipEnd=source.indexOf("      meta.append(sector);",tooltipStart);
-assert.ok(tooltipStart>end&&tooltipEnd>tooltipStart);
-const tooltip=source.slice(tooltipStart,tooltipEnd);
+const block=source.slice(start,end),locationStart=source.indexOf("    if(location){",end);
+const locationEnd=source.indexOf("    // Clamped authored text",locationStart);
+assert.ok(locationStart>end&&locationEnd>locationStart);
+const locationBlock=source.slice(locationStart,locationEnd);
 const app=read("app.js"),contactStart=app.indexOf("const rosterContact="),contactEnd=app.indexOf("const coordinatorId=",contactStart);
 assert.ok(contactStart>=0&&contactEnd>contactStart);
 const actualContact=app.slice(contactStart,contactEnd);
 const ui=import("data:text/javascript;base64,"+Buffer.from(read("ui.js")).toString("base64"));
 async function reader(){
  const {departmentName,departmentKeyMark,identitySuffixes,line,visibleName,memberDisambiguators,memberIdentity}=await ui;
- const helper=source.slice(source.indexOf("function departmentTitles("),source.indexOf("function copy("));
+ const helper=source.slice(source.indexOf("function departmentTitles("),source.indexOf("function showWhen("));
  const people=new Map([
   ["studio-a",{name:"Alex",sector:"studio"}],["studio-b",{name:"Blair",sector:"studio"}],
   ["custom-a",{name:"Casey",sector:"Coordination"}],["custom-b",{name:"Devon",sector:"Coordination"}],
@@ -36,14 +36,17 @@ async function reader(){
  ]);
  for(const [id,member] of people){member.id=id;member.role??="Reader";}
  const names={former:"Former label"};
- const projection=Function("person","contact","names","departmentName","departmentKeyMark","identitySuffixes","line","visibleName","item",
-  helper+"\n"+block+"\nconst sector={};if(location){"+tooltip+"}return {assigned,owners,total,departments,location,title:sector.title||''};");
+ const node=(tag,cls,value)=>({tag,cls,value,children:[],prepend(...nodes){this.children.unshift(...nodes);}});
+ const projection=Function("person","contact","names","departmentName","departmentKeyMark","identitySuffixes","line","visibleName","node","item",
+  helper+"\n"+block+"\nlet sector;const meta={append:el=>sector=el};"+locationBlock+`
+  return {assigned,owners,total,departments,location,title:sector?.title||"",caption:sector?.value||"",
+   prefixes:sector?.children.map(({tag,cls,value})=>({tag,cls,value}))||[]};`);
  const show=item=>{
   const rosterLabels=memberDisambiguators(people.values());
   const contact=Function("rosterLabels","memberIdentity",actualContact+"return rosterContact;")(rosterLabels,memberIdentity);
   return projection(id=>people.get(id),(member,compact)=>{
    assert.equal(compact,true);return contact(member,compact);
-  },names,departmentName,departmentKeyMark,identitySuffixes,line,visibleName,item);
+  },names,departmentName,departmentKeyMark,identitySuffixes,line,visibleName,node,item);
  };
  return Object.assign(show,{sector:(id,value)=>people.get(id).sector=value});
 }
@@ -186,4 +189,49 @@ test("An unchanged owner moving to a visibly normalized name has a stable exact 
  assert.equal(show({assignees}).title,"Ada @ Café\nBert @ Sales");
  show.sector("comma-a","Data, Research");
  assert.equal(show({assignees}).title,"Ada @ Data, Research\nBert @ Sales");
+});
+
+// Hangul fillers are printable letters and survive the current department
+// validator, even when the authored label has no visible glyphs.
+for(const [key,mark] of [
+ ["\u115f",String.raw`<"\u{115f}">`],
+ ["\u1160",String.raw`<"\u{1160}">`],
+ ["\u115f\u115f",String.raw`<"\u{115f}\u{115f}">`],
+ ["\u115f\u1160",String.raw`<"\u{115f}\u{1160}">`],
+ ["\u115f\u2800",String.raw`<"\u{115f}\u{2800}">`],
+ ["\u115f".repeat(60),'<"'+String.raw`\u{115f}`.repeat(60)+'">']
+])test("Wholly blank single department has compact exact marker "+mark.slice(0,24),async()=>{
+ const show=await reader(),{visibleName}=await ui,expected="Department · "+mark;
+ assert.equal(visibleName(key),"");
+ show.sector("studio-a",key);show.sector("studio-b",key);
+ // Keep the existing multi-department title, normal text and partial count.
+ const mixed=show({assignees:["studio-a","engineering"]});
+ assert.equal(mixed.location,"2 departments");
+ assert.equal(mixed.caption,mixed.location);assert.deepEqual(mixed.prefixes,[]);
+ assert.equal(mixed.title,"Alex @ "+key+" "+mark+"\nFran @ engineering");
+ assert.equal(show({assignees:["studio-a"],assignee_count:4,department_count:2}).title,"2 departments");
+ assert.equal(show({assignees:["former"],assignee_count:4,department_count:1}).location,"");
+ for(const [item,created] of [
+  [{assignees:["studio-a"]},false],
+  [{assignees:["studio-a","studio-b"]},false],
+  [{assignees:[],creator:"studio-a"},true],
+  [{assignees:["studio-a"],assignee_count:4,department_count:1},false]
+ ]){
+  const result=show(item);
+  assert.equal(result.departments,1);
+  assert.equal(result.location,mark);assert.equal(result.caption,mark);
+  assert.equal(result.title,(created?"Created in ":"")+expected);
+  // Preserve the complete spoken department descriptor while the
+  // compact, directly painted text is just the exact marker.
+  assert.deepEqual(result.prefixes,[{tag:"span",cls:"sr",value:"Department · "}]);
+  assert.equal(result.prefixes[0].value+result.caption,expected);
+ }
+});
+test("Ordinary single-department captions keep their authored text and no hidden prefix",async()=>{
+ const show=await reader();
+ for(const [id,expected] of [["studio-a","Coordination"],["engineering","engineering"],["braille","A\u2800B"]]){
+  const result=show({assignees:[id]});
+  assert.equal(result.location,expected);assert.equal(result.caption,expected);
+  assert.equal(result.title,expected);assert.deepEqual(result.prefixes,[]);
+ }
 });

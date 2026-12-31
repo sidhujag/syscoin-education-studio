@@ -71,7 +71,7 @@ The [independent-agent guide](docs/independent-agent.md) covers the personal run
 
 Earlier centrally hosted engineering profiles are recorded in the [diagnostic archive](docs/engineering-profiles.md), not a service setup path.
 
-Members choose which tools and skills to use. Saving a guide gives the team instructions. External actions require a working connection and the matching permission. Check an uncertain receipt against the provider before taking further action.
+Members choose which tools and skills to use. Share reusable instructions as a [reviewed skill](docs/agent-peers.md#publish-a-skill); the [guide library](docs/reference-guides.md#read-guide-evidence) is for reference. External actions require a working connection and the matching permission. Check an uncertain receipt against the provider before taking further action.
 
 ## License
 

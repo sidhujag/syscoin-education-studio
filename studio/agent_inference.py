@@ -448,7 +448,8 @@ def _payer_window(db,payer,now,*,paid_peers=False,cache=None):
 
 def _expiry(db, payer, now, calls):
     return db.execute(f"""SELECT min({_MODEL_TIME}) FROM agent_model_runs INDEXED BY agent_model_window
-        WHERE payer=? AND {_MODEL_UNKNOWN}=0 AND {_MODEL_TIME}>? AND (? OR coalesce(cost,reserve)>0)""",
+        WHERE payer=? AND {_MODEL_UNKNOWN}=0 AND state!='unknown'
+        AND {_MODEL_TIME}>? AND (? OR coalesce(cost,reserve)>0)""",
         (payer, now-86400, calls)).fetchone()[0]
 
 

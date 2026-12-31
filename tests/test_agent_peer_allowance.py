@@ -314,7 +314,7 @@ class Accounting(TestCase):
         self.grant_during_owner_request(before_post=False)
 
     def test_changed_terms_without_new_generation_still_withhold_the_answer(self):
-        self.grant()
+        self.grant(peer_calls=0)
         db = self.f.db
 
         def provider(*args, **kwargs):

@@ -35,7 +35,7 @@ function mountView(slot,{resource,tool,title,request,active,ready,failed,paused}
   if((schema&&!valid(schema))||(saved&&!preview)){
     failed(schema?"Use the standard Studio form to keep the exact values.":
       "Return to the Studio result to see the exact values.");
-    return ()=>{};
+    return;
   }
   const frame=document.createElement("iframe");
   frame.className="ap-view-frame";
@@ -50,6 +50,7 @@ function mountView(slot,{resource,tool,title,request,active,ready,failed,paused}
   const live=()=>phase!=="closed"&&frame.isConnected&&active();
   const send=body=>frame.contentWindow?.postMessage({jsonrpc:"2.0",...body},"*");
   const notify=(method,params)=>send({method,params});
+  const visibility=()=>notify(sandbox+"visibility",{paused:paused()});
   const size=()=>({containerDimensions:{width:frame.clientWidth,height:frame.clientHeight}});
   const observer=new ResizeObserver(()=>{
     if(phase==="ready"&&live())notify("ui/notifications/host-context-changed",size());
@@ -97,6 +98,8 @@ function mountView(slot,{resource,tool,title,request,active,ready,failed,paused}
       phase="ready";
       clearTimeout(timeout);
       observer.observe(frame);
+      // Reconcile focus changes which arrived while the document loaded.
+      visibility();
       // A blank form starts empty. A saved result reopens without the
       // original caller's arguments, even in that caller's own conversation.
       notify("ui/notifications/tool-input",{arguments:{}});
@@ -134,7 +137,7 @@ function mountView(slot,{resource,tool,title,request,active,ready,failed,paused}
   }
   addEventListener("message",receive);
   slot.append(frame);
-  return close;
+  return {close,visibility};
 }
 
 const button=(text,press,style="")=>control(text,press,"ap-btn "+style);
@@ -176,11 +179,10 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
     bar.replaceChildren(button("Back to Studio",exit));
   }
   const paused=()=>slot.hidden||suspended;
-  const close=mountView(slot,{resource,tool,title:"App from "+source,request,active:live,ready:done,failed,paused});
+  const view=mountView(slot,{resource,tool,title:"App from "+source,request,active:live,ready:done,failed,paused});
   function updateView(hidden=slot.hidden){
     slot.hidden=hidden;
-    slot.querySelector("iframe")?.contentWindow?.postMessage({
-      jsonrpc:"2.0",method:sandbox+"visibility",params:{paused:paused()}},"*");
+    view?.visibility();
   }
   main.classList.add("ap-view");
   // An input in a nested document can focus itself even when the host
@@ -195,9 +197,9 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
   // nested result take focus even through a hidden ancestor. Restore only
   // the control it displaced, never a later choice or a different window.
   function protectHost({target,relatedTarget}){
-    if(relatedTarget||!(slot.hidden||suspended))return;
+    if(relatedTarget||!paused())return;
     queueMicrotask(()=>{
-      if(live()&&(slot.hidden||suspended)&&slot.contains(document.activeElement)&&
+      if(live()&&paused()&&slot.contains(document.activeElement)&&
          document.hasFocus()&&target.isConnected)target.focus({preventScroll:true});
     });
   }
@@ -268,7 +270,7 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
       focusFeedback(retry,reveal);
   }
   function request(args){
-    if(slot.hidden||suspended)return;
+    if(paused())return;
     return new Promise(resolve=>{
       respond=resolve;
       const focused=slot.contains(document.activeElement);
@@ -363,7 +365,7 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
     document.removeEventListener("focusout",protectHost);
     document.removeEventListener("focusin",protectEditor);
     respond?.(null);
-    close();
+    view?.close();
     main.classList.remove("ap-view","ap-view-paused");
   }
   return {close:stop,suspend};

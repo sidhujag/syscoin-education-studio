@@ -21,12 +21,14 @@ if(window.origin==="null"&&parent!==window){
     const root=document.documentElement;
     let held=false;
     function apply(hidden){
-      if(hidden&&!root.inert)root.inert=held=true;
-      if(!hidden&&held)root.inert=held=false;
+      if(hidden===held||hidden&&root.inert)return;
+      held=hidden;
+      root.inert=hidden;
     }
     apply(paused);
     addEventListener("message",e=>{
-      if(e.source===parent&&e.origin==="null"&&e.data?.method==="ui/notifications/sandbox-visibility")
+      if(e.source===parent&&e.origin==="null"&&!e.ports.length&&
+         e.data?.jsonrpc==="2.0"&&e.data.method==="ui/notifications/sandbox-visibility")
         apply(e.data.params?.paused===true);
     });
   }

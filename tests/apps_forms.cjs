@@ -682,6 +682,11 @@ for(const role of ["owner","participant"]){
     assert.equal(await draft.inputValue(),"Do not publish.");
     await resume.press("Enter");
     assert.equal(await frame.locator("input").inputValue(),"748");
+    // Returning must re-enable real editing without remounting the form.
+    await frame.locator("input").click();await p.keyboard.press("Home");
+    await p.keyboard.type("9");
+    assert.equal(await frame.locator("input").inputValue(),"9748");
+    assert.equal(await draft.inputValue(),"Do not publish.");
     assert.equal(state.frames,1);assert.equal(log("view").length,1);
     assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);
   });

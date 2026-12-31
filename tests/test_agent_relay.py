@@ -474,6 +474,16 @@ class ContactProjectionScale(TestCase):
             db.execute("ANALYZE org_work")
             db.execute("ANALYZE org_events")
 
+    def test_session_and_directory_read_reciprocal_grants_together(self):
+        for studio, agent, expected in ((self.staff_studio, self.staff, ("protocol",)),
+                                        (self.manager_studio, self.manager, self.manager_peers)):
+            with self.subTest(member=studio.actor):
+                (peers, directory), sample = self.metrics(studio, agent)
+                self.assertEqual(tuple(directory), tuple(sorted(expected)))
+                self.assertEqual(peers, tuple((key, target) for key, (target, _) in directory.items()))
+                # Each public read checks the caller, workspace and all current contacts.
+                self.assertLessEqual(sample["queries"], 6)
+
     def test_current_relay_contact_projection_scale(self):
         import json,os
         from studio import org_agent_relay

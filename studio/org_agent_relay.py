@@ -1,22 +1,21 @@
 """Validate directed handoffs against the current workspace and retain shared receipts."""
-import json
 
-from .agent_connector import Unavailable, _live
+from .agent_connector import Unavailable, _LIVE_ACCESS
 from .agent_relay import _ROOT, _content, _key
 from .agent_store import digest, identifier
 
 
 def install(db):
-    db.execute("""CREATE TABLE IF NOT EXISTS org_portable_peers (
+    db.execute("""CREATE TABLE org_portable_peers (
         actor TEXT REFERENCES org_members(id), peer TEXT REFERENCES org_members(id),
         PRIMARY KEY(actor,peer))""")
-    db.execute("""CREATE TABLE IF NOT EXISTS org_portable_relay (
+    db.execute("""CREATE TABLE org_portable_relay (
         operation TEXT PRIMARY KEY, event BIGINT UNIQUE NOT NULL REFERENCES org_events(id),
         sender TEXT NOT NULL, recipient TEXT NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL,
         kind TEXT NOT NULL, parent TEXT NOT NULL, checksum TEXT NOT NULL, received BIGINT)""")
-    db.execute("CREATE INDEX IF NOT EXISTS org_relay_received ON org_portable_relay(recipient,event)")
-    db.execute("CREATE INDEX IF NOT EXISTS org_relay_sent ON org_portable_relay(sender,event)")
-    db.execute("CREATE INDEX IF NOT EXISTS org_relay_children ON org_portable_relay(parent,kind)")
+    db.execute("CREATE INDEX org_relay_received ON org_portable_relay(recipient,event)")
+    db.execute("CREATE INDEX org_relay_sent ON org_portable_relay(sender,event)")
+    db.execute("CREATE INDEX org_relay_children ON org_portable_relay(parent,kind)")
 
 
 def configure(db, actor, kinds, peers):
@@ -24,8 +23,7 @@ def configure(db, actor, kinds, peers):
     if "relay" not in kinds:
         if peers:
             raise ValueError("Enable the relay before choosing contacts.")
-        if db.table_exists("org_portable_peers"):
-            db.execute("DELETE FROM org_portable_peers WHERE actor=%s", (actor,))
+        db.execute("DELETE FROM org_portable_peers WHERE actor=%s", (actor,))
         return
     if isinstance(peers, str):
         raise ValueError("List each permitted contact separately.")
@@ -48,34 +46,33 @@ def _stamp(actor, identity, revision):
     return digest([actor, identity, revision])
 
 
-def _permission(db, actor, peer, now):
-    if not db.table_exists("org_portable_peers"):
-        return None
-    row = db.execute("""SELECT a.identity FROM org_portable_peers p
-        JOIN org_portable_access a ON a.actor=p.actor WHERE p.actor=%s AND p.peer=%s""", (actor, peer)).fetchone()
-    if row and _member(db, peer):
-        access = _live(db, actor, row["identity"], now)
-        if access and "relay" in json.loads(access["kinds"]):
-            return _stamp(actor, row["identity"], access["revision"])
+def directory(db, actor, now, *, peer=None):
+    """Read reciprocal grants, current identities and roles in the same statement."""
+    query = f"""WITH live AS NOT MATERIALIZED (
+            {_LIVE_ACCESS} AND a.kinds::jsonb @> '["relay"]'::jsonb
+        )
+        SELECT p.peer,dst.identity,dst.revision,dst.role
+        FROM org_portable_peers p
+        JOIN org_portable_peers back ON back.actor=p.peer AND back.peer=p.actor
+        JOIN live src ON src.actor=p.actor
+        JOIN live dst ON dst.actor=p.peer
+        WHERE p.actor=%s"""
+    args = (now, actor)
+    if peer is not None:
+        query += " AND p.peer=%s"
+        args += (peer,)
+    return {key: (_stamp(key, identity, revision), role)
+            for key, identity, revision, role in db.execute(query + " ORDER BY p.peer", args)}
 
 
 def _target(db, actor, peer, now):
-    if _permission(db, actor, peer, now):
-        if other := _permission(db, peer, actor, now):
-            return other
+    if current := directory(db, actor, now, peer=peer).get(peer):
+        return current[0]
     raise Unavailable("This pair needs current, compatible Studio permissions.")
 
 
 def contacts(db, actor, now):
-    if not db.table_exists("org_portable_peers"):
-        return ()
-    selected = []
-    for peer, in db.execute("SELECT peer FROM org_portable_peers WHERE actor=%s ORDER BY peer", (actor,)):
-        try:
-            selected.append((peer, _target(db, actor, peer, now)))
-        except Unavailable:
-            pass
-    return tuple(selected)
+    return tuple((key, stamp) for key, (stamp, _) in directory(db, actor, now).items())
 
 
 def _record(db, operation, event, actor, peer, source, target, kind, parent, checksum):

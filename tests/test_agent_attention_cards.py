@@ -76,6 +76,20 @@ class AttentionCards(TestCase):
         self.model.assert_not_called()
         self.assertEqual(len(self.requests),1)
 
+    def assert_methods(self, packet, kw, expected):
+        # Own Meet choices are a separate exact current placement capability;
+        # their availability does not authorize any action on the shared card.
+        methods=packet["methods"]
+        names={value["name"]:key for key,value in methods.items()}
+        self.assertEqual(len(names),len(methods))
+        self.assertEqual(set(names),set(expected))
+        self.assertEqual(set(actual_functions(kw)["studio_action"]["properties"]["choice"]["enum"]),set(methods))
+        for name,effect in (("attend","change"),("my_visit","read")):
+            if name in names:
+                self.assertEqual((methods[names[name]]["app"],methods[names[name]]["effect"]),
+                                 ("studio.meet",effect))
+        return names
+
     def decide(self, *, selected, offered=True):
         def answer(route,prompt,**kw):
             packet=json.loads(prompt)
@@ -83,13 +97,11 @@ class AttentionCards(TestCase):
             item,=packet["local_observations"]
             self.assertEqual(item["attachment"],self.records[0]["attachment"])
             self.assertNotIn(VALUE,prompt)
-            choices=packet["methods"]
-            self.assertEqual(len(choices),int(offered))
+            expected={"attend","my_visit"} | ({"card"} if offered else set())
+            choices=self.assert_methods(packet,kw,expected)
             if offered:
-                key,=choices
-                self.assertEqual(choices[key]["name"],"card")
-                self.assertEqual(choices[key]["event"],EVENT)
-            action=key if selected else "answer"
+                self.assertEqual(packet["methods"][choices["card"]]["event"],EVENT)
+            action=choices["card"] if selected else "answer"
             return json.dumps(dict(action=action,text="" if selected else "Local consideration complete.",
                                    next="keep",consider=[] if selected else [dict(id=item["id"],retain=True)])),(20,8)
         return answer
@@ -109,7 +121,7 @@ class AttentionCards(TestCase):
             item,=packet["local_observations"]
             result,=packet["studio_observations"]
             self.assertEqual(result,dict(source="studio_tool",audience="agent_private",kind="card",result=self.card))
-            self.assertEqual(packet["methods"],{})
+            self.assert_methods(packet,kw,{"attend"})
             self.assertEqual(result["result"]["actions"],[])
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                                    consider=[dict(id=item["id"],retain=True)])),(20,8)
@@ -157,8 +169,7 @@ class AttentionCards(TestCase):
         def finish(route,prompt,**kw):
             packet=json.loads(prompt)
             self.assertEqual(packet["studio_observations"][0]["result"]["actions"],self.card["actions"])
-            self.assertEqual(packet["methods"],{})
-            self.assertNotIn("studio_action",actual_functions(kw))
+            self.assert_methods(packet,kw,{"attend"})
             item,=packet["local_observations"]
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                                    consider=[dict(id=item["id"],retain=True)])),(20,8)
@@ -229,8 +240,7 @@ class AttentionCards(TestCase):
         self.begin(capabilities=["apps","channels","changes"],steps=5)
         def choose(route,prompt,**kw):
             packet=json.loads(prompt)
-            choices={v["name"]:k for k,v in packet["methods"].items()}
-            self.assertEqual(set(choices),{"card","catalog"})
+            choices=self.assert_methods(packet,kw,{"card","catalog","attend","my_visit"})
             self.assertNotIn(VALUE,prompt)
             return json.dumps(dict(action=choices["card"],text="",next="keep",consider=[])),(20,8)
         self.model.side_effect=choose
@@ -239,7 +249,7 @@ class AttentionCards(TestCase):
         def finish(route,prompt,**kw):
             packet=json.loads(prompt)
             self.assertEqual(packet["studio_observations"][0]["result"]["actions"],self.card["actions"])
-            self.assertEqual([v["name"] for v in packet["methods"].values()],["catalog"])
+            self.assert_methods(packet,kw,{"catalog","attend","my_visit"})
             item,=packet["local_observations"]
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                                    consider=[dict(id=item["id"],retain=True)])),(20,8)

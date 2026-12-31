@@ -6,7 +6,7 @@ import { messageEdits, messageAt } from "./message-edits.js";
 import { inboxPanel } from "./inbox.js";
 import { memberInspection } from "./oversight.js";
 import { groups } from "./groups.js";
-import { drawWork, reconcileWorkContacts, expandedWork, refreshWorkTimes, visibleWorkRead, focusWorkRead, returnDecisionFocus, decisionWait, decisionPrompt, captureWorkPager } from "./work.js";
+import { drawWork, reconcileWorkContacts, expandedWork, refreshWorkTimes, visibleWorkRead, focusWorkRead, returnDecisionFocus, decisionWait, decisionPrompt, captureWorkPager, captureWorkAttention } from "./work.js";
 import { voicePanel } from "./voice.js";
 import { meetVideoSettings } from "./call-media.js";
 import { learningPanel } from "./learning.js";
@@ -2005,6 +2005,9 @@ function requestHistory(fresh=false){
 function showConversation(row,fresh=false,cursor=null){
   returnHistory=null;
   const [kind,id]=row.thread.split(":");
+  // A pending People return belongs to this exact channel visit, not to
+  // another conversation chosen while its initial reader was still pending.
+  if(returnChannel!==row.thread)returnChannel=null;
   if(row.people&&kind==="group")returnChannel=row.thread;
   if(kind==="dm"&&roster.has(id)){inspect(id,cursor);return;}
   resetThread();thread=row.thread;selected=thread;version++;
@@ -2877,7 +2880,7 @@ function drawBriefing(next){
   const prior=briefing;
   briefing=next;
   if(view==="activity"){
-    const pagerHandoff=prior?captureWorkPager():null;
+    const pagerHandoff=prior?captureWorkPager():null,attentionHandoff=prior?captureWorkAttention():null;
     reconcileWorkContacts(id=>roster.has(id));
     const visible=cards.slice(0,maxWork);
     // Only the displayed Work cards and their current labels/actions can
@@ -2910,7 +2913,7 @@ function drawBriefing(next){
     $("show-more").hidden=maxWork>=cards.length&&!next.more_projects;
     const more=maxWork>=cards.length&&next.more_projects?"More projects":"Show more";
     if($("show-more").textContent!==more)text("show-more",more);
-    pagerHandoff?.();
+    pagerHandoff?.();attentionHandoff?.();
     if(revealProjects){
       revealProjects=false;
       const title=$("initiatives-title"),owner=projectRevealFocus;
@@ -3387,7 +3390,7 @@ function drawReports(id){
 }
 function inspect(id,cursor=null){
   const p=roster.get(id);if(!p)return;
-  returnHistory=null;
+  returnChannel=null;returnHistory=null;
   resetThread();
   selected=id; version++;pendingPost=null;messageCursor=cursor;$("pages").hidden=true;
   chat.begin({title:p.name,sub:rosterRole(p),person:true,owner:owner(),independent:p.independent});
@@ -4030,7 +4033,7 @@ function navigate(verified){
   const entry=history.state?.workDocument===workDocument?history.state:null;
   const outgoingFocus=target!==view&&$(view).contains(prior);
   if(target!=="activity")workIntent=false;
-  if(target!==view){portraits.close();closeTeamTask(false);}
+  if(target!==view){returnChannel=null;portraits.close();closeTeamTask(false);}
   if(channelsOnly()&&target!==view)closeChannels();
   version++;
   if(target!=="settings")clearSharing();

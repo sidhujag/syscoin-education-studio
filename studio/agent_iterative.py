@@ -51,6 +51,10 @@ def install(db):
         goal TEXT PRIMARY KEY REFERENCES goals(id), config TEXT NOT NULL,
         route TEXT NOT NULL, effort TEXT NOT NULL, offer TEXT NOT NULL DEFAULT '',
         claim TEXT NOT NULL DEFAULT '')""")
+    # Only a pinned, still-unclosed attention offer can carry an unresolved
+    # exposure. Retired ordinary and completed attention history is not polled.
+    db.execute("""CREATE INDEX IF NOT EXISTS agent_attention_offer ON agent_goal_loops(goal)
+        WHERE json_extract(config,'$.local_attention')=1 AND offer!=''""")
     db.execute("""CREATE TABLE IF NOT EXISTS agent_continuation(
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation TEXT NOT NULL,
         config TEXT NOT NULL)""")

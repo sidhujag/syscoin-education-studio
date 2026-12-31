@@ -116,8 +116,10 @@ class FollowThrough(TestCase):
         self.grant(paid=True)
         self.approve(calls=4,allow_paid=True)
         for choice in (peers.decision("volunteer","I can help."),base.SKIP):
-            self.remote.getresponse.return_value = base.http.reply(base.http.response(choice))
+            self.remote.getresponse.side_effect = lambda choice=choice: base.http.reply(
+                base.openai_reply(self.remote, choice))
             self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.history()["events"][0]["step"],"volunteer")
         self.assertEqual(self.status()["last"],"skip")
         self.assertEqual(self.wake(),"waiting")
         self.assertEqual(self.wake(),"waiting")

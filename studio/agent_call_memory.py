@@ -316,19 +316,16 @@ def _own_replies(db,items):
          and i["body"].get("kind") in ("progress","group")}
     if not own:
         return {}
-    columns={r[1] for r in db.execute("PRAGMA table_info(arrival_observation_receipts)")}
     receipts={}
-    if {"parent","checksum"}<=columns:
-        receipts.update({r[0]:tuple(r)[1:] for r in db.execute("""SELECT event,parent,checksum
-            FROM arrival_observation_receipts WHERE workspace=? AND reference=? AND member=?
-            AND parent IS NOT NULL AND checksum IS NOT NULL
-            AND event IN (SELECT value FROM json_each(?))""",(*scope,encode(list(own))))})
-    if "operation" in columns:
-        receipts.update({r["event"]:("chat-post",r["operation"]) for r in db.execute("""
-            SELECT event,operation FROM arrival_observation_receipts WHERE workspace=? AND reference=? AND member=?
-            AND operation IS NOT NULL AND event IN (SELECT value FROM json_each(?))""",
-            (*scope,encode(list(own))))})
-    # Previously confirmed automatic replies already have the exact digest.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observation_receipts'").fetchone():
+        for event,parent,checksum,operation in db.execute("""SELECT event,parent,checksum,operation
+                FROM arrival_observation_receipts WHERE workspace=? AND reference=? AND member=?
+                AND event IN (SELECT value FROM json_each(?))""",(*scope,encode(list(own)))):
+            if operation is not None:
+                receipts[event]=("chat-post",operation)
+            elif parent is not None and checksum is not None:
+                receipts[event]=(parent,checksum)
+    # A signed automatic reply can settle without a returned observation.
     missing=own.keys()-receipts.keys()
     if missing and db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_outgoing'").fetchone():
         receipts.update({r[0]:tuple(r)[1:] for r in db.execute("""SELECT reply,event,checksum

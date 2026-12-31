@@ -2996,7 +2996,9 @@ export function createApps(host){
           if(live(token))push({kind:"result",title:app.name,app,source,checked:item},true);
         }catch(e){
           if(!live(token))return;
-          replaceContent(status(definite(e)?message(e):"Cancellation is unconfirmed. The original request may still arrive."));
+          const warning=status(definite(e)?message(e):"Cancellation is unconfirmed. The original request may still arrive.");
+          if(!definite(e))warning.classList.add("ap-pending-receipt");
+          replaceContent(warning);
           bar.append(check);recoverFocus(check);
         }finally{
           settle(job);

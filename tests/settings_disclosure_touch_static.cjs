@@ -5,7 +5,11 @@ const base=path.join(__dirname,'../portal'),read=n=>fs.readFileSync(path.join(ba
 const html=read('index.html'),css=read('style.css');
 const ids=['hosting','succession','meet-connection','resources','report-help','retired-mail'],targets=new Set(['hosting','succession','meet-connection','retired-mail']);
 const labels=new Map(ids.map(id=>{const start=html.match(new RegExp('<details\\b[^>]*\\bid="'+id+'"[^>]*>\\s*(<summary[^>]*>[\\s\\S]*?<\\/summary>)'))?.[1];assert.ok(start,id);return[id,start]}));
-const baseCss=css.replace('#report-help>summary,#hosting>summary,#succession>summary,#meet-connection>summary,#retired-mail>summary{min-height:44px;align-content:center}','#report-help>summary{min-height:44px;align-content:center}');
+// Retire only this fixture's four selectors from the consolidated touch rule.
+const rollback=[...targets].map(id=>'#'+id+'>summary').join(',')+',';
+assert.equal(css.split(rollback).length,2,'Expected one exact touch selector fragment');
+const baseCss=css.replace(rollback,'');
+assert.notEqual(baseCss,css,'Baseline must differ from current CSS');
 const useW=process.env.STUDIO_STATIC_WEBKIT==='1';let browser;before(async()=>browser=await(useW?webkit:chromium).launch(useW?{}:{executablePath:process.env.CHROME_PATH}));after(()=>browser?.close());
 function details(id,open,body,cls=''){return '<details id="'+id+'"'+(open?' open':'')+(cls?' class="'+cls+'"':'')+'>'+labels.get(id)+body+'</details>';}
 async function setup(t,width,scale,dir,coarse,closedHost=false){const p=await browser.newPage({viewport:{width,height:640},offline:true,reducedMotion:'reduce',serviceWorkers:'block',hasTouch:coarse,isMobile:coarse}),requests=[];await p.route('**/*',r=>{requests.push(r.request().url());return r.abort()});t.after(async()=>{await p.close();assert.deepEqual(requests,[])});

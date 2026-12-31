@@ -534,18 +534,25 @@ def expire(db, now):
         return
     # The native startup owns the permission index. Expiry only settles receipts.
     # Idle sweeps and elapsed deadlines need no current roster or host view.
-    view = None
-    for job in db.execute("""SELECT id,grant_id,state,deadline,created FROM org_peer_cpu_jobs
-            WHERE state IN ('queued','claimed') OR (state='running' AND deadline<=%s)""",(now,)).fetchall():
+    jobs = db.execute("""SELECT id,grant_id,state,deadline,created FROM org_peer_cpu_jobs
+            WHERE state IN ('queued','claimed') OR (state='running' AND deadline<=%s)""",(now,)).fetchall()
+    def elapsed(job):
+        return (job["deadline"] and job["deadline"]<=now) or job["created"]<=now-1800
+
+    # Settle every worker's jobs, but only open the current reporting paths
+    # of grants that can still run. Keep the original settlement order.
+    needed = {j["grant_id"] for j in jobs if j["state"]!="running" and not elapsed(j)}
+    current = set()
+    if needed:
+        grants = db.execute("SELECT * FROM org_peer_cpu_grants WHERE id=ANY(%s::bigint[])",
+                            (sorted(needed),)).fetchall()
+        view = _View(db,now,actors={g["actor"] for g in grants})
+        current = {g["id"] for g in grants if view.state(g) in ("active","exhausted")}
+    for job in jobs:
         if job["state"]=="running":
             _end(db,job["id"],now,"unknown")
-        elif (job["deadline"] and job["deadline"]<=now) or job["created"]<=now-1800:
+        elif elapsed(job) or job["grant_id"] not in current:
             _end(db,job["id"],now,"cancelled")
-        else:
-            if view is None:
-                view = _View(db,now)
-            if view.state(_grant(db,job["grant_id"])) not in ("active","exhausted"):
-                _end(db,job["id"],now,"cancelled")
 
 
 def busy(db, now, slot, *, exclude=0):

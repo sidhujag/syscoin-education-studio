@@ -445,7 +445,11 @@ def _work_response(db,current,work,row,value,usage,memo=None,*,_receipt_links=Fa
     return "authored_text",authored,links,None,None
 
 
-def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _receipt_links=None):
+def _tool_fields(objective,name,result):
+    return (objective,name,result if isinstance(result,str) and result else agent_store.encode(result))
+
+
+def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _receipt_links=None, terms=()):
     """Project recorded work observations/responses, not another history store."""
     from . import agent_memory, agent_public_scope, agent_tools, agent_outcomes, agent_iterative, agent_studio_turn
     current=_actor(db)
@@ -498,7 +502,7 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
             work=None
             if recent is None or _work_scope(db,goal):
                 if ordinary:
-                    work=db.execute(f"""SELECT g.* FROM goals g WHERE g.id=? AND g.context='private' AND g.memories='[]'
+                    work=db.execute(f"""SELECT g.objective FROM goals g WHERE g.id=? AND g.context='private' AND g.memories='[]'
                         AND g.id IN ({_local_goals(db,exact=True,withdrawal_links=_receipt_links is not None)}) AND NOT EXISTS (
                             SELECT 1 FROM agent_model_trials WHERE goal=g.id)""",(goal,)).fetchone()
                 elif iteration:=_iteration(db,goal,experience=True,withdrawal_links=_receipt_links is not None):
@@ -524,9 +528,14 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
         if public and public["begin"]<=step and (public["end"] is None or step<=public["end"]):
             continue
         try:
-            # Ordinary history does not read the model/tool receipt columns.
-            # Seek the receipt only after the exact typed candidate and its
-            # private scope are established; the same validation follows.
+            value=json.loads(row["value"])
+            choice=json.loads(row["choice"]) if row["phase"] in ("tool","failed","iterate_tool") else None
+            # Reject unrelated ordinary tool rows before loading proof. The planned
+            # name and checkpoint result can rule out a match, never establish one.
+            if terms and row["phase"] in ("tool","failed"):
+                fields=_tool_fields(work["objective"],choice["tool"]["name"],value)
+                if not _score(fields,terms):
+                    continue
             failed=row["phase"]=="failed"
             request=agent_store.digest([current.identity,goal,step]) if failed else None
             if failed and not db.execute("""SELECT 1 FROM agent_model_steps
@@ -534,7 +543,7 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
                 (current.actor,"wasm:"+agent_tools.wasm.digest([current.actor,request]),goal)).fetchone():
                 continue
             receipt=db.execute("SELECT receipt FROM checkpoints WHERE goal=? AND step=?",(goal,step)).fetchone()
-            value,usage=json.loads(row["value"]),json.loads(receipt[0])
+            usage=json.loads(receipt[0])
             key=work_observation_id(goal,step)
             if failed:
                 usage=usage["tool_receipt"]
@@ -554,7 +563,6 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
                     yield key,"work",row["recorded"],row["rowid"],(work["objective"],private or "",result),dict(
                         audience="agent_private",who="self",origin="internal",source_kind=kind,goal=goal,step=step,**source_meta)
                 continue
-            choice=json.loads(row["choice"])
             if row["phase"]=="iterate_tool" and "studio" in usage:
                 saved=agent_iterative.policy(db,goal)
                 config=json.loads(saved["config"])
@@ -598,9 +606,9 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
             elif value!=expected:
                 continue
             result=receipt["value"] if receipt["ok"] else receipt["error"]
-            result=result if isinstance(result,str) and result else agent_store.encode(result)
-            if _safe(key,work["objective"],tool["name"],result):
-                yield key,"work",row["recorded"],row["rowid"],(work["objective"],tool["name"],result),dict(
+            fields=_tool_fields(work["objective"],tool["name"],result)
+            if _safe(key,*fields):
+                yield key,"work",row["recorded"],row["rowid"],fields,dict(
                     audience="agent_private",tool=tool["name"],who=tool["name"],origin="internal",source_kind="tool_result",
                     goal=goal,step=step,ok=receipt["ok"])
         except (ValueError,KeyError,TypeError,IndexError):
@@ -735,7 +743,7 @@ def previous_words(db,agent,*requests,packet):
     return {},False
 
 
-def _sources(db, query, limit, agent=None, *, include_observations=True, include_reflections=True,memo=None,only=None,current_work=False):
+def _sources(db, agent=None, *, terms=(), include_observations=True, include_reflections=True,memo=None,only=None,current_work=False):
     from . import agent_observation_turn as attention, agent_memory
     # A previously selected page names exact local IDs. Reopen only those
     # records, including any original note dependencies of a work result.
@@ -822,7 +830,7 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
                 id,source,at,line=(record.pop(k) for k in ("id","source","at","text"))
                 yield id,source,at,row["rowid"],(line,),record
 
-    yield from _work_observations(db,agent,only=only,memo=memo)
+    yield from _work_observations(db,agent,only=only,memo=memo,terms=terms)
     yield from _model_observations(db,agent,only=only,memo=memo)
     yield from _local_effect_observations(db,agent,only=only,memo=memo)
     if local is None:
@@ -1003,7 +1011,7 @@ def open_local_record(db,ident,memo=None,*,current_work=False):
         return None
     if ident.startswith("reflection:"):
         return agent_memory.open_reflection(db,ident,memo=memo)
-    for key,source,at,_,parts,meta in _sources(db,"",1,include_observations=False,include_reflections=False,memo=memo,only={ident},current_work=current_work):
+    for key,source,at,_,parts,meta in _sources(db,include_observations=False,include_reflections=False,memo=memo,only={ident},current_work=current_work):
         if key==ident:
             return _record(key,source,at,parts,meta)
 
@@ -1340,7 +1348,7 @@ def recent_work(db, agent=None, *, limit=4, authored=False, skipped=None, exclud
     # Only the answer goes into context. Never split the formatted record
     # on a label that might also occur in an objective, brief or answer.
     from itertools import chain
-    completed=_sources(db,"",limit,agent,include_observations=False,include_reflections=False,only=keys,current_work=True) if keys else ()
+    completed=_sources(db,agent,include_observations=False,include_reflections=False,only=keys,current_work=True) if keys else ()
     observations=_work_observations(db,agent,recent=depth)
     model_text=_model_observations(db,agent,recent=depth)
     local_effects=_local_effect_observations(db,agent,recent=depth)
@@ -1500,7 +1508,7 @@ def _exact_reader(db,agent,ids):
     if len(native)>1:
         try:
             for key,source,at,_,parts,meta in _sources(
-                    db,"",len(native),agent,include_observations=False,include_reflections=False,only=native,current_work=True):
+                    db,agent,include_observations=False,include_reflections=False,only=native,current_work=True):
                 # An opaque ID can name both a note and a work result.
                 # Exact scalar opens select the first eligible source.
                 records.setdefault(key,_record(key,source,at,parts,meta))
@@ -1673,7 +1681,7 @@ def restore_page(db,agent,selector,pin):
         # was already selected. A newly saved page binds the exact excerpt.
         terms,identifiers,soft=client_terms._literal_query(selector["query"])
         by_id={}
-        for key,source,at,_,fields,meta in _sources(db,selector["query"],len(ids),agent,only=set(ids),current_work=True):
+        for key,source,at,_,fields,meta in _sources(db,agent,only=set(ids),current_work=True):
             parts,_=_ranked_parts(source,fields,terms,identifiers,soft,meta)
             if not any(parts):
                 raise ValueError("A selected local memory changed.")
@@ -1775,7 +1783,7 @@ def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None,c
         return result
 
     def ranked():
-        for key, source, at, order, fields, meta in _sources(db, query, min(128, limit+1), agent,only=only,current_work=current_work):
+        for key, source, at, order, fields, meta in _sources(db,agent,terms=terms,only=only,current_work=current_work):
             if key == exclude or only is not None and key not in only:
                 continue
             attribution=_attribution(meta) if query else ""

@@ -31318,7 +31318,7 @@ for(const width of [320,1180])for(const mode of ["passive","return","same","move
   assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])for(const mode of ["visible","clipped","offscreen"])test("Team task identity · same task after earlier members retire "+mode+" at "+width,async t=>{
+for(const width of [320,1180])for(const mode of ["visible","clipped","offscreen","no marker","newer focus","changed task","removed task"])test("Team task identity · same task after earlier members retire "+mode+" at "+width,async t=>{
   const {p,open,handlers,reads,posts}=await chatDesk(t,width);
   const roster=handlers.snapshot().members;
   for(let i=0;i<8;i++)roster.push({id:"before-"+i,name:"Earlier member "+i,role:"Contributor",sector:"engineering",manager_id:"eng"});
@@ -31333,21 +31333,66 @@ for(const width of [320,1180])for(const mode of ["visible","clipped","offscreen"
     hit:el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};};
   const before=await task.evaluate(bounds);
   assert.ok(before.active&&before.visible&&before.top>=0&&before.bottom<=340&&before.hit,JSON.stringify(before));
-  let deliberate;
+  const markers=()=>p.evaluate(()=>[...document.querySelectorAll("#people button.person[data-member]")].flatMap(row=>{
+    const r=row.getBoundingClientRect(),hit=row.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2));
+    return r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth&&hit?
+      [{id:row.dataset.member,label:row.textContent,top:r.top}]:[];
+  }));
+  let deliberate,reading;
   if(mode!=="visible"){
     await task.evaluate((el,mode)=>scrollBy({top:el.getBoundingClientRect().bottom+(mode==="clipped"?-6:40),behavior:"instant"}),mode);
     deliberate=await task.evaluate(bounds);
     assert.ok(deliberate.active&&deliberate.visible&&deliberate.top<0&&(mode==="clipped"?deliberate.bottom>0:deliberate.bottom<=0),JSON.stringify(deliberate));
+    reading=await markers();assert.ok(reading.length>0);
   }
   const old=await task.elementHandle(),privateReads=reads.filter(op=>["worklog","messages","conversation"].includes(op)).length;
   for(let i=0;i<6;i++)roster.splice(roster.findIndex(r=>r.id==="before-"+i),1);
-  await p.clock.fastForward(5200);await p.waitForFunction(el=>!el.isConnected,old);
-  const after=await task.evaluate(bounds);
+  if(mode==="no marker"){
+    const gone=new Set(reading.map(m=>m.id));assert.ok(!gone.has("target"));
+    for(let i=roster.length-1;i>=0;i--)if(gone.has(roster[i].id))roster.splice(i,1);
+  }
+  const member=roster.find(r=>r.id==="target");
+  if(mode==="changed task")member.assignment={...member.assignment,key:"peer:57",title:"Review a different release"};
+  if(mode==="removed task")delete member.assignment;
+  const snap=handlers.snapshot,started=Promise.withResolvers(),held=Promise.withResolvers();
+  t.after(()=>held.resolve());
+  if(mode==="newer focus")handlers.snapshot=async()=>{started.resolve();await held.promise;return snap();};
+  const timing=p.clock.fastForward(5200);let newer;
+  if(mode==="newer focus"){
+    await started.promise;await p.focus("#find");newer=await p.evaluate(()=>scrollY);held.resolve();
+  }
+  await timing;await p.waitForFunction(el=>!el.isConnected,old);
+  if(mode==="changed task")await task.filter({hasText:member.assignment.title}).waitFor();
   assert.equal(reads.filter(op=>["worklog","messages","conversation"].includes(op)).length,privateReads);
   assert.deepEqual(posts,[]);
+  if(mode==="newer focus"){
+    assert.ok(await p.locator("#find").evaluate(el=>el===document.activeElement));
+    assert.equal(await p.evaluate(()=>scrollY),newer);return;
+  }
+  if(mode==="changed task"||mode==="removed task"){
+    assert.ok(await person.evaluate(el=>el===document.activeElement));
+    if(mode==="removed task")assert.ok(await person.evaluate(el=>!el.closest(".directory-contact")?.querySelector(".task-jump")));
+    else assert.equal(await task.getAttribute("data-task-key"),"peer:57");
+    return;
+  }
+  const after=await task.evaluate(bounds);
   assert.ok(after.active&&after.visible,JSON.stringify({before,deliberate,after}));
-  if(deliberate)assert.ok(after.bottom<=0&&Math.abs(after.y-deliberate.y)<=1,JSON.stringify({deliberate,after}));
-  else assert.ok(after.top>=0&&after.bottom<=340&&after.hit,JSON.stringify({before,after}));
+  assert.equal(await task.getAttribute("data-task-key"),"peer:31");
+  if(deliberate){
+    // A row removed above the reader changes document offsets. Keep the
+    // exact visible surviving record, or the clamped old offset when none
+    // survives, without exposing the deliberately parked task.
+    const current=await markers(),survivors=reading.flatMap(m=>current.filter(n=>n.id===m.id&&n.label===m.label).map(n=>({id:m.id,delta:n.top-m.top})));
+    const max=await p.evaluate(()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight));
+    console.log("TEAM_RETIREMENT_READER",JSON.stringify({width,mode,deliberate,after,reading,current,survivors,max}));
+    assert.ok(after.top<0&&!after.hit,JSON.stringify({deliberate,after}));
+    if(mode==="no marker"){
+      assert.equal(survivors.length,0);assert.equal(after.y,Math.min(deliberate.y,max));
+    }else{
+      assert.ok(survivors.length>0&&survivors.some(m=>Math.abs(m.delta)<=1),JSON.stringify({reading,current,survivors}));
+      assert.ok(mode==="clipped"?after.bottom>0&&after.bottom<=deliberate.bottom+1:after.bottom<=0,JSON.stringify({deliberate,after}));
+    }
+  }else assert.ok(after.top>=0&&after.bottom<=340&&after.hit,JSON.stringify({before,after}));
 });
 for(const width of [320,1180])for(const mode of ["auto","manual","moved"])test("Task filters · passive read failure and exact page recovery "+mode+" at "+width,async t=>{
   const {p,handlers,reads,kept,posts}=await taskChat(t,width),original=handlers.worklog;

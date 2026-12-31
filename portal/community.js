@@ -97,7 +97,7 @@ export function communityPanel(api){
   // Only a receipt for the exact write can settle an uncertain request.
   const unconfirmed=new Map();
   const readingProjects=new WeakSet(),readerRows=new WeakMap(),carriedMotion=new WeakSet(),projectActions=new WeakMap();
-  const fieldAnchors=new WeakMap();
+  const ownerProjects=new WeakMap(),fieldAnchors=new WeakMap();
   const baselineContexts=new WeakMap();
   const info=node("p"),readInfo=node("p");
   info.setAttribute("role","status");readInfo.setAttribute("role","status");
@@ -239,14 +239,14 @@ export function communityPanel(api){
     if(!restoreProjectMarker(reading.marker,boxes)&&scrollY!==reading.scroll)
       scrollTo({top:reading.scroll,behavior:"instant"});
   }
-  function updateReaderRows(children){
+  function updateReaderRows(children,actionProject=null){
     // A current selection belongs to its actual retained DOM, not saved text.
     // Move surrounding rows rather than detaching that row.
     const selection=window.getSelection(),active=document.activeElement;
     const retained=children.filter(row=>row.parentElement===panel&&readerRows.has(row));
     const selected=retained.find(row=>selection&&!selection.isCollapsed&&
       row.contains(selection.anchorNode)&&row.contains(selection.focusNode));
-    const pinned=selected||retained.find(row=>row.contains(active));
+    const pinned=actionProject||selected||retained.find(row=>row.contains(active));
     const endpoints=selected&&[selection.anchorNode,selection.anchorOffset,selection.focusNode,selection.focusOffset];
     const wanted=new Set(children);
     for(const row of [...panel.children])if(!wanted.has(row))row.remove();
@@ -471,7 +471,7 @@ export function communityPanel(api){
     f.append(go);box.append(f);return box;
   }
   function memberAction(control,p,m,action,post=null){
-    projectActions.set(control,{project:String(p.id),key:JSON.stringify([p.id,m.id,m.revision,action,post?.id])});
+    projectActions.set(control,{project:String(p.id),key:JSON.stringify([p.id,m.id,m.revision,action,post?.id]),retain:action==="revoke"});
     return control;
   }
   const draftFields=box=>[...box.querySelectorAll("input,textarea,select")].some(field=>
@@ -583,7 +583,7 @@ export function communityPanel(api){
     const fieldMoved=fieldReading&&(motionOwner===focused||carriedMotion.has(focused));
     const fieldReveal=fieldReading&&!fieldMoved&&elementPlacement(focused)?.full;
     const fieldAnchor=fieldMoved&&parkedReading?.field===focused?parkedReading:null;
-    let parkedField=null;
+    let parkedField=null,retainedActionProject=null;
     const action=passive&&document.hasFocus()&&panel.contains(focused)&&projectActions.get(focused);
     const actionMoved=action&&(motionOwner===focused||carriedMotion.has(focused));
     const bounds=action&&focused.getBoundingClientRect();
@@ -651,15 +651,30 @@ export function communityPanel(api){
           if(prior.isEqualNode(box)){children.push(prior);continue;}
         }
       }
+      if(owner){
+        ownerProjects.set(box,{project:p,can_invite});
+        const prior=ownerProjects.get(same);
+        // A held removal still belongs to its exact current reviewed project.
+        // Keep the original subtree only when the entire authoritative
+        // projection and freshly rendered controls agree.
+        if(passive&&action?.retain&&same&&same.contains(focused)&&prior?.can_invite===can_invite&&
+           JSON.stringify(prior.project)===JSON.stringify(p)&&same.isEqualNode(box)){
+          const matching=row=>[...row.querySelectorAll("button")].filter(b=>projectActions.get(b)?.key===action.key);
+          if(matching(same).length===1&&matching(box).length===1){
+            retainedActionProject=same;children.push(same);continue;
+          }
+        }
+      }
       children.push(box);
     }
     let restoreSelection;
-    if(passiveReader&&children.some(row=>row.parentElement===panel&&readerRows.has(row)))restoreSelection=updateReaderRows(children);
+    if(retainedActionProject||passiveReader&&children.some(row=>row.parentElement===panel&&readerRows.has(row)))
+      restoreSelection=updateReaderRows(children,retainedActionProject);
     else panel.replaceChildren(...children);
     const retainedReadingProject=reading?.unique&&uniqueProject(projectBoxes(),reading.id);
     for(const box of panel.querySelectorAll("[data-key]")){
       const old=forms.get(box.dataset.key);
-      if(!old)continue;
+      if(!old||old===box)continue;
       if(old.open)box.open=true;
       const fields="input,select,textarea";
       const current=box.querySelectorAll(fields);
@@ -716,6 +731,8 @@ export function communityPanel(api){
         target.addEventListener("blur",()=>carriedMotion.delete(target),{once:true});
       }
     }
+    if(retainedActionProject&&actionReveal&&document.activeElement===focused&&!elementPlacement(focused)?.full)
+      restoreFocus(focused,focused);
     restoreSelection?.();
   }
   function sync(user){

@@ -60442,3 +60442,28 @@ test("Work project page · explicit keyboard reader "+width+" "+mode,async t=>{
    assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.deepEqual(posts,[]);
  }finally{held=false;gate.resolve(targetPage===2?older:currentPage);}
 });
+
+for(const width of [320,1180])for(const view of ["settings","activity"])
+test(`Shared access and Learning label pending reopen ${view} ${width}`,async t=>{
+  const {p,data,handlers,reads,posts}=await learningPage(t,width,view);
+  const id=view==="settings"?"permissions":"experiments",box=p.locator("#"+id),summary=box.locator(":scope > summary");
+  const refresh=box.getByRole("button",{name:"Refresh",exact:true}),status=box.locator(".learn-message");
+  await p.waitForFunction(id=>!document.querySelector("#"+id+" .buttons button").disabled,id);
+  await summary.press("Enter");await p.waitForFunction(id=>{
+    const box=document.getElementById(id);return !box.open&&!box.querySelector(".learn-item")&&!box.querySelector(".learn-message").textContent;
+  },id);
+  const before=reads.filter(op=>op==="learning").length,held=Promise.withResolvers(),entered=Promise.withResolvers();
+  handlers.learning=()=>{entered.resolve();return held.promise;};t.after(()=>held.resolve(data));
+  await summary.press("Enter");await entered.promise;
+  assert.equal(await status.textContent(),"Loading…");
+  assert.ok(await summary.evaluate(e=>e===document.activeElement));
+  await p.clock.fastForward(2100);
+  const label=await status.textContent();console.log("SHARED_SECTION_SLOW_LABEL",JSON.stringify({view,width,label}));
+  assert.equal(label,view==="settings"?"Still loading access…":"Still loading experiments…");
+  assert.ok(await summary.evaluate(e=>e===document.activeElement));
+  held.resolve(data);
+  await p.waitForFunction(id=>{const box=document.getElementById(id);return !box.querySelector(".buttons button").disabled&&!box.querySelector(".learn-message").textContent;},id);
+  await p.clock.fastForward(2200);
+  assert.equal(await status.textContent(),"");assert.ok(await summary.evaluate(e=>e===document.activeElement));
+  assert.ok(await refresh.isEnabled());assert.equal(reads.filter(op=>op==="learning").length,before+1);assert.deepEqual(posts,[]);
+});

@@ -64772,3 +64772,139 @@ test("Settings · known recent confirmation deadline while snapshot is held "+wi
  held.resolve(original());await p.waitForFunction(()=>!document.querySelector("#activity")?.hasAttribute("aria-busy"));
  assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["changed","unchanged","newer","parked","retired","renamed"])test("Owner quoted post focus · "+mode+" at "+width,async t=>{
+ const {p,items,link,row,requests,posts,handlers}=await editDesk(t,width,{wheel:true});
+ if(mode==="parked"){
+  items.unshift(...Array.from({length:7},(_,i)=>({id:i+1,member_id:"eng",body:("Earlier reading row "+(i+1)+" ").repeat(12),created_at:now-20+i,kind:"message"})));
+  await p.setViewportSize({width,height:340});
+ }
+ items.splice(items.findIndex(i=>i.id===9),0,{id:8,member_id:"eng",body:"Exact earlier receipt",created_at:now-1,kind:"message"});
+ const original=items.find(i=>i.id===9);
+ original.reply={id:8,member_id:"eng",body:"Exact earlier receipt"};original.kind="message";
+ items.push({id:11,member_id:"owner",body:"Another quoted post",created_at:now+2,kind:"message",reply:{...original.reply}});
+ link.changed();
+ const quote=row.locator("button.quote"),feed=p.locator("#messages"),draft=p.locator("#draft");
+ await quote.waitFor();await p.getByText("Another quoted post",{exact:true}).waitFor();
+ await draft.fill("Keep exact unrelated draft");
+ await quote.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ const before=await quote.evaluate(async el=>({focused:el===document.activeElement,text:el.textContent,full:(await import("/ui.js")).elementPlacement(el)?.full}));
+ assert.ok(before.focused,JSON.stringify(before));
+ await quote.evaluate(el=>window.oldQuote=el);
+ if(mode==="newer"){await draft.focus();await draft.evaluate(el=>el.setSelectionRange(2,7,"backward"));}
+ let parked;
+ if(mode==="parked"){
+  await feed.evaluate(el=>{window.quoteParkWheel=false;el.addEventListener("wheel",e=>{window.quoteParkWheel=e.isTrusted},{once:true,capture:true,passive:true});});
+  const from=await feed.evaluate(el=>el.scrollTop),r=await feed.boundingBox();assert.ok(from>100);
+  await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-100000);
+  await p.waitForFunction(()=>window.quoteParkWheel&&document.querySelector("#messages").scrollTop===0);
+  assert.ok(await quote.evaluate(async el=>el===document.activeElement&&!(await import("/ui.js")).elementPlacement(el)?.visible));
+  parked=await feed.evaluate(el=>el.scrollTop);
+ }
+ if(mode==="unchanged")items.push({id:12,member_id:"eng",body:"Unrelated incoming message",created_at:now+3});
+ else if(mode==="retired"){
+   // org_chat._quotes omits held sources from current authorized projection.
+   const source=items.find(i=>i.id===8);source.held=true;source.body="This message is awaiting source review.";
+   delete original.reply;
+   delete items.find(i=>i.id===11).reply;
+ }
+ else if(mode==="renamed"){
+   const peer=handlers.snapshot().members.find(m=>m.id==="eng");assert.ok(peer);peer.name="Samuel";
+   const previous=await p.textContent("#sync");await p.clock.fastForward(5200);await p.waitForFunction(before=>document.getElementById("sync").textContent!==before,previous);
+ }
+ else amendOwnerPost(items,12,{reply_to:9,supersedes:9,body:"New schedule from other session"});
+ link.changed();
+ if(mode==="unchanged")await p.getByText("Unrelated incoming message",{exact:true}).waitFor();
+ else if(mode==="retired")await quote.waitFor({state:"detached"});
+ else if(mode==="renamed")await quote.getByText("Samuel",{exact:true}).waitFor();
+ else await row.getByText("New schedule from other session",{exact:true}).waitFor();
+ const after=await p.evaluate(()=>({active:document.activeElement.tagName,id:document.activeElement.id,oldConnected:window.oldQuote.isConnected,focused:document.activeElement.matches("#messages [data-message='9'] button.quote"),same:document.activeElement===window.oldQuote}));
+ console.log("OWNER_QUOTED_POST_FOCUS",JSON.stringify({width,mode,before,after,parked,position:await feed.evaluate(el=>el.scrollTop)}));
+ assert.equal(await draft.inputValue(),"Keep exact unrelated draft");
+ if(mode==="newer")assert.deepEqual(await draft.evaluate(el=>[el===document.activeElement,el.selectionStart,el.selectionEnd,el.selectionDirection]),[true,2,7,"backward"]);
+ else if(mode==="retired"){
+   assert.ok(!after.oldConnected&&after.id==="messages",JSON.stringify(after));
+   assert.equal(await p.locator("#messages button.quote").count(),0);
+ }else if(mode==="renamed"){
+   assert.ok(!after.oldConnected&&after.id==="messages",JSON.stringify(after));
+   assert.match(await quote.textContent(),/SamuelExact earlier receipt/);
+ }else{
+   assert.equal(await quote.textContent(),before.text);
+   assert.ok(after.focused,JSON.stringify(after));
+   assert.equal(after.same,mode==="unchanged");
+   if(mode==="parked")assert.equal(await feed.evaluate(el=>el.scrollTop),parked);
+   await p.keyboard.press("Enter");await p.waitForSelector("#messages [data-message='8'].target-message:focus");
+ }
+ assert.equal(requests("message").length,0);assert.deepEqual(posts,[]);
+});
+
+
+for(const width of [320,1180])for(const mode of ["text","attachment"])for(const action of ["keyboard","other focus"])test("Parked draft dismissal owns neutral reader · "+mode+" · "+action+" at "+width,async t=>{
+ const f=mode==="attachment"?await previewDM(t,width):await chatDesk(t,width),{p,handlers,posts}=f;
+ if(mode==="text"){await f.start();await p.click(f.aster);}
+ else{handlers.upload=()=>({ok:true});await pasteMedia(p);await p.waitForSelector("#attachments .thumb img[src]");}
+ const gate=Promise.withResolvers(),started=Promise.withResolvers();
+ t.after(()=>gate.resolve({status:400,error:"Synthetic refused."}));
+ handlers.message=body=>{started.resolve(body);return gate.promise;};
+ await p.fill("#draft","Earlier note.");await p.press("#draft","Enter");await started.promise;
+ await p.keyboard.type("Keep this newer draft.");gate.resolve({status:400,error:"Synthetic refused."});
+ const row=p.locator("#messages .unsent"),dismiss=row.getByRole("button",{name:/Dismiss unsent copy/});
+ await dismiss.waitFor();await p.waitForSelector("#post:enabled");
+ const writes=posts.length,receipt=await p.textContent("#receipt");
+ if(action==="keyboard"){
+   await dismiss.focus();await dismiss.scrollIntoViewIfNeeded();
+   assert.ok(await dismiss.evaluate(el=>{const r=el.getBoundingClientRect();return document.activeElement===el&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+   await p.keyboard.press("Enter");
+ }else{
+   // An activation without ownership (e.g. a non-focusing pointer) must not
+   // take focus or a selection from the newer draft. This is a DOM control.
+   await p.locator("#draft").focus();await p.locator("#draft").evaluate(el=>el.setSelectionRange(5,9));
+   await dismiss.evaluate(el=>el.click());
+ }
+ await row.waitFor({state:"detached"});
+ const after=await p.evaluate(()=>{const draft=document.getElementById("draft");return {active:document.activeElement.id||document.activeElement.tagName,raw:draft.value,selection:[draft.selectionStart,draft.selectionEnd]};});
+ assert.equal(after.raw,"Keep this newer draft.");assert.equal(await p.textContent("#receipt"),receipt);assert.equal(posts.length,writes);
+ if(action==="keyboard"){
+   assert.equal(after.active,"messages",JSON.stringify(after));
+   await p.keyboard.press("Tab");
+   assert.ok(await p.evaluate(()=>document.getElementById("detail").contains(document.activeElement)&&document.activeElement.id!=="post"));
+ }else{assert.equal(after.active,"draft");assert.deepEqual(after.selection,[5,9]);}
+ assert.equal(posts.length,writes);
+});
+
+for(const width of [320,1180])test("Parked draft dismissal preserves deliberate reader scroll at "+width,async t=>{
+ const {p,start,aster,handlers,posts}=await chatDesk(t,width,{wheel:true});
+ const messages=handlers.messages;
+ handlers.messages=(...args)=>({...messages(...args),items:Array.from({length:30},(_,i)=>({id:i+1,member_id:"coordinator",body:"Earlier fictional message "+(i+1)+" "+("Read the previous note. ".repeat(3)),created_at:now-50+i}))});
+ await p.setViewportSize({width,height:460});
+ const gate=Promise.withResolvers(),started=Promise.withResolvers();
+ t.after(()=>gate.resolve({status:400,error:"Synthetic refused."}));
+ handlers.message=body=>{started.resolve(body);return gate.promise;};
+ await start();await p.click(aster);await p.fill("#draft","Earlier note.");await p.press("#draft","Enter");await started.promise;
+ await p.keyboard.type("Keep newer draft.");gate.resolve({status:400,error:"Synthetic refused."});
+ const row=p.locator("#messages .unsent"),dismiss=row.getByRole("button",{name:/Dismiss unsent copy/}),log=p.locator("#messages");
+ await dismiss.waitFor();await dismiss.focus();await dismiss.scrollIntoViewIfNeeded();
+ const initial=await log.evaluate(el=>el.scrollTop),bounds=await log.boundingBox();
+ assert.ok(initial>300);
+ // Sample the deliberate position only after its native wheel motion ends.
+ await log.evaluate(el=>{
+  window.dismissWheel=false;window.dismissEnd=false;
+  el.addEventListener("wheel",e=>{window.dismissWheel=e.isTrusted;window.dismissEnd=false;},{capture:true,passive:true});
+  el.addEventListener("scrollend",e=>{if(window.dismissWheel&&e.isTrusted)window.dismissEnd=true;},{passive:true});
+ });
+ await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await p.mouse.wheel(0,-250);
+ await p.waitForFunction(initial=>document.getElementById("messages").scrollTop<initial-100,initial);
+ await p.waitForFunction(()=>window.dismissWheel&&window.dismissEnd);
+ await p.waitForFunction(async()=>{
+  const el=document.getElementById("messages"),top=el.scrollTop;
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  return el.scrollTop===top;
+ });
+ const parked=await log.evaluate(el=>el.scrollTop);
+ assert.ok(await dismiss.evaluate(el=>{const r=el.getBoundingClientRect(),log=el.closest("#messages").getBoundingClientRect();return el===document.activeElement&&r.top>=log.bottom;}),JSON.stringify({initial,parked}));
+ const writes=posts.length;
+ await p.keyboard.press("Enter");await row.waitFor({state:"detached"});
+ const after=await log.evaluate(el=>({focus:el===document.activeElement,scroll:el.scrollTop,limit:el.scrollHeight-el.clientHeight}));
+ assert.ok(after.focus&&Math.abs(after.scroll-Math.min(parked,after.limit))<=2,JSON.stringify({parked,after}));
+ assert.equal(await p.inputValue("#draft"),"Keep newer draft.");assert.equal(posts.length,writes);
+});

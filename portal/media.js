@@ -402,10 +402,11 @@ export function validMedia(file){
 export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,removed,retirePhoto}={}){
   const urls=new Set(),pending=new Set();
   let generation=0;
-  const close=()=>{$("photo-view").close();$("photo-full").removeAttribute("src");};
+  const clearPhoto=()=>{$("photo-full").removeAttribute("src");$("photo-view").ariaLabel="Attached image";};
+  const close=()=>{$("photo-view").close();clearPhoto();};
   if(!readOnly){
     $("photo-close").onclick=close;
-    $("photo-view").onclose=()=>{if(!$("photo-view").open)$("photo-full").removeAttribute("src");};
+    $("photo-view").onclose=()=>{if(!$("photo-view").open)clearPhoto();};
   }
   const observer=new IntersectionObserver(changes=>{
     for(const {target,isIntersecting} of changes)if(isIntersecting){
@@ -628,6 +629,8 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
           // chose a different focus while it was loading.
           settleScroll();
           if(owned&&document.activeElement===prior&&!document.hidden){
+            const name=readOnly?recordingName:attachment;
+            $("photo-view").ariaLabel="Attached image"+(name?" · "+name:"");
             $("photo-full").src=url;
             $("photo-view").showModal();
           }

@@ -6141,7 +6141,7 @@ async function liveCall(t,width=390,pending=false,independent=false,configuratio
   Object.assign(fixture.config,callConfig);
   if(independent){
     handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",private_transcript:configuration.privateTranscript===true,items:[{id:7,member_id:"owner",created_at:now,
-      subject:"Voice follow-up",body:"Send me a summary of the last test."}]});
+      kind:"message",body:"Send me a summary of the last test."}]});
   }else{
     const prior=handlers.messages;
     handlers.messages=async (...args)=>({...await prior(...args),voice:true,voice_transport:"worker_relay",private_transcript:true});
@@ -6763,7 +6763,7 @@ for(const width of [320,1180])test("Independent voice · a live call survives a 
   await p.click("#profile-toggle");
   assert.match(await p.innerText("#member-voice-note"),/Studio does not save call transcripts/);
   assert.match(await p.innerText("#sector"),/Studio voice/);
-  assert.match(await p.innerText("#messages"),/Voice follow-up/);
+  assert.equal(await p.locator("#messages [data-message=\"7\"]").getByText("Send me a summary of the last test.",{exact:true}).count(),1);
   assert.ok(await p.locator("#sector").evaluate(el=>el.scrollWidth<=el.clientWidth));
   for(const id of ["#attach","#member-calendar","#member-meet","#member-preferences","#direct-mode"])
     assert.ok(await p.isHidden(id),id);
@@ -7778,10 +7778,11 @@ test("Private updates open only the attached work revision on "+kind+" at "+widt
   const delayed=p.waitForResponse(reply=>reply.url().includes("item=update:15"));
   await link.click();
   await p.waitForSelector("#messages details small:has-text('Loading')");
-  item.held=true;delete item.work;item.body="This message is awaiting source review.";
+  delete item.work;item.work_unavailable=true;
   await p.clock.fastForward(3600);await link.waitFor({state:"detached"});
   release();await delayed;
   await p.clock.fastForward(3600);
+  assert.equal(await p.locator("#messages").getByText("Attachment no longer available.").count(),2);
   assert.equal(await p.locator("#messages").getByText("Use 0.0025 SYS.",{exact:false}).count(),0);
   assert.equal(await p.inputValue("#draft"),"Keep this draft");
   assert.deepEqual(posts,[]);
@@ -18251,6 +18252,44 @@ test("Shared Links · Tab reaches the whole page button after Retry in a short w
   await p.keyboard.press("Enter");await earlier.waitFor();
   assert.ok(await earlier.evaluate(el=>document.activeElement===el));await kept();assert.deepEqual(posts,[]);
 });
+for(const width of [320,1180])for(const result of ["recovered","failed"])test("Shared Links · held passive recovery replaces the previous failure with progress "+width+" "+result,async t=>{
+  const {p,tab,state,page,current,posts,reads,kept}=await passiveLinkIndex(t,width,"failure");
+  const retry=p.locator(".shelf-retry"),status=p.locator(".shelf-status"),panel=p.locator(".shelf-panel");
+  await retry.waitFor();assert.match(await status.innerText(),/Couldn’t load links/);
+  const initial=reads.filter(op=>op==="thread_files").length;
+  const focused=result==="recovered"?retry:tab;
+  await focused.focus();assert.ok(await focused.evaluate(el=>el===document.activeElement));
+  const held=state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
+  t.after(()=>held.response.resolve(page("dm:eng",current())));
+  await p.clock.fastForward(16000);await held.started.promise;
+  assert.equal(await panel.getAttribute("aria-busy"),"true");assert.ok(await retry.isHidden());
+  assert.equal(await status.innerText(),"Checking links…");
+  await p.clock.runFor(2000);assert.equal(await status.innerText(),"Still checking links…");
+  if(result==="recovered")assert.ok(await panel.evaluate(el=>el===document.activeElement));
+  else assert.ok(await tab.evaluate(el=>el===document.activeElement));
+  state.held=null;state.mode=result==="recovered"?"ready":"failure";
+  held.response.resolve(result==="recovered"?page("dm:eng",current()):{status:503,error:"Unavailable."});
+  await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  if(result==="recovered"){
+    await p.locator(".shelf-link").waitFor();assert.equal(await status.innerText(),"");assert.ok(await retry.isHidden());
+    assert.ok(await tab.evaluate(el=>el===document.activeElement));
+    // The next healthy passive poll remains silent and keeps exact rows.
+    const row=await p.locator(".shelf-link").elementHandle();
+    const refresh=state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
+    t.after(()=>refresh.response.resolve(page("dm:eng",current())));
+    await p.clock.fastForward(16000);await refresh.started.promise;
+    assert.equal(await status.innerText(),"");assert.ok(await row.evaluate(el=>el.isConnected));
+    state.held=null;refresh.response.resolve(page("dm:eng",current()));
+    await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+    assert.ok(await row.evaluate(el=>el.isConnected));
+  }else{
+    assert.match(await status.innerText(),/Couldn’t load links/);assert.ok(await retry.isVisible());
+    assert.ok(await tab.evaluate(el=>el===document.activeElement));
+  }
+  assert.equal(reads.filter(op=>op==="thread_files").length,initial+(result==="recovered"?2:1));
+  assert.equal(await tab.getAttribute("aria-selected"),"true");assert.deepEqual(posts,[]);await kept();
+});
+
 for(const width of [320,1180])test("Shared Links · failed read Retry remains keyboard accessible at "+width,async t=>{
   const {p,tab,state,page,current,posts,kept}=await passiveLinkIndex(t,width,"failure");
   const retry=p.locator(".shelf-retry");await retry.waitFor();assert.match(await p.innerText(".shelf-status"),/Couldn’t load links/);
@@ -62050,6 +62089,57 @@ for(const width of [320,390])test("Learning owner missing count readable at enla
  assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Learning service receipt · distinguish pending local observation from delivery state "+width,async t=>{
+  const {p,data,handlers,inspect,posts,reads}=await learningPage(t,width,"settings",board=>{
+    const common={actor:"eng",connection:"documents",operation:"read",grant_id:7,action:"service_read",
+      created:now-300,updated:now-150,max_micros:120,spent_micros:null};
+    board.service_reviews=[
+      {...common,id:20,state:"unknown",checked:null,observation:null,evidence:null,binding:"f0".repeat(32)},
+      {...common,id:30,state:"unknown",checked:now-10,observation:"recorded",evidence:"a1".repeat(32)},
+      {...common,id:31,state:"failed",updated:now-5,checked:now-20,observation:"declined",evidence:"b2".repeat(32),spent_micros:100}];
+  });
+  const list=p.locator("#permissions details[data-service-requests]"),summary=list.locator(":scope > summary");
+  const card=id=>list.locator('[data-service-request-id="'+id+'"]');
+  const title=id=>card(id).locator(":scope > summary");
+  assert.match(await summary.innerText(),/1 awaiting local observation · 2 recorded locally/);
+  await inspect("Unconfirmed service requests");
+  assert.match(await title(20).innerText(),/unconfirmed · Needs local observation/);
+  assert.match(await title(30).innerText(),/unconfirmed · Local observation recorded/);
+  assert.match(await title(31).innerText(),/failed · Local observation recorded/);
+  assert.ok(await card(20).evaluate(e=>!e.open)&&await card(30).evaluate(e=>!e.open));
+  await inspect("Request #20 ·");
+  await card(20).getByText("Record a local observation").click();
+  await card(20).locator("select").selectOption("recorded");
+  await card(20).locator("input[type=file]").setInputFiles({name:"provider-record.txt",mimeType:"text/plain",buffer:Buffer.from("Fictional exact observation")});
+  await card(20).getByText(/SHA-256 · [0-9a-f]{64}/).waitFor();
+  await card(20).locator("input[type=checkbox]").check();
+  handlers.learning_action=b=>{
+    const old=data.service_reviews[0];const {binding,...row}=old;
+    assert.equal(b.binding,binding);
+    data.service_reviews=[{...row,checked:now,observation:b.observation,evidence:b.evidence},...data.service_reviews.slice(1)];
+    return {...data,request_id:b.request_id,result:{id:b.id,status:"reviewed",observation:b.observation,evidence:b.evidence}};
+  };
+  p.once("dialog",d=>d.accept());await card(20).locator("form button").click();
+  await p.getByText(/Local observation saved for request #20/).waitFor();
+  assert.match(await summary.innerText(),/0 awaiting local observation · 3 recorded locally/);
+  if(!await list.evaluate(e=>e.open))await summary.click();
+  assert.match(await title(20).innerText(),/unconfirmed · Local observation recorded/);
+  assert.equal(await card(20).locator("form").count(),0);
+  assert.equal(posts.filter(row=>row.op==="learning_action").length,1);
+  // A success after the lease expired settles cost but withholds delivery.
+  data.now=now+2;
+  data.service_reviews[0]={...data.service_reviews[0],state:"withheld",spent_micros:110,updated:now+2};
+  const count=reads.filter(op=>op==="learning").length;
+  await p.locator("#permissions").getByRole("button",{name:"Refresh",exact:true}).click();
+  await p.waitForFunction(()=>!document.querySelector("#permissions .buttons button").disabled);
+  if(!await list.evaluate(e=>e.open))await summary.click();
+  assert.match(await title(20).innerText(),/withheld · Local observation recorded/);
+  assert.match(await summary.innerText(),/0 awaiting local observation · 3 recorded locally/);
+  assert.equal(reads.filter(op=>op==="learning").length,count+1);
+  assert.equal(posts.filter(row=>row.op==="learning_action").length,1);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+});
+
 // Reviewed service receipts have no binding (no observation editor).
 // A native selection of exact current evidence survives unrelated reads
 // only while that full current receipt still matches; other controls redraw.
@@ -64472,18 +64562,16 @@ test(`Chats rail · committed IME event order ${width} ${order}`,async t=>{
  await p.clock.fastForward(160);assert.equal(queries.length,prior+1);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
 });
 
-// A held correction or its held predecessor removes the link under current
-// source ACL. Only its actual focused control owns the neutral return.
+// Losing either end retires the correction link. A surviving original
+// stays amended even when the replacement is no longer visible.
 for(const width of [320,1180])for(const direction of ["forward","backward"])for(const mode of ["retire","parked","newer focus","unchanged"])test("Correction navigation focus ownership · "+direction+" "+mode+" at "+width,async t=>{
  const {p,handlers,open,posts}=await portal(t,{width,wheel:mode==="parked"});
- let held=false,extra=false;
+ let retired=false,extra=false;
  const rows=()=>[
-   {id:8,member_id:"eng",body:held&&direction==="backward"?"This message is awaiting source review.":"First fictional evidence",created_at:now-100,
-    ...(held?(direction==="backward"?{held:true}:{superseded:true}):{superseded_by:9})},
-   {id:9,member_id:"eng",body:held&&direction==="forward"?"This message is awaiting source review.":"Corrected fictional evidence",created_at:now-99,
-    ...(held?(direction==="forward"?{held:true}:{}):{supersedes:8})},
+   {id:8,member_id:"eng",body:"First fictional evidence",created_at:now-100,...(retired?{superseded:true}:{superseded_by:9})},
+   {id:9,member_id:"eng",body:"Corrected fictional evidence",created_at:now-99,...(retired?{}:{supersedes:8})},
    ...Array.from({length:30},(_,i)=>({id:10+i,member_id:"eng",body:"Unrelated earlier post "+i+" "+"Read this fictional evidence. ".repeat(4),created_at:now-90+i})),
-   ...(extra?[{id:40,member_id:"eng",body:"An unrelated new post",created_at:now}]:[])];
+   ...(extra?[{id:40,member_id:"eng",body:"An unrelated new post",created_at:now}]:[])].filter(row=>!retired||row.id!==(direction==="forward"?9:8));
  handlers.messages=member=>({member,items:rows()});
  await p.setViewportSize({width,height:420});await open();await p.click("#branches button");
  const scope=p.locator("#messages"),row=p.locator('#messages [data-message="'+(direction==="forward"?8:9)+'"]'),correction=row.locator('.correction-reference'),draft=p.locator('#draft');
@@ -64515,9 +64603,9 @@ for(const width of [320,1180])for(const direction of ["forward","backward"])for(
    assert.ok(await correction.evaluate(async el=>el===document.activeElement&&!(await import("/ui.js")).elementPlacement(el).visible));
    parked=await marker();assert.ok(parked&&Number(parked.id)>10&&parked.scroll>500,JSON.stringify(parked));
  }else if(mode==="newer focus")await draft.focus();
- held=mode!=="unchanged";extra=true;await p.clock.fastForward(5200);
+ retired=mode!=="unchanged";extra=true;await p.clock.fastForward(5200);
  await p.getByText("An unrelated new post",{exact:true}).waitFor();
- if(held){
+ if(retired){
    assert.equal(await correction.count(),0);assert.ok(!await prior.evaluate(el=>el.isConnected));
    if(direction==="forward")assert.match(await row.innerText(),/Amended/);
    else assert.doesNotMatch(await row.innerText(),/Correction/);
@@ -65054,8 +65142,9 @@ for(const width of [320,1180])for(const mode of ["changed","unchanged","newer","
  }
  if(mode==="unchanged")items.push({id:12,member_id:"eng",body:"Unrelated incoming message",created_at:now+3});
  else if(mode==="retired"){
-   // org_chat._quotes omits held sources from current authorized projection.
-   const source=items.find(i=>i.id===8);source.held=true;source.body="This message is awaiting source review.";
+   // The refreshed conversation no longer includes the quoted source.
+   const source=items.findIndex(i=>i.id===8);assert.ok(source>=0);
+   items.splice(source,1);
    delete original.reply;
    delete items.find(i=>i.id===11).reply;
  }
@@ -66808,6 +66897,41 @@ test("Standing permission · visibility check preserves existing workspace lock 
  assert.ok(await original.evaluate(el=>el.isConnected));assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const shared of [false,true])test("Photo viewer · exact opened attachment identity "+width+" "+(shared?"Shared":"chat"),async t=>{
+ const {p,page,handlers,data,photo,posts}=await privatePhotoFixture(t,width,640);
+ const item=page.items.find(m=>m.id===81);
+ const ids=["00000000-0000-4000-8000-000000000061","00000000-0000-4000-8000-000000000062"];
+ item.media=ids.map(id=>({id,mime:"image/png",size:Buffer.from(data.original,"base64").length}));
+ handlers.media=body=>{
+   assert.equal(body.event_id,81);
+   return {data:body.part===-1?data.preview:data.original};
+ };
+ handlers.thread_files=thread=>({thread,category:"media",items:[item],before:0});
+ if(shared)await p.locator("#open-shared").press("Enter");
+ else await p.clock.fastForward(4100);
+ const controls=p.locator(shared?"#side-shared .preview":"#messages .preview");
+ await controls.nth(1).waitFor();assert.equal(await controls.count(),2);
+ const observed=[];
+ for(let i=0;i<2;i++){
+   const launch=controls.nth(i);
+   await launch.focus();await p.keyboard.press("Enter");
+   await photo.waitFor();await p.waitForFunction(()=>document.querySelector("#photo-full").naturalWidth===8);
+   const source=shared?"attachment-81-"+(i+1)+".png":"attachment "+(i+1)+" from message #81";
+   const ax=(await photo.ariaSnapshot()).split("\n")[0],name=await photo.getAttribute("aria-label");
+   observed.push({source,ax,name,active:await p.locator("#photo-close").evaluate(e=>e===document.activeElement)});
+   assert.equal(await p.locator("#photo-full").getAttribute("alt"),"Attached image");
+   if(i===0)await p.keyboard.press("Escape");else await p.locator("#photo-close").press("Enter");
+   await photo.waitFor({state:"hidden"});
+   assert.ok(await launch.evaluate(e=>e===document.activeElement));
+   await p.waitForFunction(()=>!document.querySelector("#photo-full").hasAttribute("src"));
+ }
+ console.log("EXACT_OPENED_PHOTO",JSON.stringify({width,shared,observed}));
+ assert.deepEqual(posts.filter(r=>r.op==="media"&&r.body.part===0).map(r=>[r.body.event_id,r.body.id]),ids.map(id=>[81,id]));
+ assert.ok(posts.every(r=>r.op==="media"));
+ assert.ok(observed.every(r=>r.active&&r.name==="Attached image · "+r.source&&r.ax.includes(r.name)),JSON.stringify(observed));
+ assert.equal(await photo.getAttribute("aria-label"),"Attached image");
+});
+
 // The conversation index projects at most 140 preview characters. Group
 // names may contain up to 72, including identical names from two creators.
 const savedPreview="We have the draft for this week’s post. Please check the links and the setup steps before we share the guide with the rest of the community.";
@@ -67331,4 +67455,34 @@ for(const width of [320,1180])for(const [mode,ids,chosen,attachment] of [
  else assert.ok(await p.locator("#quote").isHidden());
  assert.ok(await draft.evaluate(e=>e===document.activeElement));
  assert.equal(sends().length,2);assert.ok(posts.every(x=>x.op==="group-message"));
+});
+
+for(const width of [320,1180])test("Edit history · exact opened chain identity at "+width,async t=>{
+ const {p,items,link,requests,posts}=await editDesk(t,width);
+ const originalBody="Identical fictional previous location.",currentBody="Identical fictional current location.";
+ items.unshift({id:8,member_id:"owner",body:originalBody,created_at:now});
+ items.find(x=>x.id===9).body=originalBody;
+ amendOwnerPost(items,11,{reply_to:8,supersedes:8,body:currentBody});
+ amendOwnerPost(items,12,{reply_to:9,supersedes:9,body:currentBody});
+ for(const item of items.filter(i=>i.id===11||i.id===12)){item.created_at=now+12;item.edit.created_at=now+12;}
+ link.changed();const controls=p.locator("#messages .edit-history");await controls.nth(1).waitFor();
+ await p.fill("#draft","Keep this fictional separate draft.");
+ const dialog=p.locator("#message-history"),heading=dialog.locator("#versions-title"),observed=[];
+ for(const original of [8,9]){
+   const exact=p.getByRole("button",{name:"Edited · View edit history · Message #"+original,exact:true});
+   await exact.focus();const count=requests("messages").length;await p.keyboard.press("Enter");
+   await p.waitForSelector("#edit-versions article:nth-child(2)");
+   const reader=await p.locator("#edit-versions").innerText(),ax=(await dialog.ariaSnapshot()).split("\n")[0];
+   observed.push({original,reader,ax,title:await heading.innerText()});
+   assert.deepEqual(await p.locator("#edit-versions p").allInnerTexts(),[currentBody,originalBody]);
+   assert.ok(requests("messages").slice(count).some(r=>Number(r.before)===original+1&&r.member==="eng"));
+   if(original===8)await p.keyboard.press("Escape");else await dialog.getByRole("button",{name:"Close edit history",exact:true}).press("Enter");
+   await dialog.waitFor({state:"hidden"});assert.ok(await exact.evaluate(e=>e===document.activeElement));
+ }
+ console.log("EXACT_OPENED_EDIT_HISTORY",JSON.stringify({width,observed}));
+ assert.equal(observed[0].reader,observed[1].reader);
+ assert.ok(observed.every(r=>r.title==="Edit history · Message #"+r.original&&r.ax.includes(r.title)),JSON.stringify(observed));
+ assert.equal(await heading.textContent(),"Edit history");
+ assert.equal(await p.inputValue("#draft"),"Keep this fictional separate draft.");
+ assert.deepEqual(requests("message"),[]);assert.deepEqual(posts,[]);
 });

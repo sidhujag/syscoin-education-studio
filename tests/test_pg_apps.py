@@ -68,8 +68,9 @@ class Apps(TestCase):
         # Transactional email identity does not offer central mail access.
         self.assertFalse(any(a["id"]=="studio.mail" for a in self.owner(action="catalog")["items"]))
         with f.workspace.org_database(write=True) as db:
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
-                VALUES('coordinator','email','invitation','identity','address@example.invalid',1)""")
+            meet_fixtures.verified_guest(db,f.service,"coordinator","address@example.invalid")
+            self.assertFalse(db.table_exists("org_accounts"))
+            self.assertFalse(db.table_exists("org_invited"))
         self.assertFalse(any(a["id"]=="studio.mail" for a in self.owner(action="catalog")["items"]))
         self.assertFalse(any(a["kind"]=="app" and a["id"]=="studio.mail" for a in self.owner(action="discover",query="Mail history")["items"]))
         f.open_service()

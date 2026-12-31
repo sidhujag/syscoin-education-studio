@@ -26,8 +26,8 @@ class ScreenLookup(IsolatedAsyncioTestCase):
         invite=self.invite=cloud_calendar.Invitation(actor,"demo","https://meet.google.com/abc-defg-hij",
                                                      now-10,now+180,"member@example.invalid")
         with store.database(self.path,write=True) as db:
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
-                       VALUES(%s,'email','agentmail','member',%s,%s)""",(invite.actor,invite.address,now))
+            from tests.meet_fixtures import verified_invitation
+            invite = self.invite = verified_invitation(db,self.team.service,invite)
         self.service=self.team.service
         self.revision=1
         # Exact signed route replacement invalidates a pinned call.

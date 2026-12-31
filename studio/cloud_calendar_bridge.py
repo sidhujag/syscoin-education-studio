@@ -4,7 +4,7 @@ import re
 import time
 
 from . import cloud_calendar, cloud_captions, cloud_invitation_reader as display, cloud_meet_host
-from . import org_attendance, org_invited, org_store as store
+from . import org_attendance, org_store as store
 
 
 def _host(service):
@@ -46,44 +46,36 @@ def handle(service, action, oidc):
             return {"binding": reader.binding}
         path = service.swarm.db_path
         calendar = cloud_calendar.Calendar(reader.owner, path, reader=reader, config=service.config, session=session)
-        checked, replies = int(time.time()), []
+        checked = int(time.time())
         # The authenticated API and the connector share the receipt. Neither
         # side accepts a request to extend a visit on the other's word alone.
         with store.database(path) as db:
             active = org_attendance.following(db, checked)
-        events = calendar.poll(checked, replies=replies, following=active)
+        events = calendar.poll(checked, following=active)
 
-    # The worker reopens the local contacts. No mailbox or other guests cross
-    # the bridge. Keep just the current eligible admission and reply proofs.
-    visits, targets = {}, []
-    if events or replies:
+    # The worker reopens the guest proofs. Only current eligible visits cross the bridge.
+    visits = {}
+    if events:
         with store.database(path) as db:
             for actor, i in cloud_calendar.approved(db, service, events, exporting=True).items():
                 visits[actor] = dict(room=i.room, link=i.link, start=i.start, end=i.end,
                                      organizer=cloud_captions._label(i.organizer), binding=i.binding)
                 if i.scheduled:
                     visits[actor]["scheduled"] = i.scheduled
-            boxes = org_invited.mailboxes(db) if replies else {}
-            for row in replies:
-                actor = row["actor"]
-                if actor in boxes and boxes[actor][0] == row["address"]:
-                    targets.append(dict(actor=actor, mailbox=boxes[actor][1], origin=row["origin"],
-                                        title=row["title"], at=row["at"], ends=row["ends"], binding=row["binding"]))
     current()
     if _host(service) != binding or not checked <= int(time.time()) < checked + org_attendance.FRESH:
         raise PermissionError()
-    return dict(binding=binding, calendar=reader.binding, checked=checked, visits=visits, replies=targets)
+    return dict(binding=binding, calendar=reader.binding, checked=checked, visits=visits)
 
 
 class _Calendar:
-    """Preserve the watcher's generation, complete-read and reply handling."""
+    """Preserve the watcher's generation, complete-read handling."""
     session = None
 
     def __init__(self, reader, binding, valid):
         self.reader, self.binding, self.valid = reader, binding, valid
 
-    def poll(self, now, *, replies, following=None):
-        replies.clear()
+    def poll(self, now, *, following=None):
         self.valid()
         page = self.reader.request("meet")
         # Allow five seconds of clock skew. The read must belong to this
@@ -93,12 +85,14 @@ class _Calendar:
                 or type(checked) is not int or not now - 5 <= checked <= returned + 5
                 or returned - min(checked, now) >= org_attendance.FRESH):
             raise PermissionError()
-        if not page["visits"] and not page["replies"]:
+        if not isinstance(page["visits"],dict):
+            raise ValueError("Check Calendar response.")
+        if not page["visits"]:
             self.valid()
             return {}
-        visits, targets = {}, []
+        visits = {}
         with store.database(self.reader.workspace) as db:
-            contacts = cloud_calendar.contacts(db, config=self.reader.config) if page["visits"] else {}
+            contacts = cloud_calendar.contacts(db, config=self.reader.config)
             for actor, row in page["visits"].items():
                 if actor in contacts:
                     i = cloud_calendar.Invitation(actor, row["room"], row["link"], row["start"], row["end"],
@@ -113,16 +107,7 @@ class _Calendar:
                         i = replace(i, scheduled=permit["scheduled"],
                             end=min(i.end, permit["ceiling"], now + org_attendance.FRESH))
                     visits[actor] = i
-            if page["replies"]:
-                boxes = org_invited.mailboxes(db)
-                for row in page["replies"]:
-                    actor = row["actor"]
-                    if actor in boxes and boxes[actor][1] == row["mailbox"]:
-                        targets.append(dict(actor=actor, sender=self.reader.owner, address=boxes[actor][0],
-                                            origin=row["origin"], title=row["title"],
-                                            at=row["at"], ends=row["ends"], binding=row["binding"]))
         self.valid()
-        replies.extend(targets)
         return visits
 
 

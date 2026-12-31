@@ -106,7 +106,7 @@ def install(db, now=None):
     from . import org_groups, org_coord_events, org_agent_chat, org_arrival_mail, org_arrival_media
     from . import org_chat_cleanup, org_chat_sources, org_arrival_context, org_people_chat, org_replies
     from . import org_presence, org_email_invites, org_team_plan, org_appearance, org_appearance_render, org_recruitment
-    from . import org_portraits, cloud_presence, org_fleet, cloud_servers, org_meet_chat, org_community, org_channel_media, org_invited, org_attendance, org_voice_access, cloud_ice, org_role_briefs, org_personal, cloud_meet, call_media
+    from . import org_portraits, cloud_presence, org_fleet, cloud_servers, org_meet_chat, org_community, org_channel_media, org_attendance, org_voice_access, cloud_ice, org_role_briefs, org_personal, cloud_meet, call_media
     install_core(db)
     # Install the workspace schema in the same transaction as its domain tables.
     for schema in (knowledge.SCHEMA, org_readers.SCHEMA, org_projects.SCHEMA,
@@ -129,7 +129,6 @@ def install(db, now=None):
     org_recruitment.install(db)
     org_email_invites.install(db)
     org_team_plan.install(db)
-    org_invited.install(db)
     org_expenses.install(db)
     org_learning.install(db)
     org_community.install(db)

@@ -80,10 +80,10 @@ class Outbound(TestCase):
         # the actor's provider parser and send must not create central mail.
         with store.database(workspace) as db:
             for table in ("org_mail_contacts", "org_mail_outbox", "org_mail_pool",
-                          "org_mail_requests", "org_notifications"):
+                          "org_mail_requests", "org_notifications", "org_accounts", "org_invited"):
                 self.assertFalse(db.table_exists(table))
             return {table: sorted(map(tuple, db.execute("SELECT * FROM " + table)), key=repr)
-                    for table in ("org_events", "org_notes", "org_accounts")}
+                    for table in ("org_events", "org_notes")}
 
     def test_agent_inquiry_reopens_privately_and_replies_only_to_original_author(self):
         workspace = self.enterContext(native_workspace("demo", now=NOW-10))

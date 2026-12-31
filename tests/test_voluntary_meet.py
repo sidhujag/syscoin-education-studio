@@ -18,9 +18,8 @@ class VoluntaryMeet(TestCase):
         self.app, = self.client.catalog()["items"]
         self.invite = event(self.actor, f.now)
         with self.db(True) as db:
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
-                       VALUES(%s,'email','agentmail',%s,%s,%s)""",
-                       (self.actor,self.actor,self.invite.address,f.now))
+            from tests.meet_fixtures import verified_invitation
+            self.invite = verified_invitation(db,f.service,self.invite)
 
     def db(self, write=False):
         return store.database(self.f.path,write=write)

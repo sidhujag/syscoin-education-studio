@@ -4,7 +4,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from studio import agent_arrival, agent_email_invite, cloud_calendar as calendar
-from studio import cloud_invitation_reader as reader, org_email_invites, org_formation, org_invited, org_store as store
+from studio import cloud_invitation_reader as reader, org_email_invites, org_formation, org_store as store
 from studio.agent import Agent
 from tests import test_cloud_email_invites as mail, test_independent_founder as founder
 from tests import test_invitation_reader as fixture, test_invite_orientation as letters
@@ -60,10 +60,7 @@ class CalendarGuests(TestCase):
 
     def poll(self, *events):
         self.session.get.return_value = fixture.page(items=list(events))
-        replies = []
-        visits = self.calendar.poll(self.team.now, replies=replies)
-        self.assertEqual(replies, [])
-        return visits
+        return self.calendar.poll(self.team.now)
 
     def verify(self, invitation):
         with self.team.db() as db:
@@ -94,9 +91,8 @@ class CalendarGuests(TestCase):
         self.assertNotIn(mail.ADDRESS, invite.address)
         with t.db() as db:
             self.assertFalse(calendar.contacts(db))
-            self.assertFalse(org_invited.mailboxes(db))
-            self.assertFalse(org_invited.offers(db, OWNER, t.now))
-            self.assertFalse(db.execute("SELECT * FROM org_accounts").fetchall())
+            self.assertFalse(db.table_exists("org_accounts"))
+            self.assertFalse(db.table_exists("org_invited"))
             self.assertFalse(db.table_exists("org_turns"))
             self.assertNotIn("enabled",store.settings(db).keys())
             shared=stored_text(db).encode()
@@ -179,8 +175,8 @@ class CalendarGuests(TestCase):
         self.assertFalse(self.poll(base, dict(base, id="same-time")))
         _, actor = self.applicant()
         with self.team.db(True) as db:
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
-                VALUES(%s,'email','agentmail','test',%s,%s)""", (actor, mail.ADDRESS.upper(), fixture.NOW))
+            from tests.meet_fixtures import verified_guest
+            verified_guest(db,self.team.service,actor,mail.ADDRESS.upper(),expect=False)
         self.assertFalse(self.poll(event(mail.ADDRESS, GUEST)))
         self.assertRaises(store.Conflict, self.verify, invite)
 
@@ -201,38 +197,21 @@ class CalendarGuests(TestCase):
                 self.assertEqual(len(self.poll(*rows)), count)
                 self.assertNotIn(mail.ADDRESS, json.dumps(display))
 
-    def test_mixed_roster_keeps_only_original_mailbox_reply_authority(self):
+    def test_two_proved_guests_share_only_current_calendar_identity(self):
         t = self.team
-        # The mixed read is for historical deployed mailbox rows only.
-        # The old copied image represented a different, preexisting demo
-        # roster. Seed that same synthetic fixture in a fresh native schema
-        # before any signed invite, and bind every reader to it explicitly.
-        t.path=t.service.swarm.db_path=self.enterContext(native_workspace("demo",now=t.now))
-        t.service.pool=self.reader.pool=t.path.pool
-        self.calendar.workspace=t.path
-        with t.db(True) as db:
-            mail.active(db, t.now)
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,checked_at)
-                VALUES('engineering','email','agentmail','test',%s,%s)""", (GUEST, t.now))
-        t.api(mail.action(email=mail.ADDRESS))
-        agent_email_invite.request(t.agent, t.code(), t.send)
-        t.join(t.code())
-        with t.db(True) as db:
-            candidate, = org_formation.packet(db, "batch", t.now)["applications"]
-            plan = dict(placements=[place(candidate["application"])])
-            org_formation.apply(db, "batch", t.now, plan)
-        actor = agent_arrival.call(t.agent, "status", {}, t.send)["member"]
-        self.session.get.return_value = fixture.page(items=[event(mail.ADDRESS, GUEST)])
-        replies = []
-        present = self.calendar.poll(t.now, replies=replies)
-        self.assertEqual(set(present), {actor, "engineering"})
-        self.assertEqual([item["actor"] for item in replies], ["engineering"])
-        self.verify(present[actor])
-        self.verify(present["engineering"])
+        self.founder()
+        _, actor = self.applicant()
+        present=self.poll(event(mail.ADDRESS,GUEST))
+        self.assertEqual(set(present),{OWNER,actor})
+        self.assertNotEqual(present[OWNER].address,present[actor].address)
+        for invite in present.values():
+            self.verify(invite)
         with t.db() as db:
-            self.assertEqual(calendar.contacts(db), {"engineering":GUEST})
-            self.assertEqual(set(reader._roster(db, self.config)), {actor, "engineering"})
-            self.assertEqual(set(org_invited.mailboxes(db)), {"engineering"})
+            self.assertFalse(calendar.contacts(db))
+            self.assertEqual(set(reader._roster(db,self.config)),{OWNER,actor})
+            self.assertFalse(db.table_exists("org_accounts"))
+            self.assertFalse(db.table_exists("org_invited"))
+        self.assertEqual(set(self.poll(event(GUEST))),{actor})
 
     def test_changed_proof_identity_expiry_or_placement_drops_the_match(self):
         self.founder()

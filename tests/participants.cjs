@@ -8165,6 +8165,36 @@ test("Participant portrait-only overview · repaint older mounted history withou
   assert.ok(await prior.evaluate(e=>e.isConnected));
   assert.deepEqual(await portraitSyncCalls(p),[["channel-list",""]]);
 });
+for(const width of [320,1280])test("Participant portrait-only overview · retained author changes during failed history read at "+width,async t=>{
+  const p=await mount(t,width,"UTC"),main=p.locator(".ph-main"),feed=main.locator(".ph-feed");
+  const refresh=portrait=>p.evaluate(async portrait=>{
+    fixture.info.members.find(m=>m.id==="kai").portrait=portrait;
+    await home.refresh();
+  },portrait);
+  const face=feed.locator('[data-message="42"] .ph-face');
+  await refresh("p04");
+  assert.equal(await face.getAttribute("data-portrait"),"p04");
+  const prior=await face.elementHandle();
+  await p.evaluate(()=>{fixture.calls.length=0;fixture.wait=true;});
+  await button(feed,"Earlier messages").press("Enter");
+  await p.waitForFunction(()=>!!fixture.release);
+  await refresh("p06");
+  assert.equal(await face.getAttribute("data-portrait"),"p06");
+  await p.evaluate(()=>{fixture.channelError=503;fixture.release();});
+  const retry=button(main.locator(".ph-chat > .ph-notice"),"Try again");
+  await retry.waitFor();
+  assert.equal(await face.getAttribute("data-portrait"),"p06");
+  await p.evaluate(()=>{fixture.channelError=null;});
+  await retry.press("Enter");
+  const earlier=feed.locator('[data-message="1"] .ph-face');
+  await earlier.waitFor();
+  assert.equal(await earlier.getAttribute("data-portrait"),"p06");
+  assert.equal(await face.getAttribute("data-portrait"),"p06");
+  assert.ok(await prior.evaluate(e=>e.isConnected));
+  const read=["channel-read","&member=group:1&before=3"];
+  assert.deepEqual(await portraitSyncCalls(p),[read,["channel-list",""],read]);
+  await noParticipantWrites(p);
+});
 test("Participant portrait-only overview · re-exposed phone conversation repaints while retaining draft",async t=>{
   const p=await mount(t,320,"UTC"),main=p.locator(".ph-main"),side=p.locator(".ph-side");
   const ana=main.locator('[data-message="40"] .ph-face'),draft=main.locator("textarea"),original=await ana.elementHandle();

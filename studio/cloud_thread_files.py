@@ -12,26 +12,46 @@ _SCAN = 160
 _PAGE = 16
 # Match the portal's ASCII scheme-prefix boundary, not Unicode word
 # boundaries: East Asian prose may place a URL directly after a word.
-# Include the BOM (FEFF), which the portal treats as whitespace.
-_URL = re.compile(r'(?<![A-Za-z0-9_+.-])(?ai:https?)://[^\s\ufeff<>"\x60]+')
-_OPEN = {")": "(", "]": "[", "}": "{"}
+_URL = re.compile(r'(?<![A-Za-z0-9_+.-])(?ai:https?)://')
+_OPEN = {")": "(", "]": "[", "}": "{",
+         "）": "（", "］": "［", "｝": "｛", "】": "【", "」": "「", "』": "『", "》": "《", "〉": "〈"}
 
 
 def _links(body):
     """Mirror the chat renderer's trailing punctuation and balanced brackets."""
     found = {}
-    for match in _URL.finditer(body):
-        raw = match.group()
-        counts = Counter(raw)
-        end = len(raw)
-        explicit = match.start() > 0 and body[match.start()-1] == "<" and body.startswith(">", match.end())
-        while end and not explicit:
-            c = raw[end-1]
-            if c not in ".,!?:;’”»'。，、！？،؛؟۔" and not (c in _OPEN and counts[c] > counts[_OPEN[c]]):
+    cursor = 0
+    while match := _URL.search(body, cursor):
+        start, cursor = match.span()
+        wrapper = body[start-1] if start else ""
+        # Pair brackets in reading order. Remember where the URL would end
+        # if a possible wrapper before a path, query or fragment is final.
+        depth = Counter()
+        cut, boundary = cursor, None
+        while cursor < len(body):
+            c = body[cursor]
+            if c.isspace() or c in '\ufeff<>"\x60':
                 break
-            counts[c] -= 1
-            end -= 1
-        url = raw[:end]
+            cursor += 1
+            if c in _OPEN.values():
+                if boundary is not None and _URL.match(body, cursor):
+                    break
+                depth[c] += 1
+            elif c in _OPEN:
+                opener = _OPEN[c]
+                if not depth[opener]:
+                    if opener == wrapper:
+                        boundary = cut
+                        if not body.startswith(("/", "?", "#"), cursor):
+                            break
+                    continue
+                depth[opener] -= 1
+            elif c in ".,!?:;’”»'。，、！？،؛؟۔":
+                continue
+            cut = cursor
+        if not (wrapper == "<" and body.startswith(">", cursor)):
+            cursor = boundary if boundary is not None else cut
+        url = body[start:cursor]
         if "\\" in url or any(unicodedata.category(c) in ("Cc", "Cf", "Cs") for c in url):
             continue
         if len(url.encode("utf-16-le")) > 4096:

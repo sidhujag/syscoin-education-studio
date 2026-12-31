@@ -1578,16 +1578,30 @@ export function citation(raw,title=""){
   }catch{return;}
 }
 
-function linkEnd(raw){
-  const pairs={")":"(","]":"[","}":"{"};
-  const balance={};
-  for(const c of raw)balance[c]=(balance[c]||0)+1;
-  while(raw){
-    const c=raw.at(-1),open=pairs[c];
-    if(!/[.,!?:;’”»'。，、！？،؛؟۔]/u.test(c)&&!(open&&balance[c]>(balance[open]||0)))break;
-    balance[c]--;raw=raw.slice(0,-1);
+function linkEnd(text,start,wrapper){
+  const pairs={")":"(","]":"[","}":"{","）":"（","］":"［","｝":"｛","】":"【","」":"「","』":"『","》":"《","〉":"〈"};
+  const openers=Object.values(pairs),depth={};
+  // Pair brackets in reading order. A literal closer earlier in the path
+  // must not unpair a later suffix.
+  let end=start,cut=start,boundary;
+  for(;end<text.length&&!/[\s\u0085<>"\x60]/.test(text[end]);end++){
+    const c=text[end],open=pairs[c];
+    if(openers.includes(c)){
+      if(boundary!==undefined&&/^https?:\/\//i.test(text.slice(end+1,end+9)))break;
+      depth[c]=(depth[c]||0)+1;
+    }else if(open){
+      if(!depth[open]){
+        if(open===wrapper){
+          boundary=cut;
+          if(!"/?#".includes(text[end+1]))break;
+        }
+        continue;
+      }
+      depth[open]--;
+    }else if(/[.,!?:;’”»'。，、！？،؛؟۔]/u.test(c))continue;
+    cut=end+1;
   }
-  return raw;
+  return text.slice(start,wrapper==="<"&&text[end]===">"?end:(boundary??cut));
 }
 
 export function answerWithSources(answer){
@@ -1595,17 +1609,17 @@ export function answerWithSources(answer){
   let offset=0;
   // Same ASCII scheme-prefix boundary as the Shared Links reader. A URL
   // may directly follow a word in multilingual prose, but not another scheme.
-  // Include NEL, which Python treats as whitespace but JavaScript does not.
-  for(const match of answer.matchAll(/(^|[^A-Za-z0-9_+.-])(https?:\/\/[^\s\u0085<>"\x60]+)/gi)){
-    // A matched <…> marks the exact destination. Only infer where bare prose ends.
-    const explicit=match[1]==="<"&&answer[match.index+match[0].length]===">";
-    const raw=explicit?match[2]:linkEnd(match[2]);
+  const links=/(^|[^A-Za-z0-9_+.-])https?:\/\//gi;
+  let match;
+  while((match=links.exec(answer))){
+    const start=match.index+match[1].length;
+    const raw=linkEnd(answer,start,match[1]);
+    links.lastIndex=start+raw.length;
     // Preserve the Shared Links reader's literal spelling checks before
     // URL construction can normalize a different raw destination.
     const authority=raw.match(/^https?:\/\/([^/?#]+)/i)?.[1];
     const a=authority&&!/[\\\p{Cc}\p{Cf}\p{Cs}]/u.test(raw)&&!/[%@]/.test(authority)&&!/:0+$/.test(authority)?citation(raw):null;
     if(a){
-      const start=match.index+match[1].length;
       value.append(answer.slice(offset,start),a);
       offset=start+raw.length;
     }

@@ -32,6 +32,29 @@ const cases=(()=>{
  ]);
  for(const mark of [".",";","?","。","、","！","”",")","،","؛","؟","۔"])
   cases.push(["Read "+url+mark+" next",[url]]);
+ // Fullwidth/CJK prose wrappers follow the same balance rule as ASCII.
+ for(const [open,close] of [["（","）"],["［","］"],["｛","｝"],["【","】"],["「","」"],["『","』"],["《","》"],["〈","〉"]]){
+  const balanced=url+open+"part"+close,exact=url+close;
+  cases.push(["閱讀"+open+url+close+" 後續",[url]],["閱讀"+open+url+close,[url]],
+   ["閱讀 "+balanced+close+" 後續",[balanced]],["閱讀 "+balanced+" 後續",[balanced]],
+   ["閱讀 <"+exact+"> 後續",[exact]],["閱讀 <"+balanced+"> 後續",[balanced]]);
+  for(const raw of ["https://@example.invalid/lesson","https://%65xample.invalid/lesson",
+   "https://example.invalid:0/lesson","https://example.invalid\\lesson",url+"\u202epart"])
+   cases.push(["閱讀"+open+raw+close+" 後續",[]]);
+ }
+ // A wrapper is a boundary even without spaces. Continue after rejected links.
+ for(const [open,close] of ["()","[]","{}","（）","［］","｛｝","【】","「」","『』","《》","〈〉"]){
+  const wrapped=raw=>open+raw+close, nested=url+wrapped("part"), literal=url+close+"/chapter";
+  cases.push([wrapped(url)+"後續。",[url]],[wrapped("https://example.invalid")+"…",["https://example.invalid"]],
+   [wrapped(nested)+"and"+wrapped(other),[nested,other]],[wrapped(literal)+"完",[literal]],
+   [wrapped(url)+"/"+wrapped(other),[url,other]],[wrapped("https://@example.invalid/bad")+"、"+wrapped(other),[other]]);
+  for(const separator of ["/","?","#"]){
+   const suffix=url+close+separator+wrapped("part"),path=suffix+"-2";
+   cases.push([wrapped(suffix)+"後續",[suffix]],[suffix+"。",[suffix]]);
+   cases.push([wrapped(path)+"後續",[path]],[wrapped(url)+separator+"details",[url]],
+    [wrapped(url)+separator+"【"+other+"】後續",[url,other]]);
+  }
+ }
  for(const s of ["\u0085","\ufeff"]){
   cases.push([s+url,[url]],[url+s,[url]],[s+url+s,[url]],[url+s+other,[url,other]],
    ["<"+exact+">"+s+other,[exact,other]],["Read "+url+"(part)."+s+other,[url+"(part)",other]]);

@@ -303,7 +303,7 @@ class Service:
                     meet_voice=False
             return response({"member":member, **attendance,
                              "items":[cloud_briefing.owner_post(item,direct=True) for item in items],
-                             "before":history["before"], "reports":reports,**history["owner"],
+                             "before":history["before"], "reports":reports,
                              "voice":available, "meet_voice":meet_voice,
                              **({"voice_transport":"worker_relay"} if available else {}),
                              **({"voice_provider":provider} if provider else {}),

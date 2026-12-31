@@ -173,7 +173,7 @@ def conversation(swarm,thread,before,root=None):
         def project(item):
             result=owner_post(item)
             return result
-        result=dict(thread=thread,before=page["before"],group=page["group"],**page["owner"],
+        result=dict(thread=thread,before=page["before"],group=page["group"],
                     items=[project(item) for item in page["items"]])
         if "root" in page:
             result["root"]=project(page["root"])

@@ -108,8 +108,7 @@ def install(db, now=None):
     from . import org_presence, org_email_invites, org_team_plan, org_appearance, org_appearance_render, org_recruitment
     from . import org_portraits, cloud_presence, org_fleet, cloud_servers, org_meet_chat, org_community, org_channel_media, org_invited, org_attendance, org_voice_access, cloud_ice, org_role_briefs, org_personal, cloud_meet, call_media
     install_core(db)
-    # Each native SCHEMA is executed as DDL in the same transaction (never
-    # executescript, which previously committed a SQLite transaction).
+    # Install the workspace schema in the same transaction as its domain tables.
     for schema in (knowledge.SCHEMA, org_readers.SCHEMA, org_projects.SCHEMA,
                    org_readers.ASSIGNMENTS, org_growth.SCHEMA, org_semantic.SCHEMA,
                    org_inboxes.SCHEMA,
@@ -117,10 +116,7 @@ def install(db, now=None):
                    org_cases.SCHEMA,
                    org_improve.SCHEMA):
         db.execute(schema)
-    # Interim ordered foundation: remaining domain conversion owns these
-    # installers. Do not publish until every installer is native and fresh.
     org_arrivals.install(db)
-    org_chat.install_extras(db)
     org_groups.install(db)
     org_coord_events.install(db)
     org_agent_chat.install(db)

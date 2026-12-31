@@ -399,7 +399,7 @@ export function threadFiles({root,api,name,jump}){
           if(!validMedia(file))continue;
           card([file.id,file.mime,file.size],(row,footer)=>{
             const [kind,subtype]=file.mime.split("/"),ext=endings[file.mime]||subtype;
-            const frame=viewer.render(item,file),opener=frame.querySelector(".preview");
+            const frame=viewer.render(item,file);
             const title=kind==="image"?"photo":kind;
             const openPrefix=(kind==="image"?"Open ":"Play ")+title+" · ",open=openPrefix+when;
             const size=file.size<1048576?Math.ceil(file.size/1024)+" KiB":(file.size/1048576).toFixed(1)+" MiB";
@@ -417,7 +417,7 @@ export function threadFiles({root,api,name,jump}){
             row.mediaName={identity,open,openPrefix,when,download:"Download "+caption,filename,back,
               day:back.textContent,marked:prior?.marked,setOpenLabel:frame.setOpenLabel};
             if(prior?.marked)back.textContent=row.mediaName.day+" · "+filename.slice("attachment-".length);
-            opener.ariaLabel=open+" · "+filename;
+            frame.setOpenLabel(open+" · "+filename,filename);
             back.title=back.ariaLabel+" · "+filename;back.ariaLabel=back.title;
             footer.append(save(caption+" · "+filename,filename,frame.original));
             row.append(frame);row.release=frame.release;row.fileId=file.id;

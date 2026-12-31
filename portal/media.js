@@ -159,7 +159,9 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
         image.alt="Preparing…";
         remove.type="button";
         remove.onclick=()=>{
-          if(!canRemoveFile(entry.id))return;
+          // The warning must name the current exact local attachment,
+          // not a filename captured before another thumbnail was added.
+          if(!canRemoveFile(entry.id,remove.ariaLabel))return;
           // A tap can focus the chat dialog instead of the button.
           const active=document.activeElement;
           discard([entry]);
@@ -509,7 +511,7 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
       catch{if(valid())image.alt="Preview unavailable";}
     };
     if(!audio)observer.observe(button);
-    let original,action;
+    let original,action,recordingName;
     function failed(){
       label.textContent="Try again";
       if(picture)label.classList.add("photo-retry");
@@ -521,7 +523,10 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
       frame.original=full;
       // A retained shelf entry can get a new local time without losing the
       // retry state or replacing its player or original attachment.
-      frame.setOpenLabel=value=>{
+      frame.setOpenLabel=(value,name)=>{
+        // The shelf assigns a stable generated file name, independent of
+        // later sibling removal or a time/author caption change.
+        if(name!==undefined)recordingName=name;
         const retry=action!==undefined&&button.ariaLabel==="Try again · "+action;
         if(action!==undefined)action=value;
         button.ariaLabel=(retry?"Try again · ":"")+value;
@@ -601,7 +606,8 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
             if(focused)button.focus({preventScroll:true});
           },{once:true});
           player.controls=true;player.playsInline=true;player.src=url;
-          player.ariaLabel=(audio?"Audio recording":"Video recording")+(readOnly?"":" · "+attachment);
+          const recording=readOnly?recordingName:attachment;
+          player.ariaLabel=(audio?"Audio recording":"Video recording")+(recording?" · "+recording:"");
           const focused=document.activeElement===button,placed=focused&&elementPlacement(button);
           const reveal=placed&&(placed.full||placed.visible&&reader?.reveal()&&placed.rect.height>launch.rect.height);
           button.replaceWith(player);

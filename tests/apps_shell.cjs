@@ -7465,3 +7465,29 @@ test("Private response · compressed action aperture "+[role,width,height,scale,
  assert.ok([first,second].every(x=>x.ink===x.total&&x.total>0&&x.width>=44&&x.height>=44&&x.hit&&x.focus&&x.focusVisible&&x.spill<=1),JSON.stringify({first,second}));
  assert.equal(await field.inputValue(),"1");assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["respond","call","vote","share"].includes(d.action)));
 });
+
+for(const role of ["owner","participant"])for(const dir of ["ltr","rtl"])
+test("Private result table overflow hint follows actual resize "+role+" "+dir,async t=>{
+ const {p,dm,card,history,channel,requests,writes}=await mount(t,{role,width:role==="owner"?320:390,height:640});
+ if(role==="participant"){
+   await p.locator('.ph-main [data-message="39"] .ap-card').waitFor();signedPrivateCard(card,history);card.audience="#Infrastructure · 3 people";
+   channel.app_revision++;await p.clock.fastForward(6100);
+ }else{signedPrivateCard(card,history);await dm();}
+ const row=p.locator((role==="owner"?"#messages":".ph-main")+' [data-message="39"]'),box=row.locator(".ap-card");
+ const table=box.locator(".ap-table");
+ await table.waitFor();await p.setViewportSize({width:320,height:640});
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ const settle=()=>p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ const sample=()=>table.evaluate(e=>{
+   const hint=e.nextElementSibling,clipped=e.clientWidth>0&&e.scrollWidth>e.clientWidth+1;
+   return {clipped,width:e.clientWidth,total:e.scrollWidth,hidden:hint.hidden,id:hint.id,described:e.getAttribute("aria-describedby")};
+ });
+ const match=()=>p.waitForFunction(()=>{const e=document.querySelector(".ap-card .ap-table");if(!e)return false;const hint=e.nextElementSibling,clipped=e.clientWidth>0&&e.scrollWidth>e.clientWidth+1;return hint.hidden===!clipped&&e.getAttribute("aria-describedby")===(clipped?hint.id:null);});
+ await match();await settle();const initial=await sample();assert.ok(!initial.clipped,JSON.stringify(initial));
+ await box.evaluate(e=>{const els=[e,...e.querySelectorAll("*")].filter(n=>n instanceof HTMLElement),sizes=els.map(n=>parseFloat(getComputedStyle(n).fontSize));window.tableSizes=els.map(n=>[n,n.style.getPropertyValue("font-size"),n.style.getPropertyPriority("font-size")]);els.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*3+"px","important"));});
+ await match();await settle();const enlarged=await sample();assert.ok(enlarged.clipped&&!enlarged.hidden&&enlarged.described===initial.id,JSON.stringify(enlarged));
+ await p.evaluate(()=>{for(const [n,value,priority] of tableSizes){if(value)n.style.setProperty("font-size",value,priority);else n.style.removeProperty("font-size");}});
+ await match();await settle();const restored=await sample();assert.ok(!restored.clipped&&restored.hidden&&restored.described===null&&restored.id===initial.id,JSON.stringify(restored));
+ console.log("PRIVATE_TABLE_OVERFLOW_HINT",JSON.stringify({role,dir,initial,enlarged,restored}));
+ assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","vote","respond","preferences"].includes(d.action)));
+});

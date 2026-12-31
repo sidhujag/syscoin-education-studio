@@ -65206,3 +65206,93 @@ test("Shared settings unavailable status aperture · "+[width,height,scale,dir].
  assert.ok(await p.isDisabled("#shared-save"));
  assert.deepEqual(posts,[]);
 });
+for(const width of [320,1180])for(const kind of ["audio","video"])
+test("Shared Media · native player retains exact file identity "+kind+" "+width,async t=>{
+ const {p,handlers,posts,kept}=await taskChat(t,width);await pauseAfterSetup(p);
+ const video=kind==="video",wav=silence().buffer,clip=video?await recordedChatFixture(p,160,90):{size:wav.length,data:wav.toString("base64")};
+ const ids=["fixture-recording-one","fixture-recording-two","fixture-recording-three"],type=video?"video/webm":"audio/wav",ext=video?"webm":"wav";
+ const media=ids.map(id=>({id,mime:type,size:clip.size}));
+ const first={id:81,member_id:"eng",created_at:now-120,media:media.slice(0,2)},other={id:80,member_id:"eng",created_at:now-120,media:media.slice(2)};
+ handlers.thread_files=thread=>({thread,category:"media",before:0,items:[first,other]});
+ let failed=false;
+ handlers.media=body=>{
+   assert.ok(ids.includes(body.id));assert.equal(body.event_id,body.id===ids[2]?80:81);
+   if(body.part===-1)return {data:clip.preview};
+   assert.equal(body.part,0);
+   if(body.id===ids[1]&&!failed){failed=true;return {status:503,error:"Fictional recording unavailable"};}
+   return {data:clip.data};
+ };
+ await p.click("#open-shared");const rows=p.locator("#side-shared .shelf-entry");await rows.nth(2).waitFor();
+ const files=["attachment-81-1."+ext,"attachment-81-2."+ext,"attachment-80-1."+ext];
+ const expected=files.map(f=>(video?"Video recording":"Audio recording")+" · "+f);
+ const observed=[];
+ for(let i=0;i<3;i++){
+   const row=rows.nth(i),button=row.locator(".preview");
+   assert.ok((await button.getAttribute("aria-label")).includes(files[i]));
+   assert.ok((await row.locator(".shelf-save").getAttribute("aria-label")).includes(files[i]));
+   await button.focus();await p.keyboard.press("Enter");
+   if(i===1){await button.getByText("Try again",{exact:true}).waitFor();assert.ok((await button.getAttribute("aria-label")).includes(files[i]));
+     assert.ok(await button.evaluate(el=>el===document.activeElement));await p.keyboard.press("Enter");}
+   const player=row.locator(kind);await player.waitFor();
+   await p.waitForFunction(({i,kind})=>document.querySelectorAll("#side-shared .shelf-entry")[i]?.querySelector(kind)?.readyState>=2,{i,kind});
+   await player.evaluate(el=>el.pause());
+   assert.ok(await player.evaluate(el=>el===document.activeElement&&el.controls));
+   let native=null;
+   if(p.context().browser().browserType().name()==="chromium"){
+     const cdp=await p.context().newCDPSession(p);const {root}=await cdp.send("DOM.getDocument");
+     const {nodeId}=await cdp.send("DOM.querySelector",{nodeId:root.nodeId,selector:"#side-shared .shelf-entry:nth-child("+(i+1)+") "+kind});
+     const {nodes}=await cdp.send("Accessibility.getPartialAXTree",{nodeId,fetchRelatives:false});
+     native={role:nodes[0].role?.value,name:nodes[0].name?.value,ignored:nodes[0].ignored};await cdp.detach();
+   }
+   observed.push({label:await player.getAttribute("aria-label"),native});
+ }
+ const retained=await rows.nth(1).locator(kind).elementHandle();await rows.nth(1).locator(kind).focus();
+ first.media.shift();await p.clock.fastForward(16000);await rows.nth(2).waitFor({state:"detached"});
+ assert.ok(await retained.evaluate(el=>el.isConnected&&el===document.activeElement));
+ const after=await rows.locator(kind).evaluateAll(es=>es.map(e=>e.getAttribute("aria-label")));
+ const opened=posts.filter(r=>r.op==="media"&&r.body.part===0).map(r=>[r.body.event_id,r.body.id]);
+ console.log("SHARED_PLAYER_IDENTITY",JSON.stringify({width,kind,observed,after,opened}));
+ assert.deepEqual(opened,[[81,ids[0]],[81,ids[1]],[81,ids[1]],[80,ids[2]]]);assert.ok(posts.every(r=>r.op==="media"));
+ assert.deepEqual(observed.map(x=>x.label),expected);assert.deepEqual(after,expected.slice(1));
+ for(const [i,row] of observed.entries())if(row.native)assert.deepEqual(row.native,{role:video?"Video":"Audio",name:expected[i],ignored:false});
+ await kept();
+});
+
+for(const width of [320,1180])for(const mode of ["cancel","accept"])
+test("Unconfirmed photo draft · removal consent names exact current attachment "+width+" "+mode,async t=>{
+ const {p,handlers,posts}=await previewDM(t,width);
+ const pixels=await p.evaluate(()=>["#ff0000","#0000ff"].map(color=>{const c=document.createElement("canvas");c.width=18;c.height=12;
+   const x=c.getContext("2d");x.fillStyle=color;x.fillRect(0,0,18,12);return c.toDataURL("image/png").split(",")[1];}));
+ await p.setInputFiles("#files",pixels.map(data=>({name:"proof.png",mimeType:"image/png",buffer:Buffer.from(data,"base64")})));
+ const thumbs=p.locator("#file-previews .thumb"),controls=thumbs.locator("button");
+ await thumbs.locator("img[src]").nth(1).waitFor();
+ await p.fill("#draft","Fictional unsent photo message");
+ handlers.upload=()=>({ok:true});handlers.message=()=>"drop";
+ await p.locator("#post").press("Enter");await p.waitForSelector("#receipt:has-text('confirmation')");
+ const sent=posts.find(row=>row.op==="message");assert.equal(sent.body.media.length,2);
+ assert.equal(await controls.count(),2);
+ const names=await controls.evaluateAll(es=>es.map(e=>e.ariaLabel));
+ assert.deepEqual(names,["Remove proof.png · Attachment 1","Remove proof.png · Attachment 2"]);
+ const stored=await controls.first().elementHandle(),prompts=[];
+ for(let i=0;i<2;i++){
+   p.once("dialog",async d=>{prompts.push(d.message());return i===1&&mode==="accept"?d.accept():d.dismiss();});
+   await controls.nth(i).focus();await p.keyboard.press("Enter");
+   if(i===0||mode==="cancel")assert.equal(await controls.count(),2);
+ }
+ const after={count:await controls.count(),names:await controls.evaluateAll(es=>es.map(e=>e.ariaLabel)),draft:await p.inputValue("#draft")};
+ console.log("UNCONFIRMED_DRAFT_REMOVE_TARGET",JSON.stringify({width,mode,names,prompts,after}));
+ assert.equal(prompts.length,2);assert.equal(new Set(prompts).size,2);
+ for(const [i,prompt] of prompts.entries()){assert.ok(prompt.includes(names[i]));assert.match(prompt,/Your message may have arrived.*new message/);}
+ assert.equal(after.draft,"Fictional unsent photo message");
+ assert.equal(posts.filter(row=>row.op==="message").length,1);assert.equal(posts.filter(row=>row.op==="upload").length,2);
+ if(mode==="accept"){
+   assert.equal(after.count,1);assert.ok(await stored.evaluate(e=>e.isConnected));
+   assert.deepEqual(after.names,["Remove proof.png"]);
+ }else{
+   assert.deepEqual(after.names,names);
+   // Dismissing both exact warning dialogs must not alter the immutable retry.
+   handlers.message=()=>({event_id:5});await p.locator("#post").press("Enter");await p.waitForSelector("#attachments",{state:"hidden"});
+   assert.deepEqual(posts.filter(row=>row.op==="message"),[sent,sent]);assert.equal(posts.filter(row=>row.op==="upload").length,2);
+ }
+ assert.ok(posts.every(row=>["upload","message"].includes(row.op)));
+});

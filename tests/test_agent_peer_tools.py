@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from studio import (agent_peer_tools as peers, agent_store as store, agent_tools as tools,
                     agent_wasm as wasm, org_expenses)
+from studio.agent import Agent
 from tests.test_agent_tools import BLIND, CONTRACT, NOW, TRAIN, copy_tool, module
 
 
@@ -30,7 +31,7 @@ class LocalMethods(TestCase):
         self.enterContext(patch("socket.getaddrinfo", side_effect=AssertionError("No DNS")))
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.author, self.peer = self.root / "maker", self.root / "checker"
-        store.create(self.author, "Maker", "alice", memories=[("note", "private author note", "local", NOW)])
+        Agent.create(self.author, "Maker", actor="alice").remember("private author note")
         store.create(self.peer, "Checker", "bob")
 
     def make(self, db):

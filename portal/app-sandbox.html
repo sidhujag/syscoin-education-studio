@@ -21,9 +21,12 @@ if(window.origin==="null"&&parent!==window){
     const root=document.documentElement;
     let held=false;
     function apply(hidden){
-      if(hidden===held||hidden&&root.inert)return;
+      if(hidden===held||hidden&&(root.inert||root.hidden))return;
+      // The relay and its child resume on different event loops. Expose
+      // the form only when its fields can take the next edit.
       held=hidden;
       root.inert=hidden;
+      root.hidden=hidden;
     }
     apply(paused);
     addEventListener("message",e=>{

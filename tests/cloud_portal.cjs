@@ -64999,3 +64999,58 @@ test("Chats Inbox · current conversation return after rail collapse "+width+" "
  assert.ok(!context.newReads.some(op=>["conversation","messages","briefing"].includes(op)));
  assert.deepEqual(posts,[]);
 });
+
+// Remote channel search and local person search share the rail field, but
+// resolve independently. Announce only current search results and retain
+// the page distinction while keyboard focus remains in the query.
+for(const width of [320,1180])for(const dir of ["ltr","rtl"])
+test("Chats rail · live current search state through pending rotation "+width+" "+dir,async t=>{
+ const {p,start,handlers,queries,reads,posts}=await chatDesk(t,width);
+ const original=handlers.conversations,entered=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve());
+ let failed=false;
+ handlers.conversations=async(...args)=>{
+   const page=original(...args),term=args[3].get("search")||"";
+   if(term==="Sam"){entered.resolve();await held.promise;return {...page,channels:[{id:92,title:"Stale Sam room",updated_at:now}],before:null};}
+   if(term==="Fictional"){
+     if(!failed){failed=true;return {status:503,error:"Unavailable"};}
+     return {...page,channels:[{id:93,title:"Fictional room",updated_at:now}],before:"older"};
+   }
+   return page;
+ };
+ await start();await pauseAfterSetup(p);await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ const field=p.locator("#rail-search"),status=p.locator("#rail-search-status"),rows=p.locator("#rail-channels"),people=p.locator("#rail-dms");
+ await field.focus();await p.keyboard.insertText("Sam");
+ await p.clock.fastForward(160);await entered.promise;
+ const baseline=await p.evaluate(()=>{const e=document.getElementById("rail-search-status"),field=document.getElementById("rail-search");return{role:e?.getAttribute("role"),atomic:e?.getAttribute("aria-atomic"),text:e?.textContent,focused:document.activeElement===field,rect:e?[e.offsetWidth,e.offsetHeight]:null};});
+ assert.deepEqual(baseline,{role:"status",atomic:"true",text:"Searching channels. 1 matching person.",focused:true,rect:[1,1]});
+ assert.match(await status.ariaSnapshot(),/status: Searching channels. 1 matching person./);
+ const exact=await status.elementHandle();
+ await p.evaluate(()=>{window.railLive=[];const e=document.getElementById("rail-search-status");window.railLiveObserver=new MutationObserver(()=>railLive.push(e.textContent));railLiveObserver.observe(e,{childList:true,subtree:true,characterData:true});});
+ await p.setViewportSize({width:width===320?1180:320,height:360});await p.setViewportSize({width,height:420});await p.clock.runFor(80);
+ assert.ok(await exact.evaluate(e=>e.isConnected&&e===document.getElementById("rail-search-status")));
+ assert.equal(await status.textContent(),"Searching channels. 1 matching person.");
+ assert.deepEqual(await p.evaluate(()=>railLive),[]);
+ await field.fill("No current result zz");await p.clock.fastForward(160);
+ await p.waitForFunction(()=>!document.querySelector("#rail-channels").hasAttribute("aria-busy"));
+ await rows.getByText("No matching channels",{exact:true}).waitFor();
+ assert.equal(await status.textContent(),"0 matching channels. 0 matching people.");
+ assert.match(await status.ariaSnapshot(),/status: 0 matching channels. 0 matching people./);
+ const before=await p.evaluate(()=>railLive.slice());held.resolve();await p.clock.runFor(80);
+ assert.deepEqual(await p.evaluate(()=>railLive),before);assert.equal(await rows.locator('[data-thread="group:92"]').count(),0);
+ assert.ok(await field.evaluate(e=>e===document.activeElement));
+ await field.fill("Fictional");await p.clock.fastForward(160);
+ await p.locator("#rail-retry:visible:not([aria-disabled])").waitFor();
+ assert.equal(await status.textContent(),"Couldn’t load channels. 0 matching people.");
+ assert.match(await status.ariaSnapshot(),/status: Couldn’t load channels. 0 matching people./);
+ assert.ok(await field.evaluate(e=>e===document.activeElement));
+ // Retry exact current read by keyboard; no channel is opened.
+ const retry=p.locator("#rail-retry");await retry.press("Enter");
+ const row=rows.locator('[data-thread="group:93"]');await row.waitFor();
+ assert.equal(await status.textContent(),"1 matching channel on this page. 0 matching people.");
+ assert.match(await status.ariaSnapshot(),/status: 1 matching channel on this page. 0 matching people./);
+ await field.focus();await field.press("ArrowDown");assert.ok(await row.evaluate(e=>e===document.activeElement));
+ await field.fill("");assert.equal(await status.textContent(),"");
+ assert.ok(await exact.evaluate(e=>e===document.getElementById("rail-search-status")));
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+ assert.deepEqual(queries.filter(q=>q.search==="Fictional"),Array(2).fill({before:null,search:"Fictional"}));
+});

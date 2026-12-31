@@ -66736,12 +66736,15 @@ test("Workspace and Resources · actual visible Tab retry origin "+width+" "+dir
 for(const width of [320,1180])test("Passive Team hierarchy · exact branch disclosure identity "+width,async t=>{
  const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
  const members=handlers.snapshot().members;
+ // The roster reserves aliases. A braille blank has a distinct name key
+ // yet the two names have the same visible comparison text.
  const managers=[
-  {id:"fictional-manager-a",manager_id:"coordinator",sector:"Design",name:"Same fictional manager",role:"Lead"},
-  {id:"fictional-manager-b",manager_id:"coordinator",sector:"Research",name:"Same fictional manager",role:"Lead"}
+  {id:"member-11111111111141118111111111111111",manager_id:"coordinator",sector:"Design",name:"Same fictional manager",rank:"manager",role:"Lead"},
+  {id:"member-22222222222242228222222222222222",manager_id:"coordinator",sector:"Research",name:"Same\u2800fictional manager",rank:"manager",role:"Lead"}
  ];
+ const reports=["member-33333333333343338333333333333333","member-44444444444444448444444444444444"];
  for(const [i,m] of managers.entries()){
-  members.push(m,{id:"fictional-report-"+i,manager_id:m.id,sector:m.sector,name:"Exact fictional report "+i,role:"Contributor"});
+  members.push(m,{id:reports[i],rank:"staff",manager_id:m.id,sector:m.sector,name:"Exact fictional report "+i,role:"Contributor"});
  }
  await open();
  const branches=managers.map(m=>p.locator('#branches .report-summary[data-report-branch="'+m.id+'"]'));
@@ -66750,6 +66753,7 @@ for(const width of [320,1180])test("Passive Team hierarchy · exact branch discl
   const branch=branches[i],card=p.locator('#branches [data-member="'+m.id+'"]');
   await branch.waitFor();assert.equal(await branch.innerText(),"1 direct report");
   const caption=await card.locator(".copy small").first().innerText();
+  assert.ok(caption.includes(m.role)&&caption.includes(m.sector),caption);
   const expected=m.name+" · "+caption+" · 1 direct report";
   const name=await branch.getAttribute("aria-label");
   let native=null;
@@ -66760,7 +66764,7 @@ for(const width of [320,1180])test("Passive Team hierarchy · exact branch discl
     native={role:nodes[0].role?.value,name:nodes[0].name?.value,ignored:nodes[0].ignored};await cdp.detach();
   }
   observed.push({expected,native,name});
-  const own=p.locator('#branches [data-member="fictional-report-'+i+'"]'),other=p.locator('#branches [data-member="fictional-report-'+(1-i)+'"]');
+  const own=p.locator('#branches [data-member="'+reports[i]+'"]'),other=p.locator('#branches [data-member="'+reports[1-i]+'"]');
   assert.equal(await own.count(),0);assert.equal(await other.count(),0);
   await branch.focus();await p.keyboard.press("Enter");await own.waitFor();
   assert.equal(await other.count(),0);assert.ok(await branch.evaluate(e=>e===document.activeElement&&e.parentElement.open));
@@ -66768,7 +66772,10 @@ for(const width of [320,1180])test("Passive Team hierarchy · exact branch discl
   assert.ok(await branch.evaluate(e=>e===document.activeElement&&!e.parentElement.open));
  }
  console.log("PASSIVE_BRANCH_EXACT_IDENTITY",JSON.stringify({width,observed}));
- assert.ok(observed.every(r=>r.name===r.expected&&(!r.native||r.native.name===r.expected&&!r.native.ignored)),JSON.stringify(observed));
- assert.equal(new Set(observed.map(r=>r.name)).size,2);
+ const visible=s=>s.replace(/[\s\u2800]+/gu," ").trim();
+ assert.notEqual(managers[0].name,managers[1].name);
+ assert.equal(visible(managers[0].name),visible(managers[1].name));
+ assert.ok(observed.every(r=>r.name===r.expected&&(!r.native||visible(r.native.name)===visible(r.expected)&&!r.native.ignored)),JSON.stringify(observed));
+ assert.equal(new Set(observed.map(r=>visible(r.native?.name??r.name))).size,2);
  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
 });

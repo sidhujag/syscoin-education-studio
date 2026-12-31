@@ -418,7 +418,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const saved={...position(from),key:item.key},opener=returnFocus,restore=restoreFocus;
     if(task(item.task_key,returnToOrigin=>{
       show(saved);
-      if(returnToOrigin&&box.open){returnFocus=opener;restoreFocus=restore;}
+      // Docking can remove the task Back button before the reader opens.
+      if(box.open&&(returnToOrigin||!returnFocus?.isConnected)){returnFocus=opener;restoreFocus=restore;}
     })){
       close(false);showChat();
     }else feedback.textContent="Finish the current action or save your thread draft to open this task.";

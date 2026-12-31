@@ -890,6 +890,10 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         params.before=before;
       }
       const retained=preserveViewport()&&sample();
+      // A reader can tab back into the existing list during a page read.
+      // Snapshot that visit at render time, after any deliberate scrolling.
+      const focused=append&&list.contains(document.activeElement)?document.activeElement:null;
+      const reading=focused&&sample();
       const revealStatus=firstRetry&&!pagingFocus&&document.activeElement===status&&
         elementPlacement(status)?.full&&!retained;
       first.hidden=!cursors[0];
@@ -915,6 +919,12 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
           restore(retained);
         }else if(next===search)focusSearch();
         else resultFocus.focus(next);
+      }else if(focused&&document.activeElement===focused&&list.contains(focused)&&viewport()===reading.layout){
+        // WebKit can shift the surrounding panes as the status disappears.
+        // Never write to the list during a native wheel or touch gesture.
+        ports.forEach((port,i)=>{
+          if(port!==scroll&&port.scrollTop!==reading.offsets[i])port.scrollTop=reading.offsets[i];
+        });
       }else if(revealStatus&&readingStatus&&!elementPlacement(status)?.full)
         status.scrollIntoView({block:"nearest",behavior:"instant"});
       resultFocus.loaded(request);

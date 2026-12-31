@@ -60442,3 +60442,37 @@ test("Work project page · explicit keyboard reader "+width+" "+mode,async t=>{
    assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.deepEqual(posts,[]);
  }finally{held=false;gate.resolve(targetPage===2?older:currentPage);}
 });
+
+// Synthetic current Work attention launcher. No question is opened or answered.
+for(const width of [320,1180])for(const mode of ["retired","surviving","projection lost","newer"])
+test("Work attention Inbox exact return "+width+" "+mode,async t=>{
+  const {p,open,handlers,posts,items}=await decisionFixture(t,width),base=handlers.briefing,originalInbox=handlers.inbox;
+  handlers.briefing=(...args)=>({...base(...args),owner_wait:{open:items.length,oldest_at:now,answered_30d:0,mean_seconds_30d:null,history:[]}});
+  let available=true;handlers.inbox=()=>available?originalInbox():undefined;
+  await open("/#activity");await p.setViewportSize({width,height:340});
+  const action=p.locator("#work-attention-open"),dialog=p.locator("#chat-inbox");
+  const state=()=>p.evaluate(async()=>{
+    const el=document.activeElement,{elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();
+    return {id:el.id||el.tagName,full:elementPlacement(el)?.full,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+      attention:document.getElementById("work-attention").hidden,keyboard:el.matches(":focus-visible"),inbox:document.getElementById("open-inbox").hidden,
+      open:document.getElementById("chat-inbox").open,y:scrollY};
+  });
+  await action.waitFor();await action.focus();const before=await state();assert.equal(before.id,"work-attention-open");assert.ok(before.keyboard&&before.full&&before.hit);
+  await p.keyboard.press("Enter");await dialog.waitFor({state:"visible"});const opened=await state();assert.ok(opened.open);
+  let newer;
+  if(mode==="newer"){await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});await p.locator("#logout").focus();newer=await state();assert.equal(newer.id,"logout");}
+  if(mode!=="surviving"){
+    items.length=0;if(mode==="projection lost"||mode==="newer")available=false;
+    await p.clock.fastForward(16000);await p.locator("#work-attention").waitFor({state:"hidden"});
+    if(mode==="projection lost")await dialog.waitFor({state:"hidden"});
+  }
+  const during=await state();
+  if(mode!=="projection lost"&&mode!=="newer"){await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});}
+  const after=await state();
+  console.log("WORK_ATTENTION_INBOX_RETURN",JSON.stringify({width,mode,before,opened,during,after,posts:posts.length}));
+  assert.deepEqual(posts,[]);assert.equal(after.open,false);
+  assert.equal(after.id,mode==="surviving"?"work-attention-open":mode==="retired"?"open-inbox":mode==="newer"?"logout":"work-tools-heading");
+  assert.ok(after.keyboard&&after.full&&after.hit,JSON.stringify(after));
+  if(mode==="newer")assert.equal(after.y,newer.y);
+  else if(mode==="retired"||mode==="surviving")assert.equal(after.y,before.y);
+});

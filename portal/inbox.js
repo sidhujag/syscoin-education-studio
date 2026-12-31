@@ -426,18 +426,18 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     if(!owner()||dialog.open)return;
     const active=document.activeElement;
     railReturn=$("rail-priority").contains(active)?active:null;
-    workReturn=active===$("open-inbox");
+    workReturn=active===$("open-inbox")||active===$("work-attention-open");
     permissions();
     dialog.showModal();release();
   };
   function closeInbox(){
-    const opener=railReturn;railReturn=null;workReturn=false;
+    const opener=railReturn,work=workReturn;railReturn=null;workReturn=false;
     dialog.close();
     // Native return works while the launching decision shortcut survives.
     // If a refresh removed it during this dialog, return to Inbox itself.
-    const fallback=$("rail-inbox");
-    if(opener&&(!opener.isConnected||!opener.getClientRects().length)&&
-        (document.activeElement===document.body||dialog.contains(document.activeElement))&&owner()&&$("detail").open&&
+    const fallback=$(opener?"rail-inbox":"open-inbox");
+    if((opener?$("detail").open&&(!opener.isConnected||!opener.getClientRects().length):work)&&
+        (document.activeElement===document.body||dialog.contains(document.activeElement))&&owner()&&
         !fallback.disabled&&fallback.getClientRects().length){
       fallback.focus({preventScroll:true});
       if(document.activeElement===fallback&&!elementPlacement(fallback)?.full)
@@ -666,7 +666,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     dialog.close();list.replaceChildren();opener.hidden=true;
     stale(false);updateCounts(null);
     const heading=$("work-tools-heading");
-    if(owned&&heading.getClientRects().length&&[document.body,opener].includes(document.activeElement)){
+    if(owned&&heading.getClientRects().length&&[document.body,opener,$("work-attention-open")].includes(document.activeElement)){
       heading.tabIndex=-1;heading.focus({preventScroll:true});
       if(revealWork&&document.activeElement===heading&&!elementPlacement(heading)?.full)
         heading.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});

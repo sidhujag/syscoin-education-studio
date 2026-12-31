@@ -284,22 +284,39 @@ export function communityPanel(api){
     if(!unconfirmed.size&&!link){info.textContent=copy;return;}
     info.replaceChildren(node("span","",copy));
     if(link)info.append(link);
-    for(const [signature,entry] of unconfirmed){
+    const multiple=unconfirmed.size>1;
+    const preview=value=>{
+      const text=String(value||"").replace(/\s+/gu," ").trim(),chars=[...text];
+      return chars.length>80?chars.slice(0,80).join("")+"…":text;
+    };
+    const entries=Array.from(unconfirmed,([signature,entry])=>{
+      const {action,project,label,email,member,post,brief,body,credit,baseline,source}=entry.payload;
+      const title=({answer:"Share reply",question:"Question",proposal:"Proposal",join:"Join voluntarily",
+        decline:"Decline invitation",return:"Record return",resolve:"Confirm resolution",
+        reopen:"Request more help",revoke:"Remove participant or invitation",withdraw:"Withdraw"})[action]||action;
+      const destination=action==="invite"?line(project?"Project "+project:label,email):
+        line("Contributor #"+member,post&&"Post #"+post);
+      // Keep the original invitation caption for a single pending invitation.
+      // Multiple or non-invitation updates need more context than a destination.
+      const description=action==="invite"&&!multiple?destination:
+        line(action==="invite"?"Invite in Studio":title,destination,
+          preview(brief||body||credit),baseline&&"Earlier cohort "+baseline,preview(source));
+      return {id:entry.request.request_id,signature,entry,description,action};
+    });
+    const marks=identitySuffixes(entries,row=>row.description,row=>"Request "+row.id);
+    for(const {signature,entry,id,description,action} of entries){
+      const context=line(description,marks.get(id));
       const check=button("Retry original update",()=>{
         if(unconfirmed.get(signature)===entry&&entry.control===check)update(entry.payload,false,"",true);
       },"quiet");
       entry.control=check;
       check.dataset.communityRetry="true";
-      const {action,project,label,email,member,post,brief}=entry.payload;
-      const destination=action==="invite"?line(project?"Project "+project:label,email):
-        line("Contributor #"+member,post&&"Post #"+post);
-      const description=unconfirmed.size>1?line(destination,brief):destination;
-      if(description)check.ariaDescription=description;
-      info.append(" ",check);
-      if(action==="invite"){
-        const original=node("small","","Original invitation · ");
-        original.append(node("bdi","",description));info.append(" ",original);
-      }
+      if(context)check.ariaDescription=context;
+      if(multiple)check.ariaLabel=line(check.textContent,context);
+      const original=node("small","",action==="invite"?"Original invitation · ":"Original update · ");
+      original.append(node("bdi","",context));
+      original.style.overflowWrap="anywhere";
+      info.append(" ",check," ",original);
     }
   }
   async function update(payload,passive=false,question="",replaying=false){

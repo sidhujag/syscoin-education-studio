@@ -1,4 +1,4 @@
-import { $, node, waitTime, showProgress, button, facts, elementPlacement, memberLookup, watchReaderScroll, watchFocusedReader, localTimestamp as date, trimUnicodeWhitespace } from "./ui.js";
+import { $, node, waitTime, showProgress, button, facts, elementPlacement, memberLookup, watchReaderScroll, watchFocusedReader, localTimestamp as date, trimUnicodeWhitespace, identitySuffixes } from "./ui.js";
 
 export const operations={
   draft_pr:"Open a draft pull request",social_read:"Read social activity",publish:"Publish a post",
@@ -341,10 +341,13 @@ function objectiveView(data,people,commit){
   const box=detail("Cost by objective","USD · Includes failed attempts and retries");
   box.append(note("The average uses independently verified results. A pending attempt or missing price keeps it unknown. "+
     "Each receipt counts once. Use separate invoice references only for additional expenses."));
-  for(const row of data.objectives){
-    const title=row.current?"Current objective":row.objective==="unattributed"?"Unattributed":"Prior or connected objective";
+  const labels=data.objectives.map(row=>({id:row.objective,title:row.current?"Current objective":
+    row.objective==="unattributed"?"Unattributed":"Prior or connected objective"}));
+  const markers=identitySuffixes(labels,row=>row.title,row=>row.id);
+  for(const [index,row] of data.objectives.entries()){
+    const {title,id}=labels[index],marker=markers.get(id);
     const result=row.outcomes?unitCost(row.per_outcome_micros,row.reported_micros):null;
-    const item=detail(title,result?result+" per verified result":"No verified results");
+    const item=detail(marker?title+" · "+marker:title,result?result+" per verified result":"No verified results");
     item.append(facts([
       ["ID",row.objective],["Attempts",row.attempts],["Failed or interrupted",row.failed||null],
       ["Pending",row.pending||null],["Charges",row.charges],["Known costs",dollars(row.reported_micros)],
@@ -641,12 +644,13 @@ function grantTargets(data,people){
 
 function serviceReviews(body,rows,people,commit){
   if(!rows?.length)return;
-  const box=detail("Unconfirmed service requests");
+  const box=detail("Unconfirmed service requests");box.dataset.serviceRequests="";
   box.append(note("Only record a unique match. A local observation cannot confirm delivery, release a hold or send another request."));
   for(const row of rows){
     const title="Request #"+row.id+" · "+row.connection+" · "+row.operation;
     const who=identity(people,row.actor)+" · Permission #"+row.grant_id;
     const card=detail(title,who+" · "+(row.state==="unknown"?"unconfirmed":label(row.state)));
+    card.dataset.serviceRequestId=String(row.id);
     card.append(facts([["Action",operations[row.action]],["Requested",date(row.created)],
       ["Last update",date(row.updated)],["Maximum",dollars(row.max_micros)],
       ["Reported cost",dollars(row.spent_micros)],["Owner observation",row.observation],
@@ -993,6 +997,31 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       target.focus({preventScroll:true});if(reveal&&document.activeElement===target)revealControl(target);
     }
   }
+  function serviceDisclosure(control){
+    const list=body.querySelector(":scope > details[data-service-requests]");
+    const row=control?.tagName==="SUMMARY"?control.parentElement:null;
+    if(!list||!row||control!==row.querySelector(":scope > summary"))return null;
+    return row===list||row.parentElement===list&&row.hasAttribute("data-service-request-id")?row:null;
+  }
+  function restoreServiceReader(visit){
+    if(!visit||document.activeElement!==document.body)return;
+    const list=body.querySelector(":scope > details[data-service-requests]");
+    let row=list;
+    if(list){
+      if(visit.id===undefined)list.open=visit.open;
+      else{
+        list.open=true;
+        const matches=[...list.children].filter(el=>el.dataset.serviceRequestId===visit.id);
+        if(matches.length===1){row=matches[0];row.open=visit.open;}
+      }
+    }
+    const target=row?.querySelector(":scope > summary")||box.querySelector(":scope > summary");
+    target.focus({preventScroll:true});
+    if(document.activeElement===target){
+      if(visit.reveal)revealControl(target);
+      else if(scrollY!==visit.y)scrollTo({top:visit.y,behavior:"instant"});
+    }
+  }
   function studyDisclosure(control){
     const row=control?.tagName==="SUMMARY"?control.closest("details[data-study-id]"):null;
     return row?.parentElement===body?row:null;
@@ -1189,10 +1218,13 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     if(manual&&dirty&&!pending&&!confirm(page===null?"Discard unsaved changes and refresh?":"Discard unsaved changes and change experiment page?"))return;
     const seq=++serial,before=access?"":page??studyPage;
     const movingPage=page!==null&&document.activeElement===action;
-    const studyReader=box.id==="experiments"?watchReaderScroll({events:document,scrollEvents:window,focused:()=>{
-      const active=document.activeElement,row=studyDisclosure(active);
-      return here()&&seq===serial&&(active===box.querySelector(":scope > summary")||row&&active.parentElement===row)?active:null;
-    },position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)}):null;
+    const disclosureReader=watchReaderScroll({events:document,scrollEvents:window,focused:()=>{
+      if(!here()||seq!==serial)return null;
+      const active=document.activeElement;
+      if(access)return serviceDisclosure(active)?active:null;
+      const row=studyDisclosure(active);
+      return active===box.querySelector(":scope > summary")||row&&active.parentElement===row?active:null;
+    },position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
     let scrollOwner=null,readerMotion=null,touchStart=null,nestedReader=null,studyTab=null,partialStudy=null;
     const clearPartialStudy=()=>{partialStudy?.reader.close();partialStudy=null;};
     const scrollGuard=new AbortController(),options={capture:true,passive:true,signal:scrollGuard.signal};
@@ -1217,7 +1249,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
         // delivers its default scroll. Complete that keyboard placement
         // now, before taking the reader's scroll baseline. Subsequent
         // reader or raw motion must still relinquish this visit.
-        if(place&&!place.full&&scrollY===start.y&&studyReader?.focused()!==active){
+        if(place&&!place.full&&scrollY===start.y&&disclosureReader.focused()!==active){
           active.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
           place=elementPlacement(active);
         }
@@ -1303,7 +1335,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     loading=true;
     const progress=action&&(access||movingPage)?actionProgress(action,access,"Loading…",access?"Still loading access…":"Still loading experiments…",movingPage):null;
     controls();if(!progress)showProgress(message,"Loading…","Still loading experiments…");
-    let clearMessage=false,readingY;const readingAnchors=[];
+    let clearMessage=false,readingY,serviceVisit;const readingAnchors=[];
     try{
       const data=await studyRead(before);
       if(seq!==serial)return;
@@ -1328,7 +1360,11 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       revealReader=readerVisible&&keyboardRead===reader&&document.activeElement===refresh&&
         !readerScroll?.focused()&&scrollX===readerX&&scrollY===readerY&&readerFullyVisible();
       const partial=partialStudy?.reader.reveal()&&elementPlacement(partialStudy.control)?.visible?partialStudy.control:null;
-      show(data,null,studyReader?.snapshot()||scrollOwner,nestedReader?.reveal(),partial);
+      const motion=disclosureReader.snapshot(),active=document.activeElement,row=access&&serviceDisclosure(active);
+      const visit=row?{id:row.dataset.serviceRequestId,open:row.open,y:scrollY,
+        reveal:motion!==active&&elementPlacement(active)?.full}:null;
+      show(data,null,motion||scrollOwner,nestedReader?.reveal(),partial);
+      serviceVisit=visit;
       // A successful read hides the empty status. Hand focus back before
       // hiding it so a disabled Refresh never loses the keyboard to BODY.
       clearMessage=!!progress&&!pending;
@@ -1341,7 +1377,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       progress?.beforeApply();stale=true;
       message.textContent="Could not refresh. Check your connection and try again.";
     }finally{
-      scrollGuard.abort();readerScroll?.close();nestedReader?.close();studyReader?.close();clearPartialStudy();
+      scrollGuard.abort();readerScroll?.close();nestedReader?.close();disclosureReader.close();clearPartialStudy();
       if(seq===serial){
         const reveal=!!revealReader&&keyboardRead===reader&&document.activeElement===refresh;
         loading=false;leaveReader();controls();
@@ -1364,6 +1400,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
           if(document.activeElement===message)refresh.focus({preventScroll:true});
           message.textContent="";
         }
+        restoreServiceReader(serviceVisit);
         if(readingY!==undefined){
           // A stable visible section or exact report can move above/below a
           // different page of studies. Keep its position, not the old pixels.

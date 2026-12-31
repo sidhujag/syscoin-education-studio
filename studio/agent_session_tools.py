@@ -5,6 +5,7 @@ as a different tool. A lost tool-result acknowledgement can resend only the
 same saved events with the same provider idempotency key.
 """
 import json
+from contextlib import closing, nullcontext
 
 from . import agent_session_skills as skills, agent_store, client_agents, client_session_api as inspect
 from .agent_store import digest, encode
@@ -83,19 +84,22 @@ def _run(agent, job, settings, api, remote, authorized, keys, calls):
     with agent.store(write=True) as db:
         if not authorized(db):
             raise ValueError()
-        for _,call,query in calls:
-            if isinstance(query,inspect.Request):
-                output = encode(reads[call])
-            else:
-                output = skills.execute(db,agent.actor,settings["skills"],query,
-                    request=job["request"],objective=job["objective"],public=settings["public"],
-                    programmatic=settings["programmatic"],secrets=keys)
-            if any(key in output for key in keys):
-                raise ValueError()
-            agent_store.text(output,65536)
-            db.execute("UPDATE agent_session_callbacks SET output=? WHERE request=? AND call_id=?",
-                       (output,job["request"],call))
-            results[call] = output
+        actions=tuple(query for _,_,query in calls if not isinstance(query,inspect.Request))
+        local=closing(skills._execute_batch(db,agent.actor,settings["skills"],actions,
+            request=job["request"],objective=job["objective"],public=settings["public"],
+            programmatic=settings["programmatic"],secrets=keys)) if actions else nullcontext()
+        with local as local_results:
+            for _,call,query in calls:
+                if isinstance(query,inspect.Request):
+                    output = encode(reads[call])
+                else:
+                    output = next(local_results)
+                if any(key in output for key in keys):
+                    raise ValueError()
+                agent_store.text(output,65536)
+                db.execute("UPDATE agent_session_callbacks SET output=? WHERE request=? AND call_id=?",
+                           (output,job["request"],call))
+                results[call] = output
     return results
 
 

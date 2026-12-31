@@ -60778,9 +60778,12 @@ test("Community independent invitation receipts · second "+second+" at "+width,
   assert.equal(await panel.getByRole("button",{name:/Retry original update.*Second brief/}).count(),1);
   assert.ok(await panel.getByText(/Original invitation.*First brief/).isVisible());
   assert.ok(await panel.getByText(/Original invitation.*Second brief/).isVisible());
+  const first=await retry.first().evaluate(e=>({name:e.getAttribute("aria-label"),description:e.getAttribute("aria-description"),visible:e.nextElementSibling.innerText}));
   await retry.last().press("Enter");
   await p.waitForFunction(()=>!document.getElementById("community-panel").inert);
   assert.deepEqual(posts[2].body,posts[1].body);assert.equal(await retry.count(),1);
+  assert.deepEqual(await retry.evaluate(e=>({name:e.getAttribute("aria-label"),description:e.getAttribute("aria-description"),visible:e.nextElementSibling.innerText})),first,
+    "Remaining invitation must keep its exact accessible identity after sibling settlement");
  }
  await send("First brief");
  assert.deepEqual(posts.at(-1).body,posts[0].body);
@@ -60841,7 +60844,9 @@ test("Community independent contribution retry identity · "+mode+" at "+width,a
  assert.equal(await body.inputValue(),"New unsent draft");
  assert.equal(await retry.getAttribute("aria-description"),desc[0].description);
  assert.equal(await retry.evaluate(e=>e.nextElementSibling?.innerText),"Original update · "+desc[0].description);
- await retry.press("Enter");
+ assert.equal(await retry.getAttribute("aria-label"),desc[0].name,
+   "Remaining contribution must keep its exact accessible identity after sibling settlement");
+ await panel.getByRole("button",{name:desc[0].name,exact:true}).press("Enter");
  await p.waitForFunction(()=>!document.getElementById("community-panel").inert);
  assert.deepEqual(posts[3].body,posts[0].body);assert.equal(await retry.count(),0);
  assert.equal(person.posts.length,2);assert.equal(await body.inputValue(),"New unsent draft");

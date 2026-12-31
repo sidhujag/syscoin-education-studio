@@ -70089,6 +70089,10 @@ test("Portrait picker · keyboard focus on initials and dismissal "+[width,heigh
   const pointer=await initials.evaluate(e=>({focused:e===document.activeElement,outline:getComputedStyle(e).outlineStyle}));
   assert.ok(await initials.isChecked());assert.ok(await save.isEnabled());
   assert.equal(pointer.outline,pointer.focused?"solid":"none");
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  const settled=await state(initials,"Use initials");
+  assert.ok(settled.full&&settled.hit&&settled.glyphs&&settled.ringFull&&settled.horizontal===0,
+    JSON.stringify({target,settled}));
   assert.equal(await modal.locator(".portrait-note").innerText(),"Use initials");
   await dismiss("Escape");
  }

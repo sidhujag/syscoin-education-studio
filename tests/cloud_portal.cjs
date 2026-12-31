@@ -58930,3 +58930,50 @@ for(const width of [320,1180])for(const role of ["owner","viewer"])test("Communi
  }else{assert.equal(await rows.getByRole("button",{name:/Share reply/}).count(),0);}
  assert.equal(reads.filter(x=>x==="community").length,before+1);assert.deepEqual(posts,[]);
 });
+
+for(const [start,width,height,scale,dir,mode] of [
+ [1180,320,180,2,"rtl","stationary"],[320,1180,241,2,"ltr","stationary"],
+ [1180,320,640,1,"ltr","stationary"],[320,1180,820,1,"rtl","stationary"],
+ [1180,320,180,2,"rtl","parked"],[320,1180,241,2,"ltr","parked"]
+])
+test("Team filters · exact focus after short rotation "+[start,width,height,scale,dir,mode].join(" "),async t=>{
+ const {p,ready,posts,members}=await boardDesk(t,start,{wheel:true});
+ if(mode==="parked")for(let i=0;i<24;i++)members.push({...members[2],id:"filter-reader-"+i,name:"Reader "+i,portrait:null,assignment:undefined});
+ await ready();
+ await p.locator("#team-people").press("Enter");
+ await p.evaluate(({scale,dir})=>{document.documentElement.dir=dir;const box=document.querySelector("#workspace"),nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));if(scale>1){nodes.forEach((e,i)=>{if(!e.closest("#filters"))e.style.setProperty("font-size",sizes[i]*scale+"px","important");});
+ const sheet=[...document.styleSheets].find(sheet=>sheet.href?.endsWith("/team-board.css"));
+ sheet.insertRule(`#directory.team-operating #filters button{font-size:${14*scale}px!important}`,sheet.cssRules.length);
+ sheet.insertRule(`#directory.team-operating #filters select{font-size:${16*scale}px!important}`,sheet.cssRules.length);}},{scale,dir});
+ await p.setViewportSize({width:start,height:scale===1?760:start===320?180:241});
+ const chosen=start===320?p.locator("#filters select"):p.locator('#filters button[data-group="engineering"]');
+ if(start===320){await chosen.focus();await chosen.press("e");assert.equal(await chosen.inputValue(),"engineering");}
+ else await chosen.press("Enter");
+ await chosen.evaluate(e=>e.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"}));await p.waitForTimeout(120);
+ const geo=e=>e.evaluate(async n=>{const {elementPlacement}=await import("/ui.js");const g=elementPlacement(n),r=n.getBoundingClientRect();return {focus:n===document.activeElement,full:g?.full,hit:n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,width:r.width,height:r.height,y:scrollY,group:n.dataset.group,tag:n.tagName};});
+ const initial=await geo(chosen);assert.ok(initial.focus&&initial.full&&initial.hit,JSON.stringify(initial));
+ if(mode==="parked"){
+  await p.evaluate(()=>{window.filterWheel=[];window.filterWheelEnd=[];
+   window.addEventListener("wheel",e=>{if(e.isTrusted)filterWheel.push(e.deltaY);},{capture:true,passive:true});
+   document.addEventListener("scrollend",e=>{if(e.isTrusted)filterWheelEnd.push(scrollY);});});
+  await p.mouse.move(10,90);await p.mouse.wheel(0,500);
+  await p.waitForFunction(y=>filterWheel.includes(500)&&filterWheelEnd.some(n=>n>y+100),initial.y);
+ }
+ const before=await geo(chosen);
+ if(mode==="parked")assert.ok(before.focus&&!before.full&&!before.hit&&before.y>initial.y,JSON.stringify({initial,before}));
+ await p.evaluate(()=>{window.filterReveals=[];const original=Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView=function(...args){if(this.closest("#filters"))filterReveals.push({tag:this.tagName,group:this.dataset.group});return original.apply(this,args);};});
+ const count=await p.locator("#directory-count").innerText();
+ const records=await p.locator("#people [data-member]").evaluateAll(els=>els.map(n=>n.dataset.member));
+ await p.setViewportSize({width,height});
+ const current=width===320?p.locator("#filters select"):p.locator('#filters button[data-group="engineering"]');
+ await current.waitFor();await p.waitForTimeout(240);const after=await geo(current);
+ const reveals=await p.evaluate(()=>filterReveals);
+ console.log("TEAM_FILTER_ROTATE",JSON.stringify({start,width,height,scale,dir,mode,before,after,count,records,reveals}));
+ assert.equal(after.group,"engineering");assert.equal(await p.locator("#directory-count").innerText(),count);
+ assert.deepEqual(await p.locator("#people [data-member]").evaluateAll(els=>els.map(n=>n.dataset.member)),records);
+ assert.ok(after.focus,JSON.stringify({before,after}));
+ if(mode==="stationary")assert.ok(after.full&&after.hit,JSON.stringify({before,after}));
+ else assert.deepEqual(reveals,[]);
+ assert.deepEqual(posts.filter(c=>!(c.op==="apps"&&c.body?.action==="catalog")),[]);
+});

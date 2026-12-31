@@ -311,15 +311,41 @@ class Extended(TestCase):
         self.assertEqual(len(self.sent),1)
         self.assertEqual(len({w[-1] for w in self.s.wire}),1)
 
-    def test_unextended_legacy_job_still_reconciles_without_new_authority(self):
+    def test_plain_job_reopens_with_its_original_plan_and_settles_once(self):
         self.grant()
-        self.s.use()
+        self.assertEqual(self.s.use()["state"], "waiting")
+        cold = Agent(self.agent.path)
+        self.assertEqual(self.s.use(brief="A different assignment.")["state"], "held")
+        with cold.store() as db:
+            plan, = db.execute("SELECT settings FROM agent_session_plans")
+            settings = json.loads(plan[0])
+            self.assertEqual(settings["brief"], fixture.ARGS["brief"])
+            self.assertEqual(settings["kind"], "check")
+            self.assertFalse(settings["skills"])
+        self.assertEqual(self.s.settle(), "completed")
+        self.assertEqual(self.s.use()["response"], self.s.answer)
+        self.assertEqual(controls.steer(cold, "sample", "Another check.", request_id="done")["state"], "held")
+        self.assertIn("observed", managed.status(cold, "sample"))
+        self.assertEqual(len(self.sent), 1)
+
+    def test_missing_current_plan_never_creates_a_replacement(self):
+        self.grant()
+        self.assertEqual(self.s.use()["state"], "waiting")
         with self.agent.store(write=True) as db:
-            db.execute("DROP TABLE agent_session_plans")
-        self.assertEqual(controls.steer(self.agent,"sample","Another check.",request_id="old")["state"],"held")
-        self.assertEqual(self.s.settle(),"completed")
-        self.assertEqual(self.s.use()["response"],self.s.answer)
-        self.assertEqual(len(self.sent),1)
+            original, = db.execute("DELETE FROM agent_session_plans RETURNING request,settings")
+        cold = Agent(self.agent.path)
+        self.assertEqual(controls.steer(cold, "sample", "Another check.", request_id="later")["state"], "held")
+        self.assertEqual(self.s.use()["state"], "held")
+        self.assertIsNone(self.s.settle())
+        self.assertEqual(managed.status(cold, "sample")["state"], "unknown")
+        self.assertEqual(self.s.use()["state"], "held")
+        with cold.store(write=True) as db:
+            self.assertEqual(db.execute("SELECT lease FROM agent_sandboxes").fetchone()[0], "")
+            db.execute("INSERT INTO agent_session_plans(request,settings) VALUES(?,?)", tuple(original))
+        self.assertEqual(managed.reconcile(cold), "completed")
+        self.assertEqual(self.s.use()["response"], self.s.answer)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.writes, [])
 
     def skill(self):
         if not agent_wasm.engine_path():

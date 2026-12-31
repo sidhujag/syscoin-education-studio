@@ -745,28 +745,31 @@ export const memberRole=p=>[p.role,departmentName(p.sector)].filter(Boolean).joi
 // Current roster presentation only: use role for a name collision, then
 // preserve the exact ID wherever a complete display label would collide.
 export function memberDisambiguators(people,context=[],reserved=[]){
-  const names=new Map(),roles=new Map(),key=s=>visibleName(s).toLowerCase();
-  const roleKey=p=>JSON.stringify([key(p.name),key(memberRole(p))]);
-  const members=[...people];
+  const names=new Map(),roles=new Map();
+  const project=p=>{
+    const visible=visibleName(p.name),key=visible.toLowerCase(),role=memberRole(p);
+    return {id:p.id,name:p.name,visible,key,role,roleKey:JSON.stringify([key,visibleName(role).toLowerCase()])};
+  };
+  const members=Array.from(people,project);
   // Context can include an earlier known name for the same exact identity.
   // Count distinct IDs; render and reserve labels only for current members.
   const count=(map,value,id)=>{
     if(!map.has(value))map.set(value,id);
     else if(map.get(value)!==id)map.set(value,null);
   };
-  for(const p of [...members,...context]){
-    count(names,key(p.name),p.id);count(roles,roleKey(p),p.id);
+  for(const p of [...members,...Array.from(context,project)]){
+    count(names,p.key,p.id);count(roles,p.roleKey,p.id);
   }
-  const named=p=>!key(p.name)||names.get(key(p.name))===null;
-  const initial=new Map(members.filter(named).map(p=>[p.id,!key(p.name)||!memberRole(p)||roles.get(roleKey(p))===null?p.id:""]));
-  const detail=(p,mark)=>mark?line(memberRole(p),mark):named(p)?memberRole(p):"";
+  const named=p=>!p.key||names.get(p.key)===null;
+  const initial=new Map(members.filter(named).map(p=>[p.id,!p.key||!p.role||roles.get(p.roleKey)===null?p.id:""]));
+  const detail=(p,mark)=>mark?line(p.role,mark):named(p)?p.role:"";
   const marks=identitySuffixes(members,p=>p.name,p=>p.id,{initial,reserved,labels:(p,mark)=>{
     const full=detail(p,mark);
     // Reserve the final label in each existing presentation: full, compact,
     // exact chat header, accessible name and roster cards with a role line.
     return [line(p.name,full),line(p.name,mark||full),
-      line(visibleName(p.name),full?(mark||p.id):""),
-      [p.name,full].filter(Boolean).join(", "),line(p.name,full||memberRole(p))];
+      line(p.visible,full?(mark||p.id):""),
+      [p.name,full].filter(Boolean).join(", "),line(p.name,full||p.role)];
   }});
   return new Map(members.map(p=>[p.id,detail(p,marks.get(p.id))]).filter(([,label])=>label));
 }

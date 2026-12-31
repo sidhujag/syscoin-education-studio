@@ -46,9 +46,9 @@
   overflow:auto;overscroll-behavior:contain;scroll-padding-block:var(--portrait-grid-edge);
   min-height:max(84px,calc((100cqw - 2 * var(--portrait-grid-edge) - 3 * var(--portrait-grid-gap))/4 + 2 * var(--portrait-grid-edge)))
 }
-/* The full initials choice can span two enlarged lines. Keep its label
-   readable while the native radio has focus, without enlarging the grid. */
-.portrait-options:has(.portrait-initials:focus-within){
+/* Reserve two enlarged lines whenever initials are offered. Resizing on
+   focus can move the radio between pointer press and release. */
+.portrait-options:has(.portrait-initials){
   min-height:max(84px,calc((100cqw - 2 * var(--portrait-grid-edge) - 3 * var(--portrait-grid-gap))/4 + 2 * var(--portrait-grid-edge)),calc(2lh + 8px))
 }
 .portrait-help{display:block;padding:0 4px 6px}

@@ -60424,3 +60424,39 @@ for(const width of [320,1180])test("Pass75 directory parked reader repeated remo
  members.splice(members.findIndex(m=>m.id===current[0]),1);await p.clock.fastForward(5200);await p.locator('#people [data-member="'+current[0]+'"]').waitFor({state:"detached"});
  const retired=await sample();console.log("DIRECTORY_PARKED_CONTROLS",JSON.stringify({width,settled,moved,next,currentTop,retired}));assert.equal(retired.y,next.y);assert.equal(retired.focus,"reader-12");assert.deepEqual(posts,[]);
 });
+
+// Combined viewer directory retention + parked landmark restoration:
+// remove only rows strictly between the same retained keyboard member
+// and its distinct visible reading landmark. No source/action activation.
+for(const width of [320,1180])test("Viewer directory · intervening removal preserves exact parked landmark "+width,async t=>{
+ const {p,open,handlers,posts,reads}=await portal(t,{role:"viewer",width,wheel:true});
+ const members=handlers.snapshot().members;
+ for(let i=0;i<48;i++)members.push({id:"reader-"+i,name:"Reader QA "+i,sector:"testing",manager_id:"eng",role:"Reviewer"});
+ await p.setViewportSize({width,height:460});await open();await p.fill("#find","Reader QA");
+ const focus=p.locator('#people [data-member="reader-12"]');await focus.focus();await pauseAfterSetup(p);
+ const original=await focus.elementHandle(),start=await p.evaluate(()=>scrollY);
+ await p.mouse.move(width/2,300);await boardWheel(p,680);await p.clock.runFor(200);await p.waitForFunction(y=>scrollY>y,start);
+ const sample=()=>p.evaluate(()=>{
+   const active=document.activeElement,rows=[...document.querySelectorAll("#people button.person[data-member]")];
+   const markers=rows.filter(e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))});
+   return {focus:active.dataset.member,focusTop:active.getBoundingClientRect().top,y:scrollY,
+     order:rows.map(row=>row.dataset.member),markers:markers.map(e=>[e.dataset.member,e.getBoundingClientRect().top])};
+ });
+ const before=await sample(),at=before.order.indexOf("reader-12");
+ const marker=before.markers.find(([id])=>before.order.indexOf(id)>=at+3);
+ assert.ok(before.focus==="reader-12"&&before.focusTop<0&&marker,JSON.stringify(before));
+ // Up to one grid row of actual intervening cards, never the focused or
+ // landmark member. The former keeps the same list index under #1314.
+ const between=before.order.slice(at+1,before.order.indexOf(marker[0]));
+ const removing=between.slice(0,Math.min(4,between.length));assert.ok(removing.length>=2);
+ const count=reads.filter(x=>x==="snapshot").length;
+ for(const id of removing)members.splice(members.findIndex(m=>m.id===id),1);
+ await p.clock.fastForward(5200);
+ for(const id of removing)await p.locator('#people [data-member="'+id+'"]').waitFor({state:"detached"});
+ const after=await sample(),retained=await original.evaluate(e=>e.isConnected&&e===document.activeElement);
+ const top=await p.locator('#people [data-member="'+marker[0]+'"]').evaluate(e=>e.getBoundingClientRect().top);
+ const drift=top-marker[1];console.log("DIRECTORY_COMBINED_RETAINED_MARKER",JSON.stringify({width,before,marker,removing,after,retained,top,drift}));
+ assert.ok(after.focus==="reader-12"&&after.order.indexOf("reader-12")===at,JSON.stringify({before,after,retained}));
+ assert.ok(Math.abs(drift)<=1&&after.markers.some(([id])=>id===marker[0]),JSON.stringify({before,marker,after,drift}));
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(x=>x==="snapshot").length,count+1);
+});

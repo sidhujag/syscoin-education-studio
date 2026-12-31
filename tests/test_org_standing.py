@@ -182,7 +182,7 @@ class Standing(TestCase):
                 scope=org_peers._current(db,page["actor"],c.p.now)
                 principal="signed:"+scope._arrivals[scope.actor][1]
                 def mutate():
-                    return org_peers._write(scope,principal,dict(request,action="task"),signed=True)
+                    return org_peers._write(scope,principal,dict(request,action="task"))
                 with trace_statements() as cold:
                     mutate()
                 self.assertFalse(installed(db))

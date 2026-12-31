@@ -3486,6 +3486,44 @@ for(const width of [320,1180])test("Viewer profile keeps the unchanged public ac
   assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const direction of ["backward","forward"])
+test("Viewer profile retires a selection spanning a renamed manager and keeps an activity-only selection at "+width+" "+direction,async t=>{
+  const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+  const manager=handlers.snapshot().members.find(m=>m.id==="coordinator");
+  await open();await p.locator("#team-people").press("Enter");
+  await p.locator('#people [data-member="eng"]').press("Enter");
+  const caption=p.locator("#description"),contact=caption.locator('[data-manager="coordinator"]');
+  await contact.waitFor();await p.locator("#close").focus();
+  const select=whole=>caption.evaluate((box,{whole,direction})=>{
+    const activity=box.querySelector(".profile-activity").firstChild,selection=getSelection();
+    const first=whole?box.firstChild:activity;
+    if(direction==="backward")selection.setBaseAndExtent(activity,activity.length,first,0);
+    else selection.setBaseAndExtent(first,0,activity,activity.length);
+    window.managerSelection={anchor:selection.anchorNode,focus:selection.focusNode,a:selection.anchorOffset,f:selection.focusOffset,text:selection.toString()};
+    return selection.getRangeAt(0).intersectsNode(box.querySelector("[data-manager]"));
+  },{whole,direction});
+  const same=()=>caption.evaluate(()=>{
+    const s=getSelection(),old=window.managerSelection;
+    return s.anchorNode===old.anchor&&s.focusNode===old.focus&&s.anchorOffset===old.a&&s.focusOffset===old.f&&s.toString()===old.text;
+  });
+  const rename=async name=>{
+    manager.name=name;await p.clock.fastForward(5300);await contact.filter({hasText:name}).waitFor();
+    assert.equal(await p.evaluate(()=>document.activeElement.id),"close");
+  };
+  assert.equal(await select(true),true);
+  const before=reads.length,snapshot=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot"&&r.ok());
+  await p.clock.fastForward(5300);
+  await (await snapshot).finished();await p.clock.runFor(50);
+  assert.deepEqual(reads.slice(before),["session","snapshot"]);
+  assert.ok(await same(),"Unchanged whole caption keeps its exact native range");
+  await rename("New reviewer");
+  assert.ok(await p.evaluate(()=>getSelection().isCollapsed));
+  assert.equal(await select(false),false);
+  await rename("Updated reviewer");
+  assert.ok(await same(),"Manager rename leaves an activity-only native range exact");
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Viewer profile fits its public content and scrolls long reports at "+width,async t=>{
   const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
   const roster=handlers.snapshot().members;
@@ -70001,4 +70039,48 @@ test("Inbox · newer sibling clears above a held message · "+driver,async t=>{
     assert.deepEqual(opened,[earlier.thread]);assert.deepEqual(posts,[{op:"seen",body:{thread:earlier.thread,through:21}}]);
   }
   assert.ok(!reads.includes("messages"));
+});
+for(const width of [320,1180])for(const direction of ["backward","forward"])
+test("Viewer profile exact caption range retires changed activity but preserves unaffected selection at "+width+" "+direction,async t=>{
+ const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+ const person=handlers.snapshot().members.find(row=>row.id==="coordinator");
+ Object.assign(person,{name:"Fictional lead",role:"Documentation guide",independent:true,working:false});
+ await open();await p.locator("#team-people").press("Enter");
+ await p.locator('#people [data-member="coordinator"]').press("Enter");
+ const desc=p.locator("#description"),activity=desc.locator(".profile-activity"),close=p.locator("#close");
+ await activity.waitFor();assert.equal(await desc.locator("[data-manager]").count(),0);
+ const select=async part=>desc.evaluate((el,{part,direction})=>{
+   const role=el.firstChild,state=el.querySelector(".profile-activity").firstChild;
+   const selection=getSelection();
+   const first=part==="activity"?state:role,last=part==="role"?role:state;
+   if(direction==="backward")selection.setBaseAndExtent(last,last.length,first,0);
+   else selection.setBaseAndExtent(first,0,last,last.length);
+   window.captionSelection={anchor:selection.anchorNode,focus:selection.focusNode,a:selection.anchorOffset,f:selection.focusOffset,text:selection.toString()};
+   return selection.toString();
+ },{part,direction});
+ const sample=()=>desc.evaluate(el=>{
+   const s=getSelection(),old=window.captionSelection;
+   return {text:s.toString(),collapsed:s.isCollapsed,range:s.rangeCount,same:s.anchorNode===old.anchor&&s.focusNode===old.focus&&
+     s.anchorOffset===old.a&&s.focusOffset===old.f,caption:el.innerText,focus:document.activeElement.id};
+ });
+ async function update(change,pattern){
+   const before=reads.length;change();await p.clock.fastForward(5300);
+   await desc.getByText(pattern,{exact:false}).waitFor();
+   assert.deepEqual(reads.slice(before),["session","snapshot"]);
+ }
+ await close.focus();
+ const crossBefore=await select("cross");assert.match(crossBefore,/Documentation guide.*No shared/s);
+ await update(()=>person.working=true,/Working now/);
+ const crossAfter=await sample();
+ const roleBefore=await select("role");assert.match(roleBefore,/Documentation guide/);
+ await update(()=>person.working=false,/No shared/);
+ const roleAfter=await sample();
+ const activityBefore=await select("activity");assert.match(activityBefore,/No shared/);
+ await update(()=>person.role="Independent reviewer",/Independent reviewer/);
+ const activityAfter=await sample();
+ console.log("PROFILE_CAPTION_EXACT_RANGE",JSON.stringify({width,crossBefore,crossAfter,roleBefore,roleAfter,activityBefore,activityAfter}));
+ assert.equal(crossAfter.text,"","A selected passage must not silently become partial or different text");
+ assert.ok(crossAfter.collapsed);assert.equal(roleAfter.text,roleBefore);assert.ok(roleAfter.same);
+ assert.equal(activityAfter.text,activityBefore);assert.ok(activityAfter.same);
+ assert.ok([crossAfter,roleAfter,activityAfter].every(x=>x.focus==="close"));assert.deepEqual(posts,[]);
 });

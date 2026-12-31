@@ -457,8 +457,16 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     if(!previous&&!next)return;
     const bar=node("div","task-nav");
     const key=(dir,target)=>scope+":"+dir+":"+JSON.stringify(target[scope]||[]);
-    if(previous)bar.append(action("Newer",()=>load(previous),key("newer",previous)));
-    if(next)bar.append(action(caption,()=>load(next),key("older",next)));
+    // A detail can have three independent pagers. Keep the short
+    // visible command but distinguish its exact section in native names.
+    const section={links:team?"linked discussions":"discussions",outputs:"submissions",events:"updates"}[scope];
+    const pageAction=(label,dir,target)=>{
+      const control=action(label,()=>load(target),key(dir,target));
+      if(section)control.ariaLabel=label+" "+section;
+      return control;
+    };
+    if(previous)bar.append(pageAction("Newer","newer",previous));
+    if(next)bar.append(pageAction(caption,"older",next));
     parent.append(bar);
   }
   function title(card,timestamp,showKey=false){

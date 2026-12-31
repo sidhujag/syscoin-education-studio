@@ -66563,3 +66563,109 @@ test("Workspace and Resources · actual visible Tab retry origin "+width+" "+dir
  assert.equal(await status.textContent(),"");assert.ok(await refresh.evaluate(e=>e===document.activeElement));
  assert.equal(reads.filter(op=>op==="resources").length,prior+2);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
 });
+
+// Read exact current Team task identities by native forward and reverse
+// Tab, then open only the already listed read-only task detail.
+for(const [width,height,scale,dir] of [[320,600,1,"ltr"],[390,640,1,"rtl"],[320,240,3,"ltr"],[390,280,3,"rtl"]])test("Team current card keyboard title aperture "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,board,ready,cards,members,posts,reads}=await boardDesk(t,width);
+ cards[0].title="Release evidence";cards[0].update="Synthetic review of the current observation, compare recorded progress and verify reference details.";
+ cards[3].title="Design evidence";cards[3].update=cards[0].update;
+ members.find(m=>m.id==="eng").name="Ana Maria Rivera Fernández";
+ members.find(m=>m.id==="dev-1").name="Alexandra Cruz Fernández";
+ await p.setViewportSize({width,height});await ready();await pauseAfterSetup(p);
+ const first=board.locator('[data-task-key="peer:31"]'),second=board.locator('[data-task-key="peer:34"]');
+ await second.waitFor();
+ await board.evaluate((root,{scale,dir})=>{document.documentElement.dir=dir;const es=[root,...root.querySelectorAll("*")],sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));if(scale!==1)es.forEach((e,i)=>e.style.fontSize=sizes[i]*scale+"px");},{scale,dir});
+ const sample=el=>el.evaluate(async e=>{
+  const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=g.rect,title=e.querySelector(".team-objective"),q=new Range(),glyphs=[];
+  const walker=document.createTreeWalker(title,NodeFilter.SHOW_TEXT);while(walker.nextNode()){const n=walker.currentNode;for(const m of n.textContent.matchAll(/\S/gu)){q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const b=q.getBoundingClientRect();glyphs.push({ch:m[0],top:b.top,full:b.width>0&&b.height>0&&b.left>=g.clip.left-.5&&b.right<=g.clip.right+.5&&b.top>=g.clip.top-.5&&b.bottom<=g.clip.bottom+.5,hit:e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))});}}
+  const line=glyphs.filter(x=>Math.abs(x.top-Math.min(...glyphs.map(g=>g.top)))<1);
+  return {key:e.dataset.taskKey,focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),title:title.textContent,rect:r.toJSON(),clip:g.clip,line,glyphs,full:g.full,page:scrollY,body:document.documentElement.scrollWidth};
+ });
+ await first.focus();await p.keyboard.press("Tab");await p.clock.runFor(64);
+ const forward=await sample(second);await p.keyboard.press("Shift+Tab");await p.clock.runFor(64);
+ const reverse=await sample(first);
+ console.log("TEAM_CARD_TITLE_APERTURE",JSON.stringify({width,height,scale,dir,forward,reverse}));
+ for(const r of [forward,reverse])assert.ok(r.focus&&r.keyboard&&r.line.length&&r.line.every(g=>g.full&&g.hit)&&r.body<=width+1,JSON.stringify(r));
+ const n=reads.filter(x=>x==="worklog").length;await p.keyboard.press("Enter");await p.waitForSelector("#team-task[open] .task-title");assert.equal(await p.locator("#team-task .task-title").textContent(),cards[0].title);
+ await p.keyboard.press("Escape");await p.waitForSelector("#team-task",{state:"hidden"});assert.ok(await first.evaluate(e=>document.activeElement===e));
+ assert.equal(reads.filter(x=>x==="worklog").length,n+1);assert.ok(posts.every(x=>x.op==="apps"&&x.body.action==="catalog"));
+});
+
+for(const [width,height,dir,mode] of [[320,240,"ltr","wheel"],[390,280,"rtl","newer focus"]])test("Team oversized card held Tab reader intent "+[width,dir,mode].join(" "),async t=>{
+ const {p,board,ready,cards,members,posts}=await boardDesk(t,width,{wheel:true});
+ cards[0].title="Release evidence";cards[0].update="Synthetic review of the current observation, compare recorded progress and verify reference details.";
+ cards[3].title="Design evidence";cards[3].update=cards[0].update;
+ members.find(m=>m.id==="eng").name="Ana Maria Rivera Fernández";members.find(m=>m.id==="dev-1").name="Alexandra Cruz Fernández";
+ await p.setViewportSize({width,height});await ready();await pauseAfterSetup(p);
+ const first=board.locator('[data-task-key="peer:31"]'),second=board.locator('[data-task-key="peer:34"]');await second.waitFor();
+ await board.evaluate((root,dir)=>{document.documentElement.dir=dir;const es=[root,...root.querySelectorAll("*")],sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));es.forEach((e,i)=>e.style.fontSize=sizes[i]*3+"px");},dir);
+ await first.focus();await p.keyboard.down("Tab");assert.ok(await second.evaluate(e=>document.activeElement===e));
+ const measure=()=>p.evaluate(()=>{const e=document.activeElement,title=e.querySelector(".team-objective"),r=title?.getBoundingClientRect();return {key:e.dataset.taskKey,scroll:scrollY,top:r?.top,keyboard:e.matches(":focus-visible")};});
+ const landed=await measure();let parked;
+ if(mode==="wheel"){
+   await p.evaluate(()=>{window.teamHeldWheel=false;document.addEventListener("wheel",e=>{if(e.isTrusted)teamHeldWheel=true;},{once:true,passive:true});});
+   await p.clock.resume();await p.mouse.move(width/2,height/2);await p.mouse.wheel(0,100);
+   await p.waitForFunction(y=>teamHeldWheel&&scrollY!==y,landed.scroll);
+   let prior=-1,stable=0;for(let i=0;i<90&&stable<4;i++){await p.waitForTimeout(16);const y=await p.evaluate(()=>scrollY);stable=y===prior?stable+1:0;prior=y;}assert.equal(stable,4);
+ }else{
+   await first.focus();await first.evaluate(e=>{const r=e.querySelector(".team-objective").getBoundingClientRect();scrollBy({top:r.bottom+32,behavior:"instant"});});
+ }
+ parked=await measure();assert.equal(parked.key,mode==="wheel"?"peer:34":"peer:31");assert.notDeepEqual(parked,landed);
+ await p.keyboard.up("Tab");const after=await measure();
+ console.log("TEAM_CARD_HELD_TAB_INTENT",JSON.stringify({width,mode,landed,parked,after}));
+ assert.deepEqual(after,parked);assert.ok(posts.every(x=>x.op==="apps"&&x.body.action==="catalog"));
+});
+
+// A failed Profile review read must not advertise a duplicate Retry while
+// its next automatic read is already held. Successful silent polls remain
+// silent, and the original keyboard reader or newer draft keeps ownership.
+for(const width of [320,1180])for(const mode of ["success","refusal","newer draft"])
+test("Profile review read automatic recovery · "+width+" "+mode,async t=>{
+ const {p,user,handlers,start,reads,posts}=await chatDesk(t,width,{wheel:true});user.standing=true;
+ const refused={status:503,error:"Fictional review read unavailable"};
+ const held=Promise.withResolvers(),entered=Promise.withResolvers(),healthy=Promise.withResolvers(),healthyEntered=Promise.withResolvers();
+ t.after(()=>{held.resolve(refused);healthy.resolve(refused);});
+ let n=0;
+ const accepted={member:"eng",as_of:now,work:{awaiting:1}};
+ handlers["member-standing"]=member=>{
+   assert.equal(member,"eng");
+   if(++n===1)return refused;
+   if(n===2){entered.resolve();return held.promise;}
+   if(n===3&&mode==="success"){healthyEntered.resolve();return healthy.promise;}
+   return accepted;
+ };
+ await start();await p.click("#rail-dms [data-thread='dm:eng']");
+ const draft=p.locator("#draft");await draft.fill("Keep this fictional draft");
+ await p.locator("#profile-toggle").press("Enter");
+ const panel=p.locator("#profile-standing"),retry=panel.getByRole("button",{name:"Retry reviews"}),heading=panel.locator("h3");
+ await retry.waitFor();await retry.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ assert.ok(await retry.evaluate(el=>el===document.activeElement));
+ await p.clock.fastForward(13000);await entered.promise;
+ const pending={text:await panel.innerText(),retry:await retry.count(),heading:await heading.evaluate(el=>el===document.activeElement),n};
+ console.log("PROFILE_AUTOMATIC_PENDING",JSON.stringify({width,mode,pending}));
+ assert.match(pending.text,/Checking…/);assert.equal(pending.retry,0);assert.ok(pending.heading);assert.equal(n,2);
+ await p.clock.fastForward(2300);await panel.getByText("Still checking…",{exact:true}).waitFor();
+ if(mode==="newer draft"){await draft.focus();await draft.evaluate(el=>el.setSelectionRange(2,6));}
+ held.resolve(mode==="refusal"?refused:accepted);
+ if(mode==="refusal"){
+   await retry.waitFor();assert.ok(await retry.evaluate(el=>el===document.activeElement));
+   await retry.press("Enter");await panel.getByText("1 awaiting review",{exact:true}).waitFor();assert.equal(n,3);
+ }else{
+   await panel.getByText("1 awaiting review",{exact:true}).waitFor();
+   if(mode==="newer draft"){
+     assert.ok(await draft.evaluate(el=>el===document.activeElement));
+     assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[2,6]);
+   }else{
+     assert.ok(await heading.evaluate(el=>el===document.activeElement));
+     const row=panel.getByText("1 awaiting review",{exact:true});
+     const original=await row.elementHandle();
+     await p.clock.fastForward(13000);await healthyEntered.promise;
+     assert.ok(await original.evaluate(el=>el.isConnected));assert.doesNotMatch(await panel.innerText(),/Checking|Retry reviews/);
+     healthy.resolve(accepted);await p.clock.fastForward(1500);
+     assert.ok(await original.evaluate(el=>el.isConnected));assert.equal(n,3);
+   }
+ }
+ assert.equal(await draft.inputValue(),"Keep this fictional draft");
+ assert.equal(reads.filter(op=>op==="member-standing").length,n);assert.deepEqual(posts,[]);
+});

@@ -64862,3 +64862,81 @@ for(const width of [320,1180])test("Parked draft dismissal preserves deliberate 
  assert.ok(after.focus&&Math.abs(after.scroll-Math.min(parked,after.limit))<=2,JSON.stringify({parked,after}));
  assert.equal(await p.inputValue("#draft"),"Keep newer draft.");assert.equal(posts.length,writes);
 });
+
+// Same-title external releases can be cited together. The visible links
+// must identify the exact current permitted reference without changing the
+// authored title or the native accessible name; read-only lookup only.
+for(const width of [320,1180])test("Chat Knowledge citation · exact visible linked destinations "+width,async t=>{
+ const {p,start,aster,handlers,posts}=await chatDesk(t,width);
+ const base={kind:"tool",skill:false,published:true,byline:"Fictional author",timestamp:now-40,scope:"Studio",status:"proven",state:"approved",revision:2,checks:3,uses:1,evidence:[]};
+ const pair=[
+   {...base,key:"peer:5:2",release:"peer:5:2",title:"Release checklist",body:"Fictional first source.",summary:"First release."},
+   {...base,key:"peer:6:2",release:"peer:6:2",title:"Release checklist",body:"Fictional second source.",summary:"Second release."},
+   {...base,key:"peer:7:2",release:"peer:7:2",title:"Release checklist · peer:5:2",body:"Fictional authored suffix.",summary:"Third release."},
+   {...base,key:"peer:8:2",release:"peer:8:2",title:"Independent reference",body:"Fictional ordinary source.",summary:"Ordinary release."},
+ ];
+ const citations=[pair[0],pair[1],pair[2],pair[3],pair[0]],line=item=>item.key+" · "+item.title+" · Revision 2";
+ handlers.messages=member=>({member,items:[{id:78,member_id:member,created_at:now,body:citations.map(line).join("\n")}]});
+ const requested=[];handlers.knowledge=(_m,_b,_j,q)=>{if(q.has("item")){requested.push(q.get("item"));return {item:pair.find(row=>row.key===q.get("item"))};}return {items:pair,total:pair.length,disputed:0,before:""};};
+ await start();await p.click(aster);const links=p.locator('#messages [data-message="78"] .kb-link');await links.nth(4).waitFor();assert.equal(await links.count(),5);
+ await p.fill("#draft","Keep the unrelated local draft.");
+ const labels=await links.evaluateAll(es=>es.map(e=>({text:e.textContent,title:e.title,aria:e.getAttribute("aria-label"),width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height})));
+ console.log("CHAT_KNOWLEDGE_CITATION_IDENTITY",JSON.stringify({width,labels}));
+ assert.deepEqual(labels.map(x=>x.title),citations.map(line));
+ assert.deepEqual(labels.map(x=>x.aria),citations.map(c=>"Open knowledge · "+line(c)));
+ // Every distinct visible title/destination remains unique, including an
+ // authored title already ending in the first generated exact reference.
+ assert.equal(new Set(labels.slice(0,4).map(x=>x.text)).size,4,JSON.stringify(labels));
+ assert.equal(labels[4].text,labels[0].text,"Repeated same destination is not a new identity.");
+ assert.equal(labels[3].text,pair[3].title,"Unique ordinary link remains compact.");
+ for(const i of [0,1,2]){
+   const link=links.nth(i),marker=link.locator("bdi");
+   assert.equal(await marker.count(),1);assert.ok((await marker.textContent()).includes(pair[i].key));
+   await link.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+   const evidence=await marker.evaluate(e=>{
+     const button=e.closest("button"),n=e.firstChild,out=[];
+     for(const m of n.data.matchAll(/\S/gu)){const r=new Range();r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);const q=r.getBoundingClientRect();out.push({c:m[0],full:q.width>0&&q.height>0&&q.top>=0&&q.bottom<=innerHeight&&q.left>=0&&q.right<=innerWidth,hit:button.contains(document.elementFromPoint(q.x+q.width/2,q.y+q.height/2))});}
+     return {text:e.textContent,dir:e.dir,glyphs:out};
+   });
+   assert.ok(evidence.dir==="ltr"&&evidence.glyphs.length>0&&evidence.glyphs.every(g=>g.full&&g.hit),JSON.stringify(evidence));
+ }
+ // Only the existing read-only current-source action is activated.
+ const detail=p.locator("#knowledge-detail");
+ for(const i of [0,1,2,3]){
+   const link=links.nth(i);await link.press("Enter");
+   await detail.getByText(pair[i].body,{exact:true}).waitFor();
+   assert.ok((await detail.innerText()).includes(pair[i].key));
+   await p.locator("#knowledge-close").press("Enter");
+   assert.equal(await p.inputValue("#draft"),"Keep the unrelated local draft.");
+ }
+ assert.deepEqual(requested,pair.map(x=>x.key));assert.deepEqual(posts,[]);
+});
+
+// A printable braille-blank title survives the source title validator,
+// but contributes no visible identity. Compare the actual separator too.
+for(const width of [320,1180])test("Chat Knowledge citation · visibly blank title separator collision "+width,async t=>{
+ const {p,start,aster,handlers,posts}=await chatDesk(t,width);
+ const base={kind:"tool",skill:false,published:true,byline:"Fictional author",timestamp:now-40,scope:"Studio",status:"proven",state:"approved",revision:2,checks:3,uses:1,evidence:[]};
+ const items=[
+   {...base,key:"peer:5:2",release:"peer:5:2",title:"\u2800",body:"Fictional blank-titled source.",summary:"Blank release."},
+   {...base,key:"peer:6:2",release:"peer:6:2",title:"· peer:5:2",body:"Fictional dot-titled source.",summary:"Authored separator release."},
+ ];
+ const line=item=>item.key+" · "+item.title+" · Revision 2";
+ handlers.messages=member=>({member,items:[{id:78,member_id:member,created_at:now,body:items.map(line).join("\n")}]});
+ const requested=[];handlers.knowledge=(_m,_b,_j,q)=>{if(q.has("item")){requested.push(q.get("item"));return {item:items.find(row=>row.key===q.get("item"))};}return {items,total:items.length,disputed:0,before:""};};
+ await start();await p.click(aster);const links=p.locator('#messages [data-message="78"] .kb-link');await links.nth(1).waitFor();assert.equal(await links.count(),2);
+ const labels=await links.evaluateAll(async es=>{const {visibleName}=await import("/ui.js");return es.map(e=>({raw:e.textContent,visible:visibleName(e.textContent),title:e.title,aria:e.getAttribute("aria-label"),marker:e.querySelector("bdi")?.textContent}));});
+ console.log("CHAT_KNOWLEDGE_CITATION_BLANK",JSON.stringify({width,labels}));
+ assert.deepEqual(labels.map(x=>x.title),items.map(line));assert.deepEqual(labels.map(x=>x.aria),items.map(c=>"Open knowledge · "+line(c)));
+ assert.notEqual(labels[0].visible,labels[1].visible,"Actual rendered separator may collide with an authored title");
+ assert.deepEqual(labels.map(x=>x.marker),items.map(x=>x.key));
+ await p.fill("#draft","Keep another local draft.");
+ const detail=p.locator("#knowledge-detail");for(const [i,item] of items.entries()){
+   const link=links.nth(i),marker=link.locator("bdi");
+   await link.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+   assert.ok(await marker.evaluate(e=>{const r=e.getBoundingClientRect();return e.dir==="ltr"&&r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&e.closest("button").contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+   await link.press("Enter");await detail.getByText(item.body,{exact:true}).waitFor();assert.ok((await detail.innerText()).includes(item.key));
+   await p.locator("#knowledge-close").press("Enter");assert.equal(await p.inputValue("#draft"),"Keep another local draft.");
+ }
+ assert.deepEqual(requested,items.map(x=>x.key));assert.deepEqual(posts,[]);
+});

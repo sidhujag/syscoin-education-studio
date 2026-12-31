@@ -961,6 +961,67 @@ class Decisions(TestCase):
         self.assertEqual(self.llama.request.call_count, 3)
         self.assertEqual(observed, [(True, True, True, True)] * 3)
 
+    def test_private_authored_plan_survives_selected_approved_peer_question(self):
+        from studio import agent_recall, org_store
+        contacts=self.connect()
+        self.a.memory(enabled=True,profile="Fictional private work preferences.")
+        goal=self.a.goal(OBJECTIVE,text=LOG)
+        authored="Zircon inspection: compare the two original dependency reports before deciding."
+        def response():
+            arguments=json.dumps(dict(choice="ask:coordinator",text="Use the approved question.",next="keep"))
+            return http.reply(dict(model="local-test",choices=[dict(finish_reason="tool_calls",message=dict(
+                role="assistant",content=authored,tool_calls=[dict(id="fictional-peer-call",type="function",
+                function=dict(name="work_tool",arguments=arguments))]))],usage=dict(prompt_tokens=27,completion_tokens=12)))
+        self.llama.getresponse.side_effect=response
+        with patch.object(agent_relay,"send",side_effect=AssertionError("No automatic send.")):
+            result=self.decide(goal,contacts=contacts)
+            self.assertEqual(result["state"],"queued",result)
+            self.assertEqual(result["assistant_text"],authored)
+            entry,=self.a.outbox()
+            self.assertEqual((entry["text"],entry["state"]),(contacts["coordinator"],"queued"))
+            self.assertNotIn(authored,entry["text"])
+            self.assertEqual(self.decide(goal,contacts=contacts),result)
+        with org_store.database(self.workspace) as db:
+            self.assertFalse(db.execute("SELECT * FROM org_portable_relay").fetchall())
+        ident=agent_recall.work_observation_id(goal,0)
+        cold=Agent(self.a.path)
+        page=cold.history("Zircon inspection")["personal"]
+        found=any(item["id"]==ident and authored in json.dumps(item,ensure_ascii=False) for item in page["items"])
+        with cold.store() as db:
+            exact=agent_recall.exact_record(db,ident,cold,current_work=True)
+            opened=agent_recall.model_page(db,cold,dict(query="",cursor="",open=[ident]))
+        source=bool(exact and exact["source_kind"]=="authored_text" and authored in json.dumps(exact,ensure_ascii=False)
+                    and len(opened["items"])==1 and opened["items"][0]["id"]==ident)
+        later=cold.goal("Continue the private build review.")
+        self.reply("answer","The next private turn is done.")
+        subsequent=self.decide(later)
+        self.assertEqual(subsequent["state"],"completed",subsequent)
+        visible=json.dumps(json.loads(self.llama.request.call_args.kwargs["body"]),ensure_ascii=False)
+        self.assertEqual(self.llama.request.call_count,2)
+        self.assertEqual(len(self.a.outbox()),1)
+        self.assertEqual((found,source,authored in visible),(True,True,True))
+
+    def test_available_peer_does_not_hide_local_clarification(self):
+        from studio import agent_recall
+        contacts=self.connect()
+        self.a.memory(enabled=True,profile="Fictional private work preferences.")
+        observed=[]
+        for label,offered in (("Amber",{}),("Cobalt",contacts)):
+            goal=self.a.goal(OBJECTIVE,text=LOG)
+            question=label+" review: which exact dependency report is current?"
+            self.reply("clarify",question)
+            result=self.decide(goal,contacts=offered)
+            self.assertEqual((result["state"],result["text"]),("help",question),result)
+            ident=agent_recall.work_observation_id(goal,0)
+            with self.a.store() as db:
+                exact=agent_recall.exact_record(db,ident,self.a,current_work=True)
+            found=any(item["id"]==ident and question in json.dumps(item,ensure_ascii=False)
+                      for item in self.a.history(label+" review")["personal"]["items"])
+            observed.append((found,bool(exact and exact["source_kind"]=="clarification" and question in json.dumps(exact,ensure_ascii=False))))
+            self.assertFalse(self.a.outbox())
+        self.assertEqual(self.llama.request.call_count,2)
+        self.assertEqual(observed,[(True,True),(True,True)])
+
     def test_exact_approved_question_only_no_sync_and_lost_checkpoint(self):
         from studio import org_store
         contacts = self.connect()

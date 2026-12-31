@@ -388,7 +388,7 @@ def _work_response(db,current,work,row,value,usage,memo=None,*,_receipt_links=Fa
         (current.actor,agent_local.decision_key(current.identity,goal,step),goal,
          "iteration" if phase=="iterate" else "decision")).fetchone()
     if (not run or run["state"]!="completed" or run["kind"]!="ordinary" or run["scope"]!="private"
-            or run["delegate"] or run["check_id"] or run["plan_digest"]
+            or (run["delegate"] and phase!="decision") or run["check_id"] or run["plan_digest"]
             or run["objective"]!=client_expenses.objective_id(work["objective"])
             or any(usage.get(k)!=run[k] for k in ("route","effort","usage_ref"))):
         return

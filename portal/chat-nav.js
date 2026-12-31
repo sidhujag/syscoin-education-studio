@@ -164,6 +164,19 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     toggle.focus({preventScroll:true});
     if(keyboard)focusComposer();
   }
+  function updateUnread(b,row,person,detail){
+    const unread=counts.get(row.thread),count=unread>99?"99+":unread;
+    const badge=b.querySelector(":scope > .count");
+    if(unread){
+      if(badge)statusText(badge,String(count));
+      else b.append(node("span","count",count));
+    }else badge?.remove();
+    const label=detail||unread?[!person&&detail?b.title:row.title,person?detail:"",unread?count+" unread":""].filter(Boolean).join(", "):null;
+    if(label!==b.getAttribute("aria-label")){
+      if(label!==null)b.ariaLabel=label;
+      else b.removeAttribute("aria-label");
+    }
+  }
   function button(row,person,detail){
     const b=node("button","rail-link");
     b.type="button";b.dataset.thread=row.thread;
@@ -183,9 +196,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
       const identity=node("small","rail-contact-detail",person?memberDisplayName(detail):detail);if(!person)identity.dir="ltr";
       copy.append(name,identity);b.append(copy);
     }else b.append(name);
-    const unread=counts.get(row.thread),count=unread>99?"99+":unread;
-    if(unread)b.append(node("span","count",count));
-    if(detail||unread)b.ariaLabel=[!person&&detail?b.title:row.title,person?detail:"",unread?count+" unread":""].filter(Boolean).join(", ");
+    updateUnread(b,row,person,detail);
     b.onclick=event=>{
       if(!current()||!b.isConnected)return;
       activate(row,event.detail===0);
@@ -198,9 +209,11 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
   function drawRows(target,rows,empty){
     const existing=new Map([...target.children].map(el=>[el.dataset.thread,el]));
     const desired=rows.map(([row,person,detail])=>{
-      const key=JSON.stringify([row.title,person?.role,person?.sector,person?.portrait,detail,counts.get(row.thread)]);
+      const key=JSON.stringify([row.title,person?.role,person?.sector,person?.portrait,detail]);
       const previous=existing.get(row.thread);
-      if(previous&&rowKeys.get(previous)===key)return previous;
+      // The unread badge describes this exact conversation, but changes
+      // neither its destination nor the native press already on the row.
+      if(previous&&rowKeys.get(previous)===key){updateUnread(previous,row,person,detail);return previous;}
       const next=button(row,person,detail);rowKeys.set(next,key);return next;
     });
     if(!desired.length){

@@ -24,7 +24,7 @@ SHARED=("studio_chat","studio_callbacks")
 
 def self_status(db,actor,now,goal="",*,starting=False):
     """The actor's current local activity, not a new task or memory store."""
-    from . import agent_activity
+    from . import agent_activity,agent_live
     from .agent_recall import _safe
     person=db.execute("SELECT actor,paused FROM person").fetchone()
     if not person or person["actor"]!=actor:
@@ -35,6 +35,8 @@ def self_status(db,actor,now,goal="",*,starting=False):
     if starting and goal and state != "paused":
         state="working"
     status=dict(source="actor_local_activity",status=state)
+    if live_session:=agent_live.known_open_session(db,actor,now):
+        status["local_live_session"]=live_session
     if state=="working":
         # A new active task may not yet have authored history. Read only
         # existing local work leases, not queued tasks, briefs or arguments.

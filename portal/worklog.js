@@ -5,12 +5,11 @@ import { displayPosts, messageAt, revision } from "./message-edits.js";
 import { mediaViewer } from "./media.js";
 import { sizeChat } from "./chat-size.js";
 
-const types={peer:"Shared task",project:"Project",session:"Assignment",work:"Submission",case:"Support",research:"Research"};
+const types={peer:"Shared task",project:"Project",work:"Submission",case:"Support"};
 // The assignment receipt calls acceptance "working". Only a current Work
 // projection distinguishes that from progress, a blocker or pending help.
 const workLabels={working:"In progress",offered:"Awaiting acceptance",submitted:"Submitted for review",
   approved:"Contribution approved · Task open",contested:"Evidence disputed"};
-const projectLabels={owner:"Your review",check_engineering:"Engineering review",check_marketing:"Marketing review"};
 const caseLabels={waiting_release:"Waiting for release",uncertain:"Needs confirmation"};
 const attention=new Set(["blocked","help_requested","changes","contested","question","revise","paused","needs_decision","needs_assignment","waiting_release","uncertain"]);
 const workState=card=>!card.closed&&!card.historical&&typeof card.work_state==="string"&&card.work_state;
@@ -457,7 +456,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
   }
   function status(card){
     const state=workState(card)||card.state;
-    const labels=card.key.startsWith("project:")?projectLabels:card.key.startsWith("case:")?caseLabels:workState(card)?workLabels:{};
+    const labels=card.key.startsWith("case:")?caseLabels:workState(card)?workLabels:{};
     const badge=node("span","task-state",Object.hasOwn(labels,state)?labels[state]:label(state));
     badge.classList.toggle("closed",card.closed);
     badge.classList.toggle("attention",!card.historical&&!card.closed&&attention.has(state));

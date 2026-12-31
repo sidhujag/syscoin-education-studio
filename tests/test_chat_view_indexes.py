@@ -3,7 +3,7 @@ from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest import TestCase
 
-from studio import cloud_briefing, cloud_view, org_chat, org_discussions, org_store as store
+from studio import cloud_briefing, cloud_view, org_chat, org_store as store
 from tests.native_pg_fixture import native_workspace, reopen_workspace
 from tests.native_signed_checks import measured, schema
 
@@ -144,27 +144,23 @@ class ViewIndexes(TestCase):
         # Actual native row work is independent of wall clock, CPU contention and DB cache.
         self.assertLess(large,small+100)
 
-    def test_upgrade_existing_workspace_is_transactional_and_repeatable(self):
-        with store.database(self.path, write=True) as db:
-            for name in self.indexes:
-                db.execute("DROP INDEX " + name)
+    def test_chat_indexes_survive_a_rollback_and_reopen(self):
         original, _ = self.read()
         with store.database(self.path, write=True) as db:
             before=set(schema(db))
-            db.execute("SAVEPOINT first_write")
-            org_discussions.upgrade(db)
-            restored=set(schema(db))
-            self.assertGreater(restored,before)
-            self.assertTrue({(name,"i") for name in self.indexes}<=restored)
-            db.execute("ROLLBACK TO first_write")
+            required={(name,"i") for name in self.indexes}
+            self.assertLessEqual(required,before)
+            db.execute("SAVEPOINT control")
+            for name in self.indexes:
+                db.execute("DROP INDEX " + name)
+            self.assertTrue(required.isdisjoint(schema(db)))
+            db.execute("ROLLBACK TO control")
+            db.execute("RELEASE control")
             self.assertEqual(set(schema(db)),before)
-            db.execute("RELEASE first_write")
-            org_discussions.upgrade(db)
-            version=schema(db)
-            org_discussions.upgrade(db)
-            self.assertEqual(schema(db),version)
         self.assertEqual(self.read()[0], original)
         previous=self.path
         self.path=reopen_workspace(self,previous)
         previous.pool.close()
         self.assertEqual(self.read()[0], original)
+        with store.database(self.path) as db:
+            self.assertEqual(set(schema(db)),before)

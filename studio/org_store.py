@@ -204,7 +204,7 @@ def install(db, now=None):
     org_replies.install(db)
     org_appearance.install(db)
     org_appearance_render.install(db)
-    org_discussions.upgrade(db)
+    org_discussions.install(db)
     org_task_threads.install(db)
     org_field_reports.install(db)
     org_app_forms.install(db)

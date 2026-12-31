@@ -61412,3 +61412,180 @@ test("Work passive · storyboard format chooser "+width+" "+mode,async t=>{
  if(mode==="sibling"||mode==="quiet"){assert.ok(exact.focus&&sameCard);}
  else assert.equal(exact.focus,false);
 });
+
+for(const width of [320,1180])for(const mode of ["forward","previous","pointer","newer","repeated","back out"])
+test("Work project page · explicit failure and exact manual recovery "+width+" "+mode,async t=>{
+ const {p,items,data,handlers,reads,posts}=await passiveCurrentBriefing(t,width);
+ await p.setViewportSize({width,height:480});
+ const currentPage={...data,more_projects:true},older={...data,items:[{...items[0],id:99,title:"Older fictional project"}],more_projects:false};
+ const requests=[];let pending=null;
+ handlers.briefing=(_,before,job,q)=>{
+  const page=Number(q.get("project_page")||1);requests.push(page);
+  if(pending){const held=pending;pending=null;held.started.resolve(page);return held.gate.promise;}
+  return page===2?older:currentPage;
+ };
+ await passiveBriefingTick(p);
+ const more=p.locator("#show-more"),back=p.locator("#project-back"),title=p.locator("#initiatives-title"),
+  notice=p.locator("#workspace-notice"),retry=notice.getByRole("button",{name:"Retry now",exact:true});
+ await more.getByText("More projects",{exact:true}).waitFor();
+ if(mode==="previous"){
+  await more.click();await p.locator('#initiatives [data-key="Project-99"]').waitFor();await back.waitFor();
+ }
+ const page=mode==="previous"?1:2,opposite=page===1?2:1,pager=mode==="previous"?back:more;
+ const geo=el=>el.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();
+  return {focus:e===document.activeElement,full:!!elementPlacement(e)?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY};});
+ const fail={error:"Synthetic Work page temporarily unavailable",status:503};
+ const plan=()=>{
+  const held={started:Promise.withResolvers(),gate:Promise.withResolvers()};pending=held;
+  t.after(()=>held.gate.resolve(fail));return held;
+ };
+ const completeFailure=async held=>{
+  const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="briefing"&&r.status()===503);
+  held.gate.resolve(fail);await (await response).finished();
+  await p.waitForFunction(()=>document.getElementById("workspace-notice").textContent.includes("Connection interrupted"));
+ };
+ const count=reads.filter(op=>op==="briefing").length,start=requests.length,held=plan();
+ if(mode==="pointer")await pager.click();
+ else{await pager.focus();assert.ok((await geo(pager)).focus);await p.keyboard.press("Enter");}
+ assert.equal(await held.started.promise,page);
+ await pager.waitFor({state:"hidden"});await p.locator("#initiatives").getByText("Loading…",{exact:true}).waitFor();
+ let chosen;if(mode==="newer"){const outside=p.locator("#work-back");await outside.focus();chosen=await geo(outside);assert.ok(chosen.focus&&chosen.full&&chosen.hit);}
+ await completeFailure(held);
+ const failure=await p.evaluate(()=>({
+  busy:document.getElementById("activity").hasAttribute("aria-busy"),pageBusy:document.getElementById("initiatives").hasAttribute("aria-busy"),
+  forward:!document.getElementById("show-more").hidden,back:!document.getElementById("project-back").hidden,
+  visibleRetry:!!document.querySelector("#workspace-notice [data-work-retry]")?.getClientRects().length,
+  active:document.activeElement.id||document.activeElement.tagName,work:document.getElementById("initiatives").textContent,
+  title:document.getElementById("initiatives-title").textContent,y:scrollY}));
+ console.log("WORK_PROJECT_PAGE_FAILURE",JSON.stringify({width,mode,page,failure,requests:requests.slice(start),posts}));
+ assert.deepEqual(requests.slice(start),[page]);assert.deepEqual(posts,[]);
+ assert.ok(failure.visibleRetry||failure.forward||failure.back,
+  "A failed Work page must provide a manual recovery or navigation action: "+JSON.stringify(failure));
+ assert.ok(await retry.isVisible(),"The existing Work retry must remain available for the exact pending page");
+ assert.equal(failure.busy,false,"Page failure must not mark all Activity busy");
+ assert.ok(failure.pageBusy&&failure.work.includes("Could not load this page"),JSON.stringify(failure));
+ assert.equal(failure.title,page===2?"Work updates · page 2":"Work updates","The failed page heading must identify the requested page");
+ if(mode==="back out"){
+  // Persistently unavailable page 2 should not strand the operator until
+  // it succeeds. The existing Back is an independent page-1 read.
+  assert.ok(await back.isVisible(),"A failed later Work page must allow going back without first retrying it");
+  const abandoned=await retry.elementHandle(),returning=plan();
+  await back.focus();const navigation=await geo(back);assert.ok(navigation.focus&&navigation.full&&navigation.hit,JSON.stringify(navigation));
+  await p.keyboard.press("Enter");assert.equal(await returning.started.promise,1);
+  assert.ok(await abandoned.evaluate(el=>!el.isConnected||el.disabled),"The failed page's old Retry must not remain active during a different page turn");
+  returning.gate.resolve(currentPage);
+  await p.locator('#initiatives [data-key="Project-17"]').waitFor();
+  assert.equal(await title.innerText(),"Work updates");const after=await geo(title);assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));
+  assert.deepEqual(requests.slice(start),[2,1]);assert.equal(reads.filter(op=>op==="briefing").length,count+2);
+  assert.ok(!await retry.isVisible());assert.equal(await p.locator("#initiatives").getAttribute("aria-busy"),null);assert.deepEqual(posts,[]);return;
+ }
+ if(mode==="newer"){
+  const current=await geo(p.locator("#work-back"));assert.ok(current.focus&&current.full&&current.hit,JSON.stringify({chosen,current}));
+  // The user can still leave focus elsewhere and let the normal read recover.
+  await p.clock.fastForward(16000);
+ }else{
+  await retry.focus();const before=await geo(retry);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+  if(mode==="repeated"){
+   // A repeated failed manual read must remain on its exact current page.
+   const repeated=plan(),old=await retry.elementHandle();await p.keyboard.press("Enter");assert.equal(await repeated.started.promise,page);
+   await completeFailure(repeated);await p.waitForFunction(el=>!el.isConnected,old);await p.waitForSelector("#workspace-notice [data-work-retry]:enabled");
+   const after=await geo(retry);assert.ok(!await old.evaluate(e=>e.isConnected)&&after.focus&&after.full&&after.hit,JSON.stringify({before,after}));
+  }
+  await p.keyboard.press("Enter");
+ }
+ await p.locator('#initiatives [data-key="Project-'+(page===2?99:17)+'"]').waitFor();
+ assert.equal(await title.innerText(),page===2?"Work updates · page 2":"Work updates");
+ assert.deepEqual(requests.slice(start),Array(mode==="repeated"?3:2).fill(page));
+ assert.equal(reads.filter(op=>op==="briefing").length,count+(mode==="repeated"?3:2));
+ if(mode==="newer")assert.ok((await geo(p.locator("#work-back"))).focus);
+ else{const after=await geo(title);assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));}
+ assert.ok(!await retry.isVisible());assert.equal(await p.locator("#initiatives").getAttribute("aria-busy"),null);assert.deepEqual(posts,[]);
+ // The exact recovered page must still provide normal navigation, without
+ // a stale page cursor or replay of the failed request.
+ await (page===1?more:back).click();
+ await p.locator('#initiatives [data-key="Project-'+(opposite===2?99:17)+'"]').waitFor();
+ assert.equal(await title.innerText(),opposite===2?"Work updates · page 2":"Work updates");
+ assert.equal(requests.at(-1),opposite);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["current reader","newer focus"])
+test("Work project page · failed Retry then empty-page fallback "+width+" "+mode,async t=>{
+ const {p,items,data,handlers,reads,posts}=await passiveCurrentBriefing(t,width);
+ await p.setViewportSize({width,height:480});
+ const currentPage={...data,more_projects:true},empty={...data,items:[],more_projects:false},
+  more=p.locator("#show-more"),retry=p.locator("#workspace-notice").getByRole("button",{name:"Retry now",exact:true}),title=p.locator("#initiatives-title");
+ let phase="initial";const requests=[],fallback=Promise.withResolvers(),entered=Promise.withResolvers();
+ t.after(()=>fallback.resolve(currentPage));
+ handlers.briefing=(_,before,job,q)=>{
+  const page=Number(q.get("project_page")||1);requests.push(page);
+  if(phase==="fail"&&page===2)return {error:"Synthetic Work page unavailable",status:503};
+  if(phase==="retry"&&page===2){phase="fallback";return empty;}
+  if(phase==="fallback"&&page===1){entered.resolve();return fallback.promise;}
+  return currentPage;
+ };
+ await passiveBriefingTick(p);await more.getByText("More projects",{exact:true}).waitFor();
+ const start=requests.length,count=reads.filter(op=>op==="briefing").length;
+ phase="fail";await more.focus();const failed=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="briefing"&&r.status()===503);
+ await p.keyboard.press("Enter");await (await failed).finished();await retry.waitFor();
+ const geo=el=>el.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();return {
+  focus:e===document.activeElement,full:!!elementPlacement(e)?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY,text:e.innerText};});
+ await retry.focus();const before=await geo(retry);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ phase="retry";await p.keyboard.press("Enter");await entered.promise;
+ const pending=await p.evaluate(()=>({focus:document.activeElement.id||document.activeElement.tagName,title:document.getElementById("initiatives-title").innerText,y:scrollY,loading:document.getElementById("initiatives").textContent}));
+ assert.equal(pending.title,"Work updates","The fallback requests the earlier current page");
+ assert.equal(pending.focus,"initiatives-title","The exact prior Retry must return before the fallback read settles");
+ let newer;
+ if(mode==="newer focus"){await p.locator("#work-back").focus();newer=await geo(p.locator("#work-back"));assert.ok(newer.focus&&newer.full&&newer.hit);}
+ phase="settle";fallback.resolve(currentPage);await p.locator('#initiatives [data-key="Project-17"]').waitFor();
+ const after=await geo(mode==="newer focus"?p.locator("#work-back"):title);
+ console.log("WORK_EMPTY_RETRY_FALLBACK",JSON.stringify({width,mode,before,pending,newer,after,requests:requests.slice(start),posts}));
+ assert.deepEqual(requests.slice(start),[2,2,1]);assert.equal(reads.filter(op=>op==="briefing").length,count+3);
+ assert.equal(await title.innerText(),"Work updates");
+ assert.ok(after.focus&&after.full&&after.hit,JSON.stringify({pending,newer,after}));
+ assert.deepEqual(posts,[]);assert.ok(!await retry.isVisible());assert.equal(await p.locator("#initiatives").getAttribute("aria-busy"),null);
+});
+
+for(const width of [320,1180])for(const mode of ["focused pager","newer focus"])
+test("Work project page · accepted page collapses then fallback fails "+width+" "+mode,async t=>{
+ const {p,items,data,handlers,reads,posts}=await passiveCurrentBriefing(t,width);
+ await p.setViewportSize({width,height:480});
+ const current={...data,more_projects:true},
+  older={...data,items:[{...items[0],id:99,title:"Older fictional project"}],more_projects:false},empty={...older,items:[]};
+ let phase="initial";const requests=[],fallback=Promise.withResolvers(),entered=Promise.withResolvers();
+ t.after(()=>fallback.resolve(current));
+ handlers.briefing=(_,before,job,q)=>{
+  const page=Number(q.get("project_page")||1);requests.push(page);
+  if(phase==="collapse"&&page===2){phase="fallback";return empty;}
+  if(phase==="fallback"&&page===1){entered.resolve();return fallback.promise;}
+  return page===2?older:current;
+ };
+ await passiveBriefingTick(p);
+ const more=p.locator("#show-more"),back=p.locator("#project-back"),title=p.locator("#initiatives-title"),
+  retry=p.locator("#workspace-notice").getByRole("button",{name:"Retry now",exact:true});
+ await more.getByText("More projects",{exact:true}).waitFor();await more.click();
+ await p.locator('#initiatives [data-key="Project-99"]').waitFor();
+ assert.equal(await title.innerText(),"Work updates · page 2");
+ assert.equal(await p.locator("#initiatives").getAttribute("aria-busy"),null);
+ const geo=el=>el.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();return {
+  focus:e===document.activeElement,full:!!elementPlacement(e)?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY,text:e.innerText};});
+ const chosen=mode==="focused pager"?back:p.locator("#work-back");await chosen.focus();
+ const before=await geo(chosen);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ const start=requests.length,count=reads.filter(op=>op==="briefing").length;
+ phase="collapse";await passiveBriefingTick(p);await entered.promise;
+ const currentFocus=mode==="focused pager"?title:chosen;
+ const waiting=await geo(currentFocus);assert.ok(waiting.focus&&waiting.full&&waiting.hit,JSON.stringify({before,waiting}));
+ const reply=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="briefing"&&r.status()===503);
+ phase="recover";fallback.resolve({status:503,error:"Synthetic earlier project page unavailable"});await (await reply).finished();
+ await retry.waitFor();
+ const failed=await geo(currentFocus),failedTitle=await title.innerText();
+ console.log("WORK_PASSIVE_FALLBACK_FAILURE",JSON.stringify({width,mode,before,waiting,failed,failedTitle,requests:requests.slice(start),posts}));
+ assert.deepEqual(requests.slice(start),[2,1]);assert.equal(reads.filter(op=>op==="briefing").length,count+2);
+ assert.ok(!await back.isVisible()&&await retry.isVisible()&&failed.focus&&failed.full&&failed.hit);
+ if(mode==="newer focus")assert.equal(failed.y,waiting.y);
+ assert.equal(failedTitle,"Work updates","The actual earlier page failed; do not show the retired later-page heading");
+ await retry.focus();await p.keyboard.press("Enter");
+ await p.locator('#initiatives [data-key="Project-17"]').waitFor();
+ assert.deepEqual(requests.slice(start),[2,1,1]);assert.equal(reads.filter(op=>op==="briefing").length,count+3);
+ assert.equal(await title.innerText(),"Work updates");const after=await geo(title);assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));
+ assert.deepEqual(posts,[]);assert.ok(!await retry.isVisible());
+});

@@ -1860,6 +1860,7 @@ function clearBriefing(){
   resetThread();briefing=null;returningWork=undefined;
   maxWork=maxChats=6;chatPage=1;filterRemote=revealChats=false;
   projectPage=1;revealProjects=false;clearProjectRevealFocus();
+  $("initiatives").removeAttribute("aria-busy");
   decisionWait(null);
   $("initiatives").replaceChildren();$("conversations").replaceChildren();
   $("description").textContent=$("person").textContent="";
@@ -2782,6 +2783,7 @@ function prepareWork(){
   // a card after matching its current revision, evidence and media.
   returningWork??=expandedWork();
   briefing=null;
+  $("initiatives").removeAttribute("aria-busy");
   $("work-attention").hidden=true;
   for(const id of ["initiatives","conversations","timeline","jobs","owner-wait"])$(id).replaceChildren();
   for(const id of ["owner-wait","project-back","show-more","chat-back","chat-more",
@@ -2800,6 +2802,10 @@ function prepareWork(){
   showProgress($("sync"),"Loading work…","Still loading…");
 }
 let workProjection,historyProjection;
+function titleProjectPage(){
+  const title=projectPage===1?"Work updates":"Work updates · page "+projectPage;
+  if($("initiatives-title").textContent!==title)text("initiatives-title",title);
+}
 function drawBriefing(next){
   if(historyOpen()&&chatPage>1&&!next.threads.length&&!next.more_threads){
     changePage(chatPage-1);
@@ -2814,6 +2820,7 @@ function drawBriefing(next){
   const prior=briefing;
   briefing=next;
   if(view==="activity"){
+    $("initiatives").removeAttribute("aria-busy");
     const pagerHandoff=prior?captureWorkPager():null;
     reconcileWorkContacts(id=>roster.has(id));
     const visible=cards.slice(0,maxWork);
@@ -2825,7 +2832,7 @@ function drawBriefing(next){
     if(prior&&workProjection===projection&&$("initiatives").childNodes.length){
       refreshWorkTimes(elapsed);
     }else{
-      text("initiatives-title",projectPage===1?"Work updates":"Work updates · page "+projectPage);
+      titleProjectPage();
       drawWork(visible,{
         memberName:memberCaption, elapsed, available:id=>roster.has(id),coordinator:head,
         decide:source=>openDecision(source,true),
@@ -2975,6 +2982,12 @@ for(const b of $("chat-filter").children)b.onclick=()=>{
   }
   const next=briefing;briefing=null;drawBriefing(next);
 };
+const projectPagePending=()=>$("initiatives").hasAttribute("aria-busy");
+function loadProjectPage(){
+  const list=$("initiatives");
+  list.setAttribute("aria-busy","true");
+  list.replaceChildren(showProgress(node("p","empty"),"Loading…","Still loading work items…"));
+}
 function changeProjectPage(next,passive=false,keyboard=false){
   // Explicit keyboard paging hides its own focused control too. Use the
   // same exact reader handoff as a passive page retirement.
@@ -2982,9 +2995,16 @@ function changeProjectPage(next,passive=false,keyboard=false){
   projectPage=next;maxWork=6;version++;
   // A passive empty-page fallback is not a new page-navigation gesture.
   // Keep an earlier explicit request, but never give the refresh ownership.
-  if(!passive){clearProjectRevealFocus();revealProjects=true;}
+  // A fallback of an unresolved project page still has a current
+  // requested page, but it must not inherit a new reveal entitlement.
+  if(!passive||projectPagePending())titleProjectPage();
+  if(!passive){
+    clearProjectRevealFocus();revealProjects=true;
+    // A previous failed page's retry cannot own a different page turn.
+    clearWorkRetryOwner();$("workspace-notice").querySelector("[data-work-retry]")?.remove();
+  }
   briefing=null;
-  $("initiatives").replaceChildren(showProgress(node("p","empty"),"Loading…","Still loading work items…"));
+  loadProjectPage();
   $("project-back").hidden=$("show-more").hidden=true;
   pagerHandoff?.();
   if(!passive&&keyboard&&pagerHandoff){
@@ -3766,8 +3786,9 @@ function parkWorkRetry(retry){
     window.addEventListener("resize",held.sample);
   }
 }
+const workReadPending=()=>$("activity").hasAttribute("aria-busy")||projectPagePending()&&!historyOpen();
 function takeWorkRetry(){
-  if(view!=="activity"||!$("activity").hasAttribute("aria-busy")){clearWorkRetryOwner();return null;}
+  if(view!=="activity"||!workReadPending()){clearWorkRetryOwner();return null;}
   const active=document.activeElement;
   if(active.matches("#workspace-notice [data-work-retry]"))parkWorkRetry(active);
   const held=workRetryOwner,status=$("workspace-notice");
@@ -3877,9 +3898,12 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       $("activity").removeAttribute("aria-busy");
       $("activity").classList.remove("awaiting-knowledge");
       $("briefing").inert=false;
-      if(retryFocus&&!$("briefing").hidden){
-        const title=$("initiatives-title");title.tabIndex=-1;returnWorkRetry(retryFocus,title);
-      }
+    }
+    // An accepted empty project page may start an earlier-page read
+    // without setting briefing. An owned Retry can return to its neutral
+    // title now; a later focus change still wins before the next result.
+    if(view==="activity"&&retryFocus&&!$("briefing").hidden&&!$("briefing").inert){
+      const title=$("initiatives-title");title.tabIndex=-1;returnWorkRetry(retryFocus,title);
     }
     if(member&&waitingRoster&&waitingRoster.cursor===messageCursor)drawMessages(waitingRoster.list);
     if(member)chat.presence(roster,member,thread,rosterLabels);
@@ -3915,9 +3939,17 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
         chat.presence(roster,selected,thread,rosterLabels);
       }
     }
-    if(view==="activity"&&$("activity").hasAttribute("aria-busy")){
+    if(view==="activity"&&workReadPending()){
+      // A failed page has no current cards. Offer the existing exact Retry
+      // and a real earlier-page escape, without reviving stale actions.
+      if(projectPagePending()&&!historyOpen()){
+        titleProjectPage();
+        $("project-back").hidden=projectPage===1;
+        const copy=projectPage>1?"Could not load this page. Retry or go back.":"Could not load this page. Retry.";
+        if($("initiatives").textContent!==copy)$("initiatives").replaceChildren(node("p","empty",copy));
+      }
       const retry=node("button","quiet","Retry now");retry.dataset.workRetry="true";
-      retry.onclick=()=>{parkWorkRetry(retry);retry.disabled=true;refresh();};
+      retry.onclick=()=>{parkWorkRetry(retry);retry.disabled=true;if(projectPagePending())loadProjectPage();refresh();};
       $("workspace-notice").append(" ",retry);returnWorkRetry(retryFocus,retry);
     }
   }finally{

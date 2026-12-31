@@ -45,8 +45,9 @@ class CloudView(TestCase):
 
         with patch.object(Database,"execute",guarded):
             data = self.read()
-        self.assertEqual(set(data), {"now","enabled","version","members","projects","cases","activity"})
-        self.assertEqual((data["now"],data["enabled"],data["version"]), (NOW,False,1))
+        self.assertEqual(set(data), {"now","version","members","projects","cases","activity"})
+        self.assertEqual((data["now"],data["version"]), (NOW,1))
+        self.assertNotIn("enabled",data)
         self.assertNotIn("usage",data)
         self.assertEqual((data["projects"], data["cases"], data["activity"]), ([], [], []))
         self.assertIsNone(data["members"][0]["manager_id"])

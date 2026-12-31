@@ -42,7 +42,7 @@ class SignedServices(TestCase):
             ctl = org_store.settings(db)
             self.parent = org_store.member(db, self.actor)["parent_id"]
         swarm = w.service.swarm
-        self.assertFalse(ctl["enabled"])
+        self.assertNotIn("enabled",ctl.keys())
         swarm.org_shutdown.clear()
         self.enterContext(patch.object(swarm, "org_api_request", side_effect=AssertionError("No hosted inference.")))
         self.addCleanup(swarm.org_api_request.assert_not_called)
@@ -670,7 +670,7 @@ class SignedServices(TestCase):
             if settled:
                 self.assertTrue(self.tick())
             with self.w.db() as db:
-                self.assertFalse(org_store.settings(db)["enabled"])
+                self.assertNotIn("enabled",org_store.settings(db).keys())
                 self.assertEqual(org_requests.discover(db,self.actor,self.w.now,seat_grant=lambda _:False),[])
             service, = self.menu()["services"]
             self.assertEqual((service["remaining"],service["available_micros"]),(2,available))
@@ -1314,6 +1314,6 @@ class IndependentService(TestCase):
         receipt = signed(action="result", grant=menu["grant"], operation="first")
         self.assertEqual((receipt["response"], receipt["spent_micros"]), ({"state":"ready"}, 12))
         with f.db() as db:
-            self.assertFalse(org_store.settings(db)["enabled"])
+            self.assertNotIn("enabled",org_store.settings(db).keys())
             self.assertFalse(db.table_exists("org_turns"))
         f.service.swarm.org_api_request.assert_not_called()

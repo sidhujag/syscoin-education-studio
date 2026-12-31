@@ -38,7 +38,7 @@ class EmptyArchives(TestCase):
         two=self.empty(title="Another",body="For reference only. I'll be away.")
         self.f.stop()
         panel=self.info()["empty_archives"]
-        self.assertTrue(panel["stopped"])
+        self.assertNotIn("stopped",panel)
         self.assertEqual(panel["total"],2)
         request=dict(archives=panel["digest"],selected=[panel["rows"][0]["key"]])
         result=self.submit(**request)
@@ -135,14 +135,9 @@ class EmptyArchives(TestCase):
         self.submit(restore=result["deleted"])
         self.assertEqual(facts(),before)
 
-    def test_requires_stopped_exact_choices_and_an_unchanged_preview(self):
-        self.f.update("UPDATE org_control SET enabled=1") # Explicit archived active control state; no hosted executor.
+    def test_requires_exact_choices_and_an_unchanged_preview(self):
         first=self.empty()
         panel=self.info()["empty_archives"]
-        self.assertFalse(panel["stopped"])
-        with self.assertRaises(store.Conflict):
-            self.submit(archives=panel["digest"],all=True)
-        self.f.stop()
         token=panel["rows"][0]["key"]
         for values in ({"all":1},{"all":False},{"all":True,"selected":[token]},
                        {"selected":[]},{"selected":[token,token]},{"selected":[False]}):
@@ -252,7 +247,7 @@ class SignedLinkedArchives(TestCase):
                         links.keys(db,f.team.now,"owner",thread,[event]))
 
         first=panel()
-        self.assertTrue(first["stopped"])
+        self.assertNotIn("stopped",first)
         self.assertEqual({row["group_id"] for row in first["rows"]},{linked,other})
         old_key=next(row["key"] for row in first["rows"] if row["group_id"]==linked)
         self.assertTrue(change(True,"archive-link-current")["linked"])

@@ -20,7 +20,6 @@ class CohortTiming(TestCase):
         self.project=f.invite(self.people[0],baseline=previous)
         with store.database(f.path,write=True) as db:
             studies.install(db)
-            db.execute("UPDATE org_control SET enabled=1")
 
     def choices(self):
         # The actual per-measure observation boundary, not a model menu.

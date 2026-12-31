@@ -44,7 +44,7 @@ class IndependentWorkers(TestCase):
         self.assertEqual(len({r[2] for r in signed.values()}), 2)
         with team.db() as db:
             ctl = org_store.settings(db)
-            self.assertEqual((ctl["goal"], ctl["epoch"], ctl["enabled"]), (goal, team.epoch, 0))
+            self.assertEqual((ctl["goal"], ctl["epoch"]), (goal, team.epoch))
             self.assertTrue(org_shared_work.access(db)["enabled"])
             self.assertTrue(set(team.members) <= org_arrival_mail.external(db))
             self.assertIn("coordinator",org_arrival_mail.external(db))

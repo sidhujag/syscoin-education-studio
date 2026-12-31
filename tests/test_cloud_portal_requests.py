@@ -55,7 +55,7 @@ class PortalRequests(TestCase):
     def state(self):
         with org_store.database(self.service.swarm.db_path) as db:
             ctl=org_store.settings(db)
-            return (ctl["version"],ctl["enabled"],db.table_exists("org_turns"))
+            return (ctl["version"],ctl["epoch"],db.table_exists("org_turns"))
 
     def test_member_standing_is_owner_only_and_has_no_calculation_actions(self):
         from studio import organization

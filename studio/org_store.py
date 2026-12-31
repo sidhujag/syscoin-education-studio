@@ -15,7 +15,7 @@ DEFAULT_GOAL = "Choose a shared objective and work together to achieve it."
 DAY = 86400
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS org_control(
- id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 0,
+ id INTEGER PRIMARY KEY CHECK(id=1),
  version BIGINT NOT NULL DEFAULT 1, epoch BIGINT NOT NULL DEFAULT 0,
  goal TEXT NOT NULL, staffing INTEGER NOT NULL DEFAULT 1
 );

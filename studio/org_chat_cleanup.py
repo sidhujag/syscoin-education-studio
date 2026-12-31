@@ -41,7 +41,7 @@ def preview(db,now,*,page=1):
     info=dict(deleted=_deleted(db), quiet=org_groups.quiet(db,now,current=current))
     archives=org_empty_archives.candidates(db,current)
     if archives:
-        info["empty_archives"]=org_empty_archives.preview(archives,not store.settings(db)["enabled"],page)
+        info["empty_archives"]=org_empty_archives.preview(archives,page)
     return info
 
 
@@ -53,8 +53,6 @@ def suppressed(db,key):
 
 
 def move(db,now,data):
-    if store.settings(db)["enabled"]:
-        raise store.Conflict("Stop work and let current turns finish first.")
     if set(data)=={"restore"}:
         return _restore(db,data["restore"])
     if "archives" in data:

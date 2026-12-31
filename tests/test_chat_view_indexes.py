@@ -120,7 +120,7 @@ class ViewIndexes(TestCase):
                          "org_route_uses", "org_primary_uses", "org_primary_preferences", "org_influences"):
                 self.assertFalse(db.table_exists(name), name)
             columns = set(store.settings(db).keys())
-            self.assertEqual(columns, {"id", "enabled", "version", "epoch", "goal", "staffing"})
+            self.assertEqual(columns, {"id", "version", "epoch", "goal", "staffing"})
 
     def test_chat_indexes_survive_a_rollback_and_reopen(self):
         original, _ = self.read()

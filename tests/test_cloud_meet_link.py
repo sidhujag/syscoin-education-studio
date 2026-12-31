@@ -338,7 +338,7 @@ class Linked(IsolatedAsyncioTestCase):
         await self.choose_offers(self.member,self.other)
         await self.wait(lambda:len(self.calls)==1)
         with self.f.db() as db:
-            self.assertFalse(db.execute("SELECT enabled FROM org_control").fetchone()[0])
+            self.assertNotIn("enabled",db.execute("SELECT * FROM org_control").fetchone().keys())
             rows=db.execute("SELECT actor,state FROM org_attendance ORDER BY actor").fetchall()
             self.assertEqual([tuple(r) for r in rows],sorted([(self.other,"active"),(self.member,"ready")]))
             self.assertEqual(db.execute("SELECT count(*) FROM org_calls").fetchone()[0],1)
@@ -351,7 +351,7 @@ class Linked(IsolatedAsyncioTestCase):
             await task
         self.assertEqual(self.leaves,["/bot_1/leave","/bot_2/leave"])
         with self.f.db() as db:
-            self.assertFalse(db.execute("SELECT enabled FROM org_control").fetchone()[0])
+            self.assertNotIn("enabled",db.execute("SELECT * FROM org_control").fetchone().keys())
             self.assertFalse(db.execute("SELECT 1 FROM org_calls WHERE status IN ('opening','live')").fetchone())
 
     async def test_two_workers_wait_for_terminal_departure_before_claiming_third_guest(self):

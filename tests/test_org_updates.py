@@ -629,20 +629,21 @@ class Updates(TestCase):
         # sponsored, reading-only and retired members remain excluded.
         self.check("all", {self.c:"all","coordinator":"work"})
 
-    def test_explicit_sharing_is_independent_of_hosted_start_and_stop(self):
+    def test_explicit_sharing_notifies_for_messages_and_staffing_changes(self):
         with self.p.db() as db:
-            db.execute("UPDATE org_control SET enabled=1")
-        self.check("work")
-        with self.p.db() as db:
-            db.execute("UPDATE org_control SET enabled=0")
             self.message(db,self.b)
-        self.check("all", {self.b:"chat"})
+        self.check("chat", {self.b:"chat"})
         with self.p.db() as db:
             db.execute("UPDATE org_control SET staffing=0")
         self.check("work", {"coordinator":"work"})
         with self.p.db() as db:
-            db.execute("DELETE FROM org_shared_work")
-            db.execute("UPDATE org_control SET enabled=1")
+            db.execute("UPDATE org_control SET staffing=1")
+            self.message(db,self.b)
+        self.check("all", {self.b:"chat","coordinator":"work"})
+        self.p.share(False)
+        self.check("work")
+        with self.p.db() as db:
+            db.execute("UPDATE org_control SET staffing=0")
         self.check("work")
 
     def test_team_board_creation_task_and_role_change_preserve_the_circle(self):

@@ -147,7 +147,7 @@ class LiveScreen(IsolatedAsyncioTestCase):
     async def owner_request(self,swarm,live,speak):
         with store.database(swarm.db_path) as db:
             control=store.settings(db)
-            self.assertFalse(control["enabled"])
+            self.assertNotIn("enabled",control.keys())
             visit=org_attendance.view(db,"coordinator",NOW)
             self.assertEqual(visit["state"],"connected")
         request=dict(action="message",member_id="coordinator",

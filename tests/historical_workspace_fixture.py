@@ -55,7 +55,7 @@ class History(TestCase):
 
     def stop(self):
         with store.database(self.path, write=True) as db:
-            db.execute("UPDATE org_control SET enabled=0,epoch=epoch+1")
+            db.execute("UPDATE org_control SET epoch=epoch+1")
 
     def owner_action(self, action, **values):
         version = self.one("SELECT version FROM org_control")[0]

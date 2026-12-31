@@ -117,8 +117,8 @@ class Service:
             self.swarm.org_apps = self.apps
             from . import org_founder
             with org_store.database(self.swarm.db_path) as db:
-                if not org_founder.independent(db) or org_store.settings(db)["enabled"]:
-                    raise ValueError("Studio requires an independent signed team without hosted work.")
+                if not org_founder.independent(db):
+                    raise ValueError("Studio requires an independent signed team.")
 
     def server_capacity(self):
         from . import cloud_resources

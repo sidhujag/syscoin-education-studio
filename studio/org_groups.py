@@ -209,9 +209,7 @@ def groups(db, now, ids=None):
     # result still due back in this room. Do not guess from punctuation.
     # An unanswered private check belongs to the sender in the originating
     # room. Never name the other party, expose the check or schedule it twice.
-    ctl = store.settings(db)
-    enabled = ctl["enabled"]
-    shared_enabled = org_shared_work.access(db,ctl)["enabled"] if native_rooms else False
+    shared_enabled = org_shared_work.access(db)["enabled"] if native_rooms else False
     # A single-room view also needs nested requests returning to that room,
     # but unrelated rooms do not require repeated lineage checks.
     for r in org_replies.pending(db, now, include_waiting=True, group_status=True,
@@ -233,7 +231,7 @@ def groups(db, now, ids=None):
         for p in g["pending"].values():
             p["at"] = times[p["event"]]
         native = g["id"] in native_rooms
-        g["status"] = _state(g, now, shared_enabled if native else enabled, native=native)
+        g["status"] = _state(g, now, native and shared_enabled, native=native)
     return rooms
 
 

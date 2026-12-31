@@ -11,7 +11,6 @@ class AgendaTests(TestCase):
     def test_restored_archive_keeps_exact_member_rows_without_scheduling(self):
         workspace=self.enterContext(native_workspace("demo",now=NOW))
         with store.database(workspace,write=True) as db:
-            db.execute("UPDATE org_control SET enabled=0")
             staff=db.execute("SELECT id FROM org_members WHERE rank='staff' AND sector='engineering' ORDER BY ordinal LIMIT 1").fetchone()[0]
             reader=db.execute("SELECT id FROM org_members WHERE rank='staff' AND sector='community' ORDER BY ordinal LIMIT 1").fetchone()[0]
             plans={staff:"Compare the sample counters",reader:"Which label is clearer?","engineering":"Check the trial schedule"}

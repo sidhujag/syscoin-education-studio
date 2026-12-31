@@ -43,7 +43,7 @@ class IndependentMail(TestCase):
         self.assertEqual(p.call(p.decision())["placed"],1)
         with p.db() as db:
             self.member = db.execute("SELECT id FROM org_members WHERE name=%s",(name,)).fetchone()[0]
-            self.assertFalse(store.settings(db)["enabled"])
+            self.assertNotIn("enabled",store.settings(db).keys())
         self.assertEqual(agent_arrival.receipt(self.a)["state"],"submitted")
         p.sent.clear()
         return send

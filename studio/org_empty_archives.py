@@ -77,12 +77,12 @@ def digest(rows):
     return _hash(["empty-archives-v1",[row["key"] for row in rows]])
 
 
-def preview(rows, stopped, page):
+def preview(rows, page):
     pages=(len(rows)+PAGE-1)//PAGE
     if page<1 or page>pages:
         page=1
     window=rows[(page-1)*PAGE:page*PAGE]
-    return dict(total=len(rows), digest=digest(rows), stopped=stopped, page=page, pages=pages,
+    return dict(total=len(rows), digest=digest(rows), page=page, pages=pages,
                 rows=[{k:v for k,v in row.items() if k!="event"} for row in window])
 
 

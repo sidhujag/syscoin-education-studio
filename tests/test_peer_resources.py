@@ -43,7 +43,7 @@ class Resources(TestCase):
     def tearDown(self):
         self.f.service.swarm.org_api_request.assert_not_called()
         with self.f.db() as db:
-            self.assertFalse(org_store.settings(db)["enabled"])
+            self.assertNotIn("enabled",org_store.settings(db).keys())
             self.assertFalse(db.table_exists("org_turns"))
 
     def board(self, before=0):

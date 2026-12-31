@@ -96,7 +96,7 @@ class PostgresRetirement(TestCase):
         with org_store.database(self.service.swarm.db_path) as db:
             self.assertTrue(org_founder.independent(db))
             self.assertFalse(db.table_exists("org_turns"))
-            self.assertFalse(org_store.settings(db)["enabled"])
+            self.assertNotIn("enabled",org_store.settings(db).keys())
         self.assertTrue(self.read("settings")["shared_work"]["enabled"])
         # The retired special hosted research workflow has no fresh admission,
         # even under a real owner session and a live signed coordinator.

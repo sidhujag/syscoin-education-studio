@@ -463,7 +463,7 @@ class Monitoring(TestCase):
         # as an independently signed message. CPU grant pressure is covered
         # separately by the signed supervisor status and revocation tests.
         with store.database(self.path) as db:
-            self.assertFalse(store.settings(db)["enabled"])
+            self.assertNotIn("enabled",store.settings(db).keys())
             self.assertFalse(db.table_exists("org_turns"))
             self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE kind='infrastructure'").fetchone())
         self.f.owner=self.f.cold()

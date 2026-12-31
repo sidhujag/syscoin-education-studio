@@ -160,7 +160,6 @@ class Placement(TestCase):
         self.share(False)
         self.assertRaises(ValueError, self.preview)
         with self.db() as db:
-            db.execute("UPDATE org_control SET enabled=1")
             original=tuple(db.execute("SELECT * FROM org_shared_work").fetchone())
             db.execute("DELETE FROM org_shared_work")
         self.assertRaises(ValueError, self.preview)
@@ -168,7 +167,7 @@ class Placement(TestCase):
             db.execute("INSERT INTO org_shared_work VALUES(%s,%s,%s)",original)
         self.share(True)
         with self.db() as db:
-            db.execute("UPDATE org_control SET enabled=0,staffing=0")
+            db.execute("UPDATE org_control SET staffing=0")
         self.assertRaises(ValueError, self.preview)
         with self.db() as db:
             db.execute("UPDATE org_control SET staffing=1")
@@ -204,7 +203,7 @@ class Placement(TestCase):
         self.assertEqual(agent_arrival.call(dee,"status",{},self.exchange)["state"], "declined")
         lead, staff = [agent_arrival.call(a,"status",{},self.exchange)["member"] for a in (ada,bob)]
         with self.db() as db:
-            self.assertFalse(store.settings(db)["enabled"])
+            self.assertNotIn("enabled",store.settings(db).keys())
             self.assertFalse(db.table_exists("org_turns"))
             self.assertEqual(store.member(db, staff)["parent_id"], lead)
             self.assertEqual(store.member(db, staff)["role"], "QA")
@@ -228,7 +227,6 @@ class Placement(TestCase):
         agent_arrival.join(hosted, token, dict(PROFILE,name="Aster Venn"), self.exchange)
         with self.db() as db:
             org_formation.apply(db,self.batch,NOW,dict(placements=[]))
-            db.execute("UPDATE org_control SET enabled=1")
             org_shared_work.change(db,NOW,store.settings(db)["goal"],False,initial=True)
         self.share(True)
         self.assertEqual(agent_arrival.call(hosted, "status", {}, self.exchange)["member"], "coordinator")

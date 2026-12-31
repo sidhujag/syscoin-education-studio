@@ -6949,3 +6949,25 @@ for(const [width,height] of [[320,240],[320,260],[568,180],[568,240]])for(const 
  assert.equal(requests.length,count);assert.deepEqual(writes,[]);
  assert.equal(seen.size,after.count,JSON.stringify({after,current,seen:[...seen]}));
 });
+
+for(const [role,width] of [["owner",320],["participant",1180]])
+test("Apps chooser preserves exact FEFF and Python whitespace query · "+role,async t=>{
+ const {p,dm,writes,requests,app,state}=await mount(t,{role,width,height:640});
+ const owner=role==="owner";if(owner)await dm();
+ const draft=p.locator(owner?"#draft":".ph-main textarea"),menu=p.locator(".apps-chooser");
+ await draft.fill("Keep this fictional draft.");await p.locator((owner?"#send":".ph-main")+" .apps-add").click();
+ await menu.locator(".apps-result").first().waitFor();
+ const search=menu.getByRole("searchbox"),rows=menu.locator(".apps-result"),queries=[];
+ const ordinary={...app,id:"ordinary",name:"Review"},marked={...app,id:"marked",name:"\ufeffReview"};
+ const ranked=query=>query==="\ufeff"?[marked]:query==="\ufeffReview"?[marked,ordinary]:[ordinary,marked];
+ state.hook=d=>{if(d.action!=="catalog")return;queries.push(d.query);return {items:ranked(d.query),pins:[],next:null};};
+ for(const [raw,query] of [["\ufeffReview","\ufeffReview"],["Review","Review"],["\u0085Review\u0085","Review"],["\ufeff","\ufeff"],["\u0085",""]]){
+  await search.focus();await search.selectText();await p.keyboard.insertText(raw);await p.clock.fastForward(160);
+  await rows.first().waitFor();assert.equal(await search.inputValue(),raw);assert.ok(await search.evaluate(e=>e===document.activeElement));
+  assert.deepEqual(await rows.locator("strong").allTextContents(),ranked(query).map(a=>a.name));
+  assert.deepEqual(await rows.evaluateAll(els=>els.map(e=>e.dataset.app)),ranked(query).map(a=>a.id));
+ }
+ assert.deepEqual(queries,["\ufeffReview","Review","Review","\ufeff",""]);
+ assert.equal(await draft.inputValue(),"Keep this fictional draft.");assert.deepEqual(writes,[]);
+ assert.ok(!requests.some(r=>["call","share","vote","tools"].includes(r.action)));
+});

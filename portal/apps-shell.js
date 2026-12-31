@@ -1,4 +1,4 @@
-import { $, node, rememberPosition, showProgress, button, pathIcon, elementPlacement, watchReaderScroll, ownedReader, displayMark, focusChatReader, closeDialog, identitySuffixes, authoredDisplayName, line } from "./ui.js";
+import { $, node, rememberPosition, showProgress, button, pathIcon, elementPlacement, watchReaderScroll, ownedReader, displayMark, focusChatReader, closeDialog, identitySuffixes, authoredDisplayName, line, trimUnicodeWhitespace } from "./ui.js";
 import { appQueryError, appSource, createApps } from "./apps.js";
 
 // Loaded only for an authenticated session with Apps. The generic panel
@@ -442,7 +442,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       else alignFooter();
     }
     async function find(){
-      const query=search.value.trim(),turn=++serial;
+      const query=trimUnicodeWhitespace(search.value),turn=++serial;
       const error=appQueryError(query);
       if(error){
         const focused=beforeReading();

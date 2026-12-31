@@ -2744,3 +2744,47 @@ for(const [width,scale] of [[320,2],[568,2],[1180,1]])test("Find tools and skill
  assert.ok(ordinary.height<=2*ordinary.line+.5);
  assert.ok(calls.every(c=>["catalog","discover"].includes(c.action)));assert.equal(calls.filter(c=>c.action==="discover").length,1);
 });
+
+// Exact literal search queries against fictional published reference labels.
+// Never open or invoke the returned references.
+function unicodeReferenceRows(query,guest=false){
+ const make=(id,title)=>guest?{id,app:id,kind:"app",title,name:title,provider:"Synthetic",revision:"r1",enabled:true,native:false}:
+  {id:"note:"+id,kind:"note",title,description:"Fictional "+id,author:"sam"};
+ const ordinary=make("ordinary","Review"),marked=make("marked","\ufeffReview");
+ return query==="\ufeff"?[marked]:query==="\ufeffReview"?[marked,ordinary]:[ordinary,marked];
+}
+for(const [width,guest] of [[320,false],[1180,true]])test("Find exact Python whitespace and FEFF query · "+width,async t=>{
+ const {p,panel,search,directory,calls,state}=await mount(t,width,760,guest,false,12000);
+ state.hook=d=>d.action==="discover"?{items:unicodeReferenceRows(d.query,guest),next:null}:null;
+ await directory();await search.waitFor();
+ for(const [raw,query] of [["\ufeffReview","\ufeffReview"],["Review","Review"],["\u0085Review\u0085","Review"],["\ufeff","\ufeff"]]){
+  const before=calls.filter(d=>d.action==="discover").length;
+  await search.fill(raw);await search.press("Enter");
+  await p.waitForFunction(n=>document.querySelectorAll(".ap-panel .ap-row strong").length===n,unicodeReferenceRows(query,guest).length);
+  assert.equal(await search.inputValue(),raw);assert.ok(await search.evaluate(e=>e===document.activeElement));
+  assert.deepEqual(await panel.locator(".ap-row strong").allTextContents(),unicodeReferenceRows(query,guest).map(r=>r.title));
+  assert.deepEqual(calls.filter(d=>d.action==="discover").slice(before).map(d=>d.query),[query]);
+ }
+ const before=calls.filter(d=>d.action==="discover").length;
+ await search.fill("\u0085");await search.press("Enter");await panel.getByText("Release calendar",{exact:true}).waitFor();
+ assert.equal(await search.inputValue(),"\u0085");assert.equal(calls.filter(d=>d.action==="discover").length,before);
+ assert.equal(calls.filter(d=>d.action==="catalog").at(-1).query,"");
+ assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)),JSON.stringify(calls));
+});
+test("Published reference author search retains exact FEFF and blank NEL query",async t=>{
+ const {p,panel,directory,find,pick,button,calls,state}=await mount(t,1180,760,false,false,12000);
+ await directory();await find();await pick("Sam Ray").press("Enter");
+ await panel.getByText("Verified shared work").waitFor();await button("Open profile").press("Enter");
+ const launch=p.locator("#profile-methods");await launch.waitFor();
+ state.hook=d=>d.action==="discover"&&d.author?{items:unicodeReferenceRows(d.query),next:null}:null;
+ await launch.press("Enter");const search=panel.getByLabel("Search published references",{exact:true});await search.waitFor();
+ await p.waitForFunction(()=>document.querySelectorAll(".ap-panel .ap-row strong").length===2);
+ for(const [raw,query] of [["\ufeffReview","\ufeffReview"],["\u0085",""]]){
+  await search.fill(raw);await search.press("Enter");await p.waitForFunction(()=>document.querySelectorAll(".ap-panel .ap-row strong").length===2);
+  assert.equal(await search.inputValue(),raw);
+  assert.deepEqual(await panel.locator(".ap-row strong").allTextContents(),unicodeReferenceRows(query).map(r=>r.title));
+ }
+ assert.deepEqual(calls.filter(d=>d.author).map(d=>[d.author,d.query,d.kinds]),
+  ["","\ufeffReview",""].map(query=>["sam",query,["method","tool","note"]]));
+ assert.ok(calls.every(d=>["catalog","discover","knowledge"].includes(d.action)),JSON.stringify(calls));
+});

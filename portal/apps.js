@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,releaseUsage,reviewProgress,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,displayMark,memberDisplayName,setMemberName,setButtonDestination} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,releaseUsage,reviewProgress,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,displayMark,memberDisplayName,setMemberName,setButtonDestination,trimUnicodeWhitespace} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -1682,7 +1682,7 @@ export function createApps(host){
     }
     more.hidden=true;main.append(search,out,notice,more);
     let seq=0,next,loaded=0,composing=false,pendingSubmit=null;
-    const submitKey=()=>JSON.stringify([v.kind,v.author||"",(v.query||"").trim(),v.filter||"all",v.pages||1]);
+    const submitKey=()=>JSON.stringify([v.kind,v.author||"",trimUnicodeWhitespace(v.query||""),v.filter||"all",v.pages||1]);
     const reset=()=>{v.pages=1;load();};
     input.oninput=e=>{
       clearTimeout(timer);v.query=input.value;composing=e.isComposing;
@@ -1714,7 +1714,7 @@ export function createApps(host){
       if(pendingSubmit?.number===seq&&pendingSubmit.key===submitKey())return;
       reset();
     };
-    const filterText=()=>(v.query||"").trim().toLocaleLowerCase();
+    const filterText=()=>trimUnicodeWhitespace(v.query||"").toLocaleLowerCase();
     function filterRows(complete=false){
       const term=filterText();
       for(const el of out.children)el.hidden=!el.textContent.toLocaleLowerCase().includes(term);
@@ -1927,7 +1927,7 @@ export function createApps(host){
       return host.api(request);
     }
     async function read(cursor){
-      const query=(v.query||"").trim(),filter=v.filter||"all";
+      const query=trimUnicodeWhitespace(v.query||""),filter=v.filter||"all";
       if(v.author)return find(query,filter,cursor);
       if(discovery&&!options.includes(filter)){
         if(query)return find(query,filter,cursor);
@@ -1936,7 +1936,7 @@ export function createApps(host){
       }
       const result=await catalog({cursor,query,filter:options.includes(filter)?filter:"all"});
       // The first catalog may finish while someone is already typing.
-      if(live(token)&&discovery&&query&&filter==="all"&&query===v.query?.trim()&&v.filter===filter)
+      if(live(token)&&discovery&&query&&filter==="all"&&query===trimUnicodeWhitespace(v.query||"")&&v.filter===filter)
         return find(query,filter,0);
       if(!query&&!result.items.length&&result.next==null&&!result.prompt){
         if(options.includes(filter))return {...result,prompt:{

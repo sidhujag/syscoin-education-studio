@@ -9122,5 +9122,20 @@ test("Participant thread · wrapping quote references preserve the channel readi
   assert.ok(await quote.evaluate(el=>el===document.activeElement&&el.scrollWidth<=el.clientWidth));
   const after=await position();
   assert.ok(Math.abs(after-before)<=1,JSON.stringify({before,after}));
+
+  // Reopen from the returned action without resetting the scroll. A small
+  // rounding error on each resize must not accumulate over several visits.
+  for(let visit=2;visit<=4;visit++){
+    await p.keyboard.press("Enter");
+    await side.locator('.ph-original[data-message="47"]').waitFor();
+    await row.locator(".ph-quote-source").waitFor();
+    const open=await position();
+    assert.ok(await back.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Enter");
+    await markers.first().waitFor({state:"detached"});
+    const closed=await position();
+    assert.ok(await quote.evaluate(el=>el===document.activeElement));
+    assert.ok(Math.abs(open-before)<=1&&Math.abs(closed-before)<=1,JSON.stringify({visit,before,open,closed}));
+  }
   await noParticipantWrites(p);
 });

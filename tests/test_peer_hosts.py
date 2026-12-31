@@ -843,9 +843,21 @@ class Directory(TestCase):
             audience=[requester] if i<20 else [providers[i].public_key]
             return providers[i].work.resource(dict(action="host_offer",label=f"Host {i}",audience=audience,
                                               methods=methods,version=version))
-        expected=[offer(i,"a"*64)["host"] for i in range(20)]
+        def scans(statements):
+            return (sum("SELECT * FROM org_peer_limits WHERE actor=%s AND resource=%s" in q
+                        for q in statements),
+                    sum("SELECT * FROM org_peer_limits" in q and "actor = ANY" in q for q in statements))
+        first_host=offer(0,"a"*64)["host"]
         invisible=offer(20,"a"*64)["host"]
-        pages=list(founder.host_pages(grant=founder.catalog()["resources"]["services"]))
+        with trace_statements() as statements:
+            only=founder.hosts()
+        self.assertEqual([h["host"] for h in only["hosts"]],[first_host])
+        self.assertEqual(scans(statements),(2,0))
+        expected=[first_host]+[offer(i,"a"*64)["host"] for i in range(1,20)]
+        grant=founder.catalog()["resources"]["services"]
+        with trace_statements() as statements:
+            pages=list(founder.host_pages(grant=grant))
+        self.assertEqual(scans(statements),(len(pages),len(pages)))
         self.assertGreater(len(pages),1)
         received=[h for page in pages for h in page["hosts"]]
         self.assertGreater(len(agent_store.encode(dict(hosts=received)).encode()),262144)
@@ -857,6 +869,28 @@ class Directory(TestCase):
         cursor=dict(grant=first["grant"],after=first["after"])
         cold=Client(Agent(p.agent.path),p.exchange)
         self.assertEqual(cold.hosts(**cursor),pages[1])
+        # The native Apps page uses the same complete current projection.
+        # Its separate availability hint remains a genuinely lazy seek.
+        from studio import app_resources
+        from studio.app_native import Context
+        with org_store.database(p.path) as db:
+            self.assertTrue(db.repeatable_snapshot)
+            row=db.execute("SELECT * FROM org_arrivals WHERE member='coordinator' ORDER BY id DESC LIMIT 1").fetchone()
+            ctx=Context(db,p.now,"coordinator",row=row)
+            with trace_statements() as statements:
+                self.assertEqual(app_resources._host_page(ctx,""),first)
+                self.assertEqual(app_resources._host_page(ctx,received[1]["host"]),pages[1])
+            self.assertEqual(scans(statements),(2,2))
+            with trace_statements() as statements:
+                self.assertEqual({tool.name for tool in app_resources._hosts(ctx)},{"list","request","result"})
+            self.assertEqual(scans(statements),(2,0))
+        # A non-repeatable shared writer must keep exact scalar checks.
+        with org_store.database(p.path,write=True,scoped=True) as db:
+            row=db.execute("SELECT * FROM org_arrivals WHERE member='coordinator' ORDER BY id DESC LIMIT 1").fetchone()
+            ctx=Context(db,p.now,"coordinator",row=row)
+            with trace_statements() as statements:
+                self.assertEqual(app_resources._host_page(ctx,""),first)
+            self.assertEqual(scans(statements),(21,0))
         # An unrelated hidden provider's own offer does not change this list.
         offer(20,"b"*64)
         self.assertEqual(cold.hosts(**cursor),pages[1])
@@ -885,5 +919,29 @@ class Directory(TestCase):
         with self.assertRaises(ValueError):
             cold.resource(dict(action="host_request",host=old["host"],grant=old["grant"],
                 operation="stale-method",method=methods[0]["name"],purpose="Check original",arguments={}))
+        # Only currently visible, matching provider grants are selected.
+        # Changing a limit or expiring an offer also invalidates a fresh cursor.
+        current_first=founder.hosts()
+        current_cursor=dict(grant=current_first["grant"],after=current_first["after"])
+        self.assertEqual(cold.hosts(**current_cursor)["hosts"][0]["host"],expected[1])
+        with p.db() as db:
+            restricted=db.execute("""SELECT a.member FROM org_peer_hosts h JOIN org_arrivals a ON a.id=h.provider
+                WHERE h.host=%s""",(expected[1],)).fetchone()[0]
+            db.execute("INSERT INTO org_peer_limits(actor,resource,blocked,revision,event) VALUES(%s,'services',1,1,0)",
+                       (restricted,))
+            db.execute("UPDATE org_peer_hosts SET expires=%s WHERE host=%s",(p.now,expected[0]))
+        newest=founder.hosts()
+        with self.assertRaises(ValueError):
+            cold.hosts(**current_cursor)
+        current=[h["host"] for page in founder.host_pages() for h in page["hosts"]]
+        self.assertEqual(current,expected[2:-1]+[changed])
+        self.assertEqual(newest["hosts"][0]["host"],expected[2])
+        with p.db() as db:
+            db.execute("UPDATE org_peer_limits SET blocked=0,revision=2 WHERE actor=%s AND resource='services'",(restricted,))
+        self.assertEqual([h["host"] for page in founder.host_pages() for h in page["hosts"]],current)
+        renewed=offer(1,"a"*64)["host"]
+        self.assertNotEqual(renewed,expected[1])
+        self.assertEqual([h["host"] for page in founder.host_pages() for h in page["hosts"]],[renewed,*current])
         with p.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_use").fetchone()[0],0)

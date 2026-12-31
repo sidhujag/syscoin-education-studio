@@ -58082,7 +58082,10 @@ for(const width of [320,1180])for(const mode of ["decline","resolve","reopen","w
  if(mode==="removed-post"){a.posts[0].state="resolved";a.revision++;}
  if(mode==="removed-project")projects.shift();
  if(pending){handlers.community=fresh;pending.resolve(fresh());await tick;}else await passiveCommunityPulse(p);
- await second.getByText(b.posts[0].reply,{exact:true}).waitFor();await p.waitForFunction(e=>!e.isConnected,old);
+ await second.getByText(b.posts[0].reply,{exact:true}).waitFor();
+ if(["decline","resolve","reopen","withdraw","join","contribute","return","wheel same"].includes(mode))
+   assert.ok(await old.evaluate(e=>e.isConnected&&e===document.activeElement));
+ else assert.equal(await old.evaluate(e=>e.isConnected),false);
  const after=await measure();console.log("COMMUNITY_AUTHORIZED_ACTION",JSON.stringify({width,mode,before,after}));
  assert.equal(reads.filter(op=>op==="community").length,n+1);assert.deepEqual(posts,[]);
  if(mode.startsWith("newer"))assert.equal(after.id,"work-back");
@@ -58198,6 +58201,9 @@ for(const width of [320,1180])for(const [action,mode] of [
  const draft=action==="answer"?"Fictional unsent answer":"reader@example.invalid";
  if(action==="new"){await first.locator('[name="label"]').fill("Fictional new project");await first.locator('[name="brief"]').fill("Fictional unsent description");if(mode.startsWith("baseline "))await first.locator('[name="baseline"]').selectOption("prior");}
  const previous=action==="revoke"?first.getByRole("button",{name:"Share reply",exact:true}):field;
+ const keep=["same","wheel same","baseline same"].includes(mode);
+ const keptDraft=keep?await field.elementHandle():null;
+ if(keep&&action==="revoke"){await field.fill("Keep the new unsent answer.");await field.evaluate(el=>el.setSelectionRange(5,12,"backward"));}
  if(action!=="revoke")await field.fill(draft);
  await previous.focus();await p.keyboard.press("Tab");
  assert.ok(await target.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
@@ -58225,7 +58231,17 @@ for(const width of [320,1180])for(const [action,mode] of [
  if(mode==="authority")can_invite=false;
  if(mode==="baseline retired")projects.pop();
  if(pending){handlers.community=fresh;pending.resolve(fresh());await tick;}else await passiveCommunityPulse(p);
- await p.waitForFunction(e=>!e.isConnected,old);
+ const sibling=panel.locator('[data-project="second"]');
+ await sibling.getByText("New fictional question",{exact:true}).waitFor({state:"attached"});
+ assert.equal(await sibling.evaluate(el=>el.open),false);
+ if(keep){
+   assert.ok(await old.evaluate(e=>e.isConnected&&e===document.activeElement));
+   assert.ok(await field.evaluate((el,prior)=>el===prior,keptDraft));
+   if(action==="revoke"){
+     assert.equal(await field.inputValue(),"Keep the new unsent answer.");
+     assert.deepEqual(await field.evaluate(el=>[el.selectionStart,el.selectionEnd,el.selectionDirection]),[5,12,"backward"]);
+   }
+ }else assert.equal(await old.evaluate(e=>e.isConnected),false);
  const after=await measure();
  assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
  if(mode.startsWith("newer"))assert.equal(after.id,"work-back");
@@ -68533,4 +68549,79 @@ for(const width of [320,1180])test("Chats rail unread badge · same exact DM and
    assert.ok(await saved[0].evaluate(el=>el===document.activeElement));
  }
  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const driver of ["Space","pointer"])
+for(const mode of ["stationary","sibling","changed","removed","newer"])
+for(const action of ["revocation","answer"])
+test("Community held exact owner "+action+" · "+width+" "+driver+" "+mode,async t=>{
+ const answering=action==="answer",buttonName=answering?"Share reply":"Remove participant";
+ const {p,user,handlers,open,posts,reads}=await portal(t,{width});user.community=true;
+ const make=(id,n)=>({id,label:"Fictional project "+id,kind:"general",brief:"Fictional owner notes "+id,start:now-100,initial_end:now+604700,end:now+1209500,evidence:[],members:[{id:n,state:"active",revision:2,credit:"Reader",first_action:now-40,returned:0,posts:[{id:n*10,ticket:n,kind:"question",body:"Fictional question "+id,state:"pending",reply:"",source:"",created:now-30}]}]});
+ const projects=[make("first",1),make("second",2)],fresh=()=>({owner:true,can_invite:true,now,projects});
+ handlers.community=fresh;
+ await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),first=panel.locator('[data-project="first"]'),second=panel.locator('[data-project="second"]');
+ const summary=first.locator(":scope > summary"),outside=p.locator("#work-back");
+ await summary.click();await second.locator(":scope > summary").click();
+ const target=first.getByRole("button",{name:buttonName,exact:true});
+ const prior=answering?first.locator('textarea[name="body"]').first():first.getByRole("button",{name:"Share reply",exact:true});
+ if(answering)await prior.fill("Fictional unsent answer");
+ await prior.focus();await p.keyboard.press("Tab");
+ assert.ok(await target.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+ await target.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ const old=await target.elementHandle(),label=await target.getAttribute("aria-description");
+ const point=await target.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+   return {x,y,rect:r.toJSON(),full:elementPlacement(el)?.full,hit:el.contains(document.elementFromPoint(x,y)),focus:el===document.activeElement};
+ });
+ assert.ok(point.full&&point.hit&&point.focus,JSON.stringify(point));
+ assert.equal(label,answering?"Contributor #1 · Project first · Question #1 · Post #10":"Contributor #1 · Project first · Fictional project first");
+ const prompts=[];p.on("dialog",async d=>{prompts.push({type:d.type(),message:d.message()});await d.dismiss();});
+ await p.evaluate(()=>{
+   window.communityHeldActionClicks=[];
+   document.addEventListener("click",e=>{
+     const target=e.target.closest("button");
+     if(e.isTrusted&&target?.closest("#community-panel"))communityHeldActionClicks.push({
+       project:target.closest("[data-project]")?.dataset.project,label:target.textContent,context:target.getAttribute("aria-description")
+     });
+   },true);
+ });
+ if(driver==="Space")await p.keyboard.down("Space");
+ else{await p.mouse.move(point.x,point.y);await p.mouse.down();}
+ if(mode==="newer"){
+   await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));
+   if(driver==="pointer"){const r=await outside.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);}
+ }
+ if(mode!=="stationary"){
+   const other=projects[1].members[0];other.posts.push({id:21,ticket:3,kind:"question",state:"pending",body:"New fictional question",reply:"",source:"",created:now-1});other.revision++;
+ }
+ if(mode==="changed"){
+   const member=projects[0].members[0];member.posts.push({id:11,ticket:4,kind:"question",state:"pending",body:"Another current question",reply:"",source:"",created:now});member.revision++;
+ }
+ if(mode==="removed")projects[0].members=[];
+ const count=reads.filter(op=>op==="community").length;
+ await passiveCommunityPulse(p);
+ if(mode!=="stationary")await second.getByText("New fictional question",{exact:true}).waitFor();
+ if(mode==="changed")await first.getByText("Another current question",{exact:true}).waitFor();
+ if(mode==="removed")await target.waitFor({state:"detached"});
+ assert.equal(reads.filter(op=>op==="community").length,count+1);
+ const observed=await old.evaluate(el=>({connected:el.isConnected,active:el===document.activeElement}));
+ const after=await target.count()?await target.evaluate((el,point)=>({sameHit:el.contains(document.elementFromPoint(point.x,point.y)),rect:el.getBoundingClientRect().toJSON(),label:el.getAttribute("aria-description")}),point):null;
+ if(driver==="Space")await p.keyboard.up("Space");else await p.mouse.up();
+ await p.clock.runFor(34);
+ const clicks=await p.evaluate(()=>communityHeldActionClicks);
+ console.log(answering?"COMMUNITY_HELD_ANSWER":"COMMUNITY_HELD_REVOKE",JSON.stringify({width,driver,mode,point,after,observed,clicks,prompts}));
+ const accepted=mode==="stationary"||mode==="sibling";
+ if(accepted){
+   assert.ok(observed.connected&&observed.active&&after?.sameHit,JSON.stringify({observed,after,point}));
+   assert.deepEqual(clicks,[{project:"first",label:buttonName,context:label}]);
+   assert.deepEqual(prompts,[{type:"confirm",message:answering?"Share this reply only with this contributor in Studio?\n\n"+label:
+     "Remove participant — "+label+"?\n\nThis removes participation, posts, credit and outcomes from this project."}]);
+ }else{
+   assert.deepEqual(clicks,[]);assert.deepEqual(prompts,[]);
+   if(mode==="newer")assert.ok(await outside.evaluate(el=>el===document.activeElement));
+   else{assert.equal(observed.connected,false);assert.ok(await summary.evaluate(el=>el===document.activeElement));}
+ }
+ assert.deepEqual(posts,[]);
 });

@@ -1000,6 +1000,17 @@ export function createApps(host){
     const reading=main.querySelector(":scope>.ap-reading")&&target.matches("button");
     if(movingFocus||target===body)return;
     const parked=target===restoredOffscreen;
+    // A failed saved-result read leaves its exact receipt marker above Retry.
+    // New keyboard focus must expose the local retry in a short reader.
+    if(!parked&&current()?.kind==="result"&&target.matches(".ap-retry:focus-visible")){
+      const placement=elementPlacement(target);
+      if(placement&&!placement.full){
+        const {rect,clip}=placement;
+        if(rect.top<clip.top||rect.height>clip.bottom-clip.top)
+          body.scrollTop+=Math.floor(rect.top-clip.top);
+        else if(rect.bottom>clip.bottom)body.scrollTop+=Math.ceil(rect.bottom-clip.bottom);
+      }
+    }
     if(!parked&&(!target.matches(":focus-visible")||
        !reading&&!main.querySelector(".ap-settings,.ap-setting-status")))return;
     // A notice taking focus back from its detail is still the same
@@ -2801,7 +2812,7 @@ export function createApps(host){
           r.state==="succeeded"?r.summary:stateName[r.state]||"Unavailable";
         const subtitle=line(r.tool&&label(r.tool),when(r.updated),a.native&&receiptRef(r));
         const entry=row(title,subtitle,()=>push({kind:"result",title:a.name,app:a,source:r.request_id,
-          receiptIdentity:entry.querySelector(".ap-receipt-key")?.textContent}));
+          savedResult:!a.native,receiptIdentity:entry.querySelector(".ap-receipt-key")?.textContent}));
         entry.querySelector(".ap-copy small").classList.add("ap-receipt-source");
         receipts.set(entry,{id:r.request_id,title,subtitle});
         return entry;
@@ -3169,7 +3180,9 @@ export function createApps(host){
         button("Open fresh view",back):button("Open app",open));
       return;
     }
-    main.append(div("private",icon("lock"),"Only you in Studio"),
+    // History observes a saved result, not a fresh operation. Keep that
+    // provenance visible alongside its unchanged privacy and timestamp.
+    main.append(div("private",icon("lock"),v.savedResult&&r.state==="succeeded"?"Saved result · Only you in Studio":"Only you in Studio"),
       hint(line(appSource(app),when(r.updated),app.native&&receiptRef({request_id:source}))));
     if(r.state!=="succeeded"){
       const copy={

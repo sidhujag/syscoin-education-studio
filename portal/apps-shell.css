@@ -8,6 +8,7 @@
 .apps-nav button:hover:enabled,#participant-home .apps-nav button:hover:enabled{color:#92eac0;background:#1c3029}
 .apps-nav button:focus-visible,#nav:has(.apps-nav) button:focus-visible{outline-offset:-2px}
 #nav:has(.apps-nav){overflow-x:auto;scrollbar-width:thin;scrollbar-color:#395249 transparent;gap:3px}
+@media not (forced-colors:active){#nav:has(.apps-nav){scrollbar-color:#668478 transparent}}
 #nav:has(.apps-nav) button{flex:none;white-space:nowrap}
 #nav .apps-nav{display:contents}
 #nav .apps-pin{max-width:min(78vw,284px)}

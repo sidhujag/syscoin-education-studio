@@ -7,7 +7,7 @@ from studio import org_cases, org_store as store, org_team_board
 from studio.pg_org import Database
 from tests import seeded_roster, test_org_cases as cases
 from tests.native_pg_metrics import plan_blocks, index_exists, is_pure_read
-from tests.native_pg_fixture import reopen_workspace
+from tests.native_pg_fixture import reopen_workspace, without_index
 
 NOW=1_800_000_000
 START=NOW//store.DAY*store.DAY
@@ -138,16 +138,14 @@ class OwnerCaseScale(unittest.TestCase):
             self.assertTrue(index_exists(db,INDEX))
         for small,large in zip(bp,ip):
             self.assertLessEqual(plan_blocks(large),2*plan_blocks(small)+32)
-        # Real negative control: the old unindexed query still returns exactly
+        # Real negative control: the unindexed query still returns exactly
         # the same cards, but revisits the entire retained answered archive.
-        with store.database(path,write=True) as db:
-            db.execute('DROP INDEX '+INDEX)
-        analyze(path)
-        dropped,dp=capture(path)
-        self.assertEqual(dropped,baseline)
-        for route in (0,2):
-            self.assertGreater(plan_blocks(dp[route]),4*plan_blocks(ip[route]))
-        # A cold current native workspace must repair the missing index itself.
+        with without_index(path, INDEX):
+            analyze(path)
+            dropped,dp=capture(path)
+            self.assertEqual(dropped,baseline)
+            for route in (0,2):
+                self.assertGreater(plan_blocks(dp[route]),4*plan_blocks(ip[route]))
         revision=path.revision()
         reopened=reopen_workspace(self,path)
         self.assertEqual(reopened.record_namespace,path.record_namespace)
@@ -157,7 +155,7 @@ class OwnerCaseScale(unittest.TestCase):
             oid=db.execute("SELECT to_regclass(%s)::oid",(INDEX,)).fetchone()[0]
         analyze(reopened)
         restored,rp=capture(reopened)
-        # Reopening the already repaired current workspace must not issue DDL.
+        # A worker reopening the same schema must not issue DDL.
         original=Database.execute
         statements=[]
         def recorded(db,query,params=None):

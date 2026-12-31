@@ -40,6 +40,29 @@ class NativeWorkspace(TestCase):
             self.assertIsNone(pg.execute("SELECT to_regclass('studio_block')").fetchone()[0])
             self.assertEqual(pg.execute("SELECT count(*) FROM org_control").fetchone()[0], 1)
 
+    def test_restart_uses_the_existing_schema_without_running_ddl(self):
+        from studio import cloud_media, org_guide_catalog
+        from tests.native_pg_fixture import reopen_workspace
+        from tests.native_pg_metrics import trace_statements
+        w = self.workspace()
+        def relations():
+            with self.pool.connection() as pg:
+                return pg.execute("""SELECT relname,oid FROM pg_class
+                    WHERE relnamespace=current_schema()::regnamespace ORDER BY relname""").fetchall()
+        before = relations()
+        revision = w.revision()
+        with (patch.object(cloud_media, "install", side_effect=AssertionError("Repeated media setup")),
+              patch.object(org_guide_catalog, "install", side_effect=AssertionError("Repeated catalog setup")),
+              trace_statements() as statements):
+            cold = reopen_workspace(self,w)
+            again = reopen_workspace(self,cold)
+        self.bootstrap.assert_called_once()
+        self.assertFalse([q for q in statements if q.lstrip().upper().startswith(("CREATE ", "ALTER ", "DROP "))])
+        self.assertEqual(before, relations())
+        for current in (cold, again):
+            self.assertEqual(current.record_namespace, w.record_namespace)
+            self.assertEqual(current.revision(), revision)
+
     def service_config(self, **changes):
         from dataclasses import replace
         from secrets import token_urlsafe

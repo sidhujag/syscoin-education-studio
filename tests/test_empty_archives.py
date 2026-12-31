@@ -208,3 +208,82 @@ class EmptyArchives(TestCase):
             self.submit(digest="reviewed",selected=["group:"+str(active)])
         with self.db() as db:
             self.assertEqual(db.execute("SELECT title FROM org_agenda").fetchone()[0],title)
+
+
+class SignedLinkedArchives(TestCase):
+    def test_signed_passive_archive_link_changes_preview_without_retiring_work(self):
+        from studio import org_task_threads as links, org_worklog
+        from tests import test_agent_chat
+        from tests.borrowed_fixture import setup_fixture
+        from tests.test_peer_records import need
+
+        f=setup_fixture(self,test_agent_chat.Channels())
+        task=f.ada.work.publish(need(),grant=f.ada.work.sync()["grant"],operation="archive-linked-work")["id"]
+        key=f"peer:{task}"
+        rooms={}
+        for label in ("reference","neighbor"):
+            room=f.ada.chat.create(f"Local {label}",operation=f"archive-room-{label}")["group_id"]
+            f.join(room,f.ada,f.bob,f"archive-member-{label}")
+            event=f.ada.chat.post(f.ada.chat.get(room),f"Synthetic {label} report.",
+                                  operation=f"archive-post-{label}")["event_id"]
+            f.owner_group(room,"archive_group")
+            rooms[label]=(room,event)
+        linked,event=rooms["reference"]
+        other,_=rooms["neighbor"]
+        thread=f"group:{linked}"
+
+        def panel():
+            with f.team.db() as db:
+                return cleanup.preview(db,f.team.now)["empty_archives"]
+
+        def choose(data):
+            with f.team.db() as db:
+                return cleanup.move(db,f.team.now,data)
+
+        def change(adding,operation):
+            with f.team.db() as db:
+                view=org_worklog.View(db,f.team.now,"owner")
+                card=view.card(key)
+                return view.change(dict(key=key,thread=thread,event=event,stamp=card["stamp"],
+                                        link=adding,operation=operation))
+
+        def current():
+            with f.team.db() as db:
+                return ([item["id"] for item in links.linked(db,f.team.now,"owner",key)["items"]],
+                        links.keys(db,f.team.now,"owner",thread,[event]))
+
+        first=panel()
+        self.assertTrue(first["stopped"])
+        self.assertEqual({row["group_id"] for row in first["rows"]},{linked,other})
+        old_key=next(row["key"] for row in first["rows"] if row["group_id"]==linked)
+        self.assertTrue(change(True,"archive-link-current")["linked"])
+        self.assertEqual(current(),([event],{event:[key]}))
+        fresh=panel()
+        # On the old implementation reproduce the actual destructive
+        # selection (in this disposable synthetic workspace only).
+        if linked in {row["group_id"] for row in fresh["rows"]}:
+            self.assertEqual(fresh["digest"],first["digest"])
+            moved=choose(dict(archives=first["digest"],selected=[old_key]))
+            self.assertEqual(moved["count"],1)
+            self.assertEqual(current(),([],{}))
+            with f.team.db() as db:
+                self.assertEqual(db.execute("SELECT thread FROM org_chat_log WHERE event_id=%s",(event,)).fetchone()[0],
+                                 "trash:"+thread)
+            self.fail("Linked archive entered Trash and exact task source disappeared.")
+        self.assertEqual([row["group_id"] for row in fresh["rows"]],[other])
+        self.assertNotEqual(fresh["digest"],first["digest"])
+        for data in (dict(archives=first["digest"],all=True),
+                     dict(archives=first["digest"],selected=[old_key]),
+                     dict(archives=fresh["digest"],selected=[old_key])):
+            with self.assertRaises(store.Conflict):
+                choose(data)
+        self.assertEqual(current(),([event],{event:[key]}))
+        # The genuine unrelated archive is still removable, independently.
+        moved=choose(dict(archives=fresh["digest"],all=True))
+        self.assertEqual(moved["count"],1)
+        self.assertEqual(current(),([event],{event:[key]}))
+        self.assertEqual(choose(dict(restore=moved["deleted"])),{"restored":True})
+        self.assertEqual([row["group_id"] for row in panel()["rows"]],[other])
+        self.assertFalse(change(False,"archive-unlink-current")["linked"])
+        self.assertEqual(current(),([],{}))
+        self.assertEqual({row["group_id"] for row in panel()["rows"]},{linked,other})

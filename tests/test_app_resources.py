@@ -290,7 +290,7 @@ class Resources(TestCase):
         data = dict(action="call", app=owner.app.id, revision=owner.app.profile()["revision"],
                     tool="restore", version=operation["version"], request_id=agent_apps.request_id(),
                     arguments=dict(batch=self.batch, id=event, reason="Checked the sources"))
-        reply = cloud.Service.handle(f.service, "apps", data, "owner", "", "")
+        reply = cloud.Service.handle(f.service, "apps", data, f.session, "", "")
         self.assertEqual(json.loads(reply.body)["item"]["data"]["action"], "restore")
         self.assertIn("knowledge", self.reader.catalog()["resources"])
 
@@ -380,7 +380,7 @@ class Resources(TestCase):
             sample.sample(db, f.now)
 
         def owner(action, **data):
-            answer = cloud.Service.handle(service, "apps", dict(action=action, **data), "owner", "", "")
+            answer = cloud.Service.handle(service, "apps", dict(action=action, **data), f.session, "", "")
             self.assertEqual(answer.status_code, 200)
             return json.loads(answer.body)
 
@@ -398,7 +398,7 @@ class Resources(TestCase):
                      revision=1, limit=1, minutes=20)
         consent, request = agent_apps.request_id(), agent_apps.request_id()
         grant = apply("grant", consent, **terms)["data"]
-        service.identity.validate.assert_any_call("owner", fresh=True)
+        service.identity.validate.assert_any_call(f.session, fresh=True)
         self.assertEqual(apply("grant", consent, **terms), owner("receipt", **target, request_id=consent)["item"])
         client = agent_apps.Client(self.agent, f.send)
         cpu_app, ops_cpu = tools(client, "compute")

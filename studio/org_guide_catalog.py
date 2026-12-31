@@ -22,18 +22,12 @@ def _head(db):
         return db.execute("SELECT revision,fingerprint FROM org_guide_catalog_meta WHERE id=1").fetchone()
 
 
-def upgrade(db):
-    """Install at workspace initialization under the caller's transaction."""
+def publish(db):
+    """Publish newer references under the workspace lock, never roll them back."""
     head = _head(db)
-    # The hosted workspace runs this hook under its lock on every write.
-    # A published revision is immutable. Avoid scanning its contents again.
     if head and head[0] >= REVISION:
         return
     fingerprint, rows = _manifest()
-    db.execute("""CREATE TABLE IF NOT EXISTS org_guide_catalog_meta(
-        id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, fingerprint TEXT NOT NULL)""")
-    db.execute("""CREATE TABLE IF NOT EXISTS org_guide_catalog(
-        position BIGINT PRIMARY KEY, title TEXT, url TEXT, summary TEXT, example TEXT, version TEXT, checked TEXT)""")
     if not head or head[1] != fingerprint:
         db.execute("DELETE FROM org_guide_catalog")
         db.executemany("INSERT INTO org_guide_catalog VALUES(%s,%s,%s,%s,%s,%s,%s)",
@@ -43,7 +37,11 @@ def upgrade(db):
 
 def install(db):
     """Install the deployment-owned catalog under the workspace bootstrap lock."""
-    upgrade(db)
+    db.execute("""CREATE TABLE org_guide_catalog_meta(
+        id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, fingerprint TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE org_guide_catalog(
+        position BIGINT PRIMARY KEY, title TEXT, url TEXT, summary TEXT, example TEXT, version TEXT, checked TEXT)""")
+    publish(db)
 
 
 def sources(db):

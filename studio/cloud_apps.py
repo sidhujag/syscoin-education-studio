@@ -300,7 +300,7 @@ def portal(service, token, user, data):
         "preferences", "share", "vote", "respond", "acknowledge", "install_change", "cancel_pending")
     session.controls = bool(call and call.controls and actor == "owner")
     lock = controls(service.pool) if session.controls else nullcontext()
-    with lock, store.database(service.swarm.db_path, write=write) as db:
+    with lock as pg, store.database(service.swarm.db_path, write=write) as db:
         if not active():
             raise PermissionError()
         result = session.begin(db, data)
@@ -313,7 +313,7 @@ def portal(service, token, user, data):
         # original browser authorization through commit and private projection.
         # Deferred provider calls perform their own reservation/settlement.
         if session.requires_fresh:
-            if not fresh():
+            if not fresh() or pg is not None and not service.identity.confirm_owner_commit(token, user, pg):
                 raise app_native.ConfirmAccount()
         elif not active():
             raise PermissionError()

@@ -318,7 +318,8 @@ class ConversationIdentity(TestCase):
         from studio import agent_anam, agent_call_memory, agent_live, agent_live_sdk
 
         text="Direct C: Inspect the crate. "+"C"*300
-        self.replay([dict(self.events[-1],id=5,at=1800000005,text=text)])
+        event=dict(self.events[-1],id=5,at=1800000005,text=text)
+        self.replay([event])
         first=next(row["id"] for row in self.agent.observations()["items"] if row["text"]==text)
         second=next(iter(self.exact))
         self.linked_report([first,second])
@@ -381,8 +382,8 @@ class ConversationIdentity(TestCase):
                 links=[s["id"] for c in projection["reminders"] for s in c.get("sources",())]
                 self.assertEqual(first in links,not visible)
                 self.assertIn(second,links)
-            async def reply():
-                live.question="Inspect the crate"
+            async def reply(query="Inspect the crate"):
+                live.question=query
                 live._request=[dict(role="user",content=live.question)]
                 live._remember(live._request)
                 await live._reply(0)
@@ -435,6 +436,49 @@ class ConversationIdentity(TestCase):
                             self.assertEqual(notice in captured[-1]["instructions"],warn)
                     await reply()
                     self.assertNotIn("corrected or withdrawn",captured[-1]["instructions"])
+                    # Evict just the direct row. The later lookup must survive
+                    # each question, even when its source is outside the read.
+                    for _ in range(live.history.maxlen-len(live.history)+1):
+                        await live.send(dict(type="session.thinking.append",content="Later context."))
+                    self.assertFalse(any("_chat_source" in row for group in live.history for row in group))
+                    scope=rows[0]["scope"]
+                    other=attention.qualify("studio_chat",5,[*scope[:-1],"other"],{})
+                    grant._cfg.origin=self.origin
+                    grant.ticket="fixture"
+                    def snapshot(batch,checks):
+                        if phase=="trimmed" and batch:
+                            raise wire.RequestTooLarge("Optional context does not fit")
+                        return agent_live.Grant.source_snapshot(grant,batch,checks)
+                    grant.source_snapshot=snapshot
+                    def exchange(request):
+                        wire._verify(self.device,b"request",request)
+                        self.assertEqual(request["action"],"voice")
+                        reads.append(request["data"]["sources"]["events"])
+                        events={"5":agent_messages.event_body_stamp(scope,event)} if phase=="restore" else {}
+                        result=dict(state="open",authorized=True,seconds=0,final=False,
+                                    sources=dict(events=events,authored={},native=[]))
+                        return wire._signed(self.signer,b"reply",dict(request=store.digest(request),id=1,
+                            state="placed",member="reader",result=result))
+                    exchange.studio_origin=self.origin
+                    checked=("lost","denied","restore","lost again","denied again")
+                    with patch.object(wire,"https",return_value=exchange):
+                        for phase in (*checked,"private","other scope","stale","trimmed"):
+                            reads=[]
+                            key=other if phase=="other scope" else first
+                            pins={key:"0"*64 if phase=="stale" else verified[first]}
+                            relay.renderer_context=None if phase=="private" else (text,{"studio_chat"},pins,pins)
+                            before=len(captured)
+                            await reply("Anything new?")
+                            request=captured[-1]
+                            self.assertEqual(len(captured),before+1)
+                            self.assertEqual(reads,[[5] if phase in checked else []])
+                            self.assertIn(store.encode(page),[row.get("output") for row in request["input"]])
+                            self.assertFalse(any(text in row.get("content","") for row in request["input"]))
+                            self.assertEqual(text in request["instructions"],phase=="restore")
+                            warn=phase in ("lost","lost again") or phase.startswith("denied") and lookup!=second
+                            with self.subTest(phase=phase):
+                                self.assertEqual(notice in request["instructions"],warn)
+                                self.assertEqual(request["instructions"].count("corrected or withdrawn"),int(warn))
                 if repeat:
                     before=pending.call_count
                     await reply()
@@ -460,7 +504,7 @@ class ConversationIdentity(TestCase):
                     asyncio.run(run(channel,1,8,True,repeat=True))
                 for lookup in (first,"reflection:report",second):
                     with self.subTest(channel=channel,lookup=lookup):
-                        asyncio.run(run(channel,0,8,True,lookup=lookup))
+                        asyncio.run(run(channel,16,8,True,lookup=lookup))
                 with self.subTest(channel=channel,interleave=True):
                     asyncio.run(run(channel,0,8,True,multipart=True,interleave=True))
         with self.agent.store() as db:

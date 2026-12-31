@@ -1634,9 +1634,12 @@ class _Relay:
                 # Qualify only the exact pages admitted in this request.
                 lost=denied & history_keys
                 withdrawn=lost.intersection(self._last_chat_inputs)
+                # A lookup may outlive its direct row. Only a checked source
+                # can be missing from the signed reply, even after trimming.
+                checked=lost.union(getattr(visible,"denied",()))
                 for (_,proof,_),calls in groups.values():
-                    if lost and not calls.isdisjoint(allowed):
-                        withdrawn.update(lost.intersection(agent_context.shared(proof)))
+                    if checked and not calls.isdisjoint(allowed):
+                        withdrawn.update(checked.intersection(agent_context.shared(proof)))
                 # A first stamp arriving after selection cannot authorize
                 # this request, but its arrival is not a withdrawal.
                 if direct:

@@ -351,8 +351,15 @@ def shared_context_plan(grant,pins):
 
 def match_shared(expected,events,authored):
     """The workspace returns only projection digests; local raw pins remain private."""
-    return {item["id"]:item["body_stamp"] for key,(item,stamp) in expected.items()
-            if events.get(str(key))==stamp or authored.get(str(key))==stamp}
+    visible=ContextPins()
+    denied=set()
+    for key,(item,stamp) in expected.items():
+        if events.get(str(key))==stamp or authored.get(str(key))==stamp:
+            visible[item["id"]]=item["body_stamp"]
+        else:
+            denied.add(item["id"])
+    visible.denied=denied
+    return visible
 
 
 def unavailable(keys):

@@ -1498,6 +1498,11 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     offered=0;showQuestion();
     viewer.reset();signature="";
   }
+  function meetReceipt(item,list){
+    const dm=list.member&&!list.thread||list.thread?.startsWith("dm:");
+    if(item.member_id==="owner"&&active?.owner&&dm&&!active.group&&!item.held&&!item.simulated)
+      return liveDelivery.get(item.meet_delivery);
+  }
   function renderPost(item,list,container=box,files=viewer,allowReply=false,shortTime=shortTimeFormatter()){
     const display=id=>Object.hasOwn(list.names||{},id)?list.names[id]:author(id);
     const direction=item.direction||list.directions?.[item.id];
@@ -1594,10 +1599,8 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       else if(item.work_unavailable)bubble.append(node("small","","Attachment no longer available."));
     }
     article.append(bubble);
-    const delivery=liveDelivery.get(item.meet_delivery);
-    const dm=list.member&&!list.thread||list.thread?.startsWith("dm:");
-    if(delivery&&mine&&active?.owner&&dm&&!active.group&&!item.held&&!item.simulated)
-      article.append(node("small","meet-delivery",delivery));
+    const delivery=meetReceipt(item,list);
+    if(delivery)article.append(node("small","meet-delivery",delivery));
     return article;
   }
   function threadTime(stamp,date,day,shortTime){
@@ -1734,9 +1737,14 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
         if(!same)threadLink(excerpt,discussion.root,discussion,today,shortTime);
         return excerpt;
       }
+      // The recognized receipt is passive, but its presence also retires
+      // Edit. Keep that distinction in the exact row key, not its caption.
+      const delivery=meetReceipt(item,list);
+      if(delivery)content.meet_delivery=true;
       const id=JSON.stringify([item.id||i,content,shell?!!app_card:app_card?.summary,list.directions?.[item.id],author(item.member_id),
-        item.reply&&author(item.reply.member_id),allowReply,!!list.group?.status?.restore_required,app_card&&list.group?.revision]);
+        item.reply&&author(item.reply.member_id),allowReply,!!list.group?.status?.restore_required,app_card&&list.group?.revision,!!delivery]);
       const article=previous.get(id)||renderPost(item,list,box,viewer,allowReply,shortTime);
+      if(delivery&&previous.has(id))statusText(article.querySelector(":scope > .meet-delivery"),delivery);
       if(formatChanged&&previous.has(id))refreshPostTime(article,item,list,shortTime);
       if(!same&&app_card&&previous.has(id))shell?.updateCard(article,app_card);
       article.key=id;

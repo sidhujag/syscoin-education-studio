@@ -5526,7 +5526,7 @@ test("Shared reader watcher · slow native End still owns actual motion across u
 });
 
 test("Shared reader watcher · snapshot drops transient intent and keeps actual focus lifetime until reset",async t=>{
-  const {p,inventory,posts}=await resourcesPage(t,{width:320});await p.setViewportSize({width:320,height:340});
+  const {p,inventory,posts}=await resourcesPage(t,{width:320,wheel:true});await p.setViewportSize({width:320,height:340});
   Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
   await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
   const help=p.locator("#report-help > summary");await help.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});await p.keyboard.press("Enter");
@@ -60424,6 +60424,17 @@ for(const [width,id,mode] of passiveCases)test("Resources passive action reader 
  else assert.ok(after.focus&&after.full&&after.hit&&!after.disabled,JSON.stringify(after));
 });
 
+// Native focus can precede its scroll. Establish the newer reader while
+// the response is still held, without issuing a scroll or refocusing it.
+async function focusWorkBack(p,back){
+ const button=await back.elementHandle();await button.focus();
+ assert.ok(await button.evaluate(e=>e===document.activeElement));
+ await p.waitForFunction(e=>{
+  const r=e.getBoundingClientRect();
+  return e===document.activeElement&&r.top>=0&&r.bottom<=innerHeight;
+ },button,{polling:20});
+}
+
 // An explicit trusted keyboard page turn retires its own pager while the
 // next read is pending. Reuse the existing named Work title handoff; do not
 // take focus for a pointer turn or from a later keyboard choice.
@@ -60483,7 +60494,7 @@ test("Work project page · explicit keyboard reader "+width+" "+mode,async t=>{
      assert.ok(chosen.focus&&chosen.keyboard&&chosen.full&&chosen.hit&&Math.abs(chosen.outer-target)<=1,JSON.stringify({pending,chosen,target}));
    }
    if(mode==="newer"){
-     const newer=p.locator("#work-back");await newer.focus();
+     const newer=p.locator("#work-back");await focusWorkBack(p,newer);
      chosen=await geo(newer);assert.ok(chosen.focus&&chosen.full&&chosen.hit,JSON.stringify(chosen));
    }
    held=false;gate.resolve(targetPage===2?older:currentPage);
@@ -62721,7 +62732,7 @@ for(const width of [320,1180])for(const mode of ["current DM","former DM","discu
  console.log("QUOTE_TARGET_IDENTITY",JSON.stringify({width,mode,names,activated}));
  assert.equal(new Set(names.map(x=>x.ax)).size,2,JSON.stringify(names));
  assert.equal(names[0].ax,names[2].ax);
- for(let i=0;i<3;i++)assert.ok(names[i].ax.includes('"'+names[i].author+' '+caption+' · Message #'+targets[i]+'"'),JSON.stringify(names[i]));
+ for(let i=0;i<3;i++)assert.ok(names[i].ax.includes('"View quoted message · Message #'+targets[i]+' · '+names[i].author+' · '+caption+'"'),JSON.stringify(names[i]));
 });
 
 // Exact nonempty owner Tasks board, with ordinary pre-existing read-only synthetic task.
@@ -63726,4 +63737,744 @@ for(const [width,count] of [[320,100],[1180,300]])test("Resources · exact nativ
  inventory.servers={};await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
  assert.deepEqual(await options(),[["new","+ Add a server",false,false]]);assert.equal(await control.inputValue(),"new");assert.ok(await p.isHidden("#ssh"));
  assert.equal(reads.filter(op=>op==="resources").length,initialReads+7);assert.deepEqual(posts,[]);
+});
+
+// An unrelated Reviews & credit count must not cancel a real held press
+// on its exact unchanged current reviewed-task launcher.
+for(const width of [320,1180])for(const mode of ["same","aged","changed","changed receipt","changed timestamp","removed","newer"])
+test("Profile standing · held exact reviewed task "+width+" "+mode,async t=>{
+ const {p,user,handlers,start,reads,posts}=await chatDesk(t,width,{wheel:true});
+ user.standing=true;
+ const latest={key:"peer:31",title:"Fictional reviewed task",outcome:"approved",at:now-(mode==="aged"?118:80),reviewer:"coordinator"};
+ let summary={work:{approved:1,latest},reputation:1},asOf=now;
+ handlers["member-standing"]=member=>({member,as_of:asOf,...summary});
+ const taskReads=[],worklog=handlers.worklog;
+ handlers.worklog=(...args)=>{
+   const result=worklog(...args),key=args[3].get("item");
+   if(key){taskReads.push(key);return {...result,card:{...result.card,key}};}
+   return result;
+ };
+ await start();await p.click("#rail-dms [data-thread='dm:eng']");
+ await p.fill("#draft","Fictional unsent local draft");
+ await p.locator("#profile-toggle").press("Enter");
+ const panel=p.locator("#profile-standing"),profile=p.locator("#person-more"),review=panel.locator("button[data-key]");
+ await review.waitFor();await review.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ const old=await review.elementHandle(),label=await review.textContent(),oldTime=await review.locator("time").textContent();
+ const point=await review.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+   return {x,y,full:elementPlacement(e)?.full,hit:e.contains(document.elementFromPoint(x,y)),key:e.dataset.key};});
+ assert.ok(point.full&&point.hit&&point.key==="peer:31",JSON.stringify(point));
+ let newer;
+ if(mode!=="newer"){
+   await p.mouse.move(point.x,point.y);
+   await old.evaluate(e=>{window.standingPress=null;document.addEventListener("pointerdown",event=>{
+     standingPress={trusted:event.isTrusted,exact:e.contains(event.target)};
+   },{capture:true,once:true});});
+   await p.mouse.down();assert.deepEqual(await p.evaluate(()=>standingPress),{trusted:true,exact:true});
+ }else{
+   await review.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+   assert.ok(await review.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+ }
+ const held=Promise.withResolvers(),started=Promise.withResolvers(),original=handlers["member-standing"];
+ t.after(()=>held.resolve(original("eng")));
+ handlers["member-standing"]=member=>{started.resolve(member);return held.promise;};
+ const count=reads.filter(op=>op==="member-standing").length,tick=p.clock.fastForward(13000);
+ assert.equal(await started.promise,"eng");
+ if(mode==="newer"){
+   newer=p.locator("#side-close");await newer.focus();assert.ok(await newer.evaluate(e=>e===document.activeElement));
+ }
+ summary={work:{...summary.work},reputation:2};
+ if(mode==="aged")asOf=now+13;
+ if(mode==="changed"){summary.work.approved=2;summary.work.latest={...latest,key:"peer:32",title:"Fictional new reviewed task"};}
+ if(mode==="changed receipt"){summary.work.approved=0;summary.work.changes=1;summary.work.latest={...latest,outcome:"changes",at:now-40};}
+ if(mode==="changed timestamp")summary.work.latest={...latest,at:now-10};
+ if(mode==="removed")summary.work={approved:0,awaiting:1};
+ handlers["member-standing"]=original;held.resolve(original("eng"));await tick;
+ await panel.getByText("2 guide adopters",{exact:true}).waitFor();
+ const observation=await old.evaluate((e,point)=>{
+   const current=document.elementFromPoint(point.x,point.y)?.closest("button");
+   return {connected:e.isConnected,same:current===e,key:current?.dataset.key||"",active:document.activeElement.id||document.activeElement.dataset.key||document.activeElement.tagName};
+ },point);
+ assert.deepEqual(taskReads,[]);assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="member-standing").length,count+1);
+ if(mode==="aged")assert.notEqual(await review.locator("time").textContent(),oldTime);
+ if(mode!=="newer"){await p.mouse.up();await p.clock.runFor(200);}
+ const work=p.locator("#side-work"),opened=await work.isVisible();
+ console.log("STANDING_HELD_REVIEW",JSON.stringify({width,mode,point,observation,opened,taskReads}));
+ if(mode==="same"||mode==="aged"){
+   assert.ok(observation.connected&&observation.same&&observation.key==="peer:31",JSON.stringify(observation));
+   await work.locator(".task-title").waitFor();assert.deepEqual(taskReads,["peer:31"]);
+ }else if(mode.startsWith("changed")){
+   assert.ok(!observation.connected&&!opened);assert.deepEqual(taskReads,[]);
+   const key=mode==="changed"?"peer:32":"peer:31";
+   assert.equal(await review.getAttribute("data-key"),key);
+   if(mode==="changed receipt"||mode==="changed timestamp")assert.notEqual(await review.textContent(),label);
+   await review.press("Enter");await work.locator(".task-title").waitFor();assert.deepEqual(taskReads,[key]);
+ }else if(mode==="removed"){
+   assert.ok(!observation.connected&&!opened);assert.equal(await review.count(),0);assert.deepEqual(taskReads,[]);
+ }else{
+   assert.ok(observation.connected&&!opened);assert.deepEqual(taskReads,[]);
+   assert.ok(await newer.evaluate(e=>e===document.activeElement));assert.equal(await review.textContent(),label);
+ }
+ assert.equal(await p.inputValue("#draft"),"Fictional unsent local draft");
+ assert.deepEqual(posts,[]);
+});
+
+// A pointer page turn hides the pager. A keyboard reader can still scroll
+// the document without ever focusing the title or another control.
+for(const width of [320,1180])for(const key of ["Home","Shift+Space","Space"])
+test("Work project page · pointer then document "+key+" "+width,async t=>{
+ const {p,items,data,handlers,posts,reads}=await passiveCurrentBriefing(t,width);
+ await p.setViewportSize({width,height:280});
+ const first={...data,more_projects:true},second={...data,items:[{...items[0],id:99,title:"Older fictional project"}],more_projects:false};
+ const gate=Promise.withResolvers(),started=Promise.withResolvers(),requests=[];
+ t.after(()=>gate.resolve(second));
+ handlers.briefing=(_,before,job,q)=>{
+  const page=Number(q.get("project_page")||1);requests.push(page);
+  if(page===1)return first;
+  started.resolve();return gate.promise;
+ };
+ await passiveBriefingTick(p);
+ const more=p.locator("#show-more");await more.getByText("More projects",{exact:true}).waitFor();requests.length=0;
+ await more.click();await started.promise;await more.waitFor({state:"hidden"});
+ const position=()=>p.evaluate(()=>{
+  const r=document.getElementById("work-back").getBoundingClientRect();
+  return {body:document.activeElement===document.body,y:scrollY,back:r.top>=0&&r.bottom<=innerHeight,
+   list:document.getElementById("initiatives").getBoundingClientRect().top};
+ });
+ await p.waitForFunction(()=>document.activeElement===document.body&&scrollY>40,null,{polling:20});
+ if(key==="Space")await p.evaluate(()=>scrollTo({top:0,behavior:"instant"}));
+ await p.evaluate(combo=>{
+  const from=scrollY,dir=combo==="Space"?1:-1;
+  let pressed=false;window.workPageScrolled=false;
+  document.addEventListener("keydown",e=>{
+   if(e.isTrusted&&e.target===document.body&&e.key===(combo==="Home"?"Home":" ")&&e.shiftKey===(combo==="Shift+Space"))pressed=true;
+  },true);
+  document.addEventListener("scrollend",e=>{
+   if(e.isTrusted&&e.target===document&&pressed&&(scrollY-from)*dir>30)window.workPageScrolled=true;
+  },true);
+ },key);
+ await p.keyboard.press(key);
+ await p.waitForFunction(()=>window.workPageScrolled,null,{polling:20});
+ const before=await position();assert.ok(before.body,JSON.stringify(before));
+ if(key==="Home")assert.ok(before.back&&before.y<=1,JSON.stringify(before));
+ gate.resolve(second);await p.locator('#initiatives [data-key="Project-99"]').waitFor();await p.clock.runFor(160);
+ const after=await position();assert.ok(after.body&&Math.abs(after.y-before.y)<=1,JSON.stringify({before,after}));
+ assert.ok(Math.abs(after.list-before.list)<=1,JSON.stringify({before,after}));
+ if(key==="Home")assert.ok(after.back,JSON.stringify(after));
+ assert.deepEqual(requests,[2]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const failed of [false,true])
+test("Work project page · return before pending "+(failed?"failure ":"success ")+width,async t=>{
+ const {p,items,data,handlers,posts,reads}=await passiveCurrentBriefing(t,width);
+ await p.setViewportSize({width,height:340});
+ const first={...data,more_projects:true},older={...data,items:[{...items[0],id:99,title:"Older fictional project"}],more_projects:false};
+ const gate=Promise.withResolvers(),started=Promise.withResolvers(),requests=[];
+ t.after(()=>gate.resolve(older));
+ handlers.briefing=(_,before,job,q)=>{
+  const page=Number(q.get("project_page")||1);requests.push(page);
+  if(page===1)return first;
+  started.resolve();return gate.promise;
+ };
+ await passiveBriefingTick(p);
+ const more=p.locator("#show-more"),back=p.locator("#project-back"),title=p.locator("#initiatives-title");
+ await more.getByText("More projects",{exact:true}).waitFor();requests.length=0;
+ await more.click();await started.promise;
+ assert.ok(await back.isVisible()&&await back.isEnabled());
+ assert.equal(await p.locator("#initiatives").getAttribute("aria-busy"),"true");
+ await back.press("Enter");
+ const current=p.locator('#initiatives [data-key="Project-17"]');
+ await current.waitFor();await more.waitFor();
+ const accepted=await current.elementHandle();
+ const late=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="briefing"&&
+  new URL(r.url()).searchParams.get("project_page")==="2");
+ gate.resolve(failed?{status:503,error:"Temporary page outage"}:older);
+ const response=await late;assert.equal(response.status(),failed?503:200);
+ await response.finished();await p.clock.runFor(160);
+ assert.deepEqual(requests,[2,1]);assert.ok(await accepted.evaluate(e=>e.isConnected));
+ assert.equal(await title.innerText(),"Work updates");assert.ok(await title.evaluate(e=>document.activeElement===e));
+ assert.ok(!await back.isVisible()&&await more.isVisible());
+ assert.equal(await p.locator("#workspace-notice [data-work-retry]").count(),0);
+ assert.equal(await p.locator('#initiatives [data-key="Project-99"]').count(),0);
+ assert.equal(await p.locator("#initiatives").getAttribute("aria-busy"),null);
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const retry of [false,true])
+test("Work project page · pointer then newer keyboard choice "+width+(retry?" retry":" first read"),async t=>{
+ const {p,items,data,handlers,posts}=await passiveCurrentBriefing(t,width);
+ await p.setViewportSize({width,height:340});
+ const first={...data,more_projects:true},second={...data,items:[{...items[0],id:99,title:"Older fictional project"}],more_projects:false};
+ const gate=Promise.withResolvers(),started=Promise.withResolvers(),requests=[];
+ t.after(()=>gate.resolve(second));
+ handlers.briefing=(_,before,job,q)=>{
+  const page=Number(q.get("project_page")||1);requests.push(page);
+  if(page===1)return first;
+  if(retry&&requests.length===1)return {status:503,error:"Temporary project outage"};
+  started.resolve();return gate.promise;
+ };
+ await passiveBriefingTick(p);
+ const more=p.locator("#show-more"),outside=p.locator("#work-back");
+ await more.getByText("More projects",{exact:true}).waitFor();requests.length=0;
+ await more.click();
+ if(retry)await p.locator("#workspace-notice [data-work-retry]:enabled").press("Enter");
+ await started.promise;
+ if(retry){
+  await p.waitForFunction(()=>document.activeElement.id==="workspace-notice");
+  for(let i=0;i<4&&!await outside.evaluate(e=>document.activeElement===e);i++)await p.keyboard.press("Tab");
+ }else await focusWorkBack(p,outside);
+ const position=()=>outside.evaluate(e=>{
+  const r=e.getBoundingClientRect();
+  return {focus:e===document.activeElement,y:scrollY,full:r.top>=0&&r.bottom<=innerHeight,
+   hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+ });
+ await p.clock.runFor(100);
+ const chosen=await position();assert.ok(chosen.focus&&chosen.full&&chosen.hit,JSON.stringify(chosen));
+ gate.resolve(second);await p.locator('#initiatives [data-key="Project-99"]').waitFor();await p.clock.runFor(160);
+ const after=await position();
+ assert.ok(after.focus&&after.full&&after.hit,JSON.stringify({chosen,after}));
+ assert.deepEqual(requests,retry?[2,2]:[2]);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["forward","previous","pointer","newer","repeated","back out"])
+test("Work project page · explicit failure and exact manual recovery "+width+" "+mode,async t=>{
+ const {p,items,data,handlers,reads,posts}=await passiveCurrentBriefing(t,width);
+ await p.setViewportSize({width,height:480});
+ const currentPage={...data,more_projects:true},older={...data,items:[{...items[0],id:99,title:"Older fictional project"}],more_projects:false};
+ const requests=[];let pending=null;
+ handlers.briefing=(_,before,job,q)=>{
+  const page=Number(q.get("project_page")||1);requests.push(page);
+  if(pending){const held=pending;pending=null;held.started.resolve(page);return held.gate.promise;}
+  return page===2?older:currentPage;
+ };
+ await passiveBriefingTick(p);
+ const more=p.locator("#show-more"),back=p.locator("#project-back"),title=p.locator("#initiatives-title"),
+  notice=p.locator("#workspace-notice"),retry=notice.getByRole("button",{name:"Retry now",exact:true});
+ await more.getByText("More projects",{exact:true}).waitFor();
+ if(mode==="previous"){
+  await more.click();await p.locator('#initiatives [data-key="Project-99"]').waitFor();await back.waitFor();
+ }
+ const page=mode==="previous"?1:2,opposite=page===1?2:1,pager=mode==="previous"?back:more;
+ const geo=el=>el.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();
+  return {focus:e===document.activeElement,full:!!elementPlacement(e)?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY};});
+ const fail={error:"Synthetic Work page temporarily unavailable",status:503};
+ const plan=()=>{
+  const held={started:Promise.withResolvers(),gate:Promise.withResolvers()};pending=held;
+  t.after(()=>held.gate.resolve(fail));return held;
+ };
+ const completeFailure=async held=>{
+  const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="briefing"&&r.status()===503);
+  held.gate.resolve(fail);await (await response).finished();
+  await p.waitForFunction(()=>document.getElementById("workspace-notice").textContent.includes("Connection interrupted"));
+ };
+ const count=reads.filter(op=>op==="briefing").length,start=requests.length,held=plan();
+ if(mode==="pointer")await pager.click();
+ else{await pager.focus();assert.ok((await geo(pager)).focus);await p.keyboard.press("Enter");}
+ assert.equal(await held.started.promise,page);
+ await pager.waitFor({state:"hidden"});await p.locator("#initiatives").getByText("Loading…",{exact:true}).waitFor();
+ let chosen;if(mode==="newer"){const outside=p.locator("#work-back");await focusWorkBack(p,outside);chosen=await geo(outside);assert.ok(chosen.focus&&chosen.full&&chosen.hit);}
+ await completeFailure(held);
+ const failure=await p.evaluate(()=>({
+  busy:document.getElementById("activity").hasAttribute("aria-busy"),pageBusy:document.getElementById("initiatives").hasAttribute("aria-busy"),
+  forward:!document.getElementById("show-more").hidden,back:!document.getElementById("project-back").hidden,
+  visibleRetry:!!document.querySelector("#workspace-notice [data-work-retry]")?.getClientRects().length,
+  active:document.activeElement.id||document.activeElement.tagName,work:document.getElementById("initiatives").textContent,
+  title:document.getElementById("initiatives-title").textContent,y:scrollY}));
+ console.log("WORK_PROJECT_PAGE_FAILURE",JSON.stringify({width,mode,page,failure,requests:requests.slice(start),posts}));
+ assert.deepEqual(requests.slice(start),[page]);assert.deepEqual(posts,[]);
+ assert.ok(failure.visibleRetry||failure.forward||failure.back,
+  "A failed Work page must provide a manual recovery or navigation action: "+JSON.stringify(failure));
+ assert.ok(await retry.isVisible(),"The existing Work retry must remain available for the exact pending page");
+ assert.equal(failure.busy,false,"Page failure must not mark all Activity busy");
+ assert.ok(failure.pageBusy&&failure.work.includes("Could not load this page"),JSON.stringify(failure));
+ assert.equal(failure.title,page===2?"Work updates · page 2":"Work updates","The failed page heading must identify the requested page");
+ if(mode==="back out"){
+  // Persistently unavailable page 2 should not strand the operator until
+  // it succeeds. The existing Back is an independent page-1 read.
+  assert.ok(await back.isVisible(),"A failed later Work page must allow going back without first retrying it");
+  const abandoned=await retry.elementHandle(),returning=plan();
+  await back.focus();const navigation=await geo(back);assert.ok(navigation.focus&&navigation.full&&navigation.hit,JSON.stringify(navigation));
+  await p.keyboard.press("Enter");assert.equal(await returning.started.promise,1);
+  assert.ok(await abandoned.evaluate(el=>!el.isConnected||el.disabled),"The failed page's old Retry must not remain active during a different page turn");
+  returning.gate.resolve(currentPage);
+  await p.locator('#initiatives [data-key="Project-17"]').waitFor();
+  assert.equal(await title.innerText(),"Work updates");const after=await geo(title);assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));
+  assert.deepEqual(requests.slice(start),[2,1]);assert.equal(reads.filter(op=>op==="briefing").length,count+2);
+  assert.ok(!await retry.isVisible());assert.equal(await p.locator("#initiatives").getAttribute("aria-busy"),null);assert.deepEqual(posts,[]);return;
+ }
+ if(mode==="newer"){
+  const current=await geo(p.locator("#work-back"));assert.ok(current.focus&&current.full&&current.hit,JSON.stringify({chosen,current}));
+  // The user can still leave focus elsewhere and let the normal read recover.
+  await p.clock.fastForward(16000);
+ }else{
+  await retry.focus();const before=await geo(retry);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+  if(mode==="repeated"){
+   // A repeated failed manual read must remain on its exact current page.
+   const repeated=plan(),old=await retry.elementHandle();await p.keyboard.press("Enter");assert.equal(await repeated.started.promise,page);
+   await completeFailure(repeated);await p.waitForFunction(el=>!el.isConnected,old);await p.waitForSelector("#workspace-notice [data-work-retry]:enabled");
+   const after=await geo(retry);assert.ok(!await old.evaluate(e=>e.isConnected)&&after.focus&&after.full&&after.hit,JSON.stringify({before,after}));
+  }
+  await p.keyboard.press("Enter");
+ }
+ await p.locator('#initiatives [data-key="Project-'+(page===2?99:17)+'"]').waitFor();
+ assert.equal(await title.innerText(),page===2?"Work updates · page 2":"Work updates");
+ assert.deepEqual(requests.slice(start),Array(mode==="repeated"?3:2).fill(page));
+ assert.equal(reads.filter(op=>op==="briefing").length,count+(mode==="repeated"?3:2));
+ if(mode==="newer")assert.ok((await geo(p.locator("#work-back"))).focus);
+ else{const after=await geo(title);assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));}
+ assert.ok(!await retry.isVisible());assert.equal(await p.locator("#initiatives").getAttribute("aria-busy"),null);assert.deepEqual(posts,[]);
+ // The exact recovered page must still provide normal navigation, without
+ // a stale page cursor or replay of the failed request.
+ await (page===1?more:back).click();
+ await p.locator('#initiatives [data-key="Project-'+(opposite===2?99:17)+'"]').waitFor();
+ assert.equal(await title.innerText(),opposite===2?"Work updates · page 2":"Work updates");
+ assert.equal(requests.at(-1),opposite);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["current reader","newer focus"])
+test("Work project page · failed Retry then empty-page fallback "+width+" "+mode,async t=>{
+ const {p,items,data,handlers,reads,posts}=await passiveCurrentBriefing(t,width);
+ await p.setViewportSize({width,height:480});
+ const currentPage={...data,more_projects:true},empty={...data,items:[],more_projects:false},
+  more=p.locator("#show-more"),retry=p.locator("#workspace-notice").getByRole("button",{name:"Retry now",exact:true}),title=p.locator("#initiatives-title");
+ let phase="initial";const requests=[],fallback=Promise.withResolvers(),entered=Promise.withResolvers();
+ t.after(()=>fallback.resolve(currentPage));
+ handlers.briefing=(_,before,job,q)=>{
+  const page=Number(q.get("project_page")||1);requests.push(page);
+  if(phase==="fail"&&page===2)return {error:"Synthetic Work page unavailable",status:503};
+  if(phase==="retry"&&page===2){phase="fallback";return empty;}
+  if(phase==="fallback"&&page===1){entered.resolve();return fallback.promise;}
+  return currentPage;
+ };
+ await passiveBriefingTick(p);await more.getByText("More projects",{exact:true}).waitFor();
+ const start=requests.length,count=reads.filter(op=>op==="briefing").length;
+ phase="fail";await more.focus();const failed=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="briefing"&&r.status()===503);
+ await p.keyboard.press("Enter");await (await failed).finished();await retry.waitFor();
+ const geo=el=>el.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();return {
+  focus:e===document.activeElement,full:!!elementPlacement(e)?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY,text:e.innerText};});
+ await retry.focus();const before=await geo(retry);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ phase="retry";await p.keyboard.press("Enter");await entered.promise;
+ const pending=await p.evaluate(()=>({focus:document.activeElement.id||document.activeElement.tagName,title:document.getElementById("initiatives-title").innerText,y:scrollY,loading:document.getElementById("initiatives").textContent}));
+ assert.equal(pending.title,"Work updates","The fallback requests the earlier current page");
+ assert.equal(pending.focus,"initiatives-title","The exact prior Retry must return before the fallback read settles");
+ let newer;
+ if(mode==="newer focus"){await p.locator("#work-back").focus();newer=await geo(p.locator("#work-back"));assert.ok(newer.focus&&newer.full&&newer.hit);}
+ phase="settle";fallback.resolve(currentPage);await p.locator('#initiatives [data-key="Project-17"]').waitFor();
+ const after=await geo(mode==="newer focus"?p.locator("#work-back"):title);
+ console.log("WORK_EMPTY_RETRY_FALLBACK",JSON.stringify({width,mode,before,pending,newer,after,requests:requests.slice(start),posts}));
+ assert.deepEqual(requests.slice(start),[2,2,1]);assert.equal(reads.filter(op=>op==="briefing").length,count+3);
+ assert.equal(await title.innerText(),"Work updates");
+ assert.ok(after.focus&&after.full&&after.hit,JSON.stringify({pending,newer,after}));
+ assert.deepEqual(posts,[]);assert.ok(!await retry.isVisible());assert.equal(await p.locator("#initiatives").getAttribute("aria-busy"),null);
+});
+
+for(const width of [320,1180])for(const mode of ["focused pager","newer focus"])
+test("Work project page · accepted page collapses then fallback fails "+width+" "+mode,async t=>{
+ const {p,items,data,handlers,reads,posts}=await passiveCurrentBriefing(t,width);
+ await p.setViewportSize({width,height:480});
+ const current={...data,more_projects:true},
+  older={...data,items:[{...items[0],id:99,title:"Older fictional project"}],more_projects:false},empty={...older,items:[]};
+ let phase="initial";const requests=[],fallback=Promise.withResolvers(),entered=Promise.withResolvers();
+ t.after(()=>fallback.resolve(current));
+ handlers.briefing=(_,before,job,q)=>{
+  const page=Number(q.get("project_page")||1);requests.push(page);
+  if(phase==="collapse"&&page===2){phase="fallback";return empty;}
+  if(phase==="fallback"&&page===1){entered.resolve();return fallback.promise;}
+  return page===2?older:current;
+ };
+ await passiveBriefingTick(p);
+ const more=p.locator("#show-more"),back=p.locator("#project-back"),title=p.locator("#initiatives-title"),
+  retry=p.locator("#workspace-notice").getByRole("button",{name:"Retry now",exact:true});
+ await more.getByText("More projects",{exact:true}).waitFor();await more.click();
+ await p.locator('#initiatives [data-key="Project-99"]').waitFor();
+ assert.equal(await title.innerText(),"Work updates · page 2");
+ assert.equal(await p.locator("#initiatives").getAttribute("aria-busy"),null);
+ const geo=el=>el.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();return {
+  focus:e===document.activeElement,full:!!elementPlacement(e)?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY,text:e.innerText};});
+ const chosen=mode==="focused pager"?back:p.locator("#work-back");await chosen.focus();
+ const before=await geo(chosen);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ const start=requests.length,count=reads.filter(op=>op==="briefing").length;
+ phase="collapse";await passiveBriefingTick(p);await entered.promise;
+ const currentFocus=mode==="focused pager"?title:chosen;
+ const waiting=await geo(currentFocus);assert.ok(waiting.focus&&waiting.full&&waiting.hit,JSON.stringify({before,waiting}));
+ const reply=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="briefing"&&r.status()===503);
+ phase="recover";fallback.resolve({status:503,error:"Synthetic earlier project page unavailable"});await (await reply).finished();
+ await retry.waitFor();
+ const failed=await geo(currentFocus),failedTitle=await title.innerText();
+ console.log("WORK_PASSIVE_FALLBACK_FAILURE",JSON.stringify({width,mode,before,waiting,failed,failedTitle,requests:requests.slice(start),posts}));
+ assert.deepEqual(requests.slice(start),[2,1]);assert.equal(reads.filter(op=>op==="briefing").length,count+2);
+ assert.ok(!await back.isVisible()&&await retry.isVisible()&&failed.focus&&failed.full&&failed.hit);
+ if(mode==="newer focus")assert.equal(failed.y,waiting.y);
+ assert.equal(failedTitle,"Work updates","The actual earlier page failed; do not show the retired later-page heading");
+ await retry.focus();await p.keyboard.press("Enter");
+ await p.locator('#initiatives [data-key="Project-17"]').waitFor();
+ assert.deepEqual(requests.slice(start),[2,1,1]);assert.equal(reads.filter(op=>op==="briefing").length,count+3);
+ assert.equal(await title.innerText(),"Work updates");const after=await geo(title);assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));
+ assert.deepEqual(posts,[]);assert.ok(!await retry.isVisible());
+});
+
+// Synthetic same-rail paging, no conversation opened and no writes.
+// The current DMs and their layout are identical before/after one channel page.
+for(const width of [320,1180])for(const mode of ["unchanged pager","newer focus","parked newer focus"])
+test("Rail late-page exact reader "+width+" "+mode,async t=>{
+ const {p,start,handlers,queries,posts,reads}=await chatDesk(t,width,{wheel:true});
+ const roster=handlers.snapshot().members;
+ for(let i=0;i<25;i++)roster.push({id:"fixture-rail-"+i,name:"Fictional reviewer "+String(i).padStart(2,"0"),role:"Reviewer",sector:"engineering",manager_id:"eng"});
+ const original=handlers.conversations,entered=Promise.withResolvers(),release=Promise.withResolvers(),cursor="c".repeat(34);
+ t.after(()=>release.resolve());
+ let held=0;
+ handlers.conversations=async(...args)=>{
+   const page=original(...args);
+   if(args[1]===cursor){held++;entered.resolve();await release.promise;}
+   return page;
+ };
+ await p.setViewportSize({width,height:380});await start();
+ const scroller=p.locator("#rail-scroll"),pager=p.locator("#rail-more"),row=p.locator('#rail-dms [data-thread="dm:fixture-rail-12"]');
+ const room=p.locator("#rail-channels [data-thread='group:25']");
+ const sample=()=>p.evaluate(async()=>{
+   const pane=document.querySelector("#rail-scroll"),active=document.activeElement,{elementPlacement}=await import("/ui.js");
+   const marker=[...pane.querySelectorAll("#rail-dms [data-thread]")].find(e=>elementPlacement(e)?.full);
+   const rect=active.getBoundingClientRect();
+   return {scroll:pane.scrollTop,active:active.dataset.thread||active.id||active.tagName,focusVisible:active.matches(":focus-visible"),full:elementPlacement(active)?.full,
+     top:rect.top,bottom:rect.bottom,mark:marker?.dataset.thread,markTop:marker?.getBoundingClientRect().top};
+ });
+ await pager.focus();await p.keyboard.press("Enter");await entered.promise;
+ assert.equal(held,1);assert.ok(await pager.evaluate(e=>e===document.activeElement));
+ const originalRow=await row.elementHandle();
+ let wheelTrace;
+ if(mode!=="unchanged pager"){
+   await row.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+   await row.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+   const focused=await sample();assert.equal(focused.active,"dm:fixture-rail-12");assert.ok(focused.focusVisible&&focused.full&&focused.scroll>100,JSON.stringify(focused));
+   if(mode==="parked newer focus"){
+     const geometry=await scroller.evaluate(e=>{const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2,start:e.scrollTop,end:e.scrollHeight-e.clientHeight};});
+     const target=Math.min(geometry.start+240,geometry.end);assert.ok(target>geometry.start+100);
+     await scroller.evaluate(e=>{
+       window.railWheelTrace=[];window.railWheelEnds=[];
+       e.addEventListener("wheel",event=>railWheelTrace.push([event.isTrusted,event.deltaY]),{capture:true,passive:true});
+       e.addEventListener("scrollend",event=>{if(event.target===e)railWheelEnds.push([event.isTrusted,e.scrollTop]);});
+     });
+     await p.mouse.move(geometry.x,geometry.y);await p.mouse.wheel(0,240);
+     await p.waitForFunction(y=>railWheelTrace.some(([trusted,d])=>trusted&&d===240)&&railWheelEnds.some(([trusted,top])=>trusted&&Math.abs(top-y)<=1),target,{polling:20});
+     wheelTrace=await p.evaluate(()=>({wheel:railWheelTrace,ends:railWheelEnds}));
+   }
+ }
+ const before=await sample();
+ if(mode!=="unchanged pager"){
+   assert.equal(before.active,"dm:fixture-rail-12");assert.ok(before.scroll>100&&before.mark,JSON.stringify(before));
+   if(mode==="parked newer focus")assert.ok(!before.full,JSON.stringify(before));
+ }
+ release.resolve();await room.waitFor();await p.waitForFunction(()=>!document.getElementById("rail-channels").hasAttribute("aria-busy"));
+ const after=await sample(),same=await originalRow.evaluate(el=>el.isConnected);
+ console.log("RAIL_LATE_PAGE_READER",JSON.stringify({width,mode,before,after,same,wheelTrace,queries,posts:posts.length}));
+ assert.ok(same);assert.equal(held,1);assert.deepEqual(queries.at(-1),{before:cursor,search:""});
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+ if(mode==="unchanged pager")assert.notEqual(after.active,"BODY");
+ else{
+   assert.equal(after.active,before.active);
+   assert.equal(after.focusVisible,before.focusVisible);
+   assert.ok(Math.abs(after.scroll-before.scroll)<=1&&after.mark===before.mark&&Math.abs(after.markTop-before.markTop)<=1,JSON.stringify({before,after}));
+   assert.equal(after.full,before.full);
+ }
+});
+
+// Removing Retry above a visible DM may change scrollTop. Check the actual
+// person being read when focus returns to Channels.
+for(const width of [320,1180])test("Rail late-page exact reader "+width+" wheel during Retry",async t=>{
+ const {p,start,handlers,queries,posts,reads}=await chatDesk(t,width,{wheel:true});
+ const roster=handlers.snapshot().members;
+ for(let i=0;i<26;i++)roster.push({id:"reader-"+i,name:"Fictional reader "+String(i).padStart(2,"0"),role:"Reviewer",sector:"engineering",manager_id:"eng"});
+ const original=handlers.conversations,cursor="c".repeat(34),started=Promise.withResolvers(),release=Promise.withResolvers();
+ let attempts=0;t.after(()=>release.resolve());
+ handlers.conversations=async(...args)=>{
+  const page=original(...args); // Record the request even when this attempt fails.
+  if(args[1]===cursor){
+   if(++attempts===1)return {status:503,error:"Older rooms unavailable"};
+   started.resolve();await release.promise;
+  }
+  return page;
+ };
+ await p.setViewportSize({width,height:380});await start();
+ const pane=p.locator("#rail-scroll"),retry=p.locator("#rail-retry");
+ await p.locator("#rail-more").press("Enter");await p.locator("#rail-retry:visible:not([aria-disabled])").press("Enter");
+ await started.promise;
+ const {x,y,delta,target}=await pane.evaluate(e=>{
+  const r=e.getBoundingClientRect(),delta=Math.min(620,e.scrollHeight-e.clientHeight-e.scrollTop);
+  window.railGesture=[];window.railSettled=[];
+  e.addEventListener("wheel",ev=>{if(ev.isTrusted)railGesture.push(ev.deltaY);},{passive:true});
+  e.addEventListener("scrollend",ev=>{if(ev.isTrusted&&ev.target===e)railSettled.push(e.scrollTop);});
+  return {x:r.x+r.width/2,y:(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2,delta,target:e.scrollTop+delta};
+ });
+ assert.ok(delta>200);await p.mouse.move(x,y);await p.mouse.wheel(0,delta);
+ await p.waitForFunction(([d,to])=>railGesture.includes(d)&&railSettled.some(y=>Math.abs(y-to)<=1),[delta,target]);
+ assert.ok(await retry.evaluate(e=>document.activeElement===e));
+ const marker=await pane.evaluateHandle(async e=>{
+  const {elementPlacement}=await import("/ui.js");
+  return [...e.querySelectorAll("#rail-dms [data-thread]")].find(b=>elementPlacement(b)?.full);
+ });
+ const position=()=>marker.evaluate(e=>{
+  const r=e.getBoundingClientRect();
+  return {top:r.top,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+ });
+ const before=await position();assert.ok(before.hit);
+ release.resolve();await p.locator('#rail-channels [data-thread="group:25"]').waitFor();await retry.waitFor({state:"hidden"});
+ await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ const after=await position();
+ assert.equal(await p.evaluate(()=>document.activeElement.getAttribute("aria-controls")),"rail-room-list");
+ assert.ok(after.hit&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+ assert.equal(attempts,2);
+ assert.deepEqual(queries.filter(q=>q.before),Array(2).fill({before:cursor,search:""}));
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+// Ordinary untouched paging still returns the reader to the top, even if
+// the current Older control was reached at a genuinely scrolled offset.
+for(const width of [320,1180])test("Rail late-page exact reader "+width+" unchanged scrolled pager",async t=>{
+ const {p,start,handlers,queries,posts,reads}=await chatDesk(t,width,{wheel:true});
+ const original=handlers.conversations,cursor="c".repeat(34),entered=Promise.withResolvers(),release=Promise.withResolvers();
+ t.after(()=>release.resolve());
+ handlers.conversations=async(...args)=>{
+   const page=original(...args);
+   page.channels=Array.from({length:12},(_,i)=>({id:(args[1]===cursor?25:7)+i,title:"Fictional room "+String(i).padStart(2,"0"),updated_at:now-i}));
+   if(args[1]===cursor){entered.resolve();await release.promise;}
+   return page;
+ };
+ await p.setViewportSize({width,height:380});await start();
+ await p.locator("#rail-expand").press("Enter");
+ const pager=p.locator("#rail-more"),pane=p.locator("#rail-scroll");
+ await pager.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ assert.ok(await pager.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const before=await pane.evaluate(e=>e.scrollTop);assert.ok(before>100,before);
+ await pager.press("Enter");await entered.promise;release.resolve();
+ await p.locator("#rail-channels [data-thread='group:25']").waitFor();
+ await p.waitForFunction(()=>!document.getElementById("rail-channels").hasAttribute("aria-busy"));
+ const after=await pane.evaluate(e=>({y:e.scrollTop,focus:document.activeElement.getAttribute("aria-controls"),keyboard:document.activeElement.matches(":focus-visible")}));
+ console.log("RAIL_UNTOUCHED_SCROLLED_PAGER",JSON.stringify({width,before,after,queries,posts:posts.length}));
+ assert.deepEqual(after,{y:0,focus:"rail-room-list",keyboard:true});assert.deepEqual(queries.at(-1),{before:cursor,search:""});
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+// Explicit neutral portrait Cancel/Escape after native modal resize, no save.
+for(const scope of ["settings","profile"])for(const [width,height,scale,method] of [[320,180,1,"Escape"],[568,180,2,"Cancel"],[1180,760,1,"Escape"]])
+test(`Portrait explicit dismiss launcher aperture ${scope} ${width} ${height} ${scale} ${method}`,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width:1180});const snapshot=handlers.snapshot();
+ handlers.snapshot=()=>({...snapshot,owner_portrait:"p01",members:snapshot.members.map(m=>({...m,portrait:"p02"}))});
+ let opener;
+ if(scope==="settings"){
+  await open("/#settings");await p.locator("#portraits > summary").press("Enter");opener=p.locator("#portraits button");
+ }else{
+  await open();await p.locator("#branches button").first().press("Enter");await p.waitForSelector("#messages article");
+  await p.fill("#draft","Keep this fictional unrelated draft.");await p.locator("#profile-toggle").press("Enter");opener=p.locator("#person-more .portrait-profile button");
+ }
+ await opener.waitFor();await opener.scrollIntoViewIfNeeded();await opener.focus();
+ const sample=()=>opener.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=g?.rect;
+  return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:!!g?.full,visible:!!g?.visible,hit:!!r&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r?.toJSON(),clip:g?.clip,scroll:scrollY,profileScroll:document.querySelector("#person-more")?.scrollTop,active:document.activeElement.id||document.activeElement.tagName};});
+ const before=await sample();assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ await opener.press("Enter");const dialog=p.locator(".portrait-picker[open]");await dialog.waitFor();
+ const original=await dialog.locator("input:checked").getAttribute("value");await p.keyboard.press("ArrowRight");assert.notEqual(await dialog.locator("input:checked").getAttribute("value"),original);
+ if(scale!==1){const font=await opener.evaluate(e=>parseFloat(getComputedStyle(e).fontSize));await p.evaluate(font=>{const s=[...document.styleSheets].find(s=>s.href?.endsWith("/style.css"));s.insertRule(`#portraits button,#portraits select,#person-more .portrait-profile button{font-size:${font*2}px!important}`,s.cssRules.length);},font);assert.equal(await opener.evaluate(e=>parseFloat(getComputedStyle(e).fontSize)),font*2);}
+ await p.setViewportSize({width,height});await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));const underlying=await sample();
+ if(method==="Escape")await p.keyboard.press("Escape");else {const close=dialog.getByRole("button",{name:"Cancel",exact:true});await close.scrollIntoViewIfNeeded();await close.press("Enter");}
+ await dialog.waitFor({state:"detached"});const immediate=await sample();await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));const settled=await sample();
+ console.log("PORTRAIT_RESIZE_DISMISS",JSON.stringify({scope,width,height,scale,method,before,underlying,immediate,settled}));
+ for(const at of [immediate,settled])assert.ok(at.focus&&at.keyboard&&at.full&&at.hit,JSON.stringify(at));
+ if(width===1180){assert.deepEqual(immediate.rect,before.rect);assert.equal(immediate.scroll,before.scroll);assert.equal(immediate.profileScroll,before.profileScroll);}
+ else assert.ok(!underlying.full,JSON.stringify(underlying));
+ if(scope==="profile")assert.equal(await p.inputValue("#draft"),"Keep this fictional unrelated draft.");assert.deepEqual(posts,[]);
+});
+
+// Two authorized quotes can have the same real author/body, including an
+// authored decoy ID suffix. Only the actual reply ID identifies the target.
+for(const width of [320,1180])for(const mode of ["direct","historical pair"])
+test("Owner transcript quote exact accessible destination "+width+" "+mode,async t=>{
+  const f=await chatDesk(t,width),{p,open,start,aster,handlers,posts}=f;
+  const source=mode==="direct"?"coordinator":"dev-1",body="Fictional report · Message #999";
+  const row=(id,member_id,text)=>({id,member_id,body:text,created_at:now-90+id});
+  const sources=[row(41,source,body),row(42,source,body)];
+  const replies=[43,44,45].map((id,i)=>({...row(id,"eng","Fictional reply "+id),
+    reply:{id:sources[i===1?1:0].id,member_id:source,body}}));
+  const items=[...sources,...replies],reads=[];
+  if(mode==="direct"){
+    handlers.messages=(member,before)=>{reads.push([member,before]);return {member,items};};
+    await start();await p.click(aster);
+  }else{
+    handlers.briefing=()=>({items:[],threads:[{thread:"pair:dev-1:eng",preview:"Historical fictional review",created_at:now}],retired:[]});
+    handlers.conversation=(thread,before)=>{reads.push([thread,before]);return {thread,group:{},items};};
+    await open("/#activity");await enterHistory(p);await p.locator('#conversations button[data-thread="pair:dev-1:eng"]').click();
+  }
+  const quotes=p.locator("#messages button.quote");await quotes.last().waitFor();assert.equal(await quotes.count(),3);
+  const observed=await quotes.evaluateAll(rows=>rows.map(b=>({title:b.title,aria:b.getAttribute("aria-label"),
+    author:b.querySelector(".quoted strong").textContent,body:b.querySelector(".quoted > span").textContent,
+    visible:b.innerText})));
+  const expected=observed.map((q,i)=>"View quoted message · Message #"+(i===1?42:41)+" · "+q.author+" · "+body);
+  assert.deepEqual(observed.map(q=>q.body),[body,body,body]);
+  assert.ok(observed.every(q=>q.visible===observed[0].visible&&q.author===observed[0].author));
+  const names=[];
+  for(let i=0;i<3;i++)names.push(await p.locator('#messages [data-message="'+replies[i].id+'"]').getByRole("button",{name:expected[i],exact:true}).count());
+  // Verify the existing exact target action independently of the name oracle.
+  for(const [i,id] of [[0,41],[1,42],[2,41]]){
+    await quotes.nth(i).scrollIntoViewIfNeeded();
+    await quotes.nth(i).focus();assert.ok(await quotes.nth(i).evaluate(b=>b===document.activeElement));
+    await p.keyboard.press("Enter");await p.waitForSelector('#messages [data-message="'+id+'"].target-message:focus');
+  }
+  console.log("OWNER_QUOTE_IDENTITY",JSON.stringify({width,mode,observed,expected,names,reads}));
+  assert.deepEqual(names,[1,1,1]);
+  assert.deepEqual(observed.map(q=>q.title),[41,42,41].map(id=>"View quoted message · Message #"+id));
+  assert.deepEqual(posts,[]);
+});
+
+// The explicit Chats reopening chooses a native field visit, not passive
+// reader motion. Enlarged search can fit the actual viewport while the
+// preceding header hides part of it; the outer rail can reveal it without
+// changing the inner channel-list scroll position.
+for(const [width,height,scale,dir,mode] of [[568,118,3,"ltr","keyboard"],[568,118,3,"rtl","keyboard"],[860,120,3,"ltr","keyboard"],[860,120,3,"rtl","keyboard"],[320,180,3,"ltr","keyboard"],[568,240,2,"rtl","keyboard"],[860,120,1,"ltr","keyboard"],[320,180,1,"rtl","touch"],[320,180,3,"ltr","touch"]])
+test(`Chats explicit reopen search aperture ${width} ${height} ${scale} ${dir} ${mode}`,async t=>{
+ const {p,start,reads,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});
+ await start();await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ if(scale!==1)await p.evaluate(scale=>{
+   const rail=document.querySelector("#chat-rail"),els=[rail,...rail.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
+   els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },scale);
+ await p.keyboard.press("Escape");await p.waitForSelector("#detail:not([open])",{state:"attached"});
+ const launcher=p.locator("#show-chats"),search=p.locator("#rail-search"),close=p.locator("#rail-close"),rail=p.locator("#chat-rail");
+ await resizeViewport(p,width,height);
+ const target=mode==="touch"?close:search;
+ const sample=el=>el.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),a=elementPlacement(e),r=a?.rect||e.getBoundingClientRect(),outer=document.getElementById("chat-rail"),inner=document.getElementById("rail-scroll");
+   return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:a?.full,visible:a?.visible,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r.toJSON(),clip:a?.clip,outer:outer.scrollTop,outerMax:outer.scrollHeight-outer.clientHeight,inner:inner.scrollTop,font:parseFloat(getComputedStyle(e).fontSize)};
+ });
+ if(mode==="touch"){assert.ok(await p.evaluate(()=>matchMedia("(pointer:coarse)").matches));await launcher.tap();}
+ else await launcher.press("Enter");
+ await rail.waitFor();await p.waitForFunction(id=>document.activeElement.id===id,mode==="touch"?"rail-close":"rail-search");
+ const immediate=await sample(target);
+ await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ const settled=await sample(target);let typed=null;
+ if(mode==="keyboard"){
+   // A real edit is read-only search; never activate a result.
+   await p.keyboard.type("Café");
+   await p.locator('#rail-channels [data-thread="group:25"]').waitFor();
+   assert.equal(await search.inputValue(),"Café");
+   typed=await sample(search);
+ }
+ console.log("RAIL_REOPEN_SEARCH_APERTURE",JSON.stringify({width,height,scale,dir,mode,immediate,settled,typed}));
+ assert.ok(immediate.focus&&settled.focus&&immediate.rect.height>0&&immediate.outerMax>=0);
+ if(mode==="keyboard")assert.ok(immediate.keyboard&&settled.keyboard);
+ // Do not require an intrinsically oversized input to fit simultaneously.
+ // The tested practical short cases should have enough viewport aperture.
+ const fits=at=>at.rect.height<=at.clip.bottom-at.clip.top+.5;
+ assert.ok(fits(immediate)&&fits(settled),"The actual control must physically fit within the measured available rail aperture");
+ assert.ok(immediate.full&&immediate.hit&&settled.full&&settled.hit,JSON.stringify({immediate,settled}));
+ if(typed)assert.ok(typed.focus&&typed.full&&typed.hit,JSON.stringify(typed));
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+// Actual native CDP composition, not a system IME simulation. A valid
+// intermediate query is still local editing, even across a rail poll.
+for(const width of [320,1180])test(`Chats rail · committed native IME only ${width}`,async t=>{
+ if(browser.browserType().name()!=="chromium"){t.skip("Chromium CDP native IME required");return;}
+ const {p,start,queries,reads,posts,handlers}=await chatDesk(t,width),field=p.locator("#rail-search");
+ const old=handlers.conversations,entered=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve());
+ handlers.conversations=async(...args)=>{
+  const result=old(...args),term=args[3].get("search")||"";
+  if(term==="held before composition"){entered.resolve();await held.promise;return {...result,channels:[{id:99,title:"Stale fictional result",updated_at:now}]};}
+  return term==="日本"?{...result,channels:[{id:25,title:"日本",updated_at:now}]}:result;
+ };
+ await start();await pauseAfterSetup(p);await field.focus();
+ if(width===1180){await field.fill("held before composition");await p.clock.fastForward(160);await entered.promise;await field.selectText();}
+ const prior=queries.length,partial="にほ",final="日本";
+ await field.evaluate(e=>{window.railIMETrace=[];for(const type of ["compositionstart","compositionend","input","keydown"])e.addEventListener(type,event=>railIMETrace.push({type,trusted:event.isTrusted,composing:event.isComposing,key:event.key,value:e.value}));});
+ const cdp=await p.context().newCDPSession(p);t.after(()=>cdp.detach().catch(()=>{}));
+ await cdp.send("Input.imeSetComposition",{text:partial,selectionStart:partial.length,selectionEnd:partial.length});assert.equal(await field.inputValue(),partial);held.resolve();
+ await p.clock.fastForward(16000);await p.waitForTimeout(100);
+ const trace=await p.evaluate(()=>railIMETrace),paused=queries.slice(prior),channels=p.locator("#rail-channels");
+ console.log("RAIL_COMMITTED_IME",JSON.stringify({width,paused,trace,status:await channels.textContent()}));
+ assert.ok(trace.some(e=>e.type==="input"&&e.trusted&&e.composing));assert.deepEqual(paused,[]);assert.equal(await channels.locator("[data-thread]").count(),0);assert.equal(await channels.textContent(),"Finish typing to search channels.");assert.equal(await channels.getAttribute("aria-busy"),null);
+ assert.ok(await field.evaluate(e=>e===document.activeElement&&e.validity.valid));assert.equal(await field.inputValue(),partial);
+ await p.keyboard.press("ArrowDown");assert.ok(await field.evaluate(e=>e===document.activeElement));
+ await cdp.send("Input.insertText",{text:final});assert.equal(await field.inputValue(),final);await p.clock.fastForward(160);
+ const current=channels.locator('[data-thread="group:25"]');await current.waitFor();await p.waitForFunction(()=>!document.querySelector("#rail-channels").hasAttribute("aria-busy"));
+ assert.deepEqual(queries.slice(prior),[{before:null,search:final}]);assert.equal(await current.locator(".rail-name").textContent(),final);assert.ok(await field.evaluate(e=>e===document.activeElement));assert.deepEqual(await field.evaluate(e=>[e.selectionStart,e.selectionEnd]),[final.length,final.length]);
+ await p.clock.fastForward(160);assert.equal(queries.length,prior+1);await field.press("ArrowDown");assert.ok(await current.evaluate(e=>e===document.activeElement));assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+// Supplementary browser event-order controls. These events are explicitly
+// synthetic; the previous native CDP test supplies the actual IME evidence.
+for(const width of [320,1180])for(const order of ["end first","input first"])
+test(`Chats rail · committed IME event order ${width} ${order}`,async t=>{
+ const {p,start,queries,reads,posts,handlers}=await chatDesk(t,width),field=p.locator("#rail-search");
+ const old=handlers.conversations;handlers.conversations=(...args)=>{const result=old(...args);return args[3].get("search")==="日本"?{...result,channels:[{id:25,title:"日本",updated_at:now}]}:result;};
+ await start();await pauseAfterSetup(p);await field.focus();const prior=queries.length;
+ await field.evaluate(e=>{
+   e.dispatchEvent(new CompositionEvent("compositionstart",{bubbles:true,data:""}));
+   e.value="にほ";e.dispatchEvent(new InputEvent("input",{bubbles:true,data:"にほ",inputType:"insertCompositionText",isComposing:true}));
+ });
+ await p.clock.fastForward(16000);
+ const channels=p.locator("#rail-channels");assert.deepEqual(queries.slice(prior),[]);assert.equal(await channels.textContent(),"Finish typing to search channels.");assert.equal(await field.inputValue(),"にほ");assert.ok(await field.evaluate(e=>e===document.activeElement));
+ await field.evaluate((e,order)=>{
+   e.value="日本";e.setSelectionRange(e.value.length,e.value.length);
+   const end=()=>e.dispatchEvent(new CompositionEvent("compositionend",{bubbles:true,data:"日本"}));
+   const input=()=>e.dispatchEvent(new InputEvent("input",{bubbles:true,data:"日本",inputType:"insertText",isComposing:false}));
+   if(order==="end first"){end();input();}else{input();end();}
+ },order);
+ await p.clock.fastForward(160);const result=channels.locator('[data-thread="group:25"]');await result.waitFor();await p.waitForFunction(()=>!document.querySelector("#rail-channels").hasAttribute("aria-busy"));
+ assert.deepEqual(queries.slice(prior),[{before:null,search:"日本"}]);assert.equal(await result.locator(".rail-name").textContent(),"日本");assert.ok(await field.evaluate(e=>e===document.activeElement));assert.equal(await field.inputValue(),"日本");
+ await p.clock.fastForward(160);assert.equal(queries.length,prior+1);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+// A held correction or its held predecessor removes the link under current
+// source ACL. Only its actual focused control owns the neutral return.
+for(const width of [320,1180])for(const direction of ["forward","backward"])for(const mode of ["retire","parked","newer focus","unchanged"])test("Correction navigation focus ownership · "+direction+" "+mode+" at "+width,async t=>{
+ const {p,handlers,open,posts}=await portal(t,{width,wheel:mode==="parked"});
+ let held=false,extra=false;
+ const rows=()=>[
+   {id:8,member_id:"eng",body:held&&direction==="backward"?"This message is awaiting source review.":"First fictional evidence",created_at:now-100,
+    ...(held?(direction==="backward"?{held:true}:{superseded:true}):{superseded_by:9})},
+   {id:9,member_id:"eng",body:held&&direction==="forward"?"This message is awaiting source review.":"Corrected fictional evidence",created_at:now-99,
+    ...(held?(direction==="forward"?{held:true}:{}):{supersedes:8})},
+   ...Array.from({length:30},(_,i)=>({id:10+i,member_id:"eng",body:"Unrelated earlier post "+i+" "+"Read this fictional evidence. ".repeat(4),created_at:now-90+i})),
+   ...(extra?[{id:40,member_id:"eng",body:"An unrelated new post",created_at:now}]:[])];
+ handlers.messages=member=>({member,items:rows()});
+ await p.setViewportSize({width,height:420});await open();await p.click("#branches button");
+ const scope=p.locator("#messages"),row=p.locator('#messages [data-message="'+(direction==="forward"?8:9)+'"]'),correction=row.locator('.correction-reference'),draft=p.locator('#draft');
+ await correction.waitFor();await draft.fill("Retain the local draft");await correction.scrollIntoViewIfNeeded();await correction.focus();
+ await p.keyboard.press("Tab");await p.keyboard.press("Shift+Tab");
+ assert.ok(await correction.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+ const prior=await correction.elementHandle();
+ let parked;
+ const marker=()=>scope.evaluate(log=>{
+   const top=log.getBoundingClientRect().top,bottom=log.getBoundingClientRect().bottom;
+   const first=[...log.querySelectorAll("article[data-message]")].find(e=>{const b=e.getBoundingClientRect();return b.top>=top&&b.top<bottom;});
+   return first?{id:first.dataset.message,offset:first.getBoundingClientRect().top-top,scroll:log.scrollTop}:null;
+ });
+ if(mode==="parked"){
+   const start=await scope.evaluate(el=>el.scrollTop),b=await scope.boundingBox();
+   // WebKit can cross the distance threshold with several pixels of wheel
+   // travel left. Snapshot the parked message after native scrolling stops.
+   await scope.evaluate(el=>{
+     let wheel=false;
+     window.correctionSettled=null;
+     el.addEventListener("wheel",e=>{if(e.isTrusted&&e.deltaY>0)wheel=true;},{passive:true});
+     el.addEventListener("scrollend",e=>{
+       if(e.target===el&&e.isTrusted&&wheel)window.correctionSettled=el.scrollTop;
+     });
+   });
+   await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,780);
+   await p.waitForFunction(start=>window.correctionSettled>=start+760&&document.getElementById("messages").scrollTop===window.correctionSettled,start);
+   await p.clock.runFor(100);
+   assert.ok(await correction.evaluate(async el=>el===document.activeElement&&!(await import("/ui.js")).elementPlacement(el).visible));
+   parked=await marker();assert.ok(parked&&Number(parked.id)>10&&parked.scroll>500,JSON.stringify(parked));
+ }else if(mode==="newer focus")await draft.focus();
+ held=mode!=="unchanged";extra=true;await p.clock.fastForward(5200);
+ await p.getByText("An unrelated new post",{exact:true}).waitFor();
+ if(held){
+   assert.equal(await correction.count(),0);assert.ok(!await prior.evaluate(el=>el.isConnected));
+   if(direction==="forward")assert.match(await row.innerText(),/Amended/);
+   else assert.doesNotMatch(await row.innerText(),/Correction/);
+ }else assert.ok(await prior.evaluate(el=>el.isConnected));
+ const result=await p.evaluate(()=>({id:document.activeElement.id,tag:document.activeElement.tagName,button:document.activeElement.className}));
+ const after=parked?await marker():null;
+ console.log("CORRECTION_FOCUS",JSON.stringify({width,direction,mode,result,parked,after}));
+ assert.equal(await draft.inputValue(),"Retain the local draft");assert.deepEqual(posts,[]);
+ if(parked){assert.equal(after.id,parked.id);assert.ok(Math.abs(after.offset-parked.offset)<=2,JSON.stringify({parked,after}));}
+ assert.equal(result.id,mode==="newer focus"?"draft":mode==="unchanged"?"":"messages");
+ if(mode==="unchanged")assert.ok(await prior.evaluate(el=>el===document.activeElement));
 });

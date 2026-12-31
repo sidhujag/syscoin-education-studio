@@ -411,3 +411,151 @@ class PrivateStatusCredentials(TestCase):
         self.assertFalse(client_json.contains_key(final,[ESCAPED]))
         self.assertIn(healthy,final)
         self.assertIn(safe,final)
+
+    def _review_grant(self, actor, *, context="private"):
+        grant=SimpleNamespace(_agent=actor,context=context,current=lambda db=None:True,
+            _cfg=SimpleNamespace(voice=True,live_route=ROUTE),_anam=None,api_key=OTHER,
+            observer_current=lambda:True,local_recall_allowed=lambda:True,_record={},
+            source_snapshot=lambda batch,checks:({},set()))
+        for name in ("context_access","private_keys","local_recall","recall_current","live_context","turn_reminders"):
+            setattr(grant,name,partial(getattr(agent_live.Grant,name),grant))
+        return grant
+
+    def _regrant(self,actor):
+        agent_cloud.grant_pool(actor,"independent-review-pool",route="anthropic:claude-sonnet-5-5",
+            private=True,provider_managed=True,input_rate=1,output_rate=2,efforts=["low"])
+
+    def test_fresh_renderer_excludes_exact_previously_admitted_tool_output_after_new_pin(self):
+        from collections import deque
+        from studio import agent_anam, agent_store
+        actor=self.actor(ESCAPED,other_grant=True)
+        with actor.store(write=True) as db:
+            agent_inference.revoke(db,actor.actor,"anthropic:claude-sonnet-5-5")
+        actor.memory(enabled=True)
+        grant=self._review_grant(actor)
+        safe=actor.remember("Healthy separate recalled source.")
+        old=actor.remember("Earlier ordinary source "+ESCAPED)
+        captured=[]
+        class Stream:
+            async def __aenter__(self): return self
+            async def __aexit__(self,*args): pass
+            def __aiter__(self): return self
+            async def __anext__(self):
+                return SimpleNamespace(type="response.completed",response=SimpleNamespace(id="fixture",usage=None))
+        async def create(**kwargs):
+            captured.append(kwargs)
+            return Stream()
+        live=object.__new__(agent_anam.Conversation)
+        live.client=SimpleNamespace(responses=SimpleNamespace(create=create))
+        live.config=dict(input=[],instructions="Identity",delegation=dict(responses=dict(model="synthetic",instructions="Guide")))
+        live.history=deque(maxlen=96)
+        live.turn=0; live.closing=False; live.speaker=None; live.image=None
+        live.directed=False; live.runtime="fixture"; live.private_tools={"old","safe"}
+        live.stream=live.heard=live.onset=live.continue_turn=live.reply=None
+        live.calls={}; live._enqueue=AsyncMock(); live._history_cut=False; live._request=None
+        live.question="Check separate observations."
+        relay=agent_live_sdk._Relay(grant,live,None,set(),"fixture")
+        live.private_input_context=relay.current_renderer_context
+        for name,key in (("old",old),("safe",safe)):
+            raw=grant.local_recall(json.dumps(dict(query="",cursor="",open=[key])))
+            value=raw["result"]
+            self.assertEqual(value,grant.recall_current(value,raw["pins"],{}))
+            relay.remember_recall(name,value,raw)
+            live.history.append([dict(type="function_call_output",call_id=name,output=agent_store.encode(value))])
+        self.assertNotIn(ESCAPED,str(relay.recall_results))
+        asyncio.run(live._reply(0))
+        self.assertTrue(client_json.contains_key(captured[-1]["input"],[ESCAPED]))
+        self.assertIn("Healthy separate recalled source.",str(captured[-1]["input"]))
+        self._regrant(actor)
+        asyncio.run(live._reply(0))
+        self.assertEqual(len(captured),2)
+        self.assertFalse(client_json.contains_key(captured[-1]["input"],[ESCAPED]))
+        self.assertIn("Healthy separate recalled source.",str(captured[-1]["input"]))
+        self.assertIn("Original private tool result is no longer available.",str(captured[-1]["input"]))
+
+    def test_prepack_filters_known_protected_recent_rows_without_hiding_older_healthy_source(self):
+        from studio import agent_call_memory
+        actor=self.actor(ESCAPED,other_grant=True)
+        with actor.store(write=True) as db:
+            agent_inference.revoke(db,actor.actor,"anthropic:claude-sonnet-5-5")
+        actor.memory(enabled=True)
+        healthy="Healthy separate older work result."
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from studio import agent_arrival as wire,agent_messages,agent_store
+        signer=Ed25519PrivateKey.generate()
+        with actor.store(write=True) as db:
+            device=wire.seed(db)
+            db.execute("UPDATE arrival_link SET workspace=?,reference=?,serial=10,id=1,state='placed',member='worker'",
+                       (wire._public(signer),"a"*32))
+        items=[dict(id=i,kind="group",thread="group:4",name="Coordinator",sender="coordinator",
+                    title="Current discussion",text=body,at=self.now+i)
+               for i,body in enumerate([healthy,*[f"Earlier ordinary result {i} "+ESCAPED for i in range(8)]],1)]
+        def transport(request):
+            wire._verify(device,b"request",request)
+            self.assertEqual(request["action"],"events")
+            after=request["data"]["after"]
+            selected=[item for item in items if item["id"]>after]
+            cursor=agent_messages.issue_event_cursor(signer,"a"*32,"worker",after,selected[-1]["id"] if selected else after,selected)
+            return wire._signed(signer,b"reply",dict(request=agent_store.digest(request),id=1,
+                state="placed",member="worker",result=dict(events=selected,cursor=cursor,more=False)))
+        self.enterContext(patch.object(wire,"https",return_value=transport))
+        self.assertEqual(agent_messages.catch_up(actor,transport),"caught_up")
+        grant=self._review_grant(actor)
+        grant._cfg.origin=""
+        grant.source_snapshot=lambda batch,checks:(batch,set())
+        before=agent_call_memory.ContextPins()
+        text=agent_call_memory.live_context(grant,seen=before)
+        self.assertTrue(client_json.contains_key(text,[ESCAPED]))
+        self.assertNotIn(healthy,text)
+        self._regrant(actor)
+        seen=agent_call_memory.ContextPins()
+        current=agent_call_memory.live_context(grant,seen=seen)
+        self.assertIn(healthy,current)
+        self.assertNotIn(ESCAPED,current)
+        self.assertTrue(all(not client_json.contains_key(row,[ESCAPED]) for row in seen.bodies))
+
+    def test_deferred_native_tail_cannot_complete_newly_protected_split_source(self):
+        from studio import agent_call_memory
+        actor=self.actor(ESCAPED,other_grant=True)
+        with actor.store(write=True) as db:
+            agent_inference.revoke(db,actor.actor,"anthropic:claude-sonnet-5-5")
+        actor.memory(enabled=True)
+        body="Earlier ordinary result "+ESCAPED+" and valid trailing material."
+        with patch.object(agent_models,"complete",return_value=(agent_models.NativeTurn(body),(30,8))):
+            self.assertEqual(actor.run(goal=actor.goal("Independent source"),route=ROUTE)["state"],"completed")
+        grant=self._review_grant(actor,context="meet")
+        seen=agent_call_memory.ContextPins()
+        text=agent_call_memory.live_context(grant,seen=seen)
+        self.assertTrue(client_json.contains_key(text,[ESCAPED]))
+        # The original bounded record is genuine; vary only neutral header
+        # padding so the actual native 400-byte divider crosses the marker.
+        original="".join(p for p,_,_ in seen.native_parts(text))
+        marker=json.dumps(ESCAPED)[1:-1]
+        index=original.index(marker)
+        seen.header+=" "*((client_live.HINT_BYTES-10-index%client_live.HINT_BYTES)%client_live.HINT_BYTES)
+        parts=tuple(seen.native_parts(text))
+        raw="".join(p for p,_,_ in parts)
+        index=raw.index(marker)
+        cut=index//client_live.HINT_BYTES+1
+        self.assertTrue(0<cut<len(parts))
+        self.assertFalse(client_json.contains_key("".join(p for p,_,_ in parts[:cut]),[ESCAPED]))
+        self.assertFalse(client_json.contains_key("".join(p for p,_,_ in parts[cut:]),[ESCAPED]))
+        self.assertTrue(client_json.contains_key(raw,[ESCAPED]))
+        frames=[]
+        async def send(packet):
+            frames.append(packet["content"])
+            return True
+        obstacle=[True]
+        grant.context_fresh=lambda pins:None if obstacle[0] and len(frames)==cut else True
+        relay=agent_live_sdk._Relay(grant,SimpleNamespace(send=send),None,set(),"fixture")
+        window=dict(seen)
+        async def run():
+            await relay._append_context(parts,window,agent_context.families(window))
+            self.assertEqual(len(frames),cut)
+            self.assertIsNotNone(relay._context_tail)
+            self._regrant(actor)
+            obstacle[0]=False
+            await relay.refresh_context()
+            self.assertFalse(client_json.contains_key("".join(frames),[ESCAPED]))
+            self.assertEqual(len(frames),cut)
+        asyncio.run(run())

@@ -1069,7 +1069,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                 raise store.Conflict("Check current conversation and shared work access.")
             event = store.integer(data["event"], 1, 2**63-1, "a message")
             msg = _question(db, now, who, applicant, ctl, event, data, media=media,
-                            source_only="recall" in data)
+                            source_only=True)
             if "preview_check" in data:
                 # A separate owner DM can hide the group page. Confirm only
                 # this exact pending source, without returning another file.

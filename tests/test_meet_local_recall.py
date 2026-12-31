@@ -232,7 +232,9 @@ class Recall(TestCase):
                     # Follow the same fresh request boundary that the actual
                     # renderer uses before it calls Responses. The result
                     # body remains in its private history, not in relay pins.
-                    self_check=await asyncio.to_thread(check_context,"",self.private_tools)
+                    outputs={row["call_id"]:row["output"] for group in self.history for row in group
+                             if row.get("type")=="function_call_output" and row["call_id"] in self.private_tools}
+                    self_check=await asyncio.to_thread(check_context,"",self.private_tools,outputs=outputs)
                     self_outer.assertEqual(self_check[:2],(self_outer.own_private_activity(),{"private-note"}))
                     self_outer.assertEqual(self_check[2](),(self_outer.own_private_activity(),{"private-note"}))
                     self_outer.assertEqual(self.private_tools,{"private-note"})
@@ -244,17 +246,17 @@ class Recall(TestCase):
                     with self_outer.agent.store(write=True) as db:
                         db.execute("UPDATE memories SET text=? WHERE id=?",
                                    ("Changed Cedar record.",self_outer.key))
-                    self_outer.assertEqual((await asyncio.to_thread(check_context,"",self.private_tools))[2](),(self_outer.own_private_activity(),set()))
+                    self_outer.assertEqual((await asyncio.to_thread(check_context,"",self.private_tools,outputs=outputs))[2](),(self_outer.own_private_activity(),set()))
                     self_outer.assertEqual(proofs,[expected]*3)
                     with self_outer.agent.store(write=True) as db:
                         db.execute("UPDATE memories SET text=? WHERE id=?",(NOTE,self_outer.key))
-                    self_outer.assertEqual((await asyncio.to_thread(check_context,"",self.private_tools))[2](),
+                    self_outer.assertEqual((await asyncio.to_thread(check_context,"",self.private_tools,outputs=outputs))[2](),
                                            (self_outer.own_private_activity(),{"private-note"}))
                     # Even an unchanged personal note cannot be reused after
                     # the meeting's signed visit is withdrawn.
                     self_outer.cut=True
                     with self_outer.assertRaisesRegex(ValueError,"current call authority"):
-                        await asyncio.to_thread(check_context,"",self.private_tools)
+                        await asyncio.to_thread(check_context,"",self.private_tools,outputs=outputs)
                     yield NS(type="session.closed",reason="remote_hangup",session=NS(id="fixture"),
                              usage=NS(seconds=3))
 

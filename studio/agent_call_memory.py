@@ -518,6 +518,9 @@ def live_context(grant,query="",seen=None):
                 # the original direct input is still in the conversation.
                 withdrawn.extend(key for key in seen.presented if seen.get(key)=="withdrawn")
             rows.update({key:item for key,item in prior_current.items() if key not in rows and seen[key]!="withdrawn"})
+            from . import agent_live,agent_live_sdk
+            from .client_json import contains_key
+            keys=agent_live._private_keys(db,agent,grant._cfg,agent_live_sdk._keys(grant))
         # Use the same signed snapshot as explicit recall and dispatch. Its
         # exact event IDs stay valid across unrelated traffic and pagination.
         # No transport reservation, send or receipt affects this selection.
@@ -540,7 +543,11 @@ def live_context(grant,query="",seen=None):
             if (already and (not isinstance(seen,dict) or seen[item["id"]] in (None,item["body_stamp"]))
                     and not (renderer and item["id"] in seen.presented and item["id"] in candidates)):
                 continue
-            eligible.append((item,agent_context.payload(item)))
+            payload=agent_context.payload(item)
+            if contains_key(payload,keys):
+                omitted=True
+                continue
+            eligible.append((item,payload))
         selected,reduced=agent_context.pack(eligible,limit=8)
         started=resuming and any(seen.get(k)==stamp for k,stamp in seen.resuming.items())
         # Shortened rows carry their own hint at admission. Only a missing

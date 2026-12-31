@@ -23,6 +23,7 @@ def _protected(db, ids):
         ("org_delivery", ("event_id",)),
         ("org_chat_routes", ("event", "question", "answer", "report")),
         ("org_chat_update_work", ("message",)),
+        ("org_task_threads", ("event",)),
         ("org_mail_support", ("event_id",)),
     ):
         if not db.table_exists(table):

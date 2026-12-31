@@ -1300,11 +1300,13 @@ class _Relay:
             self.recall_results.pop(next(iter(self.recall_results)))
 
     def current_tool_results(self,ids):
-        return self.current_renderer_context("",ids)[1]
+        # Source-only inspection; renderer dispatch additionally checks the
+        # exact bounded result already retained by the renderer, not a copy.
+        return self._probe(self._renderer_context,"",ids)[1]
 
-    def current_renderer_context(self,query,ids,*,presented=()):
+    def current_renderer_context(self,query,ids,*,presented=(),outputs=None):
         """One exact fresh input boundary for ambient and private tool data."""
-        return self._probe(self._renderer_context,query,ids,presented)
+        return self._probe(self._renderer_context,query,ids,presented,outputs or {})
 
     def _pending_chat(self,db,events):
         """Reopen exact visit inputs in the current agent placement."""
@@ -1397,7 +1399,8 @@ class _Relay:
                     self.context_seen.pop(ident,None)
                 return
 
-    def _renderer_context(self,query,ids,presented=()):
+    def _renderer_context(self,query,ids,presented=(),outputs=None):
+        import json
         from dataclasses import replace
         from . import agent_memory
         from .agent_studio_turn import read_current
@@ -1493,11 +1496,23 @@ class _Relay:
                     now=self._pending_chat(db,events)
                     allowed.update(event for event,(key,stamp) in direct.items() & now.items()
                                    if key in self._chat_inputs and (stamp is None or visible.get(key)==stamp))
-                for (page,pins,_),calls in groups.values():
-                    current=self.grant.recall_current(page,pins,{},db=db)
-                    _require(current is not None)
-                    if current==page:
-                        allowed.update(calls)
+                for (page,pins,digest),calls in groups.values():
+                    selected=calls
+                    if outputs is not None:
+                        selected=set()
+                        for call in calls:
+                            try:
+                                value=json.loads(outputs[call])
+                                if agent_store.digest(value)==digest:
+                                    selected.add(call)
+                                    page=value
+                            except (KeyError,TypeError,ValueError,RecursionError):
+                                continue
+                    if selected:
+                        current=self.grant.recall_current(page,pins,{},db=db)
+                        _require(current is not None)
+                        if current==page:
+                            allowed.update(selected)
                 if self.native and native:
                     allowed.update(self.native.checked_results(records,valid,db=db))
                 if initial:
@@ -1959,7 +1974,7 @@ class _Relay:
         self._context_read=None
         families=agent_context.families(seen)
         if tail and not seen.incomplete:
-            parts,window,original=tail
+            parts,window,original,private=tail
             pending={key for _,updates,_ in parts for key in updates}
             started=window.keys()-pending
             sources=families | agent_context.families(window)
@@ -1967,17 +1982,18 @@ class _Relay:
             # alone has exposed no record and can yield to the new selection.
             if ((not context or seen.bodies and started) and original<=sources
                     and all(seen.get(k)==window[k] for k in started)):
-                await self._append_context(parts,window,sources,seen)
+                await self._append_context(parts,window,sources,seen,private=private)
         if context:
             window={ident:stamp for ident,stamp in seen.items()
                     if stamp!="withdrawn" and self.context_seen.get(ident)!=stamp}
             await self._append_context(tuple(seen.native_parts(context)),window,families)
 
-    async def _append_context(self,parts,window,families,resuming=None):
+    async def _append_context(self,parts,window,families,resuming=None,*,private=None):
         # Recheck the whole bounded append at the existing final local
         # admission, after any awaited signed proof, not per token or split
         # substring. A sibling credential may have changed while we waited.
-        private="".join(part for part,_,_ in parts) if hasattr(self.grant,"private_keys") else None
+        if private is None and hasattr(self.grant,"private_keys"):
+            private="".join(part for part,_,_ in parts)
         for index,(part,updates,keys) in enumerate(parts):
             # A correction of another source cannot strand this record
             # between its metadata and its text.
@@ -2007,7 +2023,7 @@ class _Relay:
                         if keys is not None:
                             # Completed records have no bytes left to qualify.
                             window={k:window[k] for _,_,ids in remaining for k in ids if k in window}
-                        self._context_tail=remaining,window,families
+                        self._context_tail=remaining,window,families,private
                     return
             def admitted():
                 checked=resume if resume is not None else pins

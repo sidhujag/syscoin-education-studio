@@ -10,7 +10,7 @@ const browse=take(source,"  function browse(v,token)","    function item(hit)");
 const find=take(browse,"    function find(query,filter,cursor)","    async function read(cursor)");
 const browseRead=take(browse,"    async function read(cursor)","\n    }")+"\n    }";
 const submit=source.match(/^    const submitKey=.*;$/m)?.[0],local=source.match(/^    const filterText=.*;$/m)?.[0];
-const chooserBody=take(shell,"    async function find(){","    let serial=0;");
+const chooserBody=take(shell,"    async function find(){","    let serial=0");
 const chooser=take(chooserBody,"      const raw=","      if(error)") + take(chooserBody,"      const query=trimUnicodeWhitespace(raw);","      const valid=");
 assert.ok(submit&&local&&shell.includes("const page=await panel.catalog({query});"));
 const project=Function("v",`${helper}\n${submit}\n${local}\nreturn {key:submitKey(),local:filterText()};`);

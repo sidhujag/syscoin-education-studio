@@ -701,8 +701,9 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
 // These are display-only fallback glyphs, not member identifiers.
 const displaySegmenter=typeof Intl.Segmenter==="function"?new Intl.Segmenter(undefined,{granularity:"grapheme"}):null;
 export function graphemePrefix(text,count){
-  // Ordinary ASCII initials do not need grapheme segmentation.
-  if(/^[\x00-\x7f]*$/.test(text))return text.slice(0,count);
+  if(count<=0)return "";
+  // Ordinary ASCII initials do not need grapheme segmentation, except CRLF.
+  if(/^[\x00-\x7f]*$/.test(text)&&!text.includes("\r\n"))return text.slice(0,count);
   if(!displaySegmenter)return [...text].slice(0,count).join("");
   let result="";
   for(const {segment} of displaySegmenter.segment(text)){

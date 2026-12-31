@@ -185,7 +185,7 @@ class PublicIndex(TestCase):
         def delayed(texts):
             with patch.object(guide_sources, "OFFICIAL", (dict(GUIDE, summary="No match"),)), \
                  patch.object(catalog, "REVISION", catalog.REVISION+1), self.f.db() as db:
-                catalog.upgrade(db)
+                catalog.publish(db)
                 db.execute("UPDATE org_field_reports SET withdrawn=%s", (self.f.now,))
             return encode(texts)
         with patch.object(self.encoder, "encode", side_effect=delayed):
@@ -213,7 +213,7 @@ class PublicIndex(TestCase):
         with patch.object(guide_sources, "OFFICIAL", ()):
             self.assertEqual(self.read(vector=self.vector), [])
             with patch.object(catalog, "REVISION", catalog.REVISION+1), self.f.db() as db:
-                catalog.upgrade(db)
+                catalog.publish(db)
                 self.assertFalse(db.execute("SELECT 1 FROM org_vectors WHERE family='guide'").fetchone())
         self.assertEqual(self.index.update(self.path), 1)
         with store.database(self.path) as db:

@@ -3,7 +3,7 @@ const {after,before,test}=require("node:test");
 const assert=require("node:assert/strict");
 const path=require("node:path");
 const {chromium}=require("playwright-core");
-const {headers}=require("../vercel.json");
+const {portalHeaders}=require("./support/portal_headers.cjs");
 
 const origin="https://studio.example.invalid";
 const now=1800000000;
@@ -149,17 +149,7 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativ
       assert.equal(url.origin,origin);
       if(url.pathname!=="/api/studio"){
         assert.match(url.pathname,/^\/(index\.html|signin\.html|apps-shell\.js|apps-shell\.css|apps\.js|apps\.css|app-view\.js|app\.js|worklog\.js|team-board\.js|team-board\.css|chat-nav\.js|chat-size\.js|knowledge\.css|knowledge\.js|participants\.js|participants\.css|thread-files\.js|peer-compute\.js|chat\.js|message-edits\.js|oversight\.js|hosting\.js|research\.js|community\.js|inbox\.js|learning\.js|peers\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|turn\.js|portraits\.js|portraits\.css|portrait-image\.js|p01\.png|team\.png|call-media\.js|call-media\.css|stage\.js|stage\.css|presence\.js|resources\.js|signin\.js|style\.css|syscoin\.svg)?$/);
-        const rules=headers.filter(rule=>new RegExp("^"+rule.source+"$").test(url.pathname));
-        const responseHeaders=Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])));
-        if(rasterScreenshot&&engine.browserType().name()==="webkit"&&(url.pathname==="/"||url.pathname==="/index.html")){
-          // WebKit Playwright screenshots synchronize painting by injecting
-          // the literal no-op stylesheet "body {}". Permit only its hash in
-          // these synthetic raster cases; retain every console CSP assertion.
-          const csp=responseHeaders["Content-Security-Policy"];
-          assert.ok(csp.includes("style-src 'self';"));
-          responseHeaders["Content-Security-Policy"]=csp.replace("style-src 'self';",
-            "style-src 'self' 'sha256-YjaKGiklmzC6wjXA513HAMmzus8VE61XCOT+SmwNZWA=';");
-        }
+        const responseHeaders=portalHeaders(url.pathname,{engine:engine.browserType().name(),rasterScreenshot});
         return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),headers:responseHeaders});
       }
       const op=url.searchParams.get("op"),member=url.searchParams.get("member");

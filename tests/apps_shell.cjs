@@ -7538,3 +7538,32 @@ test("Apps dock · native logical chat seam and roundtrip "+role+" "+dir,async t
   assert.equal(await draft.inputValue(),"Keep this exact draft");assert.deepEqual(await draft.evaluate(e=>[e.selectionStart,e.selectionEnd]),[2,8]);
   assert.equal(requests.length,beforeRequests);assert.deepEqual(writes,[]);
 });
+
+// A trusted keyboard press in progress belongs to an unchanged pinned
+// shortcut even when its sibling's catalog ordering changes. Intercept
+// only the final click locally; no App/provider action is requested.
+for(const width of [320,1180])for(const mode of ["reorder","stationary"])
+test("Pinned Apps · exact held shortcut through sibling catalog redraw "+width+" "+mode,async t=>{
+ const {p,app,channel,state,requests,writes}=await mount(t,{width,height:640});
+ app.pinned=true;const second={...app,id:"second",name:"Another app"};let items=[second,app];
+ state.hook=d=>d.action==="catalog"?{items,pins:items,next:null}:null;
+ await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+ const nav=p.locator("#nav .apps-nav"),pin=nav.locator('.apps-pin[data-app="lab"]');await button(p,"Find & apps").focus();await nextAction(p);await nextAction(p);
+ assert.ok(await pin.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const handle=await pin.elementHandle();
+ await p.evaluate(()=>{window.heldShortcutClicks=[];document.addEventListener("click",e=>{const pin=e.target.closest("#nav .apps-pin");if(pin&&e.isTrusted){heldShortcutClicks.push(pin.dataset.app);e.preventDefault();e.stopImmediatePropagation();}},true);});
+ await p.keyboard.down("Space");
+ const held=await pin.evaluate(e=>({active:e.matches(":active"),focus:e===document.activeElement}));
+ assert.ok(held.active&&held.focus,JSON.stringify(held));
+ items=mode==="reorder"?[app,{...second,name:"Another revised app"}]:[{...second,name:"Another revised app"},app];
+ const response=p.waitForResponse(r=>r.url().includes("op=snapshot"));channel.app_revision++;
+ await p.clock.fastForward(6500);await response;
+ await p.waitForFunction(([first,second])=>{const rows=document.querySelectorAll("#nav .apps-pin");return rows[0]?.dataset.app===first&&rows[1]?.dataset.app===second&&[...rows].some(r=>r.textContent==="Another revised app");},items.map(x=>x.id));
+ const after=await pin.evaluate((e,old)=>({same:e===old,connected:old.isConnected,active:e.matches(":active"),focus:e===document.activeElement}),handle);
+ await p.keyboard.up("Space");await p.clock.runFor(34);
+ const clicks=await p.evaluate(()=>heldShortcutClicks);
+ console.log("PASS154_PIN_HELD",JSON.stringify({width,mode,held,after,clicks}));
+ assert.ok(after.same&&after.connected&&after.focus,JSON.stringify(after));
+ assert.deepEqual(clicks,["lab"]);
+ assert.ok(!requests.some(r=>["call","share","vote","respond"].includes(r.action)));assert.deepEqual(writes,[]);
+});

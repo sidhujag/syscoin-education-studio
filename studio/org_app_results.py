@@ -329,6 +329,8 @@ class Remote:
                     VALUES(%s,%s,%s,%s,%s,%s,%s,%s,'unconfirmed',%s,%s)""",
                     (*key, digest(data), data["app"], data["revision"], access.binding,
                      data["tool"], data["version"], now, canonical_casefold(data["tool"])))
+                if session.confirm_commit is not None and not session.confirm_commit(db._pg):
+                    raise PermissionError()
             reserved = True
             return True
 

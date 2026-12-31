@@ -58893,7 +58893,11 @@ test("Learning recent confirmation · "+view+" "+mode+" at "+width,async t=>{
  await field.fill("Keep this unsaved exact draft");await field.focus();
  await field.evaluate(el=>{el.setSelectionRange(3,10,"backward");el.scrollIntoView({block:"center",behavior:"instant"});});
  const sample=()=>p.evaluate(async id=>{const {elementPlacement}=await import("/ui.js"),active=document.activeElement,link=document.querySelector("#"+id+' a[href*="confirm=1"]'),r=active.getBoundingClientRect();
-  return {tag:active.tagName,name:active.name||active.textContent.slice(0,60),full:elementPlacement(active)?.full,hit:active.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY,linkFull:elementPlacement(link)?.full,linkFocus:link===active};},box);
+  // A wrapped inline link's union midpoint can land between its lines.
+  // Require each actual positive fragment to hit the same focused link.
+  const rects=active===link?[...active.getClientRects()]:[r];
+  const hit=rects.length>0&&rects.every(b=>b.width>0&&b.height>0&&active.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)));
+  return {tag:active.tagName,name:active.name||active.textContent.slice(0,60),full:elementPlacement(active)?.full,hit,y:scrollY,linkFull:elementPlacement(link)?.full,linkFocus:link===active};},box);
  const before=await sample();assert.ok(before.tag==="INPUT"&&before.full&&before.hit,JSON.stringify(before));
  const neutral=p.locator("#"+box+">summary");
  if(mode==="newer")await neutral.focus();

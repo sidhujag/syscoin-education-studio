@@ -1557,13 +1557,14 @@ function restoreDirectoryReading(target,reading){
 }
 function watchDirectoryReaders(){
   const filters=$("filters");
+  const filterLimit=()=>Math.max(0,filters.scrollWidth-filters.clientWidth);
   return [
     watchReaderScroll({events:document,scrollEvents:window,focused:directoryReaderControl,
       position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight),
       sampled:()=>{const row=directoryReaderControl(),reading=directoryReading.get(row);if(reading&&reading.scroll!==scrollY)directoryReading.delete(row);}}),
     watchReaderScroll({events:document,scrollEvents:filters,focused:()=>{
       const focused=directoryReaderControl();return filters.contains(focused)?focused:null;
-    },position:()=>filters.scrollLeft,limit:()=>Math.max(0,filters.scrollWidth-filters.clientWidth),horizontal:true})
+    },position:()=>filters.scrollLeft+(getComputedStyle(filters).direction==="rtl"?filterLimit():0),limit:filterLimit,horizontal:true})
   ];
 }
 function teamDirectoryFocus(){

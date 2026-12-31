@@ -27,7 +27,7 @@ function fitCallStatusReader(label){
 
 // WebRTC carries the caller’s sound and optional camera/screen. A worker can return a
 // separate view over the authorized call. A device request may outlive this dialog.
-export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=()=>null) {
+export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=()=>null,closed=()=>{}) {
   let member, active, inMeet=false;
   const finishing=new Map();
   const caller=$("call"),bar=$("call-bar"),hangup=$("hangup"),label=$("call-status");
@@ -145,6 +145,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
     clearTimeout(c.deadline);
     clearTimeout(c.disconnect);
     clearInterval(c.watch);clearInterval(c.meter);
+    if(c.callRef)closed(c.member.id,c.callRef,c.expires);
     speaker(null,c.member.id);
     c.media?.close();
     c.mic?.getTracks().forEach(t=>t.stop());
@@ -407,7 +408,12 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
       // after Studio has had a chance to record the opening request.
       c.queue=opening.then(()=>{},()=>{});
       const res=await opening;
-      if(c!==active)return;
+      // A cancelled opening can still be admitted while its answer is in flight.
+      if(c!==active){
+        if(res.call_ref)closed(c.member.id,res.call_ref,res.expires);
+        return;
+      }
+      c.callRef=res.call_ref;c.expires=res.expires;
       // Default to private even with a missing/older server field.
       if(res.voice_transport!=="worker_relay")throw new Error();
       turn.sanitize(res.sdp,c.transport.relay,false,!!display||c.avatar);

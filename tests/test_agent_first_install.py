@@ -4,7 +4,7 @@ import sqlite3
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_live, agent_mailbox, agent_mission, agent_peer_work, agent_social
+from studio import agent_live, agent_mailbox, agent_mission, agent_peer_work, agent_relay, agent_social
 from studio.agent import Agent
 from studio.agent_store import Slot
 from tests.agent_fixture import operator_directory
@@ -44,6 +44,7 @@ class FirstInstall(TestCase):
             (agent_mailbox._install, "personal_mailbox", "personal_mail_replies_active"),
             (agent_peer_work._setup, "peer_studies", "peer_study_queue"),
             (agent_mission._install, "agent_missions", "agent_missions_objective"),
+            (agent_relay._install, "relay_port", "relay_out_pending"),
             (agent_social._install, "personal_post", "personal_post_remote"),
         ):
             with self.subTest(table=table):

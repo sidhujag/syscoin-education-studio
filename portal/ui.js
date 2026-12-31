@@ -500,14 +500,26 @@ export function selectedChildRange(parent,accepts){
 // read. Keep its initial ownership and actual reader motion until rendering.
 export function watchFocusedReader(focused,{port=document.scrollingElement,current=()=>true,relocating=()=>false}={}){
   const page=port===document.scrollingElement,start=port.scrollTop,guard=new AbortController();
-  let owned=true;
+  let owned=true,scrollbarPress=false,scrollbarMoved=false;
+  const owns=()=>owned&&current()&&document.activeElement===focused;
+  const options={capture:true,passive:true,signal:guard.signal};
+  document.addEventListener("pointerdown",event=>{
+    scrollbarPress=false;
+    if(!event.isTrusted||!event.isPrimary||event.button!==0||event.target!==(page?document.documentElement:port))return;
+    const left=port.getBoundingClientRect().left+port.clientLeft,right=left+port.clientWidth;
+    scrollbarPress=event.clientX<left||event.clientX>=right;
+  },options);
+  const endPress=()=>{scrollbarPress=false;};
+  document.addEventListener("pointerup",endPress,options);
+  document.addEventListener("pointercancel",endPress,options);
   // A dock can synchronously reparent and refocus the same control.
   // Its next real blur must still release this reader.
   focused.addEventListener("blur",()=>{if(!relocating(focused))owned=false;},{signal:guard.signal});
   const reader=watchReaderScroll({events:page?document:port,scrollEvents:page?window:port,
-    focused:()=>owned&&current()&&document.activeElement===focused?focused:null,
-    position:()=>port.scrollTop,limit:()=>Math.max(0,port.scrollHeight-port.clientHeight)});
-  return {reveal:()=>owned&&current()&&document.activeElement===focused&&port.scrollTop===start&&!reader.focused(),
+    focused:()=>owns()?focused:null,
+    position:()=>port.scrollTop,limit:()=>Math.max(0,port.scrollHeight-port.clientHeight),
+    sampled:sample=>{if(sample&&scrollbarPress&&owns())scrollbarMoved=true;}});
+  return {reveal:()=>owns()&&port.scrollTop===start&&!scrollbarMoved&&!reader.focused(),
     close(){guard.abort();reader.close();}};
 }
 

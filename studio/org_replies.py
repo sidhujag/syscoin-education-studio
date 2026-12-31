@@ -311,8 +311,7 @@ def inbox_routes(db, now, actor, limit, position, events):
 
 def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_status=False,rooms=None,after=None,incoming_groups=False,events=None,committed=False,page=None):
     """Use the same visible receipts for scheduling, pagination and delivery."""
-    # An event cursor excludes older routes before their ancestry and holds
-    # are resolved. Ordinary pending reads still include all open work.
+    # Resolve ancestry and corrections only for events after the cursor.
     cursor=" AND r.event>%(after)s" if after is not None else ""
     # Delivery only consumes unanswered room requests for this recipient.
     # Seek the existing (member,event) open-queue index before lineage checks.
@@ -333,8 +332,7 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
             params["normal"], params["key"] = not page["position"][0], page["position"][1]
             seek = f" AND (NOT ({priority}),r.event) > (%(normal)s,%(key)s)"
     # Resolve the exact open queue before joining recipient or event
-    # metadata. The broad optional historical index must not be scanned
-    # again for each current actor, nor should settled events seed the join.
+    # metadata. A parent is a single (event, member) lookup per open route.
     rows=db.execute(f"""WITH open_routes AS MATERIALIZED (
             SELECT r.* FROM org_chat_routes r
             WHERE (r.answer IS NULL OR (r.question IS NOT NULL AND r.report IS NULL))
@@ -355,7 +353,10 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
         CROSS JOIN LATERAL (SELECT * FROM org_members WHERE id=CASE
             WHEN r.answer IS NULL THEN r.member ELSE e.member_id END LIMIT 1) m
         LEFT JOIN org_chat_members c ON c.group_id=r.room AND c.member_id=m.id
-        LEFT JOIN org_chat_routes parent ON parent.event=r.question AND parent.member=e.member_id
+        LEFT JOIN LATERAL (
+            SELECT event,room FROM org_chat_routes
+            WHERE event=r.question AND member=e.member_id LIMIT 1
+        ) parent ON TRUE
         LEFT JOIN org_chat_members p ON p.group_id=parent.room AND p.member_id=e.member_id
         WHERE (parent.room IS NULL OR p.joined_after<parent.event)
           AND m.active=1 AND (%(actor)s::text IS NULL OR m.id=%(actor)s) AND (%(all)s OR e.member_id='owner' OR EXISTS(SELECT 1 FROM org_events q WHERE q.id=r.question AND q.member_id='owner'))

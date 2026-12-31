@@ -1490,7 +1490,7 @@ class _Relay:
             # coexist in one actor-local snapshot. The signed proof is already
             # complete; no provider or workspace I/O occurs in this read.
             with self.grant._agent.store() as db:
-                keys=self.grant.private_keys(db) if (context or personal) and hasattr(self.grant,"private_keys") else ()
+                keys=self.grant.private_keys(db) if (context or personal or outputs) and hasattr(self.grant,"private_keys") else ()
                 allowed=set()
                 if direct:
                     now=self._pending_chat(db,events)
@@ -1515,6 +1515,11 @@ class _Relay:
                             allowed.update(selected)
                 if self.native and native:
                     allowed.update(self.native.checked_results(records,valid,db=db))
+                if outputs is not None:
+                    # These are the exact bounded private results in this
+                    # renderer request, not a new or separately retained page.
+                    allowed.difference_update(call for call in ids
+                        if call not in outputs or _contains_key(outputs[call],keys))
                 if initial:
                     original_allowed,view,original_cards,projection=initial
                     allowed.intersection_update(original_allowed)

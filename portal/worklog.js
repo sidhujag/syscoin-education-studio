@@ -1,4 +1,4 @@
-import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, readerBounds, fullyInReader, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line, trimUnicodeWhitespace, selectedChildRange } from "./ui.js";
+import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, ownedReader, taskLabel as label, elementPlacement, readerBounds, fullyInReader, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line, trimUnicodeWhitespace, selectedChildRange } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton, refreshPostTime } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
@@ -135,7 +135,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
   const setSearch=value=>{taskQuery.value=value;checkSearch();};
   const searchSubmit=node("button","task-action","Search");searchSubmit.type="submit";
   const searchStatus=node("span","sr");searchStatus.setAttribute("role","status");
-  let searchVersion=0;
+  let searchVersion=0,searchReader;
   const clearSearchStatus=()=>{searchVersion++;searchStatus.textContent="";};
   taskQuery.addEventListener("input",()=>{clearSearchStatus();checkSearch();});
   if(embedded){
@@ -149,6 +149,16 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     };
     taskQuery.addEventListener("focus",revealSearch);
     taskQuery.addEventListener("input",revealSearch);
+  }else if(root.id==="side-work"){
+    // Native search focus can reveal only the caret, even after focus fires.
+    // Show the field now and follow this visit through placement and resize.
+    taskQuery.addEventListener("focus",()=>{
+      if(!current()||!taskQuery.matches(":focus-visible"))return;
+      searchReader?.close();
+      revealControl(taskQuery);
+      searchReader=ownedReader(taskQuery,{port:root,current,revealOrigin:true});
+      searchReader?.follow();
+    });
   }
   searchBar.addEventListener("focusout",clearSearchStatus);
   searchBar.append(taskQuery,searchSubmit,searchStatus);
@@ -411,6 +421,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     }
   }
   function reset(){
+    searchReader?.close();searchReader=null;
     if(team&&page?.message)text("team-task-close",backLabel());
     if(team)showTaskList(false);
     request?.abort();suspended=request=page=pendingReturn=parkedStatus=null;

@@ -68935,6 +68935,51 @@ test("Knowledge oversized result held Tab preserves reader intent "+mode+" "+wid
  assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);
 });
 
+for(const dir of ["ltr","rtl"])test("Side Work · search field survives keyboard return, reopen and resize "+dir,async t=>{
+  const {p,kept,posts,reads}=await taskChat(t,1180);
+  const panel=p.locator("#side-work"),field=panel.getByRole("searchbox"),launch=p.locator("#open-work");
+  const open=async()=>{
+    if(!await launch.isVisible())await p.locator("#chat-tools").press("Enter");
+    await launch.press("Enter");await panel.getByRole("button",{name:"This member",exact:true}).waitFor();
+  };
+  await open();await pauseAfterSetup(p);
+  await p.emulateMedia({forcedColors:"active",colorScheme:"light",reducedMotion:"reduce"});
+  await panel.evaluate((e,dir)=>{
+    document.documentElement.dir=dir;
+    const nodes=[e,...e.querySelectorAll("*")].filter(n=>n instanceof HTMLElement);
+    const sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+    nodes.forEach((n,i)=>n.style.setProperty("font-size",3*sizes[i]+"px","important"));
+  },dir);
+  const count=()=>reads.filter(op=>op==="worklog").length,before=count();
+  const check=async()=>{
+    const state=await field.evaluate(async e=>{
+      const {elementPlacement}=await import("/ui.js"),{rect:r,clip:c,full}=elementPlacement(e),style=getComputedStyle(e);
+      const width=parseFloat(style.outlineWidth),pad=width+parseFloat(style.outlineOffset);
+      return {focus:e===document.activeElement&&e.matches(":focus-visible"),full,rect:r.toJSON(),clip:c,
+        ring:width>=2&&r.top-pad>=c.top-.5&&r.bottom+pad<=c.bottom+.5&&r.left-pad>=c.left-.5&&r.right+pad<=c.right+.5,
+        hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),outer:[scrollX,scrollY]};
+    });
+    assert.ok(state.focus&&state.full&&state.ring&&state.hit,JSON.stringify(state));
+    assert.deepEqual(state.outer,[0,0]);
+  };
+  const settled=async()=>{
+    await taskSearchLayout(panel);
+    await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
+    await check();
+  };
+  await p.setViewportSize({width:1180,height:220});
+  await field.focus();await check();
+  await p.keyboard.press("Escape");await panel.waitFor({state:"hidden"});
+  await open();await p.clock.resume();
+  await p.locator("#side-close").focus();await nextAction(p);await settled();
+  await nextAction(p);assert.ok(await panel.locator(".task-search button").evaluate(e=>e===document.activeElement));
+  await nextAction(p,true);await settled();
+  await resizeViewport(p,1180,440);await taskSearchLayout(panel);
+  await resizeViewport(p,1180,220);await settled();
+  await p.keyboard.press("Escape");await panel.waitFor({state:"hidden"});
+  assert.equal(count(),before+1);assert.deepEqual(posts,[]);await kept();
+});
+
 // Passive Task navigation controls remain readable and distinguish their
 // current filter in system colors without any task mutation or submission.
 for(const [width,height,scale,dir] of [[1180,640,1,"ltr"],[568,340,1,"rtl"],[1180,220,3,"rtl"],[568,240,3,"ltr"]])

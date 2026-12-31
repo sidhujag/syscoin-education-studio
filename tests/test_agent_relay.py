@@ -385,6 +385,96 @@ class Relay(TestCase):
 
 
 
+    def test_retired_scope_read(self):
+        from studio.pg_org import Database
+        from tests.native_pg_metrics import advance_fixture_identity
+
+        # Create genuine authorized directional handoffs, then retire only one
+        # binding revision; these immutable server records remain for history.
+        old_a=self.a.message("auxpow","Old preparation A",kind="question")
+        self.a.sync()
+        self.b.sync()
+        old_b=self.b.message("engineering","Old preparation B",kind="question")
+        self.b.sync()
+        self.a.sync()
+        with org_store.database(self.path) as db:
+            archived=[dict(r) for r in db.execute("""SELECT r.*,e.title,e.body
+                FROM org_portable_relay r JOIN org_events e ON e.id=r.event
+                ORDER BY r.event""")]
+        self.assertEqual({r["operation"] for r in archived},{old_a,old_b})
+        self.reader.bump(self.b)
+        self.b.connect(self.reader)
+        self.a.connect(self.writer)
+
+        current_a=self.a.message("auxpow","Current exact A",kind="question")
+        self.a.sync()
+        self.b.sync()
+        current_b=self.b.message("engineering","Current exact B",kind="question")
+        self.b.sync()
+        self.a.sync()
+        reply=self.b.reply(current_a,"Current exact answer")
+        self.b.sync()
+        self.a.sync()
+        requests={"a":(self.writer,self.a),"b":(self.reader,self.b)}
+
+        def observe():
+            result,metrics={},{}
+            execute=Database.execute
+            for name,(studio,agent) in requests.items():
+                plans=[]
+                def inspect(db,query,params=None):
+                    if isinstance(query,str) and "SELECT x.*,e.title AS subject,e.body AS text" in query:
+                        rows=list(execute(db,query,params))
+                        plans.append(len(rows))
+                        return rows
+                    return execute(db,query,params)
+                binding=studio.session(agent.identity)
+                with patch.object(Database,"execute",inspect):
+                    result[name]=studio.relay_read(binding)
+                self.assertEqual(len(plans),1)
+                metrics[name]=plans[0]
+                items,peers,pending=result[name]
+                self.assertEqual(set(items),{current_a,current_b,reply})
+                self.assertEqual(items[current_a]["state"],"answered")
+                self.assertEqual(items[reply]["parent"],current_a)
+                self.assertEqual(len(peers),1)
+                self.assertFalse(pending)
+            return result,metrics
+
+        full,small=observe()
+        self.assertEqual(small,{"a":3,"b":3})
+        for added in (120,1080):
+            with org_store.database(self.path,write=True) as db:
+                db.execute("SELECT set_config('studio.watch','off',true)")
+                tail=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+                # Reproduce the exact direction, real retired principal stamps,
+                # original authored body/checksum and ordinary chat-log shape.
+                # Only event and operation identifiers are distinct.
+                events=[];logs=[];receipts=[]
+                for i in range(added):
+                    row=archived[i%len(archived)]
+                    key=tail+i+1
+                    events.append((key,row["sender"],row["recipient"],row["title"],row["body"],NOW))
+                    logs.append((key,org_chat.pair(row["sender"],row["recipient"])))
+                    receipts.append((f"retired-scope-{key}",key,row["sender"],row["recipient"],
+                                     row["source"],row["target"],row["kind"],row["parent"],row["checksum"],NOW))
+                db.executemany("""INSERT INTO org_events(id,member_id,peer_id,kind,title,body,created_at)
+                    VALUES(%s,%s,%s,'handoff',%s,%s,%s)""",events)
+                db.executemany("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)",logs)
+                db.executemany("""INSERT INTO org_portable_relay
+                    (operation,event,sender,recipient,source,target,kind,parent,checksum,received)
+                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",receipts)
+                advance_fixture_identity(db,"org_events")
+                db.execute("ANALYZE org_events,org_chat_log,org_portable_relay")
+            result,metrics=observe()
+            self.assertEqual(result,full)
+            self.assertEqual(metrics,small)
+        self.now=NOW+150
+        binding=self.reader.session(self.b.identity)
+        self.assertEqual(self.reader.relay_read(binding),({}, {}, []))
+        with self.assertRaises(Unavailable):
+            self.writer.session(self.a.identity)
+
 class ContactProjectionScale(TestCase):
     """Actual portable manager/staff relay reads, no network or hosted model."""
     def setUp(self):

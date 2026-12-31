@@ -140,8 +140,10 @@ def read(studio, binding):
         own = _stamp(actor, binding.identity, binding.revision)
         rows = list(db.execute("""SELECT x.*,e.title AS subject,e.body AS text,e.created_at
              FROM org_portable_relay x JOIN org_events e ON e.id=x.event
-             WHERE (x.sender=%s OR x.recipient=%s) AND e.member_id=x.sender
-               AND e.peer_id=x.recipient AND e.kind='handoff' ORDER BY x.event""", (actor, actor)))
+             WHERE ((x.sender=%s AND x.source=%s AND x.target=ANY(%s))
+                 OR (x.recipient=%s AND x.target=%s AND x.source=ANY(%s)))
+               AND e.member_id=x.sender AND e.peer_id=x.recipient AND e.kind='handoff'
+               ORDER BY x.event""", (actor, own, list(peers.values()), actor, own, list(peers.values()))))
         items, pending = {}, []
         for row in rows:
             outgoing = row["sender"] == actor

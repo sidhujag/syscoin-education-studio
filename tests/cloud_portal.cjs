@@ -69019,3 +69019,34 @@ test("Inbox held exact current head · "+[width,driver,mode].join(" "),async t=>
  }
  assert.deepEqual(posts,[]);
 });
+
+for(const [width,mode] of [[320,"stationary"],[320,"wheel return"],[1180,"stationary"],[1180,"wheel return"]])test("Meet video initial read · exact reader return "+width+" "+mode,async t=>{
+ const {p,handlers,posts,settings}=await meetProfile(t,{width,independent:true,wheel:true});
+ await p.setViewportSize({width,height:width===320?640:340});await p.fill("#draft","Retain this fictional DM.");
+ const pane=p.locator("#person-more"),panel=p.locator("#meet-video"),summary=panel.locator("summary"),camera=p.locator("#meet-camera");
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve(settings));
+ handlers.voice=body=>{assert.deepEqual(body,{action:"visuals",member:"eng"});started.resolve();return held.promise;};
+ await summary.evaluate(e=>{e.scrollIntoView({block:"center",behavior:"instant"});e.focus({preventScroll:true});});
+ await p.keyboard.press("Enter");await started.promise;
+ const measure=()=>pane.evaluate(e=>{const q=e.querySelector("#meet-video"),b=e.getBoundingClientRect(),r=q.getBoundingClientRect();return {scroll:e.scrollTop,top:r.top-b.top,height:r.height,aperture:e.clientHeight,limit:e.scrollHeight-e.clientHeight,focus:document.activeElement===q.querySelector("summary")};});
+ const at=await measure();assert.ok(at.focus&&at.scroll>40&&at.top>8,JSON.stringify(at));
+ if(mode==="wheel return"){
+   await p.clock.resume();
+   await p.evaluate(()=>{window.meetOpeningWheel=0;document.addEventListener("wheel",e=>{if(e.isTrusted)meetOpeningWheel++;},{passive:true});});
+   const b=await pane.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);
+   const settle=async()=>{let last=-1,stable=0;for(let i=0;i<90&&stable<4;i++){await p.waitForTimeout(16);const y=await pane.evaluate(e=>e.scrollTop);stable=y===last?stable+1:0;last=y;}assert.equal(stable,4);return last;};
+   await p.mouse.wheel(0,-40);await p.waitForFunction(y=>document.getElementById("person-more").scrollTop<y,at.scroll);
+   const away=await settle();assert.ok(away<at.scroll);
+   await p.mouse.wheel(0,at.scroll-away);await p.waitForFunction(y=>document.getElementById("person-more").scrollTop>y,away);
+   await settle();
+   assert.equal(await p.evaluate(()=>meetOpeningWheel),2);
+ }
+ const parked=await measure();assert.equal(parked.scroll,at.scroll,JSON.stringify({at,parked}));assert.ok(parked.focus);
+ held.resolve(settings);await camera.waitFor();await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ const after=await measure();console.log("MEET_INITIAL_READ_RETURN",JSON.stringify({width,mode,at,parked,after}));
+ assert.ok(after.focus&&after.height>parked.height,JSON.stringify({at,parked,after}));
+ assert.deepEqual(posts,[{op:"voice",body:{action:"visuals",member:"eng"}}]);
+ assert.equal(await p.inputValue("#draft"),"Retain this fictional DM.");
+ if(mode==="stationary")assert.ok(after.scroll>parked.scroll,JSON.stringify({parked,after}));
+ else assert.equal(after.scroll,parked.scroll,JSON.stringify({parked,after}));
+});

@@ -581,7 +581,12 @@ class Service:
             try:
                 if fresh and not authorize():
                     raise PermissionError()
-                return response(cloud_voice.route(self,data,authorize=authorize))
+                write = set(data)!={"action","member"}
+                with controls(self.pool) if write and isinstance(self.swarm.db_path,Workspace) else nullcontext() as pg:
+                    result=cloud_voice.route(self,data,authorize=authorize)
+                    if pg is not None and not auth.confirm_owner_commit(session,user,pg,fresh=fresh):
+                        raise PermissionError()
+                return response(result)
             except PermissionError:
                 return error(428, "Confirm with Google and review the current selection.")
         if op=="voice" and data.get("action") in ("start","prepare"):

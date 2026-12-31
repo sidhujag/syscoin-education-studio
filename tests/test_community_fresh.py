@@ -249,3 +249,131 @@ class PostgresFreshCommunity(FreshCommunity,TestCase):
         self.late_commit(data,revoked=True)
         replied,=self.call("viewer")["projects"][0]["members"][0]["posts"]
         self.assertEqual((replied["state"],replied["reply"]),("replied","Review the example."))
+
+
+@skipUnless(_HOSTED and os.getenv("STUDIO_TEST_PG_URL"),"Requires disposable loopback PostgreSQL")
+class OrdinaryCommunityCommits(TestCase):
+    def revoked_cookie(self, *, owner_revoke):
+        from concurrent.futures import ThreadPoolExecutor
+        from psycopg.pq import TransactionStatus
+        from studio import cloud
+        from tests import test_vercel_http as web_fixture
+        from tests.borrowed_fixture import setup_fixture
+        web=setup_fixture(self,web_fixture.VercelHTTP())
+        api=web_fixture.API
+        path=web.service.swarm.db_path
+        web.login()
+        viewer=web.open()
+        web.login("reader",viewer)
+        def ok(client,op="community",data=None):
+            reply=client.get(api+op) if data is None else client.post(api+op,json=data)
+            self.assertEqual(reply.status_code,200,reply.text)
+            return reply.json()
+        ok(web.client,"contribute",dict(action="invite",email="reader@example.org",approved=True,
+            kind="general",label="Fictional guide review",brief="Use synthetic examples only.",
+            request_id="ordinary-community-invite-1"))
+        member=ok(viewer)["projects"][0]["members"][0]
+        ok(viewer,"contribute",dict(action="join",member=member["id"],revision=member["revision"],
+            consent=True,credit="Fictional credit",request_id="ordinary-community-join-1"))
+        member=ok(viewer)["projects"][0]["members"][0]
+        ok(viewer,"contribute",dict(action="question",member=member["id"],revision=member["revision"],
+            body="Which fictional example should I inspect?",request_id="ordinary-community-question-1"))
+        member=ok(viewer)["projects"][0]["members"][0]
+        post,=member["posts"]
+        ticket=post["ticket"]
+        self.assertIsNotNone(ticket)
+        payload=dict(action="revoke" if owner_revoke else "withdraw",member=member["id"],
+                     revision=member["revision"],request_id="ordinary-community-withdrawal-1")
+        primary=web.client if owner_revoke else viewer
+        alternate=web.open()
+        web.login("owner" if owner_revoke else "reader",alternate)
+        token=primary.cookies[cloud.SESSION]
+        other_token=alternate.cookies[cloud.SESSION]
+        self.assertNotEqual(token,other_token)
+        principal=web.service.identity.validate(token)
+        other=web.service.identity.validate(other_token)
+        self.assertEqual((principal.email,principal.role),(other.email,other.role))
+        receipt=dict(id=org_community._hash(principal.role,principal.email,payload["request_id"]),
+                     digest=org_community._hash(json.dumps(payload,sort_keys=True)))
+        tables=(("org_community_projects","id"),("org_community_members","id"),
+                ("org_community_posts","id"),("org_community_changes","id"),
+                ("org_cases","id"),("org_case_history","case_id,revision"))
+        def state(db):
+            return {table:[dict(r) for r in db.execute("SELECT * FROM "+table+" ORDER BY "+key)]
+                    for table,key in tables}
+        original=store.database
+        def saved():
+            with original(path) as db:
+                return state(db)
+        before=saved()
+        revision=path.revision()
+        self.assertTrue(any(r["id"]==ticket for r in before["org_cases"]))
+        self.assertTrue(any(r["case_id"]==ticket for r in before["org_case_history"]))
+        def deleted(after):
+            self.assertEqual(after["org_community_projects"],before["org_community_projects"])
+            expected=[dict(r) for r in before["org_community_members"]]
+            changed=next(r for r in expected if r["id"]==member["id"])
+            actual=next(r for r in after["org_community_members"] if r["id"]==member["id"])
+            self.assertEqual(changed["state"],"active")
+            self.assertGreaterEqual(actual["updated"],changed["updated"])
+            changed.update(state="revoked" if owner_revoke else "withdrawn",credit="",joined=None,
+                           first_action=None,returned=None,updated=actual["updated"],revision=changed["revision"]+1)
+            self.assertEqual(after["org_community_members"],expected)
+            self.assertEqual(after["org_community_posts"],[r for r in before["org_community_posts"] if r["author"]!=member["id"]])
+            self.assertEqual(after["org_cases"],[r for r in before["org_cases"] if r["id"]!=ticket])
+            self.assertEqual(after["org_case_history"],[r for r in before["org_case_history"] if r["case_id"]!=ticket])
+            self.assertEqual(after["org_community_changes"],sorted([*before["org_community_changes"],receipt],key=lambda r:r["id"]))
+        staged=[]
+        @contextmanager
+        def revoke_after_current(location,write=False,**kwargs):
+            with original(location,write=write,**kwargs) as db:
+                yield db
+                if write and location is path:
+                    value=state(db)
+                    deleted(value)
+                    self.assertIs(db._pg,web.pool.local.connection)
+                    self.assertEqual(db._pg.info.transaction_status,TransactionStatus.INTRANS)
+                    staged.append(value)
+                    def logout():
+                        with original(path) as observer:
+                            self.assertEqual(state(observer),before)
+                        web.service.identity.logout(token)
+                    with ThreadPoolExecutor(1) as worker:
+                        worker.submit(logout).result(timeout=5)
+                    self.assertIsNone(web.service.identity.validate(token))
+        with patch.object(web.service.identity,"_clock",return_value=principal.fresh_until):
+            self.assertIsNone(web.service.identity.validate(token,fresh=True))
+            self.assertEqual(web.service.identity.validate(token),principal)
+            with patch.object(store,"database",side_effect=revoke_after_current):
+                reply=primary.post(api+"contribute",json=payload)
+        self.assertEqual(len(staged),1)
+        self.assertIsNone(web.service.identity.validate(token))
+        self.assertIsNotNone(web.service.identity.validate(other_token))
+        if reply.status_code==200:
+            self.assertEqual(saved(),staged[0])
+            self.assertEqual(path.revision(),revision+1)
+            self.fail("Ordinary Community retirement committed after its exact cookie was revoked.")
+        self.assertEqual(reply.status_code,403,reply.text)
+        self.assertEqual(saved(),before)
+        self.assertEqual(path.revision(),revision)
+        self.assertEqual(primary.post(api+"contribute",json=payload).status_code,401)
+        import time
+        moment=int(time.time())
+        with patch("time.time",return_value=moment),patch.object(web.service.identity,"_clock",return_value=other.fresh_until):
+            self.assertIsNone(web.service.identity.validate(other_token,fresh=True))
+            self.assertEqual(web.service.identity.validate(other_token),other)
+            result=ok(alternate,"contribute",payload)
+            after=saved()
+            deleted(after)
+            self.assertEqual(path.revision(),revision+1)
+            self.assertEqual(ok(alternate,"contribute",payload),result)
+        self.assertEqual(saved(),after)
+        self.assertEqual(path.revision(),revision+1)
+        self.assertEqual(ok(viewer if owner_revoke else alternate)["projects"],[])
+        web.assert_no_hosted()
+
+    def test_owner_revoke_rolls_back_after_exact_ordinary_cookie_logout(self):
+        self.revoked_cookie(owner_revoke=True)
+
+    def test_viewer_withdraw_rolls_back_after_exact_ordinary_cookie_logout(self):
+        self.revoked_cookie(owner_revoke=False)

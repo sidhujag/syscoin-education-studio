@@ -6,6 +6,7 @@ from studio import org_chat as chat, org_groups, org_store as store
 from studio import pg_org
 from tests.native_pg_fixture import native_workspace, reopen_workspace
 from tests.native_signed_checks import measured
+from tests.native_pg_metrics import measure_reads
 
 
 @contextmanager
@@ -50,6 +51,61 @@ class ChatScale(TestCase):
                 item, = chat.index(db, self.now)["items"]
                 self.assertEqual((item["last"], item["unread"]), (newest, 1))
             self.assertLess(sum(work), 200)
+
+    def test_owner_attention_skips_unrelated_pair_and_trash_keys(self):
+        with store.database(self.path,write=True) as db:
+            earlier=store.event(db,self.now,"engineering","owner","Update","Read")
+            chat.seen(db,dict(thread="dm:engineering",through=earlier))
+            direct=store.event(db,self.now,"engineering","owner","Update","Current")
+            room=chat.change(db,self.now,dict(action="create_group",title="Review",
+                members=["engineering","marketing"]))["group_id"]
+            data=dict(group_id=room,revision=1)
+            root=chat.post(db,self.now,dict(data,body="Check."))["event_id"]
+            mention=chat.post(db,self.now,dict(data,body="¿@owner, ready?"),actor="engineering",answer=True)["event_id"]
+            reply=chat.post(db,self.now,dict(data,body="Reviewed.",reply_to=root),actor="marketing",answer=True)["event_id"]
+        def attention():
+            with store.database(self.path) as db,measure_reads() as work:
+                result=chat.inbox(db,self.now),chat.unseen(db)
+            return result,work.blocks
+        before,small=attention()
+        self.assertEqual(before,(dict(unread=3,latest=[
+            dict(thread=f"group:{room}",id=reply,sender="marketing",count=2,kind="reply",title="Review"),
+            dict(thread="dm:engineering",id=direct,sender="engineering",count=1,kind="dm")]),3))
+        with store.database(self.path,write=True) as db:
+            # Synthetic former members and their distinct historical pair
+            # threads, half of which have been moved to Trash.
+            db.execute("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                personality,interests,created_at,active,retired_at)
+                SELECT 'former-'||lpad(i::text,4,'0'),'coordinator','studio','staff','Former '||i,
+                    'Archived reviewer','Global','','',%s,0,%s FROM generate_series(1,80) i""",
+                (self.now-100,self.now-100))
+            db.execute("""WITH archived AS (
+                INSERT INTO org_events(member_id,peer_id,kind,title,body,created_at)
+                SELECT 'former-'||lpad(i::text,4,'0'),'former-'||lpad(j::text,4,'0'),
+                    'handoff','Archive','@owner archived',%s
+                FROM generate_series(1,80) i CROSS JOIN generate_series(1,80) j WHERE i<j
+                RETURNING id,member_id,peer_id)
+                INSERT INTO org_chat_log(event_id,thread,inferred)
+                SELECT id,(CASE WHEN id%%2=0 THEN 'trash:' ELSE '' END)||'pair:'||member_id||':'||peer_id,0
+                FROM archived""",(self.now-100,))
+            db.execute("ANALYZE org_chat_log,org_events,org_members,org_chat_seen")
+        previous=self.path
+        self.path=reopen_workspace(self,previous)
+        previous.pool.close()
+        with store.database(self.path) as db:
+            self.assertEqual(db.execute("""SELECT count(DISTINCT thread) FROM org_chat_log
+                WHERE starts_with(thread,'pair:') OR starts_with(thread,'trash:')""").fetchone()[0],3160)
+        after,large=attention()
+        self.assertEqual(after,before)
+        self.assertLessEqual(large,small+100,(small,large))
+        with store.database(self.path,write=True) as db:
+            chat.seen(db,dict(thread=f"group:{room}",through=mention))
+            current=chat.inbox(db,self.now)
+            self.assertEqual(current["unread"],2)
+            self.assertEqual(current["latest"][0],dict(before[0]["latest"][0],count=1))
+            self.assertEqual(chat.unseen(db),2)
+        current,_=attention()
+        self.assertEqual(current[0]["unread"],2)
 
     def test_independent_cursors_held_sources_and_legacy_rows(self):
         with store.database(self.path, write=True) as db:

@@ -241,6 +241,20 @@ class Independent(TestCase):
         self.assertEqual(c.local.request.call_count, 1)
         self.assertEqual(c.b.sync()["records"], [])
 
+    def test_private_owner_guidance_is_not_copied_into_an_explicit_board_action(self):
+        c=setup_fixture(self,workers.Initiative())
+        c.grant()
+        c.approve(calls=1)
+        with c.w.db(write=True) as db:
+            assign(db,c.w.members[0])
+        c.answer(dict(workers.IDEA,text="Follow up: "+GUIDANCE))
+        self.assertEqual(c.wake(),"completed")
+        self.assertEqual(c.wire()[0]["role_brief"],GUIDANCE)
+        self.assertEqual(c.status()["last"],"skip")
+        self.assertEqual(c.b.sync()["records"],[])
+        self.assertEqual(c.wake(),"idle")
+        c.local.request.assert_called_once()
+
     def test_existing_volunteer_approval_keeps_its_limits_and_no_new_notice(self):
         c = workers.Initiative()
         self.addCleanup(c.doCleanups)

@@ -100,7 +100,7 @@ def progress(db, scope):
 
 
 def advice(db):
-    """One optional public introduction, signed for this agent's present seat."""
+    """One optional recipient-only invitation note, signed for this agent's present seat."""
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_guidance'").fetchone():
         row = db.execute("SELECT note FROM arrival_guidance WHERE scope=?", (owner(db),)).fetchone()
         if row:

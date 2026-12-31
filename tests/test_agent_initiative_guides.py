@@ -409,33 +409,53 @@ class Guides(TestCase):
             self.assertEqual(self.wake(),"waiting")
         self.assertEqual((len(self.submissions()),self.local.request.call_count),(1,2))
 
-    def _reminder_copy(self, propose, expected):
-        reminder = 'Check the "docs" variant on the clean image.'
-        self.approve(revisit=True,calls=3)
+    def _reminder_operation(self, propose, expected, *, shares=True, reminder='Check the "docs" variant on the clean image.'):
+        self.approve(revisit=True,calls=2)
         self.answer(choice(purpose=reminder,minutes=30))
         self.assertEqual(self.wake(),"ready")
+        # Assert the actual dispatch boundary, not a substring in unrelated
+        # signed packet IDs (a reminder may be as brief as "IT").
+        self.assertFalse(self.submissions())
+        self.assertFalse(any(p["data"].get("action")=="guides" for p in self.sent))
         key, = (e["key"] for e in self.wire()[0]["services"] if e.get("public_guides"))
-        proposal = propose(key,reminder)
+        proposal=propose(key,reminder)
         self.answer(choice(proposal))
         with patch.object(initiative.agent_local,"now",return_value=self.status()["revisit_at"]):
-            self.assertEqual(self.wake(),"ready")
+            self.assertEqual(self.wake(),"completed")
             self.assertIn(proposal["action"],self.wire()[1])
             self.assertEqual(self.wire()[0]["personal_reminder"],reminder)
             self.assertEqual(self.status()["last"],expected)
-            self.assertEqual(self.wake(),"waiting")
-        self.assertFalse(self.submissions())
-        self.assertFalse(any(p["data"].get("action")=="guides" for p in self.sent))
-        self.assertNotIn(reminder,str(self.sent))
+            self.assertEqual(self.wake(),"idle")
+        if shares:
+            self.assertIn(reminder,str(self.sent))
         self.assertEqual(self.local.request.call_count,2)
+        return proposal,[p["data"] for p in self.sent if p["data"].get("action")=="guides"]
 
-    def test_lesson_cannot_include_a_reminder_alongside_new_evidence(self):
-        self._reminder_copy(lambda key,note:dict(LESSON,text=OBSERVATION+" "+note),"skip")
+    def test_lesson_can_deliberately_include_own_reminder_alongside_new_evidence(self):
+        proposal,reads=self._reminder_operation(
+            lambda key,note:dict(LESSON,text=OBSERVATION+" Next check: "+note),"posted")
+        self.assertFalse(reads)
+        submit,=self.submissions()
+        self.assertEqual(submit["item"],dict(kind="lesson",title=proposal["title"],body=proposal["text"]))
 
-    def test_public_guide_query_cannot_include_a_reminder(self):
-        self._reminder_copy(lambda key,note:request(key,dict(query="Docs "+note),PURPOSE),"invalid")
+    def test_public_guide_query_can_deliberately_include_own_reminder(self):
+        proposal,reads=self._reminder_operation(lambda key,note:request(key,dict(query="Docs "+note),PURPOSE),"succeeded")
+        self.assertTrue(reads)
+        self.assertTrue(all(p["query"]==json.loads(proposal["text"])["query"] and p["purpose"]==PURPOSE for p in reads))
+        self.assertFalse(self.submissions())
 
-    def test_public_guide_purpose_cannot_include_a_reminder(self):
-        self._reminder_copy(lambda key,note:request(key,dict(query="Docs"),note+" Find examples."),"invalid")
+    def test_public_guide_purpose_can_deliberately_include_own_reminder(self):
+        proposal,reads=self._reminder_operation(lambda key,note:request(key,dict(query="Docs"),note+" Find examples."),"succeeded")
+        self.assertTrue(reads)
+        self.assertTrue(all(p["query"]=="Docs" and p["purpose"]==proposal["title"] for p in reads))
+        self.assertFalse(self.submissions())
+
+    def test_unrelated_guide_query_not_suppressed_by_own_reminder_substring(self):
+        proposal,reads=self._reminder_operation(lambda key,note:request(key,dict(query="AUDIT"),PURPOSE),
+                                               "succeeded",shares=False,reminder="IT")
+        self.assertTrue(reads)
+        self.assertTrue(all(p["query"]=="AUDIT" and p["purpose"]==proposal["title"] for p in reads))
+        self.assertFalse(self.submissions())
 
     def _lose_lesson(self, committed):
         reader = agent_resources.Client(self.w.reopen(0),self.send)

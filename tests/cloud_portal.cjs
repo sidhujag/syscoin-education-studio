@@ -5728,7 +5728,7 @@ test("Work gives an initiative and a private follow-up without sending on click"
   assert.match(await p.inputValue("#draft"),/project #17/);
   assert.equal(posts.length,0);
   await p.fill("#draft","");await p.click("#close");
-  await enterHistory(p);await p.click("#conversations button");
+  await enterHistory(p);await p.click("#conversations [role=button]");
   await p.waitForSelector("#messages:has-text('First run')");
   assert.match(await p.textContent("#messages"),/Alex Reed/);
   assert.equal(await p.isVisible("#send"),false);
@@ -5756,7 +5756,7 @@ for(const width of [320,1180])test("Current channel reply status and paused shar
   assert.equal(await p.inputValue("#draft"),"Keep this question");
   assert.equal(posts.length,0);
   await p.fill("#draft","");await p.click("#close");await enterHistory(p);
-  await enterHistory(p);await p.click("#conversations button");
+  await enterHistory(p);await p.click("#conversations [role=button]");
   await p.waitForFunction(()=>document.querySelector("#group-status").textContent.includes("Waiting for Aster, Sam."));
   await p.fill("#draft","@Sam @Aster What is ready?");
   await p.click("#post");
@@ -5785,7 +5785,7 @@ test("Changed group members cannot receive an older draft without a new confirma
   handlers.briefing=()=>({items:[],threads:[{thread:"group:4",title:"Launch",preview:"Notes",created_at:now}],retired:[]});
   handlers.conversation=thread=>({thread,group:{id:4,revision,members:revision===2?["eng"]:["eng","dev-1"]},items:[]});
   handlers["group-message"]=()=>({id:6});
-  await open("/#activity");await enterHistory(p);await p.click("#conversations button");await p.fill("#draft","Proposal");
+  await open("/#activity");await enterHistory(p);await p.click("#conversations [role=button]");await p.fill("#draft","Proposal");
   revision=3;
   await p.clock.fastForward(4000);
   await p.waitForSelector("#audience");
@@ -6103,7 +6103,7 @@ test("Meet DM · paging, another member and group stay separate",async t=>{
   handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","coordinator"]},
     items:[{id:2,member_id:"owner",body:"Shared",created_at:now,meet_delivery:"pending"}]});
   handlers["group-message"]=()=>({event_id:4,responders:[]});
-  await p.click("#close");await enterHistory(p);await p.click("#conversations button");
+  await p.click("#close");await enterHistory(p);await p.click("#conversations [role=button]");
   await p.waitForSelector("#messages article");
   assert.equal(await p.locator(".meet-delivery").count(),0);
   const group=await send("Both of you");
@@ -7131,7 +7131,7 @@ test("Private screen · absent in Meet and in a group conversation",async t=>{
   await p.click("#ask-aster");
   await p.waitForSelector('#meet-status:has-text("connected")');
   assert.ok(await p.isDisabled("#call")&&await p.isHidden("#share-screen"));
-  await p.click("#close");await enterHistory(p);await p.click("#conversations button");
+  await p.click("#close");await enterHistory(p);await p.click("#conversations [role=button]");
   await p.waitForSelector("#manage-group");
   assert.ok(await p.isHidden("#share-screen"));
   assert.deepEqual(posts,[]);
@@ -7594,7 +7594,7 @@ test("Shared work · paused independent group saves the message without promisin
   handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","coordinator"]},items:[]});
   handlers["group-message"]=()=>({event_id:5,responders:["eng"]});
   await open("/#activity");
-  await enterHistory(p);await p.click("#conversations button");await p.waitForSelector("#draft");
+  await enterHistory(p);await p.click("#conversations [role=button]");await p.waitForSelector("#draft");
   await p.fill("#draft","@Sam Can you check this build?");
   await p.click("#post");
   await p.waitForFunction(()=>document.getElementById("draft").value==="");
@@ -7904,7 +7904,7 @@ test("Create with reports, edit membership, read an exchange and message either 
   await p.waitForSelector("#sector:has-text('3 members')");await p.click("#close");
   assert.deepEqual(posts.map(r=>r.body.action),["create_group","remove_group","add_group"]);
   assert.deepEqual(posts.slice(1).map(r=>r.body.revision),[1,2]);
-  await enterHistory(p);await p.click('[data-kind="pair"]');await enterHistory(p);await p.click("#conversations button");
+  await enterHistory(p);await p.click('[data-kind="pair"]');await enterHistory(p);await p.click("#conversations [role=button]");
   await p.waitForSelector("#messages .quote");
   assert.equal(await p.isVisible("#send"),false);
   assert.equal(await p.locator("#messages .reply-action").count(),0);
@@ -8470,7 +8470,7 @@ test("All chats discovers older pages, pairs, empty groups and restored replies"
   handlers.conversation=thread=>({thread,group,items:[{id:50,member_id:"owner",created_at:now,
     body:"Read “https://example.org/wiki/Concept_(name)” and (https://example.org/extra)."}]});
   await open();await enterHistory(p);await p.click("#chat-more");
-  await p.click("#conversations button:has-text('Discussion')");
+  await p.click("#conversations [role=button]:has-text('Discussion')");
   await p.waitForSelector("#messages .citation");
   assert.deepEqual(await p.locator("#messages .citation").evaluateAll(links=>links.map(a=>a.href)),
      ["https://example.org/wiki/Concept_(name)","https://example.org/extra"]);
@@ -8697,7 +8697,7 @@ for(const width of [320,1180])test("Stale and archived filters preserve the chat
   await p.waitForSelector("#conversations .stale");
   assert.equal(await p.locator("#conversations .stale").evaluate(b=>b.clientWidth<b.parentElement.clientWidth),true);
   await p.click("#stale-filter");
-  await enterHistory(p);await p.locator("#conversations button").click();
+  await enterHistory(p);await p.locator("#conversations [role=button]").click();
   await p.getByText("Sam asked Alex Reed for an update").waitFor();
   assert.match(await p.textContent("#sector"),/Stale.*Archived/);
   assert.equal(await p.locator("#sector").evaluate(b=>b.scrollWidth<=b.clientWidth),true);
@@ -8724,7 +8724,7 @@ test("Archived native channel retains a draft without submitting until restored"
       reason:archived?"Restore the channel before sending a new message.":""}},items:[]});
   handlers.group=()=>{archived=false;return {version:config.version,archived:false};};
   await open("/#activity");
-  await enterHistory(p);await p.locator("#conversations button").click();
+  await enterHistory(p);await p.locator("#conversations [role=button]").click();
   await p.waitForSelector("#manage-group");
   if(!await p.isVisible("#group-status"))await p.click("#profile-toggle");
   await p.getByText("Restore the channel before sending a new message.").waitFor();
@@ -9149,7 +9149,7 @@ test("A new reply clears obsolete group confirmations",async t=>{
     status:{archived,checkpoint:"shown"}},items:[]});
   handlers.group=()=>{archived=true;return {version:config.version,archived:true};};
   await open("/#activity");
-  await enterHistory(p);await p.locator("#conversations button").click();
+  await enterHistory(p);await p.locator("#conversations [role=button]").click();
   await p.waitForSelector("#manage-group");
   if(!await p.isVisible("#group-status"))await p.click("#profile-toggle");
   p.once("dialog",dialog=>dialog.accept());
@@ -9175,13 +9175,13 @@ test("Restoring the last group on an older page returns to the groups that remai
   await open("/#activity");
   await enterHistory(p);await p.click("#archived-filter");
   await enterHistory(p);await p.click("#chat-more");
-  await p.locator("#conversations button:has-text('Older room')").click();
+  await p.locator("#conversations [role=button]:has-text('Older room')").click();
   await p.waitForSelector("#manage-group");
   if(!await p.isVisible("#group-status"))await p.click("#profile-toggle");
   await p.getByText("Restore channel",{exact:true}).click();
   await p.getByText("Archive channel",{exact:true}).waitFor();
   await p.click("#close");await enterHistory(p);
-  await p.locator("#conversations button:has-text('Recent room')").waitFor();
+  await p.locator("#conversations [role=button]:has-text('Recent room')").waitFor();
   assert.equal(await p.isVisible("#chat-back"),false);
 });
 
@@ -9962,7 +9962,7 @@ test("A group recording does not request central analysis or download until open
   handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","dev-1"]},
     items:[{id:9,body:"Listen to the two steps.",member_id:"owner",created_at:now,
       media:[{id:"clip",mime:"audio/wav",size:100}]}]});
-  await open("/#activity");await enterHistory(p);await p.click("#conversations button");
+  await open("/#activity");await enterHistory(p);await p.click("#conversations [role=button]");
   await p.locator(".chat-file .preview.audio-file").waitFor();
   assert.equal(await p.locator(".analysis,audio,video").count(),0);
   assert.ok(await p.getByText("Listen to the two steps.",{exact:true}).isVisible());
@@ -9990,7 +9990,7 @@ test("Current visual preview consent expires when the group audience changes",as
   handlers.briefing=()=>({items:[],threads:[{thread:"group:4",title:"Launch",preview:"Notes",created_at:now}],retired:[]});
   handlers.conversation=thread=>({thread,group:{id:4,revision,members:revision===2?["eng"]:["eng","dev-1"]},items:[]});
   handlers.upload=()=>({ok:true});handlers["group-message"]=()=>({id:6});
-  await open("/#activity");await enterHistory(p);await p.click("#conversations button");await p.fill("#draft","Review this.");
+  await open("/#activity");await enterHistory(p);await p.click("#conversations [role=button]");await p.fill("#draft","Review this.");
   await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
   assert.equal(await p.locator(".analyze input").count(),0);
   revision=3;await p.clock.fastForward(4000);await p.waitForSelector("#audience");
@@ -13204,7 +13204,7 @@ for(const width of [320,1180])test("Agent voice and memory stay actor-owned even
   user.briefing=true;
   handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:4",title:"Launch",created_at:now}]});
   handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["coordinator"]},preferences:old,items:[]});
-  await p.click("#close");await enterHistory(p);await p.click("#conversations button");
+  await p.click("#close");await enterHistory(p);await p.click("#conversations [role=button]");
   await p.waitForSelector("#manage-group");await p.click("#profile-toggle");
   assert.ok(await p.isHidden("#member-preferences")&&await p.isHidden("#member-inspection"));
   assert.deepEqual(posts,[]);
@@ -15633,7 +15633,7 @@ for(const width of [320,1180])test("Team · returning owners reach recurring inv
   await p.click('[data-view="team"]');await p.waitForSelector("#team-sharing");
   assert.ok(!await p.isVisible("#team-threads"));
   await enterHistory(p);
-  await p.waitForSelector("#conversations button");
+  await p.waitForSelector("#conversations [role=button]");
   assert.equal(new URL(p.url()).hash,"#team");
   assert.match(await p.innerText("#conversations"),/Historical coordination/);
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
@@ -18708,7 +18708,7 @@ test("Task sidebar · keep a group post in place beneath a membership notice",as
   handlers.conversation=thread=>({thread,group:{id:8,title:"Builds",revision:2,members:["dev-1","eng"],
     changes:[{created_at:now,after_event:20,actor:"owner",action:"added",members:["eng"]}]},
     items:Array.from({length:40},(_,i)=>({id:oldest+i,member_id:"eng",body:"Build "+(oldest+i),created_at:now}))});
-  await open("/#activity");await enterHistory(p);await p.click("#conversations button");
+  await open("/#activity");await enterHistory(p);await p.click("#conversations [role=button]");
   const marker=p.locator("#messages .membership");
   await marker.evaluate(el=>el.parentNode.scrollTop+=el.getBoundingClientRect().top-el.parentNode.getBoundingClientRect().top+5);
   const offset=()=>p.locator('[data-message="21"]').evaluate(el=>el.getBoundingClientRect().top-el.parentNode.getBoundingClientRect().top);
@@ -19447,7 +19447,7 @@ test("Live chat · group changes require fresh recipients and server errors pres
   handlers.conversation=thread=>({thread,group:{id:4,revision,members:revision===1?["eng"]:["eng","dev-1"]},items:[]});
   handlers["group-message"]=()=>({error:"Check the recipients.",status:409});
   await open("/#activity");const link=await ready();
-  await enterHistory(p);await p.click("#conversations button");await p.fill("#draft","Ready?");
+  await enterHistory(p);await p.click("#conversations [role=button]");await p.fill("#draft","Ready?");
   await p.click("#post");await p.waitForSelector("#receipt:has-text('Check the recipients.')");
   assert.equal(await p.inputValue("#draft"),"Ready?");
   revision++;link.changed();await p.waitForSelector("#audience");
@@ -19712,7 +19712,7 @@ async function channelFixture(t,width,live=false,options={}){
   async function enter(){
     await open("/#activity");
     const link=live?await setup.ready():null;
-    await enterHistory(p);await p.click("#conversations button");
+    await enterHistory(p);await p.click("#conversations [role=button]");
     await p.waitForSelector("#messages .thread-summary");
     return link;
   }
@@ -21215,7 +21215,7 @@ for(const width of [320,1180])test("Chats history · exact current draft and rou
   await p.fill("#draft","Keep this draft");await rail();
   const origin=new URL(p.url()).hash;
   await p.click("#rail-history");
-  await p.waitForSelector("#chat-history[open] #conversations button");
+  await p.waitForSelector("#chat-history[open] #conversations [role=button]");
   assert.equal(new URL(p.url()).hash,origin);
   assert.equal(await p.locator("#conversations").count(),1);
   assert.ok(!await p.isVisible("#new-group"));
@@ -21230,7 +21230,7 @@ for(const width of [320,1180])test("Chats history · Settings remains the underl
   const {p,open,channel,rail,posts}=await chatDesk(t,width);
   await open("/#settings");await p.click("#show-chats");await p.click(channel);
   await p.waitForSelector("#messages article");await p.fill("#draft","Keep on the original page");
-  await rail();await p.click("#rail-history");await p.waitForSelector("#conversations button");
+  await rail();await p.click("#rail-history");await p.waitForSelector("#conversations [role=button]");
   assert.equal(new URL(p.url()).hash,"#settings");
   await p.keyboard.press("Escape");await p.waitForSelector("#chat-history:not([open])",{state:"attached"});
   assert.ok(await p.isVisible("#draft"));
@@ -21241,12 +21241,12 @@ for(const width of [320,1180])test("Chats history · Settings remains the underl
 
 test("Chats history · eligibility withdrawal removes the prior list",async t=>{
   const {p,start,handlers,user,posts}=await chatDesk(t,320);
-  await start();await p.click("#rail-history");await p.waitForSelector("#conversations button");
+  await start();await p.click("#rail-history");await p.waitForSelector("#conversations [role=button]");
   const before=handlers.session;
   handlers.session=()=>({...before(),briefing:false});
   await p.clock.fastForward(15000);
   await p.waitForSelector("#chat-history:not([open])",{state:"attached"});
-  assert.equal(await p.locator("#conversations button").count(),0);
+  assert.equal(await p.locator("#conversations [role=button]").count(),0);
   assert.ok(!await p.isVisible("#rail-history"));
   assert.deepEqual(posts,[]);
 });
@@ -25557,7 +25557,7 @@ test("Work shell · an enlarged Inbox stays in its row while loading and opening
  // Horizontal overflow can shift the page under a fixed thread dialog,
  // leaving a valid name outside the calculated picker bounds.
  await p.mouse.move(200,350);await p.mouse.wheel(480,450);await p.waitForFunction(()=>scrollY>0);
- await enterHistory(p);await p.click("#conversations button");await p.click("#messages .thread-summary");
+ await enterHistory(p);await p.click("#conversations [role=button]");await p.click("#messages .thread-summary");
  await p.waitForSelector('.discussion-list [data-message="12"]');
  const input=p.locator("#discussion-draft"),background=await p.evaluate(()=>[scrollX,scrollY]);
  await input.fill("@Eve");await p.locator("#discussion-mentions").waitFor();
@@ -25655,15 +25655,15 @@ test("Work shell · polling preserves the focused conversation when the list cha
   const filler=Array.from({length:4},(_,i)=>({thread:"group:"+(i+1),title:"Long conversation "+i,preview:"Review work",created_at:now-3-i}));
   let threads=[...filler.slice(0,3),first,filler[3]];
   handlers.briefing=()=>({items:[],retired:[],threads});
-  await open("/#activity");await enterHistory(p);await p.waitForSelector("#conversations button");
-  const row=p.locator("#conversations button").filter({hasText:"Release notes"});
+  await open("/#activity");await enterHistory(p);await p.waitForSelector("#conversations [role=button]");
+  const row=p.locator("#conversations [role=button]").filter({hasText:"Release notes"});
   await row.evaluate(el=>{el.scrollIntoView({block:"center"});el.focus({preventScroll:true});});
   const pos=()=>row.evaluate(el=>[document.activeElement===el,Math.round(el.getBoundingClientRect().top)]);
   const before=await pos();
   assert.equal(before[0],true);
   threads=[next,...filler.slice(0,3),first,filler[3]];
   await p.clock.fastForward(5200);
-  await p.waitForSelector("#conversations button:nth-child(6)");
+  await p.waitForSelector("#conversations [role=button]:nth-child(6)");
   const after=await pos();
   assert.equal(after[0],true);
   // Scroll offsets are quantized to device pixels; preserve the reading
@@ -25685,7 +25685,7 @@ test("Chats history · first signed list does not move the underlying Work page"
   pending.resolve({retired:[],items:[{category:"Decision",id:1,revision:5,
     title:"Check the release build",question:"Can we release the build?",recommendation:"Wait for review.",
     lead_id:"eng",updated_at:now,status:"needs_decision"}],threads:[{thread:"dm:eng",preview:"I tested Android",created_at:now-40}]});
-  await p.waitForSelector("#conversations button");
+  await p.waitForSelector("#conversations [role=button]");
   assert.ok(Math.abs((await top())-before)<2);
   assert.equal(new URL(p.url()).hash,origin);
   assert.ok(await p.isVisible("#team"));
@@ -28093,7 +28093,7 @@ test("Edit message · an older edit preserves the newer wait, draft and file fee
   await answer(15,"eng");assert.equal(await receipt(),both);
   await answer(14,"dev-1");assert.match(await receipt(),/^\s*Choose a photo or video/);
   assert.equal(await p.inputValue("#draft"),"Next note");
-  await p.click("#close");await enterHistory(p);await p.click("#conversations button");
+  await p.click("#close");await enterHistory(p);await p.click("#conversations [role=button]");
   await p.waitForSelector("#messages [data-current='15']");
   assert.equal(await p.inputValue("#draft"),"Next note");
   assert.equal(await receipt(),"");assert.equal(posts.length,3);
@@ -30733,7 +30733,9 @@ for(const width of [320,1180])for(const mode of ["unrelated Work","changed threa
  assert.ok(glyphs.first.hit&&glyphs.last.hit&&Math.abs(glyphs.first.y-glyphs.last.y)<1,JSON.stringify(glyphs));
  await p.evaluate(()=>{window.historyDrag=[];for(const type of ["pointerdown","pointerup","pointermove"])document.addEventListener(type,e=>historyDrag.push({type,trusted:e.isTrusted,buttons:e.buttons}),{capture:true});});
  await p.mouse.move(glyphs.first.x+.5,glyphs.first.y);await p.mouse.down();await p.mouse.move(glyphs.last.right-.5,glyphs.last.y,{steps:10});t.after(()=>p.mouse.up().catch(()=>{}));
- const select=()=>preview.evaluate(el=>{const s=getSelection();return {text:s.toString(),owns:el.contains(s.anchorNode)&&el.contains(s.focusNode),range:s.rangeCount,open:document.getElementById("chat-history").open,focus:document.activeElement?.id||document.activeElement?.dataset?.thread,scroll:document.getElementById("chat-history").scrollTop};});
+ // WebKit may leave a collapsed caret on the replacement. No selected
+ // content may transfer, even if the replacement contains different words.
+ const select=()=>preview.evaluate(el=>{const s=getSelection();return {text:s.toString(),collapsed:s.isCollapsed,owns:el.contains(s.anchorNode)&&el.contains(s.focusNode),range:s.rangeCount,open:document.getElementById("chat-history").open,focus:document.activeElement?.id||document.activeElement?.dataset?.thread,scroll:document.getElementById("chat-history").scrollTop};});
  const before=await select(),input=await p.evaluate(()=>historyDrag);console.log("HISTORY_DRAG_BEFORE",JSON.stringify({width,glyphs,before,pointer:input}));
  assert.ok(before.owns&&before.text.includes("Fictional")&&before.range===1&&before.open&&input.some(x=>x.type==="pointermove"&&x.buttons===1&&x.trusted),JSON.stringify(before));
  const oldRow=await row.elementHandle(),oldPreview=await preview.elementHandle(),count=reads.filter(op=>op==="briefing").length;
@@ -30752,7 +30754,7 @@ for(const width of [320,1180])for(const mode of ["unrelated Work","changed threa
  console.log("HISTORY_DRAG_AFTER",JSON.stringify({width,before,after,identity,reads:reads.filter(op=>op==="briefing").length-count,posts}));
  assert.equal(reads.filter(op=>op==="briefing").length,count+(mode==="Work page fallback"?2:1));assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
  if(mode!=="History reopen"){await p.mouse.move(5,5);await p.mouse.up();}
- if(mode==="unrelated Work"||mode==="Work page fallback")assert.ok(identity.row&&identity.preview&&after.owns&&after.text===before.text&&after.open,JSON.stringify({before,after,identity}));else {assert.ok(!identity.row&&!identity.preview&&!after.owns&&!after.text.includes("Fictional")&&after.open,JSON.stringify({before,after,identity}));assert.equal(await preview.textContent(),mode==="History reopen"?previewText:"Replacement current preview");}
+ if(mode==="unrelated Work"||mode==="Work page fallback")assert.ok(identity.row&&identity.preview&&after.owns&&after.text===before.text&&after.open,JSON.stringify({before,after,identity}));else {assert.ok(!identity.row&&!identity.preview&&after.collapsed&&after.text===""&&after.open,JSON.stringify({before,after,identity}));assert.equal(await preview.textContent(),mode==="History reopen"?previewText:"Replacement current preview");}
 });
 
 
@@ -36278,12 +36280,12 @@ for(const width of [320,1180])test("Channel labels · history separates matching
     return {thread,group:{id,title,revision:2,members:["eng"]},items:[{id:90+id,member_id:"eng",body:"Post in "+id,created_at:now}]};
   };
   await open();await enterHistory(p);
-  const rows=p.locator("#conversations button[data-thread]");await rows.first().waitFor();
+  const rows=p.locator("#conversations [role=button][data-thread]");await rows.first().waitFor();
   assert.deepEqual(await rows.locator("strong").allTextContents(),[
     "# Design · Channel #7","# Design · Channel #8","# Build day · Channel #9",
     "# Build\u2800day · Channel #10","Channel #11","# Review"]);
   for(const id of [8,10,11,12]){
-    const row=p.locator('#conversations button[data-thread="group:'+id+'"]');
+    const row=p.locator('#conversations [role=button][data-thread="group:'+id+'"]');
     await row.press("Enter");await p.getByText("Post in "+id,{exact:true}).waitFor();
     const name=id===11?"Channel #11":names[id-7];
     assert.equal(await p.textContent("#person"),name);
@@ -36306,7 +36308,7 @@ for(const width of [320,1180])test("Channel labels · Retry restores the exact h
     thread,group:{id:82,title,revision:2,members:["eng"]},
     items:[{id:93,member_id:"eng",body:"Release notes",created_at:now}]};
   await pauseBeforeOpen(p,2);await open();await enterHistory(p);
-  await p.locator('#conversations button[data-thread="group:82"]').press("Enter");
+  await p.locator('#conversations [role=button][data-thread="group:82"]').press("Enter");
   const message=p.locator('#messages [data-message="93"]'),key=p.locator("#chat-member-key");
   await message.waitFor();await p.fill("#draft","Check the release date");
   assert.equal(await key.innerText(),"Channel #82");assert.ok(await key.isVisible());
@@ -37101,7 +37103,7 @@ for(const width of [320,1180])for(const mode of ["create","add","remove"])test("
   if(mode==="create"){
     await enterNewChannel(p);await p.fill("#group-name",group.title);
   }else{
-    await enterHistory(p);await p.locator("#conversations button").first().click();await p.click("#manage-group");
+    await enterHistory(p);await p.locator("#conversations [role=button]").first().click();await p.click("#manage-group");
     if(mode==="remove")await p.click("#group-remove");
   }
   const sam=p.getByRole("checkbox",{name:"Sam",exact:true});
@@ -54410,7 +54412,7 @@ for(const [width,dir] of [[320,"ltr"],[1180,"ltr"],[568,"rtl"]])test("Independen
  threads.splice(0,threads.length,...Array.from({length:30},(_,i)=>({thread:"group:"+(i+1),title:"Fictional review "+(i+1),preview:"Reading context",created_at:now-i})));
  await p.setViewportSize({width,height:340});if(dir==="rtl")await p.evaluate(()=>document.documentElement.dir="rtl");await enterHistory(p);
  const dialog=p.locator("#chat-history"),close=p.locator("#history-close"),stale=p.locator("#history-stale"),more=p.locator("#chat-more");
- await more.waitFor();await more.press("Enter");await p.locator("#conversations button").nth(17).waitFor();
+ await more.waitFor();await more.press("Enter");await p.locator("#conversations [role=button]").nth(17).waitFor();
  await close.focus();
  const wheel=async delta=>{
    const point=await dialog.evaluate(d=>{const r=d.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,scroll:d.scrollTop};});
@@ -54438,7 +54440,7 @@ for(const width of [320,1180])test("Independent History reconnect · local reaso
  const {p,handlers,posts,reads}=await passiveCurrentBriefing(t,width);
  await p.setViewportSize({width,height:440});await enterHistory(p);
  const dialog=p.locator("#chat-history"),notice=p.locator("#history-notice"),stale=p.locator("#history-stale");
- await dialog.locator("#conversations button").first().waitFor();
+ await dialog.locator("#conversations [role=button]").first().waitFor();
  // Independent existing notice slot is a supplied fictional display value,
  // not a simulated send or channel creation. Never overwrite it on reconnect.
  await notice.evaluate(e=>{e.textContent="Finish the current draft first.";e.hidden=false;});
@@ -54454,14 +54456,14 @@ for(const width of [320,1180])test("Independent History reconnect · local reaso
 
 for(const width of [320,1180])test("Independent History reconnect · closed reader releases held failure "+width,async t=>{
  const {p,handlers,posts,reads}=await passiveCurrentBriefing(t,width);
- await p.setViewportSize({width,height:340});await enterHistory(p);await p.locator("#conversations button").first().waitFor();
+ await p.setViewportSize({width,height:340});await enterHistory(p);await p.locator("#conversations [role=button]").first().waitFor();
  const base=handlers.briefing,pending=Promise.withResolvers(),started=Promise.withResolvers(),settled=Promise.withResolvers();t.after(()=>pending.resolve());
  handlers.briefing=async()=>{started.resolve();await pending.promise;settled.resolve();return {status:503,error:"Synthetic obsolete history read"};};
  const tick=p.clock.fastForward(16000);await started.promise;await p.locator("#history-close").press("Enter");await p.locator("#chat-history").waitFor({state:"hidden"});
  const outside=p.locator("#work-back");await outside.focus();const y=await p.evaluate(()=>scrollY);
  pending.resolve();await settled.promise;await tick;await p.waitForTimeout(100);
  assert.ok(await p.locator("#history-stale").isHidden());assert.ok(await outside.evaluate(e=>e===document.activeElement));assert.equal(await p.evaluate(()=>scrollY),y);
- handlers.briefing=base;await enterHistory(p);await p.locator("#conversations button").first().waitFor();assert.ok(await p.locator("#history-stale").isHidden());assert.ok(await p.locator("#history-close").evaluate(e=>e===document.activeElement));
+ handlers.briefing=base;await enterHistory(p);await p.locator("#conversations [role=button]").first().waitFor();assert.ok(await p.locator("#history-stale").isHidden());assert.ok(await p.locator("#history-close").evaluate(e=>e===document.activeElement));
  assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
 });
 for(const width of [320,1180])for(const route of ["team","activity"])for(const initial of [false,true])
@@ -60364,7 +60366,7 @@ for(const mode of ["shrink","landscape","desktop","compact","expand"])for(const 
  await rail();
  const origin=new URL(p.url()).hash,person=await p.textContent("#person");
  await p.locator("#rail-history").press("Enter");
- const dialog=p.locator("#chat-history");await dialog.locator("#conversations button").first().waitFor();
+ const dialog=p.locator("#chat-history");await dialog.locator("#conversations [role=button]").first().waitFor();
  assert.ok(await dialog.evaluate(el=>el.open&&el.contains(document.activeElement)));
  if(mode==="shrink"||mode==="landscape"){
    await p.setViewportSize({width:mode==="shrink"?320:568,height:mode==="shrink"?760:340});
@@ -60843,7 +60845,7 @@ for(const width of [320,1180])for(const mode of ["bottom","bottom pointer","top"
  await p.fill("#draft","Exact pending original message");await p.press("#draft","Enter");await started.promise;
  await rail();await p.locator("#rail-history").press("Enter");
  const dialog=p.locator("#chat-history"),notice=p.locator("#history-notice");
- await dialog.locator("#conversations button").first().waitFor();
+ await dialog.locator("#conversations [role=button]").first().waitFor();
  if(mode.startsWith("bottom"))await p.locator("#chat-more").press("Enter");
  const row=dialog.locator('[data-thread="group:'+(mode.startsWith("bottom")?117:100)+'"]');
  await row.focus();await row.scrollIntoViewIfNeeded();
@@ -63494,32 +63496,30 @@ test("History current selected range survives sibling update · "+width+" "+(bef
  const row=p.locator('#conversations [data-thread="'+threads[selected].thread+'"]'),preview=row.locator(".copy small"),
    sibling=p.locator('#conversations [data-thread="'+threads[other].thread+'"]');
  await row.focus();await preview.scrollIntoViewIfNeeded();
- const engine=p.context().browser().browserType().name(),nativeDrag=engine!=="webkit";
+ const engine=p.context().browser().browserType().name();
  const oldRow=await row.elementHandle(),oldPreview=await preview.elementHandle(),oldSibling=await sibling.elementHandle();
- if(nativeDrag){
+ {
   const glyphs=await preview.evaluate(e=>{const n=e.firstChild,r=new Range(),rect=i=>{r.setStart(n,i);r.setEnd(n,i+1);const b=r.getBoundingClientRect();return {x:b.left,y:b.top+b.height/2,right:b.right,hit:e.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2))}};return {first:rect(0),last:rect(8)};});
   assert.ok(glyphs.first.hit&&glyphs.last.hit&&Math.abs(glyphs.first.y-glyphs.last.y)<1,JSON.stringify(glyphs));
   await p.evaluate(()=>{window.historySiblingDrag=false;document.addEventListener("pointermove",e=>{if(e.isTrusted&&e.buttons===1)historySiblingDrag=true;},{capture:true});});
   await p.mouse.move(glyphs.first.x+.5,glyphs.first.y);await p.mouse.down();await p.mouse.move(glyphs.last.right-.5,glyphs.last.y,{steps:10});
   t.after(()=>p.mouse.up().catch(()=>{}));assert.ok(await p.evaluate(()=>historySiblingDrag));
- }else{
-  // This WebKit's native button drag does not initiate text selection.
-  // Exercise the real DOM Range lifetime without claiming a pointer drag.
-  await preview.evaluate(e=>{const n=e.firstChild,r=new Range(),s=getSelection();r.setStart(n,0);r.setEnd(n,9);s.removeAllRanges();s.addRange(r);});
  }
  const state=()=>preview.evaluate(e=>{const s=getSelection(),r=e.getBoundingClientRect();
   return {text:s.toString(),owns:e.contains(s.anchorNode)&&e.contains(s.focusNode),range:s.rangeCount,
-   focused:e.closest("button")===document.activeElement,top:r.top,scroll:document.getElementById("chat-history").scrollTop};});
+   focused:e.closest("[role=button]")===document.activeElement,top:r.top,scroll:document.getElementById("chat-history").scrollTop};});
  const initial=await state();assert.ok(initial.owns&&initial.text==="Fictional"&&initial.range===1&&initial.focused,JSON.stringify(initial));
  const count=reads.filter(op=>op==="briefing").length;
  threads[other].preview="Fictional sibling preview with more current educational reading materials for review";
  await passiveBriefingTick(p);await sibling.getByText(threads[other].preview,{exact:true}).waitFor();
  const after=await state(),identity={row:await oldRow.evaluate(e=>e.isConnected),preview:await oldPreview.evaluate(e=>e.isConnected),sibling:await oldSibling.evaluate(e=>e.isConnected)};
- console.log("HISTORY_SELECTED_SIBLING",JSON.stringify({width,engine,nativeDrag,beforeSibling,initial,after,identity}));
+ console.log("HISTORY_SELECTED_SIBLING",JSON.stringify({width,engine,beforeSibling,initial,after,identity}));
  assert.equal(reads.filter(op=>op==="briefing").length,count+1);
  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
- if(nativeDrag){await p.mouse.move(5,5);await p.mouse.up();}
+ await p.mouse.up();
  assert.ok(identity.row&&identity.preview&&!identity.sibling&&after.owns&&after.text===initial.text&&after.focused,JSON.stringify({initial,after,identity}));
+ const released=await state();assert.ok(released.owns&&released.text===initial.text&&released.focused);
+ assert.ok(await p.isVisible("#chat-history[open]"));assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])for(const mode of ["ordinary","collision","different byline","single","authored delimiter"])test("Knowledge read-only Details actions expose their named article "+width+" "+mode,async t=>{
@@ -64348,7 +64348,7 @@ test("Owner transcript quote exact accessible destination "+width+" "+mode,async
   }else{
     handlers.briefing=()=>({items:[],threads:[{thread:"pair:dev-1:eng",preview:"Historical fictional review",created_at:now}],retired:[]});
     handlers.conversation=(thread,before)=>{reads.push([thread,before]);return {thread,group:{},items};};
-    await open("/#activity");await enterHistory(p);await p.locator('#conversations button[data-thread="pair:dev-1:eng"]').click();
+    await open("/#activity");await enterHistory(p);await p.locator('#conversations [role=button][data-thread="pair:dev-1:eng"]').click();
   }
   const quotes=p.locator("#messages button.quote");await quotes.last().waitFor();assert.equal(await quotes.count(),3);
   const observed=await quotes.evaluateAll(rows=>rows.map(b=>({title:b.title,aria:b.getAttribute("aria-label"),
@@ -64812,7 +64812,7 @@ test("Work pager after closing pending initial History · "+width+" "+mode+" "+(
  await more.getByText(remote?"More projects":"Show more",{exact:true}).waitFor();
  assert.equal(await extra.count(),0);assert.equal(await p.locator("#initiatives article").count(),6);
  hold=true;requests.length=0;await p.locator("#work-history").click();await started.promise;await dialog.waitFor();
- assert.deepEqual(requests,[1]);assert.equal(await p.locator("#conversations button").count(),0);
+ assert.deepEqual(requests,[1]);assert.equal(await p.locator("#conversations [role=button]").count(),0);
  await p.locator("#history-close").press("Enter");await dialog.waitFor({state:"hidden"});
  assert.ok(await more.isVisible()&&await more.isEnabled());assert.equal(await p.locator("#initiatives article").count(),6);
  await p.evaluate(()=>{window.workPagerReturnClicks=[];document.addEventListener("click",e=>{
@@ -64860,7 +64860,7 @@ test("Work pager after initial History · "+width+" "+mode,async t=>{
  else hold=true;
  await p.locator("#work-history").click();await dialog.waitFor();
  if(mode==="accepted replacement"){
-  await p.locator("#conversations button").first().waitFor();await p.locator('#initiatives [data-key="Project-200"]').waitFor({state:"attached"});
+  await p.locator("#conversations [role=button]").first().waitFor();await p.locator('#initiatives [data-key="Project-200"]').waitFor({state:"attached"});
  }else if(mode==="initial failure")await p.locator("#history-retry").waitFor();
  else{
   await started.promise;
@@ -64904,7 +64904,7 @@ test("Work pager after a second History read · "+width+" "+route+" "+(failed?"r
  await passiveBriefingTick(p);requests.length=0;
  accepted=page(200);
  await p.locator("#work-history").click();
- await p.locator("#conversations button").first().waitFor();
+ await p.locator("#conversations [role=button]").first().waitFor();
  await p.locator('#initiatives [data-key="Project-200"]').waitFor({state:"attached"});
  await p.locator(route==="older"?"#chat-more":'#chat-filter [data-kind="dm"]').click();
  if(failed)await p.locator("#history-retry").click();
@@ -64956,7 +64956,7 @@ test("Work pager after cancelling History New channel · "+width+" "+(remote?"ol
  await p.locator("#work-history").click();await dialog.waitFor();
  const expected=["1:first"];
  if(later){
-  await p.locator("#conversations button").first().waitFor();
+  await p.locator("#conversations").getByRole("button").first().waitFor();
   await p.locator('#initiatives [data-key="Project-200"]').waitFor({state:"attached"});
   hold=true;const destination=remote?"dm":"2";
   await p.locator(remote?'#chat-filter [data-kind="dm"]':"#chat-more").click();
@@ -65132,4 +65132,47 @@ for(const width of [320,1180])test("Parked draft dismissal preserves deliberate 
  const after=await log.evaluate(el=>({focus:el===document.activeElement,scroll:el.scrollTop,limit:el.scrollHeight-el.clientHeight}));
  assert.ok(after.focus&&Math.abs(after.scroll-Math.min(parked,after.limit))<=2,JSON.stringify({parked,after}));
  assert.equal(await p.inputValue("#draft"),"Keep newer draft.");assert.equal(posts.length,writes);
+});
+
+for(const width of [320,1180])for(const mode of ["release","reverse","drift","Enter","Space","moved Space"])test("History preview release · "+mode+" at "+width,async t=>{
+ const {p,threads,posts,reads}=await passiveCurrentBriefing(t,width);
+ threads[0].preview="Fictional current preview words";
+ await passiveBriefingTick(p);await enterHistory(p);
+ const rows=p.locator("#conversations").getByRole("button"),row=rows.first(),preview=row.locator(".copy small");
+ await preview.waitFor();await preview.scrollIntoViewIfNeeded();
+ assert.equal(await row.getAttribute("data-thread"),"dm:eng");
+ const quiet=async()=>{
+   assert.ok(await p.isVisible("#chat-history[open]"));
+   assert.ok(!reads.some(op=>op==="messages"||op==="conversation"));assert.deepEqual(posts,[]);
+ };
+ await quiet();
+ const opened=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="messages");
+ if(mode==="release"||mode==="reverse"||mode==="drift"){
+   const {first,last,middle}=await preview.evaluate(e=>{
+     const r=new Range(),n=e.firstChild;
+     const pos=(i,end)=>{r.setStart(n,i);r.setEnd(n,i+1);const b=r.getBoundingClientRect();return [end?b.right-.5:b.left+.5,b.top+b.height/2];};
+     return {first:pos(0,false),last:pos(8,true),middle:pos(4,false)};
+   });
+   const [a,b]=mode==="reverse"?[last,first]:[first,last];
+   await p.mouse.move(...a);await p.mouse.down();await p.mouse.move(...b,{steps:12});await p.mouse.up();
+   assert.equal(await preview.evaluate(e=>{const s=getSelection();return e.contains(s.anchorNode)&&e.contains(s.focusNode)&&s.toString();}),"Fictional");
+   await quiet();
+   // A fresh click may drift slightly inside a previous selection.
+   if(mode==="drift"){
+     await p.mouse.move(...middle);await p.mouse.down();
+     await p.mouse.move(middle[0]+1,middle[1]);await p.mouse.up();
+   }else await p.mouse.click(...last);
+ }else{
+   await row.focus();
+   if(mode==="moved Space"){
+     await p.keyboard.down("Space");await quiet();await p.keyboard.press("Tab");await p.keyboard.up("Space");
+     assert.ok(await rows.nth(1).evaluate(el=>el===document.activeElement));await quiet();
+     await p.keyboard.press("Shift+Tab");await p.keyboard.press("Space");
+   }else if(mode==="Space"){
+     await p.keyboard.down("Space");await p.keyboard.down("Space");await quiet();await p.keyboard.up("Space");
+   }else await p.keyboard.press("Enter");
+ }
+ await p.locator("#chat-history").waitFor({state:"hidden"});await p.locator("#detail[open]").waitFor();
+ await opened;
+ assert.equal(reads.filter(op=>op==="messages").length,1);assert.deepEqual(posts,[]);
 });

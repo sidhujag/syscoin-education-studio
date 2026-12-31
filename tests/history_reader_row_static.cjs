@@ -2,7 +2,7 @@
 const {test,before,after}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
 const {chromium,webkit}=require("playwright-core"),portal=path.join(__dirname,"../portal");
 const read=name=>fs.readFileSync(path.join(portal,name),"utf8"),css=process.env.STUDIO_HISTORY_PARENT_CSS?fs.readFileSync(process.env.STUDIO_HISTORY_PARENT_CSS,"utf8"):read("style.css"),app=read("app.js"),html=read("index.html");
-const markup=html.match(/<dialog id="chat-history"[\s\S]*?<\/dialog>/)[0],start=app.indexOf('    const btn=node("button","lineitem"),copy=node("span","copy");',app.indexOf("const rows=presented.map")),end=app.indexOf("    btn.onclick=e=>",start);assert.ok(start>=0&&end>start);
+const markup=html.match(/<dialog id="chat-history"[\s\S]*?<\/dialog>/)[0],start=app.indexOf('    const btn=node("div","lineitem"),copy=node("span","copy");',app.indexOf("const rows=presented.map")),end=app.indexOf("    btn.onclick=e=>",start);assert.ok(start>=0&&end>start);
 const construction=app.slice(start,end),W=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;
 before(async()=>{browser=await(W?webkit:chromium).launch(W?{}:{executablePath:process.env.CHROME_PATH});});
 after(async()=>browser?.close());
@@ -16,16 +16,19 @@ test(`History row reading aperture · ${width}×${height} ${scale}× ${dir}`,asy
   await p.evaluate(({construction,scale})=>{
     const d=document.querySelector("#chat-history"),list=document.querySelector("#conversations");
     const node=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;};
-    const make=new Function("node","row","title","elapsed",construction+"return btn;");
+    const historyRowMarks=new WeakMap(),make=new Function("node","row","title","elapsed","historyRowMarks","identity",construction+"return btn;");
     const rows=[["Release review","Example!"],["Release review","اختبار!"],["مراجعة النتيجة","Example!"],["مراجعة النتيجة","اختبار!"]];
     for(const [index,[title,preview]] of rows.entries()){
-      const row={thread:"group:"+(index+1),preview,created_at:1,archived:true};list.append(make(node,row,"# "+title,()=>"Just now"));
+      const row={thread:"group:"+(index+1),preview,created_at:1,archived:true},identity=undefined,caption="# "+title;
+      const btn=make(node,row,caption,()=>"Just now",historyRowMarks,identity);
+      if(historyRowMarks.get(btn)!==JSON.stringify([row,identity,caption]))throw Error("Missing exact History row projection mark");
+      list.append(btn);
     }
     d.showModal();
     const all=[d,...d.querySelectorAll("*")].filter(el=>el instanceof HTMLElement),sizes=all.map(e=>parseFloat(getComputedStyle(e).fontSize));
     all.forEach((el,i)=>el.style.fontSize=sizes[i]*scale+"px");
   },{construction,scale});
-  const rows=p.locator("#conversations > button.lineitem");assert.equal(await rows.count(),4);
+  const rows=p.locator("#conversations > [role=button].lineitem");assert.equal(await rows.count(),4);
   const measure=row=>row.evaluate(el=>{
     const d=el.closest("dialog"),copy=el.querySelector(".copy"),title=copy.querySelector("strong"),preview=copy.querySelector("small"),state=copy.querySelector(".chat-state"),stamp=el.lastElementChild;
     const r=new Range(),rect=e=>e.getBoundingClientRect().toJSON(),glyphs=e=>{

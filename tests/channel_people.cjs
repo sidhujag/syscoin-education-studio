@@ -142,7 +142,7 @@ async function mount(t,width,options={}){
   await p.goto(origin+"/#activity");
   await p.click("#work-history");await p.waitForSelector("#chat-history[open]");
   if(options.create){await p.click("#new-group");return f;}
-  await p.click("#conversations button");
+  await p.click("#conversations [role=button]");
   await p.waitForSelector("#manage-group");
   return f;
 }

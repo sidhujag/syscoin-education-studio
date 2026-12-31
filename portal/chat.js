@@ -1056,8 +1056,16 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   }
   function showQuestion(){
     showDelivery();
-    question.hidden=!offered||offered===used||!question.textContent||!!input.value||!!target||
+    const hidden=!offered||offered===used||!question.textContent||!!input.value||!!target||
       media.list().length||!$("audience").hidden||$("send").hidden;
+    const retiring=hidden&&!question.hidden&&document.activeElement===question;
+    question.hidden=hidden;
+    // A passive reply can retire the focused suggestion without accepting it.
+    if(retiring&&$("detail").open&&[question,document.body].includes(document.activeElement)){
+      if(active?.owner&&!input.readOnly&&!input.disabled&&input.clientWidth&&$("audience").hidden&&!$("send").hidden)
+        input.focus({preventScroll:true});
+      else if(box.clientWidth&&box.clientHeight){box.tabIndex=-1;box.focus({preventScroll:true});}
+    }
   }
   function accept(){
     if(question.hidden||input.value||input.disabled||!active?.owner||busy())return;
@@ -1578,6 +1586,11 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   function threadTime(stamp,date,day,shortTime){
     const when=date.toDateString()===day?shortTime(date):date.toLocaleDateString([],{month:"short",day:"numeric"});
     statusText(stamp,(stamp.dataset.threadEdited?"· Updated ":"· Last reply ")+when);
+    const link=stamp.parentElement;
+    if(link?.classList.contains("thread-summary")){
+      const label=link.querySelector("strong").textContent+" "+stamp.textContent+" · Message #"+link.dataset.root;
+      if(link.ariaLabel!==label)link.ariaLabel=label;
+    }
   }
   function threadLink(article,id,info,day,shortTime){
     const link=article.querySelector(".thread-open, .thread-summary")||node("button");
@@ -1586,6 +1599,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     if(!info?.count){
       if(link.classList.contains("thread-open"))return;
       link.className="thread-open";
+      link.removeAttribute("aria-label");
       link.textContent="Reply in thread";
       messageAction(article,link,"M8 15H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3h-5l-5 5z",true);
     }else{
@@ -1604,9 +1618,9 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       const stamp=node("time");
       if(info.edited)stamp.dataset.threadEdited="1";
       stamp.title=date.toLocaleString();stamp.dateTime=date.toISOString();
-      threadTime(stamp,date,day,shortTime);
       link.className="thread-summary";
       link.replaceChildren(faces,node("strong","",info.count+(info.count===1?" reply":" replies")),stamp);
+      threadTime(stamp,date,day,shortTime);
     }
     if(!link.parentNode)article.append(link);
   }

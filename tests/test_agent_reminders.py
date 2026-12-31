@@ -10,6 +10,35 @@ from tests import test_agent_iterative as fixture
 A = fixture.A
 
 
+class BuiltInWork(TestCase):
+    def test_continuation_does_not_offer_native_actions_to_extractive_work(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from studio import agent_inference
+
+        with TemporaryDirectory() as folder:
+            path=Path(folder)/"worker"
+            worker=Agent.create(path,"Reader")
+            with worker.store(write=True) as db:
+                agent_inference.grant(db,worker.actor,route=A,payer="own",calls=8,private=True)
+            worker.continuation(dict(route=A,effort="low",steps=4,budget_micros=0))
+            question="Which trail is open?"
+            answer="The cedar trail is open."
+            for preference,local_only,expected in ((A,True,"local:extractive"),
+                    ("bm25:passages",False,"bm25:passages"),("local:extractive",False,"local:extractive")):
+                with self.subTest(preference=preference):
+                    worker.prefer(preference)
+                    goal=worker.goal(question,text=answer,local_only=local_only)
+                    with patch.object(agent_models,"complete",wraps=agent_models.complete) as run:
+                        result=Agent(path).run(goal=goal)
+                    self.assertEqual(run.call_count,1)
+                    self.assertEqual(run.call_args.args[0],expected)
+                    self.assertFalse(run.call_args.kwargs.get("functions"))
+                    self.assertEqual((result["state"],result["text"]),("completed",answer))
+            with worker.store() as db:
+                self.assertFalse(agent_reminders.pending(db))
+
+
 class Reminders(TestCase):
     setUp = fixture.Loops.setUp
     grant = fixture.Loops.grant
@@ -153,7 +182,7 @@ class Reminders(TestCase):
                               observer_current=observer)
         receipt={"request":request,"state":"ready","session":None}
         with patch("studio.agent_live.time.time",return_value=now),patch(
-                "studio.agent_live._row",return_value=receipt),patch("studio.agent_live._source",return_value=(None,("synthetic-local-key",))):
+                "studio.agent_live._row",return_value=receipt),patch("studio.agent_live._private_keys",return_value=("synthetic-local-key",)):
             self.assertIsNone(Grant.local_reminder(grant,"schedule_reminder","voice-call",
                 json.dumps(dict(at=now+60,reason="Check another task"))))
             self.assertFalse(self.pending())
@@ -212,7 +241,7 @@ class Reminders(TestCase):
             observer_current=lambda: True)
         receipt=dict(request=request,state="open",session="admitted-local-session")
         with patch("studio.agent_live.time.time",return_value=now),patch("studio.agent_live._row",return_value=receipt),patch(
-                "studio.agent_live._source",return_value=(None,(provider,))),patch.object(
+                "studio.agent_live._private_keys",return_value=(provider,renderer)),patch.object(
                 agent_reminders,"settle",wraps=agent_reminders.settle) as settle,patch.object(
                 agent_notepad,"write",wraps=agent_notepad.write) as write:
             for secret in (provider,renderer):

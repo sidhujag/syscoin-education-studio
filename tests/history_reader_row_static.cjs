@@ -2,7 +2,7 @@
 const {test,before,after}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
 const {chromium,webkit}=require("playwright-core"),portal=path.join(__dirname,"../portal");
 const read=name=>fs.readFileSync(path.join(portal,name),"utf8"),css=process.env.STUDIO_HISTORY_PARENT_CSS?fs.readFileSync(process.env.STUDIO_HISTORY_PARENT_CSS,"utf8"):read("style.css"),app=read("app.js"),html=read("index.html");
-const markup=html.match(/<dialog id="chat-history"[\s\S]*?<\/dialog>/)[0],start=app.indexOf('    const btn=node("button","lineitem"),copy=node("span","copy");',app.indexOf("const rows=presented.map")),end=app.indexOf("    btn.onclick=e=>",start);assert.ok(start>=0&&end>start);
+const markup=html.match(/<dialog id="chat-history"[\s\S]*?<\/dialog>/)[0],start=app.indexOf('    const btn=node("div","lineitem"),copy=node("span","copy");',app.indexOf("const rows=presented.map")),end=app.indexOf("    btn.onclick=e=>",start);assert.ok(start>=0&&end>start);
 const construction=app.slice(start,end),W=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;
 before(async()=>{browser=await(W?webkit:chromium).launch(W?{}:{executablePath:process.env.CHROME_PATH});});
 after(async()=>browser?.close());
@@ -28,7 +28,7 @@ test(`History row reading aperture · ${width}×${height} ${scale}× ${dir}`,asy
     const all=[d,...d.querySelectorAll("*")].filter(el=>el instanceof HTMLElement),sizes=all.map(e=>parseFloat(getComputedStyle(e).fontSize));
     all.forEach((el,i)=>el.style.fontSize=sizes[i]*scale+"px");
   },{construction,scale});
-  const rows=p.locator("#conversations > button.lineitem");assert.equal(await rows.count(),4);
+  const rows=p.locator("#conversations > [role=button].lineitem");assert.equal(await rows.count(),4);
   const measure=row=>row.evaluate(el=>{
     const d=el.closest("dialog"),copy=el.querySelector(".copy"),title=copy.querySelector("strong"),preview=copy.querySelector("small"),state=copy.querySelector(".chat-state"),stamp=el.lastElementChild;
     const r=new Range(),rect=e=>e.getBoundingClientRect().toJSON(),glyphs=e=>{
@@ -52,7 +52,20 @@ test(`History row reading aperture · ${width}×${height} ${scale}× ${dir}`,asy
         const delta=first.top<bounds.top-.5?Math.floor(first.top-bounds.top):first.bottom>bounds.bottom+.5?Math.ceil(first.bottom-bounds.bottom):0;
         if(delta)d.scrollTop+=delta;
       }
-      return {field:field.textContent,focus:document.activeElement===el,first:glyphs(field)[0],clip:clip()};
+      const initial={field:field.textContent,focus:document.activeElement===el,first:glyphs(field)[0],clip:clip()},all=[];
+      const text=field.firstChild;
+      // The first glyph can remain readable while a later line is clipped.
+      for(const m of text.data.matchAll(/\S/gu)){
+        r.setStart(text,m.index);r.setEnd(text,m.index+m[0].length);
+        let g=r.getBoundingClientRect();const bounds=clip();
+        if(g.height<=bounds.bottom-bounds.top){
+          const delta=g.top<bounds.top-.5?Math.floor(g.top-bounds.top):g.bottom>bounds.bottom+.5?Math.ceil(g.bottom-bounds.bottom):0;
+          if(delta)d.scrollTop+=delta;
+        }
+        g=r.getBoundingClientRect();
+        all.push({glyph:{...g.toJSON(),hit:field.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2))},clip:clip(),focus:document.activeElement===el});
+      }
+      return {...initial,all};
     });
     return actual;
   });
@@ -82,8 +95,14 @@ test(`History row reading aperture · ${width}×${height} ${scale}× ${dir}`,asy
     // The entire row may exceed the short landscape reader height. The
     // title, preview, state and age must each remain independently
     // reachable while the exact native keyboard focus stays on the row.
-    for(const {field,focus,first,clip} of actual.reachable)
+    for(const {field,focus,first,clip,all} of actual.reachable){
       assert.ok(focus&&first.hit&&first.top>=clip.top-.5&&first.bottom<=clip.bottom+.5,JSON.stringify({field,first,clip}));
+      assert.ok(all.length>0);
+      for(const measured of all){
+        const {glyph,clip}=measured;
+        assert.ok(measured.focus&&glyph.width>0&&glyph.height>0&&glyph.hit&&glyph.left>=clip.left-.5&&glyph.right<=clip.right+.5&&glyph.top>=clip.top-.5&&glyph.bottom<=clip.bottom+.5,JSON.stringify({field,measured}));
+      }
+    }
   }
   assert.equal(attempted,0);
 });

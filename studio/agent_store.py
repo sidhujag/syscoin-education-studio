@@ -28,6 +28,8 @@ _SCHEMA = (
        tool TEXT NOT NULL, arguments TEXT NOT NULL, step INTEGER NOT NULL, phase TEXT NOT NULL,
        state TEXT NOT NULL, reason TEXT NOT NULL, result TEXT NOT NULL, created INTEGER NOT NULL,
        lease TEXT NOT NULL DEFAULT '', deadline INTEGER NOT NULL DEFAULT 0)""",
+    """CREATE INDEX agent_assignment_leases ON goals(deadline,id)
+       WHERE state IN ('loop_ready','unknown') AND lease!=''""",
     """CREATE TABLE checkpoints (
        goal TEXT REFERENCES goals(id), step INTEGER, phase TEXT NOT NULL, value TEXT NOT NULL,
        receipt TEXT NOT NULL, recorded INTEGER NOT NULL, PRIMARY KEY(goal,step))""",
@@ -38,10 +40,6 @@ _SCHEMA = (
     # A point lookup must not scan the sharing history for every private source.
     """CREATE INDEX selected_withdrawals ON selected(kind,ref)
        WHERE state IN ('withdrawing','withdrawn')""",
-    # The device's association, permission to call an external route and
-    # any return-to-Studio receipt are intentionally absent from the archive.
-    """CREATE TABLE device (
-       singleton INTEGER PRIMARY KEY CHECK(singleton=1), migration TEXT NOT NULL DEFAULT '')""",
     """CREATE TABLE originated (goal TEXT PRIMARY KEY REFERENCES goals(id))""",
 )
 _COLUMNS = {
@@ -399,7 +397,6 @@ def _new(path):
         for sql in _SCHEMA:
             db.execute(sql)
         install_queue(db)
-        db.execute("INSERT INTO device(singleton) VALUES(1)")
         client_expenses.install(db)
         agent_inference.install(db)
         agent_activity.install(db)
@@ -410,13 +407,11 @@ def _new(path):
             agent_inference.grant(db, actor, route=route, payer="self")
 
 
-def create(path, name, actor, *, preferences=None, migration="", memories=()):
+def create(path, name, actor, *, preferences=None, memories=()):
     identity = uuid4().hex
     with _new(path) as db:
         db.execute("INSERT INTO person VALUES(1,?,?,?,?,0,0)",
                    (identity, identifier(actor or identity), text(name, 200), encode(preferences or {})))
-        if migration:
-            db.execute("UPDATE device SET migration=?", (encode(migration),))
         db.executemany("INSERT INTO memories VALUES(?,?,?,?)", memories)
 
 

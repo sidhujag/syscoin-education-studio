@@ -239,21 +239,10 @@ def grant(db, actor, *, route=_DEFAULT, payer="self", key_env="", private=None,
         raise ValueError("Use a loopback port.")
     if pools.separate(pin):
         pools.install(db)
-    db.execute(_WINDOW_INDEX)
-    # Omitted limits preserve the existing grant. Explicit zero closes paid peer replies.
-    if not any(c[1] == "peer_calls" for c in db.execute("PRAGMA table_info(agent_model_grants)")):
-        db.execute("ALTER TABLE agent_model_grants ADD COLUMN peer_calls INTEGER")
-        db.execute("ALTER TABLE agent_model_grants ADD COLUMN peer_budget INTEGER")
-    _peer_column(db)
     db.execute("INSERT OR REPLACE INTO agent_model_grants VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                (actor, route, payer, private, calls, budget_micros, input_rate, output_rate,
                 key_env, pin, port if cap["provider"] == "llama" else 0,
                 _json(efforts), _json(tools), delegate, uuid4().hex, peer_calls, peer_budget))
-
-
-def _peer_column(db):
-    if not any(c[1] == "peer_reply" for c in db.execute("PRAGMA table_info(agent_model_runs)")):
-        db.execute("ALTER TABLE agent_model_runs ADD COLUMN peer_reply INTEGER NOT NULL DEFAULT 0 CHECK(peer_reply IN (0,1))")
 
 
 def revoke(db, actor, route):
@@ -267,23 +256,16 @@ def _ready(db, row):
     return bool(pin and hmac.compare_digest(pin, row["pin"]))
 
 
-def _grant_terms(row):
-    # A grant on another route can add columns while this one is in flight.
-    # A legacy grant already has the same restrictions as the schema defaults.
-    return {"peer_calls": None, "peer_budget": None, **row}
-
-
 def _grant_current(db, row):
     current = db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=?",
                          (row["actor"], row["route"])).fetchone()
-    return current is not None and _grant_terms(current) == _grant_terms(row) and _ready(db, current)
+    return current is not None and dict(current) == dict(row) and _ready(db, current)
 
 
 def discover(db, actor):
     """No tokens, inference requests, environment names or internet probes."""
     result = []
     for row in db.execute("SELECT * FROM agent_model_grants WHERE actor=? ORDER BY route", (actor,)):
-        row = _grant_terms(row)
         result.append(dict(models.capabilities(row["route"]), efforts=json.loads(row["efforts"]),
                            tools=json.loads(row["tools"]), delegate=bool(row["delegate"]),
                            private=bool(row["private"]), available=_ready(db, row), payer=row["payer"],
@@ -302,13 +284,11 @@ def prefer(db, actor, *, route, now, objective="", effort="", policy="fixed"):
     target = next((c for c in discover(db, actor) if c["route"] == route), None)
     if not target or effort and effort not in target["efforts"]:
         raise ValueError("Choose a granted route and effort.")
-    db.execute(_PREFERENCE_INDEX)
     return db.execute("""INSERT INTO agent_model_preferences(actor,objective,route,effort,policy,at)
                        VALUES(?,?,?,?,?,?)""", (actor, objective, route, effort, policy, now)).lastrowid
 
 
 def undo(db, actor, *, now, objective=""):
-    db.execute(_PREFERENCE_INDEX)
     return bool(db.execute("""UPDATE agent_model_preferences SET undone=?
              WHERE id=(SELECT max(id) FROM agent_model_preferences WHERE actor=? AND objective=? AND undone=0)""",
              (max(now, 1), actor, objective)).rowcount)
@@ -402,7 +382,7 @@ def measurements(db, actor, objective):
 
 def request_measurements(db, actor, objective):
     """Raw model requests for diagnosis, including continuations. Never used as delivery credit."""
-    sends = _dispatches(db)
+    sends = "sum(dispatches)"
     return [dict(row) for row in db.execute(f"""SELECT route,effort,kind,{sends} AS attempts,
         sum(state='completed') AS completed,sum(state='failed')+{sends}-count(*) AS failed,
         sum(state='unknown') AS pending,
@@ -444,50 +424,32 @@ def _pick(db, actor, objective, candidates, anchor, policy, task, now):
                   f"{s['successes']}/{s['samples']} delivered · price and latency considered")
 
 
-def _dispatches(db):
-    # Images from before multi-account support upgrade on the first such grant.
-    return ("coalesce(sum(dispatches),0)" if pools.counted(db) else "count(*)")
-
-
-def _window_index(db):
-    return any(row[1] == "agent_model_window" for row in db.execute("PRAGMA index_list(agent_model_runs)"))
-
-
-def _window(db, payer, now, *, indexed=None, paid_peers=False):
-    if indexed is None:
-        indexed = _window_index(db)
-    metrics = f"""SELECT {_dispatches(db)} AS calls,coalesce(sum(coalesce(cost,reserve)),0) AS amount,
+def _window(db, payer, now, *, paid_peers=False):
+    metrics = """SELECT coalesce(sum(dispatches),0) AS calls,coalesce(sum(coalesce(cost,reserve)),0) AS amount,
              count(*) FILTER (WHERE state='unknown' AND reserve>0) AS pending"""
     peer = " AND peer_reply=1" if paid_peers else ""
-    if indexed:
-        # Separate aggregate branches keep both index seeks even when ANALYZE
-        # estimates no unresolved rows and would scan the entire payer.
-        base = f"FROM agent_model_runs INDEXED BY agent_model_window WHERE payer=? AND {_MODEL_UNKNOWN}"
-        return db.execute(f"""SELECT sum(calls),sum(amount),sum(pending) FROM (
-            {metrics} {base}=1 {peer}
-            UNION ALL
-            {metrics} {base}=0 AND {_MODEL_TIME}>? {peer})""", (payer, payer, now-86400)).fetchone()
-    return db.execute(f"""{metrics} FROM agent_model_runs WHERE payer=?
-        AND ({_MODEL_TIME}>? OR state='unknown'){peer}""", (payer,now-86400)).fetchone()
+    # Keep both seeks even when ANALYZE estimates no unresolved rows.
+    base = f"FROM agent_model_runs INDEXED BY agent_model_window WHERE payer=? AND {_MODEL_UNKNOWN}"
+    return db.execute(f"""SELECT sum(calls),sum(amount),sum(pending) FROM (
+        {metrics} {base}=1 {peer}
+        UNION ALL
+        {metrics} {base}=0 AND {_MODEL_TIME}>? {peer})""", (payer, payer, now-86400)).fetchone()
 
 
-def _payer_window(db,payer,now,*,indexed=None,paid_peers=False,cache=None):
+def _payer_window(db,payer,now,*,paid_peers=False,cache=None):
     """Reuse a rolling read only within one coherent, pre-dispatch snapshot."""
     if cache is None:
-        return _window(db,payer,now,indexed=indexed,paid_peers=paid_peers)
+        return _window(db,payer,now,paid_peers=paid_peers)
     key=(payer,now,paid_peers)
     if key not in cache:
-        cache[key]=_window(db,payer,now,indexed=indexed,paid_peers=paid_peers)
+        cache[key]=_window(db,payer,now,paid_peers=paid_peers)
     return cache[key]
 
 
-def _expiry(db, payer, now, calls, *, indexed=None):
-    if indexed is None:
-        indexed = _window_index(db)
-    current = (f"INDEXED BY agent_model_window WHERE payer=? AND {_MODEL_UNKNOWN}=0 AND "
-               if indexed else "WHERE payer=? AND ")
-    return db.execute(f"""SELECT min({_MODEL_TIME}) FROM agent_model_runs {current}
-        state!='unknown' AND {_MODEL_TIME}>? AND (? OR coalesce(cost,reserve)>0)""",
+def _expiry(db, payer, now, calls):
+    return db.execute(f"""SELECT min({_MODEL_TIME}) FROM agent_model_runs INDEXED BY agent_model_window
+        WHERE payer=? AND {_MODEL_UNKNOWN}=0 AND state!='unknown'
+        AND {_MODEL_TIME}>? AND (? OR coalesce(cost,reserve)>0)""",
         (payer, now-86400, calls)).fetchone()[0]
 
 
@@ -587,22 +549,21 @@ def own_allowance(db,actor,now,*,route="",peer_reply=False,live_route="",cache=N
         pref=preference(db,actor,"")
         route=pref["route"] if pref else _DEFAULT
     result={}
-    indexed=_window_index(db)
     for name in dict.fromkeys(r for r in (route,live_route) if r):
         row=db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=?",(actor,name)).fetchone()
         if person["paused"] or not row or not row["private"] or not _ready(db,row):
             result[name]={"state":"unavailable"}
             continue
-        option=dict(_grant_terms(dict(row)),budget_micros=row["budget"],peer_budget_micros=row["peer_budget"])
+        option=dict(row,budget_micros=row["budget"],peer_budget_micros=row["peer_budget"])
         payer=row["payer"]
-        window=_payer_window(db,payer,now,indexed=indexed,cache=cache)
+        window=_payer_window(db,payer,now,cache=cache)
         remaining=_allowance(option,window,0,0)
         calls,money=remaining["remaining_calls"],remaining["remaining_micros"]
         if peer_reply and name==route and option["input_rate"] and option["peer_calls"] is not None:
             if option["peer_calls"]==0:
                 calls,money=0,0
             else:
-                peers=_payer_window(db,payer,now,indexed=indexed,paid_peers=True,cache=cache)
+                peers=_payer_window(db,payer,now,paid_peers=True,cache=cache)
                 pc,pm=_peer_capacity(option,window,peers)
                 calls=call_ceiling(calls,pc)
                 money=call_ceiling(money,max(0,pm) if pm is not None else None)
@@ -687,10 +648,9 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
         return dict(base, reason=_PEER_OFF)
     if paid_peer or input_bound is not None:
         now = int(time.time()) if now is None else now
-        indexed = _window_index(db)
-        window = _payer_window(db, selected["payer"], now, indexed=indexed,cache=_payer_windows)
+        window = _payer_window(db, selected["payer"], now,cache=_payer_windows)
         if paid_peer:
-            peers = _payer_window(db, selected["payer"], now, indexed=indexed,paid_peers=True,cache=_payer_windows)
+            peers = _payer_window(db, selected["payer"], now,paid_peers=True,cache=_payer_windows)
 
     def held(c):
         if local_only and c["external"]:
@@ -775,7 +735,7 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
                 # request or an unknown charge stays held, never guessed at.
                 budget=anchor["budget_micros"]
                 if budget is None or anchor["reserve_micros"]<=budget:
-                    expiry = _expiry(db, anchor["payer"], now, anchor["remaining_calls"]==0, indexed=indexed)
+                    expiry = _expiry(db, anchor["payer"], now, anchor["remaining_calls"]==0)
                     if expiry is not None:
                         unavailable["retry_at"]=expiry+86400
                 else:
@@ -824,11 +784,11 @@ def _receipt(row):
     return dict(state=row["state"], reason=row["reason"], text=row["text"], route=row["route"],
                 usage_ref=row["usage_ref"], charge_ref=row["usage_ref"], effort=row["effort"],
                 factors=row["factors"], context=row["scope"], tools=json.loads(row["tools"]),
-                plan_digest=row["plan_digest"] if "plan_digest" in row.keys() else None,
+                plan_digest=row["plan_digest"],
                 delegate=bool(row["delegate"]), proposal=proposal,
                 elapsed_ms=row["elapsed_ms"], cost_micros=row["cost"], estimate_micros=row["estimate"],
                 tokens=dict(input_tokens=row["inputs"], output_tokens=row["outputs"]),
-                dispatches=row["dispatches"] if "dispatches" in row.keys() else 1)
+                dispatches=row["dispatches"])
 
 
 def receipt(db, actor, request_id):
@@ -837,9 +797,6 @@ def receipt(db, actor, request_id):
 
 
 def _record(db, actor, request_id):
-    # Upgrade old stores as part of the existing receipt write. A read-only
-    # route preview or an idle worker never migrates a ledger.
-    db.execute(_WINDOW_INDEX)
     row = db.execute("SELECT * FROM agent_model_runs WHERE actor=? AND request_id=?", (actor, request_id)).fetchone()
     client_expenses.record(db, row["started"], objective=row["objective"], kind=row["kind"], actor=actor,
                         usage_ref=row["usage_ref"], cost_micros=row["cost"], state=row["state"],
@@ -1005,22 +962,21 @@ def _context_menu(db,actor,now,options,*,context,personal=None,goal="",check_id=
                   delegate=False,plan_digest=None,kind="ordinary",task="answer",allow_external=True,
                   release=False,payer_windows=None):
     """The actual optional private context and local native operations for a new turn."""
-    memory_route=""
-    if (context == "private" and (personal is not None or goal)
-            and not (check_id or tools or delegate or plan_digest) and kind == "ordinary"
-            and task not in ("summarize", "plan") and allow_external and not release):
-        # Extractive routes retain the exact original source boundary.
-        preview=choose(db,actor,**options,now=now,task=task,_payer_windows=payer_windows)
-        if preview["available"] and preview["structured"]:
-            memory_route=preview["route"]
+    if (context!="private" or kind!="ordinary" or task in ("summarize","plan")
+            or personal is None and not goal or check_id or plan_digest or release or not allow_external):
+        return "",None,()
+    # Only a structured model can use optional native actions. Keep both
+    # pricing and dispatch on the original inputs for extractive routes.
+    preview=choose(db,actor,**options,now=now,task=task,_payer_windows=payer_windows)
+    if not preview["available"] or not preview["structured"]:
+        return "",None,()
+    memory_route="" if tools or delegate else preview["route"]
     from . import agent_reminders,agent_notepad
     reminder_generation=None
     reminder_tools=()
-    if (context=="private" and kind=="ordinary" and task not in ("summarize","plan")
-            and (personal is not None or goal) and not (check_id or plan_digest or release)):
-        if approved:=agent_reminders.approval(db,actor):
-            reminder_generation=approved[0]
-            reminder_tools=agent_reminders.contract(db,actor,now,approved=approved)
+    if approved:=agent_reminders.approval(db,actor):
+        reminder_generation=approved[0]
+        reminder_tools=agent_reminders.contract(db,actor,now,approved=approved)
     note_tools=agent_notepad.contract(db,actor) if memory_route else ()
     return memory_route,reminder_generation,(*reminder_tools,*note_tools)
 
@@ -1104,8 +1060,7 @@ def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, 
     """Expose an affordability bit, never a payer label, grant, ceiling or account balance."""
     offered = {r for r, _ in choices.preferences.values()}
     offered_routes = {r["route"]: r for r in discover(db, actor) if r["route"] in offered}
-    indexed = _window_index(db)
-    windows = {payer: _payer_window(db,payer,now,indexed=indexed,cache=payer_windows) for payer in {r["payer"] for r in offered_routes.values()}}
+    windows = {payer: _payer_window(db,payer,now,cache=payer_windows) for payer in {r["payer"] for r in offered_routes.values()}}
     last = [r for r, c in offered_routes.items() if remaining_calls(c["calls"], windows[c["payer"]][0]) == 1]
     if not last and all(not c["input_rate"] and _allowance(c, windows[c["payer"]], 0, 0)["affordable"]
                         for c in offered_routes.values()):
@@ -1396,11 +1351,11 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             return _hold(target, "This model has already attempted that check. Use its original receipt.")
         keys, pin = _credentials(db, row["key_env"], target)
         from .client_json import contains_key
-        contract = _json(functions or schema) if (functions or schema) and keys else ""
+        protected_keys=_disclosure_keys(db,row,keys) if memory_route or local_tools else keys
+        contract = _json(functions or schema) if (functions or schema) and protected_keys else ""
         guide=_presented_history(prompt,instructions,frame,prior)
         if (not hmac.compare_digest(pin, row["pin"])
-                or keys and contains_key((prompt,guide,contract,functions or schema),
-                    _disclosure_keys(db,row,keys) if memory_route or local_tools else keys)):
+                or protected_keys and contains_key((prompt,guide,contract,functions or schema),protected_keys)):
             return _hold(target, "Check the approved provider settings.")
         reserve = decision["reserve_micros"]
         if goal:
@@ -1448,21 +1403,13 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 ticket = pools.reserve(db, actor, request_id, grant, keys.index(key), decision["remaining_calls"])
         else:
             key = keys[0] if keys else ""
-        if plan_digest and not any(c[1] == "plan_digest" for c in db.execute("PRAGMA table_info(agent_model_runs)")):
-            db.execute("ALTER TABLE agent_model_runs ADD COLUMN plan_digest TEXT")
         db.execute("""INSERT INTO agent_model_runs(actor,request_id,digest,objective,kind,payer,route,effort,
-            scope,tools,delegate,factors,usage_ref,started,state,reason,reserve,check_id,mail_turn)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'unknown','Awaiting a confirmed receipt.',?,?,?)""",
+            scope,tools,delegate,factors,usage_ref,started,state,reason,reserve,check_id,mail_turn,
+            plan_digest,peer_reply)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'unknown','Awaiting a confirmed receipt.',?,?,?,?,?)""",
             (actor, request_id, digest, objective, kind, row["payer"], target, decision["effort"], context,
-             _json(tools), delegate, decision["reason"], ref, now, reserve, check_id or None,mail_turn))
-        if plan_digest:
-            db.execute("UPDATE agent_model_runs SET plan_digest=? WHERE actor=? AND request_id=?",
-                       (plan_digest, actor, request_id))
-        if peer_reply and row["input_rate"]:
-            if "peer_calls" not in row.keys():
-                _peer_column(db)
-            db.execute("UPDATE agent_model_runs SET peer_reply=1 WHERE actor=? AND request_id=?",
-                       (actor, request_id))
+             _json(tools), delegate, decision["reason"], ref, now, reserve, check_id or None,mail_turn,
+             plan_digest or None,int(bool(peer_reply and row["input_rate"]))))
         if goal:
             agent_outcomes.bind(db, actor, goal, task, ref)
         _record(db, actor, request_id)
@@ -1543,6 +1490,9 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                                                     else f for f in functions)
                                 prompt=_json(body)
                                 refresh=True
+                    if current and (memory_route or local_tools):
+                        current=not contains_key((prompt,_presented_history(prompt,instructions,frame,prior),
+                            functions or schema),_disclosure_keys(tx,row,keys))
             except Exception:
                 current=False
             if not current:
@@ -1611,8 +1561,15 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 raise ValueError("Expected a completed native tool or text turn.")
             answer=models.native_turn(answer.text,answer.call,functions)
             calls=answer.call if isinstance(answer.call,tuple) else (answer.call,) if answer.call else ()
+            # Refuse a protected credential in just the optional local effect.
+            # Independent valid prose and other offered actions still settle.
+            safe_calls=tuple(c for c in calls if c["name"] not in (*agent_reminders.FUNCTIONS,agent_notepad.NAME)
+                             or not contains_key(c["arguments"],protected_keys))
+            if len(safe_calls)!=len(calls):
+                answer=models.NativeTurn(answer.text,safe_calls or None)
+            calls=safe_calls
             normalized=_json([answer.text,[{k:v for k,v in call.items() if k!="id"} for call in calls]])
-            if any(k in normalized for k in keys) or contains_key([answer.text,[{k:v for k,v in call.items() if k!="id"} for call in calls]],keys) or any(line in normalized for line in private_totals) or _unsafe(normalized):
+            if any(k in normalized for k in protected_keys) or contains_key([answer.text,[{k:v for k,v in call.items() if k!="id"} for call in calls]],protected_keys) or any(line in normalized for line in private_totals) or _unsafe(normalized):
                 raise ValueError("Unsafe model response.")
             reminder_calls=tuple(c for c in calls if c["name"] in agent_reminders.FUNCTIONS)
             note_call=next((c for c in calls if c["name"]==agent_notepad.NAME),None)
@@ -1642,7 +1599,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 elif reflection is not None:
                     selection=dict(reflected=True)
                     proposal=_json(selection)
-        if (not isinstance(answer, str) or (not answer.strip() and not native_mode) or _unsafe(answer) or any(k in answer for k in keys)
+        if (not isinstance(answer, str) or (not answer.strip() and not native_mode) or _unsafe(answer) or contains_key(answer,protected_keys)
                 or len(answer.encode()) > 64000 or counts[1] > output_limit):
             raise ValueError
         # Blank narration carries no words. Preserve actual authored text
@@ -1682,6 +1639,15 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             state, reason, text, proposal = "failed", agent_outcomes.GRANT_CHANGED, "", None
         if state == "completed" and frame and not frame.current(db,direct=direct):
             state, reason, text, proposal = "failed", agent_outcomes.CONTEXT_WITHDRAWN, "", None
+        if state=="completed" and (memory_route or local_tools):
+            # A sibling route may have been granted while this paid turn ran.
+            current_keys=_disclosure_keys(db,row,keys)
+            if contains_key((text,selection,reflection),current_keys):
+                state,reason,text,proposal="failed","Unsafe model response.","",None
+            else:
+                reminder_calls=tuple(c for c in reminder_calls if not contains_key(c["arguments"],current_keys))
+                if note_call and contains_key(note_call["arguments"],current_keys):
+                    note_call=None
         reminder_ready=(state=="completed" and bool(reminder_calls) and reminder_generation is not None)
         note_ready=(state=="completed" and note_call is not None)
         # A completed provider turn is not necessarily a usable goal result.
@@ -1889,8 +1855,9 @@ def restore_state(db, actor, data):
             continue
         columns = [r[1] for r in db.execute(f"PRAGMA table_info({table})") if r[1] != "id"]
         for record in data[table]:
-            if table == "agent_model_runs" and isinstance(record, dict):
-                record = {"plan_digest": None, "dispatches": 1, "peer_reply": 0, **record}
+            if not isinstance(record, dict) or set(record) != set(columns) or record["actor"] != actor:
+                raise ValueError("Invalid model history.")
+            if table == "agent_model_runs":
                 if type(record["dispatches"]) is not int or record["dispatches"] not in (1, 2):
                     raise ValueError("Invalid dispatch count.")
                 if type(record["peer_reply"]) is not int or record["peer_reply"] not in (0, 1):
@@ -1898,8 +1865,6 @@ def restore_state(db, actor, data):
                 proposal=json.loads(record.get("proposed") or "null")
                 if isinstance(proposal,dict) and any(k in proposal for k in ("own_context","own_retired","own_effects","own_pending_effect")):
                     raise ValueError("Portable model history cannot contain local observation context.")
-            if not isinstance(record, dict) or set(record) != set(columns) or record["actor"] != actor:
-                raise ValueError("Invalid model history.")
             if table=="agent_model_runs" and isinstance(record["request_id"],str) and (
                     record["request_id"].startswith("mail-memory:") != (record["mail_turn"] is not None)):
                 raise ValueError("Invalid private mail parent.")

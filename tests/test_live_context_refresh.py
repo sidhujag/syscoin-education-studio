@@ -94,7 +94,7 @@ class ContextRefresh(IsolatedAsyncioTestCase):
               patch.object(attention,"observations",items),patch.object(attention,"open_ids",retained),
               patch.object(agent_messages,"catch_up",sweep),
               patch.object(wire,"https",return_value=object()),
-              patch.object(agent_live,"_source",return_value=(None,[grant.api_key]))):
+              patch.object(agent_live,"_private_keys",return_value=[grant.api_key])):
             await relay.refresh_context()
             # Interrupt the first actual record after the header-only frame.
             self.assertEqual(len(frames),2)

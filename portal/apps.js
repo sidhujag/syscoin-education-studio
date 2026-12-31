@@ -761,7 +761,14 @@ export function createApps(host){
     // At an exact fit an integral scroll offset can clip either edge.
     const footerClips=reading&&Array.from(bar.querySelectorAll("button")).some(el=>
       Math.ceil(el.getBoundingClientRect().height)>bar.clientHeight);
-    const pane=box?.open||footerClips||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
+    // A newly resolved form can add its footer below a previously readable
+    // refusal while the reader is deliberately at the top. The refusal
+    // may fit alone but its position below the installation identity does
+    // not. Keep the actions in the existing body reader in that case.
+    const refusal=main.querySelector(":scope>.ap-preference-refusal");
+    const refusalClips=refusal&&Math.ceil(refusal.getBoundingClientRect().bottom-
+      body.getBoundingClientRect().top+body.scrollTop)>room;
+    const pane=box?.open||footerClips||refusalClips||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
     const active=document.activeElement,focused=bar.contains(active);
     // Do not reparent controls on a normal press or while reading the
     // footer. A previously fully visible keyboard action that is clipped

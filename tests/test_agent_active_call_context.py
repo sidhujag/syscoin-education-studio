@@ -104,6 +104,100 @@ class ActiveCallContext(TestCase):
         finally:
             call.settle({"seconds":1},final=True)
 
+
+    def test_ordinary_dm_completion_retains_meet_and_separate_process_reports_only_known_activity(self):
+        import base64,os,subprocess,sys,threading
+        from concurrent.futures import ThreadPoolExecutor
+        from studio import agent_activity
+        from tests.activity_fixture import track_activity_reporters
+        tracker=track_activity_reporters(self,owns=lambda agent:agent.path==self.agent.path)
+        call=self.meeting()
+        meet=dict(channel="Meet",state="open")
+        def status(text):
+            marker="Current own local activity: "
+            return json.JSONDecoder().raw_decode(text.split(marker,1)[1])[0]
+        def other_process():
+            # Same operator-owned slot and synthetic key, separate interpreter
+            # just as the supported SSH Live command uses. No provider or Studio I/O.
+            code="""import json,sys
+from studio import agent_cloud,agent_context
+from studio.agent import Agent
+with agent_cloud.deployment() as fleet:
+    agent=Agent(fleet.slot(sys.argv[1]))
+    with agent.store() as db:
+        print(json.dumps(agent_context.self_status(db,agent.actor,int(sys.argv[2]))))
+"""
+            env=dict(os.environ,AGENT_DATA_DIR=str(self.f.team.personal),
+                     AGENT_KEY=base64.b64encode(self.f.team.key).decode("ascii"))
+            result=subprocess.run([sys.executable,"-B","-c",code,self.agent.path.name,str(self.f.live.now)],
+                         env=env,capture_output=True,text=True,check=True,timeout=10)
+            return json.loads(result.stdout)
+        def dispatch():
+            track=agent_activity.begin(self.agent,self.f.transport)
+            result="unknown"
+            try:
+                result=agent_arrival_mail.idle(self.agent,self.f.transport,mail_tools=True)
+                return result
+            finally:
+                track.finish(result)
+        entered,release=threading.Event(),threading.Event()
+        def answer(*args,**kwargs):
+            entered.set()
+            if not release.wait(10): raise AssertionError("Synthetic provider was not released.")
+            return agent_models.NativeTurn("Reviewed."),(30,8)
+        try:
+            self.f.owner("message",member_id="coordinator",body="Review this ordinary private receipt.")
+            with patch.object(agent_models,"complete",side_effect=answer) as model,ThreadPoolExecutor(max_workers=1) as pool:
+                future=pool.submit(dispatch)
+                try:
+                    self.assertTrue(entered.wait(10))
+                    same=status(call.self_status())
+                    separate=other_process()
+                finally:
+                    release.set()
+                self.assertEqual(future.result(timeout=10),"completed")
+                model.assert_called_once()
+            tracker.drain()
+            after=status(call.self_status()); separate_after=other_process()
+            self.f.owner("message",member_id="coordinator",body="Review another ordinary receipt.")
+            def next_turn(*args,**kwargs):
+                view=status(kwargs["instructions"])
+                self.assertEqual(view["status"],"idle")
+                self.assertEqual(view["local_live_session"],meet)
+                return agent_models.NativeTurn("Reviewed the second receipt."),(30,8)
+            with patch.object(agent_models,"complete",side_effect=next_turn) as model:
+                self.assertEqual(dispatch(),"completed")
+                model.assert_called_once()
+            tracker.drain()
+            final=status(call.self_status())
+            for view in (same,separate,after,separate_after,final):
+                self.assertEqual(view["local_live_session"],meet)
+            self.assertTrue(call.current())
+            supported=(sys.platform=="linux" and os.uname().machine in ("x86_64","aarch64")
+                       and sys.maxsize>2**32)
+            self.assertEqual((after["status"],separate_after["status"],final["status"]),("idle","idle","idle"))
+            # A status mechanism failure is never an inference refusal.
+            self.f.owner("message",member_id="coordinator",body="Review with unavailable activity observation.")
+            with patch.object(agent_activity,"_ofd",return_value=None,create=True),patch.object(
+                    agent_models,"complete",return_value=(agent_models.NativeTurn("Reviewed."),(30,8))) as model:
+                self.assertEqual(dispatch(),"completed")
+                model.assert_called_once()
+            tracker.drain()
+            self.f.owner("message",member_id="coordinator",body="Review an interrupted private receipt.")
+            with patch.object(agent_models,"complete",side_effect=OSError("Synthetic connection interrupted.")) as model:
+                self.assertEqual(dispatch(),"unknown")
+                model.assert_called_once()
+            tracker.drain()
+            cold=status(call.self_status());separate_cold=other_process()
+            for view in (cold,separate_cold):
+                self.assertEqual(view["status"],"waiting")
+                self.assertEqual(view["local_live_session"],meet)
+            print("ACTUAL_CROSS_PROCESS_STATUS",same["status"],separate["status"],after["status"],
+                  separate_after["status"],final["status"],cold["status"],separate_cold["status"],"Meet open",flush=True)
+            self.assertEqual((same["status"],separate["status"]),("working","working" if supported else "waiting"))
+        finally:
+            call.settle({"seconds":1},final=True)
+
     def test_completed_phrase_and_interrupted_draft_reach_next_dm_group_and_private_work(self):
         from studio import agent_inference
         cap=9371

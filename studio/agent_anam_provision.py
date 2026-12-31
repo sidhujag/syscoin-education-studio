@@ -324,7 +324,7 @@ def advance(client,candidate,*,application=None,factory=None,inspect_only=False)
             if not _reserve(client,request,claimed,snapshot,approved):
                 return "held"
             from . import agent_activity
-            with agent_activity.working(getattr(client.agent,"actor","")):
+            with agent_activity.working(getattr(client.agent,"actor",""),key=agent_activity.agent_key(client.agent)):
                 outcome,avatar=provider.create(claimed["name"],request,raw)
             source=""
         elif step["action"]=="inspect":

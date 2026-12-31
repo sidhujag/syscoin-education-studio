@@ -1126,6 +1126,9 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 .quoted{display:grid;gap:1px;flex:1;font-size:13px;border-inline-start:2px solid #82d3a6;padding-inline-start:9px;color:#c8dbd2}
 .quoted strong{color:var(--mint);font-weight:550}
 .quoted span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#quote .quoted{display:flex;align-items:baseline;flex-wrap:wrap;column-gap:.5em}
+#quote .quoted strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#quote .quoted span{flex:1 1 100%}
 .frames,#attachments{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0}
 #attachments{padding:3px 8px}
 #attachments small{font-size:11px}
@@ -2306,9 +2309,8 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail #chat-side #profile-work{padding:4px 6px;margin:5px 0}
  #detail :is(#draft,#discussion-draft){align-self:center;padding-block:0;min-height:1lh;max-height:44px}
  #detail #quote{padding-block:2px}
- #detail #quote .quoted:not(:has(small)){display:flex;gap:5px}
- #detail #quote .quoted:not(:has(small)) strong{flex:none;max-width:35%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
- #detail #quote .quoted:has(small) span{display:none}
+ /* Keep a readable excerpt beside the source when it fits, below it otherwise. */
+ #detail #quote .quoted span{flex-basis:16ch}
  #detail #quote .icon{width:28px;height:28px}
  #detail #follow-up{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 }

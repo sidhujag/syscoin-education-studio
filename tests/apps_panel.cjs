@@ -1188,7 +1188,7 @@ for(const guest of [false,true])test("Shared installation stays visible in chat,
   for(const [i,id] of ["staging","production"].entries()){
     const card=inline.nth(i);
     assert.match(await card.innerText(),new RegExp("Workshop · "+id));
-    assert.equal(await card.locator(".ap-open").getAttribute("aria-description"),"Workshop · "+id);
+    assert.equal(await card.locator(".ap-open").getAttribute("aria-description"),"Workshop · "+id+" · Message #"+(17+i));
     assert.match(await card.locator(".ap-choice").first().getAttribute("aria-label"),new RegExp(id));
     await card.locator(".ap-open").click();
     const full=p.locator(".ap-panel .ap-card");await full.waitFor();

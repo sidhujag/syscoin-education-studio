@@ -205,7 +205,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
       if(here===epoch&&room===group&&editing()&&!saving&&status.firstChild===receipt)receipt.data=note;
     };
   }
-  function count(){
+  function count(members=new Set(group?.members)){
     const inherited=new Set(),queue=Array.from(expanded),visited=new Set(expanded);
     for(const key of queue)for(const id of reports.get(key)||[]){
       inherited.add(id);
@@ -227,22 +227,22 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
         else input.removeAttribute("aria-describedby");
       }
     }
-    const n=Array.from(ids).filter(id=>mode==="create"||group.members.includes(id)===(mode==="remove")).length;
+    const n=Array.from(ids).filter(id=>mode==="create"||members.has(id)===(mode==="remove")).length;
     const create=mode==="create";
     $("group-save").disabled=saving||(create?!trimUnicodeWhitespace(title.value):!n);
     if(create)text("group-save",n?"Create":"Create and add people");
     text("group-total",create&&!n?"":n+" "+(n===1?"person":"people"));
   }
   function list(){
-    const term=search.value.trim();
-    const peopleShown=people.filter(p=>mode==="remove"?group.members.includes(p.id):
-      !group?.members.includes(p.id)||reports.has(p.id)).filter(memberMatcher(term));
+    const term=search.value.trim(),members=new Set(group?.members);
+    const peopleShown=people.filter(p=>mode==="remove"?members.has(p.id):
+      !members.has(p.id)||reports.has(p.id)).filter(memberMatcher(term));
     const {labels}=labelProjection=projectMemberLabels(people,labelProjection);
     const content=peopleShown.slice(0,100).map(p=>{
       const row=node("div","contact"),label=node("label"),pick=node("input"),copy=node("span","copy");
       row.dataset.member=p.id;
       pick.type="checkbox";pick.checked=selected.has(p.id);
-      const detail=labels.get(p.id),current=group?.members.includes(p.id);
+      const detail=labels.get(p.id),current=members.has(p.id);
       pick.ariaLabel=[p.name,detail].filter(Boolean).join(", ");
       copy.append(setMemberName(node("strong"),p.name),node("small","",current&&mode==="add"?
         ["Already here · add team",detail].filter(Boolean).join(" · "):detail||memberRole(p)));
@@ -266,7 +266,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     if(!content.length)content.push(node("p","empty","No matching members."));
     if(peopleShown.length>content.length)content.push(node("small","","Search by name to see more people."));
     $("group-people").replaceChildren(...content);
-    count();
+    count(members);
   }
   function setMode(value){
     // Reopening initializes the draft; choosing the already active mode does not.

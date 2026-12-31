@@ -20,6 +20,7 @@ export function linkReferences(body,open){
   const pattern=/^((?:method|tool|note|report|knowledge):[1-9]\d{0,18}|guide:[1-9]\d{0,18}:[1-9]\d{0,9}|starter:[a-f0-9]{24}) · (.{1,240}?)( · Revision [1-9]\d{0,9})?$/u;
   // The revision displayed on an exact release must agree with its key.
   const release=/^(peer:(?<id>[1-9]\d{0,15}):(?<version>[1-9]\d{0,15})) · (?<title>.{1,240}) · Revision \k<version>$/u;
+  const links=[];
   for(const segment of [...body.childNodes]){
     if(segment.nodeType!==Node.TEXT_NODE||!segment.data.includes(" · "))continue;
     const content=[],value=segment.data;
@@ -38,11 +39,24 @@ export function linkReferences(body,open){
       if([...title].length>240)continue;
       const b=button("",()=>open(key),"kb-link");
       b.title=match[0];b.ariaLabel="Open knowledge · "+match[0];
-      b.append(icon("book"),node("span","",title));
+      const caption=node("span","",title);
+      b.append(icon("book"),caption);
+      links.push({id:key,title,caption});
       content.push(value.slice(offset,match.index),b);
       offset=match.index+match[0].length;
     }
     if(offset)segment.replaceWith(...content,value.slice(offset));
+  }
+  // A title can name several different references in the same message.
+  // Keep only ambiguous destinations visibly distinct; the exact lookup
+  // and accessible citation already use the original reference.
+  const marks=identitySuffixes(links,row=>row.title,row=>row.id,{
+    labels:(row,mark)=>[row.title+(mark?" · "+mark:"")]
+  });
+  for(const {id,caption} of links){
+    const mark=marks.get(id);
+    if(!mark)continue;
+    const suffix=node("bdi","",mark);suffix.dir="ltr";caption.append(" · ",suffix);
   }
 }
 

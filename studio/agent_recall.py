@@ -761,10 +761,6 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
         provided=re.fullmatch(r"goal-input:([a-f0-9]{32}):([0-9]+)",origin)
         if origin == "personal" or provided:
             source = "note"
-        elif re.fullmatch(r"personal-note:[1-9][0-9]*", origin):
-            # Migration accepts only explicitly selected, unlinked notes and
-            # reflections by this author. It does not preserve their subtype.
-            source = "transferred note"
         elif origin == "local practice" and key in practices()[0]:
             source = "practice"
         else:
@@ -917,7 +913,7 @@ def _excerpt(parts, terms, identifiers=(), soft=(), *, readable=False):
 
 
 def _snippets(source, fields, terms, identifiers=(), *, soft=()):
-    direct = source in ("note", "transferred note")
+    direct = source == "note"
     return tuple(_snippet(field, terms, identifiers=identifiers, soft=soft, direct_note=direct) for field in fields)
 
 
@@ -1069,7 +1065,7 @@ def _presentation_fields(record):
         return ("direction","recalled_provenance","audience")
     if record.get("source_kind")=="task_update":
         return ("direction","audience","source_status")
-    if record.get("source") in ("note","transferred note","practice","work"):
+    if record.get("source") in ("note","practice","work"):
         return ("direction","audience")
     return _PRESENTATION_LABELS[:1]
 
@@ -1197,7 +1193,7 @@ def record_pin(db,ident,agent=None,memo=None,*,current_work=False):
             from . import agent_observation_turn as attention
             if record["source"] in attention.SOURCES:
                 memo.observations.add(ident)
-            elif record["source"] in ("note", "transferred note", "practice") or record["source"]=="work" and record.get("source_kind")=="tool_result":
+            elif record["source"] in ("note", "practice") or record["source"]=="work" and record.get("source_kind")=="tool_result":
                 memo.records[ident] = pin
             elif (record["source"]=="work" and not model_observation_key(ident)
                     and not _work_observation_key(ident) and ident not in memo.checked_work):

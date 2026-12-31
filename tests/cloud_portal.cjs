@@ -50376,8 +50376,35 @@ for(const width of [320,1180])for(const control of [".shelf-jump",".shelf-save",
   await tab.focus();
   for(let i=0;i<12&&!(await target.evaluate(el=>el===document.activeElement));i++)await p.keyboard.press("Tab");
   assert.ok(await target.evaluate(el=>el===document.activeElement),"trusted native Tab reaches target");
-  const before=await mediaPagerFocus(p);assert.ok(before.full&&before.hit,JSON.stringify(before));
-  const original=await target.elementHandle(),count=queries.length;
+  const original=await target.elementHandle();
+  let before=await mediaPagerFocus(p);
+  if(width===1180&&control===".shelf-jump"&&!before.full&&before.hit){
+    // Native Tab can leave the fractional bottom edge of a fully readable
+    // date button just outside this reader. Establish the full-button
+    // precondition with a genuine local wheel before the passive poll.
+    const edge=await target.evaluate(async el=>{
+      const {rect:r,clip:c}=(await import("/ui.js")).elementPlacement(el);
+      const pane=document.querySelector("#side-shared"),range=document.createRange(),glyphs=[];
+      const walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);let n;
+      while(n=walker.nextNode())for(const part of n.data.matchAll(/\S/gu)){
+        range.setStart(n,part.index);range.setEnd(n,part.index+part[0].length);
+        for(const box of range.getClientRects())glyphs.push(box.width>0&&box.height>0&&box.left>=c.left&&box.right<=c.right&&
+          box.top>=c.top&&box.bottom<=c.bottom&&el.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)));
+      }
+      return {focus:el===document.activeElement&&el.matches(":focus-visible"),miss:r.bottom-c.bottom,
+        fits:r.left>=c.left-.5&&r.right<=c.right+.5&&r.top>=c.top-.5&&r.height<=c.bottom-c.top,
+        glyphs,scroll:pane.scrollTop,max:pane.scrollHeight-pane.clientHeight,outer:[scrollX,scrollY]};
+    });
+    const delta=Math.ceil(edge.miss+2);
+    assert.ok(edge.focus&&edge.fits&&edge.miss>.5&&edge.miss<=1&&edge.glyphs.length>0&&edge.glyphs.every(Boolean)&&
+      edge.scroll+delta<=edge.max,JSON.stringify(edge));
+    await wheelReader(p,p.locator("#side-shared"),delta);
+    assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement&&el.matches(":focus-visible")));
+    assert.deepEqual(await p.evaluate(()=>[scrollX,scrollY]),edge.outer);
+    before=await mediaPagerFocus(p);assert.equal(before.scroll,edge.scroll+delta);
+  }
+  assert.ok(before.full&&before.hit,JSON.stringify(before));
+  const count=queries.length;
   const held=state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
   t.after(()=>held.response.resolve(current));
   const poll=p.clock.fastForward(16000);await held.started.promise;
@@ -69355,4 +69382,99 @@ test("Knowledge · system colors keep the current command clear of its content "
  }
  await trigger.press("Enter");await p.waitForSelector("#knowledge",{state:"hidden"});
  assert.equal(await trigger.getAttribute("aria-expanded"),"false");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const dir of ["ltr","rtl"])test("History passive channel title authored punctuation direction "+width+" "+dir,async t=>{
+ const {p,user,handlers,open,posts,reads}=await portal(t,{width});user.briefing=true;
+ const names=["مرحبا!","مرحبا!","Ready!","Ready!"];
+ const threads=names.map((title,i)=>({thread:"group:"+(i+7),title,preview:"Same post",created_at:now}));
+ handlers.briefing=()=>({items:[],retired:[],threads});
+ await open();await p.setViewportSize({width,height:640});await p.evaluate(dir=>document.documentElement.dir=dir,dir);await enterHistory(p);
+ const rows=p.locator("#conversations [role=button][data-thread]");await rows.nth(3).waitFor();const observed=[];
+ for(const [i,item] of threads.entries()){
+  const row=rows.nth(i),head=row.locator("strong"),title=item.title,mark="Channel #"+item.thread.slice(6);await head.scrollIntoViewIfNeeded();
+  const glyphs=await head.evaluate((e,{title,mark})=>{
+    function find(value){const w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n;while(n=w.nextNode())if(n.data.includes(value))return {n,at:n.data.indexOf(value)};}
+    function rect(part,start,end){const r=document.createRange();r.setStart(part.n,part.at+start);r.setEnd(part.n,part.at+end);return r.getBoundingClientRect();}
+    const a=find(title),b=find(mark);if(!a||!b)return null;
+    const word=rect(a,0,title.length-1),punct=rect(a,title.length-1,title.length);
+    const hit=[word,punct].every(r=>r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+    const letters=[];for(let j=0;j<mark.length;j++){const r=rect(b,j,j+1);if(mark[j]!==" ")letters.push(r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));}
+    return {word:{left:word.left,right:word.right,top:word.top},punct:{left:punct.left,right:punct.right,top:punct.top},hit,letters};
+  },{title,mark});
+  const expected="# "+title+" · "+mark,text=await head.textContent(),ax=(await row.ariaSnapshot()).split("\n")[0];assert.equal(text,expected);assert.ok(ax.includes(expected));
+  observed.push({thread:item.thread,authored:i<2?"rtl":"ltr",glyphs,text,ax});
+ }
+ console.log("HISTORY_CHANNEL_TITLE_DIRECTION",JSON.stringify({width,dir,observed}));
+ assert.equal(new Set(observed.map(x=>x.ax)).size,4);assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="conversation").length,0);
+ assert.ok(observed.every(({glyphs:g,authored})=>g?.hit&&g.word.top===g.punct.top&&(authored==="rtl"?g.punct.right<=g.word.left+.5:g.punct.left>=g.word.right-.5)&&g.letters.length>=9&&g.letters.every(Boolean)),JSON.stringify(observed));
+});
+
+// A task reached through Knowledge is the same current Tasks destination
+// as the rail shortcut. Exercise only real mounted navigation and fictional
+// read-only fixtures; pause scheduled refreshes before the handoff.
+for(const width of [320,1180])for(const mode of ["blank","selected","refused discussion draft"])
+test("Chats rail · Knowledge task exact current destination "+width+" "+mode,async t=>{
+ const refused=mode==="refused discussion draft",blank=mode==="blank";
+ const desk=refused?await channelFixture(t,width):await chatDesk(t,width);
+ const {p,handlers,user,reads,posts}=desk;
+ const item={key:"method:2",kind:"method",title:"Fictional linked release reference",byline:"Alex Reed",timestamp:now-40,summary:"Read the exact linked task.",scope:"Studio",status:"local",revision:1,task_key:"peer:31",body:"Fictional reference evidence.",checks:0,uses:0,evidence:[]};
+ handlers.knowledge=(_member,_before,_job,q)=>q.has("item")?{item}:{items:[item],before:"",total:1,disputed:0};
+ handlers.inbox=()=>({unread:1,latest:[{thread:"decision:13",id:20,kind:"decision",sender:"eng",title:"Fictional current decision",count:1}]});
+ let selected=refused?"group:4":"group:7";
+ const taskReads=[];
+ if(refused){
+   user.conversations=true;handlers.conversations=()=>({channels:[{id:4,title:"Launch",updated_at:now}],recent:["eng"],before:null});
+   handlers.worklog=(_a,_b,_c,q)=>{taskReads.push(q.get("item"));return {items:[],names:{},now};};
+   await desk.enter();
+ }else{
+   const worklog=handlers.worklog;handlers.worklog=(...args)=>{taskReads.push(args[3].get("item"));return worklog(...args);};
+   await desk.start();if(!blank){await p.locator(desk.channel).press("Enter");await p.waitForSelector("#messages article");}
+ }
+ const rail=p.locator("#chat-rail"),shortcut=p.locator("#rail-knowledge"),top=p.locator("#top-knowledge");
+ if(!await rail.isVisible())await p.locator("#rail-toggle").press("Enter");
+ const thread=p.locator('#rail-channels [data-thread="'+selected+'"]');await thread.waitFor();
+ const readMarker=()=>p.evaluate(()=>{
+   const root=document.getElementById("chat-rail"),shortcuts=[document.getElementById("rail-inbox"),document.getElementById("rail-tasks")];
+   const threads=[...root.querySelectorAll("[data-thread]")];
+   return {rail:!root.hidden,board:document.getElementById("rail-board").hasChildNodes(),
+     visual:[...shortcuts.filter(b=>b.classList.contains("current")).map(b=>b.id),...threads.filter(b=>b.getAttribute("aria-current")==="true").map(b=>b.dataset.thread)],
+     aria:[...shortcuts,...threads].filter(b=>b.getAttribute("aria-current")==="true").map(b=>b.dataset.thread||b.id)};
+ });
+ const before=await readMarker(),expected=blank?(width<860?[]:["rail-inbox"]):[selected];
+ assert.deepEqual(before.visual,expected);assert.deepEqual(before.aria,expected);
+ if(!blank&&width<860)await p.locator("#rail-close").press("Enter");
+ if(refused){
+   await p.locator("#messages .thread-summary").first().press("Enter");await p.locator("#discussion-draft").waitFor();
+   await p.locator("#discussion-draft").fill("Keep this exact fictional draft.");
+ }
+ await (blank?shortcut:top).press("Enter");
+ await p.locator('#knowledge [data-item="method:2"]').press("Enter");
+ const detail=p.locator("#knowledge-detail");await detail.getByRole("heading",{name:item.title,exact:true}).waitFor();
+ await pauseAfterSetup(p);
+ const priorPosts=posts.length,priorReads=taskReads.length,route=await p.evaluate(()=>location.hash);
+ await detail.getByRole("button",{name:"Open task",exact:true}).press("Enter");
+ if(refused){
+   await p.waitForFunction(()=>document.querySelector("#knowledge .kb-feedback")?.textContent.includes("Finish the current action"));
+   assert.ok(await p.locator("#knowledge").evaluate(e=>e.open));
+   assert.equal(await p.inputValue("#discussion-draft"),"Keep this exact fictional draft.");
+   assert.equal(taskReads.length,priorReads);
+   const after=await readMarker();assert.deepEqual(after.visual,expected);assert.deepEqual(after.aria,expected);
+   console.log("KNOWLEDGE_TASK_RAIL",JSON.stringify({width,mode,before,after,route}));
+ }else{
+   const title=p.locator((blank?"#rail-board":"#side-work")+" .task-title");await title.waitFor();
+   assert.equal(await title.innerText(),"Check the wallet upgrade");
+   await p.waitForSelector("#knowledge",{state:"hidden"});
+   assert.deepEqual(taskReads.slice(priorReads),["peer:31"]);
+   const immediate=await readMarker();
+   if(width<860&&blank&&!await rail.isVisible())await p.locator("#rail-back").press("Enter");
+   if(width<860&&!blank&&!await rail.isVisible())await p.locator("#rail-toggle").press("Enter");
+   const after=await readMarker(),final=blank?["rail-tasks"]:[selected];
+   console.log("KNOWLEDGE_TASK_RAIL",JSON.stringify({width,mode,before,immediate,after,route,taskReads}));
+   if(width>=860){assert.deepEqual(immediate.visual,final);assert.deepEqual(immediate.aria,final);}
+   assert.deepEqual(after.visual,final);assert.deepEqual(after.aria,final);
+   if(blank)assert.ok(after.board);
+ }
+ assert.equal(await p.evaluate(()=>location.hash),route);
+ assert.equal(posts.length,priorPosts);
 });

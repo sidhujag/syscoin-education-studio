@@ -52,7 +52,20 @@ test(`History row reading aperture · ${width}×${height} ${scale}× ${dir}`,asy
         const delta=first.top<bounds.top-.5?Math.floor(first.top-bounds.top):first.bottom>bounds.bottom+.5?Math.ceil(first.bottom-bounds.bottom):0;
         if(delta)d.scrollTop+=delta;
       }
-      return {field:field.textContent,focus:document.activeElement===el,first:glyphs(field)[0],clip:clip()};
+      const initial={field:field.textContent,focus:document.activeElement===el,first:glyphs(field)[0],clip:clip()},all=[];
+      const text=field.firstChild;
+      // The first glyph can remain readable while a later line is clipped.
+      for(const m of text.data.matchAll(/\S/gu)){
+        r.setStart(text,m.index);r.setEnd(text,m.index+m[0].length);
+        let g=r.getBoundingClientRect();const bounds=clip();
+        if(g.height<=bounds.bottom-bounds.top){
+          const delta=g.top<bounds.top-.5?Math.floor(g.top-bounds.top):g.bottom>bounds.bottom+.5?Math.ceil(g.bottom-bounds.bottom):0;
+          if(delta)d.scrollTop+=delta;
+        }
+        g=r.getBoundingClientRect();
+        all.push({glyph:{...g.toJSON(),hit:field.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2))},clip:clip(),focus:document.activeElement===el});
+      }
+      return {...initial,all};
     });
     return actual;
   });
@@ -82,8 +95,14 @@ test(`History row reading aperture · ${width}×${height} ${scale}× ${dir}`,asy
     // The entire row may exceed the short landscape reader height. The
     // title, preview, state and age must each remain independently
     // reachable while the exact native keyboard focus stays on the row.
-    for(const {field,focus,first,clip} of actual.reachable)
+    for(const {field,focus,first,clip,all} of actual.reachable){
       assert.ok(focus&&first.hit&&first.top>=clip.top-.5&&first.bottom<=clip.bottom+.5,JSON.stringify({field,first,clip}));
+      assert.ok(all.length>0);
+      for(const measured of all){
+        const {glyph,clip}=measured;
+        assert.ok(measured.focus&&glyph.width>0&&glyph.height>0&&glyph.hit&&glyph.left>=clip.left-.5&&glyph.right<=clip.right+.5&&glyph.top>=clip.top-.5&&glyph.bottom<=clip.bottom+.5,JSON.stringify({field,measured}));
+      }
+    }
   }
   assert.equal(attempted,0);
 });

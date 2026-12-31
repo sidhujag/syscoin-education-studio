@@ -675,7 +675,7 @@ function decisionNotice(message){
 function portalStream(){
   const pending=new Map();
   let socket,ready=false,retry,deadline,id=0,delay=500;
-  let chatTimer,workTimer,postTimer,reading=false,again=false;
+  let chatTimer,workTimer,postTimer,reading=false,again=false,workReading=false,workAgain=false;
   const allowed=()=>!retired&&!document.hidden&&(owner()||channelsOnly())&&session.realtime===true&&
     Date.now()<session.expires_at*1000&&location.protocol==="https:";
   const live=()=>ready&&allowed()&&socket?.readyState===WebSocket.OPEN;
@@ -685,7 +685,7 @@ function portalStream(){
     clearTimeout(retry);clearTimeout(deadline);clearTimeout(chatTimer);clearTimeout(workTimer);
     clearTimeout(postTimer);
     retry=chatTimer=workTimer=postTimer=null;
-    reading=again=false;
+    reading=again=workReading=workAgain=false;
     previous?.close();
     // A write might have committed. Leave the exact request ID and draft
     // with the existing confirmation UI. Never replay it on a new pipe.
@@ -729,17 +729,30 @@ function portalStream(){
       if(member===selected)changed("chat");
     },200);
   }
+  function scheduleWork(){
+    if(workReading){workAgain=true;return;}
+    workTimer??=setTimeout(async()=>{
+      workTimer=null;
+      if(!live()||channelsOnly()||busy)return;
+      if(!tick){scheduleWork();return;}
+      const current=socket;
+      // A newer stream hint needs a fresh snapshot after the accepted read,
+      // not another overlapping overview that invalidates its response.
+      workReading=true;
+      try{await refresh(session,true);}
+      finally{
+        if(current===socket){
+          workReading=false;
+          if(workAgain){workAgain=false;scheduleWork();}
+        }
+      }
+    },400);
+  }
   function changed(area){
     if(!live())return;
     const channels=channelsOnly();
     if(!channels){
-      if(!selected||area!=="chat"){
-        workTimer??=setTimeout(()=>{
-          workTimer=null;
-          if(!live()||busy)return;
-          if(tick)refresh(session,true);else changed("work");
-        },400);
-      }
+      if(!selected||area!=="chat")scheduleWork();
       if(!selected||area==="work")return;
     }
     if(reading){again=true;return;}

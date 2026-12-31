@@ -422,11 +422,15 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     // Home/End may be modified by Ctrl or Meta on the native platform.
     // Only actual scroll motion grants ownership; other shortcuts do not.
     const edge=e.key==="Home"||e.key==="End";
-    if(e.isTrusted&&e.target===focused()&&!e.altKey&&(edge||!e.ctrlKey&&!e.metaKey)&&Object.hasOwn(direction,e.key)){
+    // Space pages vertically unless the focused control consumes it.
+    // As with PageUp/Down, require uncanceled input and actual travel.
+    let dir=Object.hasOwn(direction,e.key)?direction[e.key]:0;
+    if(!horizontal&&e.key===" "&&!e.isComposing&&e.keyCode!==229)dir=e.shiftKey?-1:1;
+    if(dir&&e.isTrusted&&e.target===focused()&&!e.altKey&&(edge||!e.ctrlKey&&!e.metaKey)){
       // Native keydown precedes default scrolling. Earlier layout or capture
       // listeners may already have moved the viewport; sample it now while
       // retaining any actual motion from a preceding reader gesture.
-      confirm();begin(e,direction[e.key]);
+      confirm();begin(e,dir);
     }
   };
   const coordinate=e=>horizontal?e.touches[0].clientX:e.touches[0].clientY;

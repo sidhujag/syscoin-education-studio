@@ -299,6 +299,78 @@ class SignedServices(TestCase):
             self.assertIsNone(claim(1,"write-other"))
         self.transport.assert_not_called()
 
+    def test_confirmed_terminal_service_inputs_do_not_reach_the_old_transport(self):
+        from studio import agent_resources
+        self.prepare()
+        actor=self.w.reopen(0)
+        packets=[]
+        def send(packet):
+            packets.append(packet)
+            return self.w.transport(packet)
+        send.studio_origin=self.w.transport.studio_origin
+        warm=agent_resources.Client(actor,send)
+        arguments={k:v for k,v in self.request.items() if k not in ("action","operation","digest")}
+        preview=warm.preview(**arguments)
+        self.assertEqual((preview["digest"],preview["max_micros"]),(self.request["digest"],80))
+        self.assertEqual(agent_arrival.call(actor,"leave",{},self.w.transport)["state"],"left")
+        reopened=self.w.reopen(0)
+        cold=agent_resources.Client(reopened,send)
+        def local():
+            with reopened.store() as db:
+                return tuple(db.execute("SELECT state,serial FROM arrival_link").fetchone())
+        self.assertEqual(local()[0],"left")
+        for label,client in (("warm",warm),("cold",cold)):
+            for kind in ("preview","request"):
+                with self.subTest(client=label,action=kind):
+                    before=local();count=len(packets)
+                    with self.assertRaises((ValueError,HTTPStatusError)):
+                        if kind=="preview":client.preview(**arguments)
+                        else:client.submit(preview,operation=self.request["operation"])
+                    self.assertEqual(self.usage(),(0,0,0))
+                    self.assertEqual((local(),len(packets)),(before,count))
+        self.transport.assert_not_called()
+
+    def test_service_receipt_recovery_and_terminal_read_keep_original_operation(self):
+        from studio import agent_resources
+        self.prepare()
+        packets=[];lost=True
+        def send(packet):
+            nonlocal lost
+            packets.append(packet)
+            result=self.w.transport(packet)
+            if lost and packet["data"]["action"]=="request":
+                lost=False
+                raise TimeoutError("Synthetic lost acknowledgment after commit.")
+            return result
+        send.studio_origin=self.w.transport.studio_origin
+        actor=self.w.reopen(0)
+        warm=agent_resources.Client(actor,send)
+        args={k:v for k,v in self.request.items() if k not in ("action","operation","digest")}
+        preview=warm.preview(**args)
+        with self.assertRaises(TimeoutError):warm.submit(preview,operation=self.request["operation"])
+        cold=agent_resources.Client(self.w.reopen(0),send)
+        lookup={k:v for k,v in self.lookup.items() if k!="action"}
+        queued=cold.result(**lookup)
+        self.assertEqual((queued["state"],self.usage()),("queued",(0,80,1)))
+        self.assertEqual(cold.submit(preview,operation=self.request["operation"]),queued)
+        self.assertTrue(self.tick());self.assertFalse(self.tick())
+        done=cold.result(**lookup)
+        self.assertEqual((done["state"],done["id"],done["spent_micros"]),("succeeded",queued["id"],25))
+        self.assertEqual(done["digest"],preview["digest"])
+        self.assertEqual(done["response"],{"state":"worker-only"})
+        self.assertEqual(self.usage(),(25,0,1));self.transport.assert_called_once()
+        self.assertEqual(agent_arrival.call(actor,"leave",{},self.w.transport)["state"],"left")
+        count=len(packets)
+        # Receipt lookup has no original private arguments. The server still
+        # decides if a departed member may read a historical result.
+        with self.assertRaises((ValueError,HTTPStatusError)):
+            agent_resources.Client(self.w.reopen(0),send).result(**lookup)
+        self.assertEqual(len(packets),count+1)
+        self.assertEqual(packets[-1]["data"],self.lookup)
+        self.assertEqual([p["data"]["action"] for p in packets],
+                         ["preview","request","result","request","result","result"])
+        self.transport.assert_called_once()
+
     def test_lost_receipt_reopens_without_a_repeat_or_model_call(self):
         self.prepare()
 

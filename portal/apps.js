@@ -2626,7 +2626,8 @@ export function createApps(host){
         return host.api({action:"tools",...identity(a),query:v.query||"",cursor});
       },
       item:tool=>{
-        const entry=row(tool.title||label(tool.name),tool.description,()=>push({kind:"tool",title:a.name,app:a,tool}));
+        const entry=row(tool.title||label(tool.name),tool.description,()=>push({kind:"tool",title:a.name,app:a,tool,
+          operationIdentity:!!entry.querySelector(".ap-operation-key")}));
         if(a.native)entry.querySelector(".ap-copy").prepend(node("span","ap-effect",line(
           tool.effect==="change"?"Change":tool.effect==="read"?"Private view":"Check access",
           tool.fresh?"Recent sign-in":"")));
@@ -2760,6 +2761,12 @@ export function createApps(host){
     const draft=draftFor(app,key,choice,invite),formId=draft.id;
     const note=status(),{form,run,actions}=review?changeReview(app,item,review,submit,back,retry,choice):
       draftForm(app,item,draft,submit,choice);
+    // Preserve the exact operation key that distinguished this chooser row
+    // in the current form or its review, using the validated description.
+    if(view.operationIdentity){
+      const mark=node("bdi","ap-kind ap-operation-key",item.name);
+      mark.dir="ltr";form.querySelector(".ap-title")?.after(mark);
+    }
     const action=run?.textContent;
     if(!review)current().hasInputs=!!form.querySelector("input,select,textarea");
     async function submit(args,run){
@@ -2777,13 +2784,13 @@ export function createApps(host){
         if(!live(token)||calls.has(key))return;
       }
       if(change&&!review){
-        push({kind:"tool",title:"Review change",app,tool,review:args,choice});return;
+        push({kind:"tool",title:"Review change",app,tool,review:args,choice,operationIdentity:view.operationIdentity});return;
       }
       const body=retry?.again.body||{action:"call",...identity(app),tool:item.name,version:item.version,
         ...formRef(invite),arguments:args,request_id:id()};
       const {request_id}=body,record={request_id,pending:true,formId},check=accessRead;
       if(change)view.submission=record;
-      if(app.native)record.again={body,tool,choice};
+      if(app.native)record.again={body,tool,choice,operationIdentity:view.operationIdentity===true};
       calls.set(key,record);
       if(!retry)draft.edited=false;
       for(const entry of form.elements)entry.disabled=true;
@@ -2940,9 +2947,9 @@ export function createApps(host){
       if(key!==callKey(app,{name,version}))return;
       const ready=()=>live(token)&&calls.get(key)===job&&!job.pending&&app.enabled&&app.permissions.invoke;
       if(job.again){
-        const {body,tool}=job.again;
+        const {body,tool,operationIdentity}=job.again;
         bar.append(div("actions",button("Review again",()=>{
-          if(ready()&&job.again)push({kind:"tool",title:"Review request",app,tool,review:body.arguments,retry:job},true);
+          if(ready()&&job.again)push({kind:"tool",title:"Review request",app,tool,review:body.arguments,retry:job,operationIdentity},true);
         },"ap-primary"),check));
       }else main.append(hint("Your inputs were cleared. Cancel this request to use the form again."));
       main.append(hint("Cancelling won’t undo a request Studio already received."),button("Cancel pending request",cancel));

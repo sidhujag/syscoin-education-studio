@@ -77,7 +77,11 @@ def _permissions(db, actor, now, *, deployment=""):
     """Show grant IDs from Learning. Never echo grant prose or account targets."""
     if not org_grants.installed(db):
         return []
-    rows = db.execute("""SELECT g.id,g.action,g.target FROM org_grant_members a
+    snapshot=db.repeatable_snapshot and type(now) is int
+    fields="g.id,g.action,g.target"
+    if snapshot:
+        fields+=",g.team,g.expires_at,g.day_limit,g.limit_micros,g.max_micros"
+    rows = db.execute(f"""SELECT {fields} FROM org_grant_members a
         JOIN org_grants g ON g.id=a.grant_id
         WHERE a.member=%s AND g.status='active' AND g.created_at<=%s AND g.expires_at>%s
         ORDER BY g.id DESC""", (actor, now, now)).fetchall()
@@ -89,25 +93,50 @@ def _permissions(db, actor, now, *, deployment=""):
     stale = org_peer_services.stale_approvals(db,now,deployment,[r["id"] for r in rows],actor=actor)
     # Complete the projection inside this caller's transaction. Reuse only
     # its verified reporting path; every grant still has its own exact check.
-    permissions, path = [], None
     reuse = db.in_transaction and type(now) is int
-    for key, action, target in rows:
-        if reuse and action in org_grants.ACTIONS and isinstance(target, str):
-            if path is None:
-                try:
-                    path = org_grants._path(db, actor)
-                except ValueError:
-                    return []
-            grant = org_grants._find_on_path(db, now, actor, action, target, path)
-        else:
-            grant = org_grants.find(db, now, actor, action, target)
-        # Team access cannot confer another member's dedicated connection.
-        offer = targets.get((action, target))
-        if not grant or grant["id"] != key or (offer and offer.get("operator", actor) != actor):
-            continue
-        if action == "draft_pr" and target.startswith("private-patch:"):
-            continue
-        spent, held, used = org_grants._usage(db, now, key)
+
+    def current():
+        path,batch,ambiguous=None,None,set()
+        for row in rows:
+            key,action,target=row["id"],row["action"],row["target"]
+            if reuse and action in org_grants.ACTIONS and isinstance(target, str):
+                if path is None:
+                    try:
+                        path=org_grants._path(db,actor)
+                    except ValueError:
+                        return
+                    if snapshot:
+                        keys=sorted({(actor,path,r["action"],r["target"]) for r in rows
+                            if r["action"] in org_grants.ACTIONS and r["action"] not in org_grants.EMAIL_ACTIONS
+                            and isinstance(r["target"],str)})
+                        if len(keys)>1:
+                            batch,ambiguous=org_grants._find_on_paths(db,now,keys)
+                ref=(actor,path,action,target)
+                if batch is not None and action not in org_grants.EMAIL_ACTIONS and ref not in ambiguous:
+                    # The same snapshot proves this exact current row. Do
+                    # not project a different grant sharing the target.
+                    valid=batch.get(ref)
+                    grant=row if valid and valid["id"]==key else None
+                else:
+                    grant=org_grants._find_on_path(db,now,actor,action,target,path)
+            else:
+                grant=org_grants.find(db,now,actor,action,target)
+            # Team access cannot confer another member's dedicated connection.
+            offer=targets.get((action,target))
+            if not grant or grant["id"]!=key or (offer and offer.get("operator",actor)!=actor):
+                continue
+            if action=="draft_pr" and target.startswith("private-patch:"):
+                continue
+            yield key,action,grant,offer
+
+    permissions,usages=[],{}
+    selected=current()
+    if snapshot:
+        selected=list(selected)
+        if len(selected)>1:
+            usages=org_grants._usages(db,now,[key for key,_,_,_ in selected])
+    for key,action,grant,offer in selected:
+        spent,held,used=usages[key] if key in usages else org_grants._usage(db,now,key)
         remaining = max(0, grant["limit_micros"] - spent - held)
         left = max(0, grant["day_limit"] - used)
         if key in stale:

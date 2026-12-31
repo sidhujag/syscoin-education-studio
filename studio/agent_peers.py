@@ -356,8 +356,7 @@ class Client(arrival.Connection):
         return self._finish(operation,self._send(json.loads(row["payload"])))
 
     def write(self, request):
-        if not isinstance(request,dict) or request.get("action") not in (
-                "publish","withdraw","claim","release","close","task","review_tool") or "operator" in request:
+        if not isinstance(request,dict) or request.get("action") not in arrival._BOARD_WRITES or "operator" in request:
             raise ValueError("Use a supported peer write.")
         operation = identifier(request.get("operation"))
         payload = arrival._packet(request)
@@ -365,13 +364,17 @@ class Client(arrival.Connection):
         agent_store._check(request)
         checksum = digest(request)
         with self.agent.store(write=True) as db:
-            self._guard(db)
+            seat = self._guard(db)
             _outbox(db)
             saved = self._saved(db,operation)
             if saved:
                 if saved["checksum"]!=checksum:
                     raise ValueError("An existing peer operation has different contents.")
             else:
+                # A fresh private operation must not leave an unresolved
+                # outbox intent after a confirmed departure. Saved intents
+                # retain their exact acknowledgement/reconciliation path.
+                arrival._check_terminal_request(seat, "board", request)
                 db.execute("INSERT INTO peer_outbox VALUES(?,?,?,?,?,?,NULL)",
                            (*self._key(operation),self.epoch,checksum,payload.decode()))
                 item=request.get("item")

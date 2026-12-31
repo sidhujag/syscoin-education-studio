@@ -296,8 +296,19 @@ def _queue(db, now, caller, after):
     if not _eligible(caller, seats):
         raise PermissionError()
     output=[]
-    for target in db.execute("""SELECT * FROM org_arrivals WHERE batch=%s AND sponsor=''
-                    AND state IN ('submitted','placed') AND id>%s ORDER BY id""",(caller["batch"],after)):
+    where,params,limit = "",(caller["batch"],after),""
+    if db.repeatable_snapshot or db.write and not db.scoped:
+        # The signed queue owns exclusive workspace admission. Seek the same
+        # eligible placements and their latest state before opening candidates.
+        where = " AND (a.state='submitted' OR a.id=ANY(%s::bigint[]))"
+        params = (*params,list(seats.values()))
+        if _installed(db):
+            where += """ AND coalesce((SELECT p.state FROM org_arrival_appearance p
+                WHERE p.applicant=a.id ORDER BY p.revision DESC LIMIT 1),'pending')
+                IN ('pending','accepted','revision')"""
+        limit = " LIMIT 13"
+    for target in db.execute(f"""SELECT a.* FROM org_arrivals a WHERE a.batch=%s AND a.sponsor=''
+                    AND a.state IN ('submitted','placed') AND a.id>%s{where} ORDER BY a.id{limit}""",params):
         if not _eligible(target, seats):
             continue
         latest=_current(db,target["id"])

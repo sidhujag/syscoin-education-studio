@@ -8931,3 +8931,55 @@ test("Participant thread · revisiting an open root by keyboard remembers the la
     .map(c=>new URLSearchParams(c.query).get("root")).filter(Boolean)),["43"]);
   await noParticipantWrites(p);
 });
+
+// Fictional first-read states only. Count actual native AX status roles in
+// the exact notice subtree, without inferring what any screen reader says.
+async function participantStatusRoots(p,selector){
+ const cdp=await p.context().newCDPSession(p);
+ try{
+  const {root}=await cdp.send("DOM.getDocument");
+  const {nodeId}=await cdp.send("DOM.querySelector",{nodeId:root.nodeId,selector});assert.ok(nodeId,selector);
+  const {node}=await cdp.send("DOM.describeNode",{nodeId,depth:-1});
+  const ids=new Set(),visit=n=>{ids.add(n.backendNodeId);for(const child of n.children||[])visit(child)};visit(node);
+  const {nodes}=await cdp.send("Accessibility.getFullAXTree");
+  return {root:node.backendNodeId,roles:nodes.filter(n=>!n.ignored&&ids.has(n.backendDOMNodeId)&&n.role?.value==="status").map(n=>n.backendDOMNodeId)};
+ }finally{await cdp.detach();}
+}
+for(const [width,mode] of [[320,"success"],[1180,"failure"]])
+test("Participant first workspace · one native live status root "+width+" "+mode,async t=>{
+ const p=await mount(t,width,"UTC",{passiveDirectory:true});await p.clock.install();
+ await p.evaluate(mode=>{home.clear();fixture.calls.length=0;fixture.holdDirectory=true;fixture.directoryError=mode==="failure"?503:null;fixture.pending=home.refresh();},mode);
+ await p.waitForFunction(()=>typeof fixture.releaseDirectory==="function");
+ const sel="#participant-home > .ph-notice",notice=p.locator(sel),samples=[];
+ try{
+  await notice.getByText("Loading workspace…",{exact:true}).waitFor();samples.push(await participantStatusRoots(p,sel));
+  await p.clock.fastForward(2100);await notice.getByText("Still loading workspace…",{exact:true}).waitFor();samples.push(await participantStatusRoots(p,sel));
+ }finally{await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pending;});}
+ if(mode==="failure"){
+  const retry=notice.getByRole("button",{name:"Try again",exact:true});await retry.waitFor();assert.equal(await retry.getAttribute("aria-disabled"),null);
+  const settled=await participantStatusRoots(p,sel);assert.deepEqual(settled.roles,[settled.root]);
+  await p.evaluate(()=>fixture.directoryError=null);await retry.press("Enter");await retry.waitFor({state:"detached"});
+ }else assert.equal(await notice.textContent(),"");
+ assert.ok(await p.locator(".ph-space").isVisible());await noParticipantWrites(p);
+ console.log("PARTICIPANT_FIRST_STATUS_AX",JSON.stringify({width,mode,samples}));
+ assert.ok(samples.every(s=>s.roles.length===1&&s.roles[0]===s.root),JSON.stringify(samples));
+});
+for(const [width,mode] of [[320,"success"],[1180,"failure"]])
+test("Participant first channel · one native live status root "+width+" "+mode,async t=>{
+ const p=await mount(t,width,"UTC");await p.clock.install();
+ await p.evaluate(mode=>{home.clear();fixture.calls.length=0;fixture.wait=true;delete fixture.release;fixture.channelError=mode==="failure"?503:null;fixture.pending=home.refresh();},mode);
+ await p.waitForFunction(()=>typeof fixture.release==="function");
+ const sel=".ph-main .ph-chat > .ph-notice",note=p.locator(sel),samples=[];
+ try{
+  await note.getByText("Loading messages…",{exact:true}).waitFor();samples.push(await participantStatusRoots(p,sel));
+  await p.clock.fastForward(2100);await note.getByText("Still loading messages…",{exact:true}).waitFor();samples.push(await participantStatusRoots(p,sel));
+ }finally{await p.evaluate(async()=>{fixture.release();await fixture.pending;});}
+ if(mode==="failure"){
+  const retry=note.getByRole("button",{name:"Try again",exact:true});await retry.waitFor();
+  const settled=await participantStatusRoots(p,sel);assert.deepEqual(settled.roles,[settled.root]);
+  await p.evaluate(()=>fixture.channelError=null);await retry.press("Enter");await retry.waitFor({state:"detached"});
+ }
+ await p.locator(".ph-main .ph-feed article").first().waitFor();assert.equal(await note.textContent(),"");await noParticipantWrites(p);
+ console.log("PARTICIPANT_FIRST_STATUS_AX",JSON.stringify({width,mode,samples}));
+ assert.ok(samples.every(s=>s.roles.length===1&&s.roles[0]===s.root),JSON.stringify(samples));
+});

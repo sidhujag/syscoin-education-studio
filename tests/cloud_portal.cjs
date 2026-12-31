@@ -70769,3 +70769,37 @@ test("Knowledge return after rotation from "+from+" via "+key,async t=>{
    return e===document.activeElement&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
  assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);
 });
+
+// Fictional global startup status only; no real session or setup action.
+async function startupStatusRoots(p,selector){
+ const cdp=await p.context().newCDPSession(p);
+ try{
+  const {root}=await cdp.send("DOM.getDocument");
+  const {nodeId}=await cdp.send("DOM.querySelector",{nodeId:root.nodeId,selector});assert.ok(nodeId,selector);
+  const {node}=await cdp.send("DOM.describeNode",{nodeId,depth:-1});
+  const ids=new Set(),visit=n=>{ids.add(n.backendNodeId);for(const child of n.children||[])visit(child)};visit(node);
+  const {nodes}=await cdp.send("Accessibility.getFullAXTree");
+  return {root:node.backendNodeId,roles:nodes.filter(n=>!n.ignored&&ids.has(n.backendDOMNodeId)&&n.role?.value==="status").map(n=>n.backendDOMNodeId)};
+ }finally{await cdp.detach();}
+}
+for(const [width,mode] of [[320,"success"],[1180,"failure"]])
+test("Workspace first startup · one native live status root "+width+" "+mode,async t=>{
+ const {p,handlers,user,reads,posts}=await portal(t,{role:"owner",width});
+ const first=Promise.withResolvers(),started=Promise.withResolvers();let attempts=0;
+ handlers.session=()=>{if(++attempts===1){started.resolve();return first.promise;}return user;};
+ await p.goto(origin+"/",{waitUntil:"domcontentloaded"});await started.promise;
+ const alert=p.locator("#alert"),samples=[];
+ try{
+  await alert.getByText("Checking your workspace…",{exact:true}).waitFor();samples.push(await startupStatusRoots(p,"#alert"));
+  await p.clock.fastForward(2100);await alert.getByText("Still connecting to Studio…",{exact:true}).waitFor();samples.push(await startupStatusRoots(p,"#alert"));
+  assert.ok(await p.isHidden("#workspace"));
+ }finally{first.resolve(mode==="failure"?{status:503,error:"Fictional temporary unavailable"}:user);}
+ if(mode==="failure"){
+  const retry=alert.getByRole("button",{name:"Retry now",exact:true});await retry.waitFor();
+  const settled=await startupStatusRoots(p,"#alert");assert.deepEqual(settled.roles,[settled.root]);
+  await retry.press("Enter");
+ }
+ await p.waitForSelector("#workspace:visible");assert.ok(await alert.isHidden());assert.deepEqual(posts,[]);
+ assert.ok(reads.includes("snapshot"));console.log("GLOBAL_FIRST_STATUS_AX",JSON.stringify({width,mode,samples}));
+ assert.ok(samples.every(s=>s.roles.length===1&&s.roles[0]===s.root),JSON.stringify(samples));
+});

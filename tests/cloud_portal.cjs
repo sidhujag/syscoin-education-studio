@@ -66008,3 +66008,77 @@ test("Standing permission · visibility check preserves existing workspace lock 
  assert.equal(await editor.inputValue(),"Keep this newer draft"+(mode==="healthy"?".":""));
  assert.ok(await original.evaluate(el=>el.isConnected));assert.deepEqual(posts,[]);
 });
+
+// Read only saved list metadata; a keyboard visit must show the identity
+// of the current oversized row before its lengthy secondary preview.
+for(const [width,height,scale,dir] of [[320,600,1,"ltr"],[390,640,1,"rtl"],[320,240,2,"ltr"],[390,280,3,"rtl"]])for(const surface of ["History","Inbox"])test("Saved conversation row keyboard title aperture "+[surface,width,height,scale,dir].join(" "),async t=>{
+ const f=surface==="Inbox"?await inboxFixture(t,width):await portal(t,{width,wheel:true}),{p,open,handlers,posts,reads}=f;
+ const preview="Long fictional review context for comparison and verification. ".repeat(9);
+ await p.setViewportSize({width,height});
+ if(surface==="Inbox")handlers.inbox=()=>({unread:1,latest:[{thread:"group:1",id:21,title:preview,sender:"eng",count:1,kind:"mention"}]});
+ else {f.user.briefing=true;handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:1",title:"Release review",preview,created_at:now}],more_threads:false});}
+ await open("/#activity");
+ if(surface==="Inbox")await p.click("#open-inbox");else await enterHistory(p);
+ const dialog=p.locator(surface==="Inbox"?"#chat-inbox":"#chat-history"),row=dialog.locator(".lineitem[data-thread]").first();
+ await row.waitFor();await pauseAfterSetup(p);
+ await dialog.evaluate((d,{scale,dir})=>{d.dir=dir;const es=[d,...d.querySelectorAll("*")],sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));if(scale!==1)es.forEach((e,i)=>e.style.fontSize=sizes[i]*scale+"px");},{scale,dir});
+ const previous=surface==="Inbox"?dialog.locator("#inbox-close"):dialog.locator("#chat-filter button:visible").last();
+ await previous.focus();await p.keyboard.press("Tab");await p.clock.runFor(64);
+ const sample=await row.evaluate(async e=>{
+  const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=g.rect,title=e.querySelector(".copy strong"),range=new Range(),glyphs=[];
+  const walker=document.createTreeWalker(title,NodeFilter.SHOW_TEXT);while(walker.nextNode()){const n=walker.currentNode;for(const m of n.textContent.matchAll(/\S/gu)){range.setStart(n,m.index);range.setEnd(n,m.index+m[0].length);const b=range.getBoundingClientRect();glyphs.push({ch:m[0],top:b.top,full:b.width>0&&b.height>0&&b.left>=g.clip.left-.5&&b.right<=g.clip.right+.5&&b.top>=g.clip.top-.5&&b.bottom<=g.clip.bottom+.5,hit:e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))});}}
+  const first=glyphs.filter(x=>Math.abs(x.top-Math.min(...glyphs.map(g=>g.top)))<1);
+  return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),key:e.dataset.thread,title:title.textContent,rect:r.toJSON(),clip:g.clip,glyphs,first,full:g.full,scroll:e.closest("dialog").scrollTop,body:document.documentElement.scrollWidth};
+ });
+ console.log("SAVED_CONVERSATION_TITLE_APERTURE",JSON.stringify({surface,width,height,scale,dir,sample}));
+ assert.ok(sample.focus&&sample.keyboard&&sample.key==="group:1"&&sample.first.length&&sample.first.every(g=>g.full&&g.hit)&&sample.body<=width+1,JSON.stringify(sample));
+ await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+});
+
+for(const [width,height,scale,dir] of [[320,240,2,"ltr"],[390,280,3,"rtl"]])for(const surface of ["History","Inbox"])test("Saved conversation reverse keyboard title aperture "+[surface,width,height,scale,dir].join(" "),async t=>{
+ const f=surface==="Inbox"?await inboxFixture(t,width):await portal(t,{width,wheel:true}),{p,open,handlers,posts,reads}=f;
+ const preview="Long fictional review context for comparison and verification. ".repeat(9);
+ await p.setViewportSize({width,height});
+ if(surface==="Inbox")handlers.inbox=()=>({unread:2,latest:[{thread:"group:1",id:21,title:preview,sender:"eng",count:1,kind:"mention"},{thread:"group:2",id:20,title:preview,sender:"dev-1",count:1,kind:"mention"}]});
+ else {f.user.briefing=true;handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:1",title:"Release review",preview,created_at:now},{thread:"group:2",title:"Design review",preview,created_at:now-1}],more_threads:false});}
+ await open("/#activity");
+ if(surface==="Inbox")await p.click("#open-inbox");else await enterHistory(p);
+ const dialog=p.locator(surface==="Inbox"?"#chat-inbox":"#chat-history"),first=dialog.locator('[data-thread="group:1"]'),second=dialog.locator('[data-thread="group:2"]');
+ await second.waitFor();await pauseAfterSetup(p);
+ await dialog.evaluate((d,{scale,dir})=>{d.dir=dir;const es=[d,...d.querySelectorAll("*")],sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));es.forEach((e,i)=>e.style.fontSize=sizes[i]*scale+"px");},{scale,dir});
+ const previous=surface==="Inbox"?dialog.locator("#inbox-close"):dialog.locator("#chat-filter button:visible").last();
+ await previous.focus();await p.keyboard.press("Tab");await p.keyboard.press("Tab");assert.ok(await second.evaluate(e=>e===document.activeElement));
+ await p.keyboard.press("Shift+Tab");await p.clock.runFor(64);
+ const sample=await first.evaluate(async e=>{
+  const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=g.rect,title=e.querySelector(".copy strong"),range=new Range(),glyphs=[];
+  const walker=document.createTreeWalker(title,NodeFilter.SHOW_TEXT);while(walker.nextNode()){const n=walker.currentNode;for(const m of n.textContent.matchAll(/\S/gu)){range.setStart(n,m.index);range.setEnd(n,m.index+m[0].length);const b=range.getBoundingClientRect();glyphs.push({ch:m[0],top:b.top,full:b.width>0&&b.height>0&&b.left>=g.clip.left-.5&&b.right<=g.clip.right+.5&&b.top>=g.clip.top-.5&&b.bottom<=g.clip.bottom+.5,hit:e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))});}}
+  const first=glyphs.filter(x=>Math.abs(x.top-Math.min(...glyphs.map(g=>g.top)))<1);
+  return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),key:e.dataset.thread,title:title.textContent,rect:r.toJSON(),clip:g.clip,glyphs,first,full:g.full,scroll:e.closest("dialog").scrollTop};
+ });
+ console.log("SAVED_CONVERSATION_REVERSE_APERTURE",JSON.stringify({surface,width,height,scale,dir,sample}));
+ assert.ok(sample.focus&&sample.keyboard&&sample.key==="group:1"&&sample.first.length&&sample.first.every(g=>g.full&&g.hit),JSON.stringify(sample));
+ await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+});
+
+for(const [width,height,scale,dir,mode] of [[320,240,2,"ltr","wheel"],[390,280,3,"rtl","newer focus"]])test("History oversized reverse held Tab preserves reader intent "+[width,dir,mode].join(" "),async t=>{
+ const {p,open,handlers,user,posts,reads}=await portal(t,{width,wheel:true});user.briefing=true;
+ const preview="Long fictional review context for comparison and verification. ".repeat(9);
+ handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:1",title:"Release review",preview,created_at:now},{thread:"group:2",title:"Design review",preview,created_at:now-1}],more_threads:false});
+ await p.setViewportSize({width,height});await open("/#activity");await enterHistory(p);const dialog=p.locator("#chat-history"),first=dialog.locator('[data-thread="group:1"]'),second=dialog.locator('[data-thread="group:2"]');await second.waitFor();await pauseAfterSetup(p);
+ await dialog.evaluate((d,{scale,dir})=>{d.dir=dir;const es=[d,...d.querySelectorAll("*")],sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));es.forEach((e,i)=>e.style.fontSize=sizes[i]*scale+"px");},{scale,dir});
+ await dialog.locator("#chat-filter button:visible").last().focus();await p.keyboard.press("Tab");await p.keyboard.press("Tab");assert.ok(await second.evaluate(e=>document.activeElement===e));
+ await p.keyboard.down("Shift");await p.keyboard.down("Tab");await p.keyboard.up("Shift");assert.ok(await first.evaluate(e=>document.activeElement===e));
+ const measure=()=>dialog.evaluate(d=>{const e=document.activeElement,name=e.querySelector(".copy strong"),r=name?.getBoundingClientRect();return {key:e.dataset.thread,id:e.id,scroll:d.scrollTop,top:r?.top,keyboard:e.matches(":focus-visible")};});
+ const landed=await measure();let parked;
+ if(mode==="wheel"){
+   await dialog.evaluate(d=>{window.historyHeldWheel=false;d.addEventListener("wheel",e=>{if(e.isTrusted)historyHeldWheel=true;},{once:true,passive:true});});
+   await p.clock.resume();const box=await dialog.boundingBox();await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,100);
+   await p.waitForFunction(y=>historyHeldWheel&&document.getElementById("chat-history").scrollTop!==y,landed.scroll);
+   let prior=-1,stable=0;for(let i=0;i<90&&stable<4;i++){await p.clock.runFor(16);await p.waitForTimeout(16);const y=await dialog.evaluate(d=>d.scrollTop);stable=y===prior?stable+1:0;prior=y;}assert.equal(stable,4,"Wheel did not settle");
+ }else{await second.focus();await second.evaluate(e=>{const d=e.closest("dialog"),r=e.querySelector(".copy strong").getBoundingClientRect(),b=d.getBoundingClientRect();d.scrollTop+=r.bottom-b.top+30;});}
+ parked=await measure();assert.equal(parked.key,mode==="wheel"?"group:1":"group:2");assert.notDeepEqual(parked,landed);
+ await p.keyboard.up("Tab");const after=await measure();
+ console.log("HISTORY_HELD_REVERSE_TAB",JSON.stringify({width,mode,landed,parked,after}));
+ assert.deepEqual(after,parked);await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+});

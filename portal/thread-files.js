@@ -447,7 +447,10 @@ export function threadFiles({root,api,name,jump}){
       }else if(category==="files"){
         const w=item.work;
         if(positive(w?.id)&&positive(w.version)&&typeof w.title==="string")
-          card([w.id,w.version,w.title],row=>workFile(row,item,request));
+          card([w.id,w.version,w.title],row=>{
+            row.shelfTime.file=JSON.stringify([w.id,w.version,visibleName(w.title)]);
+            workFile(row,item,request);
+          });
       }else{
         for(const raw of item.links){
           const url=citationURL(raw);
@@ -479,9 +482,16 @@ export function threadFiles({root,api,name,jump}){
     for(const row of links){const key=linkKey(row);linkCounts.set(key,(linkCounts.get(key)||0)+1);}
     const linkMarkers=links.filter(row=>!row.shelfTime.marked&&linkCounts.get(linkKey(row))>1);
     const linkChanges=linkLabelChanges(links);
-    const linkCaption=(metadata,event)=>metadata.when+(metadata.marked?" · Message #"+event:"");
+    // The same artifact and revision may be published in several messages.
+    // Its source jump still needs the exact visible message distinction.
+    const files=[...rows.values()].filter(row=>row.shelfTime?.file!==undefined),fileCounts=new Map();
+    const fileKey=row=>JSON.stringify([row.shelfTime.file,visibleName(row.shelfTime.when)]);
+    for(const row of files){const key=fileKey(row);fileCounts.set(key,(fileCounts.get(key)||0)+1);}
+    const fileMarkers=files.filter(row=>!row.shelfTime.marked&&fileCounts.get(fileKey(row))>1);
+    const metadataCaption=(metadata,event)=>!metadata.marked?metadata.when:metadata.file!==undefined?
+      "Message #"+event+" · "+metadata.when:metadata.when+" · Message #"+event;
     // An unchanged page needs no layout measurements or DOM edits.
-    if(!markers.length&&!linkMarkers.length&&!linkChanges.length&&!relabels.length&&!metadataRelabels.length&&rows.size===entries.size&&[...rows.values()].every((row,i)=>list.children[i]===row))return;
+    if(!markers.length&&!linkMarkers.length&&!fileMarkers.length&&!linkChanges.length&&!relabels.length&&!metadataRelabels.length&&rows.size===entries.size&&[...rows.values()].every((row,i)=>list.children[i]===row))return;
     const active=document.activeElement;
     if(entryControl(active)&&
        Array.from(entries).some(([id,row])=>!rows.has(id)&&row.contains(active)))parkReaderFocus(active);
@@ -496,11 +506,11 @@ export function threadFiles({root,api,name,jump}){
       row.setOpenLabel(row.open+" · "+row.filename);
     }
     for(const [row,event] of metadataRelabels){
-      row.back.textContent=linkCaption(row,event);
+      row.back.textContent=metadataCaption(row,event);
       row.back.title=row.back.ariaLabel="Go to message #"+event+" · "+row.when;
     }
     for(const row of markers){row.back.textContent=row.day+" · "+row.filename.slice("attachment-".length);row.marked=true;}
-    for(const row of linkMarkers){const metadata=row.shelfTime;metadata.marked=true;metadata.back.textContent=linkCaption(metadata,row.dataset.event);}
+    for(const row of [...linkMarkers,...fileMarkers]){const metadata=row.shelfTime;metadata.marked=true;metadata.back.textContent=metadataCaption(metadata,row.dataset.event);}
     for(const [link,mark] of linkChanges){
       if(!link.badge){
         link.badge=node("small","shelf-link-key");link.badge.dir="ltr";link.anchor.append(link.badge);

@@ -1714,7 +1714,12 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       if(refreshOnReturn&&here()){refreshOnReturn=false;read();}
       controls();
     },
-    lock({checking=false}={}){blocked=checking?"checking":"locked";controls();},
+    lock({checking=false}={}){
+      // Returning to a tab cannot reopen a draft already locked by a
+      // failed workspace read. Only a successful update can unlock it.
+      blocked=checking&&blocked!=="locked"?"checking":"locked";
+      controls();
+    },
     leave(clear){
       if(clear)pending=null;
       box.hidden=true;box.open=false;reset();

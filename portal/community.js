@@ -468,8 +468,10 @@ export function communityPanel(api){
       if(post.state==="resolved")part.append(node("strong","needed","Confirmed by requester"));
       if(post.state==="reopened")part.append(node("strong","","More help requested"));
       if(owner&&["pending","reopened"].includes(post.state)){
+        const target="Contributor #"+m.id+" · Project "+p.id+" · "+
+          (post.kind==="question"?"Question #"+post.ticket+" · Post #"+post.id:"Proposal #"+post.id);
         const [f,go]=form("Share reply",body=>{
-          if(confirm("Share this reply only with this contributor in Studio?"))
+          if(confirm("Share this reply only with this contributor in Studio?\n\n"+target))
             send("answer",{...body,post:post.id,approved:true});
         });
         f.dataset.key="reply-"+post.id+"-"+post.state;
@@ -478,6 +480,7 @@ export function communityPanel(api){
           reply.setAttribute("aria-label","Reply visible to this contributor · "+name);
           go.setAttribute("aria-label","Share reply · "+name);
         }
+        reply.ariaDescription=target;go.ariaDescription=target;
         f.append(memberAction(go,p,m,"answer",post));part.append(f);
       }else if(!owner&&post.state==="replied"){
         const buttons=node("div","buttons");

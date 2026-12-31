@@ -1,4 +1,4 @@
-import { $, node, memberDisplayName, showProgress, evidenceLabels, button, operatorGroupEvidence, elementPlacement, ownedReader, watchFocusedReader, countLabel as count, localTimestamp as stamp } from "./ui.js";
+import { $, node, memberDisplayName, recipientLines, showProgress, evidenceLabels, button, operatorGroupEvidence, elementPlacement, ownedReader, watchFocusedReader, countLabel as count, localTimestamp as stamp } from "./ui.js";
 import { dollars } from "./learning.js";
 
 const results={pass:"Check passed",fail:"Check failed",used:"Used",rejected:"Rejected",stopped:"Stopped using"};
@@ -110,13 +110,16 @@ function resourceReceipts({api,owner,same,visible,clear}){
     if(blocked&&row.reason)entry.append(node("p","","Reason · "+row.reason));
     const action=node("button",blocked?"":"danger",blocked?"Restore":"Restrict");
     action.type="button";
+    const name=recipientLines([memberDisplayName(row.name)]),ref="Receipt #"+row.id,member="Member ID: "+row.actor;
+    action.ariaLabel=[action.textContent,resource,name,ref].join(" · ");
+    action.ariaDescription=member;
     if(available!==blocked)action.dataset.action=blocked?"resource_restore":"resource_restrict";
     action.onclick=()=>{
       const ready=()=>fresh()&&action.dataset.action&&!reload.disabled&&body.contains(action);
       if(!ready())return;
       const note=blocked?"A new request is required. This grants no permission, starts no work and does not reauthorize a service.":
         "This blocks future use of this resource by this agent.";
-      const reason=prompt(action.textContent+" access to "+resource.toLowerCase()+" for "+memberDisplayName(row.name)+"?\n\n"+note+
+      const reason=prompt(action.textContent+" access to "+resource.toLowerCase()+" for "+name+"?\n\n"+ref+"\n"+member+"\n\n"+note+
         "\n\nEnter a reason to confirm (1–240 characters). Keep private details out.")?.trim();
       if(reason===undefined||!ready())return;
       if(!reason||[...reason].length>240){

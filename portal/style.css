@@ -2954,6 +2954,8 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #chat-history>.chats{border:0;margin:0}
 #chat-history .chat-heading{align-items:center}
 #chat-history .chat-heading h2{max-width:100%}
+/* Paging controls can meet the scrollport edge after native Tab. */
+#chat-history :is(#chat-back,#chat-more):focus-visible{outline-offset:-2px}
 /* Conversation age is secondary; give the current title and preview room
    when the History list is narrow relative to the reader's text size. */
 #chat-history #conversations{container:history-rows / inline-size}

@@ -1,4 +1,4 @@
-import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, departmentKeyMark, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, trimUnicodeWhitespace, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, restoreRetiredLauncher, ownedReader, recipientList, recipientLines, line } from "./ui.js";
+import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, departmentKeyMark, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, trimUnicodeWhitespace, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, watchFreshTabLanding, restoreRetiredLauncher, ownedReader, recipientList, recipientLines, line } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { communityPanel } from "./community.js";
 import { chatPanel, roleGuidance, messageSize, checkChannelButton, draftReader } from "./chat.js";
@@ -2972,35 +2972,15 @@ function openHistory(key=null){
 // A reverse native Tab can center an oversized saved preview, hiding its
 // actual conversation title. Follow only the new keyboard landing, not
 // a subsequent pointer, wheel, selection of another control or closed view.
-let historyTitleVisit;
-function cancelHistoryTitleVisit(){historyTitleVisit?.abort();historyTitleVisit=null;}
-$("chat-history").addEventListener("keydown",event=>{
-  cancelHistoryTitleVisit();
-  if(!event.isTrusted||event.key!=="Tab"||event.altKey||event.ctrlKey||event.metaKey)return;
-  const dialog=$("chat-history"),from=event.target,visit=historyTitleVisit=new AbortController();
-  const options={capture:true,passive:true,signal:visit.signal};
-  for(const type of ["wheel","touchstart","pointerdown","close"])dialog.addEventListener(type,cancelHistoryTitleVisit,options);
-  window.addEventListener("blur",cancelHistoryTitleVisit,{signal:visit.signal});
-  let entered;
-  dialog.addEventListener("focusin",e=>{
-    if(entered&&entered!==e.target)cancelHistoryTitleVisit();
-    else if(e.target!==from)entered=e.target;
-  },options);
-  dialog.addEventListener("focusout",e=>{if(e.target===entered)cancelHistoryTitleVisit();},options);
-  document.addEventListener("keyup",release=>{
-    if(release.key!=="Tab")return;
-    const target=document.activeElement;
-    cancelHistoryTitleVisit();
-    if(!release.isTrusted||event.defaultPrevented||target!==entered||target===from||!dialog.open||
-       target!==release.target||!target.matches("#conversations > .lineitem:focus-visible"))return;
-    const title=target.querySelector(":scope > .copy > strong"),place=elementPlacement(target);
-    if(!title||!place||place.rect.height<=place.clip.bottom-place.clip.top)return;
-    const range=new Range();range.selectNodeContents(title);
-    const first=[...range.getClientRects()].find(box=>box.width>0&&box.height>0);
-    if(!first||first.top>=place.clip.top&&first.bottom<=place.clip.bottom)return;
-    title.scrollIntoView({block:title.getBoundingClientRect().height<=place.clip.bottom-place.clip.top?"center":"start",
-      inline:"nearest",behavior:"instant"});
-  },options);
+watchFreshTabLanding($("chat-history"),{current:()=>$("chat-history").open,close:true,
+  accept:target=>target.matches("#conversations > .lineitem:focus-visible")},target=>{
+  const title=target.querySelector(":scope > .copy > strong"),place=elementPlacement(target);
+  if(!title||!place||place.rect.height<=place.clip.bottom-place.clip.top)return;
+  const range=new Range();range.selectNodeContents(title);
+  const first=[...range.getClientRects()].find(box=>box.width>0&&box.height>0);
+  if(!first||first.top>=place.clip.top&&first.bottom<=place.clip.bottom)return;
+  title.scrollIntoView({block:title.getBoundingClientRect().height<=place.clip.bottom-place.clip.top?"center":"start",
+    inline:"nearest",behavior:"instant"});
 });
 // An intervening focus move releases this return, even if the reader
 // moves back to Close before the authorized history read completes.

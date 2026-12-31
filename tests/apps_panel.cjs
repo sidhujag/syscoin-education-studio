@@ -3472,11 +3472,29 @@ test("Installed App exact operation title tail "+width+" "+scale+"x "+dir,async 
  for(let i=0;i<keys.length;i++){
    await enlarge();
    const row=list.locator('[data-return-key="'+keys[i]+'"]'),strong=row.locator(".ap-copy strong");
-   const g=await strong.evaluate(async el=>{
+   const target=await strong.evaluate(async el=>{
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
     const port=el.closest(".ap-scroll"),r=new Range(),last=el.lastChild;
     r.setStart(last,last.length-1);r.setEnd(last,last.length);
     const b=r.getBoundingClientRect(),pr=port.getBoundingClientRect();
-    port.scrollTop+=b.top+b.height/2-(pr.top+pr.bottom)/2;
+    const from=port.scrollTop,to=Math.max(0,Math.min(port.scrollHeight-port.clientHeight,from+b.top+b.height/2-(pr.top+pr.bottom)/2));
+    return {from,to,x:(pr.left+pr.right)/2,y:(pr.top+pr.bottom)/2};
+   });
+   // Back restores the exact previously focused row. A genuine reader wheel
+   // gesture releases its owned reading position; a direct scrollTop write
+   // is not a new reader gesture. Keep the same glyph and hit-test oracle.
+   if(Math.abs(target.to-target.from)>1){
+    await p.mouse.move(target.x,target.y);
+    await p.mouse.wheel(0,Math.round(target.to-target.from));
+    await p.waitForFunction(({key,to})=>{
+      const row=Array.from(document.querySelectorAll(".ap-list .ap-row")).find(el=>el.dataset.returnKey===key);
+      return row&&Math.abs(row.closest(".ap-scroll").scrollTop-to)<=2;
+    },{key:keys[i],to:target.to});
+   }
+   if(i)assert.ok(await list.locator('[data-return-key="'+keys[i-1]+'"]').evaluate(e=>document.activeElement===e));
+   const g=await strong.evaluate(async el=>{
+    const port=el.closest(".ap-scroll"),r=new Range(),last=el.lastChild;
+    r.setStart(last,last.length-1);r.setEnd(last,last.length);
     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
     const q=r.getBoundingClientRect(),s=el.getBoundingClientRect(),c=port.getBoundingClientRect(),hit=document.elementFromPoint(q.x+q.width/2,q.y+q.height/2);
     return {title:el.textContent,tail:last.textContent.slice(-1),glyph:[q.x,q.y,q.width,q.height],clip:[s.left,s.top,s.right,s.bottom],

@@ -70002,3 +70002,94 @@ test("Inbox · newer sibling clears above a held message · "+driver,async t=>{
   }
   assert.ok(!reads.includes("messages"));
 });
+
+for(const [width,height,scale,dir] of [[320,240,3,"rtl"],[568,220,3,"ltr"],[1180,620,1,"rtl"],[390,340,2,"ltr"]])
+test("Portrait picker · keyboard focus on initials and dismissal "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width,rasterScreenshot:true});const snapshot=handlers.snapshot;
+ handlers.snapshot=()=>({...snapshot(),owner_portrait:"p01"});await p.emulateMedia({forcedColors:"active",colorScheme:"light",reducedMotion:"reduce"});
+ await open("/#settings");await p.waitForSelector("#portraits > summary");
+ await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.locator("#portraits > summary").press("Enter");
+ const opener=p.locator("#portraits button"),modal=p.locator(".portrait-picker[open]");
+ const initials=modal.getByRole("radio",{name:"Use initials",exact:true});
+ const save=modal.getByRole("button",{name:"Save portrait",exact:true}),cancel=modal.getByRole("button",{name:"Cancel",exact:true});
+ const launch=async()=>{
+  await opener.press("Enter");await modal.waitFor();
+  await modal.evaluate((box,scale)=>{const nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ };
+ const dismiss=async key=>{
+  await p.keyboard.press(key);await modal.waitFor({state:"detached"});
+  assert.ok(await opener.evaluate(e=>e===document.activeElement));assert.deepEqual(posts,[]);
+ };
+ await launch();
+ // Native horizontal arrows and wrapping at the first radio vary by engine.
+ // Walk forward from the actual saved portrait, without forcing focus.
+ const radios=modal.getByRole("radio");
+ const current=()=>radios.evaluateAll(group=>group.filter(e=>e.checked||e===document.activeElement)
+  .map(e=>({value:e.value,checked:e.checked,focused:e===document.activeElement&&e.matches(":focus"),dir:getComputedStyle(e).direction})));
+ const expected=Array.from({length:16},(_,i)=>"p"+String(i+1).padStart(2,"0")).concat("");
+ assert.equal(await radios.count(),expected.length);
+ for(const value of expected){
+  if(value!==expected[0])await p.keyboard.press("ArrowDown");
+  assert.deepEqual(await current(),[{value,checked:true,focused:true,dir}]);
+ }
+ assert.ok(await initials.isChecked());assert.ok(await initials.evaluate(e=>document.activeElement===e));
+ const state=async(locator,label)=>locator.evaluate(async(e,label)=>{
+  const {rect:r,clip,full}= (await import("/ui.js")).elementPlacement(e),s=getComputedStyle(e),owner=e.type==="radio"?e.parentElement:e;
+  const rr=owner.getBoundingClientRect(),range=document.createRange(),text=[...owner.childNodes].find(n=>n.nodeType===Node.TEXT_NODE&&n.data.trim());range.selectNodeContents(text);
+  const glyphs=[...range.getClientRects()].filter(q=>q.width&&q.height);
+  const ring=Math.max(0,parseFloat(s.outlineWidth)+parseFloat(s.outlineOffset));
+  const ringFull=r.left-ring>=clip.left-.5&&r.right+ring<=clip.right+.5&&r.top-ring>=clip.top-.5&&r.bottom+ring<=clip.bottom+.5;
+  return {label,dir:s.direction,ringFull,focus:e===document.activeElement&&e.matches(":focus"),keyboard:e.matches(":focus-visible"),full,hit:e.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2)),glyphs:glyphs.length>0&&glyphs.every(q=>q.left>=clip.left-.5&&q.right<=clip.right+.5&&q.top>=clip.top-.5&&q.bottom<=clip.bottom+.5),glyphRects:glyphs.map(q=>q.toJSON()),outline:[s.outlineStyle,s.outlineWidth,s.outlineOffset],rect:r.toJSON(),owner:rr.toJSON(),clip,horizontal:document.documentElement.scrollWidth-innerWidth};
+ },label);
+ const records=[await state(initials,"Use initials")];
+ await p.keyboard.press("Tab");records.push(await state(cancel,"Cancel"));
+ const blurred=await initials.evaluate(e=>({checked:e.checked,outline:getComputedStyle(e).outlineStyle}));
+ await p.keyboard.press("Tab");records.push(await state(save,"Save portrait"));
+ await p.keyboard.press("Shift+Tab");records.push(await state(cancel,"Cancel return"));
+ console.log("PASS155_PORTRAIT_CONTROLS",JSON.stringify({width,height,scale,dir,records,blurred}));
+ assert.ok(records.every(s=>s.dir===dir&&s.focus&&s.full&&s.hit&&s.glyphs&&s.horizontal===0),JSON.stringify(records));
+ assert.ok(records.slice(1).every(s=>s.keyboard),JSON.stringify(records));
+ assert.deepEqual(records[0].outline,["solid","2px","3px"]);assert.ok(records[0].ringFull);
+ assert.deepEqual(blurred,{checked:true,outline:"none"});
+ await dismiss("Enter");
+ // Separate direct radio and authored label gestures. Do not let locator.click
+ // re-resolve coordinates after pointerdown has changed a focused layout.
+ for(const target of ["radio","label"]){
+  await launch();assert.ok(await save.isDisabled());
+  const label=modal.locator(".portrait-initials");await label.scrollIntoViewIfNeeded();
+  const point=await initials.evaluate((e,target)=>{
+   const l=e.parentElement;
+   let r=e.getBoundingClientRect();
+   if(target==="label"){
+    const n=[...l.childNodes].find(v=>v.nodeType===Node.TEXT_NODE&&v.data.trim()),q=new Range();
+    const i=n.data.search(/\S/u);q.setStart(n,i);q.setEnd(n,i+1);r=q.getBoundingClientRect();
+   }
+   return {x:r.x+r.width/2,y:r.y+r.height/2};
+  },target);
+  const sample=()=>initials.evaluate((e,{target,point})=>{
+   const l=e.parentElement,h=document.elementFromPoint(point.x,point.y),r=e.getBoundingClientRect(),q=l.getBoundingClientRect();
+   return {hit:target==="radio"?h===e:h!==e&&l.contains(h),radio:r.toJSON(),label:q.toJSON(),checked:e.checked};
+  },{target,point});
+  await p.mouse.move(point.x,point.y);
+  const before=await sample();assert.ok(before.hit&&!before.checked,JSON.stringify({target,point,before}));
+  await initials.evaluate(e=>{
+   const l=e.parentElement;l.gesture=[];
+   for(const type of ["mousedown","mouseup","click"])l.addEventListener(type,ev=>l.gesture.push({type:ev.type,trusted:ev.isTrusted,radio:ev.target===e}));
+  });
+  await p.mouse.down();const down=await sample();await p.mouse.up();const up=await sample();
+  const events=await initials.evaluate(e=>e.parentElement.gesture);
+  console.log("PORTRAIT_DIRECT_GESTURE",JSON.stringify({width,height,scale,dir,target,point,before,down,up,events}));
+  // Native mouseup and click below prove delivery at the original point.
+  // Selection may resize the preview after the completed click.
+  assert.ok(down.hit&&up.checked,JSON.stringify({target,before,down,up,events}));
+  assert.deepEqual(down.radio,before.radio);assert.deepEqual(down.label,before.label);
+  assert.deepEqual(events.filter(x=>x.type!=="click"),[{type:"mousedown",trusted:true,radio:target==="radio"},{type:"mouseup",trusted:true,radio:target==="radio"}]);
+  assert.ok(events.some(x=>x.type==="click"&&x.trusted&&x.radio),JSON.stringify(events));
+  const pointer=await initials.evaluate(e=>({focused:e===document.activeElement,outline:getComputedStyle(e).outlineStyle}));
+  assert.ok(await initials.isChecked());assert.ok(await save.isEnabled());
+  assert.equal(pointer.outline,pointer.focused?"solid":"none");
+  assert.equal(await modal.locator(".portrait-note").innerText(),"Use initials");
+  await dismiss("Escape");
+ }
+});

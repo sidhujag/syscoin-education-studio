@@ -492,7 +492,9 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #chat-inbox .row{flex-wrap:wrap}
 #organize{border-top:1px solid var(--hair);margin-top:20px;padding-top:14px}
 #organize summary{cursor:pointer;font-size:14px}
-@media(any-pointer:coarse){#organize>summary,#owner-wait>summary{min-height:44px;align-content:center}}
+@media(any-pointer:coarse){#organize>summary,#owner-wait>summary{min-height:44px;align-content:center}
+ /* Reserve a pixel for fractional native summary hit edges. */
+ #cleanup-results>details>summary{min-height:45px;align-content:center}}
 #cleanup-results .trash-row{display:flex;align-items:baseline;gap:10px;padding-block:7px}
 #cleanup-results input{width:auto;flex:none}
 #cleanup-results details,#cleanup-results button{min-width:0;max-width:100%;overflow-wrap:anywhere}

@@ -73,10 +73,6 @@ class Agent:
             if not db.execute("SELECT 1 FROM person WHERE identity=? AND actor=?",
                               (self.identity, self.actor)).fetchone():
                 raise ValueError("The file belongs to a different agent.")
-            if write:
-                from . import agent_activity
-                agent_store.install_queue(db)
-                agent_activity.install(db)
             yield db
 
     async def screen_request(self):
@@ -110,7 +106,7 @@ class Agent:
             if db.execute("UPDATE person SET paused=?,epoch=epoch+1 WHERE paused!=?", (paused, paused)).rowcount or recover:
                 from . import agent_assignment
                 released=db.execute("""UPDATE goals SET lease='',deadline=0
-                    WHERE lease!='' OR deadline!=0 RETURNING id,state""")
+                    WHERE lease!='' RETURNING id,state""")
                 agent_assignment.recover_released(db,self.actor,released)
         return {"paused": paused}
 

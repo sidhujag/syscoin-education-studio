@@ -58,12 +58,23 @@ class KnowledgeActions(TestCase):
         self.assertIn(item["key"], action["target"])
         return item
 
+    def test_owner_search_offers_one_category_for_writing_and_defaults_to_all(self):
+        tool = self.owner_tools["search"]
+        description = self.api("describe", tool="search", version=tool["version"])["item"]
+        schema = description["inputSchema"]
+        self.assertNotIn("kind", schema.get("required", []))
+        self.assertEqual(schema["properties"]["kind"]["oneOf"], [
+            {"const": "tool", "title": "Tools & skills"}, {"const": "writing", "title": "Notes"},
+            {"const": "guide", "title": "Guides"}, {"const": "contested", "title": "Disputed"}])
+        self.notes(1)
+        self.assertEqual(self.owner(tool, {"query": "Orchard"})["data"]["total"], 1)
+
     def test_owner_selects_exact_row_and_pages_keep_every_filter(self):
         self.notes(14)
         self.notes(2, title="Unrelated")
-        args = dict(query=" Orchard ", kind="note")
+        args = dict(query=" Orchard ", kind="writing")
         with self.p.db() as db:
-            expected = org_library_view.page(db, self.p.now, search=args["query"], kind="note")["items"]
+            expected = org_library_view.page(db, self.p.now, search=args["query"], kind="writing")["items"]
         self.assertEqual(len(expected), 14)
         selected, pages, original = [], [], args.copy()
         with patch.object(org_library_view, "_detail", side_effect=AssertionError("No automatic read")):
@@ -78,6 +89,7 @@ class KnowledgeActions(TestCase):
                 if offset < 12:
                     link, = [a for a in page["actions"] if "row" not in a]
                     self.assertEqual((link["label"], link["tool"]["name"]), ("Next page", "search"))
+                    self.assertEqual(link["target"], "Knowledge · Notes · Orchard")
                     self.assertEqual(link["tool"]["version"], self.owner_tools["search"]["version"])
                     args = link["arguments"]
                     self.assertEqual(args, dict(original, before=page["data"]["before"]))
@@ -91,7 +103,7 @@ class KnowledgeActions(TestCase):
 
     def test_stale_row_and_cursor_never_select_a_substitute(self):
         self.notes(8)
-        page = self.owner(self.owner_tools["search"], dict(query="Orchard", kind="note"))
+        page = self.owner(self.owner_tools["search"], dict(query="Orchard", kind="writing"))
         row, more = page["actions"][-2:]
         with self.p.db() as db:
             org_knowledge.withdraw(db, int(row["arguments"]["query"].split(":")[1]), now=self.p.now)

@@ -43,7 +43,7 @@ def _handle(nonce):
 
 
 def _installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_sandboxes'").fetchone()
+    return db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_session_plans'").fetchone()
 
 
 def _grants(db, actor):
@@ -100,17 +100,15 @@ def _cooling(db, job, now):
 
 
 def _settings(db, job):
-    """Unextended older jobs retain their original sandbox-only contract."""
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_session_plans'").fetchone():
-        row = db.execute("SELECT settings FROM agent_session_plans WHERE request=?", (job["request"],)).fetchone()
-        if row:
-            return json.loads(row[0])
-    return dict(kind="check",brief="",public=False,helpers=0,skills=[],programmatic=False,continuity=False)
+    """Only an operational read needs the current plan. Receipts stay small."""
+    row = db.execute("SELECT settings FROM agent_session_plans WHERE request=?", (job["request"],)).fetchone()
+    return json.loads(row[0]) if row else None
 
 
 def _live(db, job, *, status=False):
     return bool(db.execute("SELECT 1 FROM person WHERE epoch=? AND NOT paused", (job["epoch"],)).fetchone()
-                and (status or not job["cancel"]) and _credentials(db,job) and plan.current(db,job,_settings(db,job)))
+                and (status or not job["cancel"]) and (settings := _settings(db,job))
+                and _credentials(db,job) and plan.current(db,job,settings))
 
 
 def live_reservations(db, actor, payer, now):
@@ -119,7 +117,7 @@ def live_reservations(db, actor, payer, now):
     A signed follow-up can require one model choice while a job is running.
     Lost creation, metering ambiguity or a changed grant never qualify.
     """
-    if not any(r[1]=="confirmed" for r in db.execute("PRAGMA table_info(agent_session_plans)")):
+    if not _installed(db):
         return 0
     rows = db.execute("""SELECT p.request FROM agent_session_plans p
         JOIN agent_sandboxes j ON j.request=p.request JOIN agent_model_runs r ON r.request_id=p.request
@@ -220,7 +218,8 @@ def _claim(agent, request=None, *, cancel=False):
             return
         if request is None:
             row = db.execute("""SELECT j.request FROM agent_sandboxes j JOIN agent_model_runs r
-                                ON r.request_id=j.request WHERE r.actor=? AND r.state='unknown'
+                                ON r.request_id=j.request JOIN agent_session_plans p ON p.request=j.request
+                                WHERE r.actor=? AND r.state='unknown'
                                 AND j.due BETWEEN 0 AND ? ORDER BY j.due,j.rowid LIMIT 1""",
                              (agent.actor,now)).fetchone()
             if not row:
@@ -233,8 +232,8 @@ def _claim(agent, request=None, *, cancel=False):
             db.execute("UPDATE agent_sandboxes SET cancel=max(cancel,?) WHERE request=?",(_STOPPING,request))
         if job["due"]>now and (job["lease"] or not cancel):
             return
-        if _settings(db,job)["brief"]:
-            db.execute("UPDATE agent_session_plans SET confirmed=NULL WHERE request=?", (request,))
+        if not db.execute("UPDATE agent_session_plans SET confirmed=NULL WHERE request=?", (request,)).rowcount:
+            return
         db.execute("UPDATE agent_sandboxes SET due=?,lease=? WHERE request=?",
                    (now+_LEASE,token_hex(16),request))
         return db.execute(_QUERY,(agent.actor,request)).fetchone()
@@ -258,12 +257,13 @@ def _settle(agent, job, *, session="", spent=None, inputs=None, outputs=None,
                    (session or live["session"],int(cancel),-1 if state else now+delay,peak,job["request"]))
         if not state:
             if (confirmed and not cancel and not live["cancel"] and live["due"]>now
-                    and (spent if spent is not None else 0)>=peak and _settings(db,live).get("owner")):
-                db.execute("UPDATE agent_session_plans SET confirmed=? WHERE request=?",(confirmed,job["request"]))
+                    and (spent if spent is not None else 0)>=peak):
+                db.execute("""UPDATE agent_session_plans SET confirmed=? WHERE request=?
+                              AND json_extract(settings,'$.owner') IS NOT NULL""",(confirmed,job["request"]))
             return
         from . import agent_session_controls as controls
         controls.finish(db,live,(report or {}).get("messages",()))
-        if report and state=="completed" and _settings(db,live)["brief"]:
+        if report and state=="completed":
             evidence = {name:report[name] for name in ("helpers","searches","commands","turns")}
             db.execute("UPDATE agent_session_plans SET evidence=? WHERE request=?",
                        (encode(evidence),job["request"]))
@@ -313,6 +313,8 @@ def _step(agent, job, *, brief=None, current=None):
         with agent.store() as db:
             keys = _credentials(db,job)
             settings = _settings(db,job)
+            if not settings:
+                return
             if not creating and not job["cancel"] and _live(db,job) and _cooling(db,job,agent_local.now()):
                 return
         if not keys:
@@ -504,10 +506,9 @@ def _view(agent, request, current=None, *, public=False):
         if current is None:
             view = dict(state=row["state"],session=row["session"],cancel=bool(row["cancel"]),
                         cost_micros=row["cost"],route=row["route"])
-            if _settings(db,row)["brief"]:
-                evidence = db.execute("SELECT evidence FROM agent_session_plans WHERE request=?", (request,)).fetchone()
-                if evidence and evidence[0]:
-                    view["observed"] = json.loads(evidence[0])
+            evidence = db.execute("SELECT evidence FROM agent_session_plans WHERE request=?", (request,)).fetchone()
+            if evidence and evidence[0]:
+                view["observed"] = json.loads(evidence[0])
             return view
         if not current(db) or not _live(db,row):
             return dict(_HELD)

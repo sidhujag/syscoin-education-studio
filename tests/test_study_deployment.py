@@ -45,21 +45,18 @@ class OwnerEvidence(TestCase):
         self.assertNotIn("example.invalid",str(card))
 
     def test_current_project_title_and_withheld_source(self):
-        from tests import test_storyboard
-        b=test_storyboard.Board()
-        self.addCleanup(b.doCleanups)
-        b.setUp()
-        b.save(links=[test_storyboard.SOURCE])
-        b.attach()
-        b.manager()
-        now=test_storyboard.NOW+20
-        with b.db() as db:
-            row=org_learning.act(db,now,"marketing",dict(trials.DESIGN,action="propose",
-                artifact=f"project:{b.project}/work:{b.work}/v:1"))
-            current=cloud_learning._study(row,db)
-            self.assertEqual(current["deliverable"]["kind"],"Accepted project")
-            self.assertEqual(current["deliverable"]["version"],1)
-            self.assertNotIn("PRIVATE_",str(current))
-        b.action(b.args(),"hold")
-        with b.db() as db:
-            self.assertNotIn("deliverable",cloud_learning._study(org_learning.get(db,now,row["id"]),db))
+        from studio import org_work, org_store as store
+        from tests.test_org_study_evidence import approve, brief
+        t=trials.Learning()
+        self.addCleanup(t.doCleanups)
+        t.setUp()
+        spec=org_work.prepare(dict(kind="brief",title="Current project report",
+            body="PRIVATE_BODY fixture",code="",revision_of=0,fixture=""),None)
+        first=org_work.save(t.db,t.now,store.member(t.db,"rpc"),spec,
+            [{"title":"PRIVATE_SOURCE fixture","url":"https://example.invalid/source"}])
+        report=t.propose(artifact=f"project:{approve(t,first)}/work:{first}/v:1")
+        current=cloud_learning._study(report,t.db)
+        self.assertEqual(current["deliverable"],dict(kind="Accepted project",title="Current project report",version=1))
+        self.assertNotIn("PRIVATE_",str(current))
+        brief(t,"Private replacement",first)
+        self.assertNotIn("deliverable",cloud_learning._study(t.read(report),t.db))

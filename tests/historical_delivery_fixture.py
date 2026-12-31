@@ -127,9 +127,6 @@ def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
     for project in projects:
         key = project["work_id"]
         if key in items:
-            if items[key].get("stale_media"):
-                items[key].setdefault("historical_for",[]).append(project["id"])
-                continue
             items[key].setdefault("current_for",[]).append(project["id"])
             root = db.execute("SELECT root FROM org_work WHERE id=%s", (key,)).fetchone()[0]
             linked.setdefault(root,[]).append((key, project["id"]))

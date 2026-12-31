@@ -12,12 +12,12 @@ const button=(p,name)=>p.getByRole("button",{name,exact:true});
 const shot=(p,name)=>process.env.STUDIO_TEST_SHOTS&&
   p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,"form-"+name+".png")});
 
-async function mount(t,role="owner",width=390,access="on"){
+async function mount(t,role="owner",width=390,access="on",clock=true){
   const owner=role==="owner",p=await browser.newPage({viewport:{width,height:840},
     hasTouch:width<600,offline:true,serviceWorkers:"block"});
   p.setDefaultTimeout(3500);
   const now=Math.floor(Date.now()/1000),errors=[],seen=[],state={},results=new Map();
-  await p.clock.install({time:new Date(now*1000)});
+  if(clock)await p.clock.install({time:new Date(now*1000)});
   p.on("pageerror",e=>{
     // Playwright's serviceWorkers:"block" injects a navigator.serviceWorker
     // read on every frame, even where the browser's sandbox forbids it.
@@ -119,8 +119,9 @@ async function mount(t,role="owner",width=390,access="on"){
   const row=p.locator((owner?"#messages":".ph-main .ph-feed")+' [data-message="39"] .ap-card');
   await row.waitFor();
   const poll=async()=>{
-    const tick=p.waitForResponse(r=>r.url().includes(owner?"op=snapshot":"op=channel-list"));
-    await p.clock.fastForward(6100);await tick;
+    const tick=p.waitForResponse(r=>r.url().includes(owner?"op=snapshot":"op=channel-list"),{timeout:12000});
+    if(clock)await p.clock.fastForward(6100);
+    await tick;
   };
   return {p,app,tool,card,state,row,log,items,room,poll};
 }
@@ -589,7 +590,9 @@ const viewFixture=`<!doctype html>
    appInfo:{name:"Independent viewer",version:"1"},appCapabilities:{}}});
 </script>`;
 async function interactive(t,role="owner",width=1320,shared=false){
-  const self=await mount(t,role,width);
+  // Browser-wide clock control cannot run inside every sandboxed frame.
+  // Exercise interactive views on the real host poll and response events.
+  const self=await mount(t,role,width,"on",false);
   const {p,tool,state,log}=self;
   state.html=viewFixture;
   Object.assign(tool,{provider_view:true,provider_stamp:"b".repeat(32)});
@@ -679,6 +682,11 @@ for(const role of ["owner","participant"]){
     assert.equal(await draft.inputValue(),"Do not publish.");
     await resume.press("Enter");
     assert.equal(await frame.locator("input").inputValue(),"748");
+    // Returning must re-enable real editing without remounting the form.
+    await frame.locator("input").click();await p.keyboard.press("Home");
+    await p.keyboard.type("9");
+    assert.equal(await frame.locator("input").inputValue(),"9748");
+    assert.equal(await draft.inputValue(),"Do not publish.");
     assert.equal(state.frames,1);assert.equal(log("view").length,1);
     assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);
   });
@@ -1006,8 +1014,7 @@ test("A missing sandbox policy cannot receive a provider document",async t=>{
   state.noPolicy=true;
   await open.click();
   await p.locator(".ap-view-frame").waitFor({state:"attached"});
-  await p.clock.fastForward(11000);
-  await button(p,"Back to Studio").click();await open.waitFor();
+  await button(p,"Back to Studio").click({timeout:15000});await open.waitFor();
   assert.equal(state.frames,1);assert.equal(p.frames().length,1);
   assert.deepEqual(log("call"),[]);
 });
@@ -1264,7 +1271,7 @@ for(const failure of [true,false])test("Independent interactive access retry gua
  let release;state.wait="view_check";state.fail=failure?"view_check":null;state.gate=new Promise(ok=>{release=ok;});t.after(release);
  const request=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON()?.action==="view_check");
  await p.keyboard.press("Enter");await request;assert.ok(await message.evaluate(el=>el===document.activeElement));
- await p.clock.fastForward(2100);await message.filter({hasText:"Still checking access. Nothing will be sent."}).waitFor();
+ await message.filter({hasText:"Still checking access. Nothing will be sent."}).waitFor();
  const slow=await recheckGeometry(message);assert.ok(slow.focus&&slow.visibleHit,JSON.stringify(slow));
  release();
  if(failure){
@@ -1433,4 +1440,30 @@ for(const width of [320,1320])test("Owner chat · agent card chart fills the rea
     assert.ok(chart.width>=box.width*.7&&chart.height>=72&&chart.x+chart.width<=box.x+box.width+1,JSON.stringify({chart,box}));
   }
   assert.equal(log("view").length,0);assert.equal(log("call").length,0);
+});
+
+for(const role of ["owner","participant"])for(const width of [320,1180])test("Native signed response field identity "+role+" "+width,async t=>{
+ const {p,card,row,log,poll,room}=await mount(t,role,width);
+ const properties={start_location:{type:"string",title:"Location"},end_location:{type:"string",title:"Location"},
+   fallback_location:{type:"string",title:"Location · start_location"},contact_person:{type:"string"}};
+ const inputSchema={type:"object",properties,required:Object.keys(properties),additionalProperties:false};
+ Object.assign(card,{app:"",mode:"interactive",revision:"fixed",name:"Journey review",summary:"Provide the locations.",data:{status:"Ready"},receiver:"eng",sent:false,
+   actions:[{id:"route",label:"Describe journey",inputSchema}],can_respond:true,stamp:"interactive-s1"});
+ room.app_revision++;await poll();const action=button(row,"Describe journey");await action.waitFor();await action.focus();await p.keyboard.press("Enter");
+ const form=row.locator(".ap-form"),fields=form.locator(".ap-field");await fields.first().waitFor();
+ const expected=["Location · start_location","Location · end_location","Location · start_location · fallback_location","Contact person"];
+ const actual=await fields.evaluateAll(rows=>rows.map(el=>{const input=el.querySelector("input");return {title:el.textContent,name:input.ariaLabel,key:input.dataset.returnKey}}));
+ console.log("RESPONSE_FIELD_IDENTITY",JSON.stringify({role,width,actual}));
+ assert.deepEqual(actual,expected.map((title,i)=>({title:title+"Can be blank",name:title,key:"field:"+Object.keys(properties)[i]})));
+ for(const [i,title] of expected.entries()){
+   const field=form.getByRole("textbox",{name:title,exact:true});assert.equal(await field.count(),1);
+   await field.focus();assert.ok(await field.evaluate(e=>e===document.activeElement));await field.fill("fictional input "+i);
+   if(i<expected.length-1){await p.keyboard.press("Tab");assert.ok(await form.getByRole("textbox",{name:expected[i+1],exact:true}).evaluate(e=>e===document.activeElement));}
+   if(i<3){
+     const marker=fields.nth(i).locator("bdi").last();assert.equal(await marker.textContent(),Object.keys(properties)[i]);assert.equal(await marker.getAttribute("dir"),"ltr");
+     await marker.scrollIntoViewIfNeeded();assert.ok(await marker.evaluate(e=>{const range=new Range,n=e.firstChild;for(let i=0;i<n.length;i++){range.setStart(n,i);range.setEnd(n,i+1);const r=range.getBoundingClientRect();if(!(r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))))return false;}return true;}));
+   }else assert.equal(await fields.nth(i).locator("bdi").count(),0);
+ }
+ assert.deepEqual(await form.locator("input").evaluateAll(els=>els.map(e=>[e.dataset.returnKey,e.value])),Object.keys(properties).map((key,i)=>["field:"+key,"fictional input "+i]));
+ assert.deepEqual(log("respond"),[]);assert.deepEqual(log("call"),[]);assert.deepEqual(log("describe"),[]);
 });

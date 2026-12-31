@@ -48,7 +48,7 @@ test("Channel settings authored title direction "+width+" "+dir+" "+title,async 
     const close=document.getElementById("group-close"),r=close.getBoundingClientRect();
     return {actual,reference,text:el.textContent,close:document.activeElement===close&&close.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
   },authored);
-  assert.equal(result.text,title);
+  assert.equal(result.text,title+" · Channel #42");
   assert.ok(result.close,"Close stays keyboard-focused and hittable");
   assert.deepEqual(result.actual,result.reference,JSON.stringify(result));
   await p.locator("#group-close").press("Enter");

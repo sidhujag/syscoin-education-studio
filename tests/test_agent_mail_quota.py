@@ -366,29 +366,28 @@ class Quota(TestCase):
         self.assertEqual(self.replies(),self.events)
         self.assertEqual(self.model.call_count,8)
 
-    def test_legacy_cursor_upgrades_in_exact_mail_receipt_transaction(self):
+    def test_mail_cursor_survives_rollback_and_reopens_at_the_current_generation(self):
         with self.agent().store(write=True) as db:
-            db.execute("""CREATE TABLE agent_poll(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-                replies INTEGER,first INTEGER,peer_due INTEGER NOT NULL CHECK(peer_due IN (0,1)))""")
-            db.execute("INSERT INTO agent_poll VALUES(1,2,1,1)")
+            cloud._install_cursor(db)
+            db.execute("""INSERT INTO agent_poll(singleton,replies,first,peer_due,generation)
+                          VALUES(1,2,1,1,7)""")
         with self.agent().store() as db:
-            self.assertEqual(cloud._cursor_snapshot(db),(2,1,True,0))
+            self.assertEqual(cloud._cursor_snapshot(db),(2,1,True,7))
         with self.assertRaisesRegex(RuntimeError,"Before commit"):
             with self.agent().store(write=True) as db:
                 cloud._count_mail(db)
-                self.assertEqual(cloud._cursor_snapshot(db),(3,1,True,0))
+                self.assertEqual(cloud._cursor_snapshot(db),(3,1,True,7))
                 raise RuntimeError("Before commit")
         with self.agent().store() as db:
-            self.assertEqual(cloud._cursor_snapshot(db),(2,1,True,0))
-            self.assertNotIn("generation",[r[1] for r in db.execute("PRAGMA table_info(agent_poll)")])
+            self.assertEqual(cloud._cursor_snapshot(db),(2,1,True,7))
         self.new(); self.reply()
         with self.agent().store() as db:
-            self.assertEqual(cloud._cursor_snapshot(db),(3,1,True,0))
+            self.assertEqual(cloud._cursor_snapshot(db),(3,1,True,7))
         self.assertEqual(self.wake(),"idle")
         with self.agent().store() as db:
             snapshot=cloud._cursor_snapshot(db)
             self.assertEqual(snapshot[:3],(0,1,False))
-            self.assertGreater(snapshot[3],0)
+            self.assertGreater(snapshot[3],7)
         self.new(); self.reply()
         with self.agent().store() as db:
             self.assertEqual(cloud._cursor_snapshot(db),(1,1,False,snapshot[3]))

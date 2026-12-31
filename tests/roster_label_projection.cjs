@@ -61,3 +61,54 @@ test("The page owns the projection and resets it with current labels",()=>{
   assert.match(app,/rosterLabels\.clear\(\);rosterLabelProjection=undefined;/);
   assert.match(app,/roster=new Map\(state\.members\.map\(p=>\[p\.id,p\]\)\);\s*rosterLabelProjection=projectMemberLabels\(roster\.values\(\),rosterLabelProjection\);\s*rosterLabels=rosterLabelProjection\.labels;/);
 });
+
+test("Per-row display projections preserve aliases, reserved and complete-label collisions",async()=>{
+ const {memberDisambiguators}=await ui;
+ const row=(id,name,role="",sector="")=>Object.freeze({id,name,role,sector});
+ const rows=Object.freeze([
+  row("a","École","Teacher","studio"),row("b","e\u0301cole","Teacher","Coordination"),
+  row("c","École · Teacher · Coordination · a"),row("d","\u200b\u2800","Reader",null),
+  row("e","Ada","Math","Research"),row("f","Ada","History","Research"),
+  row("g","旧名","Reader"),row("h","❤\ufe0f"),row("i","❤"),
+  row("j","مدرسة\u200d","Reader",null),row("k","مدرسة","Reader",null),row("l","Reserved")
+ ]);
+ // Earlier different names and roles can belong to the same destination.
+ const context=Object.freeze([row("a","Ada","Math","Research"),row("g","Harbor","Reader"),
+  row("e","Ada","Old","Research"),row("m","旧名","Reader"),row("n","مدرسة","Other",null)]);
+ const reserved=[["earlier:3","Reserved"],["earlier:4","Ada · Math · Research · e"]];
+ const project=(people=rows,others=context,held=reserved)=>[...memberDisambiguators(people.values(),others.values(),held.values())];
+ const expected=[["a","Teacher · Coordination · a"],["b","Teacher · Coordination · b"],["c","c"],["d","Reader · d"],
+  ["e","Math · Research · e · Option 5"],["f","History · Research"],["g","Reader · g"],["h","h"],["i","i"],
+  ["j","Reader · j"],["k","Reader · k"],["l","l"]];
+ assert.deepEqual(project(),expected);
+ assert.deepEqual(project(rows,[],[]),expected.filter(([id])=>!["g","l"].includes(id)).map(([id,label])=>[id,id==="e"?"Math · Research":label]));
+ assert.deepEqual(project(rows.slice().reverse()),expected.slice().reverse().map(([id,label])=>[id,id==="e"?"Math · Research · e · Option 8":label]));
+ assert.deepEqual(project([],context,reserved),[]);
+ assert.deepEqual(project([row("solo","Current","Reader")],[row("solo","Current","Old","studio")],[]),[]);
+ assert.deepEqual(project([row("solo","Current","Reader")],[row("old","Current","Other","studio"),row("solo","Old","Reader")],[]),[["solo","Reader"]]);
+ assert.deepEqual(project([rows[4],rows[4],rows[5]]),[["e","Math · Research · e · Option 1"],["f","History · Research"]]);
+});
+
+test("A fresh ordinary label projection normalizes each source name and role only once",async()=>{
+ const {memberDisambiguators,projectMemberLabels}=await ui;
+ const rows=Array.from({length:250},(_,i)=>({id:"fiction-"+i,name:"Reader "+i,role:"Reviewer",sector:"studio"}));
+ const context=rows.slice(0,50).map((p,i)=>({...p,name:"Earlier "+i}));
+ const normalize=String.prototype.normalize;
+ let calls=0;
+ String.prototype.normalize=function(...args){calls++;return normalize.apply(this,args);};
+ try{
+  assert.deepEqual([...memberDisambiguators(rows.values(),context.values())],[]);
+  // Source fields plus the five complete collision-label variants.
+  assert.ok(calls<=7*rows.length+2*context.length,"normalized "+calls+" display strings");
+  calls=0;
+  const first=projectMemberLabels(rows.values()),changed=rows.map((p,i)=>i===2?{...p,name:"New name"}:p);
+  const second=projectMemberLabels(changed.values(),first);
+  assert.notStrictEqual(second,first);
+  assert.deepEqual([...first.labels],[]);
+  assert.deepEqual([...second.labels],[]);
+  assert.ok(calls<=14*rows.length,"normalized "+calls+" fresh snapshot strings");
+  calls=0;
+  assert.strictEqual(projectMemberLabels(changed.values(),second),second);
+  assert.equal(calls,0);
+ }finally{String.prototype.normalize=normalize;}
+});

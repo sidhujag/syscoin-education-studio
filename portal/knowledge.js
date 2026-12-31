@@ -1,7 +1,9 @@
-import { $, node, text, memberDisplayName, citation, showProgress, evidenceLabel, releaseUsage, inReview, reviewProgress, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog, identitySuffixes, trimUnicodeWhitespace, selectedChildRange } from "./ui.js";
+import { $, node, text, memberDisplayName, authoredDisplayName, citation, showProgress, evidenceLabel, releaseUsage, inReview, reviewProgress, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog, identitySuffixes, trimUnicodeWhitespace, selectedChildRange } from "./ui.js";
 
 const kinds=[["","All"],["tool","Tools & skills"],["writing","Notes"],["guide","Guides"]];
 const kindName={method:"Note",tool:"Tool",note:"Note",guide:"Guide"};
+// Only the rendered title changes; the guide key and authored title remain exact.
+const visibleGuideTitle=item=>item.kind==="guide"?authoredDisplayName(item.title)||kindName.guide:item.title;
 const results={pass:"Check passed",fail:"Check failed",used:"Reused",stopped:"Stopped using",rejected:"Rejected"};
 const canCite=item=>!inReview(item)&&item.citation!=="";
 
@@ -20,6 +22,7 @@ export function linkReferences(body,open){
   const pattern=/^((?:method|tool|note|report|knowledge):[1-9]\d{0,18}|guide:[1-9]\d{0,18}:[1-9]\d{0,9}|starter:[a-f0-9]{24}) · (.{1,240}?)( · Revision [1-9]\d{0,9})?$/u;
   // The revision displayed on an exact release must agree with its key.
   const release=/^(peer:(?<id>[1-9]\d{0,15}):(?<version>[1-9]\d{0,15})) · (?<title>.{1,240}) · Revision \k<version>$/u;
+  const links=[];
   for(const segment of [...body.childNodes]){
     if(segment.nodeType!==Node.TEXT_NODE||!segment.data.includes(" · "))continue;
     const content=[],value=segment.data;
@@ -38,11 +41,24 @@ export function linkReferences(body,open){
       if([...title].length>240)continue;
       const b=button("",()=>open(key),"kb-link");
       b.title=match[0];b.ariaLabel="Open knowledge · "+match[0];
-      b.append(icon("book"),node("span","",title));
+      const caption=node("span","",title);
+      b.append(icon("book"),caption);
+      links.push({id:key,title,caption});
       content.push(value.slice(offset,match.index),b);
       offset=match.index+match[0].length;
     }
     if(offset)segment.replaceWith(...content,value.slice(offset));
+  }
+  // A title can name several different references in the same message.
+  // Keep only ambiguous destinations visibly distinct; the exact lookup
+  // and accessible citation already use the original reference.
+  const marks=identitySuffixes(links,row=>row.title,row=>row.id,{
+    labels:(row,mark)=>[row.title+(mark?" · "+mark:"")]
+  });
+  for(const {id,caption} of links){
+    const mark=marks.get(id);
+    if(!mark)continue;
+    const suffix=node("bdi","",mark);suffix.dir="ltr";caption.append(" · ",suffix);
   }
 }
 
@@ -212,7 +228,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     }
     if(!item){b.closest(".kb-entry")?.remove();distinguishCards();return;}
     b.dataset.status=item.status;
-    const content=[badge(item),node("strong","",item.title),node("span","kb-summary",item.summary),facts(item,item.release&&line(revision(item),releaseUsage(item)))];
+    const content=[badge(item),node("strong","",visibleGuideTitle(item)),node("span","kb-summary",item.summary),facts(item,item.release&&line(revision(item),releaseUsage(item)))];
     // A summary is clamped to three lines, so hidden authored tails
     // cannot reliably distinguish otherwise matching reference labels.
     const parts=content.filter(el=>!el.classList.contains("kb-summary")).map(el=>el.textContent),prior=cardLabels.get(b);
@@ -316,14 +332,15 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(document.activeElement===search&&!elementPlacement(search)?.full)
       search.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
   }
+  function focusSearch(){
+    search.focus({preventScroll:true});
+    revealSearch();
+  }
   function toResults(keyboard=false){
     const reveal=keyboard&&returnVisible&&innerWidth>=860;
     resetDetail();
     const y=offsetOf(target);
-    if(y===undefined){
-      search.focus({preventScroll:true});revealSearch();
-      return;
-    }
+    if(y===undefined)return focusSearch();
     target.focus({preventScroll:true});
     const anchored=Number.isFinite(anchor)&&anchor<scroll.clientHeight&&anchor+target.offsetHeight>0;
     if(anchored)scroll.scrollTop+=y-anchor;
@@ -408,7 +425,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   function draw(item,sourceVersion){
     const previous=displayed;
     displayed=item;
-    const title=node("h3","",item.title),intro=node("div","kb-intro");
+    const title=node("h3","",visibleGuideTitle(item)),intro=node("div","kb-intro");
     const version=item.scope==="Public guide"?"Version "+(item.version||"unknown"):revision(item);
     intro.append(badge(item),title,facts(item),node("small","kb-meta",line(item.scope,version,item.release||item.key)));
     const actions=node("div","kb-actions"),feedback=node("small","kb-feedback");
@@ -520,12 +537,23 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   async function inspect(id,from,top,loaded){
     if(!valid())return;
     anchor=top??offsetOf(from);
+    const entering=!box.classList.contains("kb-selected");
     resetDetail();key=id;target=from;back.hidden=false;
     const request=pick=new AbortController(),sourceVersion=loaded?loaded.sourceVersion:contact?.version();
     target?.setAttribute("aria-current","true");
     box.classList.add("kb-selected");
     detail.replaceChildren(showProgress(node("p","kb-info"),"Opening…","Still opening this record…"));
     detail.focus({preventScroll:true});
+    // A fresh selection can enlarge the short dock's header. Reveal its
+    // reader within that dock only, leaving an existing Retry position and
+    // a standalone modal unchanged.
+    if(entering&&isDocked()&&document.activeElement===detail&&box.scrollHeight>box.clientHeight){
+      const p=elementPlacement(detail);
+      if(p&&!p.full){
+        const {rect,clip}=p,delta=rect.top<clip.top?Math.floor(rect.top-clip.top):Math.ceil(rect.bottom-clip.bottom);
+        if(delta)box.scrollBy({top:delta,behavior:"instant"});
+      }
+    }
     try{
       const {item}=loaded||await get({item:id},request);
       if(!valid()||request!==pick||request.signal.aborted)return;
@@ -830,7 +858,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
           // WebKit lays out the new rows. Keep the reader's chosen offsets.
           next.focus({preventScroll:true});
           restore(retained);
-        }else resultFocus.focus(next);
+        }else if(next===search)focusSearch();
+        else resultFocus.focus(next);
       }else if(revealStatus&&readingStatus&&!elementPlacement(status)?.full)
         status.scrollIntoView({block:"nearest",behavior:"instant"});
       resultFocus.loaded(request);

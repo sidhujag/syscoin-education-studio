@@ -81,7 +81,7 @@ def current(db, job, settings):
         from . import agent_memory
         if settings["owner"] != agent_memory.owner(db):
             return False
-    if "binding" in settings and settings["binding"] != _scope(db,job,settings):
+    if settings.get("binding") != _scope(db,job,settings):
         return False
     return (not settings["skills"] or
             skills.current(db,job["actor"],settings["skills"],public=settings["public"]))
@@ -129,8 +129,6 @@ def request(job, settings):
 
 def confirm(db, job, settings, remote):
     """Check the returned authority. Pin newly allocated stores before any further tool dispatch."""
-    if "binding" not in settings:
-        return True
     agent = remote.agent
     original = encode(settings)
     if (agent.model != job["route"].partition(":")[2] or remote.vault_ids

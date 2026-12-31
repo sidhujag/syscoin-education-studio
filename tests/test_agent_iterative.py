@@ -473,7 +473,7 @@ class Loops(TestCase):
                 self.goal(**options)
         self.provider.assert_not_called()
 
-    def test_legacy_lease_cannot_run_loop_or_block_ordinary_goals(self):
+    def test_unarmed_lease_cannot_run_loop_or_block_ordinary_goals(self):
         goal = self.goal(steps=2)
         ordinary = self.a.goal("Which package?", text="stdio")
         # Previous workers poll the old ready states. A named invocation
@@ -503,11 +503,13 @@ class Loops(TestCase):
         self.assertEqual(self.provider.call_count,3)
         self.assertEqual(self.provider.call_args.args[0],"local:extractive")
 
-    def test_archive_requires_compatible_reader_but_carries_no_loop_authority(self):
+    def test_ordinary_and_iterative_archives_share_one_format_without_loop_authority(self):
         ordinary = self.a.goal("Regular task",text="stdio")
         normal_archive = self.path.parent / "normal.json"
         self.a.export(normal_archive)
-        self.assertEqual(json.loads(normal_archive.read_text())["data"]["format"],"studio.agent/1")
+        self.assertEqual(json.loads(normal_archive.read_text())["data"]["format"],"studio.agent/2")
+        copy = Agent.restore(self.path.parent / "ordinary-device", normal_archive)
+        self.assertEqual(copy.inspect()["goals"][0]["id"], ordinary)
         goal = self.goal(steps=2)
         archive = self.path.parent / "loop.json"
         self.a.export(archive)

@@ -166,6 +166,35 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((terminal.type,terminal.reason),("session.closed","connection_lost"))
         self.assertFalse(self.requests)
 
+    async def test_caller_input_comes_only_from_authenticated_stream(self):
+        import anam
+        await self.start()
+        self.replies.append(["I can hear you."])
+        # The pinned SDK only emits USER aggregates after stream callbacks.
+        # An aggregate alone is not an independent completed caller request.
+        for interrupted in (False, True):
+            await self.session.client._emit(anam.AnamEvent.MESSAGE_RECEIVED,
+                anam.Message(id=f"user::aggregate-{interrupted}",
+                             role=anam.MessageRole.USER, content="Aggregate alone.",
+                             timestamp="", interrupted=interrupted))
+        self.assertFalse(self.requests)
+        self.assertFalse(self.live.history)
+        self.assertTrue(await self.media_empty())
+        await self.session.words("partial", "Interrupted caller.", interrupted=True)
+        partial=await self.media_recv()
+        self.assertEqual((partial.type, partial.delta),
+                         (agent_call_memory.INPUT_PARTIAL, "Interrupted caller."))
+        self.assertFalse(self.requests)
+        self.assertFalse(self.live.history)
+        self.assertTrue(await self.media_empty())
+        await self.hear("Actual caller request.", key="current")
+        complete=await self.wait_for(agent_call_memory.INPUT_COMPLETE)
+        self.assertEqual(complete.delta, "Actual caller request.")
+        await self.wait_for("response.event")
+        request,=self.requests
+        self.assertEqual(request["input"],[dict(role="user",content=complete.delta)])
+        self.assertTrue(await self.media_empty())
+
     async def test_text_stream_and_final_words_are_distinct(self):
         await self.start()
         self.replies.append(["I", " can hear you."])

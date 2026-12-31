@@ -5,6 +5,7 @@ choose which observations to retain/discard. An ordinary board decision sees
 only the availability/count and can request a wholly separate private goal.
 The event receipts, not generated text, authorize local dispositions.
 """
+from importlib.util import find_spec
 import json
 
 from . import agent_store, client_expenses
@@ -99,6 +100,9 @@ def stale(body):
 
 
 def scope(db):
+    # The standalone base worker has no signed external observation authority.
+    if find_spec("cryptography") is None:
+        return None
     from . import agent_messages, agent_mailbox
     if placement:=agent_messages._scope(db):
         return placement
@@ -111,6 +115,8 @@ def scope(db):
 
 
 def _source_scope(db,agent,source):
+    if find_spec("cryptography") is None:
+        return None
     from . import agent_messages, agent_mailbox
     if source=="personal_mail":
         try:
@@ -231,7 +237,7 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,exc
         # The recent mixed-status and unprocessed chronological indices
         # can seek the exact source expression. Keep the original plan for
         # retained-only reads, even when many other rows are pending.
-        indexed = recent is not None and pending is None and exact is None and "arrival_observations_recent" in schema
+        indexed = recent is not None and pending is None and exact is None
         if source!=_STUDIO_PENDING:
             where+=" AND "+_shared_source(source,indexed=bool(indexed or pending is True))
         where=" FROM arrival_observations o WHERE workspace=? AND reference=? AND member=?"+where
@@ -1024,12 +1030,13 @@ def wake_block(db,agent,goal,config,page):
     return "pending" if pending else "muted"
 
 
-def wake(agent):
+def wake(agent, *, advance=False, steps=None):
     """Schedule one local consideration, not an inference or Studio action.
 
     Only an explicitly approved standing event wake can allocate this goal.
     Exact source/page deduplication survives a worker restart. No board need
-    change; a busy worker keeps its existing work before an idle allocation.
+    change. A scheduler with an available worker lane may advance the exact
+    allocated consideration after the transaction, never another goal.
     """
     from . import agent_iterative as loop, agent_inference as ai, agent_local
     with agent.store(write=True) as db:
@@ -1052,7 +1059,9 @@ def wake(agent):
             return "idle"
         key="event-wake:"+agent_store.digest([agent.identity,pending["generation"],pending["scope"],pending["page"]])
         goal=queue(db,agent,dict(attention=pending,route=route,effort=base["effort"],generation=generation),key,automatic=True)
-        return "ready" if goal else "idle"
+    if not goal:
+        return "idle"
+    return agent.run(goal=goal,steps=steps).get("state","idle") if advance else "ready"
 
 
 def reflection_pin(db,goal,prompt):
@@ -1070,8 +1079,9 @@ def reflection_pin(db,goal,prompt):
 
 def origins_current(db,pages,*,retained=False):
     """Validate source lineage in the current private local store."""
+    if find_spec("cryptography") is None:
+        return False
     from types import SimpleNamespace
-    from . import agent_messages as events
     if not isinstance(pages,dict) or not 1<=len(pages)<=4:
         return False
     agent=SimpleNamespace(identity=db.execute("SELECT identity FROM person").fetchone()[0],path=None)

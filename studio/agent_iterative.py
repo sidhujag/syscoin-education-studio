@@ -5,6 +5,7 @@ input is the original local argument or an exact observed value, not a
 model-fabricated argument. Private authoring uses the same isolated tests.
 The device's allowance and route grants are deliberately not portable.
 """
+from collections import Counter
 from dataclasses import dataclass
 import json
 from uuid import uuid4
@@ -43,10 +44,8 @@ def has_history(db):
 
 
 def install(db):
-    # A new loop's private authority is not understood by older workers. The
-    # stored ready state keeps them from scheduling it; the database also
-    # refuses a named lease claim which did not arm this exact, one-use token.
-    # Consume the token in the same SQL statement, not in a later transaction.
+    # Claims are local and single-use. Consume the token in the same
+    # statement that leases the goal, including after a transfer.
     db.execute("""CREATE TABLE IF NOT EXISTS agent_goal_loops(
         goal TEXT PRIMARY KEY REFERENCES goals(id), config TEXT NOT NULL,
         route TEXT NOT NULL, effort TEXT NOT NULL, offer TEXT NOT NULL DEFAULT '',
@@ -826,13 +825,27 @@ def _menu(row, cards, values, created=()):
     methods = {}
     # One capability per exact source. Search signals only bound the menu;
     # the model, not keyword rules, chooses whether any method is useful.
+    inventory = list(cards.values())
+    repeated = Counter(map(type, values.values()))
+    rankings = {}
     for label, value in values.items():
-        ranked = agent_discovery.rank(list(cards.values()), row, value, choosing=True)
-        # Keep exact tested versions authored during this goal accessible
-        # within the same bounded menu. Compatibility and input binding still
-        # apply; no version is chosen for execution.
-        if created:
-            ranked.sort(key=lambda pair:_tool_version(pair[1]) not in created)
+        key = None
+        compatible = inventory
+        if repeated[type(value)] > 1:
+            compatible = list(agent_discovery._compatible(inventory, row, value))
+            key = tuple((card["id"], card["version"], card["digest"]) for card in compatible)
+        if key is not None and key in rankings:
+            ranked = rankings[key]
+        else:
+            # Compatibility and the source binding are still checked per
+            # value. Choosing ranks the same ordered current cards identically.
+            ranked = agent_discovery.rank(compatible, row, value, choosing=True)
+            # Keep exact tested versions authored during this goal accessible
+            # within the same bounded menu; no version is chosen for execution.
+            if created:
+                ranked.sort(key=lambda pair:_tool_version(pair[1]) not in created)
+            if key is not None:
+                rankings[key] = ranked
         for card, binding in agent_discovery.offered(row, ranked, value):
             methods[f"use:{len(methods)+1}"] = dict(source=label, digest=digest(value),
                 tool=agent_discovery.pin(card), contract=card["contract"], purpose=card["purpose"], **binding)

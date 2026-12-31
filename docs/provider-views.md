@@ -32,6 +32,8 @@ Studio supports a self-contained subset of the [MCP Apps 2026-01-26 specificatio
 4. Check `hostCapabilities.serverTools` before showing actions. With that capability, the private form can list and request only its own tool via `tools/list` and `tools/call`. Allow time for the user's review. Keep a pending request pending until it settles. Use strings for identifiers outside JavaScript's safe integer range. For exact large numeric fields or results use the standard Studio view or signed client.
 5. Handle a decline or unavailable result without retrying automatically. The host does not expose chat posting, model sampling, arbitrary link opening, general resource access or automatic calls. The provider owns its own steps and keyboard focus. The user controls panel size and closure.
 
+While someone edits a chat draft or reviews a request in Studio, the app stays mounted and keeps its inputs. The relay adds a fixed focus listener after the reviewed HTML inside the same sandbox. It makes the document inert during the pause and releases it on return. This adds no tool permissions. A delayed result can still update the app. Avoid depending on focus to record the result.
+
 ### Forms and buttons
 
 The sandbox blocks native form submission, even before a `submit` handler can call `preventDefault()`. Use a labeled `<button type="button">` and a click listener. Native buttons also activate from the keyboard with Enter or Space. Check each step with `reportValidity()` before moving on. Keep the last step editable if the user goes back.

@@ -468,8 +468,10 @@ export function communityPanel(api){
       if(post.state==="resolved")part.append(node("strong","needed","Confirmed by requester"));
       if(post.state==="reopened")part.append(node("strong","","More help requested"));
       if(owner&&["pending","reopened"].includes(post.state)){
+        const target="Contributor #"+m.id+" · Project "+p.id+" · "+
+          (post.kind==="question"?"Question #"+post.ticket+" · Post #"+post.id:"Proposal #"+post.id);
         const [f,go]=form("Share reply",body=>{
-          if(confirm("Share this reply only with this contributor in Studio?"))
+          if(confirm("Share this reply only with this contributor in Studio?\n\n"+target))
             send("answer",{...body,post:post.id,approved:true});
         });
         f.dataset.key="reply-"+post.id+"-"+post.state;
@@ -478,6 +480,7 @@ export function communityPanel(api){
           reply.setAttribute("aria-label","Reply visible to this contributor · "+name);
           go.setAttribute("aria-label","Share reply · "+name);
         }
+        reply.ariaDescription=target;go.ariaDescription=target;
         f.append(memberAction(go,p,m,"answer",post));part.append(f);
       }else if(!owner&&post.state==="replied"){
         const buttons=node("div","buttons");
@@ -490,10 +493,14 @@ export function communityPanel(api){
       box.append(part);
     }
     if(m.state==="active"||owner&&m.state==="invited"){
-      const remove=button(owner?"Remove invitation":"Withdraw",()=>{
-        if(confirm("Remove participation, posts, credit and outcomes from this project?"))
+      const action=owner?(m.state==="active"?"Remove participant":"Remove invitation"):"Withdraw";
+      const contributor="Contributor #"+m.id,project="Project "+p.id;
+      const target=contributor+" · "+project+" · "+p.label;
+      const remove=button(action,()=>{
+        if(confirm(action+" — "+target+"?\n\nThis removes participation, posts, credit and outcomes from this project."))
           send(owner?"revoke":"withdraw");
       },"quiet");
+      remove.ariaDescription=target;
       box.append(memberAction(remove,p,m,owner?"revoke":"withdraw"));
     }
     return box;

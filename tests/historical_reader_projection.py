@@ -4,7 +4,7 @@ from studio.org_readers import _neutral, _resource, OUTCOMES
 
 _WORK = ("design", "proposal", "program", "chart", "funding")
 
-_VISIBLE_WORK = (*_WORK, "storyboard")
+_VISIBLE_WORK = _WORK
 
 def _inbox(incoming, contacts, invitations):
     messages, attached = [], set()
@@ -51,27 +51,6 @@ def _inbox(incoming, contacts, invitations):
                     msg["batch"]["previous"] = batch["previous"]
     return messages, attached
 
-def _story(story):
-    """Preserve frame order and digital cast IDs without passing unrelated metadata."""
-    frames = story.get("frames") if isinstance(story, dict) else None
-    if not isinstance(frames, list) or not 2 <= len(frames) <= 6:
-        return None
-    visible = []
-    for frame in frames:
-        if not isinstance(frame, dict) or not _neutral(frame.get("scene")) or not _neutral(frame.get("caption")):
-            return None
-        cast = frame.get("member_ids", [])
-        if not isinstance(cast, list) or len(cast) > 3 or not all(
-                isinstance(key, str) and re.fullmatch(r"[a-z0-9_-]{1,100}", key) for key in cast):
-            return None
-        fields = {"scene": frame["scene"], "caption": frame["caption"], "member_ids": list(cast)}
-        if frame.get("description"):
-            if not _neutral(frame["description"]):
-                return None
-            fields["description"] = frame["description"]
-        visible.append(fields)
-    return {"frames": visible}
-
 def _prototypes(work, actor, attached, invitations):
     additional = []
     for item in work.get("also_attached", []):
@@ -100,10 +79,6 @@ def _prototypes(work, actor, attached, invitations):
                     ids = [pid for pid in references if type(pid) is int and pid in invitations]
                     if ids:
                         copy[key] = list(dict.fromkeys(ids))
-            if item["kind"] == "storyboard":
-                if not (story := _story(item.get("story"))):
-                    return result
-                copy.update(story=story, fictional=True)
             result["inspect"] = copy
     return result
 

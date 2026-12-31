@@ -1,4 +1,4 @@
-import { $, node, text, setMemberName, memberRole, projectMemberLabels, identitySuffixes, authoredDisplayName, line, memberMatcher, elementPlacement, watchReaderScroll, trimUnicodeWhitespace, validateEmailLength } from "./ui.js";
+import { $, node, text, setMemberName, memberRole, projectMemberLabels, identitySuffixes, authoredDisplayName, line, channelTitle, memberMatcher, elementPlacement, watchReaderScroll, trimUnicodeWhitespace, validateEmailLength } from "./ui.js";
 
 // Native maxlength counts UTF-16 units; the server counts trimmed codepoints.
 // Send the exact raw name; only the UI length/empty check uses server whitespace.
@@ -18,6 +18,9 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
   let group,mode,pending,version,epoch=0,saving=false,people=[],reports,labelProjection,teamLabels;
   const controls=()=>Array.from($("group-form").querySelectorAll("input,button"));
   const editing=()=>panel&&!panel.hidden;
+  // A lost creation receipt may follow a commit. Keep this reviewed draft
+  // unchanged until its exact request is checked or the owner closes it.
+  const retryCreation=()=>mode==="create"&&pending?.uncertain===true;
   const expired=()=>!(session?.()?.fresh_until*1000>Date.now());
   function resetPeople(){panel.reset();boundedName(person,60);validateEmailLength(email);}
   function clearPeople(message=""){
@@ -37,11 +40,12 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     return members.map(p=>({id:p.id,label:line(authoredDisplayName(p.name),marks.get(p.id))}));
   }
   function showPeople(message="",renew=expired(),members=namedPeople()){
-    const archived=!!group.status?.archived;
+    const archived=!!group.status?.archived,actions=new Map();
     const rows=members.map(p=>{
       const row=node("div","contact"),remove=node("button","sub","Remove");
       remove.type="button";remove.ariaLabel="Remove "+p.label;
       remove.onclick=()=>{if(remove.isConnected)savePerson(p);};
+      actions.set(p.id,remove);
       row.append(setMemberName(node("strong","copy"),p.label),remove);
       return row;
     });
@@ -51,6 +55,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     panel.querySelectorAll("input,button").forEach(el=>el.disabled=el!==copy&&el!==confirm&&(archived||renew));
     text("people-status",archived?"Restore the channel to add people.":
       renew?"Confirm with Google before changing access.":message);
+    return actions;
   }
   function openPeople(){
     if(!panel||!group||!allowed()||saving||editing())return;
@@ -174,8 +179,19 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     if(verified&&!confirmed)note="Membership changed again. Check the current list.";
     if(confirmed&&remove&&!saved)note=remove.label+" no longer has access to this channel.";
     if(saved&&!remove)note=saved.label+" added. Share the Studio link so they can sign in.";
-    showPeople(note,expired(),members);
-    handoff.finish(!confirm.hidden?confirm:saved&&!remove&&!copy.hidden?copy:person);
+    const present=remove&&members.find(p=>p.id===remove.id);
+    if(remove&&!confirmed&&(!verified||present)){
+      const target=remove.label;
+      note=(verified?"Membership changed again. ":status===409?"Membership changed. ":"Removal unconfirmed. ")+
+        (present?"Review "+target+" in the current list before removing access.":"The selected membership ("+target+") is no longer in the current list.");
+    }
+    const actions=showPeople(note,expired(),members);
+    // Read-back may keep the original removal target at a different row,
+    // or retire it altogether. Never return an uncertain removal to the
+    // unrelated Add person editor or another namesake's removal control.
+    const removal=remove&&!confirmed?actions.get(remove.id):null;
+    const recovery=remove&&!confirmed?(removal&&!removal.disabled?removal:$("people-status")):person;
+    handoff.finish(!confirm.hidden?confirm:saved&&!remove&&!copy.hidden?copy:recovery);
     updated();
   }
   // Follow an actual text field visit or edit immediately. A later Tab
@@ -210,6 +226,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     };
   }
   function count(members=new Set(group?.members)){
+    const locked=retryCreation();title.readOnly=locked;
     const inherited=new Set(),queue=Array.from(expanded),visited=new Set(expanded);
     for(const key of queue)for(const id of reports.get(key)||[]){
       inherited.add(id);
@@ -226,7 +243,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
         note.id="group-inherited-"+id;row.querySelector(".copy").append(note);
       }else if(!viaTeam)note?.remove();
       for(const [input,checked] of [[pick,ids.has(id)],[team,viaTeam||expanded.has(id)]])if(input){
-        input.checked=checked;input.disabled=saving||viaTeam;
+        input.checked=checked;input.disabled=saving||locked||viaTeam;
         if(viaTeam)input.setAttribute("aria-describedby",note.id);
         else input.removeAttribute("aria-describedby");
       }
@@ -234,7 +251,9 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     const n=Array.from(ids).filter(id=>mode==="create"||members.has(id)===(mode==="remove")).length;
     const create=mode==="create";
     $("group-save").disabled=saving||(create?!trimUnicodeWhitespace(title.value):!n);
-    if(create)text("group-save",n?"Create":"Create and add people");
+    if(create)text("group-save",locked?"Retry":n?"Create":"Create and add people");
+    if(locked)$("group-save").ariaLabel="Retry original channel creation";
+    else $("group-save").removeAttribute("aria-label");
     text("group-total",create&&!n?"":n+" "+(n===1?"person":"people"));
   }
   function list(){
@@ -310,7 +329,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
       if(!reports.has(p.manager_id))reports.set(p.manager_id,[]);
       reports.get(p.manager_id).push(p.id);
     }
-    text("group-title",current?.title||"New channel");
+    text("group-title",current?channelTitle(current.title,current.id,"","Channel #"+current.id):"New channel");
     $("group-label").hidden=!!current;title.required=!current;
     start.hidden=!!current;
     if(!current)start.textContent=people.length?guidance:"Next, add people with Google accounts. Studio sends no email.";
@@ -337,6 +356,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     const draft={action:mode+"_group",members:Array.from(selected),teams:Array.from(expanded),
                  ...(group?{group_id:group.id,revision:group.revision}:{title:name})};
     const signature=JSON.stringify(draft);
+    if(retryCreation()&&signature!==pending.signature)return;
     if(signature!==pending?.signature)pending={signature,body:{...draft,version,request_id:crypto.randomUUID()}};
     const active=document.activeElement,status=$("group-notice"),members=$("group-people"),here=epoch;
     let follow=controls().includes(active),reveal=follow&&elementPlacement(active)?.full;
@@ -394,6 +414,8 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
       if(here!==epoch)return;
       remember();
       saving=false;
+      if(mode==="create"&&(!error.status||error.status>=500||[408,429].includes(error.status)))pending.uncertain=true;
+      const locked=retryCreation();
       controls().forEach(el=>el.disabled=false);
       if(error.status===409){
         // A refreshed version can include people the owner never saw.
@@ -406,12 +428,13 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
         const reading=document.activeElement===status,stayed=follow&&reading,show=reveal;
         $("group-title").parentElement.after(status);
         closeButton.setAttribute("aria-describedby","group-notice");
-        text("group-notice","The team changed or that name is taken. Close and reopen to check the latest roster.");
+        text("group-notice","The team changed or that name is taken. Close and reopen to check the latest roster."+(locked?" Check Chats for the earlier channel.":""));
         if(stayed&&[status,document.body].includes(document.activeElement))focus(closeButton,show);
         else if(reading&&document.activeElement===document.body)status.focus({preventScroll:true});
         return;
       }
-      text("group-notice",error.status?error.message:"No confirmation. Retry to check the same request.");
+      text("group-notice",locked?(error.status&&error.message?error.message.replace(/[.!?]+$/,"")+". May exist.":"Channel may exist. Check Chats."):
+        error.status?error.message:"No confirmation. Retry to check the same request.");
       count();
       restore($("group-save"));
     }finally{guard.abort();reader?.close();}

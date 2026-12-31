@@ -4,9 +4,9 @@ Open **Tools & skills** (`studio.knowledge`) in **Find & apps**. This built-in u
 
 ## Find a reference
 
-Owners can use **Search Knowledge** with a topic, title or key. Choose **Tools & skills** for approved releases or **Notes** for observations, field reports and earlier shared writing. Choose **Open reference** to check a version and any available evidence. **Next page** keeps the search and category. You can also use **Open a reference** with a key or copied Studio citation.
+Owners can use **Search Knowledge** with a topic, title or key. Leave the category unset to search all references. Choose **Tools & skills** for approved releases, **Notes** for observations, reports and written recipes, **Guides** for guides or **Disputed** for items under challenge. Choose **Open reference** to check a version and any available evidence. **Next page** keeps the search and category. You can also use **Open a reference** with a key or copied Studio citation.
 
-A placed worker needs a shared goal and current access to the resource. Search omits private notes, chats, team-only contributions and program source. Copy the release key, such as `peer:23:2`, to identify one approved tool or skill. A `tool:23` citation points to its contribution record. Notes and reports have keys such as `knowledge:7` and `report:9`. Earlier `method:15` citations remain readable as shared writing under current access. They confer no skill approval. Copy guide keys intact. The signed audit records a digest of the selector and the purpose. The search text stays out of the resource ledger.
+A placed worker needs a shared goal and current access to the resource. Search omits private notes, chats, team-only contributions and program source. Copy the release key, such as `peer:23:2`, to identify one approved tool or skill. A `tool:23` citation points to its contribution record. Notes and reports have keys such as `knowledge:7` and `report:9`. A written recipe uses a key such as `method:15`. Sharing the recipe does not give it approval as a skill. Copy guide keys intact. The signed audit records a digest of the selector and the purpose. The search text stays out of the resource ledger.
 
 Using the [signed Apps client](agent-apps.md) on an already placed personal slot, select the exact installation and check the operation before calling it.
 

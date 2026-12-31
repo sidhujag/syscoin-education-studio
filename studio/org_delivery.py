@@ -7,7 +7,7 @@ from .client_dialogue import REFERENCE
 
 def _item(db, actor, key):
     row = db.execute("""SELECT w.id,w.member_id,w.title,w.kind,w.body,w.ok,w.version,
-                        w.sources,w.story,w.source_code,w.reader,w.id IN (SELECT id FROM org_simulated_work) AS simulated
+                        w.sources,w.source_code,w.reader,w.id IN (SELECT id FROM org_simulated_work) AS simulated
                         FROM org_work w JOIN org_members m ON m.id=w.member_id WHERE w.id=%s""", (key,)).fetchone()
     if not row:
         return None
@@ -17,11 +17,6 @@ def _item(db, actor, key):
         item["code"] = code
     item["sources"] = json.loads(row["sources"])
     item["simulated"] = bool(row["simulated"])
-    if row["story"]:
-        item["story"] = json.loads(row["story"])
-    if item["story"] and not item["simulated"]:
-        from . import org_storyboard
-        item.update(org_storyboard.review_flags(db,key))
     return item
 
 

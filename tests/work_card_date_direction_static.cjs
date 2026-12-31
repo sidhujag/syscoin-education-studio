@@ -5,7 +5,7 @@ const {before,after,test}=require('node:test'),{chromium,webkit}=require('playwr
 const css=fs.readFileSync(path.resolve(__dirname,'../portal/style.css'),'utf8');
 const source=fs.readFileSync(path.resolve(__dirname,'../portal/worklog.js'),'utf8');
 assert.match(source,/const taskDateOptions=\{month:"short",day:"numeric",year:"numeric"\};/);
-assert.ok(source.includes('head.append(node("span","",showKey?kind+" · "+card.key:kind),time(card.updated,now))'));
+assert.ok(source.includes('head.append(node("span","",showKey?kind+" · "+card.key:kind),timestamp(card.updated))'));
 const useW=process.env.STUDIO_STATIC_WEBKIT==='1';let browser;
 before(async()=>browser=await(useW?webkit:chromium).launch(useW?{}:{executablePath:process.env.CHROME_PATH}));
 after(()=>browser?.close());

@@ -475,9 +475,9 @@ function field(schema,required,native,textBytes=0){
   if(options?.length===1)schema={...schema,...options[0]};
   const type=Array.isArray(schema.type)?schema.type.filter(v=>v!=="null"): [schema.type];
   const kind=type.length===1?type[0]:null;
-  // Native forms may name each choice and keep older values valid for saved requests.
+  // Native forms can provide a display name for each available choice.
   const named=native&&schema.oneOf?.length&&schema.oneOf.every(v=>typeof v.const==="string"&&typeof v.title==="string")?
-    schema.oneOf.filter(v=>!v.deprecated):null;
+    schema.oneOf:null;
   const choices=schema.enum??(named?named.map(v=>v.const):Object.hasOwn(schema,"const")?[schema.const]:kind==="boolean"?[true,false]:null);
   if(Array.isArray(choices)&&choices.length&&choices.every(v=>v===null||exact(v)||["string","boolean","number"].includes(typeof v))){
     const input=node("select");
@@ -622,6 +622,21 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
     if(entry.exactChoice)wrap.append(entry.exactChoice);
     if(s.description)wrap.append(node("small","ap-detail",s.description));
     form.append(wrap);if(picker)form.append(picker.selected,picker.list);controls.push([key,entry]);
+  }
+  // Signed responses have distinct, non-sensitive field keys. Retain
+  // the authored title unless its visible identity collides with another
+  // rendered input; the exact key then distinguishes both the label and AX.
+  if(interaction){
+    const fields=controls.map(([id,{input}])=>({id,input,title:input.ariaLabel}));
+    const marks=identitySuffixes(fields,field=>field.title,field=>field.id);
+    for(const {id,input,title} of fields){
+      const mark=marks.get(id);
+      if(!mark)continue;
+      const name=authoredDisplayName(title),marker=node("bdi","",mark);
+      marker.dir="ltr";
+      input.closest("label").firstChild.replaceWith(...(name?[node("bdi","",name)," · "]:[]),marker);
+      input.ariaLabel=line(name,mark);
+    }
   }
   // A named-field editor cannot supply a required minimum number of keys
   // beyond its actual controls and the exact already selected arguments.
@@ -912,6 +927,14 @@ export function createApps(host){
     controlSize.disconnect();
     controlReader?.close();controlReader=null;
   }
+  // A replacement can inherit focus without taking over a reader's scroll.
+  // The synchronous focusin listeners need the same intent as focus() itself.
+  function restoreControlFocus(target,reveal){
+    const prior=restoredOffscreen;
+    restoredOffscreen=reveal===false?target:null;
+    try{target.focus({preventScroll:true});}
+    finally{restoredOffscreen=prior;}
+  }
   function followControl(target,port,revealOrigin){
     stopControlReader();
     controlReader=ownedReader(target,{port,revealOrigin,current:()=>port.contains(target)});
@@ -969,7 +992,9 @@ export function createApps(host){
   }
   let session=0,serial=0,pinRead=0,accessRead=0,origin,expanded=false,timer,pruning=false;
   let discovery=false,reloadSearch,settingsChange=0,checking,providerView,matchFocus;
-  const installs=new Map();
+  const installs=new Map(),preferenceGrants=new Map();
+  let preferenceOrder=0;
+  const preferenceKey=app=>JSON.stringify([app.id,app.revision]);
   const current=()=>stack.at(-1);
   const currentSource=o=>!host.current||host.current(o);
   const valid=o=>!document.hidden&&currentSource(o);
@@ -1025,7 +1050,7 @@ export function createApps(host){
   }
   function clear(){
     session++;pinRead++;discovery=false;close();
-    releaseReceiptReader();installs.clear();
+    releaseReceiptReader();installs.clear();preferenceGrants.clear();
     for(const map of [drafts,calls,sends,votes])map.clear();
     for(const slot of cards.keys())slot.replaceChildren();
     cards.clear();questions.clear();
@@ -1372,7 +1397,8 @@ export function createApps(host){
       v.preview??=result.preview;
       if(v.preview!==result.preview)return review();
     }
-    main.append(div("identity",logo(item.name),div("copy",node("strong","",item.name),hint(line(item.provider,app)))));
+    const title=authoredDisplayName(item.name)||String(app);
+    main.append(div("identity",logo(title),div("copy",node("strong","",title),hint(line(item.provider,app)))));
     if(item.description)main.append(hint(item.description));
     const notice=status(),confirm=button(installed?"Install for workspace":"Remove from workspace",save,installed?"ap-primary":"");
     confirm.dataset.returnKey="confirm-install";
@@ -1386,10 +1412,13 @@ export function createApps(host){
     }
     bar.append(confirm,notice);
     function waiting(job){
+      const confirmation=host.confirmation?.();
       confirm.disabled=job.pending;
       confirm.textContent=job.pending?"Saving…":"Retry same "+(installed?"install":"removal");
       if(job.pending)notice.textContent="Waiting for confirmation.";
-      else if(job.signIn){
+      else if(job.signIn&&confirmation>job.confirmation&&confirmation*1000>Date.now()){
+        notice.textContent="The earlier change was not confirmed. Your sign-in is current. Retry to check or finish the original request.";
+      }else if(job.signIn){
         const link=node("a","ap-btn ap-link","Confirm with Google");
         link.href="/signin.html?confirm=1";link.target="_blank";link.rel="noopener";
         notice.replaceChildren(link," in a new tab, then retry here.");
@@ -1401,6 +1430,7 @@ export function createApps(host){
       if(!live(token)||confirm.disabled)return;
       const job=installs.get(app)||{body:{action:"install_change",app,installed,preview:v.preview,request_id:id()}};
       if(job.pending||job.body.installed!==installed)return;
+      job.confirmation=host.confirmation?.();
       job.pending=true;installs.set(app,job);waiting(job);
       let receipt;
       try{
@@ -1654,9 +1684,7 @@ export function createApps(host){
             revealInPane(control,control.closest(".ap-scroll,.ap-bar"));
             if(navigation?.contains(control))revealDirectoryTab(control);
           }
-          if(v.focusVisible===false)restoredOffscreen=control;
-          try{control.focus({preventScroll:true});}
-          finally{restoredOffscreen=null;}
+          restoreControlFocus(control,v.focusVisible);
           if(v.caret&&control.selectionStart!=null)control.setSelectionRange(...v.caret);
           if(document.activeElement===control&&v.destinationScroll!=null&&control.matches(".ap-destination"))control.scrollTop=v.destinationScroll;
         }
@@ -1664,9 +1692,16 @@ export function createApps(host){
     });
   }
   async function catalog(params={}){
-    const seq=++pinRead;
+    const seq=++pinRead,preferenceAt=preferenceOrder;
     const page=await host.api({action:"catalog",...params});
     if(seq===pinRead){
+      // An Enable can commit before its acknowledgment arrives. Only a
+      // current catalog dispatched after that explicit input retirement
+      // may observe the new enabled lifetime, never an earlier read.
+      for(const item of page.items||[]){
+        const grant=preferenceGrants.get(preferenceKey(item));
+        if(grant&&grant.order<=preferenceAt&&item.enabled===true)grant.accepted=true;
+      }
       if(!params.query||"discover" in page)discovery=page.discover===true;
       host.pins?.(page.pins||[]);
       manageControl(page.manage===true);
@@ -2389,13 +2424,14 @@ export function createApps(host){
     }
   }
 
-  function forget(app){
-    for(const [key,value] of drafts)if(value.app===app.id)drafts.delete(key);
-    for(const job of calls.values())if(job.again?.body.app===app.id)delete job.again;
+  function forget(app,exactRevision=false){
+    const matches=(id,revision)=>id===app.id&&(!exactRevision||revision===app.revision);
+    for(const [key,value] of drafts)if(matches(value.app,value.revision))drafts.delete(key);
+    for(const job of calls.values())if(job.again&&matches(job.again.body.app,job.again.body.revision))delete job.again;
     // A selection and its confirmation belong to the grant that supplied
     // them. Back may reopen a receipt, never either form under a new grant.
     for(const view of stack){
-      if(view.app?.id!==app.id)continue;
+      if(!matches(view.app?.id,view.app?.revision))continue;
       if(view.kind==="result"){
         delete view.result;delete view.checked;delete view.viewStamp;delete view.applied;
       }
@@ -2409,6 +2445,16 @@ export function createApps(host){
     const token=serial,entry=session;
     if(!live(token)||control.disabled)return;
     const view=current(),{observed,fromCard}=view;
+    const grant=preferenceKey(app);
+    // An explicit Enable from a current Off view begins a new local input
+    // lifetime. Neither the old draft nor an older Disable receipt owns it.
+    // This is only local retirement; the normal server checks still decide
+    // whether an enabled view or a retry is available.
+    if(values.enabled===true&&!app.enabled){
+      forget(app);
+      preferenceGrants.set(grant,{order:++preferenceOrder,accepted:false});
+    }
+    const inputLifetime=preferenceGrants.get(grant);
     main.querySelector(".ap-preference-refusal")?.remove();
     const matches=()=>Object.keys(values).every(key=>app[key]===values[key]);
     const info=status(),saving="Saving…",slow="Still saving. Please wait…";
@@ -2445,12 +2491,17 @@ export function createApps(host){
       const preference=app.preference_stamp?{preference_stamp:app.preference_stamp}:{};
       const {item}=await host.api({action:"preferences",...identity(app),...values,...guard,...preference});
       if(entry!==session)return;
+      if(values.enabled===true&&item.id===app.id&&item.revision===app.revision&&item.enabled===true&&
+         inputLifetime&&preferenceGrants.get(grant)===inputLifetime)inputLifetime.accepted=true;
       settingsChange++;
       if("enabled" in values)host.changed?.(null);
       const reconcile=!live(token)||observed!==current().observed;
       if(reconcile&&current()?.app?.id===app.id)await currentAccess(token,true);
       else{
-        if(!item.enabled)forget(app);
+        const newer=preferenceGrants.get(grant);
+        // An obsolete acknowledgment cannot retire an input for a
+        // different installation revision of the same app ID.
+        if(!item.enabled&&!(newer!==inputLifetime&&newer?.accepted))forget(app,!live(token));
         catalog().catch(()=>{});
       }
       if(!live(token))return;
@@ -2706,7 +2757,7 @@ export function createApps(host){
   function draftFor(app,key,choice,invite){
     const name=invite?JSON.stringify([key,invite.event,invite.stamp]):
       choice?JSON.stringify([key,choice.target,choice.arguments]):key;
-    if(!drafts.has(name))drafts.set(name,{app:app.id,fields:new Map(),id:Symbol()});
+    if(!drafts.has(name))drafts.set(name,{app:app.id,revision:app.revision,fields:new Map(),id:Symbol()});
     return drafts.get(name);
   }
   function draftForm(app,tool,draft,submit,choice){
@@ -3102,7 +3153,8 @@ export function createApps(host){
     ++serial;
     view.opened=false;
     stopProvider();
-    replaceContent(status(text));
+    const warning=status(text);warning.classList.add("ap-provider-recovery");
+    replaceContent(warning);
     const exit=button("Back to Studio",back);
     bar.replaceChildren(exit);
     if(retry)bar.append(button("Open again",()=>paint()));
@@ -3125,6 +3177,7 @@ export function createApps(host){
     },"ap-primary");
     open.dataset.providerReceipt="";
     const note=status("Check the receipt to see whether this request finished. This won’t run it again.");
+    note.classList.add("ap-provider-recovery");
     replaceContent(div("identity",logo(v.provider.name),div("copy",node("strong","",appSource(v.provider)),
       hint(v.tool.title||label(v.tool.name)))),heading("Private request"),note);
     bar.replaceChildren(button("Back to Studio",back),open);
@@ -3159,7 +3212,7 @@ export function createApps(host){
         await currentAccess(token,true);
         return liveView()&&v.verified===accessRead;
       };
-      providerView=renderer.present({main,bar,resource,tool,source:appSource(app),active:liveView,submit,recheck,receipt,exit:back});
+      providerView=renderer.present({main,bar,resource,tool,source:appSource(app),active:liveView,submit,recheck,receipt,restoreControlFocus,exit:back});
     }catch(e){
       if(liveView())providerStopped(v,definite(e)?message(e):
         "Couldn’t open the interactive view. You can still use Studio.",!definite(e));
@@ -3937,7 +3990,8 @@ export function createApps(host){
         }
         const retry=button("Retry",e=>send(e.currentTarget,job.body,job),"ap-link");
         retry.ariaLabel=retry.title="Retry same response";
-        notice.replaceChildren(node("bdi","",editing?"Your draft is unsent. Delivery of the other response is unconfirmed.":"Delivery unconfirmed.")," ",retry);
+        const unclear=editing?"Your draft is unsent. Delivery of the other response is unconfirmed.":"Delivery unconfirmed.";
+        notice.replaceChildren(node("bdi","",unclear+(job.limited?" Rate limited. Try again later.":""))," ",retry);
         return retry;
       }
       if(parked){
@@ -4007,7 +4061,11 @@ export function createApps(host){
       }catch(e){
         if(votes.get(c.event)!==job||entry!==session)return;
         job.pending=false;
-        if(definite(e)){
+        // A rate limit can stop a retry before its original receipt is
+        // checked. Keep the exact response rather than offer a new send.
+        job.limited=e.status===429;
+        const refused=definite(e)&&!job.limited;
+        if(refused){
           votes.delete(c.event);
           if([400,422].includes(e.status)&&job.response.draft){
             // The submitting row can be temporarily absent. Keep the reason
@@ -4016,7 +4074,7 @@ export function createApps(host){
             job.response.refusal=message(e)||"Check your answer and try again.";
           }else retireResponse(job.response);
         }
-        updateVotes(job,null,definite(e)&&mounted()?message(e):"");
+        updateVotes(job,null,refused&&mounted()?message(e):"");
       }finally{releaseReceiptReader(job);}
     }
   }

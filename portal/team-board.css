@@ -67,13 +67,12 @@
 #workspace #directory.team-operating #team-chat{grid-area:2/2;justify-self:end;justify-content:flex-end;align-self:end;max-width:min(36vw,340px);margin:0}
 .team-operating #team-working:hover:enabled,.team-operating #ask-aster:hover:enabled{background:var(--surface);color:var(--mint)}
 .team-operating #roster-query{
-  display:flex;align-items:center;gap:12px;border-top:1px solid var(--hair);padding-block:12px
+  display:flex;align-items:center;gap:12px;flex-wrap:wrap;border-top:1px solid var(--hair);padding-block:12px
 }
-.team-operating #roster-query .search{width:auto;flex:1;max-width:340px}
+/* Wrap magnified department controls before the editable search aperture
+   loses its text. Keep the same text-relative basis for the native picker. */
+.team-operating #roster-query .search{width:auto;flex:1 1 calc(4.5em + 24px);max-width:min(100%,340px)}
 .team-operating #find{border-radius:9px;padding-inline:12px}
-/* The hint and the native select may be magnified separately from their
-   labels. Wrap on their actual text sizes before either loses its name. */
-.team-operating #roster-query:has(select){flex-wrap:wrap}
 .team-operating #roster-query:has(select) .search{display:contents}
 .team-operating #roster-query:has(select) #find{flex:1 1 calc(4.5em + 24px);max-width:min(100%,340px)}
 #directory.team-operating #filters{margin:0;gap:4px;overflow:visible;padding:0;flex-wrap:wrap}

@@ -1,5 +1,4 @@
 import { $, node, text, waitTime, showProgress, watchReaderScroll, ownedReader, setButtonDestination, identitySuffixes, line, selectedChildRange, trimUnicodeWhitespace } from "./ui.js";
-import { storyboardPanel, storyboardSelection } from "./storyboard.js";
 
 const labels={
   needs_decision:"Your decision needed",
@@ -95,17 +94,14 @@ function workStatus(item){
   return labels[item.status]||item.status.replaceAll("_"," ");
 }
 
-// Only open details awaiting their current storyboard read can carry a choice.
-const pendingStoryboardSelections=new WeakMap(),decisionSources=new WeakMap(),directAskSources=new WeakMap();
-function brief(item,load,memberName,storyboard,ask,available,selection){
+const decisionSources=new WeakMap(),directAskSources=new WeakMap();
+function brief(item,load,memberName,ask,available){
   const detail=node("details","trace"),body=node("div");
   detail.append(node("summary","","Details · "+item.category+" #"+item.id),body);
-  if(selection&&selection.project_id===item.id&&selection.pin===item.media_revision?.[0])
-    pendingStoryboardSelections.set(detail,selection);
   let serial=0;
   detail.ontoggle=async()=>{
     const request=++serial;
-    if(!detail.open){pendingStoryboardSelections.delete(detail);body.replaceChildren();return;}
+    if(!detail.open){body.replaceChildren();return;}
     body.replaceChildren(showProgress(node("small"),"Loading…","Still loading details…"));
     try{
       const data=await load(item);
@@ -125,7 +121,6 @@ function brief(item,load,memberName,storyboard,ask,available,selection){
         section("Blocked by",data.blocker);
         if(data.work) section((data.unconfirmed_work?"Earlier link · unconfirmed · ":"")+
           "Work #"+data.work.id+" · "+data.work.title,data.work.body);
-        if(data.work_notice)parts.push(node("small","",data.work_notice));
         if(data.reconfirmation){
           const {notice,actor,draft,stage}=data.reconfirmation;
           parts.push(node("small","needed",notice));
@@ -136,24 +131,6 @@ function brief(item,load,memberName,storyboard,ask,available,selection){
             parts.push(request);
           }
         }
-        if(data.work?.media&&storyboard){
-          const m=data.work.media;
-          if(m.project_id!==item.id||m.work_id!==data.work.id||
-             JSON.stringify([m.pin,m.review_id])!==JSON.stringify(item.media_revision))
-            throw Error("This storyboard changed. Refresh Work.");
-          const lead=data.lead_id,original=lead===m.author;
-          const prompt=original?"Please revise Work #"+m.work_id+" and attach the correction to Project #"+item.id+". ":
-            "Please create your own corrected storyboard from Work #"+m.work_id+
-            " and attach it to Project #"+item.id+". Keep the original citations. ";
-          const revise=(original||!data.unconfirmed_work)?()=>{
-            if(!available(lead))return;
-            const request=node("button","","Ask for revision");
-            contactAction(request,lead,"revision",m.work_id);
-            request.onclick=()=>ask(lead,"work #"+m.work_id,item.title,prompt);
-            return request;
-          }:null;
-          parts.push(storyboardPanel(data.work,storyboard,revise,pendingStoryboardSelections.get(detail)));
-        }
         if(data.manager_id!==data.lead_id)parts.push(node("small","","Managed by "+memberName(data.manager_id)));
       }else{
         section("What needs checking",data.criteria);
@@ -162,12 +139,10 @@ function brief(item,load,memberName,storyboard,ask,available,selection){
         section("Evidence",data.evidence);
         if(data.due_at&&data.status!=="answered")parts.push(node("small","","Due "+new Date(data.due_at*1000).toLocaleString()));
       }
-      pendingStoryboardSelections.delete(detail);
       body.replaceChildren(...(parts.length?parts:[node("p","","No further details yet.")]));
     }catch(error){
       if(!detail.isConnected)delete detail.dataset.version;
       else if(serial===request){
-        pendingStoryboardSelections.delete(detail);
         body.replaceChildren(node("p","",error.message||"Reopen Details to retry."));
       }
     }
@@ -195,10 +170,6 @@ function focusedInitiativeAction(){
   const active=document.activeElement;
   return initiativeActions.has(active)&&active.closest("#initiatives")?active:null;
 }
-function focusedStoryboardChoice(){
-  const active=document.activeElement;
-  return active.matches('#initiatives > .initiative > details[open] .storyboard :is(.caption-language select,select[aria-label="Download format"])')?active:null;
-}
 function focusedInitiativeTitle(){
   const active=document.activeElement;
   return active.matches("#initiatives > .initiative > strong[tabindex]")?active:null;
@@ -222,7 +193,7 @@ function focusedWorkAttention(){
 }
 function watchWorkReader(){
   return initiativeReader??=watchReaderScroll({events:document,scrollEvents:window,
-    focused:()=>focusedInitiativeAction()||focusedStoryboardChoice()||focusedInitiativeTitle()||focusedInitiativeSummary()||focusedDecisionSummary()||focusedWorkPager()||focusedWorkAttention(),
+    focused:()=>focusedInitiativeAction()||focusedInitiativeTitle()||focusedInitiativeSummary()||focusedDecisionSummary()||focusedWorkPager()||focusedWorkAttention(),
     position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
 }
 // A passive read can retire either page control. Capture its ownership
@@ -254,7 +225,7 @@ export function captureWorkAttention(){
   };
 }
 
-function initiative(item,{memberName,elapsed,ask,available,details,decide,storyboard,coordinator},selection,decisionMark){
+function initiative(item,{memberName,elapsed,ask,available,details,decide,coordinator},decisionMark){
   const card=node("article","initiative");
   card.dataset.key=item.category+"-"+item.id;
   const clock=node("span","",elapsed(item.updated_at)),byline=node("small");
@@ -263,7 +234,7 @@ function initiative(item,{memberName,elapsed,ask,available,details,decide,storyb
   const title=line(item.title,decisionMark);
   card.append(node("small","",workStatus(item)),node("strong","",title),byline);
   if(item.held_fields?.length)card.append(node("small","needed","Some details are hidden because their evidence changed."));
-  if(details&&["Project","Case"].includes(item.category))card.append(brief(item,details,memberName,storyboard,ask,available,selection));
+  if(details&&["Project","Case"].includes(item.category))card.append(brief(item,details,memberName,ask,available));
   const buttons=node("div","buttons");
   if(item.category==="Decision"){
     const since=node("span","",elapsed(item.updated_at));
@@ -336,7 +307,7 @@ export function reconcileWorkContacts(available,root=$("initiatives")){
 export function drawWork(items,actions,previous=expandedWork()){
   const root=$("initiatives"),active=document.activeElement,action=focusedInitiativeAction(),title=focusedInitiativeTitle();
   watchWorkReader();
-  const chooser=focusedStoryboardChoice(),tracked=action||chooser||title||focusedInitiativeSummary();
+  const tracked=action||title||focusedInitiativeSummary();
   const prior=root.contains(active)&&tracked&&active.closest("article.initiative");
   const uniquePrior=prior&&[...root.children].filter(card=>card.dataset.key===prior.dataset.key).length===1;
   const moved=carriedActionMotion.has(active)||tracked&&initiativeReader.focused()===active;
@@ -346,7 +317,7 @@ export function drawWork(items,actions,previous=expandedWork()){
       const detail=row.querySelector(":scope > details[open]");
       return detail&&detail.contains(selection.anchorNode)&&detail.contains(selection.focusNode)&&
         (active===document.body||detail.contains(active));
-    })||chooser?.closest("article.initiative");
+    });
   const readerKey=reader?.dataset?.key;
   const uniqueReader=readerKey&&[...root.children].filter(card=>card.dataset.key===readerKey).length===1&&
     items.filter(item=>item.category+"-"+item.id===readerKey).length===1;
@@ -358,10 +329,9 @@ export function drawWork(items,actions,previous=expandedWork()){
   });
   const cards=items.map((item,index)=>{
     const old=previous.get(item.category+"-"+item.id);
-    const choice=storyboardSelection(old)??pendingStoryboardSelections.get(old);
-    const card=initiative(item,actions,choice,item.category==="Decision"?decisionMarks.get(item.id):undefined),detail=card.querySelector("details");
+    const card=initiative(item,actions,item.category==="Decision"?decisionMarks.get(item.id):undefined),detail=card.querySelector("details");
     if(detail){
-      const key=JSON.stringify([item.title,item.lead_id,item.status,item.updated_at,item.revision,item.media_revision,item.held_fields]);
+      const key=JSON.stringify([item.title,item.lead_id,item.status,item.updated_at,item.revision,item.held_fields]);
       detail.dataset.version=key;
       // Keep a native press on the exact unchanged direct Ask launcher.
       // An unrelated card update must not interrupt that local draft choice.
@@ -389,12 +359,11 @@ export function drawWork(items,actions,previous=expandedWork()){
         // Recheck its current contacts before putting it back on the page.
         if(!old.isConnected)reconcileWorkContacts(actions.available,old);
         if(["Project","Case"].includes(item.category)&&uniqueReader&&reader.dataset.key===card.dataset.key&&old.parentElement===reader){
-          // Moving a selected brief or its focused storyboard chooser through
-          // a detached card clears native selection or focus. Keep that
+          // Moving a selected brief through a detached card clears native
+          // selection. Keep that
           // exact current brief attached; refresh only surrounding controls.
           reconcileWorkContacts(actions.available,old);
-          if(chooser&&document.activeElement===chooser&&old.contains(chooser)||
-             selection?.rangeCount===1&&!selection.isCollapsed&&old.contains(selection.anchorNode)&&old.contains(selection.focusNode)){
+          if(selection?.rangeCount===1&&!selection.isCollapsed&&old.contains(selection.anchorNode)&&old.contains(selection.focusNode)){
             const children=[...card.children],at=children.indexOf(detail);
             for(const child of [...reader.children])if(child!==old)child.remove();
             children.forEach((child,i)=>{if(child!==detail)reader.insertBefore(child,i<at?old:null);});
@@ -443,8 +412,8 @@ export function drawWork(items,actions,previous=expandedWork()){
       (uniquePrior&&matches.length===1?card.querySelector(":scope > strong"):null):card?.querySelector(":scope > details > summary");
     // An expanded, unchanged brief retains its exact authorized controls.
     // A changed brief returns to its summary rather than a new draft action.
-    if(action?.closest("details")||chooser)current=uniquePrior&&matches.length===1?
-      (card.contains(chooser||action)?chooser||action:card.querySelector(":scope > details > summary")):null;
+    if(action?.closest("details"))current=uniquePrior&&matches.length===1?
+      (card.contains(action)?action:card.querySelector(":scope > details > summary")):null;
     const target=current||$("initiatives-title");
     if(!current||title)target.tabIndex=-1;
     if(document.activeElement!==target)focusWorkRead(target,reveal);

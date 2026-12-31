@@ -1,13 +1,12 @@
 """Synthetic owner history, using the same document and metadata readers as chat."""
 from tests import shared_receipt_fixture as archived
-import json
 from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid4
 
 from studio import cloud_briefing, cloud_thread_files as library
-from studio import org_chat, org_chat_cleanup, org_store as store, org_storyboard, org_work
-from tests import historical_workspace_fixture as runtime, test_storyboard as story
+from studio import org_chat, org_chat_cleanup, org_knowledge, org_store as store, org_voice_followup, org_work
+from tests import historical_workspace_fixture as runtime
 from tests.native_pg_metrics import measure_reads
 from tests.native_signed_checks import assert_read_only
 
@@ -180,19 +179,19 @@ class ThreadFiles(TestCase):
     def test_files_shelf_checks_only_the_visible_lookahead(self):
         self.assertEqual(self.page(category="files")["items"], [])
         brief, brief_work = self.attach()
-        title = "Synthetic storyboard"
+        title = "Synthetic design"
         records = []
         with store.database(self.f.path, write=True) as db:
             who = store.member(db, "engineering")
-            spec = dict(kind="storyboard", title=title, body="Two local scenes", revision_of=0,
-                        code="", fixture=json.dumps(story.lesson()))
-            template = org_work.save(db, self.f.now, who, org_work.prepare(spec, {}), [story.SOURCE])
-            # Fictional retained revisions with the same valid storyboard data
+            spec = dict(kind="design", title=title, body="Two local scenarios", revision_of=0,
+                        code="", fixture="")
+            template = org_work.save(db, self.f.now, who, org_work.prepare(spec, {}), [])
+            # Fictional retained revisions with the same valid ordinary design data
             # and distinct native work IDs. Only the local attachment reader runs.
             for _ in range(library._SCAN):
                 work = db.execute("""INSERT INTO org_work(member_id,version,created_at,kind,title,body,
-                        reader,source_code,ok,story,sources)
-                    SELECT member_id,1,created_at,kind,title,body,reader,source_code,ok,story,sources
+                        reader,source_code,ok,sources)
+                    SELECT member_id,1,created_at,kind,title,body,reader,source_code,ok,sources
                     FROM org_work WHERE id=%s RETURNING id""", (template,)).fetchone()[0]
                 db.execute("UPDATE org_work SET root=id WHERE id=%s", (work,))
                 event = archived.owner_update(db, self.f.now, who, {}, dict(to="owner", subject="Review",
@@ -205,11 +204,19 @@ class ThreadFiles(TestCase):
         expected = [entry(e,w,title) for e,w in reversed(records)] + [entry(brief,brief_work,runtime.BRIEF["title"])]
         def read(before=0):
             revision = self.f.path.revision()
-            with patch.object(org_storyboard,"review_flags",wraps=org_storyboard.review_flags) as flags, measure_reads() as metric:
+            selected=[]
+            original=cloud_briefing._update_work
+            def measured(*args,**kwargs):
+                result=original(*args,**kwargs)
+                selected.append((kwargs.get("limit"),len(result)))
+                return result
+            with patch.object(cloud_briefing,"_update_work",side_effect=measured), measure_reads() as metric:
                 page = self.page(category="files", before=before)
             assert_read_only(metric.statements)
             self.assertEqual(self.f.path.revision(), revision)
-            return page, flags.call_count, len(metric.statements), metric.blocks
+            self.assertEqual(len(selected),1)
+            self.assertEqual(selected[0][0],library._PAGE+1)
+            return page, selected[0][1], len(metric.statements), metric.blocks
 
         size = library._PAGE
         page, checks, statements, blocks = read()
@@ -234,20 +241,22 @@ class ThreadFiles(TestCase):
         older = cloud_briefing.details(self.f.swarm,f"update:{records[0][0]}",self.f.now)
         self.assertEqual(older["work"]["id"],records[0][1])
 
-        # Distinct exclusions in the actual current native projection, including
-        # a retained hold released before the read and a newer private revision.
+        # Keep exact generic held-message and active historical source
+        # exclusions, plus simulated/inferred/superseded attachments below.
         excluded = set()
         with store.database(self.f.path, write=True) as db:
+            db.execute("""CREATE TABLE org_voice_followups(note BIGINT PRIMARY KEY REFERENCES org_notes(id),
+                       message BIGINT NOT NULL REFERENCES org_events(id), "grant" TEXT NOT NULL,
+                       answer BIGINT REFERENCES org_events(id))""")
             for i,(event,work) in enumerate(records[-12::3]):
-                project = db.execute("""INSERT INTO org_projects(proposer_id,manager_id,lead_id,title,body,
-                    status,created_at,updated_at,work_id) VALUES('coordinator','coordinator','engineering',
-                    'Synthetic project','Local','active',%s,%s,%s) RETURNING id""",(self.f.now,self.f.now,work)).fetchone()[0]
-                db.execute("""INSERT INTO org_story_reviews(project,work,pin,actor,decision,created_at)
-                    VALUES(%s,%s,'retained-review','owner','hold',%s)""",(project,work,self.f.now))
-                if not i:
-                    db.execute("""INSERT INTO org_story_reviews(project,work,pin,actor,decision,created_at)
-                        VALUES(%s,%s,'retained-review','owner','release',%s)""",(project,work,self.f.now))
-                else:
+                note=org_knowledge.remember(db,sector="engineering",member_id="engineering",kind="note",
+                    title=f"Historical call {i}",body="A local archived question.",source="Call",now=self.f.now)
+                owner=store.event(db,self.f.now,"owner","message",org_voice_followup.SUBJECT,
+                    f"Earlier question {i}.",peer="engineering",notify=True)
+                db.execute("INSERT INTO org_voice_followups VALUES(%s,%s,'past',%s)",(note,owner,event))
+                db.execute("INSERT INTO org_chat_answers VALUES(%s,%s)",(event,owner))
+                if i:
+                    self.assertTrue(org_knowledge.withdraw(db,note,now=self.f.now))
                     excluded.add(event)
             for index, sql, column in ((-11,"INSERT INTO org_simulated_events VALUES(%s)",0),
                 (-8,"INSERT INTO org_simulated_work VALUES(%s)",1),
@@ -256,14 +265,14 @@ class ThreadFiles(TestCase):
                 excluded.add(records[index][0])
             event,work = records[-2]
             db.execute("""INSERT INTO org_work(member_id,root,version,created_at,kind,title,body,reader,
-                source_code,ok,story,sources) SELECT member_id,root,2,created_at+1,kind,title,body,reader,
-                source_code,ok,story,sources FROM org_work WHERE id=%s""",(work,))
+                source_code,ok,sources) SELECT member_id,root,2,created_at+1,kind,title,body,reader,
+                source_code,ok,sources FROM org_work WHERE id=%s""",(work,))
             excluded.add(event)
         expected = [item for item in expected if item["id"] not in excluded]
         mixed, checks, _, _ = read()
         self.assertEqual(mixed["items"],expected[:size])
         self.assertEqual(mixed["before"],expected[size-1]["id"])
-        self.assertEqual(checks,size+1+3) # three current holds precede lookahead
+        self.assertEqual(checks,size+1) # actual held messages excluded before bounded projection
         before, seen = 0, []
         while True:
             page = self.page(category="files",before=before)
@@ -272,6 +281,9 @@ class ThreadFiles(TestCase):
             if not before:
                 break
         self.assertEqual(seen,expected)
+        for event, _ in records[-9::3]:
+            with self.assertRaises(store.Conflict):
+                cloud_briefing.details(self.f.swarm,f"update:{event}",self.f.now)
         self.messages(["Plain local history"]*(library._SCAN+1))
         sparse, checks, _, _ = read()
         self.assertEqual(sparse["items"],[])

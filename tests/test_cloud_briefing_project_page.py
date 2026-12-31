@@ -89,7 +89,7 @@ class BriefingProjectPage(TestCase):
         self.assertEqual(path.revision(), revision)
 
 
-    def test_project_pages_resolve_only_selected_attachment_kinds(self):
+    def test_project_pages_do_not_read_attachment_rows(self):
         now = 1800000000
         path = seeded_roster.init(self, now)
         with store.database(path, write=True) as db:
@@ -102,16 +102,15 @@ class BriefingProjectPage(TestCase):
                 lead_id="auxpow"), attached if i==0 else None)
                 for i,status in enumerate(("active","active","blocked","proposed","paused"))]
 
-        def check(pages, *, bounded=True):
+        def check(pages):
             revision = path.revision()
             with store.database(path) as db:
                 self.assertTrue(db.repeatable_snapshot)
                 # Independent full-archive oracle: exact metadata and attachment
-                # kind, followed by the established priority/timestamp/ID order.
+                # identity, followed by the established priority/timestamp/ID order.
                 expected = [dict(row) for row in db.execute("""SELECT p.id,p.title,p.lead_id,
-                    p.status,p.updated_at,p.last_update AS revision,p.work_id,
-                    CASE WHEN w.kind='storyboard' THEN w.id END AS storyboard
-                    FROM org_projects p LEFT JOIN org_work w ON w.id=p.work_id""")]
+                    p.status,p.updated_at,p.last_update AS revision,p.work_id
+                    FROM org_projects p""")]
                 expected.sort(key=lambda r:(r["status"]!="blocked",r["status"] in ("done","paused"),
                                             -r["updated_at"],-r["id"]))
                 def scans(plan):
@@ -129,21 +128,18 @@ class BriefingProjectPage(TestCase):
                     self.assertEqual(more, len(expected)>offset+60)
                     calls = sum(p["Actual Loops"] for p in scans(work.plans[0])
                                 if p.get("Relation Name")=="org_work")
-                    selected = min(61,max(0,len(expected)-offset))
-                    if bounded:
-                        self.assertLessEqual(calls, selected, page)
-                        self.assertEqual(bool(calls), bool(selected), page)
+                    self.assertEqual(calls, 0, page)
                     blocks.append(work.blocks)
             self.assertEqual(path.revision(), revision)
             return blocks
 
-        check((1,2), bounded=False)
+        check((1,2))
         with store.database(path, write=True) as db:
             # Fictional retained archive with valid native foreign keys, mixed
             # attachment kinds, tied timestamps and all current priority classes.
             db.execute("""WITH work AS (
                 INSERT INTO org_work(member_id,version,created_at,kind,title,body,sources)
-                SELECT 'auxpow',1,i,CASE WHEN i%3=0 THEN 'storyboard' ELSE 'brief' END,
+                SELECT 'auxpow',1,i,CASE WHEN i%3=0 THEN 'design' ELSE 'brief' END,
                     'Retained work '||i,'Prepared example.','[]' FROM generate_series(1,12000) i
                 RETURNING id,created_at)
                 INSERT INTO org_projects(proposer_id,manager_id,lead_id,title,body,status,

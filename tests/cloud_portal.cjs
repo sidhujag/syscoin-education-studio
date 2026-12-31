@@ -12000,7 +12000,7 @@ test("Learning unchanged study · preserve exact visible passage "+mode+" at "+w
 });
 
 for(const [width,height] of [[320,240],[1180,240]])for(const mode of ["definite refusal","conflict","offscreen","wheel","wheel return","newer refocus"])test("Learning observation keyboard reader · "+mode+" at "+width+"x"+height,async t=>{
- const {p,handlers,inspect,posts,reads}=await learningPage(t,width,"activity");
+ const {p,handlers,inspect,posts,reads}=await learningPage(t,width,"activity",()=>{},{wheel:mode.startsWith("wheel")});
  await p.setViewportSize({width,height});await inspect("Faster first transfer");await inspect("Add observation");
  await p.fill('[name=numerator]',"9");await p.fill('[name=denominator]',"10");await p.fill('[name=source_ref]',"cohort-es-04");
  const submit=p.locator('#experiments button:text-is("Record observation")'),message=p.locator("#experiments .learn-message"),
@@ -18782,8 +18782,8 @@ test("Task sidebar · a task is available on Work without selecting a profile",a
   assert.ok(await p.isHidden("#detail"));
 });
 
-async function workContactFixture(t,width,mode="current"){
-  const f=await taskChat(t,width),{p,card,handlers}=f;
+async function workContactFixture(t,width,mode="current",options={}){
+  const f=await taskChat(t,width,false,false,options),{p,card,handlers}=f;
   if(mode==="historical")card.historical=true;
   if(mode==="closed")card.closed=true;
   if(mode==="duplicate"||mode==="variation"){
@@ -34243,7 +34243,7 @@ for(const [width,height] of [[320,340],[521,340],[860,340],[1180,760]])for(const
 });
 
 for(const width of [320,1180])for(const mode of ["visible","clipped","newer","wheel","return","refocus","raw"])test("Work contact · passive collision label preserves reader at "+width+" "+mode,async t=>{
-  const {p,posts,reads,roles,scope,handlers}=await workContactFixture(t,width);
+  const {p,posts,reads,roles,scope,handlers}=await workContactFixture(t,width,"current",{wheel:mode==="wheel"||mode==="return"});
   const target=roles.locator('[data-work-control="detail:contact:responsible:dev-1"]');
   await p.setViewportSize({width,height:340});
   await roles.locator(".task-contact").evaluateAll(nodes=>nodes.forEach(n=>n.style.setProperty("font-size","32px","important")));
@@ -36905,7 +36905,7 @@ for(const width of [320,1180])for(const mode of ["accepted","changed"])test("Ind
 });
 
 for(const width of [320,1180])for(const mode of ["stationary","return"])test("Independent Knowledge passive collision reader "+width+" "+mode,async t=>{
- const {p,row,item,handlers,posts,reads,terms}=await libraryDesk(t,width);
+ const {p,row,item,handlers,posts,reads,terms}=await libraryDesk(t,width,false,{wheel:mode==="return"});
  const display=width===320?"Sam":"Sam Alex";
  const initial=handlers.snapshot();initial.members.find(m=>m.id==="eng").name=display;handlers.snapshot=()=>initial;
  const refresh=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");await p.clock.fastForward(16000);await(await refresh).finished();await p.clock.fastForward(100);

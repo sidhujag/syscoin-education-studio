@@ -46,6 +46,11 @@
   overflow:auto;overscroll-behavior:contain;scroll-padding-block:var(--portrait-grid-edge);
   min-height:max(84px,calc((100cqw - 2 * var(--portrait-grid-edge) - 3 * var(--portrait-grid-gap))/4 + 2 * var(--portrait-grid-edge)))
 }
+/* The full initials choice can span two enlarged lines. Keep its label
+   readable while the native radio has focus, without enlarging the grid. */
+.portrait-options:has(.portrait-initials:focus-within){
+  min-height:max(84px,calc((100cqw - 2 * var(--portrait-grid-edge) - 3 * var(--portrait-grid-gap))/4 + 2 * var(--portrait-grid-edge)),calc(2lh + 8px))
+}
 .portrait-help{display:block;padding:0 4px 6px}
 .portrait-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:var(--portrait-grid-gap);padding:var(--portrait-grid-edge)}
 .portrait-option{position:relative;cursor:pointer;-webkit-tap-highlight-color:transparent}
@@ -65,7 +70,10 @@
   outline:2px solid #ffcb7e;outline-offset:-4px;
   box-shadow:inset 0 0 0 6px #13241f
 }
+/* Arrow navigation can drop :focus-visible on the native initials radio too. */
+.portrait-initials input:focus{outline:2px solid #ffcb7e;outline-offset:3px}
 @media(forced-colors:active){
+  .portrait-initials input:focus{outline-color:CanvasText}
   .portrait-option input:focus+span::after{
     forced-color-adjust:none;outline-color:CanvasText;box-shadow:inset 0 0 0 6px Canvas
   }

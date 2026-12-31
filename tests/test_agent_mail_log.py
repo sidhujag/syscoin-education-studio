@@ -107,7 +107,7 @@ class PlainMail(TestCase):
             self.assertNotIn(marker.encode(),clone.path.read_bytes())
         with self.p.db() as db:
             self.assertFalse(db.table_exists("arrival_observations"))
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         return state["costs"][goal["objective"]]
 
     def test_owner_keeps_paid_usage_after_restore(self):

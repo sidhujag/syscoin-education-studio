@@ -47,7 +47,7 @@ class Team(TestCase):
             f.action(row,"operations","start",reviewers=["community"])
         with self.assertRaises(ValueError):
             f.action(contested,"coordinator","resolve",reviewers=["engineering-tools"],reason="Ineligible reviewer.")
-        self.assertFalse(self.db.execute("SELECT 1 FROM org_turns").fetchone())
+        self.assertFalse(self.db.table_exists("org_turns"))
 
     def test_solo_and_prior_replies_default_to_the_proposer(self):
         f=self.f
@@ -155,5 +155,5 @@ class TeamJourney(TestCase):
         self.assertEqual(kept["status"],"kept")
         self.assertIsNone(kept["spend_micros"])
         with store.database(owner.path) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertFalse(db.execute("SELECT 1 FROM org_milestones").fetchone())

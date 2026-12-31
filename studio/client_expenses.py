@@ -9,7 +9,7 @@ import re
 import unicodedata
 
 MAX = 2**53 - 1
-LEGACY = "unattributed"
+UNATTRIBUTED = "unattributed"
 _IDS = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,179}")
 _NATIVE = re.compile(r"(?:turn|session|study|compute|voice|rental|operation|tool):[0-9]+|bill:.*")
 _OPEN = ("pending", "unknown", "running", "working", "starting")

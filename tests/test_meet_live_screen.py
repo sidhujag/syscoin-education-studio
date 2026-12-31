@@ -185,7 +185,7 @@ class LiveScreen(IsolatedAsyncioTestCase):
                 await asyncio.sleep(.02)
         # The provider receipt is neither a chat answer nor a second model call.
         with store.database(swarm.db_path) as db:
-            self.assertIsNone(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertIsNone(db.execute("SELECT 1 FROM org_chat_answers WHERE message=%s",
                                          (saved["event_id"],)).fetchone())
             self.assertFalse(org_meet_chat.pending(db,db.execute("SELECT ticket FROM org_calls").fetchone()[0],NOW))

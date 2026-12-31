@@ -189,7 +189,7 @@ class FirstClaim(TestCase):
                 self.assertEqual(org_arrival_mail.external(db), {"coordinator"})
                 self.assertEqual(db.execute("SELECT batch FROM org_founder").fetchone()[0], team["batch"])
                 self.assertFalse(org_store.settings(db)["enabled"])
-                self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+                self.assertFalse(db.table_exists("org_turns"))
                 self.assertFalse(db.execute("SELECT 1 FROM org_arrivals").fetchone())
 
     def test_existing_roster_preserved_but_not_admitted_to_new_runtime(self):
@@ -210,7 +210,7 @@ class FirstClaim(TestCase):
             with image.org_database() as db:
                 self.assertEqual(dict(db.execute("SELECT id,name FROM org_members WHERE active=1")),roster)
                 self.assertFalse(org_founder.independent(db))
-                self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+                self.assertFalse(db.table_exists("org_turns"))
 
     def without_model(self):
         env = dict(VERCEL_ENV="production", VERCEL_DEPLOYMENT_ID="first-claim",
@@ -273,4 +273,4 @@ class FirstClaim(TestCase):
             actor = org_store.member(db, "coordinator")
             self.assertEqual((actor["rank"], actor["name"]), ("coordinator", PROFILE["name"]))
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='placed'").fetchone()[0], 1)
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))

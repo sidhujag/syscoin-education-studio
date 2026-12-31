@@ -302,7 +302,7 @@ class SharedApps(TestCase):
         self.assertRaises(_DENIED,self.api,dict(plan,request_id=_REQUEST+"stale"))
         with self.p.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_app_installations").fetchone()[0],2)
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         self.t.transport.assert_not_called()
 
     def test_concurrent_confirmations_resolve_one_commit(self):

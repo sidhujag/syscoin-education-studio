@@ -74,7 +74,7 @@ class Relay(TestCase):
         self.assertEqual(self.a.outbox()[0]["state"], "answered")
         self.assertEqual(self.b.inbox()[0]["state"], "answered")
         self.assertFalse(self.a.sync())
-        self.assertFalse(self.rows("SELECT id FROM org_turns"))
+        self.assertFalse(self.rows("SELECT 1 WHERE to_regclass('org_turns') IS NOT NULL"))
         self.assertEqual(self.rows("SELECT body,unread FROM org_events ORDER BY id"),
                          [(BRIEF,0),("Assignment accepted.",0),(ANSWER,0)])
         self.assertEqual(self.rows("SELECT count(*) FROM org_chat_log WHERE thread=%s",

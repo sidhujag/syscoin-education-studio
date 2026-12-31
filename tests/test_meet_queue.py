@@ -191,7 +191,7 @@ class MeetQueue(TestCase):
         row=self.f.one("""SELECT e.body FROM org_events e JOIN org_chat_answers a ON a.report=e.id
                           WHERE a.message=%s""",message)
         self.assertEqual(row[0],answer)
-        self.assertFalse(self.f.rows("SELECT 1 FROM org_turns"))
+        self.assertFalse(self.f.rows("SELECT 1 WHERE to_regclass('org_turns') IS NOT NULL"))
         return result
 
     def test_a_text_answer_before_live_delivery_preserves_the_original_dm(self):
@@ -408,7 +408,7 @@ class MeetQueue(TestCase):
         self.deliver(visit,first,"The demo changed to tomorrow.")
         self.worker_answer(first,"Confirmed.")
         self.deliver_reply(visit,first,"Confirmed.")
-        self.assertFalse(self.f.rows("SELECT 1 FROM org_turns"))
+        self.assertFalse(self.f.rows("SELECT 1 WHERE to_regclass('org_turns') IS NOT NULL"))
 
 
 class GuidanceTiming(IsolatedAsyncioTestCase):
@@ -504,7 +504,7 @@ class GuidanceTiming(IsolatedAsyncioTestCase):
         self.assertEqual(self.q.deliveries(),{quoted:None,message:"received"})
         self.assertFalse(self.q.f.rows("SELECT 1 FROM org_voice_tools"))
         self.assertFalse(self.q.f.rows("SELECT 1 FROM org_events WHERE kind IN ('group','handoff')"))
-        self.assertFalse(self.q.f.rows("SELECT 1 FROM org_turns"))
+        self.assertFalse(self.q.f.rows("SELECT 1 WHERE to_regclass('org_turns') IS NOT NULL"))
 
     def answer(self,message,text,*,isolated=False):
         from studio import org_chat,org_personal

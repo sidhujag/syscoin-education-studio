@@ -128,11 +128,6 @@ def revision_choices(db, actor, context, spec):
 
 def _personal(db, who, context, now, index, trace, *, browse=False, include_history=True):
     context["agenda"] = historical_agenda(db,who["id"],now)
-    if context["you"].get("focus"):
-        # Never use a retired objective as the query for recall. Final
-        # assignment filtering separately watches what the worker receives.
-        from studio import org_lineage
-        context["you"]["focus"] = org_lineage.Inputs().focus(db,now,who)
 
 
 def _overview(db, now):

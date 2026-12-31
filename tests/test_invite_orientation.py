@@ -89,7 +89,7 @@ class Orientation(TestCase):
                 self.assertNotIn(private,shared)
                 self.assertNotIn(private.encode().hex(),shared)
             self.assertNotIn(NOTE, str(org_formation.packet(db, "batch", t.now)))
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         self.assertEqual(t.relay.data.call_count, 2)
         wire.call(t.agent, "leave", {}, t.send)
         self.assertIsNone(self.status()["result"])
@@ -187,7 +187,7 @@ class Orientation(TestCase):
         self.assertNotIn("direction", self.status(other)["result"])
         with t.db() as db:
             self.assertFalse(store.settings(db)["enabled"])
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         t.service.swarm.org_api_request.assert_not_called()
 
     def test_email_founder_without_note_gets_the_same_current_direction(self):

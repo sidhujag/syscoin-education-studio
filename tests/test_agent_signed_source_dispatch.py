@@ -95,7 +95,7 @@ class SourceDispatch(TestCase):
             result = dict(page=self.page,check=agent_store.digest([msg["source"],data["lookup"],self.page]))
         elif action=="poll":
             messages = [] if self.delivered or "groups_after" in data and not self.group else [msg]
-            result = dict(enabled=True,busy=False,messages=messages,contacts=[])
+            result = dict(enabled=True,messages=messages,contacts=[])
         elif action=="deliver":
             if not self.allowed or data["source"]!=msg["source"]:
                 raise ValueError("Source unavailable.")

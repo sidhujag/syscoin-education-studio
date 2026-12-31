@@ -35,10 +35,7 @@ def snapshot(swarm, now=None, *, owner=False):
     now = int(time.time() if now is None else now)
     app_revision = None
     with org_store.database(swarm.db_path) as db:
-        control = db.execute("SELECT enabled,version,budget,reserve FROM org_control WHERE id=1").fetchone()
-        # Match the rolling allowance, without loading token counts or turn details.
-        calls = db.execute("SELECT count(*) FROM org_turns WHERE charged=1 AND sent_at>%s",
-                           (now - org_store.DAY,)).fetchone()[0]
+        control = db.execute("SELECT enabled,version FROM org_control WHERE id=1").fetchone()
         pending = org_founder.pending(db)
         shared_event = _SHARED_EVENT
         members = _members(db, shared_event) if owner or not pending else []
@@ -103,5 +100,4 @@ def snapshot(swarm, now=None, *, owner=False):
                 **({"shared_work":sharing} if owner and has_outside else {}),
                 **({"departments":departments} if departments else {}),
                 **({"founder_pending":True} if owner and pending else {}),
-                usage=dict(calls=calls, budget=control["budget"], reserve=control["reserve"]),
                 members=members, projects=projects, cases=cases, activity=activity)

@@ -235,7 +235,7 @@ class Independence(unittest.TestCase):
         self.assertTrue(all(r["parent"] == start["operation"] for r in end["records"]))
         self.assertEqual(end["records"][-1]["text"], start["expected"])
         self.assertEqual(end["task"]["state"], "answered")
-        self.assertEqual((end["events"], end["hosted"], end["repeated"]), (3, 0, []))
+        self.assertEqual((end["events"], end["workspace_costs"]["attempts"], end["repeated"]), (3, 0, []))
         self.assertFalse(read(self.second, "inspection")["connected"])
 
     def test_previous_evidence_is_not_overwritten(self):

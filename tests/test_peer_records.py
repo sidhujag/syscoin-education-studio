@@ -263,7 +263,7 @@ class SignedRecords(TestCase):
         self.assertNotIn(check["receipt"], json.dumps(board))
         self.assertNotIn(check["sample"], json.dumps(board))
         with self.w.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0], 0)
+            self.assertFalse(db.table_exists("org_turns"))
 
     def test_same_host_independent_keys_do_not_add_external_credit(self):
         def cohosted(w, index):

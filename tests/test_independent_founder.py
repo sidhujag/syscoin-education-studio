@@ -64,7 +64,8 @@ class Independent(TestCase):
         self.assertFalse(info["access"]["enabled"] or info["access"]["can_change"])
         view = cloud_view.snapshot(self.service.swarm, self.now, owner=True)
         self.assertEqual([p["id"] for p in view["members"] if p["independent"]], ["coordinator"])
-        self.assertFalse(view["enabled"] or view["usage"]["calls"] or view["usage"]["budget"])
+        self.assertFalse(view["enabled"])
+        self.assertNotIn("usage",view)
         self.api(dict(action="access", enabled=True, goal="Share this", preview=""), expected=409)
         self.api(dict(action="form", preview=""), expected=409)
         self.api(dict(action="invite", batch=info["batch"]), expected=409)
@@ -76,7 +77,7 @@ class Independent(TestCase):
         with self.db() as db:
             self.assertTrue(org_founder.independent(db) and org_founder.pending(db))
             self.assertEqual(org_arrival_mail.external(db), {"coordinator"})
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
             self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE kind!='control'").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_arrivals").fetchone())
         self.smtp.assert_not_called()

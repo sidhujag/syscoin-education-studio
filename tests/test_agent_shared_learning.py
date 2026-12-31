@@ -49,7 +49,7 @@ class SharedLearning(TestCase):
         if req["action"] == "poll":
             self.assertFalse({"recall", "lookup", "receipt"} & data.keys())
             result = (dict(event=0) if "checksum" in data else
-                      dict(enabled=True, busy=False, contacts=[], messages=[] if self.sent else [w.msg]))
+                      dict(enabled=True, contacts=[], messages=[] if self.sent else [w.msg]))
         else:
             self.assertEqual(req["action"], "deliver")
             self.assertEqual(data, dict(event=w.msg["id"], source=w.msg["source"],

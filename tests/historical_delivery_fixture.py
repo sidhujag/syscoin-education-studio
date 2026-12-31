@@ -24,9 +24,7 @@ def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
           LEFT JOIN org_delivery d ON d.event_id=e.id
           WHERE e.peer_id=%s AND e.unread=1
             AND (%s::bigint IS NULL OR e.id=(SELECT assignment_id FROM org_projects WHERE id=%s))
-          ORDER BY CASE WHEN e.member_id='owner' AND e.kind IN ('message','decision')
-                                AND (SELECT reserve FROM org_control)>0 THEN 0
-                        WHEN e.member_id='owner' AND e.kind='project' THEN 2
+          ORDER BY CASE WHEN e.member_id='owner' AND e.kind='project' THEN 2
                         WHEN e.member_id='owner' THEN 1 ELSE 3 END,e.id LIMIT 6""",(actor,reading,reading))
     if media:
         rows = media(rows)

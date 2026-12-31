@@ -175,23 +175,23 @@ class NativeWorkspace(TestCase):
         w = self.workspace()
         self.assertEqual(w.revision(), 1)
         with w.org_database(write=True) as db:
-            db.execute("UPDATE org_control SET budget=%s", (17,))
+            db.execute("UPDATE org_control SET epoch=%s", (17,))
             key = org_roster.add(db, "coordinator", "staff", "İpek", "Scientist", "Global", 101)
         self.assertEqual(w.revision(), 2)
         with w.org_database(write=True) as db:
-            db.execute("UPDATE org_control SET budget=17")
+            db.execute("UPDATE org_control SET epoch=17")
         self.assertEqual(w.revision(), 2)
         with self.assertRaisesRegex(RuntimeError, "abort"):
             with self.pool.connection():
                 with w.org_database(write=True) as db:
-                    db.execute("UPDATE org_control SET budget=29")
+                    db.execute("UPDATE org_control SET epoch=29")
                     db.execute("INSERT INTO org_receipts VALUES(%s,%s,%s,%s)", ("r","d","{}",100))
                 with w.org_database() as db:
-                    self.assertEqual(org_store.settings(db)["budget"],29)
+                    self.assertEqual(org_store.settings(db)["epoch"],29)
                 raise RuntimeError("abort")
         self.assertEqual(w.revision(), 2)
         with self.workspace().org_database() as db:
-            self.assertEqual(org_store.settings(db)["budget"], 17)
+            self.assertEqual(org_store.settings(db)["epoch"], 17)
             self.assertEqual(db.execute("SELECT name FROM org_members WHERE id=%s",(key,)).fetchone()[0], "İpek")
             self.assertIsNone(db.execute("SELECT 1 FROM org_receipts").fetchone())
 
@@ -199,21 +199,21 @@ class NativeWorkspace(TestCase):
         w = self.workspace()
         with self.assertRaises(errors.ReadOnlySqlTransaction):
             with w.org_database() as db:
-                db.execute("UPDATE org_control SET budget=9")
+                db.execute("UPDATE org_control SET epoch=9")
         with self.pool.connection() as pg:
             with w.org_database(write=True) as db:
-                db.execute("UPDATE org_control SET budget=8")
+                db.execute("UPDATE org_control SET epoch=8")
                 with self.assertRaises(errors.ReadOnlySqlTransaction):
                     with w.org_database() as read:
                         self.assertEqual(read.execute("SHOW transaction_read_only").fetchone()[0], "on")
-                        self.assertEqual(org_store.settings(read)["budget"], 8)
-                        read.execute("""WITH edited AS (UPDATE org_control SET budget=9 RETURNING budget)
-                            SELECT budget FROM edited""")
+                        self.assertEqual(org_store.settings(read)["epoch"], 8)
+                        read.execute("""WITH edited AS (UPDATE org_control SET epoch=9 RETURNING epoch)
+                            SELECT epoch FROM edited""")
                 self.assertEqual(pg.execute("SHOW transaction_read_only").fetchone()[0], "off")
-                self.assertEqual(org_store.settings(db)["budget"], 8)
-                db.execute("UPDATE org_control SET budget=11")
+                self.assertEqual(org_store.settings(db)["epoch"], 8)
+                db.execute("UPDATE org_control SET epoch=11")
         with w.org_database() as db:
-            self.assertEqual(org_store.settings(db)["budget"], 11)
+            self.assertEqual(org_store.settings(db)["epoch"], 11)
         self.assertEqual(w.revision(), 2)
 
     def test_portal_session_checkout_is_already_server_read_only(self):
@@ -222,7 +222,7 @@ class NativeWorkspace(TestCase):
             with self.pool.connection() as pg:
                 self.assertEqual(pg.execute("SHOW transaction_read_only").fetchone()[0], "on")
             with w.org_database() as db:
-                self.assertEqual(org_store.settings(db)["budget"], 0)
+                self.assertEqual(org_store.settings(db)["epoch"], 0)
                 self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0], "on")
         with self.pool.connection() as pg:
             self.assertEqual(pg.execute("SHOW transaction_read_only").fetchone()[0], "off")
@@ -231,26 +231,26 @@ class NativeWorkspace(TestCase):
         w = self.workspace()
         with self.assertRaisesRegex(RuntimeError, "Overlapping"):
             with w.org_database(write=True) as db:
-                db.execute("UPDATE org_control SET budget=3")
+                db.execute("UPDATE org_control SET epoch=3")
                 with w.org_database(write=True):
                     self.fail("A nested writer must be refused")
         self.assertEqual(w.revision(),1)
         with w.org_database() as db:
-            self.assertEqual(org_store.settings(db)["budget"],0)
+            self.assertEqual(org_store.settings(db)["epoch"],0)
 
     def test_read_snapshot_does_not_block_actual_writer(self):
         w=self.workspace()
         def write():
             with w.org_database(write=True) as db:
-                db.execute("UPDATE org_control SET budget=7")
+                db.execute("UPDATE org_control SET epoch=7")
         with ThreadPoolExecutor(max_workers=1) as worker:
             with w.org_database() as db:
-                self.assertEqual(org_store.settings(db)["budget"],0)
+                self.assertEqual(org_store.settings(db)["epoch"],0)
                 self.assertEqual(db.execute("SHOW transaction_isolation").fetchone()[0],"repeatable read")
                 worker.submit(write).result(timeout=5)
-                self.assertEqual(org_store.settings(db)["budget"],0)
+                self.assertEqual(org_store.settings(db)["epoch"],0)
             with w.org_database() as db:
-                self.assertEqual(org_store.settings(db)["budget"],7)
+                self.assertEqual(org_store.settings(db)["epoch"],7)
 
     def test_notification_and_receipt_commit_together(self):
         w = self.workspace()
@@ -281,22 +281,22 @@ class NativeWorkspace(TestCase):
         w=self.workspace()
         cold=reopen_workspace(self,w)
         with w.org_database(write=True) as db:
-            db.execute("UPDATE org_control SET budget=11")
+            db.execute("UPDATE org_control SET epoch=11")
             db.execute("INSERT INTO org_receipts VALUES(%s,%s,%s,%s)",("one","d1","{}",100))
         with self.assertRaises(InterruptedError):
             with w.org_database(write=True) as db:
-                db.execute("UPDATE org_control SET budget=99")
+                db.execute("UPDATE org_control SET epoch=99")
                 db.execute("INSERT INTO org_receipts VALUES(%s,%s,%s,%s)",("aborted","d2","{}",101))
                 raise InterruptedError
         self.assertEqual(cold.revision(),2)
-        for budget,key in ((12,"two"),(13,"three")):
+        for epoch,key in ((12,"two"),(13,"three")):
             with w.org_database(write=True) as db:
-                db.execute("UPDATE org_control SET budget=%s",(budget,))
+                db.execute("UPDATE org_control SET epoch=%s",(epoch,))
                 db.execute("INSERT INTO org_receipts VALUES(%s,%s,%s,%s)",(key,key,"{}",102))
         self.assertEqual(w.revision(),4)
         for reader in (cold,reopen_workspace(self,w)):
             with reader.org_database() as db:
-                self.assertEqual(org_store.settings(db)["budget"],13)
+                self.assertEqual(org_store.settings(db)["epoch"],13)
                 self.assertEqual(list(map(tuple,db.execute(
                     "SELECT request_id,digest FROM org_receipts ORDER BY request_id"))),
                     [("one","d1"),("three","three"),("two","two")])

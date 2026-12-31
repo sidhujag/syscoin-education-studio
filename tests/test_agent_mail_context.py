@@ -518,7 +518,7 @@ class Context(TestCase):
         self.assertFalse(any(set(p)&{"lookup","recall"} for p in self.requests("poll")))
         with self.p.db() as db:
             self.assertFalse(org_shared_work.access(db)["enabled"])
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
         self.assertEqual(self.wake(),"idle")
         self.assertEqual(self.model.call_count,2)
 

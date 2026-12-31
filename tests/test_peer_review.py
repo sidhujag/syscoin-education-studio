@@ -636,7 +636,7 @@ class Review(TestCase):
         self.assertEqual(result["events"][0]["actor"],self.actor)
         self.assertEqual(result["grants"][0]["job"]["purpose"],fixture.PURPOSE)
         self.assertFalse(self.notice(self.other)["page"])
-        self.assertEqual(self.one("SELECT count(*) FROM org_turns"),0)
+        self.assertTrue(self.one("SELECT to_regclass('org_turns') IS NULL"))
 
     def test_host_incident_window_and_one_voluntary_restriction_without_repeat(self):
         self.grant()

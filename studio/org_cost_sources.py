@@ -16,7 +16,7 @@ def _physical_ref(ref):
     """Only canonical keys that the physical reader itself can emit."""
     if isinstance(ref,str):
         family, _, key = ref.partition(":")
-        if family in ("turn","voice") and 1<=len(key)<=20:
+        if family == "voice" and 1<=len(key)<=20:
             try:
                 ident = int(key)
             except ValueError:
@@ -36,17 +36,6 @@ def measured(db, now, identities, *, selected=None):
             failed=state in ("failed","cancelled","interrupted","unanswered","unknown","expired","uncertain","declined"),
             **measurements)
 
-    if family in (None,"turn") and _has(db,"org_turns"):
-        # Use only an explicit child link; never guess relationships from
-        # adjacent IDs or prose.
-        children = ({x[0] for x in db.execute("SELECT turn FROM org_route_uses"+
-                        (" WHERE turn=%s" if args else ""), args)}
-                    if _has(db,"org_route_uses") else set())
-        for key,actor,status,inputs,outputs in db.execute("""
-                SELECT id,member_id,status,input_tokens,output_tokens FROM org_turns WHERE charged=1"""+
-                (" AND id=%s" if args else ""), args):
-            yield item(f"turn:{key}","helper" if key in children else "ordinary",actor,status,
-                       inputs=inputs or 0,outputs=outputs or 0,missing_usage=inputs is None or outputs is None)
     if family in (None,"voice") and _has(db,"org_calls"):
         # Live duration is cumulative. Backend responses are distinct usages
         # of this same call and are already unique by (call,response).

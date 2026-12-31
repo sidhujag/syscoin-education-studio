@@ -145,7 +145,6 @@ def selected(db, now, invitation):
     if (row["reference"] != invitation["reference"] or now >= row["expires"]
             or not store.settings(db)["staffing"]
             or db.execute("SELECT 1 FROM org_arrivals WHERE member!='' OR submitted>0").fetchone()
-            or db.execute("SELECT 1 FROM org_turns").fetchone()
             or db.execute("SELECT 1 FROM org_events WHERE kind IN ('message','handoff','group')").fetchone()):
         raise store.Conflict(_CHANGED)
     return True

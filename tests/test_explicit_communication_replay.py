@@ -86,7 +86,7 @@ class Communication:
         with f.team.db() as db:
             for actor,event in ((f.ids["lead"],peer),(f.ids["Bob"],owner)):
                 self.assertNotIn(event,[v["id"] for v in org_agent_history.page(db,f.team.now,actor,"")["items"]])
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
 
     def test_exact_receipt_provenance_ignores_unrelated_retained_history(self):
         f = self.f
@@ -348,7 +348,7 @@ class HostedCommunication(TestCase):
             agent_messages._store_observations(db,agent_messages._scope(db),replay,replay=True)
         self.assertNotIn(original,[x["id"] for x in agent_messages.observations(cold, pending=False)["items"]])
         with f.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns"))
 
 
 class LinkedCommunication(TestCase):

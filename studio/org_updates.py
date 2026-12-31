@@ -23,7 +23,6 @@ _WATCH = {
     "group_actions": ("id", ""),
     "coord_audience": ("event", ""),
     "people_channels": ("person", ""),
-    "turns": ("member_id", "status"),
     "work": ("id", ""),
     "cases": ("id", "status"),
     "decision_queue": ("event_id", "action"),
@@ -537,7 +536,7 @@ def collect(db, watched):
             add(actor)
         for actor in _contact_changes(db,changes["members"],placed,arrivals):
             add(actor)
-    for actor in changes["turns"] | changes["peer_limits"]:
+    for actor in changes["peer_limits"]:
         add(actor)
     for actor in _permission_changes(db,now,changes,placed):
         add(actor)

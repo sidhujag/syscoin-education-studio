@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,releaseUsage,reviewProgress,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,displayMark,memberDisplayName,setMemberName,setButtonDestination,trimUnicodeWhitespace,decimalKey} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,releaseUsage,reviewProgress,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,exactKeyLabels,displayMark,memberDisplayName,setMemberName,setButtonDestination,trimUnicodeWhitespace,decimalKey} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -584,7 +584,7 @@ function requiredInputs(schema){
 }
 function operationForm(app,tool,draft,submit,choice,interaction,members){
   const schema=tool.inputSchema||{},keys=requiredInputs(schema),required=new Set(keys||[]);
-  const form=node("form","ap-form"),controls=[];
+  const form=node("form","ap-form"),controls=[],captions=[];
   form.autocomplete="off";form.onsubmit=e=>e.preventDefault();
   form.append(heading(tool.title||label(tool.name)));
   if(choice)form.append(selectedTarget(choice));
@@ -600,10 +600,17 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
     const title=s?.title||label(key);
     if(!entry){
       if(needed)supported=false;
-      else form.append(hint(title+" is optional and will be omitted."));
+      else{
+        const notice=hint(""),caption=document.createTextNode(title);
+        notice.append(caption," is optional and will be omitted.");
+        form.append(notice);captions.push({id:key,caption,title:caption.data});
+      }
       continue;
     }
-    const wrap=node("label","ap-field",title),input=entry.input;
+    // Even an empty title owns a text node. Replacing it must never remove
+    // the first hint or input from the label.
+    const wrap=node("label","ap-field"),caption=document.createTextNode(title),input=entry.input;
+    wrap.append(caption);
     if(!needed)wrap.append(node("small","","Optional"));
     else if(entry.allowsEmpty)wrap.append(node("small","","Can be blank"));
     input.required=needed&&!entry.allowsEmpty;input.ariaLabel=title;input.dataset.returnKey="field:"+key;
@@ -629,27 +636,31 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
     wrap.append(input);
     if(entry.exactChoice)wrap.append(entry.exactChoice);
     if(s.description)wrap.append(node("small","ap-detail",s.description));
-    form.append(wrap);if(picker)form.append(picker.selected,picker.list);controls.push([key,entry]);
+    form.append(wrap);if(picker)form.append(picker.selected,picker.list);
+    const control={id:key,entry,caption,title:input.ariaLabel};
+    controls.push(control);captions.push(control);
   }
-  // Signed responses have distinct, non-sensitive field keys. Retain
-  // the authored title unless its visible identity collides with another
-  // rendered input; the exact key then distinguishes both the label and AX.
-  if(interaction){
-    const fields=controls.map(([id,{input}])=>({id,input,title:input.ariaLabel}));
-    const marks=identitySuffixes(fields,field=>field.title,field=>field.id);
-    for(const {id,input,title} of fields){
+  // Provider and signed-response field titles are not argument keys.
+  // Retain the authored title unless a visible collision requires the
+  // exact schema key in both the rendered label and AX name. Omitted
+  // optional fields are also shown, so distinguish their captions from
+  // editable fields without adding them to the actual control list.
+  {
+    const keys=exactKeyLabels(captions.map(field=>field.id));
+    const marks=identitySuffixes(captions,field=>field.title,field=>keys.get(field.id));
+    for(const {id,entry,caption,title} of captions){
       const mark=marks.get(id);
       if(!mark)continue;
       const name=authoredDisplayName(title),marker=node("bdi","",mark);
       marker.dir="ltr";
-      input.closest("label").firstChild.replaceWith(...(name?[node("bdi","",name)," · "]:[]),marker);
-      input.ariaLabel=line(name,mark);
+      caption.replaceWith(...(name?[node("bdi","",name)," · "]:[]),marker);
+      if(entry)entry.input.ariaLabel=line(name,mark);
     }
   }
   // A named-field editor cannot supply a required minimum number of keys
   // beyond its actual controls and the exact already selected arguments.
   if(!draft3Schema(schema)&&Number.isSafeInteger(schema.minProperties)&&
-     new Set([...Object.keys(choice?.arguments||{}),...controls.map(([key])=>key)]).size<schema.minProperties)supported=false;
+     new Set([...Object.keys(choice?.arguments||{}),...controls.map(field=>field.id)]).size<schema.minProperties)supported=false;
   if(!supported){
     form.append(hint("This operation needs an input that Studio can’t display yet."));
     return {form};
@@ -686,7 +697,7 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
   form.onsubmit=e=>{
     e.preventDefault();
     const args=Object.assign(Object.create(null),choice?.arguments);
-    for(const [key,entry] of controls){
+    for(const {id:key,entry} of controls){
       if(entry.validate&&!entry.validate()){entry.input.reportValidity();return;}
       const value=entry.value();
       if(value!==undefined)args[key]=value;
@@ -2737,7 +2748,7 @@ export function createApps(host){
       },
       item:tool=>{
         const entry=row(tool.title||label(tool.name),tool.description,()=>push({kind:"tool",title:a.name,app:a,tool,
-          operationIdentity:!!entry.querySelector(".ap-operation-key")}));
+          operationIdentity:entry.querySelector(".ap-operation-key")?.textContent||""}));
         if(a.native)entry.querySelector(".ap-copy").prepend(node("span","ap-effect",line(
           tool.effect==="change"?"Change":tool.effect==="read"?"Private view":"Check access",
           tool.fresh?"Recent sign-in":"")));
@@ -2748,11 +2759,42 @@ export function createApps(host){
   function history(v,token){
     const a=v.app;
     main.append(hint(a.native?"These receipts show request status. Open the app for current details.":line(a.name,appSource(a),"Only you in Studio")));
+    const receipts=new WeakMap();
+    function distinguishReceipts(out){
+      const rows=[...out.children].map(el=>({el,...receipts.get(el)}));
+      const refs=new Map();
+      for(const row of rows){
+        const short=receiptRef({request_id:row.id});
+        if(!refs.has(short))refs.set(short,new Set());
+        refs.get(short).add(row.id);
+      }
+      // The two-line summary is only a preview. The complete tool and
+      // time line must distinguish rows even when their endings are hidden.
+      const marks=identitySuffixes(rows,row=>row.title,row=>{
+        const short=receiptRef({request_id:row.id});
+        return "Receipt "+(refs.get(short).size>1?"#"+row.id:short);
+      },{labels:(row,mark)=>[line(row.subtitle,mark),line(row.title,row.subtitle,mark)]});
+      for(const row of rows){
+        const copy=row.el.querySelector(".ap-copy"),old=copy.querySelector(".ap-receipt-key"),mark=marks.get(row.id);
+        if(mark){
+          if(old){if(old.textContent!==mark)old.textContent=mark;}
+          else{const key=node("bdi","ap-kind ap-operation-key ap-receipt-key",mark);key.dir="ltr";copy.append(key);}
+        }else old?.remove();
+      }
+    }
     return list(v,token,{name:a.native?"Search my receipts":"Search my results",empty:a.native?"No receipts yet.":"No private results yet.",
       read:cursor=>host.api({action:"results",...identity(a),cursor,query:v.query||""}),
-      item:r=>row(a.native&&r.state==="cancelled"?"Cancelled before processing":
-        r.state==="succeeded"?r.summary:stateName[r.state]||"Unavailable",
-        line(r.tool&&label(r.tool),when(r.updated),a.native&&receiptRef(r)),()=>showReceipt(a,r.request_id))});
+      distinguish:distinguishReceipts,
+      item:r=>{
+        const title=a.native&&r.state==="cancelled"?"Cancelled before processing":
+          r.state==="succeeded"?r.summary:stateName[r.state]||"Unavailable";
+        const subtitle=line(r.tool&&label(r.tool),when(r.updated),a.native&&receiptRef(r));
+        const entry=row(title,subtitle,()=>push({kind:"result",title:a.name,app:a,source:r.request_id,
+          receiptIdentity:entry.querySelector(".ap-receipt-key")?.textContent}));
+        entry.querySelector(".ap-copy small").classList.add("ap-receipt-source");
+        receipts.set(entry,{id:r.request_id,title,subtitle});
+        return entry;
+      }});
   }
   // A request can outlive its original form. Only the latest matching
   // view may observe settlement, without replaying the action.
@@ -2871,10 +2913,10 @@ export function createApps(host){
     const draft=draftFor(app,key,choice,invite),formId=draft.id;
     const note=status(),{form,run,actions}=review?changeReview(app,item,review,submit,back,retry,choice):
       draftForm(app,item,draft,submit,choice);
-    // Preserve the exact operation key that distinguished this chooser row
-    // in the current form or its review, using the validated description.
+    // Keep the selected row's visible marker, including any option number.
+    // Dispatch and sharing still use the exact described operation.
     if(view.operationIdentity){
-      const mark=node("bdi","ap-kind ap-operation-key",item.name);
+      const mark=node("bdi","ap-kind ap-operation-key",view.operationIdentity);
       mark.dir="ltr";form.querySelector(".ap-title")?.after(mark);
     }
     const action=run?.textContent;
@@ -2900,7 +2942,7 @@ export function createApps(host){
         ...formRef(invite),arguments:args,request_id:id()};
       const {request_id}=body,record={request_id,pending:true,formId},check=accessRead;
       if(change)view.submission=record;
-      if(app.native)record.again={body,tool,choice,operationIdentity:view.operationIdentity===true};
+      if(app.native)record.again={body,tool,choice,operationIdentity:view.operationIdentity};
       calls.set(key,record);
       if(!retry)draft.edited=false;
       for(const entry of form.elements)entry.disabled=true;
@@ -2966,7 +3008,8 @@ export function createApps(host){
     if(!app.native&&app.enabled&&app.permissions.invoke&&app.permissions.present&&item.present&&
        origin.destination&&!origin.readOnly){
       main.append(button("Share blank form…",()=>push({kind:"preview",title:"Share blank form",app,
-        source:item.form_source||"form:"+item.version+":"+item.name,blank:true}),"ap-link ap-blank"));
+        source:item.form_source||"form:"+item.version+":"+item.name,blank:true,
+        operationIdentity:view.operationIdentity}),"ap-link ap-blank"));
     }
     if(!run)return;
     bar.append(actions,note);
@@ -3045,6 +3088,10 @@ export function createApps(host){
     if(!live(token))return;
     if(app.native&&!direct&&!sameReceipt(r,app,source)){
       main.append(hint("Couldn’t verify this receipt."),button("Check receipt",()=>paint(),"ap-retry"));return;
+    }
+    if(v.receiptIdentity){
+      const mark=node("bdi","ap-kind ap-operation-key ap-receipt-key",v.receiptIdentity);
+      mark.dir="ltr";main.append(mark);
     }
     if(app.native&&r.state==="not_recorded"){
       const pending=heading("No receipt yet");pending.classList.add("ap-pending-receipt");
@@ -3192,7 +3239,8 @@ export function createApps(host){
       if(live(token)&&!record.pending&&!record.refusal)showReceipt(v.provider,record.request_id,null,true);
     },"ap-primary");
     open.dataset.providerReceipt="";
-    const note=status("Check the receipt to see whether this request finished. This won’t run it again.");
+    const receiptCopy="Check the receipt to see whether this request finished. This won’t run it again.";
+    const note=status(receiptCopy);
     note.classList.add("ap-provider-recovery");
     replaceContent(div("identity",logo(v.provider.name),div("copy",node("strong","",appSource(v.provider)),
       hint(v.tool.title||label(v.tool.name)))),heading("Private request"),note);
@@ -3202,8 +3250,9 @@ export function createApps(host){
       progressInStatus(note,"Submitting…","Still waiting. Your request won’t be sent again.");
       record.resume=()=>{
         if(!live(token)||!bar.contains(open))return;
-        open.remove();
-        providerReceipt(v);
+        if(record.refusal){providerReceipt(v);return;}
+        note.textContent=receiptCopy;
+        open.disabled=false;
       };
     }
   }
@@ -3324,8 +3373,16 @@ export function createApps(host){
     // never a changed audience, result or confirmation stamp.
     recipient.dataset.returnKey=JSON.stringify(["reviewed-destination",key,view.stamp,view.audience]);
     const confirmation=div("confirmation",recipient,send);
-    if(v.blank)main.append(heading(view.title),help);
-    else main.append(help,resultBody(item));
+    if(v.blank){
+      main.append(heading(view.title));
+      // The authorized caption can be identical for two forms. Preserve
+      // the exact operation key that distinguished this reviewed selection.
+      if(v.operationIdentity){
+        const mark=node("bdi","ap-kind ap-operation-key",v.operationIdentity);
+        mark.dir="ltr";main.append(mark);
+      }
+      main.append(help);
+    }else main.append(help,resultBody(item));
     bar.append(confirmation,notice);
     // The pending view had no outer preview scrollport. A current header
     // control must remain in view when that scrollport becomes available.
@@ -3715,14 +3772,16 @@ export function createApps(host){
     slot.dataset.appFull=String(full);
     if(c.mode==="interactive")return interactiveCard(slot,c,full,entry,view);
     const livePoll=c.mode==="live",blank=c.mode==="form";
-    const source=appSource(c);
+    const source=appSource(c),reference=livePoll?sharedEventReference(c):"";
     const header=div("card-head",logo(c.name),div("copy",node("strong","",c.name),node("small","",source)),
       node("span",livePoll?"ap-live":"ap-snapshot",livePoll?"Live poll":blank?"Form":"Snapshot"));
     const box=div("card",header,full&&!blank?resultBody(c):node("p","ap-summary",c.summary));
     box.setAttribute("role","group");
-    box.ariaLabel=line(c.name,source,"Shared by "+c.author,c.audience);
+    box.ariaLabel=line(c.name,source,"Shared by "+c.author,c.audience,reference);
     if(!full){
-      box.append(hint(c.destination?.thread.startsWith("owner:")?c.audience:line(c.author,c.audience)));
+      const provenance=hint(c.destination?.thread.startsWith("owner:")?c.audience:line(c.author,c.audience));
+      if(reference){const marker=node("bdi","",reference);marker.dir="ltr";provenance.append(" · ",marker);}
+      box.append(provenance);
     }
     const notice=status(),options=[],time=node("small","",when(c.updated));
     const pollChoices=(livePoll&&c.choices||[]).map((label,id)=>({id,label}));
@@ -3747,7 +3806,7 @@ export function createApps(host){
     }else if(livePoll)notice.textContent="Only the shared summary is available.";
     if(!full){
       const open=button("Open",e=>{if(session===entry)openCard(c,false,e.currentTarget);},"ap-open");
-      open.dataset.returnKey="open-card";open.ariaDescription=source;
+      open.dataset.returnKey="open-card";open.ariaDescription=line(source,reference);
       if(blank&&c.can_fill)box.append(div("foot",formButton(c,box,notice,open),open));
       else box.append(div("foot",time,open));
     }
@@ -3768,7 +3827,7 @@ export function createApps(host){
     function showCounts(){
       for(const [index,b] of options.entries()){
         b.lastChild.textContent=c.counts[index];
-        b.ariaLabel=line(pollLabel(index),String(c.counts[index])+" votes",c.choice===index?"Withdraw vote":"Vote",source);
+        b.ariaLabel=line(pollLabel(index),String(c.counts[index])+" votes",c.choice===index?"Withdraw vote":"Vote",source,reference);
       }
     }
     function renderVote(attempt,item,error){
@@ -3803,7 +3862,7 @@ export function createApps(host){
       else if(changed)notice.textContent="Poll changed. "+(c.choice==null?"No vote is selected.":"Your current choice is "+pollLabel(c.choice)+".");
       else if(job){
         const retry=button("Retry same vote",e=>vote(job.body.choice,job,e.currentTarget),"ap-link");
-        retry.ariaDescription=source;
+        retry.ariaDescription=line(source,reference);
         retry.dataset.returnKey="retry-vote:"+c.event;
         notice.append("Vote unconfirmed. ",retry);
       }else if(same&&error)notice.textContent=error;

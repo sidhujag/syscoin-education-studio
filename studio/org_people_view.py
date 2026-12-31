@@ -46,8 +46,6 @@ def _visible(db, now, ids, rooms, names, *, committed=False):
           AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id=e.id)"""+org_chat.replay_filter(db),
         arguments))
     rows = [r for r in rows if r["thread"] in rooms and r["id"] > rooms[r["thread"]].after]
-    held = org_chat._held(db,now,[r["id"] for r in rows])
-    rows = [r for r in rows if r["id"] not in held]
     names.update(org_people.names(db,{r["member_id"] for r in rows}-names.keys()))
     # Only an agent reading its history can retain a retired member's byline.
     # Participant views and fresh replies still require an available author.
@@ -142,7 +140,7 @@ class _Room:
         authors = {item["member_id"] for item in rows.values()}
         previews = self.discussion.attach(list(rows.values()))
         parents = {item["reply_to"] for item in rows.values() if item["reply_to"]}
-        quotes = org_chat._quotes(self.db,self.now,self.thread,parents | previews)
+        quotes = org_chat._quotes(self.db,self.thread,parents | previews)
         for key in previews:
             self.discussion.info[key]["body"] = quotes[key]["body"][:150]
         for item in rows.values():

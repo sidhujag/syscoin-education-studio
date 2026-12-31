@@ -93,7 +93,9 @@ function form(title,save){
 
 export function communityPanel(api){
   const root=$("community"),panel=$("community-panel");
-  let account,seq=0,busy=false,last="",retry=null,checked=0;
+  let account,seq=0,busy=false,last="",checked=0;
+  // Only a receipt for the exact write can settle an uncertain request.
+  const unconfirmed=new Map();
   const readingProjects=new WeakSet(),readerRows=new WeakMap(),carriedMotion=new WeakSet(),projectActions=new WeakMap();
   const fieldAnchors=new WeakMap();
   const baselineContexts=new WeakMap();
@@ -274,24 +276,71 @@ export function communityPanel(api){
       if(panel.children[i]!==children[i])panel.insertBefore(children[i],panel.children[i]||null);
   }
   function clear(){
-    projectMotion.reset();account=null;seq++;busy=false;last="";retry=null;checked=0;
+    projectMotion.reset();account=null;seq++;busy=false;last="";unconfirmed.clear();checked=0;
     root.hidden=true;root.open=false;panel.replaceChildren();
     info.replaceChildren();readInfo.replaceChildren();
   }
-  async function update(payload,passive=false){
+  function writeFeedback(copy,link){
+    if(!unconfirmed.size&&!link){info.textContent=copy;return;}
+    info.replaceChildren(node("span","",copy));
+    if(link)info.append(link);
+    const multiple=unconfirmed.size>1;
+    for(const [signature,entry] of unconfirmed){
+      const {action,project,label,email,member,post,brief,body,credit,baseline,source,revision}=entry.payload;
+      const title=({answer:"Share reply",question:"Question",proposal:"Proposal",join:"Join voluntarily",
+        decline:"Decline invitation",return:"Record return",resolve:"Confirm resolution",
+        reopen:"Request more help",revoke:"Remove participant or invitation",withdraw:"Withdraw"})[action]||action;
+      const quoted=(name,value)=>value?name+': "'+String(value).replace(/["\\]/g,"\\$&")+'"':"";
+      const destination=action==="invite"?line(project?"Project "+project:quoted("Project",label),quoted("Recipient",email)):
+        line("Contributor #"+member,post&&"Post #"+post);
+      // Quote actual field values, so authored separators or label-like
+      // text cannot impersonate another field. Preserve literal line breaks.
+      const context=line(action==="invite"?"Invite in Studio":title,destination,
+        quoted("Brief",brief),quoted("Text",body),quoted("Credit",credit),
+        baseline&&"Earlier cohort "+baseline,quoted("Source",source),
+        revision&&"Revision "+revision);
+      const check=button("Retry original update",()=>{
+        if(unconfirmed.get(signature)===entry&&entry.control===check)update(entry.payload,false,"",true);
+      },"quiet");
+      entry.control=check;
+      check.dataset.communityRetry="true";
+      if(context)check.ariaDescription=context;
+      // Once named among independent retries, keep that accessible identity
+      // until this exact update settles, even after its sibling retires.
+      if(multiple)entry.named=true;
+      if(entry.named)check.ariaLabel=line(check.textContent,context);
+      const original=node("small","",action==="invite"?"Original invitation · ":"Original update · ");
+      original.append(node("bdi","",context));
+      original.style.overflowWrap="anywhere";
+      original.style.whiteSpace="pre-wrap";
+      info.append(" ",check," ",original);
+    }
+  }
+  async function update(payload,passive=false,question="",replaying=false){
     if(!account||busy)return;
+    const signature=JSON.stringify(payload),previous=unconfirmed.get(signature);
+    // A new invitation can create a second project even if its label and
+    // email are the same. Never replace an unconfirmed receipt implicitly.
+    if(payload&&!previous&&unconfirmed.size){
+      const duplicate=payload.action==="invite"&&!payload.project&&
+        Array.from(unconfirmed.values()).some(({payload})=>payload.action==="invite"&&!payload.project);
+      const caution=duplicate?"The earlier invitation may already have created a project. Send this as a separate project and invitation?":
+        "The previous update may already have been saved. Send this as a separate update instead of checking the original receipt?";
+      question=[question,caution].filter(Boolean).join("\n\n");
+    }
+    if(question&&!confirm(question))return;
     const call=++seq;
     checked=Date.now();
     busy=!passive;if(busy)projectMotion.reset();
-    const signature=JSON.stringify(payload);
-    if(payload&&retry?.signature!==signature)retry={signature,request:{...payload,request_id:crypto.randomUUID()}};
+    const entry=previous||(payload&&{payload,request:{...payload,request_id:crypto.randomUUID()}});
     // An explicit read makes the whole panel inert. Park only the focused
     // read launcher on its visible outer disclosure, then return on settle
     // if the reader has not used another control or closed the disclosure.
     const parking=root.querySelector(":scope > summary");
-    const reader=!payload&&!passive?ownedReader(refreshControl(),{
+    const source=replaying?previous.control:!payload&&!passive?refreshControl():null;
+    const reader=source?ownedReader(source,{
       current:()=>seq===call&&!!account&&root.open&&!root.hidden}):null;
-    let hiddenOwned=null;
+    let hiddenOwned=null,retiredRead=null;
     if(reader){
       const tab=parking.getAttribute("tabindex");
       reader.park(parking,()=>{
@@ -302,10 +351,10 @@ export function communityPanel(api){
       parking.addEventListener("click",reader.close);
     }else panel.inert=busy;
     try{
-      const data=payload?await api("contribute",retry.request):await api("community");
+      const data=payload?await api("contribute",entry.request):await api("community");
       if(call!==seq||!account||data.owner!==(account.role==="owner"))return;
       reader?.beforeApply();
-      if(payload)retry=null;
+      if(payload)unconfirmed.delete(signature);
       const phase=data.projects.map(p=>[data.now<p.initial_end,data.now<p.end,
         p.members.some(m=>m.first_action&&data.now>=m.first_action+86400)]);
       const format=Intl.DateTimeFormat([], {hour:"numeric"}).resolvedOptions();
@@ -335,7 +384,24 @@ export function communityPanel(api){
       else if(restoreRefresh)restoreFocus(refreshControl(),document.body,bounds.top>=0&&bounds.bottom<=innerHeight);
     }catch(e){
       if(call!==seq||!account)return;
+      if(payload&&(!e.status||e.status===408||e.status===429||e.status>=500))
+        unconfirmed.set(signature,entry);
       reader?.beforeApply();
+      if(!payload&&[401,403].includes(e?.status)){
+        // An authoritative reader refusal retires this private projection,
+        // unlike a connection failure or refusal of one attempted write.
+        const active=document.activeElement,launcher=refreshControl()||refreshButton();
+        if(panel.contains(active)&&active!==launcher&&active!==readInfo)
+          retiredRead={control:active,reveal:elementPlacement(active)?.full};
+        projectMotion.reset();last="";unconfirmed.clear();info.replaceChildren();
+        readInfo.textContent="Community access is unavailable. Refresh to check your access.";
+        root.hidden=false;
+        if(panel.childNodes.length!==2||panel.firstChild!==readInfo||panel.lastChild!==launcher){
+          if(active===launcher)retiredRead={control:active,reveal:elementPlacement(active)?.full};
+          panel.replaceChildren(readInfo,launcher);
+        }
+        return;
+      }
       const fieldReading=!payload&&passive?parkedFieldReading(projectMotion.snapshot()):null;
       const feedback=payload?info:readInfo;
       const restoreRead=!payload&&readInfo.contains(document.activeElement);
@@ -344,7 +410,8 @@ export function communityPanel(api){
         login.href="/signin.html?confirm=1#activity";
         const prefix=payload?"Confirm before sharing. ":"Confirm to refresh projects. ";
         // A repeated passive refusal is the same reader, not a new notice.
-        if(payload||!passive||feedback.childNodes.length!==2||
+        if(payload)writeFeedback(prefix,login);
+        else if(!passive||feedback.childNodes.length!==2||
            feedback.firstChild.nodeType!==Node.TEXT_NODE||feedback.firstChild.data!==prefix||
            !feedback.lastChild.isEqualNode(login))feedback.replaceChildren(prefix,login);
       }else if(!payload){
@@ -353,10 +420,10 @@ export function communityPanel(api){
         if(!passive||feedback.childNodes.length!==1||feedback.firstChild.nodeType!==Node.TEXT_NODE||
            feedback.firstChild.data!==copy)feedback.textContent=copy;
       }else{
-        info.textContent=e.status===409?"This project changed. Refresh before continuing.":
+        writeFeedback(e.status===409?"This project changed. Refresh before continuing.":
           e.status===403?"Check your invitation and the exact viewer address.":
           e.status===400?"Check the text and the invitation. An optional source must be a public GitHub issue or pull request, X post or canonical Reddit comment link.":
-          "Could not confirm the update. Try again or refresh.";
+          "Could not confirm the update. Try again or refresh.");
       }
       if(!feedback.isConnected)panel.prepend(feedback);
       // Before the first accepted projection, a read failure is not an empty list.
@@ -373,7 +440,9 @@ export function communityPanel(api){
         const active=document.activeElement;
         if(hiddenOwned&&root.hidden&&(active===document.body||active===hiddenOwned&&!active.getClientRects().length)){
           const heading=$("heading");heading.tabIndex=-1;restoreFocus(heading,active);
-        }else reader?.handoff(refreshControl());
+        }else if(retiredRead&&[retiredRead.control,document.body].includes(active)){
+          restoreFocus(refreshControl(),active,retiredRead.reveal);
+        }else reader?.handoff(replaying&&unconfirmed.get(signature)?.control||refreshControl());
       }
       reader?.close();
     }
@@ -381,10 +450,8 @@ export function communityPanel(api){
   function invitation(project,projects,now,projectNames){
     const box=section(project?"Invite one more viewer":"Start an opt-in project");
     box.dataset.key=project?.id||"new";
-    const [f,go]=form("Invite in Studio",body=>{
-      if(confirm("Share this brief with "+body.email+" in Studio? No email will be sent."))
-        update({...body,...(!project?{kind:"general"}:{}),action:"invite",project:project?.id||"",approved:true});
-    });
+    const [f,go]=form("Invite in Studio",body=>update({...body,...(!project?{kind:"general"}:{}),action:"invite",project:project?.id||"",approved:true},false,
+      "Share this brief with "+body.email+" in Studio? No email will be sent."));
     f.append(node("small","","Only a named Google viewer can accept."));
     if(!project){
       field(f,"Project or cohort name","label",80);
@@ -447,7 +514,7 @@ export function communityPanel(api){
   }
   function member(p,m,owner,now,forms){
     const box=node("article","initiative");
-    const send=(action,values={})=>update({...values,action,member:m.id,revision:m.revision});
+    const send=(action,values={},question="")=>update({...values,action,member:m.id,revision:m.revision},false,question);
     box.append(node("strong","",(m.credit?m.credit+" · ":"")+"Contributor #"+m.id+" · "+labels[m.state]));
     const distinguishReplies=!owner&&m.posts.filter(post=>post.state==="replied").length>1;
     if(!owner){
@@ -470,10 +537,8 @@ export function communityPanel(api){
       if(owner&&["pending","reopened"].includes(post.state)){
         const target="Contributor #"+m.id+" · Project "+p.id+" · "+
           (post.kind==="question"?"Question #"+post.ticket+" · Post #"+post.id:"Proposal #"+post.id);
-        const [f,go]=form("Share reply",body=>{
-          if(confirm("Share this reply only with this contributor in Studio?\n\n"+target))
-            send("answer",{...body,post:post.id,approved:true});
-        });
+        const [f,go]=form("Share reply",body=>send("answer",{...body,post:post.id,approved:true},
+          "Share this reply only with this contributor in Studio?\n\n"+target));
         f.dataset.key="reply-"+post.id+"-"+post.state;
         const reply=field(f,"Reply visible to this contributor","body",1200);
         if(marked||post.kind==="question"&&genericOwnerReplies>1){
@@ -496,10 +561,8 @@ export function communityPanel(api){
       const action=owner?(m.state==="active"?"Remove participant":"Remove invitation"):"Withdraw";
       const contributor="Contributor #"+m.id,project="Project "+p.id;
       const target=contributor+" · "+project+" · "+p.label;
-      const remove=button(action,()=>{
-        if(confirm(action+" — "+target+"?\n\nThis removes participation, posts, credit and outcomes from this project."))
-          send(owner?"revoke":"withdraw");
-      },"quiet");
+      const remove=button(action,()=>send(owner?"revoke":"withdraw",{},
+        action+" — "+target+"?\n\nThis removes participation, posts, credit and outcomes from this project."),"quiet");
       remove.ariaDescription=target;
       box.append(memberAction(remove,p,m,owner?"revoke":"withdraw"));
     }
@@ -526,15 +589,21 @@ export function communityPanel(api){
     const bounds=action&&focused.getBoundingClientRect();
     const actionReveal=action&&!actionMoved&&bounds.top>=0&&bounds.bottom<=innerHeight;
     for(const box of panel.querySelectorAll("[data-key]")){
-      if(sent?.action==="invite"&&box.dataset.key===(sent.project||"new"))continue;
-      if(["proposal","question"].includes(sent?.action)&&box.dataset.key==="post-"+sent.member)continue;
+      if(sent&&(sent.action==="invite"&&box.dataset.key===(sent.project||"new")||
+         ["proposal","question"].includes(sent.action)&&box.dataset.key==="post-"+sent.member)){
+        const form=box.matches("form")?box:box.querySelector("form");
+        // A retry button can settle the original after a newer draft was
+        // typed. Clear only the authored fields that actually went through.
+        if(form&&[...new FormData(form)].every(([name,value])=>sent[name]===value))continue;
+      }
       forms.set(box.dataset.key,box);
     }
     const open=new Set([...panel.querySelectorAll("[data-project][open]")].map(box=>box.dataset.project));
     const sectionTitle=root.querySelector("summary");
     if(sectionTitle.textContent!=="Community projects")sectionTitle.textContent="Community projects";
     // A refreshed list is not a receipt for a pending submission.
-    if(sent||!retry)info.textContent=sent?.action==="invite"?"Invitation saved in Studio.":sent?.action==="answer"?"Reply shared with the contributor.":"";
+    if(sent||!unconfirmed.size)writeFeedback(sent?.action==="invite"?"Invitation saved in Studio.":
+      sent?.action==="answer"?"Reply shared with the contributor.":"");
     const children=[info,refreshButton()];
     if(readInfo.textContent)children.unshift(readInfo);
     const projectNames=projectLabels(projects);
@@ -659,7 +728,7 @@ export function communityPanel(api){
     panel.inert=false;update();
   }
   function hasDraft(){
-    return !!retry||draftFields(panel);
+    return unconfirmed.size>0||draftFields(panel);
   }
   return {sync,clear,hasDraft};
 }

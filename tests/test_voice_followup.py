@@ -6,7 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_arrival_mail as mail, cloud_voice as voice
-from studio import org_knowledge, org_spoken, org_store as store
+from studio import org_knowledge, org_store as store
 from studio.agent import Agent
 from tests import test_agent_resource_turn as resource, test_independent_voice as calls
 from tests.test_arrival_mail import QUESTION
@@ -42,7 +42,7 @@ class Followup(TestCase):
         self.assertNotIn("message_id",receipt)
         self.assertFalse(self.inbox())
         with self.team.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
+            self.assertFalse(db.table_exists("org_spoken"))
             self.assertFalse(db.execute("SELECT 1 FROM org_voice_tools").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
 
@@ -90,8 +90,7 @@ class Followup(TestCase):
         event=self.call.send(QUESTION)
         message,=self.inbox()
         self.assertEqual((message["id"],message["body"]),(event,QUESTION))
-        update=self.process()
-        self.assertIn(QUESTION,"".join(e.get("content","") for e in update["events"]))
+        self.assertEqual(self.process()["events"],[])
         def lose(packet):
             response=self.team.exchange(packet)
             if packet["action"]=="deliver":
@@ -102,14 +101,12 @@ class Followup(TestCase):
         self.assertEqual(mail.run_one(Agent(self.team.agent.path),self.team.exchange)["state"],"idle")
         original,answer=self.call.messages()["items"]
         self.assertEqual((answer["answers"],answer["body"]),([event],"Build 2 failed."))
-        next_page=self.process(through=update["through"])
-        self.assertIn("Build 2 failed.",str(next_page["events"]))
-        self.assertFalse(self.process(through=next_page["through"])["events"])
+        self.assertEqual(self.process()["events"],[])
         with self.team.agent.store() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],1)
         with self.team.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
-            self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
+            self.assertFalse(db.table_exists("org_spoken"))
 
     def test_wrong_audience_or_unknown_ticket_cannot_originate_private_work(self):
         request=dict(tools=[task(QUESTION)],lines=[calls.line(QUESTION)])
@@ -192,7 +189,7 @@ class ResourceFollowup(TestCase):
         self.assertEqual(len(r.calls),3)
         with r.f.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0],1)
-            self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
+            self.assertFalse(db.table_exists("org_spoken"))
         self.assertNotIn(r.result,str(voice.process(s,calls.PRIVATE,{})["events"]))
 
     def test_typed_operator_launch_and_coordinator_reviews_placements(self):
@@ -205,4 +202,4 @@ class ResourceFollowup(TestCase):
         self.assertNotIn("join1_",str(updates))
         self.assertFalse(r.f.posts)
         with r.f.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
+            self.assertFalse(db.table_exists("org_spoken"))

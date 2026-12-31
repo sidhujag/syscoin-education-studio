@@ -290,7 +290,8 @@ class Threads(TestCase):
         self.assertEqual(self.wake(),"ready")
         packet, actions = self.wire()
         self.assertTrue(packet["team_only"])
-        self.assertEqual(set(actions),{f"accept_{private}",f"decline_{private}","skip"})
+        # Declining acts on the invitation. Skipping it makes no board call.
+        self.assertEqual(set(actions),{f"accept_{private}",f"decline_{private}"})
         self.assertNotIn("Private checklist",str(packet))
         self.assertNotIn(personal.FOCUS,str(packet))
         self.assertNotIn(message,str(packet))

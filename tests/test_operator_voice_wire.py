@@ -287,7 +287,8 @@ class Wire(TestCase):
         self.assertTrue(content.startswith(prefix))
         view,end=json.JSONDecoder().raw_decode(content[len(prefix):])
         self.assertEqual({k:v for k,v in view.items() if k!="allowance"},
-            dict(source="actor_local_activity",status="working",active_objectives=[dict(text=objective)]))
+            dict(source="actor_local_activity",status="working",active_objectives=[dict(text=objective)],
+                 local_live_session=dict(channel="Meet",state="open")))
         self.assertTrue(view["allowance"])
         self.assertIn("Keep private",content[len(prefix)+end:])
         self.assertTrue(all(set(item)<= {"remaining_calls","remaining_micros","state"} for item in view["allowance"].values()))

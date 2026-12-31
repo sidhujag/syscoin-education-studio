@@ -2948,6 +2948,39 @@ function openHistory(key=null){
   focusHistory=typeof key==="string"?key:null;
   version++;refresh(undefined,false,undefined,true);
 }
+// A reverse native Tab can center an oversized saved preview, hiding its
+// actual conversation title. Follow only the new keyboard landing, not
+// a subsequent pointer, wheel, selection of another control or closed view.
+let historyTitleVisit;
+function cancelHistoryTitleVisit(){historyTitleVisit?.abort();historyTitleVisit=null;}
+$("chat-history").addEventListener("keydown",event=>{
+  cancelHistoryTitleVisit();
+  if(!event.isTrusted||event.key!=="Tab"||event.altKey||event.ctrlKey||event.metaKey)return;
+  const dialog=$("chat-history"),from=event.target,visit=historyTitleVisit=new AbortController();
+  const options={capture:true,passive:true,signal:visit.signal};
+  for(const type of ["wheel","touchstart","pointerdown","close"])dialog.addEventListener(type,cancelHistoryTitleVisit,options);
+  window.addEventListener("blur",cancelHistoryTitleVisit,{signal:visit.signal});
+  let entered;
+  dialog.addEventListener("focusin",e=>{
+    if(entered&&entered!==e.target)cancelHistoryTitleVisit();
+    else if(e.target!==from)entered=e.target;
+  },options);
+  dialog.addEventListener("focusout",e=>{if(e.target===entered)cancelHistoryTitleVisit();},options);
+  document.addEventListener("keyup",release=>{
+    if(release.key!=="Tab")return;
+    const target=document.activeElement;
+    cancelHistoryTitleVisit();
+    if(!release.isTrusted||event.defaultPrevented||target!==entered||target===from||!dialog.open||
+       target!==release.target||!target.matches("#conversations > .lineitem:focus-visible"))return;
+    const title=target.querySelector(":scope > .copy > strong"),place=elementPlacement(target);
+    if(!title||!place||place.rect.height<=place.clip.bottom-place.clip.top)return;
+    const range=new Range();range.selectNodeContents(title);
+    const first=[...range.getClientRects()].find(box=>box.width>0&&box.height>0);
+    if(!first||first.top>=place.clip.top&&first.bottom<=place.clip.bottom)return;
+    title.scrollIntoView({block:title.getBoundingClientRect().height<=place.clip.bottom-place.clip.top?"center":"start",
+      inline:"nearest",behavior:"instant"});
+  },options);
+});
 // An intervening focus move releases this return, even if the reader
 // moves back to Close before the authorized history read completes.
 $("chat-history").addEventListener("focusin",e=>{
@@ -3110,7 +3143,22 @@ function drawBriefing(next){
   }
   // History can include channels outside the rail page. Keep identities
   // stable across local filters and carry the selected label into chat.
-  const rows=presented.map(({row,identity,title})=>{
+  const list=$("conversations"),previous=[...list.children];
+  let retained=false;
+  // A sibling's read must not interrupt a held current row or its native
+  // text selection. Reuse only exact same-index rows of a passive projection.
+  // A retiring focused row keeps the existing replacement/reader handoff.
+  const marks=prior&&keep?presented.map(({row,identity,title})=>JSON.stringify([row,identity,title])):[];
+  const at=previous.indexOf(focused),sameFocus=at<0||historyRowMarks.get(focused)===marks[at];
+  const retainRows=prior&&keep&&sameFocus;
+  const rows=presented.map(({row,identity,title},i)=>{
+    const old=previous[i];
+    if(retainRows&&old&&historyRowMarks.get(old)===marks[i]){
+      const stamp=old.lastElementChild,age=row.created_at?elapsed(row.created_at):"New";
+      if(stamp.textContent!==age)stamp.textContent=age;
+      retained=true;
+      return old;
+    }
     // Native buttons suppress preview selection in some engines. Keep a
     // single selectable row and keyboard stop for the whole conversation.
     const btn=node("div","lineitem"),copy=node("span","copy");
@@ -3152,19 +3200,6 @@ function drawBriefing(next){
   // A retained local filter can reopen on an incomplete unfiltered page.
   // An empty slice cannot establish that no older matching chats exist.
   const pageScope=!filterRemote&&(next.more_threads||chatPage>1)?" on this page.":".";
-  const list=$("conversations"),previous=[...list.children];
-  let retained=false;
-  // A sibling's read must not interrupt a held current row or its native
-  // text selection. Keep only exact same-index rows of a passive projection.
-  // A retiring focused row keeps the existing replacement/reader handoff.
-  const at=previous.indexOf(focused),sameFocus=at<0||historyRowMarks.get(focused)===historyRowMarks.get(rows[at]);
-  if(prior&&keep&&sameFocus)for(const [i,row] of rows.entries()){
-    const old=previous[i];
-    if(!old||historyRowMarks.get(old)!==historyRowMarks.get(row))continue;
-    const stamp=old.lastElementChild,age=row.lastElementChild.textContent;
-    if(stamp.textContent!==age)stamp.textContent=age;
-    rows[i]=old;retained=true;
-  }
   if(retained){
     for(const [i,row] of rows.entries()){
       const old=previous[i];
@@ -4324,13 +4359,14 @@ function navigate(verified){
   // navigation. Keep keyboard users oriented at the new heading. Persistent
   // navigation controls retain their own focus.
   if(document.activeElement===document.body||document.activeElement===prior){
-    if(enteringWork&&trigger===$("workspace-work")||returningFromWork){
-      const launcher=$(returningFromWork?"workspace-work":"work-back");
+    // Following a fragment can scroll the new section above its own
+    // navigation. Reveal the control only if it still owns focus.
+    const launcher=returningFromWork?$("workspace-work"):
+      enteringWork&&trigger===$("workspace-work")?$("work-back"):trigger;
+    if(launcher?.getClientRects().length){
       launcher.focus({preventScroll:true});
-      // A fully visible button can still have its focus outline offscreen.
       if(document.activeElement===launcher)launcher.scrollIntoView({block:"nearest",behavior:"instant"});
     }
-    else if(trigger?.getClientRects().length)trigger.focus({preventScroll:true});
     else if(traversingWork&&document.activeElement===document.body&&state){
       const launcher=$(enteringWork?"work-back":"workspace-work");
       if(launcher.getClientRects().length){
@@ -4584,11 +4620,13 @@ document.addEventListener("visibilitychange",()=>{
   edits.visibility();
   meetRead=null;chat.showDelivery();
   inbox.visibility();
+  // Recheck known deadlines on return while the workspace read is pending.
+  learning.lock({checking:true});
   if(document.hidden){
     board.cancel();
     if(taskDialog.open)teamReader.suspend();
     refreshNumber++;shownSequence=chatSequence;
-    stream.stop();pool.reset();hosting.suspend();learning.lock();peers.clear();tools.hide(true);clearTimeout(tick);clearTimeout(activityTimer);clearTimeout(calendarTimer);
+    stream.stop();pool.reset();hosting.suspend();peers.clear();tools.hide(true);clearTimeout(tick);clearTimeout(activityTimer);clearTimeout(calendarTimer);
   }
   else{
     expireReportedActivity();

@@ -238,23 +238,16 @@ class Discussion(TestCase):
             self.assertIs(row.get("editable"),False)
         self.assertNotIn("editable",self.read(root=root)["items"][0])
 
-    def test_owner_edit_historical_source_marker_is_not_inferred_from_text(self):
-        from studio import org_knowledge, org_voice_followup
+    def test_owner_edit_uses_message_origin_not_the_title(self):
         with store.database(self.path,write=True) as db:
-            note = org_knowledge.remember(db,sector="engineering",member_id="protocol",kind="note",
-                title="Earlier call",body="An archived question.",source="Call",now=self.now)
-            old,plain = [store.event(db,self.now,"owner","message",org_voice_followup.SUBJECT,
-                                     "Same question.",peer="protocol") for _ in range(2)]
-            db.execute("""CREATE TABLE org_voice_followups(note BIGINT PRIMARY KEY REFERENCES org_notes(id),
-                       message BIGINT NOT NULL REFERENCES org_events(id), "grant" TEXT NOT NULL,
-                       answer BIGINT REFERENCES org_events(id))""")
-            db.execute("INSERT INTO org_voice_followups VALUES(%s,%s,'past',NULL)",(note,old))
+            plain=store.event(db,self.now,"owner","message","Voice follow-up","Same question.",peer="protocol")
         for op,member in (("messages","protocol"),("conversation","dm:protocol")):
             response = self.client.get("/api/studio",params=dict(op=op,member=member),headers=self.headers)
             self.assertEqual(response.status_code,200,response.text)
             rows = {row["id"]:row for row in response.json()["items"]}
-            self.assertIs(rows[old].get("editable"),False)
             self.assertNotIn("editable",rows[plain])
+            self.assertNotIn("subject",rows[plain])
+            self.assertEqual(rows[plain]["body"],"Same question.")
         with store.database(self.path) as db:
             raw = org_chat.history(db,self.now,"dm:protocol",owner=True)
             self.assertTrue(all("editable" not in row for row in raw["items"]))

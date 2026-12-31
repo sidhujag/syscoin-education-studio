@@ -1,4 +1,4 @@
-import {node,citation,showProgress,watchReaderScroll,watchFocusedReader,renderedEndGap,elementPlacement,fullyInReader,visibleName} from "./ui.js";
+import {node,citation,citationURL,showProgress,watchReaderScroll,watchFocusedReader,renderedEndGap,elementPlacement,fullyInReader,visibleName} from "./ui.js";
 import {mediaViewer,validMedia} from "./media.js";
 
 const categories={media:"Media",files:"Files",links:"Links"};
@@ -429,10 +429,10 @@ export function threadFiles({root,api,name,jump}){
           card([w.id,w.version,w.title],row=>workFile(row,item,request));
       }else{
         for(const raw of item.links){
-          const a=citation(raw);
-          if(!a)continue;
-          card(a.href,row=>{
-            const url=new URL(a.href);
+          const url=citationURL(raw);
+          if(!url)continue;
+          card(url.href,row=>{
+            const a=citation(raw);
             a.className="shelf-link";
             row.shelfTime.link=raw;
             a.replaceChildren(node("strong","",url.host+" ↗"),node("small","",raw));

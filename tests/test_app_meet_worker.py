@@ -318,13 +318,13 @@ class Visits(Workspace):
         history=agent_arrival.call(t.agent,"history",agent_history.selector(),t.exchange)["result"]
         self.assertNotIn(text,str(history))
         view=self.call("my_visit")["meet"]
-        self.assertEqual(view["speech"],[])
+        self.assertNotIn("speech",view)
         self.assertEqual(set(view["actions"]),{"leave","rejoin"})
         for private in (text, self.invite.ticket, self.invite.address, "bot_synthetic", "synthetic_live"):
             self.assertNotIn(private, str([view, self.client.results(self.app)]))
         self.assertEqual(self.client.changes(), [])
         t.share(False)
-        self.assertEqual(self.call("my_visit")["meet"]["speech"], [])
+        self.assertNotIn("speech",self.call("my_visit")["meet"])
         self.assertTrue(self.call("attend",reference=view["reference"],intent="leave")["accepted"])
         self.assertEqual(self.call("my_visit")["meet"]["state"],"leaving")
 
@@ -376,7 +376,7 @@ class Visits(Workspace):
         t.now += 2
         receipt=cloud_voice.process(t.service,self.invite.ticket,dict(lines=[voice.line("Earlier visit.")]),meeting=True)
         self.assertEqual(receipt["saved"],0)
-        self.assertEqual(self.call("my_visit")["meet"]["speech"],[])
+        self.assertNotIn("speech",self.call("my_visit")["meet"])
         key, tool, args = uuid4().hex, self.listed()["attend"], dict(reference=ref,intent="leave")
         with patch.object(org_app_results, "_receipt", side_effect=RuntimeError("rollback")):
             with self.assertRaisesRegex(RuntimeError, "rollback"):
@@ -406,7 +406,7 @@ class Visits(Workspace):
         admit(t.service, later)
         fresh = self.call("my_visit")["meet"]
         self.assertNotEqual(fresh["reference"], ref)
-        self.assertEqual(fresh["speech"], [])
+        self.assertNotIn("speech",fresh)
         self.assertEqual(self.client.call(self.app, tool, args, request_id=key), receipt)
         with self.assertRaises(store.Conflict):
             self.call("attend",reference=ref,intent="leave")

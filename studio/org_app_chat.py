@@ -206,7 +206,7 @@ class _View:
         if not audience.root or not org_peer_access.installed(db, "org_chat_routes"):
             return set()
         routes = db.execute("""SELECT event FROM org_chat_routes
-            WHERE member=%s AND room=%s AND answer IS NULL AND question IS NULL AND voice IS NULL
+            WHERE member=%s AND room=%s AND answer IS NULL AND question IS NULL
             AND (%s::bigint IS NULL OR event=%s)""",
             (actor, audience.room, target, target))
         keys = audience.roots.resolve(key for key, in routes)
@@ -306,7 +306,7 @@ class _View:
             event = org_arrival_mail.handle(db, now, applicant, "deliver", message)["event"]
             # Delivery can also attach an earlier handoff through a quote.
             if not audience.dm and db.execute("""SELECT 1 FROM org_chat_routes WHERE answer=%s
-                    AND report IS NULL AND (question IS NOT NULL OR voice IS NOT NULL)""", (event,)).fetchone():
+                    AND report IS NULL AND question IS NOT NULL""", (event,)).fetchone():
                 raise store.Conflict(_ONWARD)
         elif audience.dm:
             # The owner is sharing for reference, not asking for a worker turn.

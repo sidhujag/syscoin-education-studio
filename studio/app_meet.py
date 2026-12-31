@@ -187,7 +187,7 @@ def _mine(ctx, args):
     return _calendar(ctx.actor, who["name"], calendar)
 
 
-def _visit(ctx, *, speech=False):
+def _visit(ctx):
     from . import cloud_calendar, org_meet_chat
     grant = _grant(ctx, meeting=True)
     if not grant:
@@ -205,29 +205,14 @@ def _visit(ctx, *, speech=False):
             (call["id"], digest([call["ticket"], address]))).fetchone():
         return None
     visit = dict(reference=ref, state="connected", ends=min(row["expires"], call["expires"]), actions=["leave"])
-    if speech:
-        visit["speech"] = _speech(ctx, call["id"])
     return visit
-
-
-def _speech(ctx, call):
-    # Use the same private history checks, including current-only work, busy
-    # turns, corrections and sharing. Never forward words or another call.
-    from . import agent_history, org_arrival_mail
-    try:
-        page = org_arrival_mail.handle(ctx.db, ctx.now, ctx.row, "history", agent_history.selector(limit=3))
-    except store.Conflict:
-        return []
-    return [dict(ref=r["ref"], at=r["at"]) for r in page.get("speech", ())
-            if r["via"] == "Meet" and ctx.db.execute(
-                "SELECT 1 FROM org_spoken WHERE call=%s AND note=%s", (call, int(r["ref"][5:]))).fetchone()]
 
 
 def _active(ctx, args):
     visit = org_voice_access.meet_view(ctx.db,ctx.actor,ctx.now,ctx.deployment,own=True)
     if not visit:
         return Reply("No current Meet invitation.", {"meet": None})
-    current = _visit(ctx,speech=True)
+    current = _visit(ctx)
     if current:
         choices=visit["actions"]
         visit.update(current)

@@ -1,6 +1,6 @@
 """Operator-invoked mail from a placed agent's own store. No hosted inference."""
 from . import agent_arrival, agent_inference, agent_local, agent_memory, agent_store, client_expenses
-from .agent_messages import _remember, advance_mail, captured, deliver, mail_position, observe_inbox, poll, post
+from .agent_messages import _remember, advance_mail, captured, deliver, mail_position, observe_inbox, poll, post, reply_source
 from .client_dialogue import automatic_reply
 
 
@@ -622,7 +622,8 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
         return _saved(db, goal) == (saved or suggestion)
 
     result = agent_local.run(agent, goal=goal, route=choice["route"], effort=choice["effort"],
-                             steps=1, selection=selected, answer_note=note, peer_reply=peer_reply)
+                             steps=1, selection=selected, answer_note=note, peer_reply=peer_reply,
+                             local_effect_source=reply_source(msg))
     receipt = dict(state=result["state"], event=event, goal=goal)
     if result["state"] != "completed":
         if receipt["state"] in ("routing", "route_check", "ready"):

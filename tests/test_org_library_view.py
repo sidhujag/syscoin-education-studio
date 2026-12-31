@@ -195,17 +195,14 @@ class Owner(TestCase):
         self.assertEqual(counts,[43]*4)
         self.assertEqual(calls,5)
 
-    def test_private_sources_and_split_caption_fragments_do_not_become_public_notes(self):
+    def test_private_sources_do_not_become_public_notes(self):
         with self.p.db() as db:
             note = self.f.note(db, "Work update", shared=False)
-            fragment = self.f.note(db, "Spoken fragment")
             visible = self.f.note(db, "Shared directly")
-            db.execute("""CREATE TABLE IF NOT EXISTS org_meet_parts(
-                       note INTEGER PRIMARY KEY,head INTEGER,position INTEGER,spacer TEXT)""")
-            db.execute("INSERT INTO org_meet_parts VALUES(%s,%s,0,'')", (fragment,fragment))
+            self.assertFalse(db.table_exists("org_meet_parts"))
         card, = self.page(kind="note")["items"]
         self.assertEqual(card["key"], f"knowledge:{visible}")
-        for hidden in (note, fragment, 2**63):
+        for hidden in (note, 2**63):
             self.assertRaises(store.Conflict, self.detail, f"knowledge:{hidden}")
             self.assertFalse(self.page(search=f"knowledge:{hidden}")["items"])
 

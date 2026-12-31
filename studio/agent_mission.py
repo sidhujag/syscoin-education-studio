@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 import json
 from uuid import uuid4
 
-from .agent_store import digest, encode, identifier, text
+from .agent_store import digest, encode, has_table, identifier, text
 
 
 @dataclass(frozen=True)
@@ -53,6 +53,14 @@ def _paused(db):
         raise ValueError("Resume the coordinator before scheduling work.")
 
 
+def _install(db):
+    if has_table(db, "agent_missions"):
+        return
+    db.execute("CREATE TABLE agent_missions(id TEXT PRIMARY KEY, data TEXT NOT NULL)")
+    db.execute("""CREATE INDEX agent_missions_objective
+        ON agent_missions(json_extract(data,'$.objective'))""")
+
+
 class Mission:
     """Owned by the coordinator. A durable operation key precedes each handoff."""
 
@@ -88,9 +96,7 @@ class Mission:
             missing -= ready
             seen |= ready
         with self.coordinator.store(write=True) as db:
-            db.execute("CREATE TABLE IF NOT EXISTS agent_missions(id TEXT PRIMARY KEY, data TEXT NOT NULL)")
-            db.execute("""CREATE INDEX IF NOT EXISTS agent_missions_objective
-                ON agent_missions(json_extract(data,'$.objective'))""")
+            _install(db)
             if not db.execute("SELECT 1 FROM agent_missions WHERE id=?", (self.key,)).fetchone():
                 _paused(db)
                 db.execute("INSERT INTO agent_missions VALUES(?,?)",

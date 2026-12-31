@@ -13,7 +13,7 @@ from .agent_store import digest, encode, identifier, text
 
 
 def _setup(db):
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_studies'").fetchone():
+    if agent_store.has_table(db, "peer_studies"):
         return
     db.execute("""CREATE TABLE peer_studies(
         operation TEXT PRIMARY KEY, approval TEXT NOT NULL, assignment TEXT NOT NULL,

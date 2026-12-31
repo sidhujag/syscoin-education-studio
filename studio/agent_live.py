@@ -16,7 +16,7 @@ import time
 from . import agent_arrival as wire, agent_hiring as hiring, agent_inference as ai
 from . import agent_memory, agent_model_pool as pools, client_live, client_stream, agent_anam_account
 from .agent import Agent
-from .agent_store import digest, encode, preference_profile
+from .agent_store import digest, encode, has_table, preference_profile
 
 
 _DENIED = "Check the agent's current voice approval, account and original receipt."
@@ -40,7 +40,7 @@ def _require(ok):
 
 
 def _install(db):
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_live_calls'").fetchone():
+    if has_table(db, "agent_live_calls"):
         return
     db.execute("""CREATE TABLE agent_live_calls(
         ticket TEXT PRIMARY KEY, request TEXT UNIQUE, binding TEXT, seat TEXT, approval TEXT, channel TEXT,

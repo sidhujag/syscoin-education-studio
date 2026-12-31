@@ -40,7 +40,7 @@ _OBSERVATION_ORDER = ("json_extract(payload,'$.at')",
 
 
 def _install(db):
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='personal_mailbox'").fetchone():
+    if store.has_table(db, "personal_mailbox"):
         return
     db.execute("""CREATE TABLE personal_mailbox(
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), policy TEXT NOT NULL)""")

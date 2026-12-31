@@ -49,12 +49,25 @@ class RankChecks:
             task.withdraw(job["operation"], "Synthetic finding corrected.")
         return receipt
 
+    def test_only_the_first_mission_installs_the_objective_index(self):
+        self.agent.pause()
+        with self.assertRaisesRegex(ValueError, "Resume the coordinator"):
+            self.mission("first", NEEDS)
+        with self.agent.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_missions'").fetchone())
+        self.agent.resume()
+        self.mission("first", NEEDS)
+        with self.agent.store(write=True) as db:
+            db.execute("DROP INDEX agent_missions_objective")
+        self.mission("first", NEEDS)
+        self.mission("second", NEEDS)
+        with self.agent.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_missions_objective'").fetchone())
+
     def test_objective_lookup_skips_unrelated_missions_after_reopen(self):
         task = self.mission("current", NEEDS)
         with self.agent.store(write=True) as db:
-            first_index = db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_missions_objective'").fetchone()
             template = task._load(db)
-            db.execute("DROP INDEX IF EXISTS agent_missions_objective")
 
             def cohort(key, objective):
                 jobs = []
@@ -77,8 +90,10 @@ class RankChecks:
 
         choices = [offer(need, method) for need in NEEDS for method in ("method-A", "method-a")]
 
-        def measure(agent):
-            with agent.store() as db:
+        def measure(agent, *, scan=False):
+            with agent.store(write=scan) as db:
+                if scan:
+                    db.execute("DROP INDEX agent_missions_objective")
                 steps = 0
                 def tick():
                     nonlocal steps
@@ -89,14 +104,15 @@ class RankChecks:
                     scores = missions.Mission._scores(db, OBJECTIVE)
                 finally:
                     db.set_progress_handler(None, 0)
+                if scan:
+                    db.rollback()  # Keep the original index for the ordinary reopen.
             return scores, [missions.Mission._rank(scores, choice) for choice in choices], steps
 
-        before = measure(self.agent)
+        before = measure(self.agent, scan=True)
         expected = Counter((job["member"], job["need"], job["method"])
                            for plan in matching for job in plan["jobs"])
         self.assertEqual(before[0], expected)
-        # The ordinary reopen ensures the same table and its index. No
-        # reservation, goal execution, or change to the retained missions.
+        # Reopening preserves the board, ranking and original indexed lookup.
         reopened = Agent(self.agent.path)
         current = missions.Mission(reopened, "current")
         self.assertEqual(current.start(OBJECTIVE, goals=NEEDS, participants={"worker": NEEDS},
@@ -105,7 +121,6 @@ class RankChecks:
         self.assertEqual(after[:2], before[:2])
         self.assertGreater(before[2], 1000)
         self.assertLessEqual(after[2], 100)
-        self.assertTrue(first_index)
 
         # A subsequent ordinary update to a mission is reflected immediately,
         # including after another reopen, without scanning unrelated history.

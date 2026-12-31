@@ -467,6 +467,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
   });
   return {
     active:()=>!!active,
+    connected:id=>active?.member.id===id&&active.ready,
     prepareTransfer(){
       // A delayed permission result cannot start a private call over Meet.
       if(active&&!active.started)close("Private call cancelled.");

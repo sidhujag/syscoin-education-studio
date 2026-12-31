@@ -835,7 +835,7 @@ function portalStream(){
       }catch{if(current===socket)stop(true);}
     };
   }
-  return {start,stop,request,live,posted,idle:()=>live()&&!pending.size};
+  return {start,stop,request,live,posted,recheck:scheduleWork,idle:()=>live()&&!pending.size};
 }
 const stream=portalStream();
 function clean(){
@@ -4325,11 +4325,18 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     sharedScroll?.close();contactReader?.close();findReader?.close();
     pending=false;
     if(seq===refreshNumber&&!retired){
+      const redial=v===version&&closedDuringSnapshot?.has(member)&&voice.connected(member);
       closedDuringSnapshot=null;
       retainAction?.();
       if(member)chat.showDelivery();
       const slower=stream.live()&&view!=="settings";
       if(!overview)tick=setTimeout(refresh,slower?(member?7000:12000):member?3500:5000);
+      // A read spanning hangup and redial cannot identify the observed call.
+      // Keep the rest of the roster and confirm with one post-redial read.
+      if(redial){
+        if(stream.live())stream.recheck();
+        else refresh(session,true);
+      }
     }
   }
 }

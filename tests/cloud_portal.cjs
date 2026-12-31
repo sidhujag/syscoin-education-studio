@@ -71093,3 +71093,34 @@ test("Knowledge return after rotation from "+from+" via "+key,async t=>{
    return e===document.activeElement&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
  assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Activity pending founder roster is not an unassigned task "+width,async t=>{
+ const {p,handlers,open,posts,reads}=await portal(t,{role:"viewer",width});
+ const snapshot=handlers.snapshot(),members=snapshot.members,actor=members.find(m=>m.id==="eng"),
+   other=members.find(m=>m.id==="dev-1");
+ // A viewer's pending-founder snapshot withholds the entire roster, but
+ // keeps the current active authors' ordinary Activity. Claiming the
+ // founder releases the full current roster.
+ const activity=[{id:122,member_id:"dev-1",kind:"progress",at:now-45},{id:121,member_id:"eng",kind:"work",at:now-50}];
+ for(const m of members){m.working=false;m.last_at=activity.find(e=>e.member_id===m.id)?.at??null;}
+ const projects=[{id:201,lead_id:null,title:"Project #201",status:"in_review",updated_at:now-45}];
+ let pending=true;
+ handlers.snapshot=()=>({now,version:snapshot.version,members:pending?[]:members,activity,projects,cases:[]});
+ await pauseBeforeOpen(p,2);await open("/#activity");
+ const event=p.locator('#timeline [data-shared-row="event:121"]'),
+   current=p.locator('#timeline [data-shared-row="event:122"]'),project=p.locator('#jobs [data-shared-row="project:201"]');
+ await event.waitFor();await project.waitFor();
+ const label=e=>e.locator(".copy small").textContent();
+ const observed=await event.evaluate(e=>({caption:e.querySelector(".copy small").textContent,button:e.matches("button"),
+   member:e.getAttribute("data-member"),kind:e.querySelector(".copy strong").textContent}));
+ assert.deepEqual(observed,{caption:"Member not listed",button:false,member:null,kind:"Added work"});
+ assert.equal(await label(current),"Member not listed");assert.ok(await current.evaluate(e=>!e.matches("button")));
+ assert.equal(await label(project),"Unassigned");assert.ok(await project.evaluate(e=>!e.matches("button")));
+ const before=await project.elementHandle();
+ pending=false;await passiveReadingPulse(p);
+ assert.equal(await label(event),actor.name);assert.ok(await event.evaluate(e=>e.matches("button")&&e.dataset.member==="eng"));
+ assert.equal(await label(current),other.name);assert.ok(await current.evaluate(e=>e.matches("button")&&e.dataset.member==="dev-1"));
+ assert.equal(await label(project),"Unassigned");assert.ok(await before.evaluate(e=>e.isConnected));
+ assert.deepEqual(posts,[]);assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);
+ console.log("ACTIVITY_PENDING_FOUNDER",JSON.stringify({width,observed,actor:await label(event),other:await label(current),project:await label(project)}));
+});

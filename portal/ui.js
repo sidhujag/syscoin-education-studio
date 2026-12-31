@@ -1357,6 +1357,17 @@ function memberOptions(people,term){
 // Shared current Studio member selector. Callers supply only the locally
 // authorized roster; picking changes the exact input, never grants access.
 const memberFields=new WeakMap();
+function reportMemberError(event){
+  // The browser reports the first uncanceled invalid control. When that
+  // would be a member, show its error inline so the popup cannot cover
+  // the matches, and keep later controls from stealing the same attempt.
+  const input=event.target;
+  const first=input.form?.querySelector("input:invalid,select:invalid,textarea:invalid")||input;
+  if(!memberFields.has(first))return;
+  event.preventDefault();
+  if(input!==first)return;
+  input.setAttribute("aria-invalid","true");refreshMemberLookup(input);input.focus();
+}
 export function memberLookup(input,members){
   const selected=node("div","ap-member-selected");selected.id="app-member-"+crypto.randomUUID();selected.hidden=true;
   selected.setAttribute("role","status");input.setAttribute("aria-describedby",selected.id);
@@ -1373,13 +1384,17 @@ export function memberLookup(input,members){
     // clipped. Keep the same current roster disambiguation in the wrapping
     // selected status after the option list closes.
     selectedProjection=person?projectMemberLabels(roster.values(),selectedProjection):null;
-    const label=person?line("Selected",memberDisplayName(person.name),
-      selectedProjection.labels.get(person.id)||memberRole(person)):"";
+    input.setCustomValidity(value&&!person?"Choose a current member from the matches.":"");
+    if(input.validity.valid)input.removeAttribute("aria-invalid");
+    const error=input.hasAttribute("aria-invalid")?input.validationMessage:"";
+    selected.classList.toggle("invalid",!!error);
+    const label=error||(person?line("Selected",memberDisplayName(person.name),
+      selectedProjection.labels.get(person.id)||memberRole(person)):"");
     if(selected.textContent!==label)selected.textContent=label;
     selected.hidden=!label;
-    input.setCustomValidity(value&&!person?"Choose a current member from the matches.":"");
     return input.validity.valid;
   };
+  (input.form||input.closest("fieldset")||input).addEventListener("invalid",reportMemberError,true);
   function close(){
     list.hidden=true;input.setAttribute("aria-expanded","false");
     input.removeAttribute("aria-activedescendant");index=-1;
@@ -1418,7 +1433,9 @@ export function memberLookup(input,members){
       option.append(setMemberName(node("strong"),person.name),node("span","",line(memberRole(person),person.id)));
       option.dataset.member=person.id;
       option.id=list.id+"-"+i;option.setAttribute("role","option");option.setAttribute("aria-selected","false");
-      option.onpointerdown=e=>e.preventDefault();option.onclick=()=>select(person);
+      // Keep focus in the field on mouse down. Canceling the touch pointer
+      // itself can suppress the click that confirms the choice in WebKit.
+      option.onmousedown=e=>e.preventDefault();option.onclick=()=>select(person);
       return option;
     });
     list.replaceChildren(...(options.length?options:[node("p","ap-hint",!roster?"Loading members…":"No matching members.")]));
@@ -1430,7 +1447,10 @@ export function memberLookup(input,members){
   list.addEventListener("wheel",fitPopup,{passive:true});
   list.addEventListener("touchstart",fitPopup,{passive:true});
   input.addEventListener("focus",()=>{validate();show();});input.addEventListener("blur",close);
-  input.addEventListener("input",()=>{validate();if(document.activeElement===input)show();});
+  input.addEventListener("input",()=>{
+    input.removeAttribute("aria-invalid");validate();
+    if(document.activeElement===input)show();
+  });
   function revealField(){
     // Keyboard traversal can scroll the focused field away while bringing an
     // option into view. Only an explicit keyboard close owns its return.

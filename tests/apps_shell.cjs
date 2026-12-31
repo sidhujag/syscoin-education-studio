@@ -20,11 +20,11 @@ const shot=async(p,name)=>{
   if(process.env.STUDIO_TEST_SHOTS)
     await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,name+".png")});
 };
-async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=true,paged=false,styleGate,summary,builtinsOnly=false,team=false,channelTitles=["Infrastructure"]}={}){
+async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=true,paged=false,styleGate,summary,builtinsOnly=false,team=false,channelTitles=["Infrastructure"],useClock=true}={}){
   const p=await browser.newPage({viewport:{width,height},hasTouch:width<600,offline:true,serviceWorkers:"block"});
   p.setDefaultTimeout(3500);
   const errors=[],assets=[],requests=[],writes=[],now=Math.floor(Date.now()/1000);
-  await p.clock.install({time:new Date(now*1000)});
+  if(useClock)await p.clock.install({time:new Date(now*1000)});
   p.on("pageerror",e=>errors.push(e.message));
   p.on("console",m=>{if(m.text().includes("Content Security Policy"))errors.push(m.text());});
   t.after(async()=>{await p.close();assert.deepEqual(errors,[]);});
@@ -6862,7 +6862,8 @@ for(const width of [320,1180])test("Apps catalog-only · exact native Unicode se
 
 for(const [width,height] of [[320,240],[320,260],[568,180],[568,240]])for(const dir of ["ltr","rtl"])test("Pass56 App form · font-only focused footer "+[width,height,dir].join(" "),async t=>{
  const {wheelReader}=require("./support/draft_reader.cjs");
- const {p,requests,writes}=await mount(t,{role:"owner",width,height});
+ // This is a native font/layout event, not a time-travel scenario.
+ const {p,requests,writes}=await mount(t,{role:"owner",width,height,useClock:false});
  const panel=p.locator(".apps-host"),pane=panel.locator(".ap-scroll"),bar=panel.locator(".ap-bar");
  await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
  const run=button(panel,"Run privately"),build=panel.locator(".ap-form input").first();await run.waitFor();await build.fill("908");
@@ -6884,8 +6885,7 @@ for(const [width,height] of [[320,240],[320,260],[568,180],[568,240]])for(const 
  const before=await sample();
  console.log("FONT_FOOTER_BEFORE",JSON.stringify({width,height,dir,before}));
  assert.ok(before.focus&&before.keyboard&&before.full&&before.hit&&!before.flow&&before.glyphs===before.count&&before.count>0,JSON.stringify(before));
- // Observe actual browser layout before driving the synthetic page clock.
- // A clock tick is not a native ResizeObserver delivery in WebKit.
+ // Observe actual changed browser layout on the real native page clock.
  await p.evaluate(()=>{const frame=document.querySelector(".ap-panel"),bar=frame.querySelector(".ap-bar"),top=frame.querySelector(".ap-top"),main=frame.querySelector(".ap-content");
   const size=()=>[top.offsetHeight,bar.clientHeight,bar.scrollHeight,main.offsetHeight].join("/"),prior=size();
   window.fontFooterNativeResize=false;
@@ -6894,12 +6894,11 @@ for(const [width,height] of [[320,240],[320,260],[568,180],[568,240]])for(const 
   const els=[frame,...frame.querySelectorAll("*")],sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));
  });
  await p.waitForFunction(()=>window.fontFooterNativeResize===true,null,{timeout:1000});
- await p.clock.runFor(240);
  const initial=await sample();
  console.log("FONT_FOOTER_INITIAL",JSON.stringify({width,height,dir,initial}));
  assert.ok(initial.focus&&initial.keyboard&&await exact.evaluate(e=>e===document.activeElement));
- // The page clock can advance several frames before native ResizeObserver
- // runs. Wait only for the expected move of this exact keyboard action.
+ // The native observer confirms the reflow. Wait only for the expected
+ // move of this exact keyboard action, within the original deadline.
  if(initial.desiredBody&&!initial.flow&&initial.glyphs<initial.count)
   await p.waitForFunction(e=>e.isConnected&&e===document.activeElement&&
    e.closest(".ap-bar")?.parentElement.matches(".ap-scroll"),exact,{timeout:1000});

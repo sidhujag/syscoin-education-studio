@@ -381,12 +381,19 @@ class Extended(TestCase):
         flow.result = self.s.answer = "Two release dates are documented."
         self.s.lose = lose
         note = "Use the private Cedar template for this editor."
-        self.agent.memory(enabled=True,profile="Answer precisely.",core=[self.agent.remember(note)])
+        note_id = self.agent.remember(note)
+        self.agent.memory(enabled=True,profile="Answer precisely.",core=[note_id])
         flow.ask("Lena asks about the dates. Please compare the published releases.")
         self.assertEqual(flow.wake(),"ready")
         self.assertEqual(flow.wake(),"waiting")
         self.assertIn(note,str(flow.calls[0]))
-        self.assertNotIn(note,str(flow.calls[1]))
+        # Both decisions run inside the same approved private model. The
+        # separate managed service receives only the chosen public brief.
+        reminder, = [row for row in flow.calls[1]["your_memory"]["reminders"]
+                     if row.get("source_id") == note_id]
+        self.assertEqual((reminder["source_kind"],reminder["audience"],reminder["thought"]),
+                         ("note","agent_private",note))
+        self.assertNotIn(note,str(flow.f.sent))
         self.assertNotIn(note,str(self.sent))
         self.assertNotIn("Lena",str(self.sent))
         return flow
@@ -415,6 +422,7 @@ class Extended(TestCase):
         self.assertEqual(flow.wake(),"completed")
         self.assertEqual(flow.wake(),"idle")
         self.assertEqual(flow.answers(),[self.s.answer])
+        self.assertNotIn("Use the private Cedar template for this editor.",str(flow.f.sent))
         self.assertEqual(self.s.window(),(1,30000,0))
         self.assertEqual(len(self.sent),1)
         for name in ("sess_1","childA","root_agent","Unpublished","studio_request"):

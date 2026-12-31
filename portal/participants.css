@@ -285,6 +285,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 #participant-home .ph-chat:has(>.ph-notice>button){overflow:auto}
 #participant-home .ph-chat>.ph-notice:has(>button){flex:none;max-height:none}
 #participant-home .ph-inline{padding:4px 6px;color:var(--mint);text-decoration:underline;text-underline-offset:3px}
+#participant-home>.ph-notice>button[aria-disabled=true]{color:var(--muted);cursor:default}
 /* Let a long audience scroll separately from the decision. */
 #participant-home .ph-compose .ph-notice{
   max-height:max(112px,26dvh);margin:0 0 4px;padding:4px 10px;line-height:1.3;

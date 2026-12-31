@@ -8630,3 +8630,160 @@ for(const [width,dir] of [[320,"rtl"],[1180,"ltr"]])test("Participant People · 
  assert.ok(await people.evaluate(el=>el===document.activeElement));assert.equal(await draft.inputValue(),"Keep this fictional channel draft");
  await noParticipantWrites(p);
 });
+
+// A current passive directory recovery must not advertise an active retry
+// or an old failure while the exact requested page is already being read.
+for(const width of [320,1180])for(const mode of ["success","refusal","newer"])
+test("Participant workspace · held automatic directory recovery "+width+" "+mode,async t=>{
+ const p=await mount(t,width,"UTC",{height:620,passiveDirectory:true});
+ await p.clock.install();await menu(p,width);
+ const search=p.getByRole("searchbox"),notice=p.locator("#participant-home > .ph-notice"),retry=button(p,"Try again");
+ await search.focus();
+ await p.evaluate(async()=>{fixture.calls.length=0;fixture.directoryError=503;await home.refresh();});
+ await retry.waitFor();await retry.focus();
+ const original=await retry.elementHandle();
+ assert.ok(await original.evaluate(e=>e===document.activeElement));
+ await p.evaluate(mode=>{
+   if(mode==="refusal")fixture.directoryError=503;else delete fixture.directoryError;
+   fixture.holdDirectory=true;delete fixture.releaseDirectory;fixture.pending=home.refresh();
+ },mode);
+ await p.waitForFunction(()=>typeof fixture.releaseDirectory==="function");
+ try{
+   const pending={text:await notice.innerText(),disabled:await retry.getAttribute("aria-disabled"),
+     focused:await original.evaluate(e=>e===document.activeElement),count:await p.evaluate(()=>fixture.calls.length)};
+   // Activate the still-focused control by native keyboard even in the
+   // baseline, where it can dispatch an unnecessary second read.
+   await p.keyboard.press("Enter");await p.waitForTimeout(40);
+   const after=await p.evaluate(()=>fixture.calls.length);
+   console.log("PARTICIPANT_DIRECTORY_PENDING",JSON.stringify({width,mode,pending,after}));
+   assert.match(pending.text,/Checking your workspace…/);assert.equal(pending.disabled,"true");
+   assert.ok(pending.focused);assert.equal(pending.count,2);assert.equal(after,2);
+   await p.clock.fastForward(2100);await notice.getByText("Still checking your workspace…",{exact:true}).waitFor();
+   if(mode==="newer"){await search.focus();await search.fill("Ana");}
+ }finally{
+   await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pending;});
+ }
+ if(mode==="refusal"){
+   assert.ok(await original.evaluate(e=>e.isConnected&&e===document.activeElement));
+   assert.equal(await retry.getAttribute("aria-disabled"),null);
+   assert.match(await notice.innerText(),/Couldn’t update your workspace/);
+   await p.evaluate(()=>{delete fixture.directoryError;});await p.keyboard.press("Enter");
+   await retry.waitFor({state:"detached"});
+   assert.ok(await search.evaluate(e=>e===document.activeElement));
+   assert.equal(await p.evaluate(()=>fixture.calls.length),3);
+ }else{
+   await retry.waitFor({state:"detached"});
+   assert.ok(await search.evaluate(e=>e===document.activeElement));
+   if(mode==="newer")assert.equal(await search.inputValue(),"Ana");
+   else{
+     await p.evaluate(()=>{fixture.holdDirectory=true;delete fixture.releaseDirectory;fixture.pending=home.refresh();});
+     await p.waitForFunction(()=>typeof fixture.releaseDirectory==="function");
+     assert.equal(await notice.textContent(),"");
+     await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pending;});
+     assert.equal(await notice.textContent(),"");
+     assert.equal(await p.evaluate(()=>fixture.calls.length),3);
+   }
+ }
+ assert.ok(await p.evaluate(()=>fixture.calls.every(c=>c.op==="channel-list"&&c.body==null)));
+});
+
+for(const width of [320,1180])for(const key of [false,true])
+test("Participant workspace · release after disabled Retry "+width+" "+(key?"Space":"pointer"),async t=>{
+ const p=await mount(t,width,"UTC",{height:640,passiveDirectory:true});
+ await menu(p,width);
+ const retry=button(p.locator("#participant-home > .ph-notice"),"Try again");
+ await p.evaluate(async()=>{fixture.calls.length=0;fixture.directoryError=503;await home.refresh();});
+ await retry.focus();
+ const initial=await retry.boundingBox(),original=await retry.elementHandle();
+ await retry.evaluate((el,key)=>{
+   fixture.press=[];
+   for(const event of key?["keydown","keyup"]:["pointerdown","pointerup"])
+     el.addEventListener(event,e=>{if(e.isTrusted)fixture.press.push([e.type,el.getAttribute("aria-disabled")]);});
+ },key);
+ await p.evaluate(()=>{fixture.holdDirectory=true;delete fixture.releaseDirectory;fixture.pending=home.refresh();});
+ await p.waitForFunction(()=>typeof fixture.releaseDirectory==="function");
+ assert.equal(await retry.getAttribute("aria-disabled"),"true");
+ if(key)await p.keyboard.down("Space");
+ else{
+   // Press a point shared by both layouts so the release hits the same button.
+   const pending=await retry.boundingBox();
+   const middle=(pos,size)=>(Math.max(initial[pos],pending[pos])+
+     Math.min(initial[pos]+initial[size],pending[pos]+pending[size]))/2;
+   const at={x:middle("x","width"),y:middle("y","height")};
+   assert.ok(await retry.evaluate((el,{x,y})=>el.contains(document.elementFromPoint(x,y)),at));
+   await p.mouse.move(at.x,at.y);await p.mouse.down();
+ }
+ await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pending;});
+ assert.ok(await original.evaluate(el=>el.isConnected&&!el.hasAttribute("aria-disabled")));
+ if(key)await p.keyboard.up("Space");else await p.mouse.up();
+ assert.deepEqual(await p.evaluate(()=>fixture.press),[[key?"keydown":"pointerdown","true"],[key?"keyup":"pointerup",null]]);
+ assert.equal(await p.evaluate(()=>fixture.calls.length),2);
+ await p.evaluate(()=>{delete fixture.directoryError;});
+ await retry.click();await retry.waitFor({state:"detached"});
+ assert.equal(await p.evaluate(()=>fixture.calls.length),3);
+});
+
+// The pending action keeps its keyboard stop, so never dim that focus ring.
+for(const width of [320,1180])for(const forced of ["none","active"])
+test("Participant pending Retry native focus paint "+width+" "+forced,async t=>{
+ const p=await mount(t,width,"UTC",{height:640,passiveDirectory:true});
+ await p.emulateMedia({forcedColors:forced,colorScheme:"light"});await menu(p,width);
+ const search=p.getByRole("searchbox"),notice=p.locator("#participant-home > .ph-notice"),retry=button(notice,"Try again");
+ await search.focus();
+ await p.evaluate(async()=>{fixture.calls.length=0;fixture.directoryError=503;await home.refresh();});
+ await retry.waitFor();
+ async function focusRetry(){
+   for(let i=0;i<16&&!await retry.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
+   assert.ok(await retry.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ }
+ await focusRetry();
+ const original=await retry.elementHandle();
+ async function measurePaint(){
+   const before=await retry.evaluate(e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height,opacity:Number(s.opacity),outline:s.outlineStyle,outlineWidth:parseFloat(s.outlineWidth),offset:parseFloat(s.outlineOffset),focus:e===document.activeElement,visible:e.matches(":focus-visible"),forced:matchMedia("(forced-colors:active)").matches,scroll:[scrollX,scrollY]};});
+   assert.ok(before.focus&&before.visible&&before.outline!=="none"&&before.outlineWidth>=2&&Number.isFinite(before.offset),JSON.stringify(before));
+   assert.equal(before.forced,forced==="active");
+   const left=Math.max(0,Math.floor(before.x)-8),top=Math.max(0,Math.floor(before.y)-8);
+   const right=Math.min(width,Math.ceil(before.x+before.w)+8),bottom=Math.min(640,Math.ceil(before.y+before.h)+8);
+   const clip={x:left+before.scroll[0],y:top+before.scroll[1],width:right-left,height:bottom-top};
+   assert.ok(clip.width>0&&clip.height>0&&before.w>0&&before.h>0);
+   const shoot=()=>p.screenshot({clip,scale:"css",animations:"disabled",caret:"hide"});
+   const on=await shoot();await p.keyboard.press("Tab");
+   const after=await retry.evaluate(e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height,focus:e===document.activeElement,scroll:[scrollX,scrollY]};});
+   assert.ok(!after.focus);assert.deepEqual([after.x,after.y,after.w,after.h,after.scroll],[before.x,before.y,before.w,before.h,before.scroll]);
+   const off=await shoot();await focusRetry();
+   const paint=await p.evaluate(async({on,off,before,left,top})=>{
+     async function decode(bytes){const im=await createImageBitmap(new Blob([new Uint8Array(bytes)],{type:"image/png"}));const c=document.createElement("canvas");c.width=im.width;c.height=im.height;const x=c.getContext("2d");x.drawImage(im,0,0);im.close();return {w:c.width,h:c.height,data:x.getImageData(0,0,c.width,c.height).data};}
+     const [a,b]=await Promise.all([decode(on),decode(off)]);if(a.w!==b.w||a.h!==b.h)throw Error("Focus changed raster size");
+     const lum=v=>[.2126,.7152,.0722].reduce((z,k,i)=>{const c=v[i]/255;return z+k*(c<=.04045?c/12.92:((c+.055)/1.055)**2.4)},0);
+     const x0=before.x-left,x1=x0+before.w,y0=before.y-top,y1=y0+before.h;
+     const offset=before.offset,edge=offset+before.outlineWidth;let maximum=0,qualifying=0,changed=0;
+     for(let y=0;y<a.h;y++)for(let x=0;x<a.w;x++){
+       const px=x+.5,py=y+.5,horizontal=px>x0+before.w*.2&&px<x1-before.w*.2&&((py>=y0-edge&&py<=y0-offset)||(py>=y1+offset&&py<=y1+edge)),vertical=py>y0+before.h*.2&&py<y1-before.h*.2&&((px>=x0-edge&&px<=x0-offset)||(px>=x1+offset&&px<=x1+edge));
+       if(!horizontal&&!vertical)continue;
+       const i=4*(y*a.w+x),u=a.data.slice(i,i+3),v=b.data.slice(i,i+3),l=lum(u),m=lum(v),contrast=(Math.max(l,m)+.05)/(Math.min(l,m)+.05);
+       if(Math.max(...[0,1,2].map(k=>Math.abs(u[k]-v[k])))>10){changed++;maximum=Math.max(maximum,contrast);if(contrast>=3)qualifying++;}
+     }
+     return {maximum,qualifying,changed};
+   },{on:[...on],off:[...off],before,left,top});
+   return {before,paint};
+ }
+ const enabled=await measurePaint();
+ await p.evaluate(()=>{fixture.holdDirectory=true;delete fixture.releaseDirectory;fixture.pending=home.refresh();});
+ await p.waitForFunction(()=>typeof fixture.releaseDirectory==="function");
+ let pending;
+ try{
+   assert.ok(await original.evaluate(e=>e.isConnected&&e===document.activeElement));
+   assert.equal(await retry.getAttribute("aria-disabled"),"true");
+   pending=await measurePaint();
+   await p.keyboard.press("Enter");
+   assert.equal(await p.evaluate(()=>fixture.calls.length),2);
+ }finally{await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pending;});}
+ console.log("PARTICIPANT_PENDING_RETRY_PAINT",JSON.stringify({width,forced,enabled,pending}));
+ assert.ok(await original.evaluate(e=>e.isConnected&&e===document.activeElement));
+ assert.equal(await retry.getAttribute("aria-disabled"),null);
+ await p.evaluate(()=>{delete fixture.directoryError;});await p.keyboard.press("Enter");await retry.waitFor({state:"detached"});
+ assert.equal(await p.evaluate(()=>fixture.calls.length),3);await noParticipantWrites(p);
+ assert.ok(enabled.paint.qualifying>0&&enabled.paint.maximum>=3,JSON.stringify(enabled));
+ assert.ok(pending.paint.qualifying>0&&pending.paint.maximum>=3,JSON.stringify(pending));
+ assert.equal(pending.before.opacity,1);
+});

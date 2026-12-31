@@ -8259,3 +8259,51 @@ test("Participant thread · exact originating keyboard return "+width+" "+mode,a
  }
  await noParticipantWrites(p);
 });
+
+// The local directory search keeps keyboard focus in the field. Result
+// feedback must be exposed as a live status, including an empty current page,
+// without changing the rendered rows or making any remote read.
+for(const dir of ["ltr","rtl"])for(const paged of [false,true])
+test("Participant local search · live result scope through keyboard rotation "+dir+" "+paged,async t=>{
+ const p=await mount(t,1440,"UTC",{height:760,passiveDirectory:["Ana Cruz","Kai Lee"]});p.setDefaultTimeout(10000);
+ await p.evaluate(async({paged,dir})=>{
+   document.documentElement.dir=dir;
+   fixture.info.tasks=[{key:"reader-1",title:"Current public notes",state:"open",workers:[],links:[]}];
+   if(paged){fixture.info.before="older:1";fixture.pages={first:{tasks:fixture.info.tasks,before:"older:1"},"older:1":{tasks:[{key:"reader-2",title:"Earlier note",state:"open",workers:[],links:[]}],before:null}};}
+   await home.refresh();fixture.calls.length=0;
+ },{paged,dir});
+ const field=p.getByRole("searchbox"),list=p.locator(".ph-list"),live=p.locator(".ph-directory-status");
+ await field.focus();await p.keyboard.insertText("missing-zz");
+ await list.locator(".ph-empty").waitFor();
+ const emptyText=paged?"0 matches on this page.":"0 matches.";
+ const result=await p.evaluate(()=>{
+  const e=document.querySelector(".ph-directory-status"),status=document.querySelector(".ph-search input");
+  return {exists:!!e,role:e?.getAttribute("role"),atomic:e?.getAttribute("aria-atomic"),text:e?.textContent,focused:status===document.activeElement,visual:e?{width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height}:null};
+ });
+ assert.deepEqual(result,{exists:true,role:"status",atomic:"true",text:emptyText,focused:true,visual:{width:1,height:1}});
+ assert.match(await live.ariaSnapshot(),/status: 0 matches/);
+ const element=await live.elementHandle();
+ await p.evaluate(()=>{const e=document.querySelector(".ph-directory-status");window.statusMutations=0;window.statusObserver=new MutationObserver(records=>window.statusMutations+=records.length);statusObserver.observe(e,{childList:true,characterData:true,subtree:true});});
+ // Rapid zoom/rotation preserves the same result announcement and field.
+ await p.setViewportSize({width:320,height:240});await p.setViewportSize({width:568,height:320});await p.setViewportSize({width:1180,height:560});
+ await p.waitForTimeout(150);
+ assert.ok(await element.evaluate(e=>e.isConnected&&document.querySelector(".ph-directory-status")===e));
+ assert.equal(await live.textContent(),emptyText);
+ assert.equal(await p.evaluate(()=>statusMutations),0);
+ await field.press("ControlOrMeta+A");await p.keyboard.insertText("missing-zz extra");await p.waitForTimeout(50);
+ // Same empty result should not retrigger an identical announcement.
+ assert.equal(await p.evaluate(()=>statusMutations),0);assert.equal(await live.textContent(),emptyText);
+ await field.press("ControlOrMeta+A");await p.keyboard.insertText("Current public notes");
+ const row=list.locator('[data-anchor="task:reader-1"]');await row.waitFor();
+ assert.equal(await live.textContent(),paged?"1 match on this page.":"1 match.");
+ assert.match(await live.ariaSnapshot(),/status: 1 match/);
+ assert.ok(await field.evaluate(e=>e===document.activeElement));
+ await nextAction(p);assert.ok(await row.evaluate(e=>e===document.activeElement),"native Tab reaches exact task");
+ await nextAction(p,true);assert.ok(await field.evaluate(e=>e===document.activeElement));
+ await field.press("ControlOrMeta+A");await p.keyboard.press("Backspace");
+ await list.locator('[data-anchor="tasks"]').waitFor();
+ assert.equal(await live.textContent(),"Workspace search cleared.");
+ assert.match(await live.ariaSnapshot(),/status: Workspace search cleared/);
+ assert.ok(await element.evaluate(e=>e.isConnected&&document.querySelector(".ph-directory-status")===e));
+ assert.equal(await p.evaluate(()=>fixture.calls.length),0);
+});

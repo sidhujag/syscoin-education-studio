@@ -14767,6 +14767,133 @@ test("Shared work · missing state cannot confirm a lost goal receipt",async t=>
   assert.equal(posts.length,1);
 });
 
+for(const width of [320,1180])for(const newer of [false,true])
+test("Owner Settings · workspace offline locks cached shared authority "+width+" "+(newer?"newer focus":"owned action"),async t=>{
+ const access={...accessView,enabled:false,revision:3,goal:"Track releases",preview:"shared-3"};
+ const f=await assemblyPage(t,{width,status:{...activeAssembly,independent:true,founder_pending:false,founder_revision:6,placed:2,access,
+   email:{enabled:true,invites:[]}},configuration:{independent:true,founder_pending:false,shared_work:access}});
+ const {p,handlers,posts}=f,goal=p.locator("#shared-goal"),save=p.locator("#shared-save"),
+   refresh=p.locator("#hosting-refresh"),summary=p.locator("#sharing-title"),draft="Keep this local unsaved direction";
+ await goal.fill(draft);assert.ok(await save.isEnabled());
+ assert.ok(await p.locator("#invite-agent").isEnabled());assert.ok(await p.locator("#succession-invite").isEnabled());assert.ok(await p.locator("#invite-address").isEditable());
+ await save.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ assert.ok(await save.evaluate(el=>el===document.activeElement));
+ if(newer)await summary.focus();
+ const snap=handlers.snapshot;handlers.snapshot=()=>({status:503,error:"Workspace interrupted"});
+ await p.clock.fastForward(5100);await p.waitForSelector('#alert[data-offline="true"]');
+ const observe=()=>p.evaluate(()=>({draft:document.getElementById("shared-goal").value,
+   readOnly:document.getElementById("shared-goal").readOnly,saveDisabled:document.getElementById("shared-save").disabled,
+   inviteDisabled:document.getElementById("invite-agent").disabled,successorDisabled:document.getElementById("succession-invite").disabled,
+   addressDisabled:document.getElementById("invite-address").disabled,refreshDisabled:document.getElementById("hosting-refresh").disabled,
+   hint:document.getElementById("shared-hint").textContent,focus:document.activeElement.id}));
+ const offline=await observe();console.log("HOSTING_WORKSPACE_OFFLINE",JSON.stringify({width,newer,offline,posts}));
+ assert.equal(offline.draft,draft);assert.ok(offline.readOnly&&offline.saveDisabled&&offline.inviteDisabled&&offline.successorDisabled&&offline.addressDisabled);
+ assert.equal(offline.refreshDisabled,false);assert.match(offline.hint,/Changes are currently unavailable/);
+ assert.equal(offline.focus,newer?"sharing-title":"shared-goal");
+ await refresh.press("Enter");await p.waitForFunction(()=>!document.getElementById("hosting-refresh").disabled);
+ assert.ok((await observe()).saveDisabled);assert.deepEqual(posts,[]);
+ handlers.snapshot=snap;await p.clock.fastForward(5100);
+ await p.waitForFunction(()=>!document.getElementById("alert").dataset.offline&&document.getElementById("settings").dataset.ready==="true");
+ const recovered=await observe();assert.equal(recovered.draft,draft);assert.ok(!recovered.readOnly&&!recovered.saveDisabled&&!recovered.inviteDisabled&&!recovered.successorDisabled&&!recovered.addressDisabled);
+ assert.deepEqual(posts,[]);
+});
+
+for(const [width,trigger,change] of [
+  [320,"invite-agent","same"],[1180,"succession-invite","same"],
+  [320,"invite-address","batch"],[1180,"invite-message","same"],
+  [320,"email-send","founder"],[1180,"hosting-refresh","same"]
+])test("Owner Settings · invitation focus and draft through offline recovery "+trigger+" "+change,async t=>{
+ const access={...accessView,enabled:false,revision:3,goal:"Track releases",preview:"shared-3"};
+ const f=await assemblyPage(t,{width,status:{...activeAssembly,independent:true,founder_pending:false,founder_revision:6,placed:2,access,
+   email:{enabled:true,invites:[]}},configuration:{independent:true,founder_pending:false,shared_work:access}});
+ const {p,handlers,posts}=f,address=p.locator("#invite-address"),note=p.locator("#invite-message"),send=p.locator("#email-send");
+ const email="draft@example.invalid",message="Keep this invitation draft",next=trigger==="hosting-refresh"?trigger:"assembly-heading";
+ if(trigger==="succession-invite")await p.locator("#succession > summary").press("Enter");
+ await address.fill(email);await note.fill(message);
+ await note.evaluate(el=>el.setSelectionRange(2,8,"backward"));
+ const draft=()=>p.evaluate(()=>{
+   const note=document.getElementById("invite-message");
+   return [document.getElementById("invite-address").value,note.value,note.selectionStart,note.selectionEnd];
+ });
+ const prior=p.locator("#"+trigger);
+ await prior.focus();await prior.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ assert.ok(await prior.evaluate(el=>el===document.activeElement));
+ const snap=handlers.snapshot;handlers.snapshot=()=>({status:503,error:"Workspace interrupted"});
+ await p.clock.fastForward(5100);await p.waitForSelector('#alert[data-offline="true"]');
+ assert.equal(await p.evaluate(()=>document.activeElement.id),next);
+ assert.ok(await address.isDisabled()&&await note.isDisabled()&&await send.isDisabled());
+ assert.deepEqual(await draft(),[email,message,2,8]);assert.deepEqual(posts,[]);
+ const release=Promise.withResolvers(),read=Promise.withResolvers();
+ t.after(()=>release.resolve(f.team));
+ handlers.assembly=body=>{assert.ok(!body);read.resolve();return release.promise;};
+ handlers.snapshot=snap;await p.clock.fastForward(5100);
+ await p.waitForFunction(()=>!document.getElementById("alert").dataset.offline&&document.getElementById("settings").dataset.ready==="true");
+ await read.promise;
+ assert.ok(await address.isDisabled()&&await note.isDisabled()&&await send.isDisabled());
+ const newer=p.locator("#sharing-title");await newer.focus();
+ release.resolve({...f.team,...(change==="batch"?{batch:"new-team"}:change==="founder"?{founder_revision:7}:{})});
+ await p.waitForFunction(()=>!document.getElementById("invite-message").disabled);
+ assert.ok(await newer.evaluate(el=>el===document.activeElement));
+ const after=await draft();
+ if(change==="same")assert.deepEqual(after,[email,message,2,8]);
+ else assert.deepEqual(after.slice(0,2),["",""]);
+ assert.deepEqual(posts,[]);
+});
+
+for(const changed of [false,true])
+test("Owner Settings · delayed host cannot unlock an earlier invitation after reconnect changed="+changed,async t=>{
+ const f=await assemblyPage(t,{width:320,status:{...activeAssembly,independent:true,founder_pending:false,
+   founder_revision:6,placed:2,email:{enabled:true,invites:[]}},configuration:{independent:true,founder_pending:false}});
+ const {p,handlers,posts,team}=f,refresh=p.locator("#hosting-refresh"),draft="Confirm before sending";
+ await pauseAfterSetup(p);
+ await p.fill("#invite-message",draft);
+ const host=handlers["meet-host"],snap=handlers.snapshot,gate=Promise.withResolvers(),checks=[];
+ t.after(()=>gate.resolve(host()));
+ handlers["meet-host"]=()=>gate.promise;
+ handlers.assembly=body=>{assert.equal(body,null);checks.push(team.batch);return structuredClone(team);};
+ const old=p.waitForResponse(r=>r.url().endsWith("op=assembly")&&r.request().method()==="GET");
+ await refresh.press("Enter");await (await old).finished();
+ assert.ok(await refresh.isDisabled());assert.deepEqual(checks,["batch-1"]);
+ handlers.snapshot=()=>({status:503,error:"Workspace interrupted"});
+ await p.clock.fastForward(5100);await p.waitForSelector('#alert[data-offline="true"]');
+ if(changed)team.batch="batch-2";
+ handlers.snapshot=snap;await p.clock.fastForward(5100);
+ await p.waitForFunction(()=>!document.getElementById("alert").dataset.offline&&document.getElementById("settings").dataset.ready==="true");
+ assert.ok(await p.isDisabled("#invite-message")&&await p.isDisabled("#email-send"));
+ handlers["meet-host"]=host;gate.resolve(host());
+ await p.waitForSelector("#hosting-refresh:enabled");
+ assert.deepEqual(checks,["batch-1",team.batch]);
+ assert.equal(await p.inputValue("#invite-message"),changed?"":draft);
+ assert.ok(await p.isEnabled("#invite-message"));assert.deepEqual(posts,[]);
+});
+
+test("Owner Settings · a second same-target outage requires a new invitation read",async t=>{
+ const f=await assemblyPage(t,{width:320,status:{...activeAssembly,independent:true,founder_pending:false,
+   founder_revision:6,placed:2,email:{enabled:true,invites:[]}},configuration:{independent:true,founder_pending:false}});
+ const {p,handlers,posts,team}=f,note=p.locator("#invite-message"),draft="Keep this exact invitation";
+ await pauseAfterSetup(p);await note.fill(draft);
+ const snap=handlers.snapshot,started=[Promise.withResolvers(),Promise.withResolvers()],held=[Promise.withResolvers(),Promise.withResolvers()];
+ t.after(()=>held.forEach(gate=>gate.resolve(team)));
+ let reads=0;
+ handlers.assembly=body=>{assert.equal(body,null);const i=reads++;assert.ok(i<2);started[i].resolve();return held[i].promise;};
+ async function offline(){
+   handlers.snapshot=()=>({status:503,error:"Workspace interrupted"});
+   await p.clock.fastForward(5100);await p.waitForSelector('#alert[data-offline="true"]');
+   assert.ok(await note.isDisabled());assert.equal(await note.inputValue(),draft);
+ }
+ async function recover(){
+   handlers.snapshot=snap;await p.clock.fastForward(5100);
+   await p.waitForFunction(()=>!document.getElementById("alert").dataset.offline&&document.getElementById("settings").dataset.ready==="true");
+ }
+ await offline();await recover();await started[0].promise;
+ await offline();await recover();
+ held[0].resolve(structuredClone(team));await started[1].promise;
+ assert.ok(await note.isDisabled()&&await p.isDisabled("#email-send"));
+ assert.equal(await note.inputValue(),draft);
+ held[1].resolve(structuredClone(team));await p.waitForSelector("#invite-message:enabled");
+ assert.equal(await note.inputValue(),draft);assert.equal(reads,2);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Shared goal draft survives a declined navigation and is discarded only on confirmation at "+width,async t=>{
   const f=await assemblyPage(t,{width,status:{...activeAssembly,access:{...accessView,goal:"Current direction"}}}),{p,posts}=f;
   await p.fill("#shared-goal","Unsent improvement");

@@ -1687,7 +1687,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .thread-face:nth-child(2){background:#444335;color:#f6d2a5}
 .thread-face:nth-child(3){background:#2c394a;color:#d3e1f9}
 .mine .thread-summary{margin-left:auto}
-.thread-origin{border-left:2px solid #54796a;padding:4px 12px}
+.thread-origin{border-inline-start:2px solid #54796a;padding:4px 12px}
 .thread-excerpt{font-size:15px;line-height:1.45}
 /* At a thread scroll boundary, keyboard scrolling can reach the inert page
    and leave the launcher offscreen when the dialog closes. */

@@ -896,6 +896,7 @@ const chatReads=new WeakMap();
 let nextRead=0;
 const questionRead=page=>page?chatReads.get(page)??0:++nextRead;
 async function api(op, body, query="", keepalive=false,signal){
+  const confirmation=session?.fresh_until;
   const read=["messages","conversation","channel-read"].includes(op)&&questionRead();
   const timeout=AbortSignal.timeout(op==="resource"&&body?.action==="prepare_cpu"?135000:18000);
   const sent=!keepalive&&!signal&&stream.request(op,body,query);
@@ -905,7 +906,9 @@ async function api(op, body, query="", keepalive=false,signal){
     body:body?JSON.stringify(body):undefined,cache:"no-store",redirect:"error",
     signal:signal&&AbortSignal.any?AbortSignal.any([signal,timeout]):timeout});
   if(res.status===401){signedOut();throw Error("Session expired.");}
-  if(res.status===428){
+  // A refusal from before a newer accepted, still-current confirmation
+  // belongs to its original request. Do not reset the renewed workspace.
+  if(res.status===428&&!retired&&!(session?.fresh_until>confirmation&&Date.now()<expires())){
     $("reauth").hidden=false;
     pool.reset();hosting.suspend($("reauth").querySelector("a"));learning.lock();
     notice("You’re signed in. Confirm with Google for this change.");

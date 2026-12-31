@@ -56,6 +56,12 @@ def _step(identity, row):
     return Step(key)
 
 
+def decision_origin_notice(db, goal):
+    if not db.execute("SELECT 1 FROM originated WHERE goal=?", (goal,)).fetchone():
+        return "A restored goal can continue locally. Use a new goal for a new decision."
+    return ""
+
+
 def decision_key(identity, goal, step=0):
     # Keep the original key for existing goals and archived receipts.
     values = [identity, "decision", goal]

@@ -585,8 +585,8 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
                 # override of its current evidence or original allowance.
                 return handoff(effort=requested_effort,routing=True,local_preference=True)
             return handoff(route,effort,routing=True)
-        if not db.execute("SELECT 1 FROM originated WHERE goal=?", (goal,)).fetchone():
-            return unavailable("A restored goal can continue locally. Use a new goal for a new decision.")
+        if notice := agent_local.decision_origin_notice(db, goal):
+            return unavailable(notice)
         if restricted:
             return unavailable(f"For minimal context or selected memories use run --goal {goal} without --decide.")
         try:

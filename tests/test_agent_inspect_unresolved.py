@@ -174,6 +174,37 @@ class InspectUnresolved(TestCase):
             self.assertEqual(self.cold().run(goal=review, decide=True)["state"], "held")
             model.assert_not_called()
 
+    def test_restored_decision_only_offers_available_recovery(self):
+        goal = self.a.goal(OBJECTIVE, text=TEXT)
+        with patch.object(agent_models, "complete", side_effect=TimeoutError) as send:
+            request = self.a.run(goal=goal, route=ROUTE, decide=True)["request_id"]
+            for settle_first in (False, True):
+                with self.subTest(settle_first=settle_first), TemporaryDirectory() as folder:
+                    def settle(worker):
+                        with worker.store(write=True) as db:
+                            agent_inference.reconcile(db, worker.actor, request, now=NOW,
+                                                      evidence="missing-answer", spent_micros=0)
+                    if settle_first:
+                        settle(self.a)
+                    root = Path(folder)
+                    self.a.export(root / "archive")
+                    restored = Agent.restore(root / "worker", root / "archive")
+                    with restored.store(write=True) as db:
+                        agent_inference.grant(db, restored.actor, route=ROUTE, payer="own", calls=5, private=True)
+                    restored.resume()
+                    if not settle_first:
+                        settle(restored)
+                    snapshot = restored.inspect()
+                    self.assertFalse(snapshot["unreconciled"])
+                    item, = snapshot["goals"]
+                    self.assertEqual(item["request_id"], request)
+                    self.assertEqual(item["state"], "held")
+                    self.assertNotIn("--decide", item["reason"])
+                    self.assertIn("locally", item["reason"])
+                    refused = restored.run(goal=goal, decide=True)
+                    self.assertEqual(refused["reason"], item["reason"])
+            self.assertEqual(send.call_count, 1)
+
     @decisions.ENGINE
     def test_settled_summary_needs_a_named_run_not_another_bill(self):
         self.a.synthesize("reader", decisions.CASES, objective=OBJECTIVE)

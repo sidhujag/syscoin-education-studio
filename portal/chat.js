@@ -1553,7 +1553,14 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     if(item.subject&&!human)bubble.append(node("strong","",item.subject),node("br"));
     if(item.reply&&(!list.root||item.reply.id!==list.root.id)){
       const back=node("button","quote");
-      back.append(quote(item.reply,display));back.title="View quoted message";
+      const quoted=quote(item.reply,display);
+      back.append(quoted);back.title="View quoted message";
+      if(Number.isSafeInteger(item.reply.id+1)&&item.reply.id>0){
+        // The authored preview is not the identity of the quoted destination.
+        // Distinguish the actual reference before any authored text.
+        back.title+=" · Message #"+item.reply.id;
+        back.ariaLabel=[back.title,quoted.firstElementChild.textContent,quoted.lastElementChild.textContent].join(" · ");
+      }
       back.onclick=()=>{
         if(container===box)return openQuote(item.reply.id,article);
         const origin=messageAt(container,item.reply.id);

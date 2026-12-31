@@ -214,7 +214,7 @@ def respond(db, now, actor, data):
     return dict(event=row["event"],submitted=True)
 
 
-def portal(db,now,actor,data):
+def portal(db,now,actor,data, *, on_change=None):
     if actor!="owner" and not actor.startswith("human-"):
         raise PermissionError("Use the signed channel response.")
     from . import org_app_chat as cards
@@ -230,6 +230,8 @@ def portal(db,now,actor,data):
     result=respond(db,now,actor,data)
     db.execute("INSERT INTO org_app_posts(actor,request,checksum,event) VALUES(%s,%s,%s,%s)",
                (actor,request,checksum,result["event"]))
+    if on_change is not None:
+        on_change()
     return result
 
 

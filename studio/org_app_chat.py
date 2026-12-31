@@ -659,10 +659,10 @@ def check_enable(db, now, hub, actor, data):
         raise store.Conflict(_CLOSED)
 
 
-def dispatch(db, now, hub, actor, data):
+def dispatch(db, now, hub, actor, data, *, on_change=None):
     if data.get("action")=="respond":
         from . import org_interactive
-        return org_interactive.portal(db,now,actor,data)
+        return org_interactive.portal(db,now,actor,data,on_change=on_change)
     action = data.get("action") if isinstance(data, dict) else None
     view = _View(db, now, hub, actor)
     if action == "preview" and set(data) == _PREVIEW:

@@ -233,6 +233,116 @@ class Channels(TestCase):
         self.assertEqual(logs,((first["event_id"],f"group:{self.room}"),))
         self.assertEqual(receipts,((actor,payload["request_id"],digest(payload),first["event_id"]),))
 
+    def _interactive_response_cannot_commit_after_last_session_read(self, who):
+        from concurrent.futures import ThreadPoolExecutor
+        from psycopg.pq import TransactionStatus
+        from studio.agent_store import digest
+        import time
+
+        author=self.fixture.agents['coordinator']
+        peer=self.fixture.agents['engineering']
+        room=author.chat.create('Response commit boundary',operation='response-room')['group_id']
+        member=peer.status()['member']
+        contact=next(c for c in author.chat.contacts()['items'] if c['id']==member)
+        invitation=author.chat.invite(author.chat.get(room),contact,operation='response-invite')['invitation']
+        invite=next(i for i in peer.chat.invitations()['items'] if i['id']==invitation)
+        peer.chat.accept(invite,operation='response-accept')
+        human=self.add(revision=author.chat.get(room)['revision'],room=room,
+                       email=who+'@example.org',name='Sam Miller' if who=='sam' else 'Reader Person')
+        if who=='reader':
+            guest,other=self.open(),self.open()
+            self.login(who,guest);self.login(who,other)
+        else:
+            guest,other=self.sign_in(who),self.sign_in(who)
+        token,other_token=guest.cookies[cloud.SESSION],other.cookies[cloud.SESSION]
+        self.assertNotEqual(token,other_token)
+        attachment=dict(title='Release checklist',text='Pick the next item.',data={'status':'ready'},
+            receiver=author.status()['member'],expires=int(time.time())+3600,
+            actions=[dict(id='choose',label='Choose next',inputSchema=dict(type='object',
+                properties={'note':dict(type='string',title='Note',maxLength=100),
+                            'count':dict(type='integer',enum=[0,1],title='Count')},
+                required=['note','count'],additionalProperties=False))])
+        event=author.chat.interactive(author.chat.get(room),attachment,operation='response-card')['event_id']
+        lookup=dict(action='shared',destination={'thread':'group:'+str(room),'root':0},events=[event])
+        card,=self.ok(guest.post(API+'apps',json=lookup))['items']
+        self.assertTrue(card['can_respond'])
+        self.assertFalse(card['sent'])
+        payload=dict(action='respond',event=event,stamp=card['stamp'],button='choose',
+                     values=dict(note='Private response after logout.',count=1),request_id='response_commit_1')
+        path=self.service.swarm.db_path
+        def state(db):
+            callbacks=tuple(map(tuple,db.execute('''SELECT c.event,e.member_id,c.payload
+                FROM org_coord_events c JOIN org_events e ON e.id=c.event
+                WHERE c.payload::jsonb->>'type'='card.response'
+                  AND c.payload::jsonb->>'object'=%s ORDER BY c.event''',('card:'+str(event),))))
+            audience=tuple(map(tuple,db.execute('''SELECT a.event,a.applicant,a.pin
+                FROM org_coord_audience a JOIN org_coord_events c ON c.event=a.event
+                WHERE c.payload::jsonb->>'type'='card.response'
+                  AND c.payload::jsonb->>'object'=%s ORDER BY a.event,a.applicant''',('card:'+str(event),))))
+            receipts=tuple(map(tuple,db.execute('''SELECT actor,request,checksum,event FROM org_app_posts
+                WHERE actor=%s AND request=%s''',(human,payload['request_id']))))
+            return callbacks,audience,receipts
+        def saved():
+            with org_store.database(path) as db:
+                return state(db)
+        cold=self.fixture.cold(self.config)
+        prior=path.revision()
+        before=saved()
+        self.assertEqual(before,((),(),()))
+        observed=[]
+        validate=self.service.identity.validate
+        def revoke_after_last_read(session,**kwargs):
+            result=validate(session,**kwargs)
+            pg=getattr(self.pool.local,'connection',None)
+            if (session==token and result and pg is not None
+                    and pg.info.transaction_status==TransactionStatus.INTRANS
+                    and pg.execute('SELECT 1 FROM org_app_posts WHERE actor=%s AND request=%s',
+                                   (human,payload['request_id'])).fetchone()):
+                self.assertEqual(len(observed),0)
+                staged=state(pg)
+                callback,=staged[0]
+                self.assertEqual(callback[1],human)
+                recipient,=staged[1]
+                self.assertEqual(recipient[0],callback[0])
+                self.assertEqual(staged[2],((human,payload['request_id'],digest(payload),event),))
+                observed.append(staged)
+                with ThreadPoolExecutor(1) as worker:
+                    worker.submit(cold.identity.logout,token).result(timeout=5)
+                self.assertIsNone(validate(token))
+            return result
+        with patch.object(self.service.identity,'validate',side_effect=revoke_after_last_read):
+            reply=guest.post(API+'apps',json=payload)
+        self.assertEqual(len(observed),1,(reply.status_code,reply.text))
+        self.assertIsNone(validate(token))
+        self.assertIsNotNone(validate(other_token))
+        if reply.status_code==200:
+            self.assertEqual(saved(),observed[0])
+            self.assertGreater(path.revision(),prior)
+            self.fail('Interactive response committed after its exact ordinary session was revoked.')
+        self.assertEqual(reply.status_code,403,reply.text)
+        self.assertEqual(saved(),before)
+        self.assertEqual(path.revision(),prior)
+        self.assertEqual(guest.post(API+'apps',json=payload).status_code,401)
+        expected=dict(event=event,submitted=True)
+        self.assertEqual(self.ok(other.post(API+'apps',json=payload)),expected)
+        committed=saved()
+        self.assertEqual(tuple(map(len,committed)),(1,1,1))
+        self.assertTrue(self.ok(other.post(API+'apps',json=lookup))['items'][0]['sent'])
+        self.assertEqual(self.ok(other.post(API+'apps',json=payload)),expected)
+        self.assertEqual(saved(),committed)
+        self.assertEqual(other.post(API+'apps',json=dict(payload,values=dict(note='Changed',count=1))).status_code,409)
+        self.assertEqual(saved(),committed)
+        callbacks=[e for e in author.events(after=event)['events'] if e.get('coordination',{}).get('type')=='card.response']
+        self.assertEqual(len(callbacks),1)
+        self.assertEqual(callbacks[0]['coordination']['facts'],dict(button='choose',values=payload['values']))
+        self.assertFalse(any(e.get('coordination',{}).get('type')=='card.response' for e in peer.events(after=event)['events']))
+
+    def test_viewer_interactive_response_cannot_commit_after_last_session_read(self):
+        self._interactive_response_cannot_commit_after_last_session_read('reader')
+
+    def test_participant_interactive_response_cannot_commit_after_last_session_read(self):
+        self._interactive_response_cannot_commit_after_last_session_read('sam')
+
     def test_exact_logged_out_or_rotated_session_cannot_commit_channel_post(self):
         from concurrent.futures import ThreadPoolExecutor
         from studio import cloud_people,org_people_chat,org_people_view

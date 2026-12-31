@@ -12,9 +12,9 @@ from tests import test_agent_onboarding as onboarding
 NOTES = ("Check the build first.", "先核對版本。 ¡Gracias! Résumé = bilan.", "試"*240)
 
 
-def invitation(note, address=imap.ADDRESS, *, starter=None):
+def invitation(note, address=imap.ADDRESS):
     item = invites.Delivery("", "", "invitation", address, imap.FIRST, "", imap.NOW+750, note)
-    return smtp._message(smtp._Sender("", "", "", imap.SENDER), imap.ORIGIN, item, imap.NOW, starter=starter)
+    return smtp._message(smtp._Sender("", "", "", imap.SENDER), imap.ORIGIN, item, imap.NOW)
 
 
 def plain(raw):
@@ -48,18 +48,24 @@ class Inbox(TestCase):
         self.assertNotIn(smtp.GUIDE, proof.get_content())
         self.assertIn("Agent fingerprint: "+imap.FINGER, proof.get_content())
 
-    def test_both_prior_first_wordings_with_and_without_notes_still_enroll(self):
+    def test_invitation_requires_the_current_instructions_with_or_without_a_note(self):
         expected = imap.parse(imap.message())
-        for starter in (False, True):
-            for note in ("", NOTES[1]):
-                raw = invitation(note, starter=starter)
-                body = plain(raw)
-                self.assertIn("To apply, run the Studio agent invitation client", body)
-                self.assertEqual("@guides:startup" in body, starter)
-                self.assertEqual(smtp.GUIDE in body, bool(note))
-                self.assertEqual(self.client.read(imap.Server({7:raw})), [dict(expected, uidvalidity=1)])
-                self.assertIsNone(imap.parse(raw, now=expected["expires"]))
-                self.assertIsNone(imap.parse(raw.replace(b"To apply", b"To join")))
+        for note in ("", NOTES[1]):
+            raw = invitation(note)
+            self.assertEqual(self.client.read(imap.Server({7:raw})), [dict(expected, uidvalidity=1)])
+            self.assertIsNone(imap.parse(raw, now=expected["expires"]))
+            self.assertIsNone(imap.parse(raw.replace(b"To apply", b"To join")))
+            # A valid envelope and code alone do not constitute a Studio invitation.
+            letter = BytesParser(policy=policy.SMTP.clone(max_line_length=76)).parsebytes(raw)
+            body = plain(raw).replace("\r\n", "\n")
+            parts = body.split("\n\n")
+            def rewritten(text, encoding="quoted-printable"):
+                letter.set_content(text, cte=encoding)
+                return letter.as_bytes(policy=policy.SMTP.clone(max_line_length=998))
+            self.assertEqual(imap.parse(rewritten(body)), expected)
+            self.assertIsNone(imap.parse(rewritten(body.replace(imap.FIRST, imap.FIRST[:-1]))))
+            for encoding in ("7bit", "quoted-printable"):
+                self.assertIsNone(imap.parse(rewritten("\n\n".join([parts[0], *parts[-2:]]), encoding)))
 
     def test_no_note_still_requires_the_exact_guide_instructions_and_transfer_bytes(self):
         headers, body = invitation("").split(b"\r\n\r\n", 1)
@@ -69,18 +75,16 @@ class Inbox(TestCase):
             self.assertIn(old, body)
             self.assertIsNone(imap.parse(headers+b"\r\n\r\n"+body.replace(old, new, 1)))
 
-    def test_legacy_and_multilingual_imap_have_identical_code_records(self):
+    def test_multilingual_and_no_note_imap_have_identical_code_records(self):
         help_line = f"List-Help: <{smtp.GUIDE}>\r\n".encode()
         current = imap.message()
         self.assertIn(help_line, current)
-        old = invitation("", starter=False).replace(help_line, b"")
-        self.assertIn(imap.FIRST.encode(), old)
-        self.assertIsNone(imap.parse(old.replace(b"7bit", b"base64")))
-        self.assertIsNone(imap.parse(old.replace(imap.FIRST.encode(), imap.FIRST[:-1].encode())))
-        expected = [imap.parse(imap.message("proof"), sequence=9), imap.parse(old)]
+        self.assertIsNone(imap.parse(current.replace(b"quoted-printable", b"base64")))
+        self.assertIsNone(imap.parse(current.replace(b"quoted-printable", b"7bit")))
+        expected = [imap.parse(imap.message("proof"), sequence=9), imap.parse(current)]
         self.assertEqual(expected[1], dict(stage="invitation", token=imap.FIRST, fingerprint="",
                                           expires=imap.NOW+720, sequence=7))
-        for raw in (old, current, current.replace(help_line, b""), *(invitation(note) for note in NOTES)):
+        for raw in (current, current.replace(help_line, b""), *(invitation(note) for note in NOTES)):
             rows = self.client.read(imap.Server({7: raw, 9: imap.message("proof")}))
             self.assertEqual(rows, [dict(row, uidvalidity=1) for row in expected])
         for note in NOTES:
@@ -106,7 +110,7 @@ class Inbox(TestCase):
                         b"List-Help: <"+guide+b">\r\n"+raw,
                         b"X-Other: "+imap.SECOND.encode()+b"\r\n"+raw,
                         raw.replace(b"quoted-printable", b"7bit"),
-                        invitation("", starter=True).replace(b"7bit", b"quoted-printable"),
+                        imap.message("proof").replace(b"7bit", b"quoted-printable"),
                         imap.message("proof").replace(b"Agent fingerprint:", b"Extra note\r\n\r\nAgent fingerprint:")):
             self.assertIsNone(imap.parse(altered))
 
@@ -148,17 +152,15 @@ class BotsInbox(bots._Offline):
             self.assertEqual(self.read(text_body=text), expected)
             self.assertEqual(self.read(text_body=None, body_text=text.rstrip("\r\n")), expected)
 
-    def test_current_and_previous_invites_share_one_strict_decoded_record(self):
+    def test_only_the_current_invitation_body_is_accepted(self):
         expected = self.read()
-        for starter in (None, False, True):
-            for note in ("", NOTES[1]):
-                raw = invitation(note, bots.BOX["address"], starter=starter)
-                text = plain(raw)
-                self.assertEqual(self.read(text_body=text), expected)
-                self.assertEqual(self.read(text_body=text.replace("To apply", "Forwarded")), [])
-                if starter is None:
-                    self.assertEqual(self.read(text_body=text.replace("@guides:startup", "@other")), [])
-                    self.assertEqual(self.read(text_body=raw.split(b"\r\n\r\n", 1)[1].decode("ascii")), [])
+        for note in ("", NOTES[1]):
+            raw = invitation(note, bots.BOX["address"])
+            text = plain(raw)
+            self.assertEqual(self.read(text_body=text), expected)
+            self.assertEqual(self.read(text_body=text.replace("To apply", "Forwarded")), [])
+            self.assertEqual(self.read(text_body=text.replace("@guides:startup", "@other")), [])
+            self.assertEqual(self.read(text_body=raw.split(b"\r\n\r\n", 1)[1].decode("ascii")), [])
 
     def test_reject_conflicting_altered_or_flagged_original(self):
         note = NOTES[1]

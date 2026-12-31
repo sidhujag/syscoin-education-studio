@@ -553,6 +553,86 @@ class PublicTasks(TestCase):
         self.assertIsNone(cursor)
         self.assertEqual(self.t.p.path.revision(), revision)
 
+    def test_task_pages_share_first_link_ancestry_by_current_room(self):
+        from tests.native_pg_metrics import trace_statements
+        from tests.test_peer_records import need
+        from studio import org_personal
+
+        client=self.t.bob
+        grant=client.sync()["grant"]
+        ids=[self.t.key]+[client.publish(dict(need(),title=f"Fictional build item {i}"),grant=grant,
+                                       operation=f"dense-visibility-{i}")["id"] for i in range(45)]
+        expected={}
+        with self.t.p.db() as db:
+            other=create(db,"Second invited room",[self.worker,"coordinator"])
+            other_thread=f"group:{other}"
+            old=post(db,other,"Before the second invitation.")
+            org_task_threads.bind(db,NOW,"owner",self.key,other_thread,old)
+            self.assertEqual(add(db,other),self.sam)
+            rooms=(self.g,other)
+            roots={}
+            for room in rooms:
+                root=post(db,room,"Shared valid discussion root.")
+                for n in range(12):
+                    root=post(db,room,f"Shared ancestor {n}.",parent=root)
+                roots[room]=root
+            held={room:post(db,room,"Held source fixture.") for room in rooms}
+            for i,ident in enumerate(ids):
+                key=f"peer:{ident}"
+                events=[]
+                for j in range(4):
+                    room=rooms[(i+j)%2]
+                    event=post(db,room,f"Valid task {i} update {j}.",parent=roots[room])
+                    thread=f"group:{room}"
+                    org_task_threads.bind(db,NOW,"owner",key,thread,event)
+                    events.append(dict(thread=thread,id=event))
+                if i%8==0:
+                    # Current candidate pages start with hidden descendants.
+                    # Keep the existing per-task cursor retry for older links.
+                    for j in range(3):
+                        room=rooms[(i+j)%2]
+                        event=post(db,room,f"Held descendant {i} {j}.",parent=held[room])
+                        org_task_threads.bind(db,NOW,"owner",key,f"group:{room}",event)
+                expected[key]=events[::-1]
+            for event in held.values():
+                org_personal.isolate(db,event,{})
+            # The writer still follows the original per-task lookup path.
+            first=view.overview(db,NOW+2,self.sam)
+            second=view.overview(db,NOW+2,self.sam,before=first["before"])
+
+        def check(db,before,prior,chain_limit,link_limit):
+            self.assertTrue(db.repeatable_snapshot)
+            with trace_statements() as sql:
+                data=view.overview(db,NOW+2,self.sam,before=before)
+            assert_read_only(sql)
+            self.assertEqual(data,prior)
+            self.assertLessEqual(sum("WITH RECURSIVE chain(event,reply_to)" in q for q in sql),chain_limit)
+            self.assertEqual(sum("SELECT thread,event FROM org_task_threads" in q for q in sql),link_limit)
+            return data
+
+        with store.database(self.t.p.path) as db:
+            recent=check(db,None,first,16,6)
+            older=check(db,recent["before"],second,7,2)
+            self.assertEqual((len(recent["tasks"]),len(older["tasks"])),(40,6))
+            self.assertNotIn("before",older)
+            for card in recent["tasks"]+older["tasks"]:
+                self.assertEqual(card["links"],expected[card["key"]][:3])
+
+        with self.t.p.db() as db:
+            remove(db,other,self.sam)
+            self.assertEqual(add(db,other),self.sam)
+            fresh=post(db,other,"Only this new stay update.")
+            key=f"peer:{ids[-1]}"
+            org_task_threads.bind(db,NOW,"owner",key,other_thread,fresh)
+            prior=view.overview(db,NOW+2,self.sam)
+        with store.database(self.t.p.path) as db:
+            recent=check(db,None,prior,10,6)
+            for card in recent["tasks"]:
+                wanted=[link for link in expected[card["key"]] if link["thread"]!=other_thread]
+                if card["key"]==key:
+                    wanted=[dict(thread=other_thread,id=fresh),*wanted]
+                self.assertEqual(card["links"],wanted[:3])
+
     def test_task_cursor_breaks_same_second_ties_and_rechecks_visibility_after_closure(self):
         from tests.test_peer_records import need
         client = self.t.bob

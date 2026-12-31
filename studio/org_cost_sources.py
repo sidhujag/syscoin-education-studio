@@ -12,8 +12,22 @@ def _has(db, table):
     return db.table_exists(table)
 
 
-def measured(db, now, identities):
+def _physical_ref(ref):
+    """Only canonical keys that the physical reader itself can emit."""
+    if isinstance(ref,str):
+        family, _, key = ref.partition(":")
+        if family in ("turn","voice") and 1<=len(key)<=20:
+            try:
+                ident = int(key)
+            except ValueError:
+                return
+            if str(ident)==key and -2**63<=ident<2**63:
+                return family,ident
+
+
+def measured(db, now, identities, *, selected=None):
     """Only dispatches count. A queued job, cached alias or unused reservation does not."""
+    family, args = (None, ()) if selected is None else (selected[0],selected[1:])
     def item(ref, default, actor, state, **measurements):
         _, kind, price, _ = identities.get(ref, (None,default,None,0))
         return ref,kind,actor,dict(
@@ -22,16 +36,18 @@ def measured(db, now, identities):
             failed=state in ("failed","cancelled","interrupted","unanswered","unknown","expired","uncertain","declined"),
             **measurements)
 
-    if _has(db,"org_turns"):
+    if family in (None,"turn") and _has(db,"org_turns"):
         # Use only an explicit child link; never guess relationships from
         # adjacent IDs or prose.
-        children = ({x[0] for x in db.execute("SELECT turn FROM org_route_uses")}
+        children = ({x[0] for x in db.execute("SELECT turn FROM org_route_uses"+
+                        (" WHERE turn=%s" if args else ""), args)}
                     if _has(db,"org_route_uses") else set())
         for key,actor,status,inputs,outputs in db.execute("""
-                SELECT id,member_id,status,input_tokens,output_tokens FROM org_turns WHERE charged=1"""):
+                SELECT id,member_id,status,input_tokens,output_tokens FROM org_turns WHERE charged=1"""+
+                (" AND id=%s" if args else ""), args):
             yield item(f"turn:{key}","helper" if key in children else "ordinary",actor,status,
                        inputs=inputs or 0,outputs=outputs or 0,missing_usage=inputs is None or outputs is None)
-    if _has(db,"org_calls"):
+    if family in (None,"voice") and _has(db,"org_calls"):
         # Live duration is cumulative. Backend responses are distinct usages
         # of this same call and are already unique by (call,response).
         for key,actor,state,seconds,finished,inputs,outputs,missing in db.execute("""
@@ -41,7 +57,8 @@ def measured(db, now, identities):
                        sum(v.inputs),sum(v.outputs),
                        count(*) FILTER(WHERE v.response IS NOT NULL AND (v.inputs IS NULL OR v.outputs IS NULL))
                 FROM org_calls c LEFT JOIN org_voice_usage v ON v.call=c.id
-                WHERE c.remote!='' GROUP BY c.id""", (now,now-120)):
+                WHERE c.remote!=''"""+(" AND c.id=%s" if args else "")+" GROUP BY c.id",
+                (now,now-120,*args)):
             yield item(f"voice:{key}","voice",actor,state,seconds=seconds or 0,
                        inputs=int(inputs or 0),outputs=int(outputs or 0),
                        missing_usage=missing+int(seconds is None or finished==0
@@ -51,7 +68,7 @@ def operation_price(row):
     return row["spent_micros"],pending or row["spent_micros"] is None,pending
 
 
-def _native_prices(db, family, key=None):
+def _native_prices(db, family, key=None, *, keys=None):
     """Read only original native accounting identities and fields."""
     if not _has(db,"org_grant_claims"):
         return
@@ -59,19 +76,38 @@ def _native_prices(db, family, key=None):
         WHERE (g.action!='draft_pr' OR g.target NOT LIKE 'private-patch:%%')
           AND EXISTS(SELECT 1 FROM org_cost_usage u
             WHERE u.usage_ref='operation:'||g.id::text AND u.charge_ref=u.usage_ref AND u.state='native')"""
-    rows=db.execute(query) if key is None else db.execute(query+" AND g.id=%s",(key,))
+    if keys is not None:
+        rows=db.execute(query+" AND g.id=ANY(%s::bigint[])",(keys,))
+    else:
+        rows=db.execute(query) if key is None else db.execute(query+" AND g.id=%s",(key,))
     for row in rows:
         yield f"{family}:{row['id']}",operation_price(row)
 
 
-def cumulative(db, charge):
-    """Native cumulative settlement. A missing original pin leaves price unresolved."""
+def _operation_key(charge):
     family,_,key=charge.partition(":")
     if (family=="operation" and key.isascii() and key.isdecimal()
             and len(key)<=19 and 0<int(key)<2**63 and str(int(key))==key):
-        for _,values in _native_prices(db,family,int(key)):
+        return int(key)
+
+
+def cumulative(db, charge):
+    """Native cumulative settlement. A missing original pin leaves price unresolved."""
+    key=_operation_key(charge)
+    if key is not None:
+        for _,values in _native_prices(db,"operation",key):
             return values[:2]
         return None,True
+
+
+def cumulatives(db, charges):
+    """Resolve exact canonical receipts in bounded batches within one read snapshot."""
+    keys=sorted({key for charge in charges if (key:=_operation_key(charge)) is not None})
+    found={f"operation:{key}":(None,True) for key in keys}
+    for start in range(0,len(keys),256):
+        for ref,values in _native_prices(db,"operation",keys=keys[start:start+256]):
+            found[ref]=values[:2]
+    return found
 
 
 def usage_prices(db, kinds):
@@ -148,9 +184,10 @@ def confirm(db, now, data):
     if set(data)!={"action","usage_ref","cost_micros"}:
         raise ValueError("Choose one usage receipt.")
     ref=data["usage_ref"]
-    refs=org_expenses.identities(db)
-    if not (isinstance(ref,str) and ref in refs and _manual(ref) and
-            any(r==ref and not v["pending"] and v["unknown"] for r,_,_,v in measured(db,now,refs))):
+    selected=_physical_ref(ref)
+    refs=org_expenses.identities(db,ref=ref) if selected else {}
+    if not (selected and ref in refs and
+            any(r==ref and not v["pending"] and v["unknown"] for r,_,_,v in measured(db,now,refs,selected=selected))):
         raise store.Conflict("Refresh the list of unpriced usage.")
     amount=store.integer(data["cost_micros"],0,org_expenses.MAX,"cost in USD micros")
     org_expenses.settle(db,now,ref,amount)

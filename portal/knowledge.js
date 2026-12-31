@@ -896,6 +896,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(!filterFocus||current?.layout===filterFocus.layout)filterFocus=current;
   },{passive:true});
   function editSearch(event){
+    // A resize can clip an already focused field. Follow an actual edit,
+    // leaving a parked reader alone during resize or a delayed response.
+    if(event?.isTrusted)revealSearch();
     reset();
     if(composing||event?.isComposing)return;
     const problem=searchProblem();
@@ -935,7 +938,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   },{capture:true,passive:true});
   search.onkeydown=e=>{
     if(e.defaultPrevented||composing||e.isComposing||e.keyCode===229)return;
-    if(e.key==="Enter"){e.preventDefault();const b=firstResult();if(b)b.click();else load();}
+    if(e.key==="Enter"){e.preventDefault();const b=firstResult();if(b)b.click();else if(!read)load();}
   };
   more.onclick=()=>load(true);
   $("knowledge-refresh").onclick=()=>load(false,key?{...position(),refresh:true}:null);

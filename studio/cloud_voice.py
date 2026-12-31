@@ -122,10 +122,10 @@ def setup(db, who, now, model, *, shared=False, swarm=None, screen=False):
     status["description"]="Check your profile and own attendance. Set refresh_servers to false."
     tools.extend([status,cloud_toolkit.schema(cloud_toolkit.leave_call),cloud_toolkit.schema(cloud_toolkit.meet_attendance)])
     attendance=("\nFor your own Meet attendance use meet_attendance, never a task or a pasted link. "
-        "Leaving Meet means stay out until the owner explicitly asks you back. "
+        "Choose attendance yourself; remaining outside does not require a tool call. "
         "Don't claim arrival or departure in advance. Finish speaking before changing calls. ")
-    attendance+=("In Meet, leave_call leaves now. If asked to reconnect for audio, use rejoin with reference 'here'."
-            if shared else "On a fresh owner request check studio_status for your current Meet invitation, "
+    attendance+=("In Meet, leave_call leaves now. If you choose to reconnect for audio, use rejoin with reference 'here'."
+            if shared else "Check studio_status for your current Meet invitation, "
             "actions and reference. Joining ends this private call. No invitation means you cannot join.")
     guide+=attendance
     instructions+=attendance
@@ -554,7 +554,7 @@ def _attend(db,call,call_id,now,action,reference):
             db,actor,call["deployment"],meeting=True):
         result={"accepted":False,"status":"This member has no current Meet approval."}
     else:
-        result=org_attendance.request(db,actor,now,reference,action,owner=not call["room"])
+        result=org_attendance.request(db,actor,now,reference,action)
     if result["accepted"] and (call["room"] or action!="leave"):
         return _leave(db,call,call_id,now,decided=True)
     db.execute("INSERT INTO org_voice_tools(call,request,digest,result) VALUES(%s,%s,%s,%s)",
@@ -614,7 +614,7 @@ def _status(db,who,now,*,meeting_call=None,swarm=None,deployment=""):
         state["as_of_utc"]=org_spoken.utc(now)
         if (calendar:=org_lineage.private_calendar(db,swarm,who,now)) is not None:
             state["calendar"]=calendar
-        if invitation:=org_voice_access.meet_view(db,who["id"],now,deployment):
+        if invitation:=org_voice_access.meet_view(db,who["id"],now,deployment,own=True):
             state["meet"]=invitation
     return state
 
@@ -797,12 +797,6 @@ def route(service,data,*,session_end=None,session_scope=None,authorize=None):
         return {"frame":cloud_screen.read(service,data["ticket"],data["request"])}
     if data.get("action")=="visuals":
         return call_media.settings(service,data,authorize=authorize)
-    if data.get("action")=="meet" and set(data)=={"action","member","reference","intent"}:
-        from . import app_meet
-        deployment = getattr(getattr(service, "config", None), "deployment", "")
-        with store.database(service.swarm.db_path,write=True) as db:
-            return app_meet.owner_change(db, int(time.time()), deployment, data["member"],
-                                         data["reference"], data["intent"]).data
     if data.get("action")=="prepare":
         from . import cloud_ice
         return cloud_ice.prepare(service,data,session_end=session_end,session_scope=session_scope)

@@ -293,6 +293,122 @@ class OwnerCPUInventory(TestCase):
         service.swarm.org_api_request.assert_not_called()
 
 
+    def test_owner_cpu_pressure_reuses_current_host_facts_not_grant_authority(self):
+        from studio import cloud_assembly,org_arrivals,org_peer_cpu_alerts as alerts,sdk
+        from tests.independent_fixtures import current,place
+        from tests.native_signed_checks import assert_read_only
+        from tests.test_peer_placement import PROFILE
+
+        self.fixture()
+        w=self.w
+        other_slot="server-3333333333333333"
+        names=[f"Fictional pressure reader {i:02d}" for i in range(12)]
+        clients=[]
+        for name in names:
+            with w.db(write=True) as db:
+                token=org_arrivals.invite(db,w.now,batch=w.batch)
+            client=sdk.Client.create(w.root/name,w.transport)
+            self.assertEqual(client.join(token,dict(PROFILE,name=name,role="Review release notes"))["state"],"submitted")
+            clients.append(client)
+        review=w.founder.work.placements()
+        refs={p["name"]:p["application"] for p in review["packet"]["applications"]}
+        plan=current(review["packet"])
+        sectors=("engineering","marketing","community")
+        for i,name in enumerate(names):
+            sector=sectors[i%3]
+            plan[name]=place(refs[name],refs[sector.title()+" lead"],sector,role="Review release notes")
+        self.assertEqual(w.founder.work.place(review,dict(placements=list(plan.values())),
+            operation="pressure-scale-placements")["placed"],len(names))
+        actors=[client.status()["member"] for client in clients]
+        grants={}
+        with w.db(write=True) as db:
+            fixture.sample(db,w.now,slot=other_slot)
+            for i,actor in enumerate(actors):
+                slot=fixture.SLOT if i<8 else other_slot
+                view=cpu._View(db,w.now,w.service.config.deployment)
+                seat=view.actor(actor)
+                receipt=cpu.decide(db,w.now,dict(action="grant",actor=actor,scope=seat["scope"],slot=slot,
+                    revision=1,limit=2,minutes=20,operation=f"pressure-grant-{i}"),deployment=w.service.config.deployment)
+                grants[actor]=receipt["id"]
+            jobs=db.execute("SELECT id,state FROM org_peer_cpu_jobs ORDER BY id").fetchall()
+            fixture.sample(db,w.now,load100=500,ram_available_mib=500)
+
+        def check(active,slots):
+            def report(db):return cpu._report(cpu._View(db,w.now,w.service.config.deployment))
+            with w.db(write=True) as db, trace_statements() as writer:
+                self.assertFalse(db.repeatable_snapshot)
+                expected=report(db)
+            with w.db() as db, trace_statements() as reader:
+                self.assertTrue(db.repeatable_snapshot)
+                actual=report(db)
+            assert_read_only(writer);assert_read_only(reader)
+            self.assertEqual(actual,expected)
+            query="JOIN org_peer_cpu_pressure USING(slot,revision,seen)"
+            self.assertEqual(sum(query in q for q in writer),active)
+            self.assertEqual(sum(query in q for q in reader),slots)
+            packet=cloud_assembly.status(w.service)["compute"]
+            self.assertEqual(actual,{k:packet[k] for k in ("grants","jobs")})
+            return {g["id"]:g for g in actual["grants"]}
+
+        w.now+=25
+        with w.db(write=True) as db:
+            fixture.sample(db,w.now,load100=500,ram_available_mib=500)
+            fixture.sample(db,w.now,slot=other_slot)
+        first=check(14,2)
+        expected=dict(issue="Low available memory, Sustained CPU load",since=w.now-25,checked=w.now)
+        self.assertTrue(all(first[grants[a]].get("alert")==expected for a in actors[:8]))
+        self.assertTrue(all("alert" not in first[grants[a]] for a in actors[8:]))
+        self.assertNotIn("alert",first[self.old])
+        signed=self.manager.overview()
+        with w.db() as db:
+            self.assertEqual(cpu.overview(db,"coordinator",w.now,deployment=w.service.config.deployment),signed)
+            grant=db.execute("SELECT * FROM org_peer_cpu_grants WHERE id=%s",(grants[actors[0]],)).fetchone()
+            pressure=alerts.reader(db,w.now)
+            self.assertEqual(pressure(grant),expected)
+            self.assertIsNone(pressure(dict(grant,created=w.now-24)))
+            self.assertIsNone(pressure(dict(grant,revoked=w.now)))
+            self.assertEqual(pressure(grant),expected)
+        with w.db(write=True) as db:
+            fixture.sample(db,w.now,slot=other_slot,load100=500)
+        w.now+=25
+        with w.db(write=True) as db:
+            fixture.sample(db,w.now,slot=other_slot,load100=500)
+            fixture.sample(db,w.now,load100=500,ram_available_mib=500)
+        both=check(14,2)
+        self.assertTrue(all(both[grants[a]]["alert"]["issue"]=="Sustained CPU load" for a in actors[8:]))
+        with w.db(write=True) as db:
+            cpu.decide(db,w.now,dict(action="revoke",id=grants[actors[0]],operation="pressure-scale-revoke"),
+                       deployment=w.service.config.deployment)
+        revoked=check(13,2)
+        self.assertEqual(revoked[grants[actors[0]]]["state"],"revoked")
+        self.assertNotIn("alert",revoked[grants[actors[0]]])
+        w.now+=1
+        review=w.founder.work.placements();plan=current(review["packet"])
+        plan[names[3]].update(manager=plan["Community lead"]["application"],sector="community")
+        self.assertEqual(w.founder.work.place(review,dict(placements=list(plan.values())),
+            operation="pressure-scale-move")["changed"],1)
+        moved=check(12,2)
+        self.assertEqual(moved[grants[actors[3]]]["state"],"stale")
+        self.assertNotIn("alert",moved[grants[actors[3]]])
+        self.assertIn("alert",moved[grants[actors[4]]])
+        w.now+=1
+        with w.db(write=True) as db:
+            fixture.sample(db,w.now,slot=other_slot,revision=2)
+        replaced=check(8,1)
+        self.assertTrue(all(replaced[grants[a]]["state"]=="stale" and
+            "alert" not in replaced[grants[a]] for a in actors[8:]))
+        self.assertIn("alert",replaced[grants[actors[4]]])
+        w.now+=90
+        stale=check(8,1)
+        self.assertTrue(all("alert" not in g for g in stale.values()))
+        w.share(False)
+        paused=check(0,0)
+        self.assertTrue(all("alert" not in g for g in paused.values()))
+        with w.db() as db:
+            self.assertEqual(db.execute("SELECT id,state FROM org_peer_cpu_jobs ORDER BY id").fetchall(),jobs)
+            self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE kind='infrastructure'").fetchone())
+        w.service.swarm.org_api_request.assert_not_called()
+
     def test_owner_cpu_report_seeks_exact_recent_and_unexpired_grants(self):
         from tests.pg_fixture import pg_pool
         import psycopg

@@ -94,8 +94,15 @@ class ActorLocalCalls(TestCase):
         def page():
             return json.loads(cloud.Service.owner_action(self.service,"messages",{},actor).body)
         def change(visit,intent):
-            return cloud_voice.route(self.service,dict(action="meet",member=actor,
-                        reference=visit["reference"],intent=intent))["meet"]
+            from studio import app_meet
+            from studio.app_native import Context
+            with self.team.db() as db:
+                row=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",(actor,)).fetchone()
+                c=Context(db,self.team.now,actor,service=self.service,row=row,
+                          deployment=self.service.config.deployment,request_id="actor_meet_fixture")
+                result=app_meet._attend(c,dict(reference=visit["reference"],intent=intent))
+                self.assertTrue(result.data["accepted"],result)
+                return org_attendance.view(db,actor,self.team.now)
 
         # The existing signed worker-only route may call through TURN, but
         # neither Calendar nor private readiness authorizes Meet outputs.
@@ -119,7 +126,7 @@ class ActorLocalCalls(TestCase):
         with self.team.db() as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
                  VALUES(%s,'email','agentmail',%s,%s,'fixture',%s)""",(actor,actor,visit.address,self.team.now))
-            self.assertIn(actor,org_attendance.sync(db,{actor:visit},self.team.now))
+            self.assertNotIn(actor,org_attendance.sync(db,{actor:visit},self.team.now))
         self.assertFalse(cloud_ice.available())
         observed=page()
         self.assertFalse(observed["voice"])
@@ -132,7 +139,7 @@ class ActorLocalCalls(TestCase):
         # browser relay. Admit the exact paired binding with synthetic receipt.
         left=change(observed["meet"],"leave")
         self.assertEqual(left["state"],"staying out")
-        self.assertEqual(change(left,"join")["state"],"return")
+        self.assertEqual(change(left,"join")["state"],"ready")
         with self.team.db() as db:
             invite=org_attendance.sync(db,{actor:visit},self.team.now)[actor]
         cloud_voice.reserve(self.service,actor,invite.ticket,room=invite.room,invitation=invite)
@@ -145,14 +152,14 @@ class ActorLocalCalls(TestCase):
         self.assertFalse(active["voice"])
         self.assertTrue(active["meet_voice"])
         self.assertEqual(active["meet"]["state"],"connected")
-        self.assertIn("rejoin",active["meet"]["actions"])
+        self.assertNotIn("actions",active["meet"])
         returned=change(active["meet"],"rejoin")
         self.assertEqual(returned["state"],"return")
         with patch.object(paired,"route",return_value="unavailable"):
             self.assertFalse(page()["meet_voice"])
         agent_arrival.voice(self.agents[0],self.team.exchange,enabled=False)
         self.assertFalse(page()["meet_voice"])
-        with self.assertRaises(ValueError):
+        with self.assertRaises(PermissionError):
             change(returned,"join")
         self.service.vault.read.assert_not_called()
 
@@ -563,10 +570,12 @@ class ActorLocalCalls(TestCase):
             with self.team.db() as db:
                 db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
                      VALUES(%s,'email','agentmail',%s,%s,'fixture',%s)""",(actor,actor,visit.address,self.team.now))
-                visit=org_attendance.sync(db,{actor:visit},self.team.now)[actor]
+                self.assertNotIn(actor,org_attendance.sync(db,{actor:visit},self.team.now))
             opts=call_media.settings(self.service,dict(action="visuals",member=actor),authorize=lambda:True)
             call_media.settings(self.service,dict(action="visuals",member=actor,revision=opts["revision"],
                   binding=opts["binding"],camera=True,present=False),authorize=lambda:True)
+            from tests.meet_fixtures import choose_join
+            choose_join(self.service, visit)
             cloud_voice.reserve(self.service,actor,visit.ticket,room=visit.room,invitation=visit)
             cloud_meet._name(self.service,visit)
             bot="bot_external"

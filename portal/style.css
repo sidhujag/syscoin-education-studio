@@ -178,6 +178,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 @media(any-pointer:coarse){
  .trace>summary{min-height:24px}
  #initiatives>.initiative>details.trace>summary{min-height:44px;align-content:center}
+ #community-panel>details.trace[data-key="new"]>summary,#community-panel>[data-project]>details.trace[data-key]>summary{min-height:44px;align-content:center}
 }
 .trace .answer{white-space:pre-wrap;unicode-bidi:plaintext}
 .trace small,.trace code{display:block;margin-top:10px}
@@ -480,6 +481,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #quiet-list{max-height:35dvh;overflow:auto;margin-bottom:10px}
 #quiet-list small{display:block}
 .initiative .trace p{margin:4px 0 10px;white-space:pre-wrap}
+#initiatives>.initiative>strong,#initiatives>.initiative>.trace>div>p{unicode-bidi:plaintext}
 .count{padding:2px 6px;border-radius:1rem;background:var(--mint);color:#10251c;margin-left:5px;font-size:12px;font-weight:700}
 #chat-inbox{width:min(470px,95vw);max-width:calc(100vw - 24px);max-height:85dvh;overflow:auto;overflow-wrap:anywhere;padding:22px}
 #chat-inbox .row{justify-content:space-between}
@@ -568,30 +570,17 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #description .manager-contact{display:inline;min-height:44px;max-width:100%;padding:0 3px;color:var(--mint);
  font:inherit;text-decoration:underline;text-underline-offset:.14em;white-space:normal;overflow-wrap:anywhere}
 #detail #call-bar,#detail #meet-bar{padding:9px 20px;margin:0;border-bottom:1px solid var(--hair);flex:none}
-#detail #meet-notice{padding:9px 20px;border-bottom:1px solid var(--hair);flex:none;flex-wrap:nowrap}
-#meet-dismiss{flex:none;white-space:nowrap;scroll-margin-block:6px}
-@media(any-pointer:coarse){#detail #meet-dismiss{min-width:44px;min-height:44px}}
-#meet-warning{min-width:0;overflow-wrap:anywhere}
-#meet-warning,#former-note{color:#eccb85}
-/* Keep status and the composer reachable together, including when delivery
-   guidance replaces a dismissed warning. */
-#detail[open]:not(.view-only,.rail-only,.board-only,[data-side=discussion]):has(:is(#meet-notice,#meet-bar):not([hidden])){
+#former-note{color:#eccb85}
+/* Keep reported attendance and the composer reachable together. */
+#detail[open]:not(.view-only,.rail-only,.board-only,[data-side=discussion]):has(#meet-bar:not([hidden])){
  overflow-y:auto;overscroll-behavior-y:contain
 }
-@container chat (width < 16em) and (height < 11em){
- #detail #meet-notice{flex-wrap:wrap}
- #meet-warning{flex:1 0 100%}
-}
-#detail :is(#meet-notice,#meet-bar):not([hidden])~#chat{min-height:max(60px,calc(1lh + 22px))}
+#detail #meet-bar:not([hidden])~#chat{min-height:max(60px,calc(1lh + 22px))}
 #detail.former :is(#send button,#emoji-tray,#mentions,.reply-action,.correction-action){display:none}
 #detail.former #draft{grid-column:1/-1}
-#meet-bar{display:grid;grid-template-columns:minmax(0,1fr) 62px 62px;gap:6px}
+#meet-bar{display:grid;gap:6px}
 #meet-status{min-width:0;overflow-wrap:anywhere;color:var(--mint)}
-#meet-guidance{grid-column:1/-1;overflow-wrap:anywhere}
-#meet-bar button{font-size:13px;padding:7px 4px;grid-row:1}
-/* Repeated taps on Leave must never land on a newly revealed Join. */
-#meet-leave{grid-column:2}
-#meet-return{grid-column:3}
+#meet-guidance{overflow-wrap:anywhere}
 #chat{display:flex;flex:1;flex-direction:column;min-height:0;overflow-y:auto;padding:0 18px 14px;gap:6px}
 #pages{justify-content:center;padding-top:8px}
 #pages button{font-size:12px;padding-inline:7px}
@@ -2906,6 +2895,15 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #chat-history>.chats{border:0;margin:0}
 #chat-history .chat-heading{align-items:center}
 #chat-history .chat-heading h2{max-width:100%}
+/* Conversation age is secondary; give the current title and preview room
+   when the History list is narrow relative to the reader's text size. */
+#chat-history #conversations{container:history-rows / inline-size}
+#chat-history .lineitem .copy{min-width:0;text-align:start}
+#chat-history .lineitem .copy>small{unicode-bidi:plaintext;text-align:start}
+@container history-rows (max-width:14em){
+  #chat-history .lineitem{display:grid;grid-template-columns:minmax(0,1fr);gap:4px 13px;align-items:start}
+  #chat-history .lineitem>small{justify-self:start}
+}
 @media(any-pointer:coarse){#chat-history #history-close,#chat-history #new-group,#chat-history #chat-filter button,#chat-history #chat-back,#chat-history #chat-more{min-width:44px;min-height:44px}}
 #briefing{grid-template-columns:1fr}
 

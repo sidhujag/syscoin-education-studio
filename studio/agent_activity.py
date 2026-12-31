@@ -36,6 +36,30 @@ def _state(result):
     return "unknown"
 
 
+def _waiting(db,actor):
+    # Preserve the reporter's existing waiting facts including settled declines.
+    return bool(db.execute("""SELECT 1 FROM goals g
+        WHERE g.state NOT IN ('completed','failed')
+        AND NOT (g.state='help' AND EXISTS (
+            SELECT 1 FROM checkpoints c WHERE c.goal=g.id AND c.step=g.step-1
+            AND (c.phase='iterate' OR (c.phase='decision' AND json_extract(c.value,'$.state')=g.state))
+            AND json_extract(c.value,'$.text')=g.reason
+            AND json_extract(c.value,'$.action')='decline')) LIMIT 1""").fetchone()
+        or (db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_model_runs'").fetchone()
+            and db.execute("SELECT 1 FROM agent_model_runs WHERE actor=? AND state='unknown' LIMIT 1",(actor,)).fetchone())
+        or (db.execute("SELECT 1 FROM sqlite_master WHERE name='personal_mail_replies'").fetchone()
+            and db.execute("SELECT 1 FROM personal_mail_replies WHERE state='ready' OR state='sending' LIMIT 1").fetchone()))
+
+
+def local_status(db,actor,now):
+    """Existing local activity facts sampled before the next model dispatch."""
+    if db.execute("SELECT paused FROM person").fetchone()[0]:
+        return "paused"
+    if db.execute("SELECT 1 FROM goals WHERE lease!='' AND deadline>? LIMIT 1",(now,)).fetchone():
+        return "working"
+    return "waiting" if _waiting(db,actor) else "idle"
+
+
 class _Reporter:
     # Keep one sender per currently tracked placement, even when the worker
     # overlaps independent answers. No transport waits on a model thread.
@@ -99,22 +123,7 @@ class _Reporter:
                         # As in settled_decision, new evidence can replace a
                         # decline with a different help reason at the same step.
                         # A committed reply can also outlive its dispatch tick.
-                        if (db.execute("""SELECT 1 FROM goals g
-                                WHERE g.state NOT IN ('completed','failed')
-                                AND NOT (g.state='help' AND EXISTS (
-                                    SELECT 1 FROM checkpoints c WHERE c.goal=g.id
-                                    AND c.step=g.step-1
-                                    AND (c.phase='iterate' OR (c.phase='decision'
-                                        AND json_extract(c.value,'$.state')=g.state))
-                                    AND json_extract(c.value,'$.text')=g.reason
-                                    AND json_extract(c.value,'$.action')='decline'))
-                                LIMIT 1""").fetchone()
-                                or db.execute("""SELECT 1 FROM agent_model_runs
-                                    WHERE actor=? AND state='unknown' LIMIT 1""",
-                                    (self.agent.actor,)).fetchone()
-                                or (db.execute("SELECT 1 FROM sqlite_master WHERE name='personal_mail_replies'").fetchone()
-                                    and db.execute("""SELECT 1 FROM personal_mail_replies
-                                        WHERE state='ready' OR state='sending' LIMIT 1""").fetchone())):
+                        if _waiting(db,self.agent.actor):
                             state = "waiting"
                 # Coalesce rapid identical reports across short separate polls.
                 # Use the transition's timestamp, never the eventual send time.

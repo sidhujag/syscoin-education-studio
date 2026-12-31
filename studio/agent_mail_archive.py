@@ -188,6 +188,10 @@ def compact(db, reference, event, reply, source, checksum):
                 saved["own_reply"]=dict(id=canonical,stamp=alias["stamp"])
                 text,saved=_finish_words(db,scope,reply,text,saved)
             receipt=encode(saved)
+        if proposal and proposal.get("own_effects"):
+            saved=json.loads(receipt or "{}")
+            saved["own_effects"]=proposal["own_effects"]
+            receipt=encode(saved)
         db.execute("UPDATE agent_model_runs SET text=?,proposed=? WHERE actor=? AND request_id=?",
                    (text if keep else "",receipt,actor,request))
     return True

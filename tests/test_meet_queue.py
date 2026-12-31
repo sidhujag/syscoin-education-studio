@@ -39,6 +39,8 @@ class MeetQueue(TestCase):
             invite=event(actor,self.f.now)
             self.f.update("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
                 VALUES(%s,'email','agentmail',%s,%s,'test',%s)""",actor,actor,invite.address,self.f.now)
+        from tests.meet_fixtures import choose_join
+        choose_join(self.service, invite)
         cloud_voice.reserve(self.service,actor,invite.ticket,room=invite.room,expiry=invite.end,invitation=invite)
         cloud_meet._name(self.service,invite)
         cloud_meet._bot(self.service,invite.ticket,"bot_"+actor)
@@ -377,11 +379,13 @@ class MeetQueue(TestCase):
         self.assertIsNone(self.claim(visit))
         self.assertEqual(self.deliveries(),{message:"missed"})
 
-    def test_owner_leave_and_return_cannot_transfer_request(self):
+    def test_actor_leave_and_return_cannot_transfer_request(self):
         visit=self.join()
         message=self.send()
         def act(intent):
-            cloud_voice.route(self.service,dict(action="meet",member=self.actor,reference=self.ref(),intent=intent))
+            ref=self.ref()
+            with self.db(True) as db:
+                self.assertTrue(attendance.request(db,self.actor,self.f.now,ref,intent)["accepted"])
         act("leave")
         self.assertIsNone(self.claim(visit))
         cloud_voice.end(self.service,visit.ticket,departed=True)
@@ -479,7 +483,9 @@ class GuidanceTiming(IsolatedAsyncioTestCase):
     async def test_actual_leave_after_claim_blocks_send(self):
         message=self.q.send(body="The slides are ready.")
         def leave():
-            cloud_voice.route(self.q.service,dict(action="meet",member=self.q.actor,reference=self.q.ref(),intent="leave"))
+            ref=self.q.ref()
+            with self.q.db(True) as db:
+                self.assertTrue(attendance.request(db,self.q.actor,self.q.f.now,ref,"leave")["accepted"])
             return True
         self.guide.authorized=leave
         await self.pump()
@@ -618,8 +624,9 @@ class GuidanceTiming(IsolatedAsyncioTestCase):
         message=self.q.send(body="🌿"*760+"Private tail")
         async def leave_after_first(key):
             if len(self.sent)==1:
-                cloud_voice.route(self.q.service,dict(action="meet",member=self.q.actor,
-                    reference=self.q.ref(),intent="leave"))
+                ref=self.q.ref()
+                with self.q.db(True) as db:
+                    self.assertTrue(attendance.request(db,self.q.actor,self.q.f.now,ref,"leave")["accepted"])
             self.ack(key)
         await self.pump(leave_after_first)
         await self.pump()

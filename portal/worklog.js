@@ -6,6 +6,11 @@ import { mediaViewer } from "./media.js";
 import { sizeChat } from "./chat-size.js";
 
 const types={peer:"Shared task",project:"Project",work:"Submission",case:"Support"};
+// Keep an exact readable heading without changing the task key or authored title.
+function visibleTaskTitle(card){
+  const key=/^(project|case):([1-9]\d*)$/.exec(card.key);
+  return key?authoredDisplayName(card.title)||(key[1]==="project"?"Project":"Case")+" #"+key[2]:card.title;
+}
 // The assignment receipt calls acceptance "working". Only a current Work
 // projection distinguishes that from progress, a blocker or pending help.
 const workLabels={working:"In progress",offered:"Awaiting acceptance",submitted:"Submitted for review",
@@ -591,7 +596,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       const item=button(null,()=>selection?link(card,selection,true,anchor(item),item):
         load({item:card.key,parent:page,anchor:anchor(item)}),"task-card");
       item.dataset.key=card.key;
-      item.append(title(card,timestamp,!!page.search),node("strong","",card.title));
+      item.append(title(card,timestamp,!!page.search),node("strong","",visibleTaskTitle(card)));
       const sub=node("div","task-byline");
       const people=responsibleMembers(card).map(id=>display(data.names,id));
       sub.append(status(card),node("span","task-team",people.join(", ")||"No assignee"));
@@ -783,7 +788,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     const {card,names,links}=data;
     if(card.key!==page.item)throw Error();
     const nav=heading(box);
-    const headingText=node(team?"h2":"h4","task-title",card.title);
+    const headingText=node(team?"h2":"h4","task-title",visibleTaskTitle(card));
     headingText.tabIndex=-1;headingText.dataset.workControl="detail:title:"+card.key;
     if(team){
       const meta=title(card,timestamp,true);

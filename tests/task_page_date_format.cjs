@@ -9,6 +9,7 @@ function extract(start,end){
 // Run the exact clock-producing functions and the changed-page dispatch.
 // Non-clock UI functions are inert stand-ins; no requests or actions occur.
 const fragments=[
+  extract("function visibleTaskTitle(","const workLabels="),
   extract("const taskDateOptions=","function query("),
   extract("  function title(card,","  function status(card)"),
   extract("  function list(box,","  function sectionHeading("),

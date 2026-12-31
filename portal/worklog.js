@@ -433,6 +433,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
   // task read and an exact source match, never cached message content.
   function suspend(){
     if(!page)return;
+    // Recheck the task ID before displaying its title again.
+    delete page.selectedDisplay;
     const focused=document.activeElement;
     const at=page.message?page.anchor:focused===taskList?{action:"back"}:
       root.contains(focused)&&focused.matches(".task-card,.task-conversation,[data-work-control]")?anchor(focused):null;
@@ -615,7 +617,9 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     const grid=node("div","task-cards"),projections=[];
     for(const card of data.items){
       const item=button(null,()=>selection?link(card,selection,true,anchor(item),item):
-        load({item:card.key,parent:page,anchor:anchor(item)}),"task-card");
+        load({item:card.key,parent:page,anchor:anchor(item),selectedDisplay:
+          item.querySelector(".task-byline > span")?.textContent.includes(card.key)?
+            {title:item.querySelector(":scope > strong").textContent,key:item.querySelector(".task-byline > span").textContent}:null}),"task-card");
       item.dataset.key=card.key;
       item.append(title(card,timestamp,!!page.search),node("strong","",visibleTaskTitle(card)));
       const sub=node("div","task-byline");
@@ -964,8 +968,11 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       const post=node("article","task-update");
       post.classList.toggle("task-target",item.id===m.id);
       post.append(node("strong","",item.member_id==="owner"?"You":display(data.names,item.member_id)),
-        node("small","",new Date(item.created_at*1000).toLocaleString()),
-        node("p","task-copy",item.held?"Message on hold":item.body));
+        node("small","",new Date(item.created_at*1000).toLocaleString()));
+      // Earlier context also shows original bodies, including amended ones.
+      if(item.superseded_by||item.superseded)
+        post.append(node("small","","Amended · historical discussion"));
+      post.append(node("p","task-copy",item.held?"Message on hold":item.body));
       if(team&&item.id===m.id)box.append(post);
       else log.append(post);
     }
@@ -976,6 +983,11 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       earlier.ontoggle=()=>{if(page===here&&root.contains(earlier))here.earlier=earlier.open;};
       earlier.append(summary,log);box.append(earlier);
     }else if(!team)box.append(log);
+  }
+  function selectedContext(note,here){
+    const selected=here.selectedDisplay;
+    if(selected)note.append(" · ",node("bdi","",selected.title)," · ",node("bdi","",selected.key));
+    return note;
   }
   async function load(next,quiet=false,at=null,warning="",announceSearch=null){
     if(!current())return;
@@ -1010,7 +1022,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       // Keep a keyboard action in this pane while its button is replaced.
       // Otherwise a held Space can start scrolling the document mid-read.
       const park=root.contains(origin)&&!searchBar.contains(origin)&&origin.matches("button:focus-visible");
-      const progress=showProgress(node("p","task-caption"),"Loading…","Still loading…");
+      const progress=selectedContext(showProgress(node("p","task-caption"),"Loading…","Still loading…"),next);
       parkedStatus=null;
       render(progress);
       if(park&&document.activeElement===document.body){
@@ -1116,10 +1128,15 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       grid?.addEventListener("focusin",({target})=>{
         if(target.matches(".task-card:focus-visible"))followTask(target);
       });
-      signature=mark;delete next.landing;
+      signature=mark;delete next.landing;delete next.selectedDisplay;
     }catch(e){
       if(valid()){
-        const message=e.status?e.message:"Couldn’t refresh this view.",mark="error:"+message;
+        // Retain only the already-visible marked choice during a temporary
+        // refusal. An unavailable task must not keep that old context.
+        if(!(e.status===408||e.status===429||e.status>=500&&e.status<600||
+             !e.status&&(e instanceof TypeError||e.name==="TimeoutError")))delete next.selectedDisplay;
+        const message=e.status?e.message:"Couldn’t refresh this view.";
+        const mark="error:"+JSON.stringify([message,next.selectedDisplay]);
         if(quiet&&previous===page&&signature===mark)return;
         signature=mark;
         const focus=document.activeElement,owned=quiet&&root.contains(focus)&&!searchBar.contains(focus);
@@ -1129,7 +1146,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
         const retry=action("Retry",()=>load(next,false,at),"retry");
         const back=team&&next.message?null:next.parent?backButton(next):action("Tasks",()=>{selection=null;load(home());},"tasks");
         const actions=node("div","buttons task-error-actions");actions.append(retry);if(back)actions.append(back);
-        render(...(warning?[node("p","task-warning",warning)]:[]),describeRecovery(node("p","task-caption",message),retry,back),actions);
+        render(...(warning?[node("p","task-warning",warning)]:[]),describeRecovery(selectedContext(node("p","task-caption",message),next),retry,back),actions);
         resultNotice="Could not search tasks. Use Retry to check the same query.";
         if(refocused)retireRefocusedStatus(retry);
         else if(owned)focusControl(back&&focus.dataset.workControl===back.dataset.workControl?back:retry,reveal);

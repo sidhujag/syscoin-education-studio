@@ -2,11 +2,13 @@
 import os
 import sqlite3
 from unittest import TestCase
+from unittest.mock import patch
 
 from studio import agent_live, agent_mailbox, agent_mission, agent_peer_work, agent_social
 from studio.agent import Agent
 from studio.agent_store import Slot
 from tests.agent_fixture import operator_directory
+from tests.test_agent_tools import BLIND, TRAIN
 
 
 class FirstInstall(TestCase):
@@ -15,6 +17,22 @@ class FirstInstall(TestCase):
 
     def test_interrupted_slot_setup_can_retry_after_reopen(self):
         self.check_retry(managed=True)
+
+    def test_study_estimate_uses_the_installed_registry_read_only(self):
+        slot = Slot(operator_directory(self), "planner", os.urandom(32))
+        agent = Agent.create(slot, "Worker")
+        agent_peer_work.approve(agent, operation="study", objective="Read the label", topic="Labels",
+                                cases=BLIND, examples=TRAIN, calls=1, batches=1, choose=True)
+        estimate = agent_peer_work.Study.revision_budget
+
+        def check(study, db, remaining):
+            self.assertEqual(db.execute("PRAGMA query_only").fetchone()[0], 1)
+            return estimate(study, db, remaining)
+
+        with patch.object(agent_peer_work.Study, "revision_budget", autospec=True, side_effect=check) as seen:
+            # Without an approved decision model, the worker stops after the estimate.
+            self.assertEqual(agent_peer_work.advance(Agent(slot)), "held")
+            seen.assert_called_once()
 
     def check_retry(self, *, managed):
         def names(db):

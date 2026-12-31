@@ -190,24 +190,35 @@ The personal cases use temporary files and actual local ranking. Tool execution 
 
 ## Learn a missing text operation
 
-Install the tools extra. Give a task and labelled input/output pairs, omitting a named tool.
+Use the environment where you installed `studio-agent` and the tools extra.
+Give a task and labelled input/output pairs, omitting a named tool.
 The first step looks for a current local method that matches every example. It can author and
 test one privately if needed. The remaining steps select evidence, run the chosen version in
 Wasmtime and return the result. The training pairs stay out of inference requests. Share only the public implementation you choose. Keep private tests on the worker.
 
 ```sh
-printf '%s\n' '[{"input":"a pkg[zip] @1","output":"zip"},{"input":"b pkg[test]!2","output":"test"}]' > labels.json
+work=$(mktemp -d)
+db="$work/personal.db"
+studio-agent --db "$db" init Mika
+printf '%s\n' '[{"input":"a pkg[zip] @1","output":"zip"},{"input":"b pkg[test]!2","output":"test"}]' > "$work/labels.json"
 brief='Failed package pkg[core].'
 ref=$(python -c 'import json, sys; from studio.source_ref import locate; print(json.dumps(locate(sys.argv[1], sys.argv[1])))' "$brief")
-studio-agent --db personal.db goal 'Which package failed?' --examples labels.json --text "$brief" --selection "$ref"
-studio-agent --db personal.db run --steps 4
+goal=$(studio-agent --db "$db" goal 'Which package failed?' --local-only \
+  --examples "$work/labels.json" --text "$brief" --selection "$ref" | \
+  python -c 'import json, sys; print(json.load(sys.stdin)["goal"])')
+studio-agent --db "$db" run --goal "$goal" --steps 4
+studio-agent --db "$db" inspect
 ```
+
+The result is `core`. Repeat `studio-agent --db "$db" run --goal "$goal"` to read the saved result.
 
 In Python pass `examples=[...]` to `agent.goal`. Bind the chosen passage for a literal reader with
 `selection=source_ref.locate(brief, brief)` as in this single-record example. Supply `args` for an
 explicit input instead of a model-selected excerpt; a literal reader still needs its source reference.
 Up to three personal candidates can be tested.
-A failed fit, missing isolation or changed version needs more evidence or an explicit replan.
+If you see `Isolation unavailable`, install the tools extra on a supported worker
+and repeat `studio-agent --db "$db" run --goal "$goal" --steps 4`.
+A failed fit or changed version may need more evidence or an explicit replan.
 Unrelated ready work can continue. Practice success earns no independent credit.
 
 ## Hosting and sharing

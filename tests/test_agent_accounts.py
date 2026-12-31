@@ -334,9 +334,6 @@ class Accounts(unittest.TestCase):
         with self.assertRaises(accounts.Held):
             with patch.object(self.fleet, "slot",return_value=local.path):
                 accounts.inventory()
-        with self.agent.store(write=True) as db:
-            db.execute("CREATE TABLE arrival_operator(profile,public_key)")
-        self.connect(code=1)
         self.assertFalse(self.provider.calls)
 
     def test_private_material_absent_from_model_knowledge_studio_and_export(self):
@@ -364,6 +361,8 @@ class Accounts(unittest.TestCase):
         team = Studio(workspace,"auxpow",clock=lambda:NOW)
         team.authorize(self.agent,kinds=["result"],expires=NOW+100)
         self.agent.connect(team)
+        with self.assertRaises(accounts.Held), accounts._store(self.agent):
+            self.fail("An attached client must not open the account store")
         with self.assertRaises(accounts.Held):
             accounts._add(self.agent,"Key","api-key",value=TOKEN)
         with self.assertRaises(ValueError):

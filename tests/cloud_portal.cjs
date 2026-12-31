@@ -61412,3 +61412,82 @@ test("Work passive · storyboard format chooser "+width+" "+mode,async t=>{
  if(mode==="sibling"||mode==="quiet"){assert.ok(exact.focus&&sameCard);}
  else assert.equal(exact.focus,false);
 });
+
+// An unrelated Reviews & credit count must not cancel a real held press
+// on its exact unchanged current reviewed-task launcher.
+for(const width of [320,1180])for(const mode of ["same","aged","changed","changed receipt","changed timestamp","removed","newer"])
+test("Profile standing · held exact reviewed task "+width+" "+mode,async t=>{
+ const {p,user,handlers,start,reads,posts}=await chatDesk(t,width,{wheel:true});
+ user.standing=true;
+ const latest={key:"peer:31",title:"Fictional reviewed task",outcome:"approved",at:now-(mode==="aged"?118:80),reviewer:"coordinator"};
+ let summary={work:{approved:1,latest},reputation:1},asOf=now;
+ handlers["member-standing"]=member=>({member,as_of:asOf,...summary});
+ const taskReads=[],worklog=handlers.worklog;
+ handlers.worklog=(...args)=>{
+   const result=worklog(...args),key=args[3].get("item");
+   if(key){taskReads.push(key);return {...result,card:{...result.card,key}};}
+   return result;
+ };
+ await start();await p.click("#rail-dms [data-thread='dm:eng']");
+ await p.fill("#draft","Fictional unsent local draft");
+ await p.locator("#profile-toggle").press("Enter");
+ const panel=p.locator("#profile-standing"),profile=p.locator("#person-more"),review=panel.locator("button[data-key]");
+ await review.waitFor();await review.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ const old=await review.elementHandle(),label=await review.textContent(),oldTime=await review.locator("time").textContent();
+ const point=await review.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+   return {x,y,full:elementPlacement(e)?.full,hit:e.contains(document.elementFromPoint(x,y)),key:e.dataset.key};});
+ assert.ok(point.full&&point.hit&&point.key==="peer:31",JSON.stringify(point));
+ let newer;
+ if(mode!=="newer"){
+   await p.mouse.move(point.x,point.y);
+   await old.evaluate(e=>{window.standingPress=null;document.addEventListener("pointerdown",event=>{
+     standingPress={trusted:event.isTrusted,exact:e.contains(event.target)};
+   },{capture:true,once:true});});
+   await p.mouse.down();assert.deepEqual(await p.evaluate(()=>standingPress),{trusted:true,exact:true});
+ }else{
+   await review.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+   assert.ok(await review.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+ }
+ const held=Promise.withResolvers(),started=Promise.withResolvers(),original=handlers["member-standing"];
+ t.after(()=>held.resolve(original("eng")));
+ handlers["member-standing"]=member=>{started.resolve(member);return held.promise;};
+ const count=reads.filter(op=>op==="member-standing").length,tick=p.clock.fastForward(13000);
+ assert.equal(await started.promise,"eng");
+ if(mode==="newer"){
+   newer=p.locator("#side-close");await newer.focus();assert.ok(await newer.evaluate(e=>e===document.activeElement));
+ }
+ summary={work:{...summary.work},reputation:2};
+ if(mode==="aged")asOf=now+13;
+ if(mode==="changed"){summary.work.approved=2;summary.work.latest={...latest,key:"peer:32",title:"Fictional new reviewed task"};}
+ if(mode==="changed receipt"){summary.work.approved=0;summary.work.changes=1;summary.work.latest={...latest,outcome:"changes",at:now-40};}
+ if(mode==="changed timestamp")summary.work.latest={...latest,at:now-10};
+ if(mode==="removed")summary.work={approved:0,awaiting:1};
+ handlers["member-standing"]=original;held.resolve(original("eng"));await tick;
+ await panel.getByText("2 guide adopters",{exact:true}).waitFor();
+ const observation=await old.evaluate((e,point)=>{
+   const current=document.elementFromPoint(point.x,point.y)?.closest("button");
+   return {connected:e.isConnected,same:current===e,key:current?.dataset.key||"",active:document.activeElement.id||document.activeElement.dataset.key||document.activeElement.tagName};
+ },point);
+ assert.deepEqual(taskReads,[]);assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="member-standing").length,count+1);
+ if(mode==="aged")assert.notEqual(await review.locator("time").textContent(),oldTime);
+ if(mode!=="newer"){await p.mouse.up();await p.clock.runFor(200);}
+ const work=p.locator("#side-work"),opened=await work.isVisible();
+ console.log("STANDING_HELD_REVIEW",JSON.stringify({width,mode,point,observation,opened,taskReads}));
+ if(mode==="same"||mode==="aged"){
+   assert.ok(observation.connected&&observation.same&&observation.key==="peer:31",JSON.stringify(observation));
+   await work.locator(".task-title").waitFor();assert.deepEqual(taskReads,["peer:31"]);
+ }else if(mode.startsWith("changed")){
+   assert.ok(!observation.connected&&!opened);assert.deepEqual(taskReads,[]);
+   const key=mode==="changed"?"peer:32":"peer:31";
+   assert.equal(await review.getAttribute("data-key"),key);
+   if(mode==="changed receipt"||mode==="changed timestamp")assert.notEqual(await review.textContent(),label);
+   await review.press("Enter");await work.locator(".task-title").waitFor();assert.deepEqual(taskReads,[key]);
+ }else if(mode==="removed"){
+   assert.ok(!observation.connected&&!opened);assert.equal(await review.count(),0);assert.deepEqual(taskReads,[]);
+ }else{
+   assert.ok(observation.connected&&!opened);assert.deepEqual(taskReads,[]);
+   assert.ok(await newer.evaluate(e=>e===document.activeElement));assert.equal(await review.textContent(),label);
+ }
+ assert.equal(await p.inputValue("#draft"),"Fictional unsent local draft");
+ assert.deepEqual(posts,[]);
+});

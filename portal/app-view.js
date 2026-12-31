@@ -157,7 +157,7 @@ function details(args,tool){
 
 // All approval controls live in Studio, outside the provider's document.
 // The caller owns the request ID, deduplication and private receipt.
-export function present({main,bar,resource,tool,source,active,submit,recheck,receipt,exit}){
+export function present({main,bar,resource,tool,source,active,submit,recheck,receipt,restoreControlFocus,exit}){
   const identity=node("div","ap-view-identity");
   const context=hint(tool?"Private form · Review in Studio before sending.":"Saved result · Only you see this view.");
   identity.append(caption(source),context);
@@ -208,7 +208,7 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
   protectEditor();
   function focusFeedback(target,reveal){
     if(!target||!target.getClientRects().length)return;
-    if(document.activeElement!==target)target.focus({preventScroll:true});
+    if(document.activeElement!==target)restoreControlFocus(target,reveal);
     if(reveal&&!elementPlacement(target)?.full)target.scrollIntoView({block:"nearest",behavior:"instant"});
   }
   function suspend(){

@@ -927,6 +927,14 @@ export function createApps(host){
     controlSize.disconnect();
     controlReader?.close();controlReader=null;
   }
+  // A replacement can inherit focus without taking over a reader's scroll.
+  // The synchronous focusin listeners need the same intent as focus() itself.
+  function restoreControlFocus(target,reveal){
+    const prior=restoredOffscreen;
+    restoredOffscreen=reveal===false?target:null;
+    try{target.focus({preventScroll:true});}
+    finally{restoredOffscreen=prior;}
+  }
   function followControl(target,port,revealOrigin){
     stopControlReader();
     controlReader=ownedReader(target,{port,revealOrigin,current:()=>port.contains(target)});
@@ -1675,9 +1683,7 @@ export function createApps(host){
             revealInPane(control,control.closest(".ap-scroll,.ap-bar"));
             if(navigation?.contains(control))revealDirectoryTab(control);
           }
-          if(v.focusVisible===false)restoredOffscreen=control;
-          try{control.focus({preventScroll:true});}
-          finally{restoredOffscreen=null;}
+          restoreControlFocus(control,v.focusVisible);
           if(v.caret&&control.selectionStart!=null)control.setSelectionRange(...v.caret);
           if(document.activeElement===control&&v.destinationScroll!=null&&control.matches(".ap-destination"))control.scrollTop=v.destinationScroll;
         }
@@ -3205,7 +3211,7 @@ export function createApps(host){
         await currentAccess(token,true);
         return liveView()&&v.verified===accessRead;
       };
-      providerView=renderer.present({main,bar,resource,tool,source:appSource(app),active:liveView,submit,recheck,receipt,exit:back});
+      providerView=renderer.present({main,bar,resource,tool,source:appSource(app),active:liveView,submit,recheck,receipt,restoreControlFocus,exit:back});
     }catch(e){
       if(liveView())providerStopped(v,definite(e)?message(e):
         "Couldn’t open the interactive view. You can still use Studio.",!definite(e));

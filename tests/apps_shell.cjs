@@ -2790,7 +2790,8 @@ test("A current, archived and threaded room all count the owner and keep meaning
   await shot(p,"owner-room");
   await chooseMessageAction(row,"Reply in thread");
   const root=p.locator(".discussion-list .discussion-root");
-  assert.equal(await root.locator(".message-head small").innerText(),"Human");
+  assert.equal(await root.locator(".message-head small:not(.discussion-identity)").innerText(),"Human");
+  assert.equal(await root.locator(".message-head .discussion-identity").innerText(),"Message #39");
   assert.doesNotMatch(await root.innerText(),/Human participant:/);
   assert.deepEqual(writes,[]);
 });

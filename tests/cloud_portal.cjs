@@ -70037,3 +70037,41 @@ for(const width of [320,390])for(const mode of ["prepend","unchanged"])test("Sha
  if(mode==="unchanged")assert.equal(after.scroll,before.scroll);
  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="media").length,0);
 });
+test("Shared Links · rotation reveals the retained row and a fresh cover remembers later movement",async t=>{
+ const {p,start,handlers,posts,reads}=await chatDesk(t,390,{wheel:true});
+ const item=id=>({id,member_id:"eng",created_at:now-id,links:["https://example.invalid/"+id]});
+ let rows=Array.from({length:14},(_,i)=>item(81-i));
+ handlers.thread_files=(thread,_prior,_job,q)=>{
+   const category=q.get("category");
+   return {thread,category,items:category==="links"?rows:[],before:0};
+ };
+ const size=width=>p.setViewportSize({width,height:460});
+ await size(390);await start();await p.locator("#rail-dms [data-thread='dm:eng']").press("Enter");
+ await p.locator("#open-shared").press("Enter");await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ await p.locator('.shelf-tab[data-category="links"]').press("Enter");
+ const pane=p.locator("#side-shared"),query=p.locator("#rail-search"),row=pane.locator('.shelf-entry[data-event="75"]');
+ await row.waitFor();await pauseAfterSetup(p);
+ const anchor=await row.elementHandle();
+ const top=()=>anchor.evaluate(e=>{
+   const r=e.getBoundingClientRect(),b=e.closest("#side-shared").getBoundingClientRect();
+   if(!e.isConnected||r.top>=b.top||r.bottom<=b.top||!e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))return null;
+   return r.top-b.top;
+ });
+ const prepend=async id=>{
+   await p.waitForSelector("#detail.rail-only");assert.ok(await pane.isHidden());
+   rows=[item(id),...rows];await p.clock.fastForward(17000);
+   await pane.locator('.shelf-entry[data-event="'+id+'"]').waitFor({state:"attached"});
+   assert.ok(await pane.isHidden());assert.ok(await query.evaluate(e=>e===document.activeElement));
+ };
+ await row.evaluate(e=>{const pane=e.closest("#side-shared");pane.scrollTop+=e.getBoundingClientRect().top-pane.getBoundingClientRect().top+11;});
+ await p.clock.runFor(100);const before=await top();assert.ok(before<-9);
+ await p.locator("#rail-toggle").press("Enter");await query.focus();await prepend(82);
+ await size(1180);await p.clock.runFor(100);await p.waitForSelector("#detail:not(.rail-only)");
+ assert.ok(Math.abs(await top()-before)<=1);assert.ok(await query.evaluate(e=>e===document.activeElement));
+ await pane.evaluate(e=>e.scrollTop+=13);await p.clock.runFor(100);
+ const moved=await top();assert.ok(moved<before-10);
+ await size(390);await p.clock.runFor(100);await prepend(83);
+ await p.locator("#rail-close").press("Enter");await p.waitForSelector("#detail:not(.rail-only)");
+ assert.ok(Math.abs(await top()-moved)<=1);assert.ok(await p.locator("#rail-toggle:focus").count());
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("media"));
+});

@@ -283,8 +283,10 @@ class Voice(TestCase):
                                 (fixture.source,)).fetchone()[0]
         fixture.start()
         fixture.work()
-        fixture.r.ask("Use Cherry for the compiler instead.", reply_to=answer)
+        text = "Use Cherry for the compiler instead."
+        event = fixture.r.ask(text, reply_to=answer)
         events = fixture.poll()
-        correction, = [e for e in events if "Use Cherry for the compiler instead." in e["content"]]
-        self.assertIn("Owner wrote In reply to you", correction["content"])
+        correction, = [e for e in events if e["text"] == text]
+        self.assertEqual((correction["id"], correction["sender"], correction["thread"], correction["reply_to"]),
+                         (event, "owner", "dm:coordinator", answer))
         fixture.assert_private_answer_context(events)

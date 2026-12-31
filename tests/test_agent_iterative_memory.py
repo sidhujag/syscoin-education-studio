@@ -1073,6 +1073,114 @@ class IterativeMemory(TestCase):
     def test_explicit_forget_crosses_a_completed_response_bridge(self):
         self._completed_response_bridge(withdraw=False)
 
+    def test_withdrawn_explicit_history_retires_later_private_work(self):
+        from studio.agent_connector import Binding
+        note=self.a.remember("A private reference for the first worksheet.")
+        for options in (dict(memories=[note]),dict(context="minimal")):
+            with self.subTest(options=options):
+                # Both are valid explicit history, outside automatic work recall.
+                seed=self.a.goal("Which package failed?",text="The amber package failed.",**options)
+                self.provider.return_value=("The amber package failed.",(30,8))
+                self.assertEqual(self.a.run(goal=seed,route=loops.A)["state"],"completed")
+                bridge=self.a.goal("Inspect the worksheet.",loop=dict(route=loops.A,effort="low",steps=2,budget_micros=0))
+                self.provider.return_value=self.choice("reconsider",dict(query="",cursor="",open=[seed]))
+                self.assertEqual(self.a.run(goal=bridge)["state"],"ready")
+                self.provider.return_value=self.choice("answer","Bridge finding.")
+                self.assertEqual(self.a.run(goal=bridge)["state"],"completed")
+                self.assertIn("amber package",self.provider.call_args.args[1])
+                child=self.a.goal("Review another worksheet.")
+                self.provider.return_value=self.choice("answer","Derived answer.",memories.lesson("Worksheet","Derived lesson."))
+                self.assertEqual(self.a.run(goal=child,route=loops.A,decide=True)["state"],"completed")
+                self.assertIn("Bridge finding.",self.provider.call_args.args[1])
+                self.assertIn("Derived lesson.",str(self.a.reflections()))
+                self.a._binding=Binding("offline-workspace",self.a.actor,self.a.identity,1)
+                self.assertFalse(self.a.withdraw(self.a.share("result",seed)))
+                cold=Agent(self.f.path)
+                self.assertFalse(cold.reflections())
+                with cold.store() as db:
+                    page=agent_recall.model_page(db,cold,dict(query="",cursor="",open=[seed,bridge,child]))
+                    self.assertFalse(page["items"])
+                    self.assertTrue(agent_recall.record_pin(db,child))
+
+    def test_queued_note_withdrawal(self):
+        self._withdraw_note("queued")
+
+    def test_shared_note_withdrawal(self):
+        self._withdraw_note("shared")
+
+    def test_note_withdrawal_discovered_on_sync(self):
+        self._withdraw_note("sync")
+
+    def test_direct_note_with_same_id_as_unrelated_work(self):
+        self._withdraw_note("direct")
+
+    def _withdraw_note(self, mode):
+        from unittest.mock import Mock
+        from studio.agent_connector import Binding
+        def learn(label, collision=None):
+            note=self.a.remember(label+" package failed.")
+            if collision:
+                # The earlier reader saw work. The new one sees a note with the same ID.
+                with self.a.store(write=True) as db:
+                    db.execute("UPDATE memories SET id=? WHERE id=?",(collision,note))
+                note=collision
+            seed=self.a.goal("Which package failed?",memories=[note])
+            self.provider.return_value=(label+" package failed.",(30,8))
+            self.assertEqual(self.a.run(goal=seed,route=loops.A)["state"],"completed")
+            self.assertIn(label+" package failed.",self.provider.call_args.args[1])
+            bridge=self.a.goal("Check the record.",loop=dict(route=loops.A,effort="low",steps=2,budget_micros=0))
+            source=note if collision else seed
+            self.provider.return_value=self.choice("reconsider",dict(query="",cursor="",open=[source]))
+            self.assertEqual(self.a.run(goal=bridge)["state"],"ready")
+            self.provider.return_value=self.choice("answer",label+" finding.")
+            self.assertEqual(self.a.run(goal=bridge)["state"],"completed")
+            prompt=self.provider.call_args.args[1]
+            self.assertIn(label+" package failed.",prompt)
+            cards=json.loads(prompt)["your_memory"]["reminders"]
+            self.assertIn("note" if collision else "work",[c["source_kind"] for c in cards if c.get("source_id")==source])
+            child=self.a.goal("Review the finding.")
+            self.provider.return_value=self.choice("answer",label+" conclusion.",memories.lesson("Checklist",label+" lesson."))
+            self.assertEqual(self.a.run(goal=child,route=loops.A,decide=True)["state"],"completed")
+            self.assertIn(label+" finding.",self.provider.call_args.args[1])
+            self.assertIn(label+" lesson.",str(self.a.reflections()))
+            return note,seed,bridge,child
+        control=learn("Birch")
+        note,seed,bridge,child=learn("Maple",control[1] if mode=="direct" else None)
+        self.a._binding=Binding("offline-workspace",self.a.actor,self.a.identity,1)
+        op=self.a.share("memory",note)
+        if mode=="shared":
+            self.a._studio=Mock()
+            self.a._studio.withdrawn.return_value=False
+            self.a._studio.send.return_value=dict(operation=op,state="shared")
+            self.assertEqual(self.a.sync(only=op),[dict(operation=op,state="shared")])
+        cold=Agent(self.f.path)
+        cold._binding=self.a._binding
+        def check(phase):
+            fresh=Agent(self.f.path)
+            with fresh.store() as db:
+                def opened(ids):
+                    page=agent_recall.model_page(db,fresh,dict(query="",cursor="",open=list(ids)))
+                    return [row["id"] for row in page["items"]]
+                self.assertEqual(opened(control),list(control))
+                with self.subTest(phase=phase,view="history"):
+                    self.assertFalse(opened([seed,bridge,child]))
+            self.assertEqual(fresh.run(goal=child)["text"],"Maple conclusion.")
+            with self.subTest(phase=phase,view="lessons"):
+                self.assertEqual([row["insight"] for row in fresh.reflections()],["Birch lesson."])
+        if mode!="sync":
+            self.assertFalse(cold.withdraw(op))
+            check("pending")
+        cold._studio=Mock()
+        cold._studio.withdraw.return_value=cold._studio.withdrawn.return_value=True
+        self.assertEqual(cold.sync(only=op),[dict(operation=op,state="withdrawn")])
+        cold._studio.send.assert_not_called()
+        check("acknowledged")
+        self.assertEqual(self.provider.call_count,8)
+        self.provider.return_value=self.choice("answer","New review.")
+        self.assertEqual(cold.run(goal=cold.goal("Fresh checklist"),route=loops.A,decide=True)["state"],"completed")
+        self.assertIn("Birch lesson.",self.provider.call_args.args[1])
+        self.assertNotIn("Maple lesson.",self.provider.call_args.args[1])
+
     def test_withdrawn_result_hides_learning_across_completed_response_bridge(self):
         self._completed_response_bridge(withdraw=True)
 

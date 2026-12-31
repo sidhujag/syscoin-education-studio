@@ -743,7 +743,23 @@ def previous_words(db,agent,*requests,packet):
     return {},False
 
 
-def _sources(db, agent=None, *, terms=(), include_observations=True, include_reflections=True,memo=None,only=None,current_work=False):
+def _note_source(key,text,origin,at,order):
+    """One typed local note projection for exact reads and their source receipts."""
+    provided=re.fullmatch(r"goal-input:([a-f0-9]{32}):([0-9]+)",origin)
+    if origin=="personal" or provided:
+        source="note"
+    elif origin=="local practice":
+        source="practice"
+    else:
+        return None
+    meta=dict(audience="agent_private")
+    if provided:
+        meta.update(source_kind="provided_input",origin="external",who="operator",
+                    goal=provided[1],step=int(provided[2]))
+    return key,source,at,order,(text,),meta
+
+
+def _sources(db, agent=None, *, terms=(), include_observations=True, include_reflections=True,memo=None,only=None,current_work=False,work_filter=None):
     from . import agent_observation_turn as attention, agent_memory
     # A previously selected page names exact local IDs. Reopen only those
     # records, including any original note dependencies of a work result.
@@ -778,18 +794,12 @@ def _sources(db, agent=None, *, terms=(), include_observations=True, include_ref
             SELECT rowid,id,text,provenance,created FROM memories m WHERE """+current+note_filter,args):
         if not _safe(key, text):
             continue
-        provided=re.fullmatch(r"goal-input:([a-f0-9]{32}):([0-9]+)",origin)
-        if origin == "personal" or provided:
-            source = "note"
-        elif origin == "local practice" and key in practices()[0]:
-            source = "practice"
-        else:
+        record=_note_source(key,text,origin,at,order)
+        if not record or record[1]=="practice" and key not in practices()[0]:
             continue
         notes.add(key)
         if only is None or key in only:
-            yield key, source, at, order, (text,), dict(audience="agent_private",
-                **(dict(source_kind="provided_input",origin="external",who="operator",
-                         goal=provided[1],step=int(provided[2])) if provided else {}))
+            yield record
 
     # One source-typed local timeline. The observation adapter rechecks
     # current placement/mailbox ownership and original source projection.
@@ -839,27 +849,43 @@ def _sources(db, agent=None, *, terms=(), include_observations=True, include_ref
                   "AND json_type(l.config,'$.assignment')='object')"
                   if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_goal_loops'").fetchone() else "0")
     eligible=agent_memory.retired_work_clause(db) if current_work else ""
-    for order, key, question, brief, result, inputs, phase, at, assigned in db.execute(f"""
-            SELECT c.rowid,g.id,g.objective,g.brief,g.result,g.memories,c.phase,c.recorded,{assignment}
-            FROM goals g JOIN checkpoints c ON c.goal=g.id AND c.step=g.step-1
+    context=("CASE WHEN json_valid(c.receipt) THEN json_extract(c.receipt,'$.memory_context') IS NOT NULL ELSE 1 END"
+             if current_work else "0")
+    # Visit recent completions first to establish the cutoff for same-score
+    # matches. Keep exact reads on the goal index.
+    newest=" ORDER BY c.recorded DESC,c.rowid DESC" if work_filter and native is None else ""
+    index="INDEXED BY agent_checkpoint_time" if newest else ""
+    for order, key, question, brief, result, inputs, phase, at, assigned, bound in db.execute(f"""
+            SELECT c.rowid,g.id,g.objective,g.brief,g.result,g.memories,c.phase,c.recorded,{assignment},{context}
+            FROM goals g JOIN checkpoints c {index} ON c.goal=g.id AND c.step=g.step-1
             WHERE g.id IN ({local}) AND g.state='completed' AND g.phase='done'
-            AND c.phase IN ('answer','decision','summarize','iterate'){eligible}""",
+            AND c.phase IN ('answer','decision','summarize','iterate'){eligible}{newest}""",
             () if native is None else (agent_store.encode(native),)):
-        if phase=="summarize":
-            if current_work:
-                # A non-model exact delivery is the canonical original tool
-                # observation above, not another own answer under its goal ID.
-                if (not isinstance(memo,_ContextMemo) or key not in memo.checked_work) and key not in _work_candidates(
-                        db,agent,ident=key,authored=True,memo=memo):
-                    continue
-            elif not practices(plans=True)[1].get(key):
-                continue
-        if (assigned and phase != "iterate" or phase == "iterate" and not iteration_receipt(db,key,memo,experience=True)):
-            continue
         if not _safe(key, question, brief, result) or not set(json.loads(inputs)) <= notes:
             continue
-        yield key, "work", at, order, (question, "" if brief == result else brief, result), dict(
-            audience="agent_private", **({"assignment":True} if assigned else {}))
+        item=(key, "work", at, order, *_completed_work(question, brief, result, assigned))
+        if work_filter and not work_filter(item):
+            continue
+        # Revalidate context-bound answers for model search, exact opens and
+        # replay. Plain inputs keep their own checks. Exact tool deliveries
+        # already appear as observations and require no authored summary.
+        if current_work and (phase=="summarize" or phase in ("answer","decision") and bound):
+            if (not isinstance(memo,_ContextMemo) or key not in memo.checked_work) and key not in _work_candidates(
+                    db,agent,ident=key,authored=True,memo=memo):
+                continue
+        elif phase=="summarize" and not practices(plans=True)[1].get(key):
+            continue
+        if (assigned and phase != "iterate" or phase == "iterate" and not iteration_receipt(db,key,memo,experience=True)):
+            continue
+        yield item
+
+
+def _completed_work(objective, brief, result, assigned):
+    """Use the same completed result for current recall and historical withdrawal."""
+    meta = dict(audience="agent_private")
+    if assigned:
+        meta["assignment"] = True
+    return (objective, "" if brief == result else brief, result), meta
 
 
 def _terms(text):
@@ -1075,49 +1101,19 @@ def exact_record(db,ident,agent=None,memo=None,*,current_work=False):
     return {k:v for k,v in raw.items() if k not in ("reply_allowed","reply_purpose")}
 
 
-# Full source pins and exact displayed-page pins serve different purposes.
-# A page binds each row's presentation even when a derived label is added later.
-_PRESENTATION_LABELS=("direction","claimed_sender","recalled_provenance","audience","supersedes","recipient","source_status",*_CONVERSATION)
-
-
-def _presentation_fields(record):
-    if record.get("source")=="personal_mail":
-        return _PRESENTATION_LABELS[:2]
-    if record.get("source")=="studio_chat":
-        # The original signed event fixes the predecessor. Adding its local
-        # link does not change what was stored in an earlier history page.
-        return ("direction","supersedes")
-    # Only local records derive their audience. An observation's original
-    # audience stays in its source stamp and in every saved presentation.
-    if record.get("source")=="reflection":
-        return ("direction","recalled_provenance","audience")
-    if record.get("source_kind")=="task_update":
-        return ("direction","audience","source_status")
-    if record.get("source") in ("note","practice","work"):
-        return ("direction","audience")
-    return _PRESENTATION_LABELS[:1]
-
-
 def _record_stamp(record):
-    derived={"pending",*_presentation_fields(record)}
-    return agent_store.digest({k:v for k,v in record.items() if k not in derived})
+    # Only these fields can change on the same retained source. A signed
+    # history reread can supply a chat predecessor after the initial event.
+    mutable={"pending"}
+    if record.get("source")=="studio_chat":
+        mutable.add("supersedes")
+    if record.get("source_kind")=="task_update":
+        mutable.update(("direction","source_status"))
+    return agent_store.digest({k:v for k,v in record.items() if k not in mutable})
 
 
-def _page_fields(record,selector):
-    # Exact opens have always included the signed identity in their source
-    # stamp. Only timeline excerpts need to distinguish older presentations.
-    fields=_presentation_fields(record)
-    if selector["open"]:
-        return fields
-    if record.get("source")=="personal_mail":
-        # The exact outgoing record already pinned its recipient. Older
-        # timeline excerpts did not display it.
-        return (*fields,"recipient")
-    return (*fields,*observation_identity(record))
-
-
-def _page_labels(page,selector):
-    return [sorted(key for key in _page_fields(row,selector) if key in row) for row in page["items"]]
+def _linked_rows(page):
+    return [row["id"] for row in page["items"] if row["source"]=="studio_chat" and "supersedes" in row]
 
 
 def record_evidence(db,ident,agent=None,memo=None,*,current_work=False):
@@ -1223,16 +1219,6 @@ def record_pin(db,ident,agent=None,memo=None,*,current_work=False):
                 memo.observations.add(ident)
             elif record["source"] in ("note", "practice") or record["source"]=="work" and record.get("source_kind")=="tool_result":
                 memo.records[ident] = pin
-            elif (record["source"]=="work" and not model_observation_key(ident)
-                    and not _work_observation_key(ident) and ident not in memo.checked_work):
-                # Explicit opens can reach the same private result via a
-                # reflection. Its paid-turn evidence also applies there.
-                if db.execute("""SELECT 1 FROM goals g JOIN checkpoints c ON c.goal=g.id
-                        AND c.step=g.step-1 WHERE g.id=? AND c.phase IN ('answer','decision','summarize')
-                        AND (NOT json_valid(c.receipt) OR json_extract(c.receipt,'$.memory_context') IS NOT NULL)""",
-                        (ident,)).fetchone():
-                    if ident not in _work_candidates(db, agent, ident=ident, authored=True, memo=memo):
-                        return None
         memo[key]=pin
         memo["local-record-source",ident]=record["source"]
     return memo[key]
@@ -1603,7 +1589,7 @@ def capture_page(db,agent,selector):
     pin=dict(binding=_history_binding(db,selector["query"],""),rows=[
         [row["id"],stamp] for row,stamp in zip(found["items"],stamps)],
         truncated=found["truncated"],cursor=found.get("cursor",""),
-        view=agent_store.digest(found),labels=_page_labels(found,selector),
+        view=agent_store.digest(found),linked=_linked_rows(found),
         pending=[row["id"] for row in found["items"] if row.get("pending") is True])
     if status:={row["id"]:row["source_status"] for row in found["items"] if row.get("source_kind")=="task_update"}:
         pin["source_status"]=status
@@ -1627,7 +1613,7 @@ def selected_page(page,pin):
 def restore_page(db,agent,selector,pin):
     """Reopen the exact source and presentation recorded by capture_page."""
     selection(selector)
-    required={"binding","rows","truncated","cursor","view","labels","pending"}
+    required={"binding","rows","truncated","cursor","view","linked","pending"}
     if (not isinstance(pin,dict) or not required<=pin.keys() or pin.keys()-required-{"ranking","source_status"}
             or "ranking" in pin and (selector["open"] or pin["ranking"]!=_RANKING or type(pin["ranking"]) is not int)
             or pin["binding"]!=_history_binding(db,selector["query"],"")
@@ -1635,18 +1621,14 @@ def restore_page(db,agent,selector,pin):
             or not isinstance(pin["rows"],list) or len(pin["rows"])>6):
         raise ValueError("Check the original local history selection.")
     # Do not add later derived metadata to an already chosen projection.
-    labels=pin["labels"]
-    if (not isinstance(labels,list) or len(labels)!=len(pin["rows"])
-            or any(not isinstance(fields,list) or any(type(k) is not str or k not in _PRESENTATION_LABELS for k in fields)
-                   or fields!=sorted(set(fields)) for fields in labels)):
-        raise ValueError("Check the original local history presentation.")
     ids=[]
     for item in pin["rows"]:
         if (not isinstance(item,list) or len(item)!=2 or not isinstance(item[0],str)
                 or item[0] in ids):
             raise ValueError("A selected local memory changed.")
         ids.append(item[0])
-    if (not isinstance(pin["pending"],list) or any(type(key) is not str or key not in ids for key in pin["pending"])):
+    if any(not isinstance(keys,list) or any(type(key) is not str or key not in ids for key in keys)
+           for keys in (pin["pending"],pin["linked"])):
         raise ValueError("Check the original local history presentation.")
     status=pin.get("source_status",{})
     if not isinstance(status,dict) or any(k not in ids or v not in ("selected","unconfirmed","confirmed") for k,v in status.items()):
@@ -1701,11 +1683,12 @@ def restore_page(db,agent,selector,pin):
             raise ValueError("Check the original local history selection.")
     if set(by_id)!=set(ids):
         raise ValueError("A selected local memory changed.")
-    def presented(record,visible):
-        fields=_page_fields(record,selector)
-        return {k:v for k,v in record.items() if k not in fields or k in visible}
-    result=dict(items=[presented(by_id[key],visible) for key,visible in zip(ids,labels)],truncated=pin["truncated"])
-    if _page_labels(result,selector)!=labels:
+    def presented(row):
+        if row["source"]=="studio_chat" and "supersedes" in row and row["id"] not in pin["linked"]:
+            return {k:v for k,v in row.items() if k!="supersedes"}
+        return row
+    result=dict(items=[presented(by_id[key]) for key in ids],truncated=pin["truncated"])
+    if _linked_rows(result)!=pin["linked"]:
         raise ValueError("A selected local history presentation changed.")
     if pin["cursor"]:
         if not selector["open"]:
@@ -1790,30 +1773,47 @@ def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None,c
     if query and not terms:
         return result
 
-    def ranked():
-        for key, source, at, order, fields, meta in _sources(db,agent,terms=terms,only=only,current_work=current_work):
-            if key == exclude or only is not None and key not in only:
-                continue
-            attribution=_attribution(meta) if query else ""
-            score=_score(fields,terms,identifiers,soft=soft,attribution=attribution) if query else 0
-            if query and not score:
-                continue
-            parts,fallback = _ranked_parts(source,fields,terms,identifiers,soft,meta)
-            # Rank only visible evidence; fallback fragments keep a source
-            # discoverable without displacing an equal complete match.
-            if query and parts != fields:
-                score=_score(parts,terms,identifiers,soft=soft,attribution=attribution)
-            if not any(parts) or query and not score:
-                result["truncated"] = True
-                continue
-            # Rows from different tables have unrelated row numbers. At equal
-            # relevance and time, prefer a direct note to a prior answer.
-            rank = score-int(bool(query and fallback)), at, source.endswith("note"), order, key, source
-            if before is None or rank<before:
-                yield rank, key, source, parts, parts != fields, meta
+    capacity=min(limit, _BUDGET // 40) + 1
+    candidates=[]
+    def project(item):
+        key, source, at, order, fields, meta=item
+        if key == exclude or only is not None and key not in only:
+            return None
+        attribution=_attribution(meta) if query else ""
+        score=_score(fields,terms,identifiers,soft=soft,attribution=attribution) if query else 0
+        if query and not score:
+            return None
+        parts,fallback = _ranked_parts(source,fields,terms,identifiers,soft,meta)
+        # Rank only visible evidence; fallback fragments keep a source
+        # discoverable without displacing an equal complete match.
+        if query and parts != fields:
+            score=_score(parts,terms,identifiers,soft=soft,attribution=attribution)
+        if not any(parts) or query and not score:
+            return ()
+        # Rows from different tables have unrelated row numbers. At equal
+        # relevance and time, prefer a direct note to a prior answer.
+        rank = score-int(bool(query and fallback)), at, source.endswith("note"), order, key, source
+        if before is not None and rank>=before or len(candidates)==capacity and rank<=candidates[0][0]:
+            return None
+        return rank, key, source, parts, parts != fields, meta
 
-    # Retain just the top candidates, even for a large personal history.
-    candidates = heapq.nlargest(min(limit, _BUDGET // 40) + 1, ranked())
+    # Only validated records can raise the page cutoff. A lower ranked
+    # result can never displace them, even if newer work is later rejected.
+    # An unreadable match still needs validation before marking truncation.
+    def competitive(item):
+        return project(item) is not None
+
+    for item in _sources(db,agent,terms=terms,only=only,current_work=current_work,
+                         work_filter=competitive if current_work else None):
+        candidate=project(item)
+        if candidate==():
+            result["truncated"]=True
+        elif candidate:
+            if len(candidates)<capacity:
+                heapq.heappush(candidates,candidate)
+            else:
+                heapq.heapreplace(candidates,candidate)
+    candidates.sort(reverse=True)
     last=None
     more=False
     for rank, key, source, parts, excerpt, meta in candidates:

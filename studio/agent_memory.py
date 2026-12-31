@@ -197,13 +197,15 @@ def _historical_work_record(db,key,expected):
     """Authenticate a raw work reference, not a coincident note identifier."""
     assignment=("EXISTS (SELECT 1 FROM agent_goal_loops l WHERE l.goal=g.id AND json_type(l.config,'$.assignment')='object')"
                 if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_goal_loops'").fetchone() else "0")
+    # An exact read can include work with explicit notes or minimal input.
+    # A withdrawal follows that receipt regardless of automatic recall policy.
     row=db.execute(f"""SELECT g.step,g.objective,g.brief,g.result,c.recorded,c.phase,{assignment} AS assigned FROM goals g
         JOIN originated o ON o.goal=g.id JOIN checkpoints c ON c.goal=g.id AND c.step=g.step-1
-        WHERE g.id=? AND g.state='completed' AND g.phase='done' AND g.context='private'
-        AND g.memories='[]' AND c.phase IN ('iterate','answer','decision','summarize')""",(key,)).fetchone()
+        WHERE g.id=? AND g.state='completed' AND g.phase='done'
+        AND c.phase IN ('iterate','answer','decision','summarize')""",(key,)).fetchone()
     if row:
-        parts=(row["objective"],"" if row["brief"]==row["result"] else row["brief"],row["result"])
-        record=agent_recall._record(key,"work",row["recorded"],parts,{"assignment":True} if row["assigned"] else {})
+        parts,meta=agent_recall._completed_work(row["objective"],row["brief"],row["result"],row["assigned"])
+        record=agent_recall._record(key,"work",row["recorded"],parts,meta)
         if agent_recall._record_stamp(record)==expected:
             return row
 
@@ -374,6 +376,7 @@ def _receipt_dependencies(db,source,memo):
     """Direct exact source edges, with the original record family intact."""
     from . import agent_observation_turn as attention
     refs=set(source.get("parents",{}))
+    refs.update(("memory",key,pin) for key,pin in source.get("notes",{}).items())
     refs.update(source.get("direct_observations",{}))
     refs.update(i["id"] for page in source.get("observations",{}).values() for i in page["items"])
     for pins in (source.get("recent",{}),source.get("local_records",{})):
@@ -390,6 +393,8 @@ def _receipt_dependencies(db,source,memo):
                     memo[key,stamp]=bool(_historical_work_record(db,key,stamp))
                 if memo[key,stamp]:
                     refs.add(key)
+                else:
+                    refs.add(("record",key,stamp))
     return refs
 
 
@@ -483,7 +488,7 @@ def _retire_contexts(db, keys, *, withdrawn_goals=(), reflection_only=False):
     if withdrawn_goals:
         # A selected goal's earlier response and a decayed learned parent's
         # original request are still exact source identities.
-        keys.update(ref for ref in reverse if _withdrawn_work_source(ref,withdrawn_goals))
+        keys.update(ref for ref in reverse if isinstance(ref,str) and _withdrawn_work_source(ref,withdrawn_goals))
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_model_steps'").fetchone():
             keys.update(digest(["reflection",request]) for request, in db.execute("""
                 SELECT r.request_id FROM person p JOIN agent_model_steps s ON s.actor=p.actor
@@ -506,6 +511,26 @@ def _retire_contexts(db, keys, *, withdrawn_goals=(), reflection_only=False):
             WHERE actor=(SELECT actor FROM person) AND request_id=?""",
             [(key.removeprefix("model:"),) for key in affected])
     return seen
+
+
+def withdraw_selection(db, kind, key):
+    """Follow the original local inputs, keeping a note distinct from a same-ID goal."""
+    if kind=="result":
+        return withdraw_result(db,key)
+    if kind!="memory" or not _present(db):
+        return
+    row=db.execute("SELECT text,provenance,created FROM memories WHERE id=?",(key,)).fetchone()
+    if not row:
+        return
+    sources={("memory",key,digest(row["text"]))}
+    if note:=agent_recall._note_source(key,*row,0):
+        ident,source,at,_,parts,meta=note
+        stamp=agent_recall._record_stamp(agent_recall._record(ident,source,at,parts,meta))
+        sources.add(("record",key,stamp))
+    # Explicit input notes also feed work without a separate recall step.
+    goals={goal for goal, in db.execute("""SELECT g.id FROM goals g JOIN originated o ON o.goal=g.id
+        WHERE g.memories!='[]' AND EXISTS(SELECT 1 FROM json_each(g.memories) WHERE value=?)""",(key,))}
+    _retire_contexts(db,sources|goals,withdrawn_goals=goals)
 
 
 def withdraw_result(db, goal):

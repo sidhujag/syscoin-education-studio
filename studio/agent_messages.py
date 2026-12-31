@@ -549,7 +549,9 @@ def observed_chat(item):
             or any(type(item[k]) is not str for k in _OBSERVED_CHAT_REQUIRED[2:])
             or item["kind"]=="coordination"):
         raise ValueError("Check the signed conversation source.")
-    return {k:item[k] for k in (*_OBSERVED_CHAT_REQUIRED,*_OBSERVED_CHAT_OPTIONAL) if k in item}
+    # An unthreaded inbox row carries SQL NULL where signed history omits
+    # the optional reference. Neither form names a parent.
+    return {k:item[k] for k in (*_OBSERVED_CHAT_REQUIRED,*_OBSERVED_CHAT_OPTIONAL) if item.get(k) is not None}
 
 
 def capture_history(agent,db,items):

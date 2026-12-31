@@ -694,8 +694,8 @@ class ConversationIdentity(TestCase):
         with self.agent.store() as db:
             for key,row in self.exact.items():
                 stamp=recall.record_pin(db,key,self.agent)
-                self.assertEqual(stamp,store.digest({k:v for k,v in row.items() if k!="direction"}))
-                for field in IDENTITY:
+                self.assertEqual(stamp,store.digest(row))
+                for field in (*IDENTITY,"direction"):
                     self.assertNotEqual(stamp,recall._record_stamp(dict(row,**{field:"different"})))
             for query,ids in (("",[]),("crate",[]),("",list(self.exact))):
                 selector=dict(query=query,cursor="",open=ids)
@@ -706,23 +706,19 @@ class ConversationIdentity(TestCase):
                     if not ids:
                         self.assertEqual(self.agent.history(query)["personal"],page)
 
-    def test_original_ranked_views_fit_before_the_new_identity_fields_are_counted(self):
+    def test_ranked_views_page_whole_identities_and_reject_missing_fields(self):
         with self.agent.store() as db:
             for query in ("","crate"):
                 selector=dict(query=query,cursor="",open=[])
                 page,pin=recall.capture_page(db,self.agent,selector)
-                old=dict(page,items=[{k:v for k,v in row.items() if k not in IDENTITY} for row in page["items"]])
-                # Capture the earlier actual visible projection, rather than
-                # altering an already saved presentation's field mask.
-                with patch.object(recall,"model_page",return_value=old):
-                    _,old_pin=recall.capture_page(db,self.agent,selector)
-                limit=len(store.encode(old).encode())
-                self.assertGreater(len(store.encode(page).encode()),limit)
+                for field in IDENTITY:
+                    incomplete=dict(page,items=[{k:v for k,v in row.items() if k!=field} for row in page["items"]])
+                    with self.subTest(field=field),patch.object(recall,"model_page",return_value=incomplete):
+                        _,invalid=recall.capture_page(db,self.agent,selector)
+                        with self.assertRaises(ValueError):
+                            recall.restore_page(db,self.agent,selector,invalid)
+                limit=len(store.encode(page).encode())-1
                 with patch.object(recall,"_BUDGET",limit):
-                    self.assertEqual(recall.restore_page(db,self.agent,selector,old_pin),old)
-                    del old_pin["labels"]
-                    with self.assertRaises(ValueError):
-                        recall.restore_page(db,self.agent,selector,old_pin)
                     with self.assertRaises(ValueError):
                         recall.restore_page(db,self.agent,selector,pin)
                     rows=[]
@@ -747,6 +743,64 @@ class ConversationIdentity(TestCase):
                  next(row["id"] for row in self.exact.values() if row["id"].startswith(f"studio_chat:{original['id']}:")),
                  original["thread"],text) for event,original,text in cases]
 
+    def test_model_history_validates_only_competitive_decisions(self):
+        a=self.agent
+        a.memory(enabled=True)
+        a.consume_observations(list(self.exact),retain=False)
+        with a.store(write=True) as db:
+            agent_inference.grant(db,a.actor,route=practice.ROUTE,payer="own",calls=18,private=True)
+        goals=[]
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture) as model:
+            for i in range(18):
+                goal=a.goal(f"Review cargo {i}.")
+                model.return_value=practice.response("answer","Cormorant checked." if i==0 else "Manifest checked.")
+                self.assertEqual(a.run(goal=goal,route=practice.ROUTE,decide=True)["state"],"completed")
+                goals.append(goal)
+        with a.store() as db:
+            def read(query="",cursor=""):
+                with patch.object(recall,"_work_candidates",wraps=recall._work_candidates) as check:
+                    page=recall.model_page(db,a,dict(query=query,cursor=cursor,open=[]))
+                # The selected decisions still recheck their own dependencies.
+                direct=[call.kwargs["ident"] for call in check.call_args_list if call.kwargs.get("memo") is None]
+                self.assertLessEqual(len(direct),len(page["items"])+bool(page.get("cursor")))
+                return [row["id"] for row in page["items"]],page.get("cursor","")
+            self.assertEqual(read("Cormorant"),([goals[0]],""))
+            first,cursor=read()
+            self.assertEqual(first,goals[-6:][::-1])
+            self.assertEqual(read(cursor=cursor)[0],goals[-12:-6][::-1])
+
+    def test_corrected_context_retires_ordinary_answers_from_model_history_only(self):
+        a=self.agent
+        a.memory(enabled=True)
+        a.consume_observations(list(self.exact),retain=True)
+        with a.store(write=True) as db:
+            agent_inference.grant(db,a.actor,route=practice.ROUTE,payer="own",calls=4,private=True)
+        note=a.remember("Read the manifest.")
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture) as model:
+            def finish(*,decide=False,**options):
+                goal=a.goal("Check the crate.",text="Check shipping.",**options)
+                text="Cormorant manifest reviewed."
+                model.return_value=practice.response("answer",text) if decide else (text,(30,8))
+                self.assertEqual(a.run(goal=goal,route=practice.ROUTE,decide=decide)["state"],"completed")
+                return goal
+            independent=[finish(context="minimal"),finish(memories=[note])]
+            dependent=[finish(),finish(decide=True)]
+        selectors=[dict(query="Cormorant",cursor="",open=[]),dict(query="",cursor="",open=independent+dependent)]
+        with a.store() as db:
+            pages=[recall.capture_page(db,a,s) for s in selectors]
+            for page,_ in pages:
+                self.assertCountEqual([row["id"] for row in page["items"]],independent+dependent)
+        self.corrected_sources()
+        cold=Agent(a.path)
+        with cold.store() as db:
+            for goal in dependent:
+                self.assertTrue(recall.record_pin(db,goal))
+                self.assertIsNone(recall.record_pin(db,goal,current_work=True))
+            for selector,(_,pin) in zip(selectors,pages):
+                self.assertCountEqual([row["id"] for row in recall.model_page(db,cold,selector)["items"]],independent)
+                with self.assertRaises(ValueError):
+                    recall.restore_page(db,cold,selector,pin)
+
     def test_signed_correction_predecessor_survives_ranked_and_exact_history(self):
         for ident,prior,thread,text in self.corrected_sources():
             with self.subTest(thread=thread),self.agent.store() as db:
@@ -757,7 +811,7 @@ class ConversationIdentity(TestCase):
                 ranked=next(row for row in page["items"] if row["id"]==ident)
                 self.assertEqual((ranked["thread"],ranked.get("supersedes")),(thread,prior))
                 self.assertEqual(recall.restore_page(db,self.agent,selector,pin),page)
-                self.assertIn("supersedes",dict(zip((row[0] for row in pin["rows"]),pin["labels"]))[ident])
+                self.assertIn(ident,pin["linked"])
                 self.assertEqual(next(stamp for key,stamp in pin["rows"] if key==ident),
                                  recall.record_pin(db,ident,self.agent))
 
@@ -810,6 +864,57 @@ class ConversationIdentity(TestCase):
                     recall.restore_page(db,self.agent,selector,new_pin)
                 updated=recall.model_page(db,self.agent,selector)
                 self.assertEqual(next(row for row in updated["items"] if row["id"]==keys[7])["supersedes"],keys[1])
+
+    def test_late_predecessor_keeps_direct_lesson_and_child_until_correction(self):
+        from tests.test_agent_personal_reflections import lesson
+        a=self.agent
+        a.consume_observations(list(self.exact),retain=False)
+        a.memory(enabled=True)
+        with a.store(write=True) as db:
+            agent_inference.grant(db,a.actor,route=practice.ROUTE,payer="own",calls=6,private=True)
+        a.continuation(dict(route=practice.ROUTE,effort="low",steps=3,budget_micros=0,
+                            observation_sources=["studio_chat"],observation_wake=True))
+        # The inbox can omit a hidden question. Replay can identify it when
+        # this placement already answered it, without disclosing its text.
+        event=dict(id=7,at=1800000007,kind="message",thread="dm:reader",sender="owner",
+                   name="Owner",title="Reader",text="Confirm the tide schedule.")
+        def exchange(request):
+            wire._verify(self.device,b"request",request)
+            self.assertEqual(request["action"],"poll")
+            msg=dict(id=7,kind="message",sender="owner",subject="",body=event["text"],
+                     source=store.digest(event),can_reply=True,
+                     observation=dict(at=event["at"],name="Owner",title="Reader"))
+            return wire._signed(self.signer,b"reply",dict(request=store.digest(request),id=1,state="placed",
+                member="reader",result=dict(messages=[msg],contacts=[])))
+        exchange.studio_origin=self.origin
+        agent_messages.poll(a,exchange,observe=True)
+        item,=a.observations()["items"]
+        self.assertNotIn("supersedes",item)
+        def answer(topic,insight):
+            return json.dumps(dict(action="answer",text="Reviewed.",next="keep",
+                reflection=lesson(topic,insight,importance="high"))),(25,8)
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture) as model:
+            model.return_value=answer("Ferry","Check the tide before booking.")
+            self.assertEqual(attention.wake(a),"ready")
+            self.assertEqual(Agent(a.path).run()["state"],"completed")
+            retained,=a.open_observations([item["id"]])["items"]
+            self.assertFalse(retained["pending"])
+            parent,=Agent(a.path).reflections()
+            goal=practice.selected_goal(a,dict(query="",cursor="",open=["reflection:"+parent["id"]]))
+            model.return_value=answer("Crossing","Review the ferry schedule with the crew.")
+            self.assertEqual(Agent(a.path).run(goal=goal)["state"],"completed")
+        child,=Agent(a.path).reflections("Crossing")
+        self.assertIn(parent["id"],child["parents"])
+        ids=["reflection:"+row["id"] for row in (parent,child)]
+        expected=Agent(a.path).open_observations(ids)["items"]
+        self.assertEqual(len(expected),2)
+        self.replay([dict(event,supersedes=5)])
+        linked,=Agent(a.path).open_observations([item["id"]])["items"]
+        self.assertTrue(linked["supersedes"].startswith("studio_chat:5:"))
+        self.assertEqual(Agent(a.path).open_observations(ids)["items"],expected)
+        self.replay([dict(event,id=8,at=1800000008,text="The crossing is cancelled.",supersedes=7)])
+        self.assertEqual(Agent(a.path).reflections(),[])
+        self.assertEqual(Agent(a.path).open_observations(ids)["items"],[])
 
     def test_saved_page_only_allows_pending_to_become_considered(self):
         ident=next(iter(self.exact))
@@ -886,6 +991,44 @@ class ConversationIdentity(TestCase):
             with self.assertRaises(ValueError):
                 recall.restore_page(db,self.agent,selector,corrected)
             self.assertEqual(recall.model_page(db,self.agent,selector)["items"],page["items"][1:])
+
+    def test_unthreaded_handoff_keeps_attention_lesson_after_poll(self):
+        from tests.test_agent_personal_reflections import lesson
+        a=self.agent
+        event=self.events[0]
+        ident=next(key for key in self.exact if key.startswith("studio_chat:1:"))
+        a.consume_observations([key for key in self.exact if key!=ident],retain=False)
+        a.memory(enabled=True)
+        with a.store(write=True) as db:
+            agent_inference.grant(db,a.actor,route=practice.ROUTE,payer="own",calls=6,private=True)
+        a.continuation(dict(route=practice.ROUTE,effort="low",steps=2,budget_micros=0,
+                            observation_sources=["studio_chat"],observation_wake=True))
+        response=dict(action="answer",text="Reviewed.",next="keep",
+                      reflection=lesson("Shipment","Check the crate before dispatch."))
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,
+                          return_value=(json.dumps(response),(25,8))) as model:
+            self.assertEqual(attention.wake(a),"ready")
+            self.assertEqual(Agent(a.path).run()["state"],"completed")
+            model.assert_called_once()
+        original,=Agent(a.path).reflections()
+        # The signed event omits reply_to. The direct inbox includes SQL NULL.
+        def exchange(request):
+            wire._verify(self.device,b"request",request)
+            self.assertEqual(request["action"],"poll")
+            msg=dict(id=event["id"],kind=event["kind"],sender=event["sender"],subject="",body=event["text"],
+                     source=store.digest(event),can_reply=True,reply_to=None,
+                     observation={k:event[k] for k in ("at","name","title")})
+            return wire._signed(self.signer,b"reply",dict(request=store.digest(request),id=1,state="placed",
+                member="reader",result=dict(messages=[msg],contacts=[])))
+        exchange.studio_origin=self.origin
+        agent_messages.poll(Agent(a.path),exchange,observe=True)
+        for stage in ("after poll","after catch-up"):
+            if stage=="after catch-up":
+                self.replay([dict(self.events[-1],id=5,at=1800000005,text="Another delivery.")])
+            with self.subTest(stage=stage):
+                fresh=Agent(a.path)
+                self.assertEqual(fresh.open_observations([ident])["items"],[dict(self.exact[ident],pending=False)])
+                self.assertEqual(fresh.reflections(),[original])
 
     def test_model_reminders_and_original_details_keep_the_same_identity(self):
         self.agent.memory(enabled=True)

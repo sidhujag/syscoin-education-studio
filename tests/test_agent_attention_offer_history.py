@@ -111,6 +111,31 @@ class AttentionOfferHistory(TestCase):
     def test_dense_completed_attention_history_does_not_reopen(self):
         self.scale(True)
 
+    def test_idle_wake_upgrades_existing_loops_without_retrying_an_unknown_call(self):
+        a=self.worker(paid=True,budget=100000)
+        self.add(a,[1,2])
+        self.assertEqual(attention.wake(a),"ready")
+        with patch.object(agent_models,"complete",side_effect=model.StepError("Uncertain",uncertain=True)):
+            self.assertEqual(a.run()["state"],"unknown")
+        with a.store(write=True) as db:
+            saved=tuple(loop._standing(db))
+            offer=tuple(db.execute("SELECT * FROM agent_goal_loops").fetchone())
+            db.execute("DROP INDEX agent_attention_offer")
+        index="SELECT rootpage FROM sqlite_master WHERE name='agent_attention_offer'"
+        with Agent(a.path).store() as db:
+            self.assertIsNone(db.execute(index).fetchone())
+        with patch.object(agent_models,"complete",side_effect=AssertionError("Unexpected retry")):
+            for _ in range(3):
+                reopened=Agent(a.path)
+                self.assertEqual(attention.wake(reopened),"idle")
+                with reopened.store() as db:
+                    self.assertIsNotNone(db.execute(index).fetchone())
+                    self.assertEqual(tuple(loop._standing(db)),saved)
+                    self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM agent_goal_loops")],[offer])
+                self.assertEqual(self.ids(self.measure(reopened)[0]),[])
+        self.add(a,[3])
+        self.assertEqual(self.ids(self.measure(a)[0]),[[3]])
+
     def test_current_exposure_and_unspent_split_retain_exact_behavior(self):
         for mode in ("oversized","unknown","paid-failed","unspent"):
             with self.subTest(mode=mode):

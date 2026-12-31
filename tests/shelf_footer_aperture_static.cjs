@@ -5,7 +5,8 @@ const {before,after,test}=require("node:test"),{chromium,webkit}=require("playwr
 const {rasterChange}=require("./support/static_raster.cjs");
 const portal=path.resolve(__dirname,"../portal"),read=n=>fs.readFileSync(path.join(portal,n),"utf8");
 const css=read("style.css"),source=read("thread-files.js");
-assert.match(source,/function save\(title,filename,source,label="↓"\)/);
+assert.match(source,/button\("shelf-save","↓"\)/);
+assert.match(source,/b\.textContent="↓"/);
 assert.match(source,/b\.textContent="↻"/);
 assert.match(source,/node\("div","shelf-meta"\)/);
 assert.match(source,/button\("shelf-jump",category==="media"\?day\(date\):when\)/);

@@ -1,10 +1,9 @@
-"""An owner update links only its original, still-readable work revision."""
+"""Owner history does not expose documents outside an exact authorized decision."""
 from dataclasses import replace
-from tests import shared_receipt_fixture as archived
 from unittest import TestCase
 
 from tests import test_cloud_portal_requests as web, test_org_owner_updates as updates
-from studio import org_chat, org_store, org_work
+from studio import org_chat, org_store
 
 
 def brief(body,prior=0):
@@ -26,25 +25,7 @@ class UpdateWork(TestCase):
         self.assertEqual(result.status_code,status,result.text)
         return result.json()
 
-    def pages(self,member,before=""):
-        for prefix in ("messages&member=","conversation&member=dm:"):
-            page=self.get(prefix+member+before)
-            yield [m for m in page["items"] if m["kind"]=="owner_update"]
-
-    def attach_saved(self,t,actor,text,work,reports=()):
-        # Reconstruct the historical receipt with exactly the visible current
-        # revisions that the old author saw. No hosted worker is enabled.
-        with org_store.database(t.f.path,write=True) as db:
-            who=org_store.member(db,actor)
-            context=updates.visible_update_context(db,who,t.f.now)
-            self.assertIn(work,context["my_work"]["revisable_ids"])
-            if reports:
-                self.assertEqual(len(reports),1)
-                archived.link_update(db,reports[0],work)
-                return reports[0]
-            return archived.owner_update(db,t.f.now,who,context,updates.update(text,attach_work=work),None)
-
-    def coalesced(self,decision,explicit):
+    def coalesced(self,decision):
         t=self.fixture(updates.PrivateUpdates)
         f=t.f
         member="engineering"
@@ -52,8 +33,6 @@ class UpdateWork(TestCase):
         question=None if decision else f.ask(member,"What changed?")
         work=t.save_work(member,brief("Revised caption"))
         report=t.record_report(member,text,question=question,decision=decision,work=work if decision else None)
-        if explicit:
-            self.attach_saved(t,member,text.upper(),work,[report])
         self.assertFalse(t.notes())
         f.restart()
         self.web.service.swarm=f.swarm
@@ -62,94 +41,59 @@ class UpdateWork(TestCase):
             page=self.get(prefix+member)
             item,=[m for m in page["items"] if m["member_id"]==member]
             self.assertEqual(item["body"],text)
-            read="briefing&item=update:"+str(item["id"])
-            if explicit:
-                self.assertEqual(item["work"]["id"],1)
-                self.assertEqual(self.get(read)["work"]["body"],"Revised caption")
-            else:
-                self.assertNotIn("work",item)
-                self.get(read,409)
-        with updates.org_store.database(f.path,write=True) as db:
-            self.assertEqual(updates.org_chat.inbox(db,f.now)["unread"],1)
-            updates.org_chat.seen(db,dict(thread="dm:"+member,through=item["id"]))
+            self.assertEqual(item["id"],report)
+            self.assertNotIn("work",item)
+            self.assertNotIn("work_unavailable",item)
+            self.get(f"briefing&item=update:{report}",400)
+        with org_store.database(f.path,write=True) as db:
+            self.assertEqual(org_chat.inbox(db,f.now)["unread"],1)
+            org_chat.seen(db,dict(thread="dm:"+member,through=report))
         f.restart()
         self.assertFalse(t.notes())
 
-    def test_explicit_attachment_on_same_answer_is_visible_once(self):
-        self.coalesced(False,True)
-
-    def test_explicit_attachment_on_same_decision_is_visible_once(self):
-        self.coalesced(True,True)
-
     def test_historical_answer_without_explicit_link_has_no_attachment(self):
-        self.coalesced(False,False)
+        self.coalesced(False)
 
     def test_historical_decision_without_explicit_link_has_no_attachment(self):
-        self.coalesced(True,False)
+        self.coalesced(True)
 
-    def test_new_owner_request_can_open_the_same_attachment(self):
+    def test_decision_keeps_its_exact_revision_without_retargeting_the_chat(self):
         t=self.fixture(updates.PrivateUpdates)
-        f=t.f
         member="engineering"
-        text="Caption brief attached."
-        t.record(member,[updates.update(text,attach_work=-1)],deliverable=brief("Use the shorter caption."))
-        original=t.notes()[0][0]
-        with updates.org_store.database(f.path,write=True) as db:
-            updates.org_chat.seen(db,dict(thread="dm:"+member,through=original))
-        f.restart()
-        question=f.ask(member,"Could you send the brief again?")
-        report=t.record_report(member,text,question=question)
-        self.attach_saved(t,member,text,1,[report])
-        self.assertEqual(len(t.notes()),1)
-        f.restart()
-        self.web.service.swarm=f.swarm
-        self.web.service.pool=f.path.pool
-        for prefix in ("messages&member=","conversation&member=dm:"):
-            first,_,reply=self.get(prefix+member)["items"]
-            self.assertEqual(reply["answers"],[question])
-            self.assertEqual(first["work"],reply["work"])
-            self.assertEqual(self.get("briefing&item=update:"+str(reply["id"]))["work"]["body"],
-                             "Use the shorter caption.")
-
-    def test_explicit_correction_replaces_link_without_retargeting_the_old_message(self):
-        t=self.fixture(updates.PrivateUpdates)
-        t.record("engineering",[updates.update("First draft.",attach_work=-1)],deliverable=brief("Old caption"))
-        first=t.notes()[0][0]
-        read=f"briefing&item=update:{first}"
+        work=t.save_work(member,brief("Old caption"))
+        first=t.record_report(member,"First draft.",decision=True,work=work)
         self.web.service.swarm=t.f.swarm
         self.web.service.pool=t.f.path.pool
+        read=f"briefing&item=decision:{first}"
         self.assertEqual(self.get(read)["work"]["body"],"Old caption")
         t.f.restart()
-        t.record("engineering",[updates.update("Correction.",attach_work=-1)],deliverable=brief("New caption",1))
-        second=t.notes()[1][0]
+        revised=t.save_work(member,brief("New caption",work))
+        second=t.record_report(member,"Correction.",decision=True,work=revised)
         self.web.service.swarm=t.f.swarm
         self.web.service.pool=t.f.path.pool
         self.get(read,409)
-        ref=dict(id=2,version=2,title="Caption check")
-        for stale,current in self.pages("engineering"):
-            self.assertNotIn("work",stale)
-            self.assertTrue(stale["work_unavailable"])
-            self.assertEqual(current["work"],ref)
-        for stale, in self.pages("engineering",f"&before={second}"):
-            self.assertNotIn("work",stale)
-        detail=self.get(f"briefing&item=update:{second}")
-        self.assertEqual(detail,dict(message_id=second,work=dict(ref,body="New caption")))
+        detail=self.get(f"briefing&item=decision:{second}")
+        self.assertEqual((detail["work_id"],detail["work_version"],detail["work"]["body"]),
+                         (revised,2,"New caption"))
+        for prefix in ("messages&member=","conversation&member=dm:"):
+            for before,ids in (("",[first,second]),(f"&before={second}",[first])):
+                items=self.get(prefix+member+before)["items"]
+                self.assertEqual([m["id"] for m in items],ids)
+                for item in items:
+                    self.assertNotIn("work",item)
+                    self.assertNotIn("work_unavailable",item)
         t.f.request.assert_not_called()
-
 
     def test_not_a_general_work_reader_and_no_viewer_access(self):
         t=self.fixture(updates.PrivateUpdates)
-        t.record("engineering",[updates.update(attach_work=-1)],deliverable=brief("Attached"))
-        t.record("engineering",[updates.update("Separate update.")],deliverable=brief("Unattached"))
+        work=t.save_work("engineering",brief("Private decision evidence"))
+        first=t.record_report("engineering","Review",decision=True,work=work)
         self.web.service.swarm=t.f.swarm
         self.web.service.pool=t.f.path.pool
-        first,second=(item[0] for item in t.notes())
-        for attached,plain in self.pages("engineering"):
-            self.assertEqual(attached["work"]["id"],1)
-            self.assertNotIn("work",plain)
-        self.get(f"briefing&item=update:{second}",409)
         for event, in t.f.rows("SELECT id FROM org_events WHERE kind='work'"):
-            self.get(f"briefing&item=update:{event}",409)
+            self.get(f"briefing&item=update:{event}",400)
+            self.get(f"briefing&item=decision:{event}",409)
         for principal,status in ((replace(self.web.owner,role="viewer"),403),(None,401)):
             self.web.service.identity.validate.return_value=principal
+            self.get(f"briefing&item=decision:{first}",status)
             self.get(f"briefing&item=update:{first}",status)

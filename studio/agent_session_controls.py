@@ -102,7 +102,7 @@ def cancel(agent, operation):
 
 def _eligible(db, job):
     return bool(job["state"]=="unknown" and job["session"] and job["peak"]<job["cents"]
-                and managed._live(db,job) and managed._settings(db,job).get("brief"))
+                and managed._live(db,job))
 
 
 def steer(agent, operation, text, *, request_id):
@@ -244,8 +244,7 @@ def finish(db, job, messages):
 
 
 def _offers(db, actor, scope):
-    if not scope or not db.execute(
-            "SELECT 1 FROM sqlite_master WHERE name='agent_session_plans'").fetchone():
+    if not scope or not managed._installed(db):
         return
     # Include active work first and a short recent status history. No briefing,
     # account, provider session ID, costs or agent-owned work enters the packet.

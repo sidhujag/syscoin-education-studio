@@ -2,7 +2,7 @@
 import re
 import time
 from itertools import islice
-from . import org_chat, org_decisions, org_operations, org_store, org_storyboard
+from . import org_chat, org_decisions, org_operations, org_store
 
 
 def _writing_limits(db,now):
@@ -26,9 +26,8 @@ def _writing_limits(db,now):
 def _projects(db, now, page):
     """Read one exact ordered project page plus its lookahead."""
     size = 60
-    # Page the exact priority order before resolving display-only attachments.
-    rows = db.execute("""SELECT p.id,p.title,p.lead_id,p.status,p.updated_at,p.revision,p.work_id,
-          (SELECT w.id FROM org_work w WHERE w.id=p.work_id AND w.kind='storyboard') AS storyboard
+    # Page the exact priority order without resolving attachments.
+    rows = db.execute("""SELECT p.id,p.title,p.lead_id,p.status,p.updated_at,p.revision,p.work_id
           FROM (SELECT id,title,lead_id,status,updated_at,last_update AS revision,work_id,
                status='blocked' AS blocked,status IN ('done','paused') AS closed
                FROM org_projects ORDER BY blocked DESC,closed,updated_at DESC,id DESC
@@ -47,12 +46,6 @@ def read(swarm, now=None, *, kind="", page=1, project_page=None):
         projects,more_projects = _projects(db,now,project_page or page)
         for row in projects:
             row.pop("work_id")
-            if work:=row.pop("storyboard"):
-                try:
-                    info=org_storyboard.details(db,now,row["id"],work)["media"]
-                    row["media_revision"]=[info["pin"],info["review_id"]]
-                except (ValueError,TypeError):
-                    row["media_revision"]=[]
             cards.append(dict(row,category="Project"))
         cases=db.execute("""SELECT c.id,c.title,c.lead_id,c.status,c.updated_at,c.revision FROM org_cases c
             ORDER BY c.status='answered',c.updated_at DESC,c.id DESC LIMIT 40""")
@@ -75,7 +68,7 @@ def _update_work(db,now,links,*,detail=False,limit=None):
     """Only the exact current revision explicitly attached to a private owner update."""
     if not links:
         return {}
-    rows=db.execute("""SELECT e.id AS message,w.id,w.version,w.title,w.kind,
+    rows=db.execute("""SELECT e.id AS message,w.id,w.version,w.title,
             CASE WHEN %s THEN w.body END AS body
         FROM org_events e JOIN org_chat_log l ON l.event_id=e.id AND l.thread='dm:'||e.member_id
         JOIN org_chat_update_work u ON u.message=e.id
@@ -90,8 +83,7 @@ def _update_work(db,now,links,*,detail=False,limit=None):
         # A shelf needs only its first visible attachments and lookahead.
         order={message:i for i,message in enumerate(links)}
         rows.sort(key=lambda row:order[row["message"]])
-    visible=((r["message"],{key:r[key] for key in fields}) for r in rows
-             if r["kind"]!="storyboard" or org_storyboard.review_flags(db,r["id"]).get("media_review")!="held")
+    visible=((r["message"],{key:r[key] for key in fields}) for r in rows)
     return dict(islice(visible,limit))
 
 
@@ -150,21 +142,11 @@ def details(swarm,item,now=None):
                 detail = dict(row)
                 work = detail.pop("work_id")
                 if work:
-                    result = db.execute("""SELECT w.id,w.title,w.body,w.version,w.ok,w.kind FROM org_work w
+                    result = db.execute("""SELECT w.id,w.title,w.body,w.version,w.ok FROM org_work w
                          WHERE w.id=%s AND NOT EXISTS (SELECT 1 FROM org_simulated_work s WHERE s.id=w.id)""",
                          (work,)).fetchone()
                     if result:
-                        if result["kind"]=="storyboard":
-                            try:
-                                media=org_storyboard.details(db,now,key,work)
-                                detail["work"]=dict(result,**media)
-                            except (ValueError,TypeError):
-                                detail["work_notice"]=(
-                                    "This storyboard is out of date. Ask the lead to attach the current revision."
-                                    if org_storyboard.stale(db,work) else
-                                    "The storyboard changed or is no longer available.")
-                        else:
-                            detail["work"]={k:result[k] for k in result.keys() if k!="kind"}
+                        detail["work"]=dict(result)
                         from . import org_projects, org_signoffs
                         if not org_projects.confirmed(db,key,work):
                             detail["unconfirmed_work"] = True

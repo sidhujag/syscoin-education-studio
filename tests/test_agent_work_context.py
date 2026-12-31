@@ -202,19 +202,18 @@ class LocalWork(WorkChecks, TestCase):
             self.enterContext(patch(method, side_effect=AssertionError("Offline only.")))
         self.setup_worker(Path(self.enterContext(TemporaryDirectory())) / "worker")
 
-    def test_legacy_store_stays_read_only_until_next_ordinary_write(self):
+    def test_reopen_preserves_work_index_and_exact_history(self):
         goal = self.finish()
         with self.a.store(write=True) as db:
             before = agent_recall.recent_work(db)
-            db.execute("DROP INDEX agent_selected_ref")
-            db.execute("DROP INDEX agent_checkpoint_time")
             version = db.execute("PRAGMA schema_version").fetchone()[0]
         with self.a.store() as db:
             db.execute("PRAGMA query_only=ON")
             self.assertEqual(agent_recall.recent_work(db), before)
             self.assertEqual(agent_recall.work_pin(db, goal), before[0][1])
             self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0], version)
-        with self.a.store(write=True) as db:
+        with Agent(self.a.path).store(write=True) as db:
+            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0], version)
             self.assertEqual(db.execute("""SELECT count(*) FROM sqlite_master WHERE type='index'
                 AND name IN ('agent_selected_ref','agent_checkpoint_time')""").fetchone()[0], 2)
             self.assertEqual(agent_recall.recent_work(db), before)

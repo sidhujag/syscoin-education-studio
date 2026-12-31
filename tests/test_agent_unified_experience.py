@@ -764,9 +764,9 @@ class UnifiedExperience(TestCase):
         with self.agent.store(write=True) as db:
             scope=agent_messages._scope(db)
             message=json.loads(db.execute("SELECT payload FROM arrival_observations WHERE event=?",(dm,)).fetchone()[0])
-            # Old indexless restored image: many current pending observations,
-            # scarce retained items, another placement and discarded originals.
-            db.execute("DROP INDEX IF EXISTS arrival_observations_recent")
+            # Measure the same current dataset with and without its recent index.
+            index_sql=db.execute("SELECT sql FROM sqlite_master WHERE name='arrival_observations_recent'").fetchone()[0]
+            db.execute("DROP INDEX arrival_observations_recent")
             for i in range(12000):
                 key=10000+i
                 observed=self.live.now-1000-i%5
@@ -797,12 +797,15 @@ class UnifiedExperience(TestCase):
         callbacks,callback_work=read(["studio_callbacks"])
         retained,retained_work=read(both,True)
         self.assertGreater(work,1000)
-        self.assertEqual(indexed(),(False,0))  # Opening old state is read-only.
+        self.assertEqual(indexed(),(False,0))
+        with self.agent.store(write=True) as db:
+            db.execute(index_sql)
+        self.assertEqual(indexed(),(True,0))
         new=self.owner("message",member_id="coordinator",body="Latest signed observation.")["event_id"]
         with patch.object(agent_messages,"_acknowledge_events",side_effect=RuntimeError("Local rollback")):
             with self.assertRaises(RuntimeError):
                 self.catch()
-        self.assertEqual(indexed(new),(False,0))
+        self.assertEqual(indexed(new),(True,0))
         self.assertEqual(self.catch(),"caught_up")
         self.assertEqual(indexed(new),(True,1))
         now,new_work=read(both)

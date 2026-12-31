@@ -168,8 +168,8 @@ class PendingStudio(TestCase):
                 db.execute("DROP INDEX arrival_observations_recent")
                 db.execute("DROP INDEX arrival_observations_pending")
                 db.execute("DROP INDEX arrival_observations_pending_order")
-            legacy, old, work = compare()
-            self.assertEqual(legacy, sparse)
+            unindexed, old, work = compare()
+            self.assertEqual(unindexed, sparse)
             self.assertLessEqual(work, old+30)
             with agent.store() as db:
                 self.assertFalse(db.execute("""SELECT 1 FROM sqlite_master WHERE name IN

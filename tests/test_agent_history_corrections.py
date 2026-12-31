@@ -59,9 +59,8 @@ class HistoryCorrections(TestCase):
         events._store_observations(db,self.scope,[self.event(1,"group",room,superseded=True),
                                                  self.event(2,"group",room,reply_to=1)])
         db.execute("UPDATE arrival_observations SET payload=NULL WHERE event=1")
-        # Older stores have no parent column. Passive quotes are never answers.
-        db.execute("""CREATE TABLE arrival_observation_receipts(workspace,reference,member,event,
-                    PRIMARY KEY(workspace,reference,member,event))""")
+        # A current receipt without an authenticated parent is still a quote.
+        events._reply_receipt(db,self.scope,2)
         _,baseline=self.lookup()
         events._store_observations(db,self.scope,[self.event(k,"group",room,reply_to=1) for k in range(3,1001)])
         quotes,queries=self.lookup()

@@ -5,7 +5,7 @@ const {before,after,test}=require("node:test"),{chromium}=require("playwright-co
 const {rasterChange}=require("./support/static_raster.cjs");
 const portal=path.resolve(__dirname,"../portal"),css=["style.css","apps-shell.css"].map(p=>fs.readFileSync(path.join(portal,p),"utf8")).join("\n");
 const shell=fs.readFileSync(path.join(portal,"apps-shell.js"),"utf8"),ui=fs.readFileSync(path.join(portal,"ui.js"),"utf8");
-assert.match(shell,/const mark=node\("span","apps-letter",displayMark\(app.name\)\);\s*mark.ariaHidden="true";\s*row.append\(mark,node\("strong","",app.name\),node\("small","",appSource\(app\)\)\)/);
+assert.match(shell,/const title=authoredDisplayName\(app.name\)\|\|String\(app.id\);\s*const mark=node\("span","apps-letter",displayMark\(title\)\);\s*mark.ariaHidden="true";\s*row.append\(mark,node\("strong","",title\),node\("small","",appSource\(app\)\)\)/);
 const markSource=ui.slice(ui.indexOf("const displaySegmenter="),ui.indexOf("export function avatarInitials")),nameSource=ui.slice(ui.indexOf("export const visibleName="),ui.indexOf("// Reserve complete rendered labels"));
 const displayMark=new Function((markSource+nameSource).replace(/^export /gm,"")+"\nreturn displayMark;")();
 const names=["Writing","文章","ملاحظات"],marks=names.map(displayMark);

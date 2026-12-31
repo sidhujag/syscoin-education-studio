@@ -263,6 +263,29 @@ class Changes(TestCase):
         ended=self.poll({},event(end=NOW+30),after=0)
         self.assertNotIn("_changes",self.poll(ended,self.gone))
 
+    def test_skip_token_work_for_expired_ended_or_reissued_visits(self):
+        noise = tuple(event(id=f"unrelated-{i}", end=NOW+8000, attendees=[]) for i in range(50))
+        missing = self.poll(self.initial, changed=True)
+        ended = self.poll({}, event(end=NOW+30), after=0)
+        cases = ((missing, noise, NOW+3630), (ended, noise, NOW+30),
+                 (self.initial, (*noise, event(id="replacement")), NOW+30))
+        for previous, rows, now in cases:
+            with self.subTest(now=now, count=len(rows)):
+                current = reader._matches(rows, OWNER, self.roster, now, track=True)
+                with patch.object(reader, "_token", wraps=reader._token) as token:
+                    self.assertEqual(reader._changes(rows, previous, current, now), set())
+                token.assert_not_called()
+                self.assertNotIn("_changes", current)
+        for row, change in ((self.gone, "cancelled"), (event(attendees=[]), "no longer listed")):
+            with self.subTest(change=change):
+                rows = (*noise, row)
+                current = reader._matches(rows, OWNER, self.roster, NOW+30, track=True)
+                with patch.object(reader, "_token", wraps=reader._token) as token:
+                    self.assertEqual(reader._changes(rows, self.initial, current, NOW+30), {"verified"})
+                self.assertEqual(token.call_count, len(rows))
+                notice, = current["_changes"]["verified"].values()
+                self.assertEqual(notice["change"], change)
+
     def test_existing_parallel_meeting_is_not_a_replacement(self):
         other=event(id="other",summary="Support handover")
         previous=self.poll({},event(),other,after=0)

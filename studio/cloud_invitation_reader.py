@@ -186,7 +186,7 @@ def _changes(events,previous,current,now):
         missing=(old.keys()|prior.keys())-active.keys()
         if not missing:
             continue
-        seen={_token(key,ident):ident for ident in ids}
+        seen=None
         # A newly occupied slot can be a reissue with an updated title.
         # A different meeting already sharing the slot is not a replacement.
         replacements={tuple(visit[:2]) for token,visit in active.items()
@@ -206,6 +206,8 @@ def _changes(events,previous,current,now):
                     continue
             if (start,end) in replacements:
                 continue
+            if seen is None:
+                seen={_token(key,ident):ident for ident in ids}
             ident=seen.get(token)
             cancelled=ident in current.cancelled
             if ident is not None and not cancelled:

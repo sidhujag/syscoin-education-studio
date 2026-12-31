@@ -111,7 +111,7 @@ class OwnStatus(TestCase):
             self.assertEqual([r["objective"] for r in views if r.get("objective")==second],[second])
             self.assertEqual({r["text"] for r in views},{"I will continue after the interruption.",
                 "Resume the separate check later.","I have preserved the progress.",duplicate})
-            self.assertFalse(any(r.get("objective")==duplicate for r in views))
+            self.assertEqual([r.get("objective") for r in views if r["text"]==duplicate],[duplicate])
             selected,_=agent_context.pack([(i,agent_context.payload(i)) for i in items])
             self.assertLessEqual(len(json.dumps([r for _,r in selected],separators=(",",":"),ensure_ascii=False).encode()),3600)
             self.assertEqual(agent_recall.record_pin(db,key,cold),original)
@@ -213,8 +213,8 @@ class OwnStatus(TestCase):
         self.agent.prefer(route)
         self.agent.memory(enabled=True)
         self.agent.continuation(dict(route=route,effort="low",steps=4,budget_micros=0))
-        for objective,prose,expected in (("art","Restart after lunch.","art"),
-                ("sync","Continue asynchronously.","sync"),("Exact next step","Exact next step",None)):
+        for objective,prose in (("art","Restart after lunch."),("sync","Continue asynchronously."),
+                                ("Exact next step","Exact next step")):
             with self.subTest(objective=objective):
                 goal=self.agent.goal(objective)
                 reply=agent_models.NativeTurn(prose,dict(id="pause",name="work_tool",
@@ -229,14 +229,34 @@ class OwnStatus(TestCase):
                     row,=[r for r in rows if r["id"]==key]
                     view=agent_context.payload(row)
                     self.assertEqual(view["text"],prose)
-                    self.assertEqual(view.get("objective"),expected)
+                    self.assertEqual(view["objective"],objective)
                     selected,_=agent_context.pack([(row,view)],budget=500)
                     (_,packed),=selected
                     self.assertEqual(packed["text"],prose)
-                    self.assertEqual(packed.get("objective"),expected)
+                    self.assertEqual(packed["objective"],objective)
                     exact=agent_recall.exact_record(db,key,cold)
                     self.assertIn("Work objective\n"+objective,exact["text"])
                     self.assertEqual(agent_recall.record_pin(db,key,cold),row["body_stamp"].stamp)
+
+    def test_active_and_saved_objectives_share_a_bounded_source_label(self):
+        from studio import agent_recall
+        for value in ("a"*512,"b"*513,"棚卸記録"*43,"🔭"*151,"Check the invoice. "*50):
+            with self.subTest(size=len(value.encode())):
+                with self.agent.store(write=True) as db:
+                    db.execute("UPDATE goals SET objective=? WHERE id=?",(value,self.current))
+                active,=self.view()["active_objectives"]
+                saved=agent_recall.work_text((value,value,"Continue later."),dict(goal=self.current,source_kind="proposal"))
+                label=saved["objective"]
+                self.assertEqual(active["text"],label)
+                self.assertLessEqual(len(label.encode()),512)
+                self.assertEqual(saved["text"],"Continue later.")
+                for record in (active,saved):
+                    self.assertEqual(record.get("excerpt",False),len(value.encode())>512)
+                if len(value.encode())>512:
+                    start,end=label.split(" … ")
+                    self.assertTrue(start and end and value.startswith(start) and value.endswith(end))
+                else:
+                    self.assertEqual(label,value)
 
     def test_own_route_allowance_uses_actual_window_peer_reserve_and_no_private_payer_data(self):
         from studio import agent_inference as ai

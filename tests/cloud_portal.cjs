@@ -60393,3 +60393,143 @@ for(const width of [320,1180])for(const mode of ["root","excerpt"])test("Owner C
  assert.deepEqual(posts,[]);
  assert.ok(observations.every(rows=>rows.every(x=>x.name.includes(x.caption[1]+" "+x.caption[2]+" · Message #"+x.root))&&rows[0].name!==rows[1].name),JSON.stringify(observations));
 });
+
+const calendarResizeCases=[
+ [1180,820,320,340,1,"ltr","owned"],[320,760,1180,340,1,"rtl","owned"],
+ [1180,760,320,240,2,"rtl","owned"],[320,760,1180,240,2,"ltr","owned"],
+ [568,640,320,180,3,"ltr","owned"],[320,760,1180,180,3,"rtl","owned"],
+ [320,340,1180,340,1,"ltr","parked"],[1180,820,320,340,1,"rtl","newer"]
+];
+for(const [fromWidth,fromHeight,toWidth,toHeight,scale,dir,mode] of calendarResizeCases)
+for(const id of ["copy-calendar-tag","calendar-tag"])
+test("Calendar resize reader "+[fromWidth,fromHeight,toWidth,toHeight,scale,dir,mode,id].join(" "),async t=>{
+ const {p,user,handlers,open,posts,reads}=await portal(t,{width:fromWidth,wheel:true});
+ user.voice=true;handlers.snapshot().members[1].independent=true;
+ const tag="[Studio:Sam-1679f0929e36d47df34c]";
+ handlers.messages=member=>({member,items:[],voice:false,voice_transport:"worker_relay",calendar_tag:tag});
+ await p.addInitScript(()=>{window.copies=[];Object.defineProperty(navigator,"clipboard",{value:{writeText:async value=>{copies.push(value);}}});});
+ await open();await p.click("#branches button");await p.click("#profile-toggle");await p.waitForSelector("#"+id);await pauseAfterSetup(p);
+ await p.setViewportSize({width:fromWidth,height:fromHeight});
+ await p.evaluate(({scale,dir})=>{
+   document.documentElement.dir=dir;
+   const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
+   if(scale!==1)els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },{scale,dir});
+ const target=p.locator("#"+id),pane=p.locator("#person-more"),copy=id==="copy-calendar-tag";
+ await p.keyboard.press("Tab");await target.focus();await target.evaluate(e=>e.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"}));
+ await p.clock.runFor(100);await p.waitForTimeout(100);
+ const sample=()=>target.evaluate(async e=>{
+  const {elementPlacement}=await import("/ui.js"),pos=elementPlacement(e),r=e.getBoundingClientRect(),p=document.getElementById("person-more"),clip=pos.clip;
+  const glyphs=[],walker=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);
+  while(walker.nextNode()){
+   const t=walker.currentNode;if(!t.parentElement.getClientRects().length)continue;
+   for(let i=0;i<t.length;i++){if(/\s/.test(t.data[i]))continue;
+    const range=document.createRange();range.setStart(t,i);range.setEnd(t,i+1);
+    for(const g of range.getClientRects())if(g.width>0&&g.height>0)glyphs.push({x:g.x,y:g.y,w:g.width,h:g.height,full:g.left>=clip.left-1&&g.right<=clip.right+1&&g.top>=clip.top-1&&g.bottom<=clip.bottom+1,hit:e.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2))});
+   }
+  }
+  const first=glyphs.filter(g=>g.y<Math.min(...glyphs.map(v=>v.y))+1);
+  const close=document.getElementById("side-close"),b=close.getBoundingClientRect();
+  return {focus:document.activeElement.id,keyboard:e.matches(":focus-visible"),full:pos.full,visible:pos.visible,
+   hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),scroll:p.scrollTop,
+   fit:r.height<=clip.bottom-clip.top,allGlyphs:glyphs.length>0&&glyphs.every(g=>g.full&&g.hit),
+   firstGlyphs:first.length>0&&first.every(g=>g.full&&g.hit),glyphCount:glyphs.length,firstCount:first.length,
+   close:close.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)),rect:r.toJSON(),clip:pos.clip};
+ });
+ let before=await sample();
+ // A native focus scroll can finish after the first explicit alignment.
+ // Establish the same fully visible starting control before resizing.
+ if(!before.full&&before.focus===id&&before.keyboard){
+  await target.evaluate(e=>e.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"}));
+  await p.clock.runFor(100);await p.waitForTimeout(100);before=await sample();
+ }
+ assert.ok(before.focus===id&&before.keyboard&&before.full&&before.hit&&before.allGlyphs,JSON.stringify(before));
+ if(mode==="parked"){
+  const point=await pane.evaluate(e=>{const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2];});
+  await p.mouse.move(...point);
+  await pane.evaluate(e=>{
+    window.calendarPark=[];const start=e.scrollTop;let wheel=false;
+    e.addEventListener("wheel",event=>{if(event.isTrusted&&event.deltaY<0)wheel=true;},{capture:true,passive:true});
+    e.addEventListener("scrollend",event=>{if(event.isTrusted&&wheel&&e.scrollTop<start)calendarPark.push(e.scrollTop);});
+  });
+  await p.mouse.wheel(0,-900);await p.waitForFunction(()=>window.calendarPark.at(-1)===document.getElementById("person-more").scrollTop&&document.getElementById("person-more").scrollTop===0);
+  const parked=await sample();assert.ok(parked.focus===id&&!parked.visible,JSON.stringify(parked));
+ }else if(mode==="newer")await p.locator("#side-close").focus();
+ await p.evaluate(()=>{window.calendarReveals=[];const original=Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView=function(...args){if(["copy-calendar-tag","calendar-tag"].includes(this.id))calendarReveals.push(this.id);return original.apply(this,args);};});
+ const count=reads.length;
+ await p.setViewportSize({width:toWidth,height:toHeight});await p.clock.runFor(120);await p.waitForTimeout(150);
+ const after=await sample(),reveals=await p.evaluate(()=>calendarReveals);
+ console.log("CAL_RESIZE_READER",JSON.stringify({fromWidth,fromHeight,toWidth,toHeight,scale,dir,mode,id,before,after,reveals}));
+ assert.equal(await p.textContent("#calendar-tag"),tag);assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+ assert.ok(after.close,JSON.stringify(after));
+ if(mode==="parked"){assert.ok(after.focus===id&&!after.visible&&after.scroll===0,JSON.stringify(after));assert.deepEqual(reveals,[]);}
+ else if(mode==="newer"){assert.equal(after.focus,"side-close");assert.deepEqual(reveals,[]);}
+ else{
+  assert.ok(after.focus===id&&after.keyboard&&after.visible,JSON.stringify(after));
+  if(after.fit)assert.ok(after.full&&after.hit&&after.allGlyphs,JSON.stringify(after));
+  else if(copy)assert.ok(after.hit&&after.allGlyphs,JSON.stringify(after));
+  else assert.ok(after.firstGlyphs,JSON.stringify(after));
+  await p.keyboard.press("Enter");
+  if(copy){await p.waitForSelector("#calendar-copy-status:text-is('Copied')");assert.deepEqual(await p.evaluate(()=>copies),[tag]);}
+  else{assert.equal(await p.evaluate(()=>getSelection().toString()),tag);assert.deepEqual(await p.evaluate(()=>copies),[]);}
+ }
+ if(mode!=="owned")assert.deepEqual(await p.evaluate(()=>copies),[]);
+ assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+});
+
+test("Calendar resize reader parked asynchronous copy receipt",async t=>{
+ const {p,user,handlers,open,posts,reads}=await portal(t,{width:320,wheel:true});
+ user.voice=true;handlers.snapshot().members[1].independent=true;
+ const tag="[Studio:Sam-1679f0929e36d47df34c]";
+ handlers.messages=member=>({member,items:[],voice:false,voice_transport:"worker_relay",calendar_tag:tag});
+ await p.addInitScript(()=>{window.copies=[];Object.defineProperty(navigator,"clipboard",{value:{writeText:value=>{copies.push(value);return new Promise(resolve=>window.finishCalendarCopy=resolve);}}});});
+ await open();await p.click("#branches button");await p.click("#profile-toggle");await p.waitForSelector("#copy-calendar-tag");await pauseAfterSetup(p);await p.setViewportSize({width:320,height:340});
+ const button=p.locator("#copy-calendar-tag"),status=p.locator("#calendar-copy-status"),pane=p.locator("#person-more");
+ const sample=locator=>locator.evaluate(async e=>({focus:document.activeElement.id,visible:(await import("/ui.js")).elementPlacement(e)?.visible,scroll:e.closest("#person-more").scrollTop}));
+ await p.keyboard.press("Tab");await button.focus();await button.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ const count=reads.length;await p.keyboard.press("Enter");await status.filter({hasText:"Copying…"}).waitFor();await p.clock.runFor(100);
+ assert.equal((await sample(status)).focus,"calendar-copy-status");assert.ok((await sample(status)).visible);
+ const point=await pane.evaluate(e=>{const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2];});await p.mouse.move(...point);
+ await pane.evaluate(e=>{window.calendarReceiptPark=[];let wheel=false;const start=e.scrollTop;e.addEventListener("wheel",v=>{if(v.isTrusted&&v.deltaY<0)wheel=true;},{capture:true,passive:true});e.addEventListener("scrollend",v=>{if(v.isTrusted&&wheel&&e.scrollTop<start)calendarReceiptPark.push(e.scrollTop);});});
+ await p.mouse.wheel(0,-900);await p.waitForFunction(()=>window.calendarReceiptPark.at(-1)===document.getElementById("person-more").scrollTop&&document.getElementById("person-more").scrollTop===0);
+ assert.deepEqual(await sample(status),{focus:"calendar-copy-status",visible:false,scroll:0});
+ await p.evaluate(()=>{window.calendarReceiptReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.id==="copy-calendar-tag")calendarReceiptReveals.push(this.id);return original.apply(this,args);};finishCalendarCopy();});
+ await status.filter({hasText:"Copied"}).waitFor();await p.clock.runFor(120);await p.waitForTimeout(100);
+ const receipt=await sample(button);
+ await p.setViewportSize({width:1180,height:340});await p.clock.runFor(120);await p.waitForTimeout(150);
+ const after=await sample(button),reveals=await p.evaluate(()=>calendarReceiptReveals);
+ console.log("CAL_RESIZE_RECEIPT",JSON.stringify({receipt,after,reveals}));
+ assert.deepEqual(receipt,{focus:"copy-calendar-tag",visible:false,scroll:0});
+ assert.deepEqual(after,{focus:"copy-calendar-tag",visible:false,scroll:0});
+ assert.deepEqual(reveals,[]);assert.deepEqual(await p.evaluate(()=>copies),[tag]);assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+});
+
+test("Calendar resize superseded parked asynchronous copy receipt",async t=>{
+ const {p,user,handlers,open,posts,reads}=await portal(t,{width:320,wheel:true});
+ user.voice=true;handlers.snapshot().members[1].independent=true;
+ const first="[Studio:Sam-1679f0929e36d47df34c]",second="[Studio:Sam-56dcf14544c10af8732a]";let tag=first;
+ handlers.messages=member=>({member,items:[],voice:false,voice_transport:"worker_relay",calendar_tag:tag});
+ await p.addInitScript(()=>{window.copies=[];Object.defineProperty(navigator,"clipboard",{value:{writeText:value=>{copies.push(value);return new Promise(resolve=>window.finishCalendarCopy=resolve);}}});});
+ await open();await p.click("#branches button");await p.click("#profile-toggle");await p.waitForSelector("#copy-calendar-tag");await pauseAfterSetup(p);await p.setViewportSize({width:320,height:340});
+ const button=p.locator("#copy-calendar-tag"),status=p.locator("#calendar-copy-status"),pane=p.locator("#person-more");
+ const sample=locator=>locator.evaluate(async e=>({focus:document.activeElement.id,visible:(await import("/ui.js")).elementPlacement(e)?.visible,scroll:e.closest("#person-more").scrollTop}));
+ await p.keyboard.press("Tab");await button.focus();await button.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ const count=reads.length;await p.keyboard.press("Enter");await status.filter({hasText:"Copying…"}).waitFor();await p.clock.runFor(100);
+ assert.equal((await sample(status)).focus,"calendar-copy-status");assert.ok((await sample(status)).visible);
+ const point=await pane.evaluate(e=>{const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2];});await p.mouse.move(...point);
+ await pane.evaluate(e=>{window.calendarReceiptPark=[];let wheel=false;const start=e.scrollTop;e.addEventListener("wheel",v=>{if(v.isTrusted&&v.deltaY<0)wheel=true;},{capture:true,passive:true});e.addEventListener("scrollend",v=>{if(v.isTrusted&&wheel&&e.scrollTop<start)calendarReceiptPark.push(e.scrollTop);});});
+ await p.mouse.wheel(0,-900);await p.waitForFunction(()=>window.calendarReceiptPark.at(-1)===document.getElementById("person-more").scrollTop&&document.getElementById("person-more").scrollTop===0);
+ assert.deepEqual(await sample(status),{focus:"calendar-copy-status",visible:false,scroll:0});
+ await p.evaluate(()=>{window.calendarReceiptReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.id==="copy-calendar-tag")calendarReceiptReveals.push(this.id);return original.apply(this,args);};});
+ tag=second;await p.clock.fastForward(4100);await p.waitForFunction(value=>document.getElementById("calendar-tag").textContent===value,second);
+ await p.evaluate(()=>finishCalendarCopy());await p.clock.runFor(120);await p.waitForTimeout(100);
+ assert.equal(await status.textContent(),"");
+ const receipt=await sample(button),newReads=reads.length;
+ await p.setViewportSize({width:1180,height:340});await p.clock.runFor(120);await p.waitForTimeout(150);
+ const after=await sample(button),reveals=await p.evaluate(()=>calendarReceiptReveals);
+ console.log("CAL_RESIZE_RECEIPT",JSON.stringify({receipt,after,reveals}));
+ assert.deepEqual(receipt,{focus:"copy-calendar-tag",visible:false,scroll:0});
+ assert.deepEqual(after,{focus:"copy-calendar-tag",visible:false,scroll:0});
+ assert.deepEqual(reveals,[]);assert.deepEqual(await p.evaluate(()=>copies),[first]);assert.equal(await p.textContent("#calendar-tag"),second);assert.equal(reads.length,newReads);assert.ok(newReads>count);assert.deepEqual(posts,[]);
+});

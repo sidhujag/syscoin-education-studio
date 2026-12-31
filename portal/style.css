@@ -2393,7 +2393,8 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 @container chat (max-width:500px){
  /* Reserve the actual wrapped action and its focus outline when controls
     use a larger font than their surrounding Profile. */
- #detail[data-side=profile] #chat-side:has(details button:focus-visible){
+ #detail[data-side=profile] #chat-side:has(details button:focus-visible),
+ #detail[data-side=profile] #chat-side:has(#copy-calendar-tag:focus-visible){
   min-height:min(100%,max(58px,3.5em,calc(var(--profile-control,100%) + 8px)))}
  #detail[data-side=profile] #person-more details button{
   min-height:44px;line-height:1.25;padding-block:5px;scroll-margin-block:4px;outline-offset:1px}

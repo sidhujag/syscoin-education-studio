@@ -563,6 +563,17 @@ ol.ap-items{padding-inline:max(16px,1.5em) 0}
   }
 }
 
+/* A Pin refusal is a header status rather than part of the usual App
+   reader. On a short pane let the header and existing reader scroll
+   together, instead of hiding the refusal outside the fixed host. */
+.ap-panel:has(>.ap-top>.ap-setting-status){
+  grid-template-rows:auto auto minmax(max(44px,1.8em),1fr) auto;
+  overflow-y:auto;overscroll-behavior-y:contain;scrollbar-width:thin;
+}
+.ap-panel:has(>.ap-top>.ap-setting-status)>:is(.ap-scroll,.ap-bar){
+  overscroll-behavior-y:auto;
+}
+
 /* The pending receipt warning and recovery controls must remain readable
    even when the fixed header and footer cannot fit together. */
 .ap-panel:has(>.ap-scroll>.ap-content>:is(.ap-pending-receipt,.ap-provider-recovery)){

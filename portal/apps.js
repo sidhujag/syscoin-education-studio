@@ -351,7 +351,7 @@ function resultBody(result,choose,restoreDetails=false){
         table.ariaLabel=groupLabel??(group?label(group):"Data table");
         const columnNames=fieldNames(columns,String);
         for(const title of columns){
-          const cell=node("th","",columnNames.get(title).name);cell.scope="col";headers.append(cell);
+          const cell=node("th");cell.append(node("span","ap-label-text",columnNames.get(title).name));cell.scope="col";headers.append(cell);
         }
         head.append(headers);
         for(const row of rows){
@@ -396,7 +396,13 @@ function resultBody(result,choose,restoreDetails=false){
         if(articles&&Object.keys(item).length<=remaining)
           reading(row,item,depth+1,steps,titles.get(titleKey(item))>1?i+1:0);
         else row.append(render(item,depth+1,true,null,steps));
-        addChoices(row,steps);list.append(row);
+        addChoices(row,steps);
+        // Keep the list marker in the inherited reading direction while
+        // resolving the authored scalar text independently.
+        if(!ordered&&!records&&row.childNodes.length===1&&row.firstChild.nodeType===Node.TEXT_NODE){
+          const text=node("span","ap-item-text");text.append(row.firstChild);row.append(text);
+        }
+        list.append(row);
       }
       return ordered?series(value,list):list;
     }

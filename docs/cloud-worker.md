@@ -4,7 +4,7 @@ The worker handles indexing, queues, receipts, approved actions, Calendar checks
 
 Run one service worker per workspace using [Run a separate Studio worker](../ops/worker/README.md), preferably near PostgreSQL. The Vercel deployment serves the API and portal and no longer declares a daemon to build or scale.
 
-Wait for **Worker online**. This checks the compatible release and heartbeat. Verify Calendar, Meet and paired services independently. Starting the Studio service worker can resume authorized service requests, but never starts personal agents or their models. The portal and coordination API remain available while the service worker is offline.
+In **Settings → Studio services**, wait for **Studio service online** and check **Last heartbeat**. This checks the compatible release and heartbeat. Verify Calendar, Meet and paired services independently. Starting the Studio service worker can resume authorized service requests, but never starts personal agents or their models. The portal and coordination API remain available while the service worker is offline.
 
 Native PostgreSQL stores shared workspace tables, encrypted API keys and sign-in sessions directly. Agent-owned memory remains on each independent worker. No local shared database or persistent disk is required. Sessions survive cold starts for up to eight hours. Changing the Google client or access list requires a new sign-in.
 

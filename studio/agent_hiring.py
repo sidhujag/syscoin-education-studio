@@ -282,12 +282,6 @@ def _reserve_many(agent, cfg, people, current):
             tenant TEXT, pools TEXT NOT NULL, voice INTEGER NOT NULL, inbox TEXT DEFAULT '',
             identity TEXT DEFAULT '', public_key TEXT DEFAULT '', live_route TEXT DEFAULT '',
             self_start INTEGER NOT NULL DEFAULT 0, voice_socket INTEGER NOT NULL DEFAULT 0)""")
-        if not any(c[1] == "live_route" for c in db.execute("PRAGMA table_info(operator_hires)")):
-            db.execute("ALTER TABLE operator_hires ADD COLUMN live_route TEXT DEFAULT ''")
-        if not any(c[1] == "self_start" for c in db.execute("PRAGMA table_info(operator_hires)")):
-            db.execute("ALTER TABLE operator_hires ADD COLUMN self_start INTEGER NOT NULL DEFAULT 0")
-        if not any(c[1] == "voice_socket" for c in db.execute("PRAGMA table_info(operator_hires)")):
-            db.execute("ALTER TABLE operator_hires ADD COLUMN voice_socket INTEGER NOT NULL DEFAULT 0")
         workspace, reference, epoch = _authority(db, cfg)
         reserved = {r["operation"]: r for r in _slots(db)}
         new = profiles.keys() - reserved.keys()
@@ -438,7 +432,7 @@ def _activate(agent, cfg, operation, *, self_start, checkpoint=None, closed=None
     with agent.store(write=True) as db:
         row = next((r for r in _slots(db) if r["operation"] == operation), None)
         if (not row or row["state"] in ("draft", "sending", *_TERMINAL)
-                or bool(dict(row).get("self_start")) != self_start):
+                or bool(row["self_start"]) != self_start):
             raise ValueError(_HELD)
         _check(db, cfg, row)
         if closed is not None and (self_start or cfg.mode != "private" or row["state"] != "ready"
@@ -487,7 +481,7 @@ def _stage_private(agent, cfg, operation, child, issue, current, *, expected=Non
     _current(current)
     with agent.store() as db:
         row = next((r for r in _slots(db) if r["operation"] == operation), None)
-        if (not row or not dict(row).get("self_start") or row["state"] in _TERMINAL
+        if (not row or not row["self_start"] or row["state"] in _TERMINAL
                 or (child.identity, child.actor) != (row["identity"], row["actor"])):
             raise ValueError(_HELD)
         _check(db,cfg,row)
@@ -625,7 +619,7 @@ def _start(child, cfg, row):
                 return pending and pending[0]
             return
         db.execute("INSERT INTO operator_start VALUES(1,?)", (link["reference"],))
-        if dict(row).get("self_start"):
+        if row["self_start"]:
             offered = _offer(db,row["operation"])
             if not offered or offered["reference"] != link["reference"] or offered["outcome"] != "placed":
                 raise ValueError(_HELD)
@@ -636,8 +630,8 @@ def _start(child, cfg, row):
         if cfg.continuation is not None:
             from . import agent_iterative
             agent_iterative.standing_settings(db,child.actor,cfg.continuation)
-        if (row["voice"] and dict(row).get("live_route", "") == cfg.live_route
-                and bool(dict(row).get("voice_socket")) == cfg.voice_socket
+        if (row["voice"] and row["live_route"] == cfg.live_route
+                and bool(row["voice_socket"]) == cfg.voice_socket
                 and (stamp := _voice_stamp(db, child, cfg))):
             db.execute("CREATE TABLE operator_voice_start(stamp TEXT PRIMARY KEY, scope TEXT DEFAULT '')")
             db.execute("INSERT INTO operator_voice_start(stamp) VALUES(?)", (stamp,))
@@ -760,7 +754,7 @@ def _advance(fleet, agent, cfg, row, transport):
     if row["terms"] != _terms(cfg):
         return "check slot"
     child = _child(fleet, agent, row)
-    introducing = dict(row).get("self_start") and row["state"] != "placed"
+    introducing = row["self_start"] and row["state"] != "placed"
     state = (_introduce(agent,cfg,row,child,transport) if introducing else
              _enroll(fleet, cfg, row, child, transport))
     if state == "placed" and (approval := _start(child, cfg, row)):
@@ -770,7 +764,7 @@ def _advance(fleet, agent, cfg, row, transport):
         except Exception:
             pass
     _record_state(agent, row, state)
-    if state == "placed" and not cfg.grants and dict(row).get("live_route"):
+    if state == "placed" and not cfg.grants and row["live_route"]:
         # A private grant can be renewed manually on a text-idle slot.
         # Fleet.tick handles the regular sweep when grants are configured.
         from . import agent_live
@@ -818,7 +812,7 @@ def run_team(fleet, cfg, *, transport=None, parallel=1, exclude=()):
     with agent.store() as db:
         rows = [r for r in _slots(db) if r["slot"] not in excluded and (
                 r["state"] in ("invited", "submitted", "placed") or
-                r["state"] == "ready" and dict(r).get("self_start"))]
+                r["state"] == "ready" and r["self_start"])]
 
     def advance(row):
         try:

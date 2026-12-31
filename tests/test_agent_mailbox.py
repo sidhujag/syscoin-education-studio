@@ -821,18 +821,18 @@ class Mailbox(TestCase):
         self.assertEqual(self.agent.mailbox.receipt("second"),dict(state="unknown",remote=None))
         self.assertEqual(len(self.sent),2)
 
-    def test_native_receipt_scope_survives_verified_address_change_and_legacy_schema(self):
+    def test_native_receipt_scope_survives_reopen_and_verified_address_change(self):
         self.configure(daily=3)
         self.receipt_id="shared-native"
         self.assertEqual(self.send(),dict(state="accepted",remote="shared-native"))
-        # A pre-upgrade database has only the original address-scoped digest.
-        with self.agent.store(write=True) as db:
-            db.execute("ALTER TABLE personal_mail_receipts RENAME TO prior_mail_receipts")
-            db.execute("""CREATE TABLE personal_mail_receipts(operation TEXT PRIMARY KEY,binding TEXT NOT NULL,
-                mailbox TEXT NOT NULL,created INTEGER NOT NULL,state TEXT NOT NULL,remote TEXT)""")
-            db.execute("""INSERT INTO personal_mail_receipts SELECT operation,binding,mailbox,created,state,remote
-                FROM prior_mail_receipts""")
-            db.execute("DROP TABLE prior_mail_receipts")
+        from studio.agent import Agent
+        self.agent=Agent(self.agent.path)
+        with self.agent.store() as db:
+            columns={r[1]:r for r in db.execute("PRAGMA table_info(personal_mail_receipts)")}
+            for field in ("inbox_scope","origin_permission"):
+                self.assertEqual((columns[field][3],columns[field][4]),(1,None))
+            self.assertEqual([r[2] for r in db.execute("PRAGMA index_info(personal_mail_receipt_native)")],
+                             ["inbox_scope","remote"])
         self.address="renamed@agentmail.to"
         self.f.now+=1
         self.configure(address=self.address,daily=3,replace=True)
@@ -936,24 +936,27 @@ class Mailbox(TestCase):
         self.assertEqual(self.send("later",text="A new generation report.")["state"],"accepted")
         self.assertEqual(len(self.sent),2)
 
-    def test_legacy_recovery_settles_receipt_without_assuming_current_history_permission(self):
+    def test_unknown_receipt_requires_original_permission_before_lookup(self):
         self.configure(daily=3)
         self.lost=True
         text="An outgoing historical cedar report."
         self.assertEqual(self.send(text=text)["state"],"unknown")
-        # Simulate an upgraded receipt that has native-inbox scope but lacks
-        # proof of the permission which originally authorized that send.
         with self.agent.store(write=True) as db:
-            db.execute("ALTER TABLE personal_mail_receipts DROP COLUMN origin_permission")
+            permission=db.execute("SELECT origin_permission FROM personal_mail_receipts").fetchone()[0]
+            db.execute("UPDATE personal_mail_receipts SET origin_permission=''")
         self.candidate=dict(inbox_id=INBOX,message_id="sent-lost",labels=["sent"],to=[CONTACT],subject="Build",
                             text=text,timestamp=self.f.now,**{"from":INBOX})
         fields=dict(purpose=PURPOSE,to=CONTACT,subject="Build",text=text,candidate="sent-lost",confirmed=True)
-        self.assertEqual(self.agent.mailbox.recover("first",**fields)["state"],"accepted")
-        self.assertEqual(self.send(text=text)["state"],"accepted")
+        start=len(self.requests)
+        with self.assertRaises(ValueError):
+            self.agent.mailbox.recover("first",**fields)
+        self.assertFalse(any("/messages/" in path for path in self.requests[start:]))
+        self.assertEqual(self.agent.mailbox.receipt("first"),dict(state="unknown",remote=None))
         self.assertNotIn(text,str(self.agent.history("cedar")))
-        with self.agent.store() as db:
-            self.assertEqual(db.execute("SELECT origin_permission FROM personal_mail_receipts").fetchone()[0],"")
+        with self.agent.store(write=True) as db:
             self.assertFalse(db.execute("SELECT 1 FROM personal_mail_observations").fetchone())
+            db.execute("UPDATE personal_mail_receipts SET origin_permission=?",(permission,))
+        self.assertEqual(self.agent.mailbox.recover("first",**fields)["state"],"accepted")
         self.assertEqual(len(self.sent),1)
 
     def test_recovery_requires_typed_exact_sent_label(self):
@@ -1123,28 +1126,21 @@ class Mailbox(TestCase):
         self.assertEqual(self.agent.mailbox.recover("first",**fields)["state"],"accepted")
         self.assertEqual(len(self.sent),1)
 
-    def test_unmapped_legacy_receipt_is_conservative_until_original_scope_is_proven(self):
+    def test_reconfiguration_cannot_adopt_an_accepted_receipt_without_its_native_scope(self):
         self.configure(daily=3)
-        self.receipt_id="sent-lost"
-        text="The original build passed."
-        self.assertEqual(self.send(text=text)["state"],"accepted")
-        self.address="renamed@agentmail.to"
-        self.configure(address=self.address,daily=3,replace=True)
+        self.assertEqual(self.send(),dict(state="accepted",remote="sent-1"))
         with self.agent.store(write=True) as db:
-            # Simulate a receipt from an address that was already rotated
-            # before the new schema had any durable inbox binding.
             db.execute("UPDATE personal_mail_receipts SET inbox_scope=''")
-        self.f.now+=1
-        self.assertEqual(self.send("duplicate",text="A second report.")["state"],"unknown")
-        self.candidate=dict(inbox_id=INBOX,message_id="sent-lost",labels=["sent"],to=[CONTACT],subject="Build",
-                            text=text,timestamp=self.f.now-1,**{"from":INBOX})
-        self.assertEqual(self.agent.mailbox.recover("first",purpose=PURPOSE,to=CONTACT,subject="Build",text=text,
-                        candidate="sent-lost",confirmed=True)["state"],"accepted")
+        self.configure(replace=True)
+        start=len(self.requests)
+        with self.assertRaises(ValueError):
+            self.agent.mailbox.recover("first",purpose=PURPOSE,to=CONTACT,subject="Build",
+                    text="The build passed.",candidate="sent-1",confirmed=True)
+        self.assertFalse(any("/messages/" in path for path in self.requests[start:]))
         with self.agent.store() as db:
-            scopes=[r[0] for r in db.execute("SELECT inbox_scope FROM personal_mail_receipts ORDER BY rowid")]
-            self.assertEqual(scopes,[scopes[0]]*2)
-            self.assertTrue(scopes[0])
-        self.assertEqual(len(self.sent),2)
+            self.assertEqual(tuple(db.execute("SELECT inbox_scope,state,remote FROM personal_mail_receipts").fetchone()),
+                             ("","accepted","sent-1"))
+        self.assertEqual(len(self.sent),1)
 
     def test_uncertain_send_holds_new_request_across_same_mailbox_reconfiguration(self):
         self.configure()

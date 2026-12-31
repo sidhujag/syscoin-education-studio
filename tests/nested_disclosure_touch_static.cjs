@@ -4,7 +4,7 @@ const fs=require("node:fs"),path=require("node:path"),assert=require("node:asser
 const {before,after,test}=require("node:test"),{chromium,webkit}=require("playwright-core");
 const root=path.join(__dirname,"../portal"),read=name=>fs.readFileSync(path.join(root,name),"utf8");
 const css=read("style.css"),html=read("index.html"),source=read("learning.js");
-for(const literal of ['detail("Shared invoice or allocation")','editor("Add observation"','detail("Unconfirmed service requests")','node("details","learn-item")','top.append(node("strong","",title))','area.append(shared)','box.append(observe(item,commit,now))','serviceReviews(body,data.service_reviews,people,commit)'])assert.ok(source.includes(literal),literal);
+for(const literal of ['detail("Shared invoice or allocation")','editor("Add observation"','detail("Unconfirmed service requests")','node("details","learn-item")','top.append(node("strong","",title))','area.append(shared)','box.append(observe(item,commit,now))','serviceReviews(next,data.service_reviews,people,commit)'])assert.ok(source.includes(literal),literal);
 const outer=(id,body)=>{
  const start=html.match(new RegExp('<details[^>]*id="'+id+'"[^>]*>'))[0],summary=html.slice(html.indexOf(start)+start.length).match(/<summary>[\s\S]*?<\/summary>/)[0];
  return start.replace(" hidden","").replace(/>$/," open>")+summary+body+"</details>";

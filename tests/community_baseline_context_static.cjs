@@ -9,7 +9,9 @@ const visible=ui.match(/export const visibleName=[\s\S]*?;/)?.[0].replace(/^expo
 const line=ui.match(/^export const line=.*;$/m)?.[0].replace(/^export /,"");
 const timestamp=ui.match(/^export const localTimestamp=.*;$/m)?.[0].replace(/^export const localTimestamp/,"const date");
 const suffix=ui.slice(ui.indexOf("export function identitySuffixes("),ui.indexOf("// Equivalence is not a rendering transform")).replace(/^export /,"");
-const field=source.slice(source.indexOf("function field("),source.indexOf("// Titles are authored"));
+const validation=ui.slice(ui.indexOf("export const emailLengthError="),ui.indexOf("// Compare the entered digits")).replace(/^export /gm,"");
+const trim=ui.slice(ui.indexOf("export function trimUnicodeWhitespace("),ui.indexOf("// Enter acts immediately.")).replace(/^export /,"");
+const field=source.slice(source.indexOf("const fieldChecks=new WeakMap();"),source.indexOf("// Titles are authored"));
 const projectLabels=source.slice(source.indexOf("function projectLabels("),source.indexOf("function section("));
 const start=source.indexOf('      const baseline=field(f,"Earlier cohort","baseline",0,{},false);');
 const end=source.indexOf('    }\n    field(f,"Approved viewer email"',start);
@@ -17,7 +19,7 @@ const creation=source.slice(start,end);
 const restoreStart=source.indexOf('    for(const box of panel.querySelectorAll("[data-key]")){',source.indexOf("else panel.replaceChildren(...children);"));
 const restoreEnd=source.indexOf("    restoreProjectReading(reading);",restoreStart);
 const restore=source.slice(restoreStart,restoreEnd);
-assert.ok(node&&visible&&line&&timestamp&&suffix&&field&&projectLabels&&creation&&restore);
+assert.ok(node&&visible&&line&&timestamp&&suffix&&validation.includes("function validateEmailLength(")&&trim.includes("function trimUnicodeWhitespace(")&&field.includes("const fieldChecks=new WeakMap();")&&projectLabels&&creation&&restore);
 const useWebKit=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;
 before(async()=>browser=await(useWebKit?webkit:chromium).launch(useWebKit?{}:{executablePath:process.env.CHROME_PATH}));after(()=>browser?.close());
 const ids=["ad04ae41865f4c9c83ad5c3b4bbc27f8","bf28612b3ffc42949ad35a4ab231df0c","ca3a7ecaec724f73973078465a5ba0ea"];
@@ -25,12 +27,12 @@ const now=2e6;
 function projects(long){return ids.map((id,i)=>({id,label:i===2?"Orange":long?"W".repeat(80):"Blue",start:now-1210000,initial_end:now-605200,end:now-400}));}
 async function pageFor(t,width,dir,list){
  const p=await browser.newPage({viewport:{width,height:640},offline:true,serviceWorkers:"block",reducedMotion:"reduce"});
- const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});
- t.after(async()=>{await p.close();assert.deepEqual(requests,[]);});
+ const requests=[],errors=[];p.on("pageerror",e=>errors.push(e.message));await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});
+ t.after(async()=>{await p.close();assert.deepEqual(requests,[]);assert.deepEqual(errors,[]);});
  await p.setContent('<!doctype html><html dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><main class="shell"><details id="community" class="panel learn" open><summary>Community projects</summary><div id="community-panel" class="initiative"></div></details></main></html>');
  // Execute the exact neutral control construction and exact draft-retention
  // loop, with fictional forms and no submit handler.
- const code=[node,visible,line,timestamp,suffix,field,projectLabels,`
+ const code=[node,visible,line,timestamp,suffix,validation,trim,field,projectLabels,`
  const panel=document.querySelector("#community-panel"),baselineContexts=new WeakMap(),now=2000000;
  function build(projects){
   const projectNames=projectLabels(projects),box=node("details","trace"),f=node("form","initiative");
@@ -43,6 +45,9 @@ async function pageFor(t,width,dir,list){
   const focused=document.activeElement,prior=panel.querySelector("[data-key]"),forms=new Map(prior&&retain?[["new",prior]]:[]);
   panel.replaceChildren(build(projects));
   const restoreFocus=target=>target?.focus({preventScroll:true});
+  // This detached form has no project disclosure or parked scrolling field.
+  const fieldReading=false,retainedReadingProject=null;
+  let parkedField=null;
   ${restore}
  };
  window.fixtureDraw(${JSON.stringify(list)});

@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 
-from studio import org_discussions, org_replies, org_store as store, org_task_threads as threads
+from studio import org_replies, org_store as store, org_task_threads as threads
 from tests import seeded_roster
 from tests.native_pg_metrics import measure_reads
 from tests.native_pg_fixture import reopen_workspace
@@ -88,27 +88,27 @@ class LinkChecks:
             required.remove("org_event_reply")
         self.assertTrue(required<=indexes,(required,indexes))
 
-    def test_settled_links_are_indexed_on_first_write_and_after_legacy_reopen(self):
+    def test_settled_links_are_indexed_on_first_write_and_after_reopen(self):
         with store.database(self.path, write=True) as db:
             base, pending, ids = self.fixture(db)
-            # Model an existing deployment that has only the pending indexes.
-            db.execute("SET CONSTRAINTS ALL IMMEDIATE")
+            self.assertEqual(indexes(db),set(INDEXES))
+        with store.database(self.path,write=True) as db:
+            # Compare the same data without the indexes in a savepoint.
+            db.execute("SAVEPOINT control")
             for index in INDEXES:
                 db.execute(f"DROP INDEX {index}")
-        with store.database(self.path) as db:
-            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             self.assertFalse(indexes(db))
             old_page, old_page_work = self.read(db, ids, page=True)
             old_detail, old_detail_work = self.read(db, ids, page=False)
             self.assertFalse(indexes(db))
+            db.execute("ROLLBACK TO control")
+            db.execute("RELEASE control")
+            self.assertEqual(indexes(db),set(INDEXES))
         self.assertEqual(old_page[base+1],
             {base+1, base+N+1, base+N+2, base+2*N+1, base+3*N+1})
         self.assertEqual(old_page[pending], {pending})
         self.assertNotIn(pending+99, old_detail)
-        # The old SQLite lower tick floor proved that the deliberately
-        # indexless fixture really visited its settled archive. Native
-        # buffer counts also depend on page density and catalog seeks;
-        # witness the actual archive scan, including rejected tuples.
+        # Confirm that the control visited the entire settled archive.
         def archive_visits(work, relation):
             scans = [node for node in self.scan_nodes(work)
                      if node.get("Relation Name") == relation and node["Node Type"] == "Seq Scan"]
@@ -120,24 +120,9 @@ class LinkChecks:
         self.assertGreaterEqual(archive_visits(old_detail_work, "org_chat_routes"), N+2)
         self.assertGreaterEqual(archive_visits(old_detail_work, "org_events"), 4*N+1)
 
-        # Roll back an upgrade just as an aborted workspace edit must do.
-        with self.assertRaisesRegex(RuntimeError, "abort"):
-            with store.database(self.path, write=True) as db:
-                org_discussions.upgrade(db)
-                self.assertEqual(indexes(db), set(INDEXES))
-                raise RuntimeError("abort")
-        with store.database(self.path) as db:
-            self.assertFalse(indexes(db))
-
-        self.reopen_writer()
-        with store.database(self.path,write=True) as db:
-            # An ordinary native writer never performs a lazy repair.
-            self.assertFalse(indexes(db))
-        with store.database(self.path,write=True) as db:
-            # Explicit synthetic repair tests the native installer only.
-            org_discussions.upgrade(db)
         self.reopen_writer()
         with store.database(self.path) as db:
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             self.assertEqual(indexes(db), set(INDEXES))
             new_page, page_work = self.read(db, ids, page=True)
             new_detail, detail_work = self.read(db, ids, page=False)

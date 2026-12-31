@@ -7,7 +7,7 @@ from studio import org_chat, org_people, org_people_chat, org_people_view as vie
 from studio import org_task_threads
 from tests import seeded_roster
 from tests.native_pg_fixture import reopen_workspace
-from tests.native_signed_checks import drop_discussion_triggers, measured, relations, schema as native_schema, assert_read_only
+from tests.native_signed_checks import measured, relations, schema as native_schema, assert_read_only
 
 
 OWNER = "owner@example.org"
@@ -214,22 +214,12 @@ class Channel(TestCase):
         self.assertNotIn(hidden,{row["latest"] for row in current["channels"]})
         self.assertEqual(set(by_room),{self.g,*rooms})
 
-        # Restored indexless and pre-head workspaces preserve the same exact
-        # channel packet without read-time schema repair or widening access.
-        with store.database(path,write=True) as db:
-            db.execute("DROP INDEX org_chat_history")
-            # A writer might have repaired the dirty heads before this write.
-            db.execute("UPDATE org_events SET created_at=created_at WHERE id IN (%s,%s)",
-                       (roots[0],dense_posts[-1]))
+        # Reopening must preserve visibility and current invalidations.
+        path = reopen_workspace(self,path)
         self.assertEqual(snapshot(dirty)[0],current)
-        with store.database(path,write=True) as db:
-            drop_discussion_triggers(db)
-            db.execute("DROP TABLE org_discussion_posts")
-            db.execute("DROP TABLE org_discussion_rooms")
-        self.assertEqual(snapshot()[0],current)
         with store.database(path) as db:
-            self.assertFalse(db.table_exists("org_discussion_rooms"))
-            self.assertNotIn("org_chat_history",relations(db,"i"))
+            self.assertTrue(db.table_exists("org_discussion_rooms"))
+            self.assertIn("org_chat_history",relations(db,"i"))
 
     def test_only_dirty_selected_stays_need_individual_latest_reads(self):
         self._dirty_heads(False)

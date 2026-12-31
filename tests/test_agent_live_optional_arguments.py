@@ -63,7 +63,7 @@ class LiveNotepadBoundary(IsolatedAsyncioTestCase):
         async def permission():
             return self.grant.current()
         self.relay._permission=permission
-        self.enterContext(patch.object(agent_live,"_source",return_value=(None,(self.grant.api_key,))))
+        self.enterContext(patch.object(agent_live,"_private_keys",return_value=(self.grant.api_key,)))
     async def invoke(self,ident,raw,name=agent_notepad.NAME):
         event=dict(type="response.output_item.done",item=dict(type="function_call",name=name,call_id=ident,arguments=raw))
         admitted=await self.relay.delegation(event)

@@ -70403,6 +70403,37 @@ test("Portrait picker · keyboard focus on initials and dismissal "+[width,heigh
  }
 });
 
+for(const width of [320,1180])test("Portrait choice passive roster sharing status is current "+width,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width});
+ const snapshot=handlers.snapshot();
+ snapshot.owner_portrait="p01";
+ for(const member of snapshot.members)member.portrait="p01";
+ const first=snapshot.members.find(m=>m.id==="eng"),other=snapshot.members.find(m=>m.id==="dev-1");
+ handlers.snapshot=()=>snapshot;
+ await open("/#settings");await p.waitForSelector("#portraits > summary");
+ await pauseAfterSetup(p);await p.locator("#portraits > summary").press("Enter");
+ await p.locator("#portraits button").press("Enter");
+ const dialog=p.locator(".portrait-picker[open]"),radio=dialog.locator('input[value="p02"]'),note=dialog.locator(".portrait-note");
+ await dialog.waitFor();await dialog.locator('input[value="p01"]').press("ArrowRight");
+ assert.ok(await radio.isChecked());assert.ok(await radio.evaluate(e=>e===document.activeElement));
+ assert.equal(await note.textContent(),"Portrait 2");
+ const original=await radio.elementHandle(),preview=await dialog.locator(".portrait-preview").evaluate(e=>e.getAttribute("style"));
+ first.portrait="p02";await passiveReadingPulse(p);
+ const shared=await note.textContent(),noteNode=await note.evaluate(e=>{window.selectedPortraitNote=e.firstChild;return e.textContent;});
+ other.portrait="p03";await passiveReadingPulse(p);
+ const unchanged=await note.evaluate(e=>e.firstChild===window.selectedPortraitNote&&e.textContent);
+ first.portrait="p01";await passiveReadingPulse(p);
+ const unique=await note.textContent(),current=await original.evaluate(e=>({connected:e.isConnected,active:e===document.activeElement,checked:e.checked}));
+ const after=await dialog.locator(".portrait-preview").evaluate(e=>e.getAttribute("style"));
+ console.log("PORTRAIT_CHOICE_CURRENT",JSON.stringify({width,shared,noteNode,unchanged,unique,current,preview,after}));
+ assert.equal(shared,"Portrait 2 · Also used by "+first.name);
+ assert.equal(unchanged,shared);assert.equal(unique,"Portrait 2");
+ assert.deepEqual(current,{connected:true,active:true,checked:true});assert.equal(after,preview);
+ assert.ok(!await dialog.locator('input[value="p03"]').isChecked());
+ await dialog.getByRole("button",{name:"Cancel",exact:true}).press("Enter");
+ await dialog.waitFor({state:"detached"});assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const dir of ["ltr","rtl"])test("History passive channel title authored punctuation direction "+width+" "+dir,async t=>{
  const {p,user,handlers,open,posts,reads}=await portal(t,{width});user.briefing=true;
  const names=["مرحبا!","مرحبا!","Ready!","Ready!"];

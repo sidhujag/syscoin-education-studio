@@ -1213,6 +1213,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #ssh-key{max-width:100%;min-width:0;padding:9px}
 #ssh .buttons,#report-mode,#report-help{margin-top:12px}
 #ssh .consent{display:flex;gap:9px}
+@media(any-pointer:coarse){#ssh-options>label.consent:has(>#ssh-jobs){min-height:45px;align-items:center}}
 #server-state{overflow-wrap:anywhere}
 .storyboard{display:grid;gap:.75rem;padding:.9rem 0;border-block:1px solid var(--hair);margin:1rem 0}
 .storyboard ol{margin:0;padding-inline-start:1.4rem}

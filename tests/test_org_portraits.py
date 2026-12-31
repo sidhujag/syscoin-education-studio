@@ -131,7 +131,11 @@ class Portal(TestCase):
         self.assertNotIn("usage", after)
         with store.database(self.web.path) as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_cost_usage").fetchone())
-        for field in ("version", "activity", "enabled"):
+        self.assertNotIn("enabled", initial)
+        self.assertNotIn("enabled", after)
+        self.assertEqual(set(initial), set(after))
+        self.assertEqual(initial.get("shared_work"), after.get("shared_work"))
+        for field in ("version", "activity"):
             self.assertEqual(after[field], initial[field])
         self.save("owner", "", "p10")
         self.assertFalse(self.read("snapshot")["owner_portrait"])

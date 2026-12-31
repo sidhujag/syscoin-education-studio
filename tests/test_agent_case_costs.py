@@ -204,6 +204,39 @@ class RetryCosts(TestCase):
             send.assert_not_called()
         self.assertTrue(self.f.delivery(goal)["passed"])
 
+    @paid.decisions.ENGINE
+    def test_rejected_model_input_counts_once_even_when_the_chosen_line_exists(self):
+        from studio import source_ref
+        self.a.synthesize("reader", paid.decisions.CASES, objective=paid.OBJECTIVE)
+        header, record = paid.LOG.splitlines()
+        cases = ((paid.CHEAP, paid.LOG, header),  # No field for this reader.
+                 (paid.CHEAP, record + "\n" + record, record),
+                 (paid.CHEAP, "crate[stdio]\n" + record, "crate[stdio]"),
+                 (agent_models.LOCAL[0], paid.LOG, record))  # No unique row label for local search.
+        for i, (route, brief, line) in enumerate(cases):
+            with self.subTest(route=route, brief=brief):
+                goal = self.a.goal(paid.OBJECTIVE, tool="reader", text=brief,
+                                   selection=source_ref.records(brief),
+                                   evaluation=dict(paid.CHECK, check_id=f"record-{i}"))
+                with patch.object(agent_models, "complete", return_value=(line, (4, 2))) as send:
+                    first = self.a.run(goal=goal, route=route)
+                    self.assertEqual(first["state"], "help")
+                    worker = Agent(self.a.path)
+                    self.assertEqual(worker.run(goal=goal)["state"], "help")
+                    send.assert_called_once()
+                with worker.store(write=True) as db:
+                    cost = 40 if route == paid.CHEAP else 0
+                    request = first["request_id"]
+                    receipt = ai.reconcile(db, worker.actor, request, now=agent_local.now(),
+                                           evidence="bill-" + request, spent_micros=cost)
+                    attempt, = ai.deliveries(db, worker.actor, goal)
+                self.assertEqual((receipt["state"], receipt["text"]), ("completed", line))
+                self.assertEqual((attempt["charges"], attempt["known_micros"]), (1, cost))
+                self.assertEqual((attempt["personal_check"], attempt["eligible"]), ("failed", True))
+                failed, = (c for c in worker.inspect()["checkpoints"]
+                           if c["goal"] == goal and c["phase"] == "failed")
+                self.assertEqual(failed["receipt"]["usage_ref"], receipt["usage_ref"])
+
     def test_decision_requiring_help_is_a_checked_miss(self):
         goal = self.goal()
         self.f.f.reply("clarify", "Which build?")

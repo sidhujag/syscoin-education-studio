@@ -445,6 +445,28 @@ class Worker(TestCase):
         self.assertEqual(self.delivery(goal)["charges"], 2)
 
     @decisions.ENGINE
+    def test_rollback_retires_a_failed_tool_check_and_keeps_its_charges(self):
+        from tests.test_agent_tools import copy_tool, module
+        objective = "Repeat the input."
+        method = dict(copy_tool(), tests=[dict(input=v, output=v) for v in ("red", "blue")],
+                      source=module("(if (i32.eq (local.get 0) (i32.const 5)) (then unreachable)) "
+                                    "(memory.copy (i32.const 32768) (i32.const 0) (local.get 0)) (local.get 0)"))
+        tool = self.a.author(method, objective=objective)
+        self.assertTrue(tool["ok"])
+        goal = self.a.goal(objective, tool=method["name"], **source_ref.record("green"), exact=True,
+                           evaluation=dict(CHECK, expected="green"))
+        self.assertEqual(self.tick(steps=2), "failed")
+        failed = self.delivery(goal)
+        self.assertEqual((failed["personal_check"], failed["eligible"], failed["charges"]), ("failed", True, 2))
+        with self.a.store(write=True) as db:
+            client_expenses.settle(db, agent_local.now(), failed["usage_refs"][-1], 7)
+        self.a.rollback_tool(tool["id"], tool["version"], reason="Traps on a valid input.")
+        retired = self.delivery(goal)
+        self.assertEqual((retired["personal_check"], retired["eligible"]), ("inactive", False))
+        self.assertEqual((retired["usage_refs"], retired["known_micros"]), (failed["usage_refs"], 7))
+        self.assertEqual(self.evidence(objective)[0]["checked"], 0)
+
+    @decisions.ENGINE
     def test_preparation_costs_follow_the_next_model_step_only_once(self):
         goal = self.a.goal(OBJECTIVE, **source_ref.record(LOG), examples=decisions.CASES, exact=True, evaluation=CHECK)
         self.assertEqual(self.tick(), "ready")

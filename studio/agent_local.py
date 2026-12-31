@@ -290,6 +290,21 @@ def _failed_step(db, row, reason, receipt):
         raise ValueError("The failed step checkpoint changed.")
 
 
+def _rejected_selection(receipt, reason=agent_discovery.RECORD_HELP):
+    # Grade only the model that selected this input. A caller-supplied
+    # argument or a later invalidation of a saved plan is not a selection.
+    return _Wait("help", reason, failed_receipt={"usage_ref": receipt["usage_ref"]})
+
+
+def _binding(row, card, value, scope, receipt, *, selected):
+    # Check the same source constraints when saving and reopening a plan.
+    if selected and scope and card.get("reader") and receipt.get("route") in agent_models.LOCAL:
+        chosen = agent_discovery.record_line(row, scope, card)
+        if not chosen or chosen[1] != value:
+            return None
+    return agent_discovery.bind_input(row, card, value, scope)
+
+
 def _planned_input(db, row, step, agent):
     """Check saved lines and argument plans before execution and before delivery."""
     saved = db.execute("SELECT value,receipt FROM checkpoints WHERE goal=? AND step=?", (row["id"], step)).fetchone()
@@ -306,13 +321,9 @@ def _planned_input(db, row, step, agent):
     scope = agent_discovery.selection(db, row)
     tool = plan["tool"]
     card = _check_tool(db, row, agent, tool)
-    binding = agent_discovery.bind_input(row, card, value, scope)
+    binding = _binding(row, card, value, scope, receipt, selected=argument is None)
     if plan.get("select_record") or binding is None or binding.get("input_ref") != plan.get("input_ref"):
         raise _Wait("help", agent_discovery.RECORD_HELP)
-    if argument is None and scope and card.get("reader") and receipt.get("route") in agent_models.LOCAL:
-        chosen = agent_discovery.record_line(row, scope, card)
-        if not chosen or chosen[1] != value:
-            raise _Wait("help", agent_discovery.RECORD_HELP)
     ref = plan.get("input_ref")
     return tool, source_ref.read(value, ref) if ref else value, ref
 
@@ -443,15 +454,14 @@ class Personal:
             if result not in source:
                 matches = {line for line in source if result in line}
                 if len(matches) != 1:
-                    raise _Wait("help", "No unique source line matched. Replan with an explicit tool input.",
-                                failed_receipt={"usage_ref":receipt["usage_ref"]})
+                    raise _rejected_selection(receipt, "No unique source line matched. Replan with an explicit tool input.")
                 result = matches.pop()
             if self.candidate.get("reader") and result != row["brief"]:
                 try:
                     self.passage = (source_ref.line(row["brief"], number) if number
                                     else source_ref.locate(row["brief"], result))
                 except ValueError:
-                    raise _Wait("help", agent_discovery.RECORD_HELP) from None
+                    raise _rejected_selection(receipt) from None
         return result, {k: receipt[k] for k in ("route", "effort", "usage_ref", "tokens",
                         "cost_micros", "elapsed_ms", "factors") if k in receipt}
 
@@ -492,9 +502,11 @@ class Personal:
             row = self._current(db, step)
             if following == "tool":
                 argument = agent_discovery.argument(db, row)
-                binding = agent_discovery.bind_input(row, value["tool"], value["plan"] if argument is None else argument,
-                                                      agent_discovery.selection(db, row))
+                binding = _binding(row, value["tool"], value["plan"] if argument is None else argument,
+                                   agent_discovery.selection(db, row), receipt, selected=argument is None)
                 if binding is None:
+                    if argument is None:
+                        raise _rejected_selection(receipt)
                     raise _Wait("help", agent_discovery.RECORD_HELP)
                 value.update(binding)
             if following == "done" and row["phase"] in ("answer","summarize"):

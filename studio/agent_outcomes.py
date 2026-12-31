@@ -321,12 +321,14 @@ def _worker(db, actor, row, now):
     if check["material"] != _material(db, result) or db.execute(
             "SELECT 1 FROM checkpoints WHERE goal=? AND phase='replan'", (goal,)).fetchone():
         return attempt
-    # Verify each tool receipt against the current local version.
+    # A failed execution stores its tool receipt inside the failed checkpoint.
     current_local = True
-    for tool, in db.execute("SELECT receipt FROM checkpoints WHERE goal=? AND phase='tool'", (goal,)):
+    for tool, in db.execute("""SELECT receipt FROM checkpoints WHERE goal=? AND
+            (phase='tool' OR phase='failed' AND json_type(receipt,'$.tool_receipt')='object')""", (goal,)):
         receipt = json.loads(tool)
+        ref = receipt.get("tool_receipt", receipt)["usage_ref"]
         try:
-            if agent_tools.comparison(db, actor, receipt["usage_ref"], now=now) != "current":
+            if agent_tools.comparison(db, actor, ref, now=now) != "current":
                 current_local = False
         except ValueError:
             return attempt

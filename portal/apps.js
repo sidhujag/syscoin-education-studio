@@ -617,6 +617,21 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
     if(s.description)wrap.append(node("small","ap-detail",s.description));
     form.append(wrap);if(picker)form.append(picker.selected,picker.list);controls.push([key,entry]);
   }
+  // Signed responses have distinct, non-sensitive field keys. Retain
+  // the authored title unless its visible identity collides with another
+  // rendered input; the exact key then distinguishes both the label and AX.
+  if(interaction){
+    const fields=controls.map(([id,{input}])=>({id,input,title:input.ariaLabel}));
+    const marks=identitySuffixes(fields,field=>field.title,field=>field.id);
+    for(const {id,input,title} of fields){
+      const mark=marks.get(id);
+      if(!mark)continue;
+      const name=authoredDisplayName(title),marker=node("bdi","",mark);
+      marker.dir="ltr";
+      input.closest("label").firstChild.replaceWith(...(name?[node("bdi","",name)," · "]:[]),marker);
+      input.ariaLabel=line(name,mark);
+    }
+  }
   // A named-field editor cannot supply a required minimum number of keys
   // beyond its actual controls and the exact already selected arguments.
   if(!draft3Schema(schema)&&Number.isSafeInteger(schema.minProperties)&&

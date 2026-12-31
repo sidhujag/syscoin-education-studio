@@ -4121,7 +4121,7 @@ test("Departments · group search shows roles and uses the reporting tree for te
     ["Coordinator · Evaluation & Design","Lead · Evaluation & Design"]);
   await p.fill("#group-find","design sam");
   assert.deepEqual(await p.locator("#group-people .copy strong").allTextContents(),["Sám"]);
-  await p.check('input[aria-label="Include Sám’s team"]');
+  await p.check('input[aria-label="Whole team · Sám"]');
   assert.match(await p.textContent("#group-total"),/2 people/);
   await p.fill("#group-find","design");
   assert.ok(!(await p.isChecked('input[aria-label="Aster"]')));
@@ -7892,7 +7892,7 @@ test("Create with reports, edit membership, read an exchange and message either 
     return {group_id:4};
   };
   await open("/#activity");await enterNewChannel(p);await p.fill("#group-name",next.title);
-  await p.check('input[aria-label="Include Sam’s team"]');
+  await p.check('input[aria-label="Whole team · Sam"]');
   assert.match(await p.textContent("#group-total"),/2 people/);
   await p.click("#group-save");await p.waitForSelector("#manage-group");
   assert.deepEqual(posts[0].body.teams,["eng"]);
@@ -8120,7 +8120,7 @@ test("A changed whole-team selection has to be opened and checked again",async t
   handlers.briefing=()=>({items:[],threads:[],retired:[]});
   handlers.group=()=>({error:"Changed",status:409});
   await open("/#activity");await enterNewChannel(p);await p.fill("#group-name","Design");
-  await p.check('input[aria-label="Include Sam’s team"]');
+  await p.check('input[aria-label="Whole team · Sam"]');
   await p.click("#group-save");
   await p.waitForSelector("#group-notice:has-text('reopen')");
   assert.equal(await p.isDisabled("#group-save"),true);
@@ -8142,7 +8142,7 @@ test("Channel picker · focused manager identity at "+width+"x"+height+" text="+
   await open("/#activity");await enterNewChannel(p);
   const dialog=p.locator("#group-picker"),find=p.locator("#group-find");
   const pick=p.getByRole("checkbox",{name:"María del Carmen",exact:true});
-  const team=p.getByRole("checkbox",{name:"Include María del Carmen’s team",exact:true});
+  const team=p.getByRole("checkbox",{name:"Whole team · María del Carmen",exact:true});
   await pick.waitFor();
   if(scale===2)await dialog.evaluate(d=>{
     const nodes=[d,...d.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
@@ -8183,7 +8183,7 @@ for(const width of [320,1180])for(const failure of [503,409])test("Channel picke
   handlers.conversation=thread=>({thread,group,items:[]});
   handlers.group=()=>{ready.resolve();return pending.promise;};
   await open("/#activity");await enterNewChannel(p);await p.fill("#group-name",group.title);
-  await p.check('input[aria-label="Include Sam’s team"]');
+  await p.check('input[aria-label="Whole team · Sam"]');
   const save=p.locator("#group-save"),status=p.locator("#group-notice");
   await save.focus();await p.keyboard.press("Enter");await ready.promise;
   await p.waitForSelector('#group-notice:has-text("Saving")');
@@ -8197,7 +8197,7 @@ for(const width of [320,1180])for(const failure of [503,409])test("Channel picke
   pending.resolve({status:failure,error:failure===409?"Changed":"Temporarily unavailable"});
   await p.waitForSelector(failure===409?'#group-notice:has-text("reopen")':'#group-notice:has-text("Temporarily unavailable")');
   assert.equal(await p.inputValue("#group-name"),group.title);
-  assert.ok(await p.isChecked('input[aria-label="Include Sam’s team"]'));
+  assert.ok(await p.isChecked('input[aria-label="Whole team · Sam"]'));
   const action=failure===409?p.locator("#group-close"):save;
   assert.ok(await action.evaluate(el=>document.activeElement===el));
   assert.ok(await action.evaluate(visible));
@@ -8399,7 +8399,7 @@ for(const width of [320,1180])test("Channel picker · delayed failure leaves new
   const ready=Promise.withResolvers(),pending=Promise.withResolvers();
   handlers.group=()=>{ready.resolve();return pending.promise;};
   await open("/#activity");await enterNewChannel(p);await p.fill("#group-name","Design review");
-  await p.check('input[aria-label="Include Sam’s team"]');
+  await p.check('input[aria-label="Whole team · Sam"]');
   await p.focus("#group-save");await p.keyboard.press("Enter");await ready.promise;
   await p.waitForSelector("#group-notice:focus");
   // Tab deliberately leaves the status while the submission is pending.
@@ -37107,9 +37107,9 @@ for(const width of [320,1180])for(const mode of ["create","add","remove"])test("
     if(mode==="remove")await p.click("#group-remove");
   }
   const sam=p.getByRole("checkbox",{name:"Sam",exact:true});
-  const whole=p.getByRole("checkbox",{name:"Include Sam’s team",exact:true});
+  const whole=p.getByRole("checkbox",{name:"Whole team · Sam",exact:true});
   const alex=p.getByRole("checkbox",{name:"Alex Reed",exact:true});
-  const alexTeam=p.getByRole("checkbox",{name:"Include Alex Reed’s team",exact:true});
+  const alexTeam=p.getByRole("checkbox",{name:"Whole team · Alex Reed",exact:true});
   const dara=p.getByRole("checkbox",{name:"Dara",exact:true});
   const total=()=>p.textContent("#group-total");
   await dara.focus();await p.keyboard.press("Space");assert.ok(await dara.isChecked());
@@ -63210,7 +63210,7 @@ test("Channel title · no redundant recipient projection "+width+" "+mode,async 
  for(let i=roster.length;i<100;i++)roster.push({id:"fictional-"+i,name:"Fictional reader "+i,role:"Reviewer",sector:"testing",manager_id:"eng"});
  await open("/#activity");await enterNewChannel(p);
  const field=p.locator("#group-name"),search=p.locator("#group-find"),save=p.locator("#group-save"),rows=p.locator("#group-people [data-member]");
- const whole=p.getByRole("checkbox",{name:/Include Sam’s team/}),alex=p.getByRole("checkbox",{name:"Alex Reed",exact:true});
+ const whole=p.getByRole("checkbox",{name:/Whole team · Sam/}),alex=p.getByRole("checkbox",{name:"Alex Reed",exact:true});
  await field.waitFor();assert.equal(await rows.count(),100);
  if(mode==="inherited"){
    // An explicit choice remains when the larger inherited choice is removed.
@@ -65207,7 +65207,7 @@ test("Channel members · large roster exact add/remove selection without repeate
  await enterHistory(p);await p.locator("#conversations [role=button]").first().click();await p.click("#manage-group");
  const search=p.locator("#group-find"),rows=p.locator("#group-people [data-member]"),total=p.locator("#group-total");
  const shown=()=>rows.evaluateAll(es=>es.map(e=>e.dataset.member));
- const sam=p.getByRole("checkbox",{name:"Include Sam’s team",exact:true});
+ const sam=p.getByRole("checkbox",{name:"Whole team · Sam",exact:true});
  const expected=(mode,query)=>roster.filter(r=>mode==="remove"?members.includes(r.id):
   !members.includes(r.id)||roster.some(p=>p.manager_id===r.id)).filter(r=>query.toLowerCase().split(" ").every(word=>r.name.toLowerCase().includes(word))).slice(0,100).map(r=>r.id);
  await search.fill("Fictional reader");assert.deepEqual(await shown(),expected("add","Fictional reader"));
@@ -65458,4 +65458,135 @@ for(const width of [320,1180])for(const mode of ["release","reverse","drift","En
  await p.locator("#chat-history").waitFor({state:"hidden"});await p.locator("#detail[open]").waitFor();
  await opened;
  assert.equal(reads.filter(op=>op==="messages").length,1);assert.deepEqual(posts,[]);
+});
+
+// The global obsolete-428 guard and this local People explanation must
+// agree. All access mutation and sign-in routes in the fixture are fake;
+// the refusal is definitive, so no membership change or replay occurs.
+for(const width of [320,1180])for(const action of ["add","remove"])for(const renewed of [true,false])
+test("Channel People · prior confirmation refusal after current renewal "+width+" "+action+" "+renewed,async t=>{
+ const {p,user,state,enter,handlers,posts,reads}=await channelFixture(t,width);
+ await pauseBeforeOpen(p,2);user.fresh_until=now+6;
+ const person={id:"human-"+"1".repeat(32),name:"Fictional member"};
+ state.group.people=[person];const revision=state.group.revision;
+ const pending=Promise.withResolvers(),started=Promise.withResolvers(),refusal={status:428,error:"Confirm your Google sign-in to change channel access."};
+ handlers["channel-people"]=body=>{started.resolve(body);return pending.promise;};t.after(()=>pending.resolve(refusal));
+ await enter();
+ if(!await p.locator("#manage-group").isVisible())await p.locator("#chat-tools").press("Enter");
+ await p.locator("#manage-group").press("Enter");await p.locator("#group-humans").press("Enter");
+ const name=p.locator("#people-name"),email=p.locator("#people-email"),add=p.locator("#people-add"),
+   confirm=p.locator("#people-confirm"),status=p.locator("#people-status"),rows=p.locator("#people-list .contact");
+ await rows.first().waitFor();assert.ok(await confirm.isHidden());
+ const target=action==="add"?add:rows.first().getByRole("button",{name:"Remove "+person.name,exact:true});
+ if(action==="add"){await name.fill("Fictional draft person");await email.fill("fictional@example.invalid");}
+ await target.press("Enter");const body=await started.promise;
+ assert.deepEqual(body,{group_id:state.group.id,revision,action,...(action==="add"?{name:"Fictional draft person",email:"fictional@example.invalid"}:{id:person.id})});
+ // Reach the deadline without running an earlier poll. Observe the
+ // actual completed expired snapshot, then a separate accepted renewal.
+ const time=()=>p.evaluate(()=>Date.now()),current=await time();
+ assert.ok(current<(now+6)*1000);
+ await p.clock.setSystemTime((now+6)*1000+50);
+ const settle=async stamp=>{
+   const previous=await p.textContent("#sync");
+   const sr=p.waitForResponse(async r=>r.url().endsWith("op=session")&&r.status()===200&&
+     (await r.json()).fresh_until===stamp),
+     cr=p.waitForResponse(r=>r.url().includes("op=conversation")&&r.status()===200);
+   await p.clock.fastForward(5100);await Promise.all([sr,cr]);
+   await p.waitForFunction(previous=>document.getElementById("sync").textContent!==previous&&
+     document.getElementById("sync").textContent.startsWith("Updated "),previous);
+   await p.clock.runFor(100);
+ };
+ await settle(now+6);
+ if(renewed){user.fresh_until=now+300;await settle(now+300);}
+ assert.ok(await p.locator("#group-picker").isVisible());
+ const count=reads.filter(op=>op==="conversation").length;
+ const response=p.waitForResponse(r=>r.url().endsWith("op=channel-people")&&r.status()===428);
+ pending.resolve(refusal);await response;
+ await p.waitForFunction(()=>document.getElementById("people-status").textContent!=="Updating access…");
+ const observed=await p.evaluate(()=>({status:document.getElementById("people-status").textContent,
+   confirmation:!document.getElementById("people-confirm").hidden,
+   addDisabled:document.getElementById("people-add").disabled,
+   active:document.activeElement.id,
+   name:document.getElementById("people-name").value,email:document.getElementById("people-email").value,
+   global:document.getElementById("workspace-notice").textContent}));
+ console.log("PEOPLE_RENEWED_REFUSAL",JSON.stringify({width,action,renewed,observed}));
+ assert.equal(observed.name,action==="add"?"Fictional draft person":"");
+ assert.equal(observed.email,action==="add"?"fictional@example.invalid":"");
+ assert.deepEqual(await rows.locator("strong").allTextContents(),[person.name]);
+ if(renewed){
+   assert.ok(!observed.confirmation&&!observed.addDisabled,JSON.stringify(observed));
+   assert.match(observed.status,/earlier access change was not confirmed/i);
+   assert.match(observed.status,/sign-in is current/i);
+   assert.doesNotMatch(observed.global,/Confirm with Google/);
+   assert.equal(observed.active,"people-name");
+   assert.ok(await rows.first().getByRole("button",{name:"Remove "+person.name,exact:true}).isEnabled());
+ }else{
+   assert.ok(observed.confirmation&&observed.addDisabled);
+   assert.match(observed.status,/Confirm with Google before changing access/);
+   assert.equal(observed.active,"people-confirm");
+ }
+ assert.equal(state.group.revision,revision);assert.equal(reads.filter(op=>op==="conversation").length,count);
+ assert.deepEqual(posts,[{op:"channel-people",body}]);
+});
+
+
+for(const width of [320,1180])test("Whole team native accessible label matches visible phrase at "+width,async t=>{
+ const {p,open,handlers,user,posts}=await portal(t,{width});
+ user.briefing=true;
+ const roster=handlers.snapshot().members,[coordinator,lead,child]=roster;
+ Object.assign(child,{rank:"manager",name:lead.name,role:lead.role,sector:lead.sector});
+ roster.push({...child,id:"deep",rank:"staff",name:"Dara",manager_id:child.id});
+ const group={id:4,title:"Release review",revision:1,members:["eng","dev-1","deep"]};
+ handlers.briefing=()=>({threads:[{thread:"group:4",title:group.title,preview:"Planning",created_at:now}],items:[],retired:[]});
+ handlers.conversation=thread=>({thread,group,items:[]});
+ handlers.group=()=>{throw Error("No group write");};
+ await open("/#activity");await enterNewChannel(p);
+ const controls=p.locator("#group-people .expand input");await controls.first().waitFor();
+ const actual=await controls.evaluateAll(inputs=>inputs.map(input=>{
+   const row=input.closest("[data-member]"),label=input.closest("label"),copy=row.querySelector(".copy");
+   return {id:row.dataset.member,visible:label.querySelector("span").textContent,name:input.ariaLabel,
+     person:copy.querySelector("strong").textContent,detail:copy.querySelector("small").textContent,checked:input.checked,disabled:input.disabled,type:input.type};
+ }));
+ console.log("WHOLE_TEAM_LABEL",JSON.stringify({width,actual}));
+ const duplicates=actual.filter(x=>[lead.id,child.id].includes(x.id));
+ assert.equal(duplicates.length,2);assert.equal(duplicates[0].person,duplicates[1].person);
+ assert.ok(duplicates.every(x=>x.detail.includes(x.id)));assert.equal(new Set(duplicates.map(x=>x.name)).size,2);
+ for(const item of actual){
+   assert.equal(item.visible,"Whole team");assert.equal(item.type,"checkbox");assert.equal(item.checked,false);assert.equal(item.disabled,false);
+   const name="Whole team · "+item.person+(duplicates.includes(item)?", "+item.detail:"");
+   assert.equal(item.name,name);
+   const exact=p.getByRole("checkbox",{name,exact:true});assert.equal(await exact.count(),1);
+   assert.match(await exact.ariaSnapshot(),/checkbox "Whole team · /);
+   const primary=p.locator('#group-people [data-member="'+item.id+'"] label:not(.expand) input');
+   await primary.focus();await p.keyboard.press("Tab");const geometry=await exact.evaluate(e=>{const r=e.getBoundingClientRect();return{focus:e===document.activeElement,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),checked:e.checked};});
+   assert.deepEqual(geometry,{focus:true,hit:true,checked:false});
+   await p.keyboard.press("Shift+Tab");assert.ok(await primary.evaluate(e=>e===document.activeElement));
+ }
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Whole team accessible names reserve authored primary names at "+width,async t=>{
+ const {p,open,handlers,user,posts}=await portal(t,{width});user.briefing=true;
+ const roster=handlers.snapshot().members,[coordinator,lead,child]=roster;
+ Object.assign(child,{name:"Whole team · "+lead.name,rank:"staff"});
+ roster.push({...child,id:"suffix-reader",name:"Whole team · "+lead.name+" · "+lead.id});
+ const group={id:4,title:"Release review",revision:1,members:[lead.id,child.id,"suffix-reader"]};
+ handlers.briefing=()=>({threads:[{thread:"group:4",title:group.title,preview:"Planning",created_at:now}],items:[],retired:[]});
+ handlers.conversation=thread=>({thread,group,items:[]});handlers.group=()=>{throw Error("No group write");};
+ await open("/#activity");await enterNewChannel(p);
+ const list=p.locator("#group-people"),inputs=list.locator("[data-member] input");await inputs.first().waitFor();
+ const read=()=>inputs.evaluateAll(es=>es.map(e=>({id:e.closest("[data-member]").dataset.member,team:e.closest("label").classList.contains("expand"),name:e.ariaLabel,checked:e.checked,disabled:e.disabled})));
+ const rows=await read();console.log("WHOLE_TEAM_PRIMARY_COLLISION",JSON.stringify({width,rows}));
+ const leadTeam=rows.find(x=>x.id===lead.id&&x.team),authored=rows.find(x=>x.id===child.id&&!x.team),suffix=rows.find(x=>x.id==="suffix-reader"&&!x.team);
+ assert.equal(authored.name,"Whole team · "+lead.name);assert.equal(suffix.name,authored.name+" · "+lead.id);
+ assert.equal(new Set(rows.map(x=>x.name)).size,rows.length);
+ assert.ok(leadTeam.name.startsWith(suffix.name+" · Option "),JSON.stringify(leadTeam));
+ assert.equal(rows.find(x=>x.id===coordinator.id&&x.team).name,"Whole team · "+coordinator.name);
+ assert.ok(rows.every(x=>!x.checked&&!x.disabled));
+ const exact=list.getByRole("checkbox",{name:leadTeam.name,exact:true}),primary=list.locator('[data-member="'+lead.id+'"] label:not(.expand) input');
+ assert.equal(await exact.count(),1);assert.equal(await list.getByRole("checkbox",{name:authored.name,exact:true}).count(),1);assert.equal(await list.getByRole("checkbox",{name:suffix.name,exact:true}).count(),1);
+ await primary.focus();await p.keyboard.press("Tab");assert.ok(await exact.evaluate(e=>e===document.activeElement&&!e.checked));await p.keyboard.press("Shift+Tab");assert.ok(await primary.evaluate(e=>e===document.activeElement));
+ const search=p.locator("#group-find");await search.fill(lead.name);await exact.waitFor();assert.equal((await read()).find(x=>x.id===lead.id&&x.team).name,leadTeam.name);
+ await search.fill("");assert.deepEqual(await read(),rows);
+ assert.deepEqual(posts,[]);
 });

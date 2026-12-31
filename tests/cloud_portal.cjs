@@ -58229,10 +58229,29 @@ test("Team directory · native Clear refocus "+[width,height,scale,dir].join(" "
   // A new reader gesture after Clear owns its placement. Do not carry
   // the explicit return as a later scroll/focus obligation.
   const beforeWheel=await geometry();
-  await p.evaluate(()=>{window.clearWheel=[];window.clearWheelEnd=[];window.addEventListener("wheel",e=>{if(e.isTrusted)clearWheel.push(e.deltaY);},{capture:true,passive:true});document.addEventListener("scrollend",e=>{if(e.isTrusted)clearWheelEnd.push(scrollY);});});
+  await p.evaluate(()=>{
+    window.clearWheel=[];window.clearWheelScroll=[];window.clearWheelEnd=[];window.clearReveal=[];
+    const sample=e=>({trusted:e.isTrusted,y:scrollY,stamp:e.timeStamp,wheels:clearWheel.length});
+    window.addEventListener("wheel",e=>{if(e.isTrusted)clearWheel.push({...sample(e),delta:e.deltaY});},{capture:true,passive:true});
+    document.addEventListener("scroll",e=>{if(e.target===document||e.target===document.scrollingElement)clearWheelScroll.push(sample(e));},{capture:true,passive:true});
+    document.addEventListener("scrollend",e=>{if(e.target===document||e.target===document.scrollingElement)clearWheelEnd.push(sample(e));});
+    const trace=(owner,name)=>{const original=owner[name];owner[name]=function(...args){clearReveal.push({name,id:this.id||"",y:scrollY});return original.apply(this,args);};};
+    trace(Element.prototype,"scrollIntoView");trace(window,"scrollBy");trace(window,"scrollTo");trace(HTMLElement.prototype,"focus");
+  });
   await p.mouse.move(10,height/2);await p.mouse.wheel(0,500);
-  await p.waitForFunction(y=>clearWheel.includes(500)&&clearWheelEnd.some(n=>n>y+100),beforeWheel.y);
-  const parked=await geometry();await p.waitForTimeout(240);const afterWheel=await geometry();
+  // Match the actual sampled page offset to the last trusted completion of
+  // this gesture, not an earlier scrollend already queued by Clear.
+  await p.waitForFunction(y=>{
+    const end=clearWheelEnd.at(-1),scroll=clearWheelScroll.at(-1);
+    return clearWheel.length===1&&clearWheel[0].delta===500&&end?.trusted&&end.wheels===1&&
+      end.y===scrollY&&end.y>y+100&&scroll?.trusted&&scroll.y===end.y&&scroll.stamp<=end.stamp;
+  },beforeWheel.y);
+  const parked=await geometry(),settledEnd=await p.evaluate(()=>clearWheelEnd.at(-1));
+  assert.equal(settledEnd.y,parked.y,"Capture the exact settled native coordinate");
+  await p.waitForTimeout(240);const afterWheel=await geometry();
+  const trace=await p.evaluate(()=>({wheel:clearWheel,scroll:clearWheelScroll,end:clearWheelEnd,reveal:clearReveal}));
+  console.log("TEAM_CLEAR_WHEEL_SETTLEMENT",JSON.stringify({width,height,scale,dir,beforeWheel,parked,afterWheel,settledEnd,trace}));
+  assert.deepEqual(trace.reveal,[],"A subsequent real reader gesture must not induce an app reveal");
   assert.ok(parked.focus&&!parked.vertical&&parked.y>beforeWheel.y,JSON.stringify({beforeWheel,parked}));
   assert.equal(afterWheel.y,parked.y);assert.ok(afterWheel.focus&&!afterWheel.vertical&&afterWheel.value==="",JSON.stringify({parked,afterWheel}));
   assert.deepEqual(posts.filter(c=>!(c.op==="apps"&&c.body?.action==="catalog")),[]);

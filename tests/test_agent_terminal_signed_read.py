@@ -214,3 +214,103 @@ class TerminalSignedRead(TestCase):
         # newly authorized roster/grant projections.
         for action in ("pull","submit","revoke","receipt","result"):
             self.assertFalse(wire.current_projection("compute",dict(action=action)))
+
+    def _fresh_board_after_confirmed_terminal(self,state):
+        self.assertEqual(wire.call(self.agent,"status",{},self.terminal(state))["state"],state)
+        with self.agent.store() as db:
+            original=wire._link(db)["serial"]
+            before=db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_outbox'").fetchone()
+        forbidden=[]
+        def refused(message):
+            forbidden.append(message)
+            return self.reply(message,state,None)
+        client=agent_peers.Client(self.agent,refused)
+        for action in (
+                lambda:client.close(9,grant="fictional-grant",operation="fresh-close",reason="Private fictional note."),
+                lambda:client.publish(dict(kind="record",title="Fictional title",body="Private fictional note."),
+                                      grant="fictional-grant",operation="fresh-publish")):
+            with self.assertRaises(ValueError):
+                action()
+        self.assertEqual(forbidden,[])
+        with self.agent.store() as db:
+            self.assertEqual(wire._link(db)["serial"],original)
+            self.assertEqual(db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_outbox'").fetchone(),before)
+            if before:
+                self.assertFalse(db.execute("SELECT 1 FROM peer_outbox WHERE operation IN ('fresh-close','fresh-publish')").fetchone())
+
+    def test_fresh_board_mutations_do_not_stage_or_send_after_confirmed_leave(self):
+        self._fresh_board_after_confirmed_terminal("left")
+
+    def test_fresh_board_mutations_do_not_stage_or_send_after_confirmed_decline(self):
+        self._fresh_board_after_confirmed_terminal("declined")
+
+    def _pending_board(self,*,committed,terminal):
+        operation="original-pending"
+        request=dict(target=9,grant="fictional-grant",operation=operation,reason="Original fictional note.")
+        packets=[]
+        result=dict(id=9,state="closed")
+        def lost(message):
+            packets.append(message)
+            raise TimeoutError("Original acknowledgement lost.")
+        with self.assertRaises(TimeoutError):
+            agent_peers.Client(self.agent,lost).close(**request)
+        with self.agent.store() as db:
+            saved=tuple(db.execute("SELECT checksum,payload,result FROM peer_outbox WHERE operation=?",(operation,)).fetchone())
+            original=wire._link(db)["serial"]
+        self.assertIsNone(saved[2])
+        if terminal:
+            self.assertEqual(wire.call(self.agent,"status",{},self.terminal(terminal))["state"],terminal)
+        def declared(message):
+            packets.append(message)
+            data=message["data"]
+            if data["action"]=="receipt":
+                self.assertEqual(data["checksum"],saved[0])
+                return self.reply(message,terminal or "placed",dict(committed=committed,result=result if committed else {}))
+            self.assertEqual(data["action"],"close")
+            self.assertFalse(terminal)
+            return self.reply(message,"placed",result)
+        cold=agent_peers.Client(Agent(self.agent.path),declared)
+        with self.assertRaises(ValueError):
+            cold.close(**dict(request,reason="Changed fictional note."))
+        if committed or not terminal:
+            self.assertEqual(cold.close(**request),result)
+            self.assertEqual(cold.close(**request),result)
+        else:
+            with self.assertRaises(ValueError):
+                cold.close(**request)
+        expected=["close","receipt"]+([] if committed or terminal else ["close"])
+        self.assertEqual([m["data"]["action"] for m in packets],expected)
+        with self.agent.store() as db:
+            row=tuple(db.execute("SELECT checksum,payload,result FROM peer_outbox WHERE operation=?",(operation,)).fetchone())
+            self.assertEqual(row[:2],saved[:2])
+            self.assertEqual(wire._link(db)["serial"],original+len(expected)-1)
+            if committed or not terminal:self.assertEqual(row[2],agent_store.encode(result))
+            else:self.assertIsNone(row[2])
+
+    def test_original_pending_board_commit_reconciles_after_confirmed_leave(self):
+        self._pending_board(committed=True,terminal="left")
+
+    def test_original_pending_board_noncommit_queries_receipt_but_never_resends_after_leave(self):
+        self._pending_board(committed=False,terminal="left")
+
+    def test_original_pending_board_nonterminal_retry_retains_original_payload(self):
+        self._pending_board(committed=False,terminal=None)
+
+    def test_terminal_between_board_staging_and_signing_fences_transport(self):
+        forbidden=[]
+        def refused(message):
+            forbidden.append(message)
+            return self.reply(message,"left",None)
+        client=agent_peers.Client(self.agent,refused)
+        send=client._send
+        def now_terminal(request,**kwargs):
+            self.assertEqual(wire.call(self.agent,"status",{},self.terminal("left"))["state"],"left")
+            return send(request,**kwargs)
+        with patch.object(client,"_send",side_effect=now_terminal):
+            with self.assertRaises(ValueError):
+                client.close(9,grant="fictional-grant",operation="staged-before-exit",reason="Private fictional note.")
+        self.assertEqual(forbidden,[])
+        self.assertEqual(self.calls,[("status",10)])
+        with self.agent.store() as db:
+            self.assertEqual(wire._link(db)["serial"],10)
+            self.assertIsNone(db.execute("SELECT result FROM peer_outbox WHERE operation='staged-before-exit'").fetchone()[0])

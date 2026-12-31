@@ -2744,3 +2744,36 @@ for(const [width,scale] of [[320,2],[568,2],[1180,1]])test("Find tools and skill
  assert.ok(ordinary.height<=2*ordinary.line+.5);
  assert.ok(calls.every(c=>["catalog","discover"].includes(c.action)));assert.equal(calls.filter(c=>c.action==="discover").length,1);
 });
+
+// Detached local Studio routes with synthetic reader records; never invoke an app.
+for(const [width,height,scale] of [[320,180,2],[568,118,2],[568,180,2],[320,240,2],[1180,340,1]])for(const dir of ["ltr","rtl"])
+test("Author references explicit search aperture "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,panel,directory,find,pick,button,calls}=await mount(t,width,760,false,false,15000);
+ await directory();await find();await pick("Sam Ray").press("Enter");
+ await panel.getByText("Verified shared work").waitFor();await button("Open profile").press("Enter");
+ const launch=p.locator("#profile-methods");await launch.waitFor();
+ await p.evaluate(({dir,scale})=>{
+  document.documentElement.dir=dir;
+  const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/apps.css"));
+  sheet.insertRule(".ap-panel .ap-btn{font-size:"+(14*scale)+"px!important}",sheet.cssRules.length);
+  sheet.insertRule(".ap-panel .ap-top h2{font-size:"+(17*scale)+"px!important}",sheet.cssRules.length);
+  sheet.insertRule(".ap-panel .ap-search input{font-size:"+(16*scale)+"px!important}",sheet.cssRules.length);
+  sheet.insertRule(".ap-panel .ap-search select{font-size:"+(14*scale)+"px!important}",sheet.cssRules.length);
+ },{dir,scale});
+ await p.setViewportSize({width,height});
+ await launch.scrollIntoViewIfNeeded();await launch.press("Enter");
+ const input=panel.getByLabel("Search published references",{exact:true});await input.waitFor();
+ const sample=()=>input.evaluate(async e=>{
+  const {elementPlacement}=await import("/ui.js"),a=elementPlacement(e),r=a.rect,body=e.closest(".ap-scroll");
+  return {focus:e===document.activeElement,full:a.full,visible:a.visible,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r.toJSON(),clip:a.clip,scroll:body.scrollTop,aperture:body.clientHeight,max:body.scrollHeight-body.clientHeight};
+ });
+ const immediate=await sample();await pick("Release helper").waitFor();await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ const settled=await sample();console.log("AUTHOR_SEARCH_APERTURE",JSON.stringify({width,height,scale,dir,immediate,settled}));
+ assert.ok(immediate.focus&&immediate.full&&immediate.hit&&settled.focus&&settled.full&&settled.hit,JSON.stringify({immediate,settled}));
+ assert.ok(settled.aperture>=settled.rect.height,JSON.stringify(settled));
+ if(height>=240)assert.deepEqual([immediate.scroll,settled.scroll],[0,0]);
+ else assert.ok(immediate.scroll>0&&settled.scroll===immediate.scroll,JSON.stringify({immediate,settled}));
+ assert.equal(await input.inputValue(),"");
+ assert.ok(calls.every(d=>["catalog","discover","knowledge"].includes(d.action)),JSON.stringify(calls));
+ assert.deepEqual(calls.filter(d=>d.author).at(-1),{action:"discover",query:"",cursor:0,author:"sam",kinds:["method","tool","note"]});
+});

@@ -202,6 +202,19 @@ def current_projection(channel, request):
     return isinstance(request, dict) and request.get("action") in _CURRENT_READS.get(channel, ())
 
 
+# Exactly the outbox's existing board mutation wire operations.
+_BOARD_WRITES = ("publish", "withdraw", "claim", "release", "close", "task", "review_tool")
+
+
+def _check_terminal_request(seat, channel, request):
+    """A known departed placement permits receipts, not another current action."""
+    if seat["state"] in ("left", "declined") and (
+            channel in ("post", "deliver") or current_projection(channel, request)
+            or channel == "resource" and request.get("action") == "request"
+            or channel == "board" and request.get("action") in _BOARD_WRITES):
+        raise ValueError("Check the current Studio placement.")
+
+
 def _request(agent, action, data, invitation, origin=None, *, observe=False, introduction=None):
     if (not isinstance(action, str) or not re.fullmatch("[a-z][a-z_-]{0,31}", action)
             or not isinstance(data, dict) or action in ("status", "leave") and data
@@ -237,11 +250,7 @@ def _request(agent, action, data, invitation, origin=None, *, observe=False, int
         # cohosted application. None is reserved for local packet construction.
         if origin is not None and (type(origin) is not str or origin != row["origin"]):
             raise ValueError("Use the original Studio HTTPS origin.")
-        # Already confirmed departure is not an uncertain receipt or pending placement.
-        if row["state"] in ("left", "declined") and (action in ("post", "deliver")
-                or current_projection(action, data)
-                or action == "resource" and data.get("action") == "request"):
-            raise ValueError("Check the current Studio placement.")
+        _check_terminal_request(row, action, data)
         key = _signer(db, row)
         # Status, host readiness and separately ordered presence reports
         # reuse the serial without invalidating work already on the wire.

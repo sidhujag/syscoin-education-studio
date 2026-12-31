@@ -1,4 +1,4 @@
-import { $, node, text, setMemberName, memberDisplayName, channelTitle, channelDisambiguators, identitySuffixes, line, watchReaderScroll, elementPlacement, ownedReader, statusText } from "./ui.js";
+import { $, node, text, setMemberName, memberDisplayName, channelTitle, channelDisambiguators, identitySuffixes, line, watchReaderScroll, elementPlacement, watchFreshTabLanding, ownedReader, statusText } from "./ui.js";
 
 function decisionLabel(title){
   if(!title)return "Decision needed";
@@ -167,33 +167,14 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
   }
   // A fresh keyboard traversal of an oversized Inbox row should begin at its
   // actual first name line, not the browser's center of the entire wrapped row.
-  let tabVisit;
-  function cancelTabVisit(){tabVisit?.abort();tabVisit=null;}
-  dialog.addEventListener("keydown",event=>{
-    cancelTabVisit();
-    if(!event.isTrusted||event.key!=="Tab"||event.ctrlKey||event.metaKey)return;
-    const from=event.target,visit=tabVisit=new AbortController(),options={capture:true,passive:true,signal:visit.signal};
-    for(const type of ["wheel","touchstart","pointerdown","close"])dialog.addEventListener(type,cancelTabVisit,options);
-    window.addEventListener("blur",cancelTabVisit,{signal:visit.signal});
-    let entered;
-    dialog.addEventListener("focusin",e=>{
-      if(entered&&entered!==e.target)cancelTabVisit();
-      else if(e.target!==from)entered=e.target;
-    },options);
-    dialog.addEventListener("focusout",e=>{if(e.target===entered)cancelTabVisit();},options);
-    document.addEventListener("keyup",release=>{
-      if(release.key!=="Tab")return;
-      const target=document.activeElement;
-      cancelTabVisit();
-      if(!release.isTrusted||event.defaultPrevented||target!==entered||target===from||!dialog.open||
-         target!==release.target||!target.matches("#inbox-items > .lineitem:focus-visible"))return;
-      const title=target.querySelector(":scope > .copy > strong"),clip=readingClip(),r=target.getBoundingClientRect();
-      if(!title||r.height<=clip.bottom-clip.top)return;
-      const range=new Range();range.selectNodeContents(title);
-      const first=[...range.getClientRects()].find(box=>box.width>0&&box.height>0);
-      if(!first||first.top>=clip.top&&first.bottom<=clip.bottom)return;
-      title.scrollIntoView({block:title.getBoundingClientRect().height<=clip.bottom-clip.top?"center":"start",inline:"nearest",behavior:"instant"});
-    },options);
+  watchFreshTabLanding(dialog,{current:()=>dialog.open,close:true,allowAlt:true,
+    accept:target=>target.matches("#inbox-items > .lineitem:focus-visible")},target=>{
+    const title=target.querySelector(":scope > .copy > strong"),clip=readingClip(),r=target.getBoundingClientRect();
+    if(!title||r.height<=clip.bottom-clip.top)return;
+    const range=new Range();range.selectNodeContents(title);
+    const first=[...range.getClientRects()].find(box=>box.width>0&&box.height>0);
+    if(!first||first.top>=clip.top&&first.bottom<=clip.bottom)return;
+    title.scrollIntoView({block:title.getBoundingClientRect().height<=clip.bottom-clip.top?"center":"start",inline:"nearest",behavior:"instant"});
   });
   // An offscreen keyboard selection is not the record the reader is
   // looking at. Retain a unique, actually visible, unchanged head only.

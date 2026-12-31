@@ -1815,7 +1815,8 @@ export function createApps(host){
     function retryRead(append,event){
       if(document.activeElement!==event.currentTarget)return load(append);
       const r=event.currentTarget.getBoundingClientRect(),b=body.getBoundingClientRect();
-      const park={scroll:body.scrollTop,reveal:r.top>=Math.max(0,b.top+body.clientTop)&&
+      const park={scroll:body.scrollTop,end:Math.abs(Math.max(0,body.scrollHeight-body.clientHeight)-body.scrollTop)<=1,
+        reveal:r.top>=Math.max(0,b.top+body.clientTop)&&
         r.bottom<=Math.min(innerHeight,b.top+body.clientTop+body.clientHeight),guard:new AbortController()};
       if(!notice.textContent)notice.textContent="Loading…";
       notice.tabIndex=-1;notice.focus({preventScroll:true});
@@ -1879,8 +1880,11 @@ export function createApps(host){
         if(!park)return;
         // Replacing the action can leave the loading line clipped. Record
         // our own scroll adjustment before watching for the reader's moves.
-        if(park.reveal&&!park.moved&&document.activeElement===notice&&live(token)&&number===seq)
-          revealInPane(notice,body);
+        if(park.reveal&&!park.moved&&document.activeElement===notice&&live(token)&&number===seq){
+          // An explicit Retry at the end owns that reading boundary.
+          if(park.end){const limit=paneLimit();if(body.scrollTop!==limit)body.scrollTop=limit;}
+          else revealInPane(notice,body);
+        }
         park.pending=body.scrollTop;park.layout=paneLayout();park.limit=paneLimit();park.reader.reset();
       };
       const rememberScroll=()=>{
@@ -1888,8 +1892,14 @@ export function createApps(host){
         // A boundary gesture is not a reading move, but an actual trip
         // away and back still is. A responsive pane may also natively
         // clamp or retain its exact end without any reader input.
-        const scroll=body.scrollTop,layout=paneLayout(),limit=paneLimit();
-        const moved=park.reader.snapshot()===notice;
+        let scroll=body.scrollTop;
+        const layout=paneLayout(),limit=paneLimit(),moved=park.reader.snapshot()===notice;
+        // Preserve the same owned boundary when the pane reflows. Native
+        // focus relocation may otherwise leave the held notice above its end.
+        if(layout!==park.layout&&scroll!==limit&&Math.abs(park.pending-park.limit)<=1&&park.reveal&&!park.moved&&!moved&&
+           document.activeElement===notice){
+          body.scrollTop=limit;scroll=body.scrollTop;park.reader.reset();
+        }
         const boundary=layout!==park.layout&&Math.abs(scroll-limit)<=1&&
           (park.pending>limit&&scroll<park.pending||Math.abs(park.pending-park.limit)<=1);
         if(moved||scroll!==park.pending&&!boundary)park.reveal=false;

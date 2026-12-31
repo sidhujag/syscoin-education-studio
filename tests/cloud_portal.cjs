@@ -8896,10 +8896,14 @@ test("Profile actions · focus reveals the first line of a tall action",async t=
   const line=await action.evaluate(async el=>{
     const {clip}=(await import("/ui.js")).elementPlacement(el);
     const range=new Range();range.selectNodeContents(el);
-    const r=range.getClientRects()[0];
-    return {x:r.x+r.width/2,y:r.y+r.height/2,visible:r.top>=clip.top-.5&&r.bottom<=clip.bottom+.5};
+    const r=range.getClientRects()[0],x=r.x+r.width/2,y=r.y+r.height/2;
+    // Range metrics include font leading outside the rendered line. Use
+    // the same line-height and center hit oracle as readableChannelAction.
+    const half=Math.min(r.height,parseFloat(getComputedStyle(el).lineHeight))/2;
+    return {x,y,visible:r.width>0&&r.height>0&&y-half>=clip.top-.5&&y+half<=clip.bottom+.5,
+      focus:el===document.activeElement&&el.matches(":focus-visible"),hit:el.contains(document.elementFromPoint(x,y))};
   });
-  assert.ok(line.visible);
+  assert.ok(line.visible&&line.focus&&line.hit,JSON.stringify(line));
   const question=p.waitForEvent("dialog").then(async d=>{await d.dismiss();return d.message();});
   await p.touchscreen.tap(line.x,line.y);assert.match(await question,/^Archive #Launch/);
   assert.equal(await p.inputValue("#draft"),"Keep this note");assert.deepEqual(posts,[]);
@@ -8952,6 +8956,9 @@ test("Profile actions · the focused check stays readable beside a taller decisi
   const check=p.getByRole("button",{name:"Check latest channel messages"});
   await readableChannelAction(p.getByRole("button",{name:"Agree to end",exact:true}));
   await p.keyboard.press("Enter");await check.waitFor();
+  // Keep the explicit failed read pending while testing the native layout.
+  // A normal successful background poll would otherwise retire Check.
+  await pauseAfterSetup(p);
   await p.keyboard.press("Tab");await readableChannelAction(check);
   await p.keyboard.press("Tab");await p.keyboard.press("Shift+Tab");await readableChannelAction(check);
   await p.setViewportSize({width:320,height:118});await readableChannelAction(check);
@@ -22361,7 +22368,7 @@ for(const width of [320,1180]){
 }
 
 for(const width of [320,1180])test("Owner mentions · a renamed choice cannot replace the draft at "+width,async t=>{
-  const {p,start,channel,handlers,posts}=await chatDesk(t,width);
+  const {p,start,channel,handlers,posts,reads}=await chatDesk(t,width);
   const dev=handlers.snapshot().members.find(m=>m.id==="dev-1");
   dev.name="Sam\uFE0F";handlers.conversation("group:7").items[0].member_id=dev.id;
   await start();await p.click(channel);await p.waitForSelector("#draft:enabled");
@@ -22369,16 +22376,27 @@ for(const width of [320,1180])test("Owner mentions · a renamed choice cannot re
   await draft.fill("@Sa");await choice.waitFor();
   const byline=p.locator("#messages .message-byline strong").first();
   assert.equal(await byline.getAttribute("title"),dev.name);
+  await pauseAfterSetup(p);
+  const original=await choice.elementHandle(),prior=reads.filter(op=>op==="snapshot").length;
+  assert.match(await choice.innerText(),/@Sam.*dev-1/);
   dev.name=width===320?"Sara":"Sam";
-  await p.clock.fastForward(5200);
+  // Chat and roster are read concurrently. Let the accepted roster settle
+  // before the next ordinary conversation read uses its updated name.
+  for(let pass=0;pass<2;pass++){
+    const stamp=await p.textContent("#sync"),snapshot=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+    await p.clock.fastForward(5200);await (await snapshot).finished();
+    await p.locator("#sync").filter({hasText:"Updated",hasNotText:stamp}).waitFor({state:"attached"});
+  }
+  assert.equal(reads.filter(op=>op==="snapshot").length,prior+2);
   await p.waitForFunction(name=>{
     const el=document.querySelector("#messages .message-byline strong");
     return el&&(el.title||el.textContent)===name;
   },dev.name);
-  if(await choice.isVisible()){
-    if(width===320)await choice.tap();
-    else{await draft.press("ArrowDown");await draft.press("Tab");}
-  }
+  assert.ok(await choice.isVisible()&&await original.evaluate(el=>el.isConnected));
+  assert.match(await choice.innerText(),/@Sam.*dev-1/);
+  if(width===320)await choice.tap();
+  else{await draft.press("ArrowDown");assert.equal(await choice.getAttribute("aria-selected"),"true");await draft.press("Tab");}
+  assert.ok(await p.isHidden("#mentions"));
   assert.equal(await draft.inputValue(),"@Sa");assert.deepEqual(posts,[]);
 });
 

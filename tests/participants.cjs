@@ -8838,3 +8838,25 @@ for(const width of [320,1280])test("Participant passive preview same-context sou
  assert.ok([a,b].every(x=>x.marker?.text==="Message #"+x.id&&x.marker.count>=10&&x.marker.all),JSON.stringify(observed));
  assert.equal(c.marker,null);
 });
+
+for(const width of [320,1280])test("Participant preview labels follow matching posts through a pending read and a new reply "+width,async t=>{
+ const p=await mount(t,width),panel=p.locator(".ph-main");
+ const add=id=>p.evaluate(async id=>{
+   const f=fixture;
+   f.add(1,id,"owner","Matching visual note");
+   const row=f.messages[1].at(-1);row.created_at=1800000043;
+   row.previews=[{slot:0,mime:"image/png",preview:(id===43?"a":"b").repeat(64)}];
+   f.info.channels[0].updated_at++;await home.refresh("chat");
+ },id);
+ const markers=()=>panel.locator(".ph-preview-source").allTextContents();
+ await add(43);await p.evaluate(()=>fixture.delayPreview=true);
+ const first=button(panel,"Image preview · Message #43");
+ await first.click();await p.waitForFunction(()=>!!fixture.finishPreview);
+ try{await add(44);await first.click();}
+ finally{await p.evaluate(()=>fixture.finishPreview());}
+ assert.deepEqual(await markers(),["Message #43","Message #44"]);
+ await p.evaluate(async()=>{fixture.add(1,45,"kai","Seen",43);await home.refresh("chat");});
+ await panel.locator('[data-message="43"] .ph-message>.ph-reply').waitFor();
+ assert.deepEqual(await markers(),[]);
+ assert.deepEqual((await previewCalls(p)).map(({event,slot})=>[event,slot]),[[43,0]]);
+});

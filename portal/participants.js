@@ -540,6 +540,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       };
       toggle.setAttribute("aria-label",label);toggle.setAttribute("aria-expanded","false");strip.append(toggle);
     });
+    // A pending read or Retry can temporarily change what the controls say.
+    box.dataset.previewCaption=strip.textContent;
     box.append(strip,frame,note);return box;
   }
   async function verifyPreview(view){
@@ -1500,13 +1502,18 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         // Compare the whole rendered context, not just the image button.
         // The marker itself is not part of the authored projection.
         const caption=JSON.stringify([...message.children].map(child=>child===meta?
-          [...meta.children].filter(el=>!el.classList.contains("ph-preview-source")).map(el=>el.textContent):child.textContent));
+          [...meta.children].filter(el=>!el.classList.contains("ph-preview-source")).map(el=>el.textContent):child.dataset.previewCaption??child.textContent));
         let group=groups.get(caption);if(!group)groups.set(caption,group=[]);
         group.push({id:row.dataset.message,meta});
       }
-      for(const group of groups.values())if(new Set(group.map(row=>row.id)).size>1)for(const {id,meta} of group){
-        if(meta.querySelector(":scope > .ph-preview-source"))continue;
-        const marker=node("small","ph-kind ph-preview-source","Message #"+id);marker.dir="ltr";meta.append(marker);
+      for(const group of groups.values()){
+        const duplicate=new Set(group.map(row=>row.id)).size>1;
+        for(const {id,meta} of group){
+          const prior=meta.querySelector(":scope > .ph-preview-source");
+          if(!duplicate){prior?.remove();continue;}
+          if(prior)continue;
+          const marker=node("small","ph-kind ph-preview-source","Message #"+id);marker.dir="ltr";meta.append(marker);
+        }
       }
     }
     function drawRows(shortTime,page){

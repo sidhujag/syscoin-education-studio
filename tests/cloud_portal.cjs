@@ -70769,3 +70769,38 @@ test("Knowledge return after rotation from "+from+" via "+key,async t=>{
    return e===document.activeElement&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
  assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Work linked discussion empty older page has page-scoped status "+width,async t=>{
+ const {p,open,handlers,posts,reads}=await chatDesk(t,width),original=handlers.worklog;
+ let empty=false;const queries=[];
+ const source=id=>({id,member_id:"eng",thread:"dm:eng",title:"Current linked discussion "+id,
+   body:"Fictional linked message.",created_at:now-id,explicit:false});
+ handlers.worklog=(...args)=>{
+   const data=original(...args),q=args[3];if(!data.card)return data;
+   const cursor=q.get("linked_before");queries.push({item:q.get("item"),cursor});
+   return {...data,links:cursor||empty?{items:[],before:null}:{items:[source(45),source(44)],before:44}};
+ };
+ await open();await p.click("#workspace-work");
+ const root=p.locator("#directory-work");
+ await root.locator(".task-card").first().press("Enter");
+ const item=await root.locator(".task-title").getAttribute("data-work-control"),key=item.slice("detail:title:".length);
+ await root.getByText("Current linked discussion 45",{exact:true}).waitFor();
+ await pauseAfterSetup(p);const prior=queries.length;
+ const older=root.getByRole("button",{name:"Older discussions",exact:true});
+ await older.press("Enter");
+ const newer=root.getByRole("button",{name:"Newer discussions",exact:true});
+ await newer.waitFor();assert.equal(await root.locator(".task-conversation").count(),0);
+ const pageText=await root.locator(".task-caption").allTextContents();
+ const heading=root.getByRole("heading",{name:"Discussions",exact:true});
+ const observed=await heading.evaluate(e=>({focused:e===document.activeElement,identity:e.dataset.workControl}));
+ await newer.press("Enter");await root.getByText("Current linked discussion 45",{exact:true}).waitFor();
+ assert.equal(await root.locator(".task-title").getAttribute("data-work-control"),item);
+ empty=true;await currentWorklogTick(p);
+ const latestText=await root.locator(".task-caption").allTextContents();
+ console.log("WORK_LINK_EMPTY_SCOPE",JSON.stringify({width,item,pageText,latestText,observed,queries}));
+ assert.ok(pageText.includes("No linked messages on this page."));assert.ok(!pageText.some(s=>s.includes("Link to task")));
+ assert.ok(latestText.includes("No linked messages to show. In a chat, open ••• on a message and choose Link to task."));
+ assert.deepEqual(observed,{focused:true,identity:"detail:section:links"});
+ assert.deepEqual(queries.slice(prior),[{item:key,cursor:"44"},{item:key,cursor:null},{item:key,cursor:null}]);
+ assert.equal(reads.filter(op=>op==="conversation").length,0);assert.deepEqual(posts,[]);
+});

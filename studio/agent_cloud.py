@@ -114,7 +114,7 @@ def _between_turns(agent, transport=None, *, mail=False):
     return "idle"
 
 
-def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation):
+def _studio_turn(agent, cursor, transport, mail, *, area="poll", advance_attention=False, attention_steps=None, **participation):
     """Choose the order of existing checks. Only an unused turn can pass to another lane."""
     from . import agent_peer_work, agent_placement, agent_initiative, agent_observation_turn, agent_mail_outbox
     with agent.store() as db:
@@ -201,7 +201,7 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
                         standby = "waiting"
                     continue
             elif lane == "attention":
-                state=agent_observation_turn.wake(agent)
+                state=agent_observation_turn.wake(agent,advance=True,steps=attention_steps) if advance_attention else agent_observation_turn.wake(agent)
             else:
                 state = agent_initiative.idle(agent, transport=transport, distinguish_wait=True, **participation)
                 if state == "confirmed_wait":  # No new board decision was reserved.
@@ -220,7 +220,7 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
         # attention even when the shared board and ordinary inbox are quiet.
         # It does not send, infer or count as a board decision on this turn.
         if observe and area=="chat" and standby!="held":
-            state=agent_observation_turn.wake(agent)
+            state=agent_observation_turn.wake(agent,advance=True,steps=attention_steps) if advance_attention else agent_observation_turn.wake(agent)
             if state!="idle":
                 return state
         return standby

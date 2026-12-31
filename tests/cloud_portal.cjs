@@ -9868,6 +9868,41 @@ async function ordinaryPeerFixture(t,width){
  handlers.peers=fresh;await open("/#activity");await p.click("#peers > summary");await p.getByText("Try a smaller sample",{exact:true}).waitFor();
  return {...page,data,earlier,fresh,panel:p.locator("#peers"),refresh:p.locator("#peer-refresh")};
 }
+for(const width of [320,1180])test("Peer work · Refresh retries the failed attention filter without silently switching at "+width,async t=>{
+  const {p,handlers,fresh,panel,refresh,posts,reads}=await ordinaryPeerFixture(t,width);
+  const query=[];let fail=true;
+  handlers.peers=(...args)=>{
+    const resource=args[3]?.get("resource")||"all";
+    query.push(resource);
+    return fail&&resource==="attention"?{status:503,error:"Fixture private failure"}:fresh(...args);
+  };
+  const status=p.locator("#peer-status"),flag=panel.getByRole("button",{name:"1 needs attention",exact:true});
+  const before=reads.filter(op=>op==="peers").length;
+  await flag.focus();await p.keyboard.press("Enter");await status.filter({hasText:"Couldn’t load peer work"}).waitFor();
+  const error=await status.innerText();
+  const choice=await panel.getByRole("button",{name:"Show all records",exact:true}).count();
+  assert.equal(await p.textContent("#peer-records"),"");
+  assert.ok(await refresh.evaluate(el=>el===document.activeElement&&!el.disabled));
+  fail=false;await p.keyboard.press("Enter");
+  await status.filter({hasText:"As of"}).waitFor();await p.waitForSelector("#peer-refresh:enabled");
+  // A retry must not reopen an unfiltered page, even though the old
+  // filtered list never arrived successfully.
+  assert.deepEqual(query,["attention","attention"]);
+  assert.match(error,/peer work needing attention/);assert.equal(choice,1);
+  await panel.getByText("Flagged ordinary note",{exact:true}).waitFor();
+  assert.equal(await panel.getByText("Try a smaller sample",{exact:true}).count(),0);
+  assert.ok(await refresh.evaluate(el=>el===document.activeElement));
+  fail=true;await p.keyboard.press("Enter");
+  await status.filter({hasText:"Couldn’t load peer work needing attention"}).waitFor();
+  const escape=panel.getByRole("button",{name:"Show all records",exact:true});await escape.focus();await p.keyboard.press("Enter");
+  await panel.getByText("Try a smaller sample",{exact:true}).waitFor();
+  await p.waitForSelector("#peer-refresh:enabled");
+  assert.deepEqual(query,["attention","attention","attention","all"]);
+  assert.equal(await panel.getByText("Flagged ordinary note",{exact:true}).count(),0);
+  assert.equal(reads.filter(op=>op==="peers").length,before+4);
+  assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const mode of ["success","failure","empty"])test("Peer work keyboard · read-only Refresh retains visible keyboard context after "+mode+" at "+width,async t=>{
  const {p,refresh,handlers,data,panel,posts,reads}=await ordinaryPeerFixture(t,width),pending=Promise.withResolvers(),started=Promise.withResolvers();const n=reads.filter(op=>op==="peers").length;
  handlers.peers=()=>{started.resolve();return pending.promise;};await refresh.focus();await p.keyboard.press("Enter");await started.promise;assert.ok(await refresh.isDisabled());
@@ -34671,7 +34706,7 @@ for(const [width,height] of [[320,240],[568,300],[1180,340]])test("Peer author c
  const cdp=await p.context().newCDPSession(p);await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
  await contact.evaluate(el=>el.style.setProperty("font-size","28px","important"));
  assert.equal(await contact.innerText(),"Message "+item.name+" · "+item.actor);
- await card.getByRole("button",{name:"View evidence",exact:true}).focus();await p.keyboard.press("Tab");
+ await card.getByRole("button",{name:"View evidence · Tool #"+item.id,exact:true}).focus();await p.keyboard.press("Tab");
  const geometry=()=>contact.evaluate((el,key)=>{const r=el.getBoundingClientRect(),t=el.firstChild,range=new Range();
    range.setStart(t,t.length-key.length);range.setEnd(t,t.length);
    return {focus:el===document.activeElement,w:r.width,h:r.height,viewport:innerHeight,viewWidth:innerWidth,wide:document.scrollingElement.scrollWidth,
@@ -65365,4 +65400,40 @@ test("Knowledge author read denial preserves newer independent evidence",async t
  assert.equal(await row.count(),0);assert.equal(await detail.locator(".kb-actions").count(),0);
  assert.ok(await retained.evaluate(e=>e.isConnected));assert.ok(await evidence.evaluate(e=>e===document.activeElement));
  assert.equal(await evidence.getAttribute("aria-expanded"),"true");assert.deepEqual(posts,[]);
+});
+
+// Independent expanded records can have the same title, body and author.
+// The action's native accessible name must identify the exact record.
+for(const width of [320,1180])test("Peer evidence · exact accessible record actions "+width,async t=>{
+ const {p,open,user,handlers,posts}=await portal(t,{width});
+ Object.assign(user,{conversations:true,briefing:true});handlers.briefing=()=>({items:[],threads:[],retired:[]});handlers.inbox=()=>({unread:0,latest:[]});
+ const data=peerPage(),sample=data.records.find(r=>r.kind==="contribution");
+ const records=[{...sample,id:61,format:"note",title:"Fictional same note",body:"Fictional same evidence",checks:0,uses:0,recommended:false,name:"Sam"},
+   {...sample,id:62,format:"note",title:"Fictional same note",body:"Fictional same evidence",checks:0,uses:0,recommended:false,name:"Sam"}];
+ handlers.peers=()=>({...data,enabled:true,before:0,records,counts:{...data.counts,active:2}});
+ const exact=[];
+ const item=id=>({key:"note:"+id,kind:"note",title:"Fictional same note",byline:"Sam",timestamp:now-40,summary:"Fictional same evidence",
+   scope:"Studio",status:"untested",revision:1,body:"Fictional same evidence",checks:0,uses:0,local_checks:0,local_uses:0,evidence:[]});
+ handlers.knowledge=(_m,_b,_j,q)=>{
+   if(q.has("item")){const key=q.get("item");exact.push(key);return {item:item(Number(key.split(":")[1]))};}
+   return {items:records.map(r=>item(r.id)),before:"",total:2,disputed:0};
+ };
+ await open("/#activity");await p.click("#peers > summary");
+ const cards=p.locator("#peer-records details");await cards.nth(1).waitFor();
+ await cards.nth(0).locator("summary").press("Enter");await cards.nth(1).locator("summary").press("Enter");
+ const observed=[];
+ for(const card of await cards.all()){
+   const action=card.locator("button").filter({hasText:"View evidence"});
+   await action.waitFor();await action.focus();
+   observed.push({visible:await action.textContent(),ax:await action.ariaSnapshot(),label:await action.getAttribute("aria-label"),focus:await action.evaluate(el=>el===document.activeElement)});
+ }
+ console.log("PEER_EVIDENCE_ACTION_IDENTITIES",JSON.stringify({width,observed}));
+ assert.deepEqual(observed.map(x=>x.label),["View evidence · Note #61","View evidence · Note #62"]);
+ assert.ok(observed.every(x=>x.visible==="View evidence"&&x.focus&&x.ax.includes(x.label)));
+ for(const record of records){
+   const action=p.getByRole("button",{name:"View evidence · Note #"+record.id,exact:true});assert.equal(await action.count(),1);
+   await action.press("Enter");const detail=p.locator("#knowledge-detail");await detail.getByRole("heading",{name:"Fictional same note",exact:true}).waitFor();
+   assert.ok((await detail.innerText()).includes("note:"+record.id));await p.locator("#knowledge-close").press("Enter");
+ }
+ assert.deepEqual(exact,records.map(r=>"note:"+r.id));assert.deepEqual(posts,[]);
 });

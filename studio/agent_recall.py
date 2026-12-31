@@ -1075,49 +1075,19 @@ def exact_record(db,ident,agent=None,memo=None,*,current_work=False):
     return {k:v for k,v in raw.items() if k not in ("reply_allowed","reply_purpose")}
 
 
-# Full source pins and exact displayed-page pins serve different purposes.
-# A page binds each row's presentation even when a derived label is added later.
-_PRESENTATION_LABELS=("direction","claimed_sender","recalled_provenance","audience","supersedes","recipient","source_status",*_CONVERSATION)
-
-
-def _presentation_fields(record):
-    if record.get("source")=="personal_mail":
-        return _PRESENTATION_LABELS[:2]
-    if record.get("source")=="studio_chat":
-        # The original signed event fixes the predecessor. Adding its local
-        # link does not change what was stored in an earlier history page.
-        return ("direction","supersedes")
-    # Only local records derive their audience. An observation's original
-    # audience stays in its source stamp and in every saved presentation.
-    if record.get("source")=="reflection":
-        return ("direction","recalled_provenance","audience")
-    if record.get("source_kind")=="task_update":
-        return ("direction","audience","source_status")
-    if record.get("source") in ("note","practice","work"):
-        return ("direction","audience")
-    return _PRESENTATION_LABELS[:1]
-
-
 def _record_stamp(record):
-    derived={"pending",*_presentation_fields(record)}
-    return agent_store.digest({k:v for k,v in record.items() if k not in derived})
+    # Only these fields can change on the same retained source. A signed
+    # history reread can supply a chat predecessor after the initial event.
+    mutable={"pending"}
+    if record.get("source")=="studio_chat":
+        mutable.add("supersedes")
+    if record.get("source_kind")=="task_update":
+        mutable.update(("direction","source_status"))
+    return agent_store.digest({k:v for k,v in record.items() if k not in mutable})
 
 
-def _page_fields(record,selector):
-    # Exact opens have always included the signed identity in their source
-    # stamp. Only timeline excerpts need to distinguish older presentations.
-    fields=_presentation_fields(record)
-    if selector["open"]:
-        return fields
-    if record.get("source")=="personal_mail":
-        # The exact outgoing record already pinned its recipient. Older
-        # timeline excerpts did not display it.
-        return (*fields,"recipient")
-    return (*fields,*observation_identity(record))
-
-
-def _page_labels(page,selector):
-    return [sorted(key for key in _page_fields(row,selector) if key in row) for row in page["items"]]
+def _linked_rows(page):
+    return [row["id"] for row in page["items"] if row["source"]=="studio_chat" and "supersedes" in row]
 
 
 def record_evidence(db,ident,agent=None,memo=None,*,current_work=False):
@@ -1603,7 +1573,7 @@ def capture_page(db,agent,selector):
     pin=dict(binding=_history_binding(db,selector["query"],""),rows=[
         [row["id"],stamp] for row,stamp in zip(found["items"],stamps)],
         truncated=found["truncated"],cursor=found.get("cursor",""),
-        view=agent_store.digest(found),labels=_page_labels(found,selector),
+        view=agent_store.digest(found),linked=_linked_rows(found),
         pending=[row["id"] for row in found["items"] if row.get("pending") is True])
     if status:={row["id"]:row["source_status"] for row in found["items"] if row.get("source_kind")=="task_update"}:
         pin["source_status"]=status
@@ -1627,7 +1597,7 @@ def selected_page(page,pin):
 def restore_page(db,agent,selector,pin):
     """Reopen the exact source and presentation recorded by capture_page."""
     selection(selector)
-    required={"binding","rows","truncated","cursor","view","labels","pending"}
+    required={"binding","rows","truncated","cursor","view","linked","pending"}
     if (not isinstance(pin,dict) or not required<=pin.keys() or pin.keys()-required-{"ranking","source_status"}
             or "ranking" in pin and (selector["open"] or pin["ranking"]!=_RANKING or type(pin["ranking"]) is not int)
             or pin["binding"]!=_history_binding(db,selector["query"],"")
@@ -1635,18 +1605,14 @@ def restore_page(db,agent,selector,pin):
             or not isinstance(pin["rows"],list) or len(pin["rows"])>6):
         raise ValueError("Check the original local history selection.")
     # Do not add later derived metadata to an already chosen projection.
-    labels=pin["labels"]
-    if (not isinstance(labels,list) or len(labels)!=len(pin["rows"])
-            or any(not isinstance(fields,list) or any(type(k) is not str or k not in _PRESENTATION_LABELS for k in fields)
-                   or fields!=sorted(set(fields)) for fields in labels)):
-        raise ValueError("Check the original local history presentation.")
     ids=[]
     for item in pin["rows"]:
         if (not isinstance(item,list) or len(item)!=2 or not isinstance(item[0],str)
                 or item[0] in ids):
             raise ValueError("A selected local memory changed.")
         ids.append(item[0])
-    if (not isinstance(pin["pending"],list) or any(type(key) is not str or key not in ids for key in pin["pending"])):
+    if any(not isinstance(keys,list) or any(type(key) is not str or key not in ids for key in keys)
+           for keys in (pin["pending"],pin["linked"])):
         raise ValueError("Check the original local history presentation.")
     status=pin.get("source_status",{})
     if not isinstance(status,dict) or any(k not in ids or v not in ("selected","unconfirmed","confirmed") for k,v in status.items()):
@@ -1701,11 +1667,12 @@ def restore_page(db,agent,selector,pin):
             raise ValueError("Check the original local history selection.")
     if set(by_id)!=set(ids):
         raise ValueError("A selected local memory changed.")
-    def presented(record,visible):
-        fields=_page_fields(record,selector)
-        return {k:v for k,v in record.items() if k not in fields or k in visible}
-    result=dict(items=[presented(by_id[key],visible) for key,visible in zip(ids,labels)],truncated=pin["truncated"])
-    if _page_labels(result,selector)!=labels:
+    def presented(row):
+        if row["source"]=="studio_chat" and "supersedes" in row and row["id"] not in pin["linked"]:
+            return {k:v for k,v in row.items() if k!="supersedes"}
+        return row
+    result=dict(items=[presented(by_id[key]) for key in ids],truncated=pin["truncated"])
+    if _linked_rows(result)!=pin["linked"]:
         raise ValueError("A selected local history presentation changed.")
     if pin["cursor"]:
         if not selector["open"]:

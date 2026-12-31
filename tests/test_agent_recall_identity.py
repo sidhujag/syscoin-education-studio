@@ -694,8 +694,8 @@ class ConversationIdentity(TestCase):
         with self.agent.store() as db:
             for key,row in self.exact.items():
                 stamp=recall.record_pin(db,key,self.agent)
-                self.assertEqual(stamp,store.digest({k:v for k,v in row.items() if k!="direction"}))
-                for field in IDENTITY:
+                self.assertEqual(stamp,store.digest(row))
+                for field in (*IDENTITY,"direction"):
                     self.assertNotEqual(stamp,recall._record_stamp(dict(row,**{field:"different"})))
             for query,ids in (("",[]),("crate",[]),("",list(self.exact))):
                 selector=dict(query=query,cursor="",open=ids)
@@ -706,23 +706,19 @@ class ConversationIdentity(TestCase):
                     if not ids:
                         self.assertEqual(self.agent.history(query)["personal"],page)
 
-    def test_original_ranked_views_fit_before_the_new_identity_fields_are_counted(self):
+    def test_ranked_views_page_whole_identities_and_reject_missing_fields(self):
         with self.agent.store() as db:
             for query in ("","crate"):
                 selector=dict(query=query,cursor="",open=[])
                 page,pin=recall.capture_page(db,self.agent,selector)
-                old=dict(page,items=[{k:v for k,v in row.items() if k not in IDENTITY} for row in page["items"]])
-                # Capture the earlier actual visible projection, rather than
-                # altering an already saved presentation's field mask.
-                with patch.object(recall,"model_page",return_value=old):
-                    _,old_pin=recall.capture_page(db,self.agent,selector)
-                limit=len(store.encode(old).encode())
-                self.assertGreater(len(store.encode(page).encode()),limit)
+                for field in IDENTITY:
+                    incomplete=dict(page,items=[{k:v for k,v in row.items() if k!=field} for row in page["items"]])
+                    with self.subTest(field=field),patch.object(recall,"model_page",return_value=incomplete):
+                        _,invalid=recall.capture_page(db,self.agent,selector)
+                        with self.assertRaises(ValueError):
+                            recall.restore_page(db,self.agent,selector,invalid)
+                limit=len(store.encode(page).encode())-1
                 with patch.object(recall,"_BUDGET",limit):
-                    self.assertEqual(recall.restore_page(db,self.agent,selector,old_pin),old)
-                    del old_pin["labels"]
-                    with self.assertRaises(ValueError):
-                        recall.restore_page(db,self.agent,selector,old_pin)
                     with self.assertRaises(ValueError):
                         recall.restore_page(db,self.agent,selector,pin)
                     rows=[]
@@ -757,7 +753,7 @@ class ConversationIdentity(TestCase):
                 ranked=next(row for row in page["items"] if row["id"]==ident)
                 self.assertEqual((ranked["thread"],ranked.get("supersedes")),(thread,prior))
                 self.assertEqual(recall.restore_page(db,self.agent,selector,pin),page)
-                self.assertIn("supersedes",dict(zip((row[0] for row in pin["rows"]),pin["labels"]))[ident])
+                self.assertIn(ident,pin["linked"])
                 self.assertEqual(next(stamp for key,stamp in pin["rows"] if key==ident),
                                  recall.record_pin(db,ident,self.agent))
 

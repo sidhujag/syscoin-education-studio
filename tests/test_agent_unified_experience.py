@@ -204,7 +204,7 @@ class UnifiedExperience(TestCase):
             agent_recall.restore_page(db,self.agent,selector,pin)
         self.assertFalse(any(mail.CONTACT in str(p) or "other@different.example" in str(p) for p in self.team.sent))
 
-    def test_saved_mail_page_restores_original_presentation_before_byte_bound(self):
+    def test_saved_mail_and_note_keep_both_identities_at_the_byte_limit(self):
         from studio import agent_recall as recall,agent_store
         self.seed_mail(second_message=False)
         with self.agent.store() as db:
@@ -212,34 +212,27 @@ class UnifiedExperience(TestCase):
         ident=item["id"]
         key=self.agent.remember("A"*100)
         selected=dict(query="",cursor="",open=[ident,key])
-        old_record=recall.exact_record
-        def old_exact(*args,**kwargs):
-            record=old_record(*args,**kwargs)
-            # Before presentation labels, notes lacked a derived private
-            # audience and mail lacked the additional screened sender.
-            if record and record["source"]=="note":
-                return {k:v for k,v in record.items() if k!="audience"}
-            return {k:v for k,v in record.items() if k!="claimed_sender"} if record else record
-        # Recreate the exact prior bounded projection and persisted pin. Adding
-        # optional presentation metadata must never displace a selected source
-        # on receipt restore, even when a fresh page legitimately truncates.
-        with self.agent.store() as db,patch.object(recall,"exact_record",old_exact):
+        with self.agent.store() as db:
             base=len(agent_store.encode(recall.model_page(db,self.agent,selected)).encode())
+        # Fill the page with both sources, then reopen with less room.
         target=100+recall._BUDGET-5-base
         self.assertGreater(target,100)
         with self.agent.store(write=True) as db:
             db.execute("UPDATE memories SET text=? WHERE id=?",("A"*target,key))
-        with self.agent.store() as db,patch.object(recall,"exact_record",old_exact):
-            old,pin=recall.capture_page(db,self.agent,selected)
-        self.assertEqual(len(old["items"]),2)
-        self.assertEqual(len(agent_store.encode(old).encode()),recall._BUDGET-5)
         with self.agent.store() as db:
+            full,pin=recall.capture_page(db,self.agent,selected)
+            self.assertEqual(len(full["items"]),2)
+            self.assertEqual(len(agent_store.encode(full).encode()),recall._BUDGET-5)
+            self.assertEqual(full["items"][0]["claimed_sender"],mail.CONTACT)
+            self.assertEqual(full["items"][1]["audience"],"agent_private")
+            self.assertEqual(recall.restore_page(db,self.agent,selected,pin),full)
+        with self.agent.store() as db,patch.object(recall,"_BUDGET",recall._BUDGET-256):
             fresh,fresh_pin=recall.capture_page(db,self.agent,selected)
             self.assertTrue(fresh["truncated"])
             # Exact opens now continue the next source in the remaining
             # space. Its two ranges must recover the original note in full.
             message,first=fresh["items"]
-            self.assertEqual(message,dict(old["items"][0],claimed_sender=mail.CONTACT))
+            self.assertEqual(message,full["items"][0])
             self.assertEqual(recall.restore_page(db,self.agent,selected,fresh_pin),fresh)
             continuation=dict(selected,cursor=fresh["cursor"])
             tail,tail_pin=recall.capture_page(db,self.agent,continuation)
@@ -254,16 +247,13 @@ class UnifiedExperience(TestCase):
             split=len(first["text"])
             self.assertEqual(first["range"],[0,split,target])
             self.assertEqual(last["range"],[split,target,target])
-            self.assertEqual(first["text"]+last["text"],old["items"][1]["text"])
-            with patch.object(recall,"model_page",side_effect=AssertionError("Do not select a new receipt page.")):
-                restored=recall.restore_page(db,self.agent,selected,pin)
-            self.assertEqual(restored,old)
-            self.assertEqual(agent_store.digest(restored),agent_store.digest(old))
-            malformed=dict(pin)
-            malformed.pop("labels")
+            self.assertEqual(first["text"]+last["text"],full["items"][1]["text"])
             with self.assertRaises(ValueError):
-                recall.restore_page(db,self.agent,selected,malformed)
-        # A real source change, unlike derived presentation, invalidates both.
+                recall.restore_page(db,self.agent,selected,pin)
+        with self.agent.store() as db,patch.object(recall,"model_page",side_effect=AssertionError("Do not reselect.")):
+            self.assertEqual(recall.restore_page(db,self.agent,selected,pin),full)
+            self.assertEqual(recall.restore_page(db,self.agent,selected,fresh_pin),fresh)
+        # A changed source invalidates the full page and both ranges.
         with self.agent.store(write=True) as db:
             db.execute("UPDATE memories SET text=? WHERE id=?",("B"*target,key))
         with self.agent.store() as db:
@@ -278,7 +268,7 @@ class UnifiedExperience(TestCase):
         with self.agent.store() as db,self.assertRaises(ValueError):
             recall.restore_page(db,self.agent,selected,fresh_pin)
 
-    def test_saved_ranked_mail_receipt_keeps_exact_prior_view_and_new_labels(self):
+    def test_saved_ranked_mail_requires_sender_and_note_audience(self):
         from studio import agent_recall as recall,agent_store
         self.seed_mail(second_message=False)
         for i in range(7):
@@ -291,7 +281,6 @@ class UnifiedExperience(TestCase):
                 yield key,source,at,order,fields,{k:v for k,v in meta.items() if k!=derived}
         with self.agent.store() as db,patch.object(recall,"_sources",old_sources):
             old,pin=recall.capture_page(db,self.agent,selector)
-            # The recorded current page retains its original presentation.
         reference,=[r for r in old["items"] if r["source"]=="personal_mail"]
         self.assertEqual(reference["text"],SUBJECT)
         self.assertNotIn(EMAIL,str(old))
@@ -300,11 +289,11 @@ class UnifiedExperience(TestCase):
             fresh,fresh_pin=recall.capture_page(db,self.agent,selector)
             self.assertTrue(any(r.get("claimed_sender")==mail.CONTACT for r in fresh["items"]))
             self.assertEqual(recall.restore_page(db,self.agent,selector,fresh_pin),fresh)
-            restored=recall.restore_page(db,self.agent,selector,pin)
-            self.assertEqual(restored,old)
-            self.assertEqual(agent_store.digest(restored),agent_store.digest(old))
+            self.assertEqual(agent_store.digest(fresh),fresh_pin["view"])
             with self.assertRaises(ValueError):
-                recall.restore_page(db,self.agent,selector,dict(pin,cursor="mem2_"+pin["cursor"][5:]))
+                recall.restore_page(db,self.agent,selector,pin)
+            with self.assertRaises(ValueError):
+                recall.restore_page(db,self.agent,selector,dict(fresh_pin,cursor="invalid"))
             with self.assertRaises(ValueError):
                 recall.restore_page(db,self.agent,selector,dict(fresh_pin,labels=["unapproved"]))
         ident=next(r["id"] for r in old["items"] if r["source"]=="personal_mail")
@@ -314,26 +303,16 @@ class UnifiedExperience(TestCase):
                 with self.assertRaises(ValueError):
                     recall.restore_page(db,self.agent,selector,saved)
 
-    def test_completed_private_history_receipt_recovers_old_and_new_mail_presentations(self):
+    def check_history_recovery(self,prompt,exact,ranked,missing_field):
         from contextlib import ExitStack
-        from studio import agent_recall as recall,agent_iterative,agent_local
-        self.seed_mail(second_message=False)
-        with self.agent.store() as db:
-            item,=attention.observations(db,self.agent,["personal_mail"])
-        selector=dict(query="",cursor="",open=[item["id"]])
-        item_projection=attention._item
-        def old_projection(*args,**kwargs):
-            item=item_projection(*args,**kwargs)
-            item["body"].pop("claimed_sender",None)
-            return item
         from itertools import product
-        ranked=dict(query="Spruce",cursor="",open=[])
-        for prior,lookup in product((True,False),(selector,ranked)):
-            with self.subTest(prior=prior,selector=lookup),ExitStack() as stack:
-                if prior:
-                    stack.enter_context(patch.object(attention,"_item",side_effect=old_projection))
+        from studio import agent_recall as recall,agent_iterative,agent_local
+        for incomplete,lookup in product((True,False),(exact,ranked)):
+            with self.subTest(incomplete=incomplete,selector=lookup),ExitStack() as stack:
+                if incomplete:
+                    stack.enter_context(missing_field())
                 model=stack.enter_context(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture))
-                goal=self.agent.goal("Recall the selected local mail source.",
+                goal=self.agent.goal(prompt,
                     loop=dict(route=ROUTE,effort="low",steps=3,budget_micros=0))
                 model.return_value=(json.dumps(dict(action="reconsider",text=lookup,next="keep")),(30,8))
                 self.assertEqual(self.agent.run(goal=goal,steps=1)["state"],"ready")
@@ -345,15 +324,40 @@ class UnifiedExperience(TestCase):
                     receipt=agent_inference.receipt(db,self.agent.actor,request)
                     offer=json.loads(agent_iterative.policy(db,goal)["offer"])
                 self.assertEqual(receipt["state"],"completed")
-                self.assertEqual(any("claimed_sender" in fields for fields in offer["history_page"]["labels"]),not prior)
                 self.assertEqual(model.call_count,2)
+                pin=offer["history_page"]
+                self.assertNotIn("labels",pin)
+            # The original source and its automatic reminder must agree.
+            cold=Agent(self.slot)
+            with cold.store() as db:
+                if incomplete:
+                    with self.assertRaises(ValueError):
+                        recall.restore_page(db,cold,lookup,pin)
+                else:
+                    self.assertEqual(recall.restore_page(db,cold,lookup,pin),recall.model_page(db,cold,lookup))
             with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=AssertionError("No repeated model call.")) as model:
-                cold=Agent(self.slot)
                 result=cold.run(goal=goal)
-                self.assertEqual((result["state"],result["text"]),("completed",receipt["text"]))
+                if incomplete:
+                    self.assertEqual(result["state"],"held")
+                    self.assertIn("original private reminder source changed",result["reason"])
+                else:
+                    self.assertEqual((result["state"],result["text"]),("completed",receipt["text"]))
                 model.assert_not_called()
             with cold.store() as db:
                 self.assertEqual(agent_inference.receipt(db,cold.actor,request),receipt)
+
+    def test_completed_private_history_requires_the_same_mail_sender(self):
+        self.seed_mail(second_message=False)
+        with self.agent.store() as db:
+            item,=attention.observations(db,self.agent,["personal_mail"])
+        selector=dict(query="",cursor="",open=[item["id"]])
+        item_projection=attention._item
+        def without_sender(*args,**kwargs):
+            item=item_projection(*args,**kwargs)
+            item["body"].pop("claimed_sender",None)
+            return item
+        self.check_history_recovery("Recall the selected local mail source.",selector,
+            dict(query="Spruce",cursor="",open=[]),lambda:patch.object(attention,"_item",side_effect=without_sender))
 
     def _recalled_reflection(self):
         from studio import agent_memory,agent_recall,agent_local
@@ -385,7 +389,7 @@ class UnifiedExperience(TestCase):
                 summary="",importance=2,parents=[],origins=dict(local_records=ids)),agent_local.now())
         return "reflection:private-recalled-provenance",ids,items
 
-    def test_recalled_provenance_is_local_presentation_not_changed_source_receipt(self):
+    def test_recalled_provenance_is_part_of_the_private_source(self):
         from studio import agent_memory,agent_recall as recall,agent_store
         ident,ids,items=self._recalled_reflection()
         expected=["meet_calls","note","personal_mail","reflection","studio_calls"]
@@ -399,16 +403,15 @@ class UnifiedExperience(TestCase):
                 row=next(r for r in recall.model_page(db,self.agent,selector)["items"] if r["id"]==ident)
                 self.assertEqual(row["provenance"],[])
                 self.assertEqual(row.get("recalled_provenance"),expected)
-                self.assertEqual(recall.record_pin(db,ident,self.agent),prior_stamp)
+                self.assertNotEqual(recall.record_pin(db,ident,self.agent),prior_stamp)
                 new,new_pin=recall.capture_page(db,self.agent,selector)
-                self.assertEqual(recall.restore_page(db,self.agent,selector,recall.decode_page_pin(recall.encode_page_pin(old_pin))),old)
-                self.assertEqual(recall.restore_page(db,self.agent,selector,recall.decode_page_pin(recall.encode_page_pin(new_pin))),new)
-                self.assertEqual(agent_store.digest(recall.restore_page(db,self.agent,selector,old_pin)),
-                                 agent_store.digest(old))
-                self.assertEqual(old_pin["rows"],new_pin["rows"])
+                with self.assertRaises(ValueError):
+                    recall.restore_page(db,self.agent,selector,recall.decode_page_pin(recall.encode_page_pin(old_pin)))
+                restored=recall.restore_page(db,self.agent,selector,recall.decode_page_pin(recall.encode_page_pin(new_pin)))
+                self.assertEqual(restored,new)
+                self.assertEqual(agent_store.digest(restored),new_pin["view"])
+                self.assertNotEqual(old_pin["rows"],new_pin["rows"])
                 self.assertNotEqual(old_pin["view"],new_pin["view"])
-                self.assertFalse(any("recalled_provenance" in fields for fields in old_pin["labels"]))
-                self.assertTrue(any("recalled_provenance" in fields for fields in new_pin["labels"]))
                 stored=db.execute("SELECT origins,parents FROM agent_insights WHERE id=?",(ident.removeprefix("reflection:"),)).fetchone()
                 origins=json.loads(stored["origins"])
                 self.assertEqual(origins,dict(local_records={k:v for k,v in ids.items()
@@ -430,39 +433,12 @@ class UnifiedExperience(TestCase):
                     recall.restore_page(db,self.agent,selector,pin)
         self.assertNotIn("recalled_provenance",str(self.team.sent))
 
-    def test_completed_private_history_recovers_old_and_new_recalled_provenance(self):
-        from contextlib import ExitStack
-        from itertools import product
-        from studio import agent_memory,agent_recall as recall,agent_iterative,agent_local
+    def test_completed_private_history_requires_the_same_recalled_provenance(self):
+        from studio import agent_memory
         ident,_,_=self._recalled_reflection()
-        exact=dict(query="",cursor="",open=[ident])
-        ranked=dict(query="Exact private source provenance",cursor="",open=[])
-        for prior,lookup in product((True,False),(exact,ranked)):
-            with self.subTest(prior=prior,selector=lookup),ExitStack() as stack:
-                if prior:
-                    stack.enter_context(patch.object(agent_memory,"_recalled_labels",return_value=[],create=True))
-                model=stack.enter_context(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture))
-                goal=self.agent.goal("Recall the selected local record.",loop=dict(
-                    route=ROUTE,effort="low",steps=3,budget_micros=0))
-                model.return_value=(json.dumps(dict(action="reconsider",text=lookup,next="keep")),(30,8))
-                self.assertEqual(self.agent.run(goal=goal,steps=1)["state"],"ready")
-                model.return_value=(json.dumps(dict(action="answer",text="I found the source.",next="keep")),(30,8))
-                with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Lost checkpoint")),self.assertRaisesRegex(RuntimeError,"Lost checkpoint"):
-                    self.agent.run(goal=goal)
-                with self.agent.store() as db:
-                    request=agent_local.decision_key(self.agent.identity,goal,1)
-                    receipt=agent_inference.receipt(db,self.agent.actor,request)
-                    offer=json.loads(agent_iterative.policy(db,goal)["offer"])
-                self.assertEqual(receipt["state"],"completed")
-                self.assertEqual(any("recalled_provenance" in fields for fields in offer["history_page"]["labels"]),not prior)
-                self.assertEqual(model.call_count,2)
-            with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=AssertionError("No repeated model call.")) as model:
-                cold=Agent(self.slot)
-                result=cold.run(goal=goal)
-                self.assertEqual((result["state"],result["text"]),("completed",receipt["text"]))
-                model.assert_not_called()
-            with cold.store() as db:
-                self.assertEqual(agent_inference.receipt(db,cold.actor,request),receipt)
+        self.check_history_recovery("Recall the selected local record.",dict(query="",cursor="",open=[ident]),
+            dict(query="Exact private source provenance",cursor="",open=[]),
+            lambda:patch.object(agent_memory,"_recalled_labels",return_value=[]))
         self.assertNotIn("recalled_provenance",str(self.team.sent))
 
     def test_unknown_mail_sender_is_not_an_authorized_reply_target(self):
@@ -965,16 +941,16 @@ class UnifiedExperience(TestCase):
                 self.assertEqual(item["body_stamp"],agent_store.digest(old_body))
                 self.assertTrue(attention.open_observation(db,self.agent,attention.pin_item(item)))
                 record=agent_recall.exact_record(db,item["id"],self.agent)
-                old_stamp=agent_store.digest({k:v for k,v in record.items() if k not in ("pending","direction","supersedes")})
-                self.assertEqual(agent_recall.record_pin(db,item["id"],self.agent),old_stamp)
+                stamp=agent_store.digest({k:v for k,v in record.items() if k not in ("pending","supersedes")})
+                self.assertEqual(agent_recall.record_pin(db,item["id"],self.agent),stamp)
                 selector=dict(query="",cursor="",open=[item["id"]])
                 _,pin=agent_recall.capture_page(db,self.agent,selector)
-                self.assertEqual(pin["rows"],[[item["id"],old_stamp]])
+                self.assertEqual(pin["rows"],[[item["id"],stamp]])
                 self.assertEqual(agent_recall.restore_page(db,self.agent,selector,pin)["items"][0]["direction"],direction)
                 if text==CORRECTION:
-                    self.assertIn("supersedes",pin["labels"][0])
+                    self.assertEqual(pin["linked"],[item["id"]])
                     with self.assertRaises(ValueError):
-                        agent_recall.restore_page(db,self.agent,selector,dict(pin,labels=[["direction"]]))
+                        agent_recall.restore_page(db,self.agent,selector,dict(pin,linked=[]))
                 if text in (own_voice,own_meet,unknown):
                     self.assertEqual((body["role"],body["speech"]),("draft","playback_unconfirmed"))
         for text,(direction,audience) in expected.items():

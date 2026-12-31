@@ -528,7 +528,7 @@ function staticReport(body,data,plan){
 // Reconcile the report around exact retained read-only nodes. A unique row
 // owning the reader's current text selection stays physically connected,
 // even if another row changes or its position moves.
-function reconcileReport(body,plan,desired,studyAnchor=null){
+function reconcileReport(body,plan,desired){
   const reports=desired.filter(row=>reportKeys.has(row));
   if(reports.length!==plan.rows.length)return false;
   const retained=plan.rows.filter(Boolean);
@@ -546,7 +546,7 @@ function reconcileReport(body,plan,desired,studyAnchor=null){
   }
   // A selection is never reconstructed from text or an older snapshot.
   // Keep the currently focused exact row attached when no selection owns it.
-  anchor||=studyAnchor||retained.find(row=>row.contains(document.activeElement));
+  anchor||=retained.find(row=>row.contains(document.activeElement));
   const keep=new Set(desired);
   for(const row of [...body.children])if(!keep.has(row))row.remove();
   if(anchor){
@@ -599,22 +599,7 @@ function studies(body,data,people,commit,now,ask,plan){
     }
   }
   if(history.length)rows.push(node("h3","","Past experiments"),...history);
-  let studyAnchor=null;
-  const prior=plan?.study;
-  if(prior&&prior.parentElement===body){
-    const id=prior.dataset.studyId,summary=prior.firstElementChild;
-    const matches=rows.filter(row=>row.dataset.studyId===id);
-    if(matches.length===1&&[...body.children].filter(row=>row.dataset.studyId===id).length===1&&
-       summary===document.activeElement&&summary.isEqualNode(matches[0].firstElementChild)){
-      // The exact unchanged summary keeps a native press. Every other
-      // child, including editors and Ask actions, comes from the new read.
-      const fresh=matches[0],nextSummary=fresh.firstElementChild;
-      for(const child of [...prior.childNodes])if(child!==summary)child.remove();
-      prior.append(...[...fresh.childNodes].filter(child=>child!==nextSummary));
-      rows[rows.indexOf(fresh)]=studyAnchor=prior;
-    }
-  }
-  if((studyAnchor||previousRows.some(Boolean))&&reconcileReport(body,plan,rows,studyAnchor))return true;
+  if(previousRows.some(Boolean)&&reconcileReport(body,plan,rows))return true;
   body.replaceChildren(...rows);
   if(!body.childElementCount)body.append(node("p","","No experiments or outcomes yet."+
     (!!coordinator?" Ask the coordinator about a question you want the team to test.":"")));
@@ -1142,13 +1127,13 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const reader=studyDisclosure(focused);
     // A save must retire its editor and changed evidence. Preserve only the
     // exact unchanged study summary the reader currently owns.
-    const unchangedReader=(()=>{
-      if(box.id!=="experiments"||!reader||focused.parentElement!==reader)return false;
+    const savedReader=(()=>{
+      if(!saved||box.id!=="experiments"||!reader||focused.parentElement!==reader)return false;
       const id=Number(reader.dataset.studyId);
+      if(saved.id===id)return false;
       const before=previousStudies?.filter(item=>item.id===id),after=data.studies.filter(item=>item.id===id);
       return before?.length===1&&after.length===1&&JSON.stringify(before[0])===JSON.stringify(after[0]);
     })();
-    const savedReader=!!saved&&unchangedReader&&saved.id!==Number(reader.dataset.studyId);
     const openStudies=reading?new Set([...body.querySelectorAll(":scope > details[data-study-id][open]")]
       .map(item=>item.dataset.studyId)):savedReader?new Set(reader.open?[reader.dataset.studyId]:[]):null;
     const focusedStudyRow=reading||savedReader?reader:null;
@@ -1176,7 +1161,6 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const revealReport=focused!==scrollOwner&&reportRect&&reportRect.width>0&&reportRect.height>0&&reportRect.top>=0&&
       reportRect.bottom<=innerHeight&&reportRect.left>=0&&reportRect.right<=innerWidth;
     const report=reading?reportPlan(body,data,people):null;
-    if(report&&unchangedReader)report.study=reader;
     stale=false;dirty=false;
     const retained=!staticReport(body,data,report)&&draw(body,data,people,commit,now,ask,report,!saved);
     function restoreStudyViewport(){
@@ -1201,13 +1185,12 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
         if(openStudies.has(item.dataset.studyId))item.open=true;
         if(focusedStudy===item.dataset.studyId)studySummary=item.querySelector(":scope > summary");
       }
-      if(focusedStudy!==undefined&&(document.activeElement===document.body||
-         studySummary===focused&&document.activeElement===focused)){
+      if(focusedStudy!==undefined&&document.activeElement===document.body){
         const target=studySummary||box.querySelector(":scope > summary");
-        if(document.activeElement!==target)target.focus({preventScroll:true});
+        target.focus({preventScroll:true});
         if(reveal&&document.activeElement===target){
           if(savedReader)scrollBy({top:target.getBoundingClientRect().top-previous.top,behavior:"instant"});
-          if(target!==focused||!elementPlacement(target)?.full)target.scrollIntoView({block:"nearest",behavior:"instant"});
+          target.scrollIntoView({block:"nearest",behavior:"instant"});
           const r=target.getBoundingClientRect();
           const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
           if(r.height<=innerHeight&&delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});

@@ -511,25 +511,40 @@ def _conflicts(db, row, now):
         (row["scope"],row["metric"],row["id"],row["end"],row["start"],now,org_community.WEEK,now))]
 
 
-def _reviews(db, row):
+def _review_rows(db, selection, *, batch=False):
+    where,order=("=ANY(%s)","h.study,h.revision") if batch else ("=%s","h.revision")
+    return db.execute(f"""SELECT h.study,h.actor,h.decision,h.reason,h.evidence_ref,h.at,h.round,h.receipt,
+            m.name,m.active,EXISTS(SELECT 1 FROM org_reading WHERE member_id=h.actor) AS simulated
+            FROM org_study_history h LEFT JOIN org_members m ON m.id=h.actor WHERE h.study{where}
+            AND h.action IN ('challenge','resolve','review') ORDER BY {order}""",(selection,))
+
+
+def _review_history(db, rows):
+    # Only selected, bounded study batches within one immutable read snapshot.
+    if not db.repeatable_snapshot or len(rows)<2:
+        return None
+    history={row["id"]:[] for row in rows}
+    for review in _review_rows(db,list(history),batch=True):
+        history[review["study"]].append(review)
+    return history
+
+
+def _reviews(db, row, history):
+    rows=_review_rows(db,row["id"]) if history is None else history[row["id"]]
     return [dict(actor=r["actor"],name=r["name"] or r["actor"],decision=r["decision"],
                  reason=r["reason"],evidence_ref=r["evidence_ref"],at=r["at"],round=r["round"],
                  current=bool(r["round"]==row["round"] and r["receipt"]==row["receipt"]
-                              and r["active"] and not r["simulated"]))
-        for r in db.execute("""SELECT h.*,m.name,m.active,EXISTS(
-            SELECT 1 FROM org_reading WHERE member_id=h.actor) AS simulated
-            FROM org_study_history h LEFT JOIN org_members m ON m.id=h.actor WHERE h.study=%s
-            AND h.action IN ('challenge','resolve','review') ORDER BY h.revision""",(row["id"],))]
+                              and r["active"] and not r["simulated"])) for r in rows]
 
 
-def _report(db, now, row, evidence, actor, *, ancestors=True,lineage=None,known_coordinator=None,controls=None):
+def _report(db, now, row, evidence, actor, *, ancestors=True,lineage=None,known_coordinator=None,controls=None,history=None):
     design=json.loads(row["design"])
     result=_measure(db,row,design,evidence,now,ancestors=ancestors,lineage=lineage,controls=controls)
     transition=_transition(row,now,design,result)
     if transition:
         row={**row,**transition,"revision":row["revision"]+1}
     status=row["status"]
-    decisions=_reviews(db,row)
+    decisions=_reviews(db,row,history)
     active={v["actor"]:v["decision"] for v in decisions if v["current"] and v["decision"] in ("verify","reject")}
     quorum=2 if design["consequential"] else 1
     digest=result.pop("digest")
@@ -636,7 +651,8 @@ def _view(db,now,actor,limit,before=None):
     rows=list(db.execute(f"""SELECT * FROM org_studies {where}
         ORDER BY status IN ('proposed','running','review') DESC,updated DESC,id DESC LIMIT %s""",
         (*params,limit+int(before is not None))))
-    reports=[report for row in rows[:limit] if visible(report:=_report(db,now,row,evidence,actor,lineage=lineage,controls=controls))]
+    history=_review_history(db,rows[:limit])
+    reports=[report for row in rows[:limit] if visible(report:=_report(db,now,row,evidence,actor,lineage=lineage,controls=controls,history=history))]
     older=""
     if len(rows)>limit:
         # The order is persisted, not the measured report's derived status.
@@ -691,21 +707,24 @@ def summary(db, now: int, *, on_started=None, bills=None, owner_page=()) -> dict
         page={report["id"]:report for report in owner_page}
         evidence=None
         lineage,controls=({}, {}) if db.repeatable_snapshot else (None,None)
-        for row in db.execute("SELECT * FROM org_studies"):
-            report=page.get(row["id"])
-            if report is None:
-                if evidence is None:
-                    evidence=_evidence(db,now)
-                report=_report(db,now,row,evidence,"owner",lineage=lineage,controls=controls)
-            if report["simulated"]:
-                exercises+=1
-                continue
-            counts[report["status"]]=counts.get(report["status"],0)+1
-            verified+=int(report["verified"])
-            if row["started"] is not None:
-                unknown+=int(row["id"] in unresolved if row["id"] in billed else report["spend_micros"] is None)
-                if on_started is not None:
-                    on_started(report)
+        rows=db.execute("SELECT * FROM org_studies")
+        while batch:=rows.fetchmany(64):
+            history=_review_history(db,[row for row in batch if row["id"] not in page])
+            for row in batch:
+                report=page.get(row["id"])
+                if report is None:
+                    if evidence is None:
+                        evidence=_evidence(db,now)
+                    report=_report(db,now,row,evidence,"owner",lineage=lineage,controls=controls,history=history)
+                if report["simulated"]:
+                    exercises+=1
+                    continue
+                counts[report["status"]]=counts.get(report["status"],0)+1
+                verified+=int(report["verified"])
+                if row["started"] is not None:
+                    unknown+=int(row["id"] in unresolved if row["id"] in billed else report["spend_micros"] is None)
+                    if on_started is not None:
+                        on_started(report)
     known=sum(price for _,price,_,_ in bills if price is not None)
     return dict(counts=counts,verified=verified,simulations=exercises,unknown_costs=unknown,
                 known_spend_micros=known,spend_micros=None if unknown else known)

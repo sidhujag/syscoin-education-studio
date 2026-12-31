@@ -54,7 +54,7 @@ _LOCAL = (
     """CREATE TABLE IF NOT EXISTS relay_out (
        operation TEXT PRIMARY KEY, workspace TEXT, actor TEXT, revision INTEGER, peer TEXT,
        target TEXT, nonce TEXT, kind TEXT, parent TEXT, checksum TEXT, subject TEXT, body TEXT,
-       state TEXT, reason TEXT, created INTEGER, reserved INTEGER)""",
+       state TEXT, reason TEXT, created INTEGER, reserved INTEGER NOT NULL CHECK(reserved IN (0,1)))""",
     """CREATE TABLE IF NOT EXISTS relay_in (
        operation TEXT PRIMARY KEY, workspace TEXT, data TEXT NOT NULL)""",
     # Settled history is durable, but queue discovery needs only pending
@@ -67,12 +67,6 @@ _LOCAL = (
 def _install(db):
     for sql in _LOCAL:
         db.execute(sql)
-    _upgrade_outbox(db)
-
-
-def _upgrade_outbox(db):
-    if "reserved" not in {col[1] for col in db.execute("PRAGMA table_info(relay_out)")}:
-        db.execute("ALTER TABLE relay_out ADD COLUMN reserved INTEGER")
 
 
 def audience(db):
@@ -127,8 +121,6 @@ def _book(db, agent, *, reply=False):
         raise Unavailable("The workspace or its contacts changed. Reconnect before selecting a recipient.")
     if row["generation"] == _OFFLINE and not reply:
         raise Unavailable("Confirm the workspace before addressing a new message.")
-    # A worker can select a reply offline before its first reconnect.
-    _upgrade_outbox(db)
     return row
 
 
@@ -169,10 +161,9 @@ def _queue(db, agent, peer, body, *, kind, subject="", parent="", operation="", 
     if prior:
         if prior[0] != checksum:
             raise ValueError("Another reply or different content already owns this operation.")
-        # Pre-upgrade outboxes lack the scheduling decision. Only a new
-        # selection of the original content can supply it. Never unreserve.
-        db.execute("UPDATE relay_out SET reserved=? WHERE operation=? AND (reserved IS NULL OR reserved<?)",
-                   (int(reserved), op, int(reserved)))
+        # Re-selecting the same content must never release a reservation.
+        if reserved:
+            db.execute("UPDATE relay_out SET reserved=1 WHERE operation=? AND reserved=0", (op,))
         return op
     if parent and (entry["state"] in ("declined", "answered") or db.execute(
             "SELECT 1 FROM relay_out WHERE parent=? AND kind IN ('decline','reply')", (parent,)).fetchone()):
@@ -230,7 +221,7 @@ def exchange(agent, *, only=None, assigned=None):
         if not studio or db.execute("SELECT paused FROM person").fetchone()[0]:
             return [dict(operation=r["operation"], state=r["state"], reason="Resume and reconnect to Studio.")
                     for r in queue]
-    changes, deferred = {}, set()
+    changes = {}
     with agent.store(write=True) as db:
         if not binding.relay:
             db.execute("UPDATE relay_out SET state='held',reason='Request current relay permission.' "
@@ -257,11 +248,6 @@ def exchange(agent, *, only=None, assigned=None):
                     return list(changes.values())
             # A reconnect may reconcile a receipt. Only the original board
             # can authorize another send for a reserved assignment.
-            if item["reserved"] is None:
-                # Legacy drafts require a decision to send. They may still
-                # have an exact matching receipt from before the upgrade.
-                deferred.add(op)
-                raise ValueError("Recheck the original selection before sending this older draft.")
             if item["reserved"] and (only is None or assigned is None or not assigned()):
                 continue
             send(studio, binding.during(assigned) if assigned else binding, item)
@@ -304,7 +290,7 @@ def exchange(agent, *, only=None, assigned=None):
             pending = [entry for entry in pending if entry["operation"] in wanted]
             items = {op: entry for op, entry in items.items() if op in wanted}
         for op, entry in items.items():
-            if (op not in deferred and changes.get(op, {}).get("state") in ("unknown", "held")
+            if (changes.get(op, {}).get("state") in ("unknown", "held")
                     and entry["state"] not in ("answered", "declined")):
                 continue
             if entry["sender"] == binding.actor:
@@ -362,9 +348,8 @@ def restore(db, records):
          ORDER BY step DESC LIMIT 1)='reply'""", (_MANUAL,))
     fields = [r[1] for r in db.execute("PRAGMA table_info(relay_out)")]
     for row in records:
-        if isinstance(row, dict):
-            row = {"reserved": None, **row}
-        if not isinstance(row, dict) or set(row) != set(fields):
+        if (not isinstance(row, dict) or set(row) != set(fields)
+                or type(row["reserved"]) is not int or row["reserved"] not in (0, 1)):
             raise ValueError("Invalid outgoing handoff archive.")
         db.execute("INSERT INTO relay_out VALUES(" + ",".join("?" for _ in fields) + ")",
                    [row[k] for k in fields])
@@ -571,7 +556,7 @@ def answered_question(db, agent, row):
 
 
 def _refresh_goals(db, agent, *, observed=()):
-    """Project each outstanding ask, including older manual-only checkpoints."""
+    """Project each outstanding ask, including manual decisions."""
     from . import agent_store
     port = audience(db)
     rows = db.execute("""SELECT g.*,c.value AS decision FROM goals g JOIN checkpoints c ON

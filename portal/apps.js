@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,releaseUsage,reviewProgress,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,displayMark,memberDisplayName,setMemberName,setButtonDestination,trimUnicodeWhitespace} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,releaseUsage,reviewProgress,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,displayMark,memberDisplayName,setMemberName,setButtonDestination,trimUnicodeWhitespace,decimalKey} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -442,16 +442,6 @@ function resultBody(result,choose,restoreDetails=false){
 
 // Render ordinary object schemas. Omit untouched optional inputs. An enum
 // option's value is its index, so false, 0, null and strings stay distinct.
-// Compare the entered digits with the JSON spelling, allowing equivalent
-// exponents and trailing zeroes. valueAsNumber can round a fraction to an ID.
-function decimalKey(text){
-  const [base,power="0"]=text.toLowerCase().split("e");
-  const [whole,fraction=""]=base.replace(/^-/,"").split(".");
-  const digits=(whole+fraction).replace(/^0+/,"");
-  if(!digits)return "0";
-  const significant=digits.replace(/0+$/,"");
-  return (base.startsWith("-")?"-":"")+significant+"e"+(Number(power)-fraction.length+digits.length-significant.length);
-}
 // Inherited constraints are resolved by the exact signed server contract,
 // not by guessing from the sibling fields of an unresolved schema.
 const referenceApplicators=["$ref","$dynamicRef","$recursiveRef","allOf"];
@@ -1983,8 +1973,15 @@ export function createApps(host){
       return result;
     }
     function item(hit){
-      if(!hit.kind)return row(hit.name,line(appSource(hit),appPreference(hit),hit.description),
-        ()=>openApp(hit),hit.name);
+      if(!hit.kind){
+        // Installation and enabled state identify the actual opening.
+        // Only the description is a lossy preview.
+        const entry=row(hit.name,line(appSource(hit),appPreference(hit)),()=>openApp(hit),hit.name);
+        const copy=entry.querySelector(".ap-copy");
+        copy.querySelector("small").classList.add("ap-catalog-source");
+        if(hit.description)copy.append(node("small","",hit.description));
+        return entry;
+      }
       const {kind,id,app,revision,operation,version}=hit;
       const ref={kind,id,app,revision,operation,version};
       // Native results already show the exact source and description. An
@@ -2640,7 +2637,10 @@ export function createApps(host){
       // across every loaded page without replacing the original buttons.
       const rows=[...out.children].map(row=>({row,...operationLabels.get(row)}));
       const marks=identitySuffixes(rows,row=>row.parts.join(" "),row=>row.id,{
-        labels:(row,mark)=>[[...row.parts,mark].filter(Boolean).join(" ")]
+        // The description is clipped to a preview; it cannot establish
+        // the identity of operations with the same title and effect.
+        labels:(row,mark)=>[[...row.parts.slice(0,-1),mark].filter(Boolean).join(" "),
+          [...row.parts,mark].filter(Boolean).join(" ")]
       });
       for(const {row,id} of rows){
         const copy=row.querySelector(".ap-copy"),old=copy.querySelector(".ap-operation-key"),mark=marks.get(id);

@@ -168,12 +168,11 @@ def hold_retired(db,agent,operation,run,*,settled=False):
         return _hold(db,agent.actor,run.get("work_offer"),reason,settled=settled)
 
 
-def recover_retired(db,agent,now,*,release_all=False):
+def recover_retired(db,agent,now):
     """A cold local wake can retire abandoned leases without contacting Studio."""
     if db.execute("""SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN
                   ('peer_initiative','goal_operations','reserved_goals','agent_goal_loops')""").fetchone()[0]!=4:
         return
-    cutoff=2**63-1 if release_all else now
     # Seek expired leases only. An unknown goal also requires proof that its
     # exact original model step settled before the interrupted lease release.
     # Terminal history and unrelated unleased goals are not polled.
@@ -183,12 +182,13 @@ def recover_retired(db,agent,now,*,release_all=False):
         CROSS JOIN agent_goal_loops l ON l.goal=g.id
         WHERE g.state IN ('loop_ready','unknown') AND g.lease!='' AND g.deadline<=?
         AND o.operation GLOB 'task-work-*' AND json_type(l.config,'$.assignment')='object'
-        AND json_extract(l.config,'$.identity')=?""",(cutoff,agent.identity)))
-    _retire_rows(db,agent.actor,rows,cutoff,settled=True)
+        AND json_extract(l.config,'$.identity')=?""",(now,agent.identity)))
+    _retire_rows(db,agent.actor,rows,now,settled=True)
 
 
-def recover_released(db,agent,goals):
-    """Explicit recovery has just released these exact local unknown leases."""
+def recover_released(db,actor,released):
+    """Retire stopped work in the transaction that clears its lease."""
+    goals=[goal for goal,state in released if state in (agent_iterative.READY,"unknown")]
     if not goals or db.execute("""SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN
                   ('peer_initiative','goal_operations','reserved_goals','agent_goal_loops')""").fetchone()[0]!=4:
         return
@@ -198,12 +198,13 @@ def recover_released(db,agent,goals):
             CROSS JOIN reserved_goals r ON r.goal=g.id
             CROSS JOIN goal_operations o ON o.goal=g.id
             CROSS JOIN agent_goal_loops l ON l.goal=g.id
-            WHERE g.id=? AND g.state='unknown' AND g.lease='' AND o.operation GLOB 'task-work-*'
+            CROSS JOIN person p ON p.actor=?
+            WHERE g.id=? AND g.state IN ('loop_ready','unknown') AND g.lease='' AND o.operation GLOB 'task-work-*'
             AND json_type(l.config,'$.assignment')='object'
-            AND json_extract(l.config,'$.identity')=?""",(goal,agent.identity)).fetchone()
+            AND json_extract(l.config,'$.identity')=p.identity""",(actor,goal)).fetchone()
         if row:
             rows.append(row)
-    _retire_rows(db,agent.actor,rows,agent_local.now(),settled=True)
+    _retire_rows(db,actor,rows,agent_local.now(),settled=True)
 
 
 def recover_settled(db,actor,usage_ref):
@@ -212,7 +213,7 @@ def recover_settled(db,actor,usage_ref):
                   ('peer_initiative','goal_operations','reserved_goals','agent_goal_loops','agent_model_steps')""").fetchone()[0]!=5:
         return
     # Seek this exact reserved assignment through the original receipt. Do
-    # not scan the unleased queue or mark its one-time migration complete.
+    # not scan the unleased queue.
     # Lease expiry uses the worker's clock, not the imported receipt's time.
     cutoff=agent_local.now()
     row=db.execute("""SELECT g.id,o.operation,l.config FROM agent_model_steps s

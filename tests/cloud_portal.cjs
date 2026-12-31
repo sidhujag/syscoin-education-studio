@@ -61546,3 +61546,64 @@ for(const width of [320,1180])for(const kind of ["audio","video"])test("Owner re
  for(let i=0;i<3;i++)if(players[i].native)assert.deepEqual(players[i].native,{role:video?"Video":"Audio",name:expectedPlayers[i],ignored:false});
 });
 
+
+// Title-only edits must not traverse or rewrite the current recipient rows.
+// Current native local checkbox choices are synthetic; never submit a channel.
+for(const width of [320,1180])for(const mode of ["empty","inherited"])
+test("Channel title · no redundant recipient projection "+width+" "+mode,async t=>{
+ const {p,open,handlers,user,posts}=await portal(t,{width});
+ user.briefing=true;handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const roster=handlers.snapshot().members;
+ for(let i=roster.length;i<100;i++)roster.push({id:"fictional-"+i,name:"Fictional reader "+i,role:"Reviewer",sector:"testing",manager_id:"eng"});
+ await open("/#activity");await enterNewChannel(p);
+ const field=p.locator("#group-name"),search=p.locator("#group-find"),save=p.locator("#group-save"),rows=p.locator("#group-people [data-member]");
+ const whole=p.getByRole("checkbox",{name:/Include Sam’s team/}),alex=p.getByRole("checkbox",{name:"Alex Reed",exact:true});
+ await field.waitFor();assert.equal(await rows.count(),100);
+ if(mode==="inherited"){
+   // An explicit choice remains when the larger inherited choice is removed.
+   await alex.check();await whole.check();
+   assert.ok(await alex.isChecked()&&await alex.isDisabled());
+ }else assert.ok(!await alex.isChecked()&&!await whole.isChecked());
+ const state=()=>rows.evaluateAll(es=>es.map(e=>({id:e.dataset.member,text:e.textContent,inputs:[...e.querySelectorAll("input")].map(n=>({checked:n.checked,disabled:n.disabled,description:n.getAttribute("aria-describedby"),label:n.getAttribute("aria-label")})),note:e.querySelector(".group-inherited")?.textContent||null})));
+ const prior=await state(),total=await p.textContent("#group-total"),caption=await save.textContent(),original=await rows.elementHandles();
+ assert.equal(total,mode==="inherited"?"99 people":"");
+ assert.equal(prior.filter(r=>r.note==="Selected by Whole team").length,mode==="inherited"?98:0);
+ // Record the actual current list reads, not an elapsed-time assertion. The
+ // test's own row inspection happens outside this capture window.
+ await p.evaluate(()=>{
+   const list=document.getElementById("group-people"),originalAll=Element.prototype.querySelectorAll,originalOne=Element.prototype.querySelector;
+   const calls={list:0,row:0};
+   const count=e=>{if(e===list)calls.list++;else if(list.contains(e))calls.row++;};
+   Element.prototype.querySelectorAll=function(...args){count(this);return originalAll.apply(this,args);};
+   Element.prototype.querySelector=function(...args){count(this);return originalOne.apply(this,args);};
+   window.channelTitleReads={calls,stop(){Element.prototype.querySelectorAll=originalAll;Element.prototype.querySelector=originalOne;}};
+ });
+ try{
+   await field.focus();await p.keyboard.press("F");assert.equal(await field.inputValue(),"F");assert.ok(await save.isEnabled());
+   await p.keyboard.press("i");assert.equal(await field.inputValue(),"Fi");assert.ok(await save.isEnabled());
+   const limit="🧩".repeat(72),over=limit+"🧩";
+   await field.fill(limit);assert.equal(await field.inputValue(),limit);assert.equal(await field.evaluate(e=>e.checkValidity()),true);
+   await field.fill(over);assert.equal(await field.inputValue(),over);assert.equal(await field.evaluate(e=>e.validationMessage),"Use up to 72 characters.");
+   await field.fill("\u0085");assert.ok(await save.isDisabled());assert.equal(await field.evaluate(e=>e.validationMessage),"Enter a name.");
+   await field.fill("Fictional current title");assert.ok(await save.isEnabled());assert.equal(await field.evaluate(e=>e.checkValidity()),true);
+   assert.ok(await field.evaluate(e=>e===document.activeElement));
+ }finally{await p.evaluate(()=>channelTitleReads.stop());}
+ const counts=await p.evaluate(()=>channelTitleReads.calls);
+ assert.deepEqual(counts,{list:0,row:0},"A title edit cannot change recipient selection or require a recipient traversal");
+ assert.deepEqual(await state(),prior);assert.equal(await p.textContent("#group-total"),total);assert.equal(await save.textContent(),caption);
+ assert.ok((await Promise.all(original.map(e=>e.evaluate(n=>n.isConnected)))).every(Boolean));
+ // Ordinary search and selection still run the existing recipient path.
+ await search.fill("Fictional reader 99");await p.waitForFunction(()=>document.querySelectorAll("#group-people [data-member]").length===1);
+ const shown=await state();assert.equal(shown[0].id,"fictional-99");assert.equal(shown[0].inputs[0].checked,mode==="inherited");
+ assert.equal(shown[0].inputs[0].disabled,mode==="inherited");assert.equal(shown[0].note,mode==="inherited"?"Selected by Whole team":null);
+ await search.fill("");assert.equal(await rows.count(),100);assert.deepEqual(await state(),prior);
+ if(mode==="inherited"){
+   await whole.uncheck();assert.ok(await alex.isChecked()&&!await alex.isDisabled());
+   assert.equal(await p.textContent("#group-total"),"2 people");
+   assert.ok((await state()).every(r=>r.note===null));
+ }else{
+   await alex.check();assert.equal(await p.textContent("#group-total"),"1 person");
+   await alex.uncheck();assert.equal(await p.textContent("#group-total"),"");
+ }
+ await field.fill("");assert.ok(await save.isDisabled());assert.deepEqual(posts,[]);
+});

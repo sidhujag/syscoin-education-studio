@@ -135,7 +135,7 @@ def _apply(db,now,data,*,deployment=""):
         return _grant(db,now,data,deployment=deployment)
     if action in ("pause","revoke") and set(data)=={"action","id","revision"}:
         return suspend(db,now,action,data["id"],data["revision"])
-    if action in ("stop_study","observe") and "missing" not in data:
+    if action in ("stop_study","observe"):
         report=org_learning.act(db,now,"owner",data)
         return dict(id=report["id"],revision=report["revision"])
     raise ValueError("Choose one owner decision.")

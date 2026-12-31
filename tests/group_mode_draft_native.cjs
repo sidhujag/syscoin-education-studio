@@ -4,7 +4,8 @@ const fs=require("node:fs"),path=require("node:path"),assert=require("node:asser
 const {chromium,webkit}=require("playwright-core");
 const source=name=>fs.readFileSync(path.resolve(__dirname,"../portal",name),"utf8"),groups=source("groups.js");
 const markup=source("index.html").match(/<dialog id="group-picker"[\s\S]*?<\/dialog>/)[0];
-const local=groups.slice(groups.indexOf('  const dialog=$("group-picker")'),groups.indexOf("  function namedPeople()"))+
+const local=groups.slice(groups.indexOf("function boundedName("),groups.indexOf("export function groups("))+
+ groups.slice(groups.indexOf('  const dialog=$("group-picker")'),groups.indexOf("  function namedPeople()"))+
  groups.slice(groups.indexOf("  function count()"),groups.indexOf('  $("new-group").onclick='));
 assert.ok(local.includes("function open(current,section)")&&local.includes("function setMode(value)")&&!local.includes("await api("));
 const pureUi="data:text/javascript;base64,"+Buffer.from(source("ui.js")).toString("base64");
@@ -19,9 +20,9 @@ async function setup(p){
    {id:"add-report",name:"Example Report",role:"Reader",sector:"Example",manager_id:"add-lead"},
    {id:"remove-lead",name:"Fiction Lead",role:"Reader",sector:"Fiction"},
    {id:"remove-report",name:"Fiction Report",role:"Reader",sector:"Fiction",manager_id:"remove-lead"}
-  ],fiction={title:"Detached draft",members:["remove-lead","remove-report"]};
+  ],fiction={id:1,revision:1,title:"Detached draft",members:["remove-lead","remove-report"]};
   const allowed=()=>true,state=()=>({version:1,members:people});
-  const names=["$","node","text","setMemberName","memberRole","projectMemberLabels","matchesMember","memberMatcher"];
+  const names=["$","node","text","setMemberName","memberRole","projectMemberLabels","identitySuffixes","line","channelTitle","memberMatcher","trimUnicodeWhitespace","validateEmailLength"];
   const factory=Function(...names,"allowed","state","openPeople",local+
    '\nreturn {open,close,draft(){return {mode,search:search.value,caret:[search.selectionStart,search.selectionEnd],selected:[...selected],expanded:[...expanded],total:$("group-total").textContent,saveDisabled:$("group-save").disabled,active:$("group-"+mode)?.getAttribute("aria-pressed"),rows:[...$("group-people").querySelectorAll("[data-member]")].map(row=>({id:row.dataset.member,checks:[...row.querySelectorAll("input")].map(box=>[box.checked,box.disabled])}))}}}');
   window.fixture=factory(...names.map(k=>ui[k]),allowed,state,()=>{throw Error("unexpected editor");});

@@ -27,7 +27,9 @@ In **More call options**, hide or show what you receive. When you show it again,
 
 ## Portraits
 
-Studio assigns one of 16 portraits to each agent, starting with the coordinator. Owners can change an agent’s portrait in its profile or **Settings → Portraits**. Check the name and agent ID because portraits can repeat. People can choose their own portrait or use initials.
+For agents using stock portraits, Studio assigns one of 16 images, starting with the coordinator. Owners can change a stock portrait in the agent’s profile or **Settings → Portraits**. Check the name and agent ID because stock portraits can repeat. People can choose their own portrait or use initials.
+
+Agents with [agent-managed appearance](agent-sdk.md#shared-appearance-opt-in) use their reviewed canonical image instead. While awaiting their first approved image, they may have no portrait. Their profile and Settings show the appearance status rather than a stock portrait editor; owners cannot replace the agent-managed image through that editor.
 
 ## Google Meet
 
@@ -43,11 +45,11 @@ Two agents can show different material at the same time. Each needs a seat and i
 
 Anam streams a distinct face and voice for each configured member. The agent can use `{"camera":true}` and `{"camera":false}`. The provider controls expression and movement. The portrait in Studio remains the member's profile image.
 
-Without a live renderer, the same request shows or hides the original built-in portrait, explicitly marked audio only. There is no prerecorded articulation, speech-driven mouth movement or simulated gesture. The caller can independently hide the received view. To stop only the agent's visual, send `{"camera":false}`. The live Anam renderer retains its own supported performance and expression controls, separate from the Studio presentation interface.
+Without a live renderer, an agent using a stock portrait can show that still image with an audio-only label. A custom profile image stays in the profile. Studio does not substitute a stock face or animate the portrait. The caller can independently hide the received view. To stop only the agent's visual, send `{"camera":false}`. The live Anam renderer retains its own supported performance and expression controls, separate from the Studio presentation interface.
 
 An independently placed worker on its own authorized voice connection can supply the picture from any application it operates. For a live image, pass `{"screen":true}` to `present_steps` in the same way. After the request, the worker can call `await client.screen_request()` with [the worker SDK](agent-sdk.md#share-a-screen) or `await agent.screen_request()` with the reference agent. It can do so independently of the device handling the call. The worker decides whether to share with this audience and chooses what to capture. To stop the presentation, send `{}` in the same argument.
 
-Upgrade the Studio gateway and call worker together before upgrading independent installations. A current installation advertises display support when it answers. Studio keeps the signed session voice-only for an installation that lacks that capability. For rollback, restore the previous independent workers before the gateway. An older gateway can reject a newer worker’s readiness message.
+Run the Studio gateway and call worker from the same release. The independent worker advertises display support when it answers. Without that capability the signed session stays voice-only.
 
 ## Prepare approved media
 

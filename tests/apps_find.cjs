@@ -3068,3 +3068,33 @@ test("Find person exact evidence title tail "+width+" "+scale+"x "+dir,async t=>
  assert.ok(observed.every(x=>x.positive&&x.hit),"every exact title tail is visible and hit-testable when scrolled into the reader");
  assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)),"no evidence activation or write");
 });
+for(const width of [320,1180])test("Find public reference exact collision-only list identity "+width,async t=>{
+ const {p,panel,directory,find,state,calls}=await mount(t,width,760);
+ const sample=state.rows.find(r=>r.kind==="method");
+ const caption="Fictional matching reference",description="Fictional matching reference summary";
+ const refs=[71,72,73].map((id,i)=>({...sample,id:"method:"+id,reference:"method:"+id,title:i===2?"Fictional distinct reference":caption,
+   description,status:"reference",byline:"Sam Ray"}));
+ state.rows.splice(0,state.rows.length,...refs);
+ await directory();await panel.getByLabel("Filter results").selectOption({label:"Knowledge"});await find("release");
+ const rows=panel.locator(".ap-row");await rows.nth(2).waitFor();
+ const observed=[];
+ for(let i=0;i<refs.length;i++){
+   const row=rows.nth(i);await row.scrollIntoViewIfNeeded();
+   const marker=await row.evaluate(e=>{
+     const m=e.querySelector(".ap-find-reference");if(!m)return null;
+     const n=m.firstChild,q=document.createRange(),glyphs=[];
+     for(let i=0;i<n.length;i++){if(/\s/.test(n.data[i]))continue;q.setStart(n,i);q.setEnd(n,i+1);
+       for(const r of q.getClientRects())if(r.width&&r.height)glyphs.push(e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));}
+     return {text:m.textContent,count:glyphs.length,all:glyphs.every(Boolean)};
+   });
+   observed.push({text:await row.innerText(),ax:(await row.ariaSnapshot()).split("\n")[0],exact:await row.getAttribute("data-return-key"),marker});
+ }
+ console.log("FIND_PUBLIC_REFERENCE_COLLISION",JSON.stringify({width,observed,calls}));
+ const [a,b,c]=observed,clean=x=>x.text.replace(/\n?Reference method:\d+\n?/u,"");
+ assert.equal(clean(a),clean(b));assert.notEqual(clean(a),clean(c));
+ assert.deepEqual(observed.map(x=>JSON.parse(x.exact)),refs.map(x=>[x.kind,x.id]));
+ assert.deepEqual([a,b].map(x=>x.marker?.text),["Reference method:71","Reference method:72"]);
+ assert.ok([a,b].every(x=>x.marker?.count>=17&&x.marker.all&&x.ax.includes(x.marker.text)));
+ assert.notEqual(a.ax,b.ax);assert.equal(c.marker,null);
+ assert.ok(calls.every(c=>["catalog","discover"].includes(c.action)));
+});

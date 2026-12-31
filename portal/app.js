@@ -21,7 +21,7 @@ import { teamBoard } from "./team-board.js";
 const labels={progress:"Reported progress",blocked:"Needs help",waiting:"Waiting for input",work:"Added work",interruption:"Turn interrupted"};
 let session, state, config, view="team", filter="", selected=null, currentUser, busy=false, retired=false;
 let tick,viewRead,version=0,refreshNumber=0,pendingPost=null;
-let sessionTimer,lastWorkspaceUpdate="";
+let sessionTimer,freshTimer,lastWorkspaceUpdate="";
 let roster=new Map(), reportsByManager=new Map(), rosterLabels=new Map();
 let rosterLabelProjection;
 const branchChoices=new Map();
@@ -815,7 +815,7 @@ function clean(){
   workReturning=false;workOrigin="team";returnHistory=focusHistory=null;closeHistory(false);
   chatPage=1;chatKind="";maxChats=6;filterRemote=revealChats=false;
   portraits.close();
-  clearTimeout(sessionTimer);
+  clearTimeout(sessionTimer);clearTimeout(freshTimer);
   appLoad=null;apps?.clear();apps=null;
   for(const row of $("alert").querySelectorAll(".delivery-notice"))row.remove();
   notice();
@@ -851,7 +851,25 @@ function signedOut(){
 function useSession(user){
   if(retired)return;
   const unchanged=session&&session.expires_at===user.expires_at;
+  const freshChanged=session?.fresh_until!==user.fresh_until;
   session=user;
+  if(freshChanged){
+    clearTimeout(freshTimer);
+    const stamp=user.fresh_until;
+    // A slow snapshot cannot extend the already known recent-confirmation
+    // deadline. Retire its visible Settings controls without another read.
+    function expireFresh(){
+      if(retired||session?.fresh_until!==stamp)return;
+      const left=stamp*1000-Date.now();
+      if(left>0){freshTimer=setTimeout(expireFresh,Math.min(left,2147483647));return;}
+      if(owner()&&view==="settings"){
+        $("reauth").hidden=false;
+        hosting.update();
+        if($("resources").open)pool.update();
+      }
+    }
+    if(Number.isFinite(stamp))expireFresh();
+  }
   if(teamEnabled&&!operatingRoster())teamLayout(false);
   if(teamTask&&!teamTaskAllowed())closeTeamTask();
   syncApps();
@@ -1783,6 +1801,7 @@ function render(scrollFocus=null,updatedAt="",directoryFocus=teamDirectoryFocus(
 }
 function waitForSettings(){
   delete $("settings").dataset.ready;
+  if(owner()&&Date.now()>=expires())$("reauth").hidden=false;
   if($("resources").open)pool.update();
   hosting.hideInvitation();
   drawConnections();

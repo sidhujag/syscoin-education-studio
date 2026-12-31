@@ -32840,6 +32840,46 @@ for(const width of [320,1180])test("Team activity · distinguish observed calls 
  assert.ok(posts.every(post=>post.op==="apps"));
 });
 
+for(const width of [320,1180])for(const mode of ["all members","working only"])
+test("Team activity · known report expiry during delayed read "+mode+" at "+width,async t=>{
+ const {p,ready,members,handlers,reads,posts}=await boardDesk(t,width);
+ const lead=members.find(m=>m.id==="eng"),snapshot=handlers.snapshot;
+ lead.activity_status={source:"reported",state:"working",at:now,expires:now+8};
+ // Keep only one working report. The current tracked call remains independent.
+ for(const m of members)if(m!==lead&&m.activity_status?.state==="working")m.activity_status={source:"reported",state:"idle",at:now,expires:now+120};
+ const active=members.find(m=>m.id==="com1");active.working=true;active.live=[{label:"In Meet"}];
+ await pauseBeforeOpen(p,30);await ready();
+ await p.locator(mode==="working only"?"#team-working":"#team-people").press("Enter");
+ const row=p.locator("#people [data-member=eng]"),other=p.locator("#people [data-member=com1]");
+ assert.equal(await row.locator(".time").innerText(),"Working (reported)");assert.equal(await other.locator(".time").innerText(),"In Meet");
+ assert.match(await p.locator("#team-working .team-activity").innerText(),/1 reported working/);
+ await row.focus();
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve());
+ handlers.snapshot=async()=>{started.resolve();await held.promise;return {...snapshot(),now:now+5};};
+ const before=reads.length,stamp=await p.textContent("#sync");await p.clock.fastForward(5200);await started.promise;
+ assert.equal(await row.locator(".time").innerText(),"Working (reported)");
+ await p.clock.runFor(2799);
+ assert.equal(await row.locator(".time").innerText(),"Working (reported)");
+ await p.clock.runFor(1);
+ const elapsed=await p.evaluate(()=>({time:document.querySelector("#people [data-member=eng] .time")?.textContent,
+   active:document.querySelector("#team-working .team-activity").textContent,focus:document.activeElement.id||document.activeElement.dataset.member}));
+ console.log("REPORT_DEADLINE",JSON.stringify({width,mode,elapsed}));
+ if(mode==="working only"){assert.equal(await row.count(),0);assert.equal(elapsed.focus,"find");}
+ else{assert.equal(elapsed.time,"Activity unknown");assert.equal(elapsed.focus,"eng");}
+ assert.doesNotMatch(elapsed.active,/reported working/);assert.equal(await other.locator(".time").innerText(),"In Meet");
+ assert.equal(await p.textContent("#sync"),stamp);assert.equal(reads.slice(before).filter(op=>op==="snapshot").length,1);assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+ // A late copy of the old report was projected at the start of the read.
+ // Its rounded server clock cannot restart the already-known local deadline.
+ held.resolve();await p.waitForFunction(old=>document.getElementById("sync").textContent!==old,stamp);
+ if(mode==="working only")assert.equal(await row.count(),0);
+ else assert.equal(await row.locator(".time").innerText(),"Activity unknown");
+ // Only a genuinely newer report can restore the badge.
+ lead.activity_status={source:"reported",state:"working",at:now+10,expires:now+130};
+ handlers.snapshot=()=>({...snapshot(),now:now+10});await p.clock.fastForward(5200);
+ await row.waitFor();await row.locator(".time:text-is('Working (reported)')").waitFor();
+ assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+});
+
 for(const width of [320,1180])test("Team activity · retire stale observations through failure and recovery at "+width,async t=>{
  const {p,ready,members,handlers,reads,posts}=await boardDesk(t,width);
  const lead=members.find(m=>m.id==="eng"),snapshot=handlers.snapshot;

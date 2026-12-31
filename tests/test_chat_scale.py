@@ -176,6 +176,15 @@ class ChatScale(TestCase):
             self.assertEqual(chat.inbox(db, self.now), inbox)
             self.assertEqual(chat.unseen(db), 130)
 
+        # That same-time handoff displaces the last DM onto the next page
+        # of All, while the Direct filter still places it on the first page.
+        with store.database(self.path) as db:
+            target = page["items"][-1]
+            moved = chat.index(db, self.now, thread=target["thread"])
+            direct = chat.index(db, self.now, kind="dm", page=2, thread=target["thread"])
+            self.assertEqual((moved["page"], moved["items"][0]), (2, target))
+            self.assertEqual((direct["page"], direct["items"][-1]), (1, target))
+
     def test_history_previews_only_project_the_selected_page(self):
         with store.database(self.path, write=True) as db:
             for i in range(300):

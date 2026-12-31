@@ -39,6 +39,21 @@ class ViewIndexes(TestCase):
         self.assertIn("Try later.", page["items"][-1]["body"])
         return (data, page), sum(steps)
 
+    def test_owner_history_resolves_only_retired_authors_on_this_page(self):
+        with store.database(self.path, write=True) as db:
+            name = store.member(db, "engineering")["name"]
+            db.execute("""UPDATE org_members SET active=0,retired_at=%s
+                WHERE id IN ('engineering','marketing')""", (self.now,))
+        swarm = SimpleNamespace(db_path=SimpleNamespace(org_database=self.path.org_database))
+        page = cloud_briefing.conversation(swarm, "dm:engineering", self.before)
+        self.assertEqual(page["names"], {"engineering":name})
+        prior = cloud_briefing.conversation(swarm, "dm:engineering", page["items"][-1]["id"])
+        self.assertTrue(any(row.get("inferred") for row in prior["items"]))
+        self.assertNotIn("names", prior)
+        empty = cloud_briefing.conversation(swarm, "dm:engineering", page["items"][0]["id"])
+        self.assertFalse(empty["items"])
+        self.assertNotIn("names", empty)
+
     def test_old_page_and_last_shared_update_skip_later_private_exchanges(self):
         original, small = self.read()
         with store.database(self.path, write=True) as db:

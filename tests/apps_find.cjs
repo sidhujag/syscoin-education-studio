@@ -3021,3 +3021,50 @@ test("Find person precise evidence row identity "+width+" "+mode,async t=>{
  else assert.ok(ids.every((id,i)=>!labels[i].includes(id)&&!snapshots[i].includes(id)));
  assert.ok(calls.every(d=>["catalog","discover","knowledge"].includes(d.action)));
 });
+
+for(const [width,scale] of [[320,1],[320,2],[1180,2]])for(const dir of ["ltr","rtl"])
+test("Find person exact evidence title tail "+width+" "+scale+"x "+dir,async t=>{
+ const {p,panel,directory,find,pick,calls,state}=await mount(t,width,720,false,false,12000);
+ const ids=["tool:1","tool:9","tool:12"],prefix="Release verification and repeatable inventory comparison for the regional engineering team ";
+ const titles=[prefix+"A",prefix+"B","Short evidence"];
+ assert.ok(titles.every(s=>[...s].length<=100));
+ for(const [i,id] of ids.entries()){
+  let row=state.rows.find(r=>r.id===id);
+  if(!row){row={...state.rows.find(r=>r.id==="tool:1"),id,reference:id};state.rows.push(row);}
+  Object.assign(row,{title:titles[i],status:"checked",checks:2,uses:0,version:"3",author:"sam",byline:"Sam Ray",description:"Fictional verified evidence "+i});
+ }
+ state.rows.find(r=>r.id==="sam").evidence=ids.map((reference,i)=>({reference,title:titles[i],status:"checked",checks:2,uses:0,version:"3"}));
+ await directory();await find();await pick("Sam Ray").press("Enter");
+ await panel.getByText("Verified shared work",{exact:true}).waitFor();
+ const rows=panel.locator(".ap-row");await rows.nth(2).waitFor();
+ await p.evaluate(({dir,scale})=>{
+  document.documentElement.dir=dir;
+  const root=document.querySelector(".ap-panel"),els=[root,...root.querySelectorAll("*")].filter(e=>e instanceof HTMLElement);
+  const sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },{dir,scale});
+ assert.deepEqual(await rows.evaluateAll(els=>els.map(e=>JSON.parse(e.dataset.returnKey))),ids.map(id=>["evidence",id,"3"]));
+ assert.equal(await rows.locator("bdi.ap-kind").count(),0);
+ const observed=[];
+ for(let i=0;i<ids.length;i++){
+  const strong=rows.nth(i).locator(".ap-copy strong");
+  const g=await strong.evaluate(async el=>{
+   const port=el.closest(".ap-scroll"),r=new Range(),last=el.lastChild;
+   r.setStart(last,last.length-1);r.setEnd(last,last.length);
+   const b=r.getBoundingClientRect(),pr=port.getBoundingClientRect();
+   port.scrollTop+=b.top+b.height/2-(pr.top+pr.bottom)/2;
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   const q=r.getBoundingClientRect(),s=el.getBoundingClientRect(),c=port.getBoundingClientRect(),hit=document.elementFromPoint(q.x+q.width/2,q.y+q.height/2);
+   return {title:el.textContent,tail:last.textContent.slice(-1),glyph:[q.x,q.y,q.width,q.height],clip:[s.left,s.top,s.right,s.bottom],
+    port:[c.left,c.top,c.right,c.bottom],clamp:getComputedStyle(el).webkitLineClamp,dir:getComputedStyle(el.closest("button")).direction,
+    positive:q.width>0&&q.height>0&&q.left>=Math.max(s.left,c.left)-1&&q.right<=Math.min(s.right,c.right)+1&&q.top+q.height/2>=Math.max(s.top,c.top)&&q.top+q.height/2<=Math.min(s.bottom,c.bottom),
+    hit:el.contains(hit),spill:Math.max(0,port.scrollWidth-port.clientWidth)};
+  });
+  observed.push({...g,ax:await rows.nth(i).ariaSnapshot()});
+ }
+ console.log("FIND_EVIDENCE_TAIL",JSON.stringify({width,scale,dir,observed}));
+ assert.deepEqual(observed.map(x=>x.title),titles);
+ assert.ok(observed.every((x,i)=>x.ax.includes(titles[i])&&x.dir===dir&&x.spill<=1));
+ assert.ok(observed[2].positive&&observed[2].hit,"short title readable");
+ assert.ok(observed.every(x=>x.positive&&x.hit),"every exact title tail is visible and hit-testable when scrolled into the reader");
+ assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)),"no evidence activation or write");
+});

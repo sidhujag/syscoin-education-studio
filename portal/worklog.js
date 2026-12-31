@@ -952,8 +952,12 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       const post=node("article","task-update");
       post.classList.toggle("task-target",item.id===m.id);
       post.append(node("strong","",item.member_id==="owner"?"You":display(data.names,item.member_id)),
-        node("small","",new Date(item.created_at*1000).toLocaleString()),
-        node("p","task-copy",item.held?"Message on hold":item.body));
+        node("small","",new Date(item.created_at*1000).toLocaleString()));
+      // The exact linked source may be a retained, amended statement.
+      // Keep its historical cue with the body even when the list is hidden.
+      if(item.id===m.id&&(source.superseded_by||source.superseded))
+        post.append(node("small","","Amended · historical discussion"));
+      post.append(node("p","task-copy",item.held?"Message on hold":item.body));
       if(team&&item.id===m.id)box.append(post);
       else log.append(post);
     }

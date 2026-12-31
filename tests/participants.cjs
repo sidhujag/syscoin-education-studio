@@ -8787,3 +8787,76 @@ test("Participant pending Retry native focus paint "+width+" "+forced,async t=>{
  assert.ok(pending.paint.qualifying>0&&pending.paint.maximum>=3,JSON.stringify(pending));
  assert.equal(pending.before.opacity,1);
 });
+
+for(const [width,height,scale,touch,dir] of [[320,240,3,true,"rtl"],[568,220,3,false,"ltr"],[1180,220,3,false,"rtl"],[1180,640,1,false,"ltr"]])
+test("Pass161 public directory passive Retry label and notice aperture "+[width,height,scale,touch,dir].join(" "),async t=>{
+ const p=await mount(t,width,"UTC",{height,passiveDirectory:true,touch});await menu(p,width);await p.emulateMedia({forcedColors:"active",colorScheme:"light"});
+ const search=p.getByRole("searchbox"),notice=p.locator("#participant-home > .ph-notice"),retry=button(notice,"Try again");
+ await search.focus();await p.evaluate(async()=>{fixture.calls.length=0;fixture.directoryError=503;await home.refresh();});await retry.waitFor();
+ await notice.evaluate((root,{scale,dir})=>{document.documentElement.dir=dir;const nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(e=>[e,parseFloat(getComputedStyle(e).fontSize)]);for(const [e,size] of sizes)e.style.setProperty("font-size",size*scale+"px","important");},{scale,dir});
+ for(let i=0;i<16&&!await retry.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
+ const sample=()=>retry.evaluate(async e=>{
+  const {rect:r,clip}= (await import("/ui.js")).elementPlacement(e),s=getComputedStyle(e),range=document.createRange();range.selectNodeContents(e);
+  const lines=[...range.getClientRects()].filter(q=>q.width&&q.height).map(q=>({rect:q.toJSON(),full:q.left>=clip.left-1&&q.right<=clip.right+1&&q.top>=clip.top-1&&q.bottom<=clip.bottom+1,hit:e.contains(document.elementFromPoint((q.left+q.right)/2,(q.top+q.bottom)/2))}));
+  return {focus:e===document.activeElement&&e.matches(":focus-visible"),disabled:e.getAttribute("aria-disabled"),full:r.left>=clip.left-1&&r.right<=clip.right+1&&r.top>=clip.top-1&&r.bottom<=clip.bottom+1,hit:e.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2)),lines,outline:[s.outlineStyle,s.outlineWidth,s.outlineOffset],rect:r.toJSON(),clip,notice:e.parentElement.getBoundingClientRect().toJSON(),scroll:e.parentElement.scrollTop,horizontal:document.documentElement.scrollWidth-innerWidth};
+ });
+ const failed=await sample();
+ await p.evaluate(()=>{fixture.holdDirectory=true;delete fixture.releaseDirectory;fixture.pending=home.refresh();});await p.waitForFunction(()=>typeof fixture.releaseDirectory==="function");
+ let pending;
+ try{pending=await sample();assert.match(await notice.innerText(),/Checking your workspace/);assert.equal(pending.disabled,"true");}
+ finally{await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pending;});}
+ console.log("PASS161_DIRECTORY_RETRY",JSON.stringify({width,height,scale,touch,dir,failed,pending}));
+ assert.ok([failed,pending].every(s=>s.focus&&s.full&&s.hit&&s.lines.length&&s.lines.every(q=>q.full&&q.hit)&&s.outline[0]==="solid"&&s.horizontal===0),JSON.stringify({failed,pending}));
+ assert.ok(await p.evaluate(()=>fixture.calls.length===2&&fixture.calls.every(c=>c.op==="channel-list"&&c.body==null)));
+});
+
+for(const width of [320,1280])test("Participant passive preview same-context source identity "+width,async t=>{
+ const p=await mount(t,width);
+ await p.evaluate(async()=>{
+   const f=fixture;
+   for(const [id,body,digit] of [[43,"Matching visual note","a"],[44,"Matching visual note","b"],[45,"Other visual note","c"]]){
+     f.add(1,id,"owner",body);const row=f.messages[1].at(-1);row.created_at=1800000043;
+     row.previews=[{slot:0,mime:"image/png",preview:digit.repeat(64)}];
+   }
+   f.info.channels[0].updated_at++;await home.refresh("chat");
+ });
+ const panel=p.locator(".ph-main"),buttons=panel.locator(".ph-preview");await buttons.nth(2).waitFor();
+ const observed=[];
+ for(const id of [43,44,45]){
+  const row=panel.locator('[data-message="'+id+'"]'),preview=row.locator(".ph-preview");await row.scrollIntoViewIfNeeded();
+  const context=await row.innerText(),caption=await preview.innerText(),ax=(await preview.ariaSnapshot()).split("\n")[0];
+  const marker=await row.evaluate(e=>{const m=e.querySelector(".ph-preview-source");if(!m)return null;const n=m.firstChild,r=document.createRange(),glyph=[];for(let i=0;i<n.length;i++){r.setStart(n,i);r.setEnd(n,i+1);for(const box of r.getClientRects())if(box.width&&box.height)glyph.push(e.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)));}return {text:m.textContent,count:glyph.length,all:glyph.every(Boolean)};});
+  observed.push({id,context,caption,ax,marker});
+ }
+ console.log("PARTICIPANT_PASSIVE_PREVIEW_IDENTITY",JSON.stringify({width,observed}));
+ const [a,b,c]=observed;
+ assert.equal(a.context.replace(/Message #43\n?/u,""),b.context.replace(/Message #44\n?/u,""));
+ assert.notEqual(a.context.replace(/Message #43\n?/u,""),c.context);
+ assert.deepEqual(observed.map(x=>x.caption),["Image preview","Image preview","Image preview"]);
+ assert.ok(observed.every(x=>x.ax.includes("Image preview · Message #"+x.id)));assert.deepEqual(await previewCalls(p),[]);
+ assert.equal(await panel.locator(".ph-frame img").count(),0);assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-list","channel-read"].includes(c.op))));
+ assert.ok([a,b].every(x=>x.marker?.text==="Message #"+x.id&&x.marker.count>=10&&x.marker.all),JSON.stringify(observed));
+ assert.equal(c.marker,null);
+});
+
+for(const width of [320,1280])test("Participant preview labels follow matching posts through a pending read and a new reply "+width,async t=>{
+ const p=await mount(t,width),panel=p.locator(".ph-main");
+ const add=id=>p.evaluate(async id=>{
+   const f=fixture;
+   f.add(1,id,"owner","Matching visual note");
+   const row=f.messages[1].at(-1);row.created_at=1800000043;
+   row.previews=[{slot:0,mime:"image/png",preview:(id===43?"a":"b").repeat(64)}];
+   f.info.channels[0].updated_at++;await home.refresh("chat");
+ },id);
+ const markers=()=>panel.locator(".ph-preview-source").allTextContents();
+ await add(43);await p.evaluate(()=>fixture.delayPreview=true);
+ const first=button(panel,"Image preview · Message #43");
+ await first.click();await p.waitForFunction(()=>!!fixture.finishPreview);
+ try{await add(44);await first.click();}
+ finally{await p.evaluate(()=>fixture.finishPreview());}
+ assert.deepEqual(await markers(),["Message #43","Message #44"]);
+ await p.evaluate(async()=>{fixture.add(1,45,"kai","Seen",43);await home.refresh("chat");});
+ await panel.locator('[data-message="43"] .ph-message>.ph-reply').waitFor();
+ assert.deepEqual(await markers(),[]);
+ assert.deepEqual((await previewCalls(p)).map(({event,slot})=>[event,slot]),[[43,0]]);
+});

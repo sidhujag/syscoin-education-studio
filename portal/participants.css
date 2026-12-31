@@ -273,6 +273,10 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   padding:9px 12px;margin:6px 0;background:#29372c;color:#f2dbb2;border-radius:10px;font-size:14px;
   overflow:auto;max-height:22dvh;
 }
+/* A short fine-pointer viewport still needs a whole enlarged Retry. */
+@media not (any-pointer:coarse){
+ #participant-home>.ph-notice:has(>button:focus-visible){max-height:max(22dvh,calc(1lh + 26px))}
+}
 /* A terminal workspace notice is the entire reading surface. Let the
    page expose its text instead of clipping it in an unfocusable scroller. */
 #participant-home>.ph-notice:not(:has(>button)){flex:none;max-height:none;overflow:visible}

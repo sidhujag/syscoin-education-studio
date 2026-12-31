@@ -59241,3 +59241,126 @@ test("Inbox blocked navigation · actual refusal feedback "+width+"x"+height,asy
  assert.equal(reads.filter(op=>["briefing","conversation","worklog"].includes(op)).length,n);
  assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["membership","day","post"])test("Chat passive metadata selection identity · "+mode+" at "+width,async t=>{
+ const {p,state,enter,posts}=await channelFixture(t,width);
+ state.group.changes=[{revision:2,after_event:4,created_at:now-40,actor:"eng",action:"added",members:["dev-1"]}];
+ await enter();
+ const target=p.locator(mode==="membership"?"#messages .membership":mode==="day"?"#messages .message-day":"#messages [data-message='4'] .bubble .answer").first();
+ await target.waitFor();await target.scrollIntoViewIfNeeded();
+ const points=await target.evaluate(el=>{
+   const text=el.firstChild,r=document.createRange(),n=text.data.length;
+   r.setStart(text,0);r.setEnd(text,1);const first=r.getBoundingClientRect();
+   r.setStart(text,n-1);r.setEnd(text,n);const last=r.getBoundingClientRect();
+   return {x1:first.left+.2,y1:first.y+first.height/2,x2:last.right-.2,y2:last.y+last.height/2};
+ });
+ await p.mouse.move(points.x1,points.y1);await p.mouse.down();await p.mouse.move(points.x2,points.y2,{steps:15});await p.mouse.up();
+ const before=await target.evaluate(el=>{
+   const s=getSelection();window.selectionMarker=el;window.selectionNode=s.anchorNode;
+   return {text:s.toString(),owned:el.contains(s.anchorNode)&&el.contains(s.focusNode)};
+ });
+ assert.ok(before.owned&&before.text.length>2,JSON.stringify(before));
+ state.roots.push({id:13,member_id:"dev-1",body:"Another unrelated update.",created_at:now});
+ await p.clock.fastForward(4100);
+ await p.waitForSelector("#messages [data-message='13']");
+ const after=await target.evaluate(el=>{const s=getSelection();return {text:s.toString(),same:selectionMarker===el&&selectionMarker.isConnected,owned:el.contains(s.anchorNode)&&el.contains(s.focusNode),sameNode:s.anchorNode===selectionNode};});
+ assert.ok(after.same&&after.owned&&after.sameNode,JSON.stringify({before,after}));
+ assert.equal(after.text,before.text);assert.deepEqual(posts,[]);
+});
+
+async function selectChatMetadata(p,target){
+ await target.waitFor();await target.scrollIntoViewIfNeeded();
+ const points=await target.evaluate(el=>{
+   const text=el.firstChild,r=document.createRange(),n=text.data.length;
+   r.setStart(text,0);r.setEnd(text,1);const first=r.getBoundingClientRect();
+   r.setStart(text,n-1);r.setEnd(text,n);const last=r.getBoundingClientRect();
+   return [first.left+.2,first.y+first.height/2,last.right-.2,last.y+last.height/2];
+ });
+ await p.mouse.move(points[0],points[1]);await p.mouse.down();await p.mouse.move(points[2],points[3],{steps:15});await p.mouse.up();
+ const before=await target.evaluate(el=>{const s=getSelection();window.selectedMetadata=el;window.selectedMetadataText=s.anchorNode;return {text:s.toString(),owned:el.contains(s.anchorNode)&&el.contains(s.focusNode)};});
+ assert.ok(before.owned&&before.text.length>2,JSON.stringify(before));return before.text;
+}
+async function chatMetadataSelection(target,text){
+ assert.ok(await target.evaluate((el,text)=>{const s=getSelection();return el===selectedMetadata&&el.isConnected&&selectedMetadataText===s.anchorNode&&el.contains(s.focusNode)&&s.toString()===text;},text));
+}
+for(const width of [320,1180])test("Chat passive metadata duplicate occurrences and newer reader at "+width,async t=>{
+ const {p,state,enter,posts}=await channelFixture(t,width);
+ const change={revision:2,after_event:4,created_at:now-40,actor:"eng",action:"added",members:["dev-1"]};
+ state.group.changes=[change,{...change}];await enter();
+ const markers=p.locator("#messages .membership");assert.equal(await markers.count(),2);
+ const picked=await selectChatMetadata(p,markers.nth(1));
+ await p.evaluate(()=>window.originalMarkers=[...document.querySelectorAll("#messages .membership")]);
+ state.group.changes.push({...change,revision:3,after_event:5});
+ state.roots.push({id:13,member_id:"dev-1",body:"Another unrelated update.",created_at:now});
+ await p.clock.fastForward(4100);await p.waitForSelector("#messages [data-message='13']");
+ assert.equal(await markers.count(),3);
+ assert.ok(await p.evaluate(()=>originalMarkers.every((el,i)=>el===document.querySelectorAll("#messages .membership")[i]&&el.isConnected)));
+ await chatMetadataSelection(markers.nth(1),picked);
+ const body=p.locator("#messages [data-message='4'] .bubble .answer"),newer=await selectChatMetadata(p,body);
+ state.group.changes=[];state.roots.push({id:14,member_id:"eng",body:"Another later update.",created_at:now+1});
+ await p.clock.fastForward(4100);await p.waitForSelector("#messages [data-message='14']");
+ assert.equal(await markers.count(),0);assert.ok(await p.evaluate(()=>originalMarkers.every(el=>!el.isConnected)));
+ await chatMetadataSelection(body,newer);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Chat passive metadata changed identity and current timezone at "+width,async t=>{
+ if(browser.browserType().name()!=="chromium"){t.skip("Changing the native time zone requires Chromium CDP");return;}
+ const {p,state,enter,posts,handlers}=await channelFixture(t,width);
+ const cdp=await p.context().newCDPSession(p);
+ const zone=async value=>{await cdp.send("Emulation.setTimezoneOverride",{timezoneId:""});await cdp.send("Emulation.setTimezoneOverride",{timezoneId:value});};
+ await zone("UTC");
+ state.group.changes=[{revision:2,after_event:4,created_at:now-40,actor:"eng",action:"added",members:["dev-1"]}];
+ await enter();
+ const marker=p.locator("#messages .membership"),day=p.locator("#messages .message-day").first();
+ const selected=await selectChatMetadata(p,marker),oldTitle=await marker.getAttribute("title"),oldDay=await day.innerText();
+ await zone("America/Los_Angeles");await p.clock.fastForward(4100);
+ await p.waitForFunction(old=>document.querySelector("#messages .membership").title!==old,oldTitle);
+ const expected=await p.evaluate(stamp=>new Date(stamp*1000).toLocaleString(),now-40);
+ assert.equal(await marker.getAttribute("title"),expected);assert.notEqual(await day.innerText(),oldDay);
+ await chatMetadataSelection(marker,selected);
+ // Chat and the authoritative roster read run in parallel. Wait for the
+ // successful snapshot to be adopted before testing the next transcript draw.
+ const synced=await p.textContent("#sync");
+ handlers.snapshot().members.find(m=>m.id==="eng").name="Samuel";
+ await p.clock.fastForward(5200);
+ await p.waitForFunction(before=>document.getElementById("sync").textContent!==before,synced);
+ state.roots.push({id:13,member_id:"dev-1",body:"Another unrelated update.",created_at:now});
+ await p.clock.fastForward(4100);await p.waitForSelector("#messages .membership:has-text('Samuel added Alex Reed')");
+ assert.ok(await p.evaluate(()=>!selectedMetadata.isConnected));assert.equal(await marker.innerText(),"Samuel added Alex Reed");
+ assert.equal(await marker.getAttribute("title"),expected);assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale] of [[320,340,2],[1180,340,2],[1180,240,3]])for(const mode of ["stationary","wheel","wheel return","wheel refocus","newer"])test("Learning timed observation reader expiry · "+mode+" at "+[width,height,scale].join(" "),async t=>{
+ const {p,inspect,posts,reads}=await learningPage(t,width,"activity",board=>{board.studies[0].end=now+45;},{wheel:mode.startsWith("wheel")});
+ await p.setViewportSize({width,height});await inspect("Faster first transfer");await inspect("Add observation");
+ const form=p.locator("#experiments form:has([name=numerator])"),report=form.locator("[name=source_ref]"),submit=form.getByRole("button",{name:"Record observation",exact:true});
+ await form.locator("[name=numerator]").fill("1");await form.locator("[name=denominator]").fill("4");await report.fill("study-A");
+ assert.ok(await submit.isEnabled());
+ await form.evaluate((e,scale)=>{const nodes=[e,...e.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ await report.focus();for(let i=0;i<12&&!await submit.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ assert.ok(await submit.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ await submit.evaluate(e=>e.scrollIntoView({block:"end",behavior:"instant"}));await p.clock.runFor(150);
+ const geometry=loc=>loc.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect();return {focus:e===document.activeElement,full:g?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY,top:r.top,bottom:r.bottom};});
+ const before=await geometry(submit);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ if(mode.startsWith("wheel")){
+   const delta=scale===3?4:12;
+   await p.evaluate(()=>{window.expiryWheel=[];window.expiryEnd=[];window.addEventListener("wheel",e=>expiryWheel.push([e.isTrusted,e.deltaY]),{capture:true,passive:true});document.addEventListener("scrollend",e=>expiryEnd.push([e.isTrusted,scrollY,expiryWheel.length]));});
+   const move=async(delta,index)=>{
+     const y=(await geometry(submit)).y+delta;
+     await p.mouse.move(5,Math.floor(height/2));await p.mouse.wheel(0,delta);
+     await p.waitForFunction(({y,index})=>scrollY===y&&expiryEnd.some(([trusted,at,seen])=>trusted&&at===y&&seen===index),{y,index});
+   };
+   await move(delta,1);
+   if(mode==="wheel return"){await move(-delta,2);assert.equal((await geometry(submit)).y,before.y);}
+   if(mode==="wheel refocus"){await report.focus();for(let i=0;i<12&&!await submit.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");await submit.evaluate(e=>e.scrollIntoView({block:"end",behavior:"instant"}));await p.clock.runFor(150);}
+   assert.deepEqual(await p.evaluate(()=>expiryWheel),mode==="wheel return"?[[true,delta],[true,-delta]]:[[true,delta]]);
+ }
+ const chosen=await geometry(submit);assert.ok(chosen.focus&&chosen.full&&chosen.hit,JSON.stringify(chosen));
+ if(mode==="newer"){await report.focus();assert.ok((await geometry(report)).focus);}
+ const count=reads.filter(x=>x==="learning").length;
+ await p.clock.fastForward(46000);
+ const status=form.getByText(/Outside the observation window/);assert.ok(await status.isVisible()&&await submit.isDisabled());
+ const after=await geometry(mode==="newer"?report:status);
+ console.log("OBS_EXPIRY_READER",JSON.stringify({width,height,scale,mode,before,chosen,after}));assert.ok(after.focus,JSON.stringify(after));
+ if(["wheel","wheel return"].includes(mode))assert.equal(after.y,chosen.y,JSON.stringify({chosen,after}));else if(mode!=="newer")assert.ok(after.full&&after.hit,JSON.stringify(after));
+ assert.equal(await report.inputValue(),"study-A");assert.equal(reads.filter(x=>x==="learning").length,count);assert.deepEqual(posts,[]);
+});

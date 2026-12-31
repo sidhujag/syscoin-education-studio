@@ -790,8 +790,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const tasks=q?(overview.tasks||[]).filter(t=>match(t.title,t.state,taskState(t.state))):[];
     // A filtered-out namesake can affect a visible label. Include names of
     // workers on matching tasks even when those members are themselves hidden.
+    // The rendered query state is only empty versus filtered; matching rows
+    // already encode any change in the actual query results.
     const current=JSON.stringify([overview.name,overview.portrait,channels.map(g=>[g.id,g.title,channelLabels.get(g.id)]),members.map(p=>[p,directoryNames.get(p.id)]),
-      q?tasks.map(taskRow):overview.tasks?.length,pages,overview.before,q,main.id,main.type]);
+      q?tasks.map(taskRow):overview.tasks?.length,pages,overview.before,Boolean(q),main.id,main.type]);
     if(current===directoryVersion)return;
     directoryVersion=current;
     myProfile();

@@ -57085,11 +57085,16 @@ test("Email suggestion · passive Dismiss focus "+mode+" at "+width,async t=>{
    const start=before,move=async delta=>{
      await p.evaluate(delta=>{window.dismissWheel=[];window.dismissScroll=[];
       window.addEventListener("wheel",e=>dismissWheel.push([e.isTrusted,e.deltaY]),{capture:true,once:true});
-      window.addEventListener("scrollend",e=>dismissScroll.push([e.isTrusted,scrollY]),{once:true});
+      window.dismissScrollWatch?.abort();window.dismissScrollWatch=new AbortController();
+      // Focus itself can emit a prior scrollend. Keep the actual matching
+      // wheel completion, not the first event left by the setup focus.
+      window.addEventListener("scrollend",e=>{if(dismissWheel.some(([trusted,dy])=>trusted&&dy===delta))dismissScroll.push([e.isTrusted,scrollY]);},{signal:dismissScrollWatch.signal});
      },delta);
      const y=(await measure()).y+delta;
      await p.mouse.move(5,160);await p.mouse.wheel(0,delta);
-     await p.waitForFunction(y=>Math.abs(scrollY-y)<=1&&dismissScroll.some(([trusted,at])=>trusted&&Math.abs(at-y)<=1),y);
+     try{await p.waitForFunction(y=>Math.abs(scrollY-y)<=1&&dismissScroll.some(([trusted,at])=>trusted&&Math.abs(at-y)<=1),y);}
+     catch(error){console.log("DISMISS_WHEEL_SETUP",JSON.stringify({width,mode,target:y,...await p.evaluate(()=>({actual:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,wheel:dismissWheel,ends:dismissScroll,hit:document.elementFromPoint(5,160)?.tagName}))}));throw error;}
+     finally{await p.evaluate(()=>dismissScrollWatch.abort());}
      assert.deepEqual(await p.evaluate(()=>dismissWheel),[[true,delta]]);
    };
    await move(20);

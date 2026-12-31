@@ -1,4 +1,5 @@
 """Shared request limits, response validation and provider errors."""
+from datetime import timezone
 from email.utils import parsedate_to_datetime
 import math
 import re
@@ -64,7 +65,11 @@ def retry_after(headers):
         seconds = float(str(text).strip())
     except (ValueError, TypeError):
         try:
-            return max(0.0, parsedate_to_datetime(str(text).strip()).timestamp() - time.time())
+            date = parsedate_to_datetime(str(text).strip())
+            # HTTP-date permits the obsolete asctime form, whose implicit zone is UTC.
+            if date.tzinfo is None:
+                date = date.replace(tzinfo=timezone.utc)
+            return max(0.0, date.timestamp() - time.time())
         except (ValueError, TypeError, OverflowError, AttributeError):
             return None
     return max(0.0, seconds) if math.isfinite(seconds) else None

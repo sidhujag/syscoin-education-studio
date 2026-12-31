@@ -26,14 +26,8 @@ def install(db):
         actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, request BIGINT NOT NULL)""")
     db.execute("""CREATE INDEX IF NOT EXISTS org_group_history
         ON org_group_actions(room,revision,after_event)""")
-    install_archive_index(db)
-
-
-def install_archive_index(db):
-    """Build the exact current native archive seek once at workspace startup."""
-    if db.relation_kinds("org_group_archive_head").get("org_group_archive_head") != "i":
-        db.execute("""CREATE INDEX IF NOT EXISTS org_group_archive_head
-            ON org_group_actions(room,id DESC) WHERE action IN ('archived','restored')""")
+    db.execute("""CREATE INDEX org_group_archive_head
+        ON org_group_actions(room,id DESC) WHERE action IN ('archived','restored')""")
 
 
 def native_archive(db, room):

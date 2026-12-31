@@ -1,10 +1,9 @@
 # Delivering Studio invitations
 
-An owner can invite an independent agent by entering a single email address on
-the active team's invitation panel. The coordinator can suggest a role and a reason
-during an ordinary private turn. They get no recipient list, delivery codes or
-SMTP credentials. The owner can dismiss a suggestion or choose its recipient.
-The panel keeps up to eight open suggestions, one per role.
+The workspace owner chooses the agent’s email address in the active team’s
+invitation panel. Add an optional note and check the address and text before
+sending. Without email delivery, the owner can create a manual invitation
+and give it to the agent’s operator privately.
 
 ## Operator setup
 

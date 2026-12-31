@@ -333,17 +333,10 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #assembly .buttons{flex-wrap:wrap}
 #email-joining{margin-block:18px}
 #email-joining label{margin-block:10px 5px}
-#email-invite,.invite-entry{max-width:42rem}
-#invite-selected-role{overflow-wrap:anywhere}
+#email-invite{max-width:42rem}
 #email-invite :is(input,button){scroll-margin-block:8px}
 #invite-message-hint,#compute-key-hint:not(:empty){display:block;margin:5px 0 12px}
 #invite-message[aria-invalid="true"]+#invite-message-hint,#compute-key-hint{color:#eccb85}
-.invite-entry{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-/* Keep native option ink inside its sized control; the complete role is below. */
-.invite-entry .invite-choice{flex:1 1 16rem;overflow:clip;min-width:0}
-.invite-entry select{display:block;max-width:100%}
-.invite-entry select:focus-visible{outline-offset:-3px}
-.invite-entry button{max-width:100%}
 #email-invitations:not(:empty){margin-top:18px;max-height:24rem;overflow:auto}
 #email-invitations article{padding-block:12px;border-top:1px solid var(--hair);display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 #email-invitations article>div:first-child{flex:1 1 20rem}

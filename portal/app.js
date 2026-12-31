@@ -1508,7 +1508,7 @@ function restoreDirectoryReading(target,reading){
   const marker=matches[0],ideal=scrollY+marker.getBoundingClientRect().top-reading.top;
   const max=document.scrollingElement.scrollHeight-innerHeight;
   if(ideal<0||ideal>max)return;
-  if(Math.abs(ideal-scrollY)>.5)scrollTo({top:ideal,behavior:"instant"});
+  if(Math.abs(ideal-scrollY)>.5)scrollTo({top:Math.round(ideal),behavior:"instant"});
   if(Math.abs(marker.getBoundingClientRect().top-reading.top)<=1)
     directoryReading.set(target,{...reading,scroll:scrollY});
 }
@@ -1640,8 +1640,8 @@ function restoreViewerSharedFocus(anchor){
     }
   }
 }
-function render(scrollFocus=null,updatedAt=""){
-  const directoryFocus=teamDirectoryFocus(),sharedFocus=viewerSharedFocus(scrollFocus),active=memberFocus();
+function render(scrollFocus=null,updatedAt="",directoryFocus=teamDirectoryFocus()){
+  const sharedFocus=viewerSharedFocus(scrollFocus),active=memberFocus();
   if(updatedAt)text("sync","Updated "+updatedAt);
   const onboarding=owner()&&state.founder_pending===true;
   if($("members").textContent!==String(roster.size))text("members",roster.size);
@@ -3987,12 +3987,15 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     showWorkspace(user);
     const retryFocus=takeWorkRetry();
     if($("alert").querySelector(".opening-workspace"))notice();
+    // The warning and the roster can both change height in one refresh.
+    // Keep one reading position across both layout changes.
+    const directoryFocus=teamDirectoryFocus();
     clearOfflineNotice();
     // Local redraws also expire stale activity; only a successful current
     // snapshot may advance the workspace freshness clock. Stamp within the
     // existing render capture order so recovery keeps the reader anchored.
     const updatedAt=new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"});
-    render(scrollFocus,updatedAt);
+    render(scrollFocus,updatedAt,directoryFocus);
     lastWorkspaceUpdate=updatedAt;
     board.refresh();
     if(!owner()||!session.voice||!roster.has(selected))voice.select(null);

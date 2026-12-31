@@ -11,11 +11,11 @@ import uuid
 from . import agent_synthesis, agent_wasm as wasm, client_expenses, text_rules
 
 
+# Private evaluator data. Never include in manifests, receipts, search,
+# inspection, personal exports or shared artifacts.
+_HOLDOUTS = """CREATE TABLE IF NOT EXISTS agent_tool_holdouts(
+    ref TEXT PRIMARY KEY, cases TEXT NOT NULL)"""
 _SCHEMA = (
-    """CREATE TABLE IF NOT EXISTS agent_tools(
-        id TEXT PRIMARY KEY, author TEXT NOT NULL, name TEXT NOT NULL,
-        personal INTEGER NOT NULL DEFAULT 0, shared INTEGER NOT NULL DEFAULT 0,
-        UNIQUE(author,name))""",
     """CREATE TABLE IF NOT EXISTS agent_tool_versions(
         tool TEXT NOT NULL, version INTEGER NOT NULL, parent INTEGER NOT NULL,
         manifest TEXT NOT NULL, digest TEXT NOT NULL, origin TEXT NOT NULL, created INTEGER NOT NULL,
@@ -27,15 +27,17 @@ _SCHEMA = (
         phase TEXT NOT NULL, signature TEXT NOT NULL, inputs TEXT NOT NULL, result TEXT NOT NULL,
         proof TEXT NOT NULL, created INTEGER NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS agent_tool_runs_by_tool ON agent_tool_runs(tool,version)",
-    # Private evaluator data. Never include in manifests, receipts, search,
-    # inspection, personal exports or shared artifacts.
-    """CREATE TABLE IF NOT EXISTS agent_tool_holdouts(
-        ref TEXT PRIMARY KEY, cases TEXT NOT NULL)""",
+    _HOLDOUTS,
     """CREATE TABLE IF NOT EXISTS agent_tool_decisions(
         id INTEGER PRIMARY KEY, tool TEXT NOT NULL, version INTEGER NOT NULL, actor TEXT NOT NULL,
         decision TEXT NOT NULL, reason TEXT NOT NULL, digest TEXT NOT NULL,
         evidence TEXT NOT NULL, fallback INTEGER NOT NULL, created INTEGER NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS agent_tool_audit ON agent_tool_decisions(tool,version)",
+    # Publish the registry last. A standalone first write can retry partial setup.
+    """CREATE TABLE IF NOT EXISTS agent_tools(
+        id TEXT PRIMARY KEY, author TEXT NOT NULL, name TEXT NOT NULL,
+        personal INTEGER NOT NULL DEFAULT 0, shared INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(author,name))""",
 )
 _JOIN = """SELECT t.*,v.* FROM agent_tools t JOIN agent_tool_versions v ON t.id=v.tool """
 _KEY = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,179}")
@@ -197,12 +199,20 @@ def _independent_trial(db, row):
     return trial
 
 
+def _has_holdouts(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_tool_holdouts'").fetchone()
+
+
+def _ensure_holdouts(db):
+    if not _has_holdouts(db):
+        db.execute(_HOLDOUTS)
+
+
 def _review_cases(db, row, manifest, cases=None):
     """Only the exact labelled holdout in the independent receipt may be replayed."""
     if cases is None:
-        available = db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_tool_holdouts'").fetchone()
-        saved = available and db.execute("SELECT cases FROM agent_tool_holdouts WHERE ref=?",
-                                         (row["evidence"],)).fetchone()
+        saved = _has_holdouts(db) and db.execute(
+            "SELECT cases FROM agent_tool_holdouts WHERE ref=?", (row["evidence"],)).fetchone()
         if not saved:
             raise ValueError("Restore the original review cases before replacing this release.")
         cases = json.loads(saved[0])
@@ -221,7 +231,7 @@ def restore_review_cases(db, actor, tool_id, version, cases, *, now):
     if actor == row["author"] or actor != row["reviewer"] or row["state"] not in ("checked", "approved"):
         raise ValueError("Choose a current review of your own.")
     _review_cases(db, row, manifest, cases)
-    install(db)
+    _ensure_holdouts(db)
     db.execute("""INSERT INTO agent_tool_holdouts VALUES(?,?)
                   ON CONFLICT(ref) DO UPDATE SET cases=excluded.cases""",
                (row["evidence"], wasm.canonical(cases)))
@@ -293,7 +303,8 @@ def _regress(db, actor, now, request, tool_id, version, manifest, prior, check, 
 def author_batches(db, actor, name, contract, now):
     """Batch bound and optional exact private suite for this writer only."""
     _actor(db, actor)
-    install(db)
+    if not installed(db):
+        return 1, None
     tool = db.execute("SELECT * FROM agent_tools WHERE author=? AND name=?", (actor, name)).fetchone()
     if not tool or tool["shared"] or not tool["personal"]:
         return 1, None
@@ -313,7 +324,8 @@ def _author(db, actor, proposal, origin, *, objective, request_id, now, retry_un
     digest = wasm.digest(manifest)
     name = manifest["name"]
     request = _request(actor, objective, request_id, "author", [origin, digest])
-    install(db)
+    if not installed(db):
+        install(db)
     interrupted = None
     while old := _cached(db, request):
         if unavailable or not retry_unavailable or old.get("error") != wasm.UNAVAILABLE:
@@ -481,7 +493,6 @@ def evaluate(db, actor, tool_id, version, cases, *, objective, request_id, now):
     _independent(db, row, actor, now)
     if row["state"] != "pending":
         raise ValueError("Choose a pending independent review.")
-    install(db)
     seen = {h for r in db.execute("SELECT inputs FROM agent_tool_runs WHERE tool=?", (tool_id,))
             for h in json.loads(r[0])}
     # A portable restore need not copy run or approval records.
@@ -507,6 +518,7 @@ def evaluate(db, actor, tool_id, version, cases, *, objective, request_id, now):
     ref = result["usage_ref"]
     state = "checked" if result["ok"] else "rejected"
     if result["ok"]:
+        _ensure_holdouts(db)
         db.execute("INSERT INTO agent_tool_holdouts VALUES(?,?)", (ref, wasm.canonical(cases)))
     db.execute("UPDATE agent_tool_versions SET state=?,evidence=? WHERE tool=? AND version=?",
                (state, ref, tool_id, version))
@@ -552,7 +564,6 @@ def approve(db, actor, tool_id, version, *, now, reason):
     proof, _ = _independent(db, row, actor, now)
     if row["state"] != "checked" or not proof:
         raise ValueError("A passing independent evaluation is required.")
-    install(db)
     _review_cases(db, row, manifest)
     if row["fallback"]:
         cases = _history(db, tool_id, row["fallback"], manifest["contract"], now)
@@ -908,7 +919,8 @@ def restore_state(db, actor, data):
     if (type(data) is not dict or set(data) != {"format", "author", "versions", "receipts"}
             or type(data["receipts"]) is not list or data["format"] != 1 or data["author"] != actor or type(data["versions"]) is not list):
         raise ValueError("Choose the agent's own private tool archive.")
-    install(db)
+    if not installed(db):
+        install(db)
     if db.execute("SELECT 1 FROM agent_tools WHERE author=?", (actor,)).fetchone():
         raise ValueError("Restore into an empty inventory.")
     for item in data["versions"]:

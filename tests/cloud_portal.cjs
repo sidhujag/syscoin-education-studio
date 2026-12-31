@@ -60563,3 +60563,59 @@ for(const [width,scale,dir] of [[320,2,"ltr"],[320,2,"rtl"],[1180,1,"ltr"],[1180
  }
  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 });
+
+for(const width of [320,1180])for(const mode of ["viewer profile","owner profile","owner task","changed task"])
+test("Team People · exact held control across a roster change · "+width+" "+mode,async t=>{
+ const viewer=mode==="viewer profile",profile=mode.endsWith("profile"),changed=mode==="changed task";
+ const {p,open,user,handlers,reads,posts}=viewer?await portal(t,{role:"viewer",width}):await chatDesk(t,width);
+ if(!viewer)user.team_board=true;
+ const members=handlers.snapshot().members,other={id:"fictional-helper",sector:"engineering",manager_id:"eng",name:"Fictional reader",role:"Guide reviewer"};
+ members.push(other);
+ const lead=members.find(m=>m.id==="eng"),requests=[],original=handlers.worklog;
+ if(!viewer)handlers.worklog=(...args)=>{
+  const result=original(...args),key=args[3].get("item");
+  if(key){requests.push(key);return {...result,card:{...result.card,key}};}
+  return result;
+ };
+ await open();await p.locator("#team-people").press("Enter");
+ const person=p.locator('#people [data-member="eng"]'),target=profile?person:person.locator("xpath=following-sibling::button[@data-task-key][1]");
+ await target.waitFor();
+ // Do not scroll a naturally visible target. A held physical press is
+ // qualified only if its exact coordinates still hit the current control.
+ await target.evaluate(e=>{const r=e.getBoundingClientRect();if(r.top<0||r.bottom>innerHeight)e.scrollIntoView({block:"nearest",behavior:"instant"});});
+ await p.clock.runFor(160);
+ const originalTarget=await target.elementHandle(),priorOther=await p.locator('#people [data-member="fictional-helper"]').elementHandle();
+ const point=await target.evaluate(e=>{const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+  return {x,y,scroll:scrollY,full:r.top>=0&&r.bottom<=innerHeight,hit:e.contains(document.elementFromPoint(x,y))};});
+ assert.ok(point.full&&point.hit,JSON.stringify(point));
+ const before=reads.filter(op=>op==="messages"||op==="worklog").length;
+ await p.mouse.move(point.x,point.y);
+ assert.ok(await originalTarget.evaluate((e,point)=>e.contains(document.elementFromPoint(point.x,point.y)),point));
+ await originalTarget.evaluate(e=>{window.peoplePress=null;document.addEventListener("pointerdown",event=>{
+  peoplePress={trusted:event.isTrusted,exact:e.contains(event.target)};
+ },{capture:true,once:true});});
+ await p.mouse.down();assert.deepEqual(await p.evaluate(()=>peoplePress),{trusted:true,exact:true});
+ if(changed)lead.assignment={...lead.assignment,key:"peer:32"};
+ other.role="Index reviewer";
+ await p.clock.fastForward(5200);
+ await p.locator('#people [data-member="fictional-helper"] .copy small').filter({hasText:"Index reviewer"}).waitFor();
+ const observation=await originalTarget.evaluate((e,point)=>({scroll:scrollY,connected:e.isConnected,same:e===document.elementFromPoint(point.x,point.y)?.closest("button"),
+  hit:!!document.elementFromPoint(point.x,point.y)?.closest("#people button"),current:document.elementFromPoint(point.x,point.y)?.closest("button")?.dataset.taskKey}),point);
+ assert.ok(!await priorOther.evaluate(e=>e.isConnected),"The unrelated changed row must render the fresh data");
+ await p.mouse.up();await p.clock.runFor(300);
+ if(changed){
+  assert.ok(!observation.connected&&observation.hit&&observation.current==="peer:32",JSON.stringify(observation));
+  assert.equal(observation.scroll,point.scroll);
+  assert.ok(await p.isHidden("#team-task"));assert.deepEqual(requests,[]);
+  await target.click();await p.waitForSelector("#team-task[open] .task-title");assert.deepEqual(requests,["peer:32"]);
+ }else{
+  const opened=profile?await p.isVisible("#detail[open]"):await p.isVisible("#team-task[open]");
+  const received=reads.filter(op=>op==="messages"||op==="worklog").length-before;
+  console.log("PEOPLE_EXACT_HELD",JSON.stringify({width,mode,point,observation,opened,requests,received}));
+  assert.ok(observation.connected&&observation.same&&observation.hit&&opened,JSON.stringify({observation,opened,requests,received}));
+  assert.equal(observation.scroll,point.scroll);
+  if(profile)assert.equal(await p.textContent("#person"),"Sam");
+  else {await p.waitForSelector("#team-task .task-title");assert.deepEqual(requests,[lead.assignment.key]);}
+ }
+ assert.deepEqual(posts,[]);
+});

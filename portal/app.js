@@ -1248,8 +1248,15 @@ function directory(){
   const visibleMark=filtered&&!owner()&&!hasRail()?JSON.stringify([people.map(cardState),empty]):null;
   if(visibleMark!==null&&visibleMark===directoryRendered&&$("people").childElementCount)return;
   directoryRendered=null;
-  $("people").replaceChildren(...people.map(p=>personCard(p)));
-  if(!people.length)$("people").append(node("p","",empty));
+  const list=$("people"),rows=people.length?people.map(p=>personCard(p)):[node("p","",empty)];
+  // Each card action captures only the exact member and (when shown) task
+  // key in its DOM. Leave equal rows attached during unrelated updates.
+  for(const [i,row] of rows.entries()){
+    const prior=list.children[i];
+    if(!prior)list.append(row);
+    else if(!prior.isEqualNode(row))prior.replaceWith(row);
+  }
+  while(list.children.length>rows.length)list.lastElementChild.remove();
   directoryRendered=visibleMark;
 }
 const narrowRoster=matchMedia("(max-width:959px)");

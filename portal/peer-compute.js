@@ -296,6 +296,11 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
       text(key+":usage","p",[server?.label||"Previous host",g.used+" of "+g.limit+" accepted",
         ...states.filter(k=>g[k]).map(k=>g[k]+" "+k),"Expiry "+stamp(g.expires)].join(" · "));
       if(g.state==="revoked"&&g.reason)text(key+":reason","small",g.reason);
+      // The server projects sustained pressure for this exact grant, not
+      // every grant on the same host. Display the observation as checked,
+      // never as a current job result or an instruction to revoke.
+      if(current(g)&&g.alert?.issue&&Number.isFinite(g.alert.since)&&Number.isFinite(g.alert.checked))
+        text(key+":pressure","p","CPU pressure · "+g.alert.issue+" · Observed since "+stamp(g.alert.since)+" · Checked "+stamp(g.alert.checked));
       if(current(g)&&capacity(server))text(key+":capacity","small",capacity(server));
     }
     if(data.jobs.length)text("jobs","h3","Recent CPU jobs");

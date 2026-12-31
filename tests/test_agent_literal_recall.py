@@ -58,6 +58,22 @@ class LiteralRecall(TestCase):
                 self.assertEqual(page["items"][0]["text"],short)
                 self.assertEqual(agent_recall.restore_page(db,a,selector,pin),page)
 
+    def test_long_excerpt_uses_the_first_whole_match_across_accent_spellings(self):
+        a=self.agent
+        query=dict(query="décision forecast",cursor="",open=[])
+        for spelling in ("décision","de\u0301cision"):
+            body=spelling+" approved in April "+("background detail "*90)+"forecast for May"
+            key=a.remember(body)
+            with self.subTest(spelling=spelling),a.store() as db:
+                page,pin=agent_recall.capture_page(db,a,query)
+                row=next(item for item in page["items"] if item["id"]==key)
+                self.assertTrue(row["excerpt"])
+                self.assertTrue(row["text"].startswith(spelling+" approved in April"))
+                self.assertIn(row["text"],body)
+                self.assertLessEqual(len(row["text"].encode()),agent_recall._FIELD)
+                self.assertEqual(agent_recall.restore_page(db,a,query,pin),page)
+        self.assertFalse(a.history("cision")["personal"]["items"])
+
     def test_pagination_and_exact_current_source_receipts(self):
         a=self.agent
         key=a.remember("IT budget line. "+"Neutral background sentence. "*70+"Budget later line.")

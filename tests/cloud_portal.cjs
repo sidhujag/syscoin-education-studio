@@ -61546,3 +61546,70 @@ for(const width of [320,1180])for(const kind of ["audio","video"])test("Owner re
  for(let i=0;i<3;i++)if(players[i].native)assert.deepEqual(players[i].native,{role:video?"Video":"Audio",name:expectedPlayers[i],ignored:false});
 });
 
+
+// A direct current permission summary owns its reader visit while the
+// already requested Access refresh waits. No permission change is invoked.
+for(const width of [320,1180])for(const mode of ["same","sibling","changed","removed","ambiguous","newer","failure","wheel","wheel return"])
+test("Learning direct permission reader during refresh · "+mode+" at "+width,async t=>{
+ const {p,data,handlers,posts,reads}=await learningPage(t,width,"settings",board=>{
+   board.grants=Array.from({length:6},(_,i)=>{
+     const id=16-i,target="fictional-"+id+":service_read:"+(id.toString(16).padStart(2,"0")).repeat(32);
+     board.targets.push({target,action:"service_read",label:"Fictional read service "+id,minimum_micros:0});
+     return grantReceipt({operation:"service_read",actor:"eng",team:false,target,evidence:"Fictional read scope "+id,remedy:"Review recorded report",
+       day_limit:2,expires_at:now+3600,limit_micros:120000,max_micros:20000},["eng"],{id});
+   });
+ },{wheel:mode.startsWith("wheel")});
+ await p.setViewportSize({width,height:340});
+ const panel=p.locator("#permissions"),outer=panel.locator(":scope > summary"),refresh=panel.getByRole("button",{name:"Refresh",exact:true});
+ const card=id=>panel.locator("summary").filter({hasText:"#"+id+" ·"}).first();
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve(data));
+ handlers.learning=()=>{started.resolve();return held.promise;};
+ const count=reads.filter(x=>x==="learning").length;
+ await refresh.focus();await p.keyboard.press("Enter");await started.promise;
+ const original=await card(13).elementHandle();
+ await card(13).focus();await p.keyboard.press("Enter");
+ assert.ok(await card(13).locator("..").evaluate(e=>e.open));
+ if(mode==="newer")await outer.focus();
+ const target=mode==="newer"?outer:card(13);
+ await target.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ const sample=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {tag:a.tagName,label:a.tagName==="BODY"?"":a.textContent,
+   hit:r.width>0&&r.height>0&&a.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),full:r.top>=0&&r.bottom<=innerHeight,y:scrollY};});
+ const before=await sample();assert.ok(await target.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible"))&&before.tag==="SUMMARY"&&before.full&&before.hit,JSON.stringify(before));
+ if(mode.startsWith("wheel")){
+   await p.evaluate(()=>{window.directGrantWheel=[];window.directGrantScrollEnd=[];
+     window.addEventListener("wheel",e=>directGrantWheel.push([e.isTrusted,e.deltaY]),{capture:true,passive:true});
+     document.addEventListener("scrollend",e=>directGrantScrollEnd.push([e.isTrusted,scrollY,directGrantWheel.length]));});
+   const move=async(delta,index)=>{const y=(await sample()).y+delta;await p.mouse.move(5,170);await p.mouse.wheel(0,delta);
+     await p.waitForFunction(({y,index})=>scrollY===y&&directGrantScrollEnd.some(([trusted,at,seen])=>trusted&&at===y&&seen===index),{y,index});};
+   await move(12,1);if(mode==="wheel return"){await move(-12,2);assert.equal((await sample()).y,before.y);}
+   assert.deepEqual(await p.evaluate(()=>directGrantWheel),mode==="wheel return"?[[true,12],[true,-12]]:[[true,12]]);
+ }
+ const chosen=await sample();assert.ok(chosen.full&&chosen.hit&&await target.evaluate(e=>e===document.activeElement),JSON.stringify(chosen));
+ const row=data.grants.find(g=>g.id===13),others=data.grants.filter(g=>g.id!==13);
+ const extra={...data.grants[0],id:17,target:"fictional-17:service_read:"+"11".repeat(32),evidence:"Fictional new read scope"};
+ const offered={target:extra.target,action:extra.action,label:"Fictional read service 17",minimum_micros:0};
+ let grants=data.grants;
+ if(mode==="changed")grants=grants.map(g=>g.id===13?{...g,revision:2,status:"revoked"}:g);
+ // A removed or malformed duplicate projection cannot establish exact reader
+ // identity. The current backend normally lists unique IDs, including revoked.
+ else if(mode==="removed")grants=others;
+ else if(mode==="ambiguous")grants=[...others,row,{...row,evidence:"Fictional conflicting receipt"}];
+ else if(mode==="sibling"||mode.startsWith("wheel"))grants=[extra,...grants];
+ if(mode==="failure")held.resolve({status:503,error:"Fictional unavailable"});
+ else held.resolve({...data,grants,targets:mode==="sibling"||mode.startsWith("wheel")?[...data.targets,offered]:data.targets});
+ await p.waitForFunction(()=>!document.querySelector("#permissions .buttons button").disabled);
+ const after=await sample();
+ console.log("DIRECT_PERMISSION_READER",JSON.stringify({width,mode,before,chosen,after,connected:await original.evaluate(e=>e.isConnected)}));
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(x=>x==="learning").length,count+1);
+ const expected=["newer","removed","ambiguous"].includes(mode)?outer:card(13);
+ assert.ok(await expected.evaluate(e=>e===document.activeElement),JSON.stringify(after));
+ if(mode.startsWith("wheel"))assert.equal(after.y,chosen.y,JSON.stringify({chosen,after}));
+ else assert.ok(after.full&&after.hit,JSON.stringify(after));
+ if(["same","sibling","changed","failure","wheel","wheel return"].includes(mode))
+   assert.ok(await card(13).locator("..").evaluate(e=>e.open));
+ if(mode==="changed"){
+   assert.match(await card(13).innerText(),/revoked/);
+   assert.equal(await card(13).locator("..").locator("button").count(),0);
+ }
+ if(mode==="removed")assert.equal(await card(13).count(),0);
+});

@@ -171,7 +171,7 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False, c
     if threads:
         # Seek only these rooms by ID, still requiring the exact canonical
         # thread label. A closed or unrelated room never enters the page.
-        guard = org_chat_cleanup.exclude_closed(db,"g.id")
+        guard = org_chat_cleanup.exclude_closed("g.id")
         rooms = {r["id"]:dict(r) for r in db.execute(f"""SELECT g.id,g.title,g.title original,g.created_at,c.joined_after
             FROM org_chat_groups g
             LEFT JOIN org_chat_members c ON c.group_id=g.id AND c.member_id=%s

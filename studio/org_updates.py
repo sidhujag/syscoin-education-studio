@@ -208,7 +208,7 @@ def _group_state(db, now, rooms, placed):
     from . import org_chat_cleanup, org_coord_events
     actors = [r[0] for r in db.execute("""SELECT DISTINCT c.member_id FROM org_chat_members c
         WHERE c.group_id=ANY(%s)""" +
-        org_chat_cleanup.exclude_closed(db,"c.group_id"), (sorted(rooms),)) if r[0] in placed]
+        org_chat_cleanup.exclude_closed("c.group_id"), (sorted(rooms),)) if r[0] in placed]
     if actors:
         scope = org_peer_access.Scope(db,now,None,owner=True)
         for actor,row in org_coord_events.placements(db,actors,scope,capture=True).items():

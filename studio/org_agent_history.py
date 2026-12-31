@@ -48,7 +48,7 @@ def _room(db, actor, group, *, wire=False):
         args = (actor,) if room_id is None else (actor,room_id)
         rooms = {row["id"]: dict(row) for row in db.execute("""SELECT g.id,g.title FROM org_chat_groups g
             JOIN org_chat_members c ON c.group_id=g.id WHERE c.member_id=%s"""+
-            org_chat_cleanup.exclude_closed(db,"g.id")+scope, args)}
+            org_chat_cleanup.exclude_closed("g.id")+scope, args)}
         # Explicit participant history uses the current communication text
         # boundary, just as unfiltered wire replay does. The exact per-event
         # authoring, placement and branch checks still run in _items; scoped

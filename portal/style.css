@@ -349,9 +349,9 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #resources .buttons{flex-wrap:wrap;margin-top:15px}
 #resource-body>div>label{display:block;margin:19px 0 6px}
 #resource-status{color:var(--mint)}
-/* Return a little inline padding at unusually enlarged phone sizes
-   so the read-only retry can keep its word on one line. */
-#resource-refresh{padding-inline:clamp(4px,calc((100% - 3.7em)/2),15px)}
+/* Keep a comfortable target at ordinary text sizes. When space runs
+   out, let the padding give way before breaking the label. */
+#resource-refresh{min-inline-size:min(6em,100%);padding-inline:4px}
 #resource-body #resource-status:not(:empty){display:block;margin-top:12px;overflow-wrap:anywhere}
 #rent{margin-top:24px;border-top:1px solid var(--hair);padding-top:18px}
 #rent-enable label{margin-top:14px}

@@ -1056,6 +1056,37 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(timer)load();
     return read;
   },"strong");
+  // An oversized result can receive native focus at its summary rather
+  // than its title. Use the existing result reveal only for the exact
+  // fresh Tab landing; a later reader gesture or focus takes precedence.
+  let resultTitleVisit;
+  function cancelResultTitleVisit(){resultTitleVisit?.abort();resultTitleVisit=null;}
+  document.addEventListener("keydown",event=>{
+    cancelResultTitleVisit();
+    if(!valid()||!event.isTrusted||event.key!=="Tab"||event.altKey||event.ctrlKey||event.metaKey)return;
+    const from=event.target,visit=resultTitleVisit=new AbortController(),options={capture:true,passive:true,signal:visit.signal};
+    let entered;
+    for(const type of ["wheel","touchstart","pointerdown"])
+      document.addEventListener(type,e=>{if(e.isTrusted)cancelResultTitleVisit();},options);
+    window.addEventListener("blur",cancelResultTitleVisit,{signal:visit.signal});
+    document.addEventListener("focusin",e=>{
+      if(entered&&entered!==e.target||!box.contains(e.target))cancelResultTitleVisit();
+      else if(e.target!==from)entered=e.target;
+    },options);
+    document.addEventListener("focusout",e=>{if(e.target===entered)cancelResultTitleVisit();},options);
+    document.addEventListener("keyup",release=>{
+      if(release.key!=="Tab")return;
+      const target=document.activeElement;cancelResultTitleVisit();
+      if(!release.isTrusted||event.defaultPrevented||target!==entered||target===from||!valid()||
+         target!==release.target||!list.contains(target)||!target.matches(".kb-card:focus-visible"))return;
+      const title=target.querySelector("strong"),place=elementPlacement(target);
+      if(!title||!place||place.rect.height<=place.clip.bottom-place.clip.top)return;
+      const range=new Range();range.selectNodeContents(title);
+      const first=[...range.getClientRects()].find(r=>r.width>0&&r.height>0);
+      if(first&&(first.top<place.clip.top-.5||first.bottom>place.clip.bottom+.5))
+        resultFocus.focus(target);
+    },options);
+  },true);
   // A fresh native Tab into the short scrolling header may leave the
   // input's last line clipped. Do not follow a programmed, parked reader.
   let searchTab,searchReveal;

@@ -12,6 +12,7 @@ from studio import (agent_authoring, agent_decisions, agent_inference, agent_mod
 from studio.agent import Agent
 from tests.test_agent_authoring import LOCAL
 from tests.test_agent_tools import NOW, copy_tool
+from tests.native_work_fixture import llama_reply
 from tests.provider_fixtures import reply
 
 
@@ -45,7 +46,7 @@ class PeerRevisions(TestCase):
     def decide(self, cases, source=ECHO, *, action="revise:1"):
         message = dict(action=action, text=program(cases, source), next="keep")
         self.http.getresponse.side_effect = lambda: reply(dict(model=LOCAL.split(":")[1],
-            choices=[dict(finish_reason="stop", message=dict(role="assistant", content=json.dumps(message)))],
+            choices=[llama_reply(self.http, message)],
             usage=dict(prompt_tokens=164, completion_tokens=90)))
         person = Agent(self.path)
         goal = person.goal(GOAL, tool="auto", args="Zulu", exact=True)

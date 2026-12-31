@@ -128,9 +128,9 @@ def annotate(db, now, thread, items):
 
 def headlines(db, now):
     """Most recent accepted task per member, with a preference for outstanding commitments."""
-    if not access.installed(db) or not access.active(db):
-        return {}
     view = View(db,now,"owner")
+    if not view._scope:
+        return {}
     # Task receipts have no goal column. Consecutive entry IDs share
     # id - row_number(), so the task index can skip intervening goals.
     # Without that index use one range and scan the log once. In either

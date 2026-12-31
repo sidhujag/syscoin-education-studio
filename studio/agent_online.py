@@ -22,8 +22,8 @@ def _members(fleet, args, slots, host):
             team._parent(parent, host)
             with parent.store() as db:
                 terms = None
-                for row in team._slots(db):
-                    if row["state"] != "placed" or row["slot"] in slots:
+                for row in team._slots(db,placed_only=True):
+                    if row["slot"] in slots:
                         continue
                     recorded = row["terms"]
                     if terms is None:

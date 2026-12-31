@@ -2,7 +2,7 @@
 from unittest import TestCase, skipUnless
 import os
 
-from studio import org_chat as chat, org_groups, org_knowledge
+from studio import org_chat as chat, org_groups, org_chat_sources
 from studio import org_replies as replies, org_store as store
 from tests.native_pg_fixture import native_workspace, reopen_workspace
 from tests.native_signed_checks import measured, relations, schema, stored_text
@@ -39,19 +39,17 @@ def seed(db):
         return event
 
     check = returned(dict(event=origin))
-    note = org_knowledge.remember(db, sector="marketing", member_id="marketing", kind="note",
-                                 title="Historical voice request", body="Check the build.",
-                                 source="Historical call", now=NOW)
-    voice = returned(dict(note=note))
+    question = store.event(db, NOW, "protocol", "handoff", "Check", "Check the build.", peer="marketing")
+    peer = returned(dict(event=question))
     reported = returned(dict(event=origin))
     db.execute("UPDATE org_chat_routes SET report=answer WHERE event=%s", (reported,))
-    return room, opening, origin, foreign, check, voice, note
+    return room, opening, origin, foreign, check, peer, question
 
 
 def history(db, room, count=12000):
     start = db.execute("SELECT max(id) FROM org_events").fetchone()[0]
     # Materialize the same ordinary settled state produced by acknowledge().
-    # Answer is the original event; no private question, voice, or report.
+    # Answer is the original event; no private question or report.
     db.executemany("""INSERT INTO org_events(member_id,kind,title,body,created_at)
         VALUES('owner','group','','Previously acknowledged',%s)""", ((NOW,) for _ in range(count)))
     db.execute("""INSERT INTO org_chat_log(event_id,thread)
@@ -81,12 +79,12 @@ class ReplyQueueScale(TestCase):
         with store.database(self.path, write=True) as db:
             self.assertIn(OPEN_ROUTES, indexes(db))
             self.assertEqual(db.execute("SELECT count(*) FROM org_chat_routes").fetchone()[0],0)
-            room, opening, origin, foreign, check, voice, note = seed(db)
+            room, opening, origin, foreign, check, peer, question = seed(db)
             small, work = steps(db, room)
             self.assertEqual([[r["event"] for r in rows] for rows in small], [
-                [opening, origin, foreign, check, voice],
+                [opening, origin, foreign, check, peer],
                 [opening, origin, foreign, check],
-                [origin, check, voice],
+                [origin, check, peer],
                 [opening, foreign],
                 [opening, origin, check],
             ])
@@ -113,7 +111,8 @@ class ReplyQueueScale(TestCase):
         with store.database(self.path, write=True) as db:
             replies.acknowledge(db, opening, "engineering")
             db.execute("UPDATE org_chat_routes SET report=answer WHERE event=%s", (check,))
-            db.execute("UPDATE org_notes SET withdrawn_at=%s WHERE id=%s", (NOW+1, note))
+            corrected = store.event(db, NOW+1, "protocol", "handoff", "Update", "Disregard that build.", peer="marketing")
+            org_chat_sources.add(db, NOW+1, "protocol", corrected, question)
             self.assertEqual([r["event"] for r in replies.pending(db, NOW+1)], [origin, foreign])
             self.assertEqual(db.execute("SELECT count(*) FROM org_chat_routes").fetchone()[0], 12007)
 

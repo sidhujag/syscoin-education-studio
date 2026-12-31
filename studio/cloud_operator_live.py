@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 from . import agent_arrival as wire, cloud_ssh, org_arrivals, org_peer_access, org_store, org_voice_access
 from .agent_store import digest
-from .client_live import (BACKGROUND, BACKGROUND_CHECKS, DISPATCH, LABEL, MAX_FRAME, RECALL,
+from .client_live import (BACKGROUND, BACKGROUND_CHECKS, DISPATCH, LABEL, MAX_FRAME,
                           _UNAVAILABLE, _decode, _encode)
 
 COMMAND = "studio-live"
@@ -161,31 +161,8 @@ def source_receipt(db,service,applicant,now,data):
                 if result["state"]=="open" and result["authorized"] else empty)
 
 
-def _witness(db, now, actor, ids):
-    """Attest only to current, exact owner sources for the member on this call."""
-    from . import agent_history, org_agent_history, org_spoken
-    if (not isinstance(ids, list) or len(ids) >= agent_history.MAX_REFERENCES
-            or db.execute("""SELECT 1 FROM org_turns WHERE member_id=%s AND deadline>%s
-               AND status IN ('preparing','working')""", (actor,now)).fetchone()):
-        raise ValueError(_UNAVAILABLE)
-    page = org_agent_history.page(db,now,actor,"",direct_only=True,direction="received",limit=1)
-    latest, = page["items"]
-    event = latest["id"]
-    # A quoted owner reply has a rendered prefix in Live. Rebuild it from
-    # the same DM and require it to still be the latest typed owner line.
-    originals = []
-    org_spoken.history(db,actor,now,origins=originals)
-    typed = [(msg["id"],body) for msg,body in originals if msg["member_id"]=="owner"]
-    if not typed or typed[-1][0] != event:
-        raise ValueError(_UNAVAILABLE)
-    items = org_agent_history.sources(db,now,actor,event,ids)
-    checks = {str(item["id"]):agent_history.stamp(item) for item in items
-              if item["thread"]=="dm:"+actor and item["sender"]=="owner"}
-    return dict(ids=ids,topic=digest(typed[-1][1]),events=checks)
-
-
-def _signed(identity, nonce, packet, *, challenge=None, recall=None, approved=None):
-    """Recheck this exact opening for preparation, provider dispatch and recall."""
+def _signed(identity, nonce, packet, *, challenge=None):
+    """Recheck this exact opening for preparation, dispatch and private context."""
     from . import cloud_voice, cloud_calendar, org_attendance
     service = identity.service
     revision = service.vault.metadata()["revision"]
@@ -211,15 +188,7 @@ def _signed(identity, nonce, packet, *, challenge=None, recall=None, approved=No
                 raise ValueError(_UNAVAILABLE)
             purpose = DISPATCH if challenge["type"]=="dispatch" else BACKGROUND
             fields = dict(binding=digest(record),nonce=challenge["nonce"])
-            if approved and purpose == BACKGROUND:
-                from . import org_voice_followup
-                fields["events"] = org_voice_followup.current_sources(db,call,now,approved)
             return wire._signed(signer, purpose, fields)
-        if recall is not None:
-            if org_voice_access.private_transcript(db,call) or identity.channel!="Studio call" or set(recall)!={"type","ids"} or recall["type"]!="recall":
-                raise ValueError(_UNAVAILABLE)
-            check = _witness(db,now,identity.actor,recall["ids"])
-            return wire._signed(signer, RECALL, dict(binding=digest(record),**check))
         return wire._signed(signer, LABEL,record)
 
 
@@ -270,16 +239,15 @@ class _Stream:
         self.authorize = authorize
         self.started = False
 
-    async def confirm(self,data,challenge,approved=None):
+    async def confirm(self,data,challenge):
         try:
             if self.authorize:
                 await asyncio.to_thread(self.authorize)
             proof = await asyncio.to_thread(_signed,self.identity,self.nonce,data,
-                                            challenge=challenge,approved=approved)
+                                            challenge=challenge)
         except Exception:
             proof = None
         await self.write(dict(type=challenge["type"],authorization=proof))
-        return (proof or {}).get("events",{})
 
     async def send(self,data):
         if not self.started:
@@ -350,44 +318,23 @@ async def _private(identity,profile,sdp,*,channel,worker_turn=None):
                     packet["turn"]=worker_turn
                 await stream.send(packet)
                 result = await stream.read()
-                owner_sources = None
-                # A recall or background request already proves creation.
-                # Only a refusal before either can clear a pending expense.
+                # Only an explicit refusal before creation can release a pending expense.
                 if result == {"type":"error","status":"refused"}:
                     raise Refused(_UNAVAILABLE)
-                approved = {}
-                if result.get("type")=="recall":
-                    # One optional exchange on this same pinned channel, after
-                    # creation. Unavailable evidence must not interrupt audio.
-                    try:
-                        async with asyncio.timeout(.6):
-                            check = await asyncio.to_thread(_signed,identity,stream.nonce,packet,recall=result)
-                    except Exception:
-                        check = None
-                    # The worker may confirm fewer sources than requested,
-                    # but it cannot add to Studio's attestation for this call.
-                    approved = check["events"].copy() if check else {}
-                    await stream.send(dict(type="recall",authorization=check))
-                    result = await stream.read()
-                # Recheck before attaching, before each private fragment and
-                # after the final acknowledgement. A retired source stays out.
+                # The worker supplies its own context. Studio only confirms
+                # this opening is still authorized at each transfer.
                 for _ in range(BACKGROUND_CHECKS):
                     if result.get("type")!="background":
                         break
-                    approved = await stream.confirm(packet,result,approved)
+                    await stream.confirm(packet,result)
                     result = await stream.read()
-                if approved:
-                    sources = result.get("sources")
-                    if (isinstance(sources,list) and 0 < len(sources) <= len(approved)
-                            and all(type(k) is int and str(k) in approved for k in sources)
-                            and len(set(sources)) == len(sources)):
-                        owner_sources = {str(k):approved[str(k)] for k in sources}
-                if (result.get("type") != "private" or result.get("voice_transport")!="worker_relay" or not isinstance(result.get("id"),str)
+                if (set(result)!={"type","voice_transport","id","sdp"} or result["type"]!="private"
+                        or result["voice_transport"]!="worker_relay" or not isinstance(result["id"],str)
                         or not result["id"].strip() or not isinstance(result.get("sdp"),str)
                         or not result["sdp"].startswith("v=0")):
                     raise RuntimeError(_UNAVAILABLE)
                 answer = SimpleNamespace(transport=SimpleNamespace(type="webrtc",sdp=result["sdp"]),
-                                         session=SimpleNamespace(id=result["id"]),owner_sources=owner_sources)
+                                         session=SimpleNamespace(id=result["id"]))
                 return answer
     except Refused:
         raise

@@ -203,8 +203,6 @@ def _current(db, now, event, *related):
     if org_chat_sources.replaced(db, direction):
         return False
     ids = direction | {i for i in related if i}
-    if org_chat._held(db, now, ids):
-        return False
     for key, sender, recipient in db.execute("""SELECT e.id,e.member_id,e.peer_id FROM org_events e
             WHERE e.id=ANY(%s::bigint[])""", (sorted(ids),)):
         if sender.startswith("human-"):
@@ -223,11 +221,6 @@ def _current_direct(db, now, rows):
     amended=org_chat_sources.replaced(db,{i for ids in directions.values() for i in ids})
     valid={r["id"]:directions[r["id"]]|({r["reply_to"]} if r["reply_to"] else set())
            for r in rows if not directions[r["id"]]&amended}
-    ids={i for sources in valid.values() for i in sources}
-    if not ids:
-        return set()
-    held=org_chat._held(db,now,ids)
-    valid={event:sources for event,sources in valid.items() if not sources&held}
     ids={i for sources in valid.values() for i in sources}
     if not ids:
         return set()
@@ -728,7 +721,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
                 item["quote"] = quoted
         # This is the seat's public identity, never a private appointment brief.
         item["as_member"] = {k: who[k] for k in ("name", "role")}
-        if route["question"] is None and route["voice"] is None:
+        if route["question"] is None:
             item["can_acknowledge"] = True
         if participants and db.execute("SELECT 1 FROM org_people_channels WHERE group_id=%s LIMIT 1",
                                        (group["id"],)).fetchone():

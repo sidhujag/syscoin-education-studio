@@ -388,7 +388,7 @@ def _work_response(db,current,work,row,value,usage,memo=None,*,_receipt_links=Fa
         (current.actor,agent_local.decision_key(current.identity,goal,step),goal,
          "iteration" if phase=="iterate" else "decision")).fetchone()
     if (not run or run["state"]!="completed" or run["kind"]!="ordinary" or run["scope"]!="private"
-            or run["delegate"] or run["check_id"] or run["plan_digest"]
+            or (run["delegate"] and phase!="decision") or run["check_id"] or run["plan_digest"]
             or run["objective"]!=client_expenses.objective_id(work["objective"])
             or any(usage.get(k)!=run[k] for k in ("route","effort","usage_ref"))):
         return
@@ -475,20 +475,22 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
         # Keep its original observation as the current work source instead.
         terminal=("NOT EXISTS (SELECT 1 FROM agent_iteration_context x WHERE x.goal=g.id AND x.step=g.step-1 AND x.retired=0)"
                   if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone() else "1")
-        where.extend([f"(g.state!='completed' OR (c.phase='tool' AND {terminal}) OR (c.phase='iterate_tool' AND c.step=g.step-1 AND {terminal}) OR (c.phase IN ('iterate','decision') AND CASE WHEN json_valid(c.value) THEN (json_type(c.value,'$.assistant_text')='text' OR json_type(c.value,'$.task_update')='object') ELSE 0 END))",
+        where.extend([f"(g.state!='completed' OR c.phase='failed' OR (c.phase='tool' AND {terminal}) OR (c.phase='iterate_tool' AND c.step=g.step-1 AND {terminal}) OR (c.phase IN ('iterate','decision') AND CASE WHEN json_valid(c.value) THEN (json_type(c.value,'$.assistant_text')='text' OR json_type(c.value,'$.task_update')='object') ELSE 0 END))",
                       "c.rowid IN (SELECT rowid FROM checkpoints ORDER BY recorded DESC,rowid DESC LIMIT ?)"])
         args.append(recent)
     extra=" AND "+" AND ".join(where) if where else ""
     goals={}
     for row in db.execute(f"""SELECT c.goal,c.step,c.phase,c.value,c.recorded,c.rowid,p.value AS choice
         FROM {source} JOIN goals g ON g.id=c.goal
-        LEFT JOIN checkpoints p ON c.phase IN ('iterate_tool','tool') AND p.goal=c.goal AND p.step=c.step-1 AND p.phase IN ('iterate','plan','decision')
-        WHERE c.step<g.step AND typeof(c.recorded)='integer' AND (
+        LEFT JOIN checkpoints p ON c.phase IN ('iterate_tool','tool','failed') AND p.goal=c.goal AND p.step=c.step-1 AND p.phase IN ('iterate','plan','decision')
+        WHERE (c.step<g.step OR (c.phase='failed' AND c.step=g.step AND g.phase='tool')) AND typeof(c.recorded)='integer' AND (
             c.phase IN ('iterate_tool','tool')
+            OR (c.phase='failed' AND p.phase IN ('plan','decision') AND CASE WHEN json_valid(p.value)
+                THEN json_type(p.value,'$.tool')='object' ELSE 0 END)
             OR (c.phase IN ('iterate','decision') AND CASE WHEN json_valid(c.value) THEN
                 (json_extract(c.value,'$.action') IN ({actions}) OR (json_type(c.value,'$.assistant_text')='text' OR (c.phase='iterate' AND json_type(c.value,'$.task_update')='object'))) ELSE 0 END)){extra}""",args):
         goal,step=row["goal"],row["step"]
-        ordinary=row["phase"] in ("decision","tool")
+        ordinary=row["phase"] in ("decision","tool","failed")
         if not _work_observation_key(work_observation_id(goal,step)):
             continue
         cache=(goal,ordinary)
@@ -525,10 +527,18 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
             # Ordinary history does not read the model/tool receipt columns.
             # Seek the receipt only after the exact typed candidate and its
             # private scope are established; the same validation follows.
+            failed=row["phase"]=="failed"
+            request=agent_store.digest([current.identity,goal,step]) if failed else None
+            if failed and not db.execute("""SELECT 1 FROM agent_model_steps
+                WHERE actor=? AND usage_ref=? AND goal=? AND task='tool'""",
+                (current.actor,"wasm:"+agent_tools.wasm.digest([current.actor,request]),goal)).fetchone():
+                continue
             receipt=db.execute("SELECT receipt FROM checkpoints WHERE goal=? AND step=?",(goal,step)).fetchone()
             value,usage=json.loads(row["value"]),json.loads(receipt[0])
             key=work_observation_id(goal,step)
-            if row["phase"] not in ("iterate_tool","tool"):
+            if failed:
+                usage=usage["tool_receipt"]
+            if row["phase"] not in ("iterate_tool","tool","failed"):
                 if (response:=_work_response(db,current,work,row,value,usage,memo,
                                              _receipt_links=_receipt_links is not None)) and _safe(key,work["objective"],response[1]):
                     kind,result,links,status,private=response
@@ -571,7 +581,7 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
             if attention_work:
                 continue
             pin=usage["tool"]
-            request=agent_store.digest([current.identity,goal,step])
+            request=request or agent_store.digest([current.identity,goal,step])
             planned=choice["tool"] if ordinary else choice["tool_plan"]["tool"]
             if (not ordinary and set(usage)!={"tool","usage_ref"} or planned!=pin
                     or usage["usage_ref"]!="wasm:"+agent_tools.wasm.digest([current.actor,request])):
@@ -581,8 +591,9 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
                 continue
             expected=dict(ok=True,value=receipt["value"]) if receipt["ok"] else dict(ok=False,error=receipt["error"])
             if ordinary:
-                if not receipt["ok"] or value!=receipt["value"] or any(
-                        usage.get(k)!=receipt.get(k) for k in ("fuel","elapsed_ns","module_sha256")):
+                if (receipt["ok"] is not (not failed)
+                        or value!=receipt["error" if failed else "value"] or any(
+                        usage.get(k)!=receipt.get(k) for k in ("fuel","elapsed_ns","module_sha256"))):
                     continue
             elif value!=expected:
                 continue

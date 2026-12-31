@@ -4,11 +4,12 @@ const {test}=require("node:test"),portal=path.resolve(__dirname,"../portal"),rea
 const ui=import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
 const rows=Array.from({length:1000},(_,i)=>({id:"fictional:"+i,
   name:["École d’Art","E\u0301cole d'Art","ميرا","漢字","🧪 Sample","Reader"][i%6]+ " "+i,role:i%3?"Reviewer":"Engineer",sector:i%2?"studio":"Research"}));
+const trimmed=s=>s.replace(/^\p{White_Space}+|\p{White_Space}+$/gu,"");
 const reference=({memberSearchText,departmentName})=>(p,term)=>{
-  const query=term.trim();
+  const query=trimmed(term);
   if(query===p.id||typeof term==="string"&&query==="")return true;
   const searchable=memberSearchText([p.name,p.role,departmentName(p.sector)].join(" "));
-  return memberSearchText(term).trim().split(/\s+/u).every(word=>searchable.includes(word));
+  return trimmed(memberSearchText(term)).split(/\p{White_Space}+/u).every(word=>searchable.includes(word));
 };
 test("Prepared queries preserve exact order, object identity, blank/ID priority and multilingual results",async()=>{
   const helpers=await ui,{memberMatcher,matchesMember}=helpers,original=reference(helpers);
@@ -28,13 +29,13 @@ test("Prepared queries preserve exact order, object identity, blank/ID priority 
   assert.throws(()=>matchesMember(null,""),TypeError);
 });
 test("One lazy term normalization per traversal; exact ID and empty term never read display fields",async()=>{
-  const {memberSearchText,departmentName}=await ui;
+  const {memberSearchText,departmentName,trimUnicodeWhitespace}=await ui;
   const start=source.indexOf("// Prepare one query per list traversal"),end=source.indexOf("// Keep the first eight display matches");
   const definition=(start>=0?source.slice(start,end):source.match(/export function matchesMember\(p,term\)\{[\s\S]*?\n\}/)[0]).replaceAll("export function","function");
   const term="École d’Art Reviewer",logs=[];
-  const prepare=Function("memberSearchText","departmentName",definition+
+  const prepare=Function("memberSearchText","departmentName","trimUnicodeWhitespace",definition+
     ";return typeof memberMatcher==='function'?memberMatcher:(query=>p=>matchesMember(p,query));")(
-      value=>{logs.push(value===term?"term":"display");return memberSearchText(value);},departmentName);
+      value=>{logs.push(value===term?"term":"display");return memberSearchText(value);},departmentName,trimUnicodeWhitespace);
   const exact={id:term,get name(){throw Error("Unexpected display read")}},blank={id:"blank",get name(){throw Error("Unexpected display read")}};
   const match=prepare(term);assert.equal(match(exact),true);assert.equal(prepare("  ")(blank),true);assert.deepEqual(logs,[]);
   const first={get id(){logs.push("id");return "one";},get name(){logs.push("name");return "École d'Art";},
@@ -52,18 +53,19 @@ test("Prepared terms are independent and direct call order remains exact",async(
   assert.equal(a(person),true);assert.equal(b(person),false);person.name="Beta";
   assert.equal(a(person),false);assert.equal(b(person),true);
   for(const exact of [false,true])for(const matcher of [original,matchesMember]){
-    const log=[],term={trim(){log.push("trim");return exact?"one":"other";},normalize(form){log.push("normalize:"+form);return "Beta";}};
+    const log=[],term=new String(exact?" one ":"Beta");
+    term.normalize=form=>{log.push("normalize:"+form);return String(term).normalize(form);};
     const p={get id(){log.push("id");return "one";},get name(){log.push("name");return "Beta";},
       get role(){log.push("role");return "";},get sector(){log.push("sector");return "";}};
     assert.equal(matcher(p,term),true);
-    assert.deepEqual(log,exact?["trim","id"]:["trim","id","name","role","sector","normalize:NFKD"]);
+    assert.deepEqual(log,exact?["id"]:["id","name","role","sector","normalize:NFKD"]);
   }
 });
 test("Actual high-volume list callbacks prepare once per current term",()=>{
   assert.match(read("app.js"),/const matches=memberMatcher\(term\),people=team.filter\(p=>\(.*?\)&&matches\(p\)\);/);
   assert.match(read("groups.js"),/\.filter\(memberMatcher\(term\)\)/);
-  assert.match(read("chat-nav.js"),/const term=searchText\(\),problem=searchProblem\(term\),matches=memberMatcher\(term,\{unicodeWhitespace:true\}\);/);
-  assert.match(read("participants.js"),/members=overview.members.filter\(memberMatcher\(term,\{unicodeWhitespace:true\}\)\)/);
+  assert.match(read("chat-nav.js"),/const term=searchText\(\),problem=searchProblem\(term\),matches=memberMatcher\(term\);/);
+  assert.match(read("participants.js"),/members=overview.members.filter\(memberMatcher\(term\)\)/);
   assert.match(source,/\(match\?\?=memberMatcher\(term\)\)\(person\)/);
 });
 
@@ -84,19 +86,18 @@ test("Discovery matches Unicode casefold aliases without changing raw name or ti
 });
 
 
-test("Chats Unicode whitespace matching preserves significant markers without changing other callers",async()=>{
+test("All member discovery uses Unicode whitespace and preserves significant markers",async()=>{
   const {memberMatcher}=await ui,marker="\ufeff",nel="\u0085",people=[
     {id:"alex",name:"Alex Reed",role:"Reader",sector:"studio"},
     {id:"marked",name:marker+"Marked reader",role:"Reader",sector:"studio"}
   ];
-  const matched=(term,options)=>people.filter(memberMatcher(term,options)).map(p=>p.id);
-  const chats={unicodeWhitespace:true};
-  assert.deepEqual(matched(marker,chats),["marked"]);
-  assert.deepEqual(matched(marker+"Marked",chats),["marked"]);
-  assert.deepEqual(matched("Alex"+nel+"Reed",chats),["alex"]);
-  assert.deepEqual(matched(nel,chats),["alex","marked"]);
-  assert.deepEqual(matched(nel+"alex"+nel,chats),["alex"]);
-  assert.deepEqual(matched(marker),["alex","marked"]);
-  assert.deepEqual(matched("Alex"+nel+"Reed"),[]);
-  assert.deepEqual(matched(nel),[]);
+  const matched=term=>people.filter(memberMatcher(term)).map(p=>p.id);
+  assert.deepEqual(matched(marker),["marked"]);
+  assert.deepEqual(matched(marker+"Marked"),["marked"]);
+  assert.deepEqual(matched("Alex"+nel+"Reed"),["alex"]);
+  assert.deepEqual(matched(nel),["alex","marked"]);
+  assert.deepEqual(matched(nel+"alex"+nel),["alex"]);
+  assert.deepEqual(matched(marker+"alex"),[]);
+  assert.deepEqual(matched("Alex"+marker+"Reed"),[]);
+  assert.deepEqual(matched(nel+"alex"+marker),[]);
 });

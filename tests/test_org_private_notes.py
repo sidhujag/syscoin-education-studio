@@ -3,7 +3,7 @@ from contextlib import ExitStack
 from unittest import TestCase
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from studio import org_personal, org_private_records as records, org_spoken, org_store as store
+from studio import org_personal, org_private_records as records, org_store as store
 from tests import seeded_roster
 from tests.native_pg_fixture import reopen_workspace
 from tests.native_signed_checks import stored_text
@@ -66,23 +66,11 @@ class PrivateNotes(TestCase):
         self.db.execute("UPDATE org_events SET unread=0")
         self.assertFalse(org_personal.worker_private(self.db,self.who,self.context,NOW))
 
-    def call(self,channel="Studio call",room=""):
-        org_spoken.install(self.db)
-        return self.db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,
-            revision,deployment,room) VALUES(%s,%s,%s,%s,%s,%s,'live',1,'synthetic',%s) RETURNING *""",
-            ("offline-"+channel,A,channel,self.who["sector"],NOW,NOW+30,room)).fetchone()
 
-    def test_pending_private_voice_work_expires_at_acknowledgement(self):
-        call=self.call()
-        request="Save my weekend plan privately."
-        from tests.historical_workspace_fixture import voice_note
-        note=voice_note(self.db,call,self.who,NOW,"work",request,work=True)
-        voice=dict(note=note,source="Studio call",request=request)
-        ctx=dict(you=dict(id=A),messages=[],voice_request=voice)
-        self.assertTrue(org_personal.worker_private(self.db,self.who,ctx,NOW))
-        for altered in (dict(voice,source="Meet"),dict(voice,note=0),dict(voice,request="Other")):
-            self.assertFalse(org_personal.worker_private(self.db,self.who,dict(ctx,voice_request=altered),NOW))
-        turn=self.db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-            VALUES(%s,1,%s,%s,'fixture','completed') RETURNING id""",(A,NOW,NOW+60)).fetchone()[0]
-        self.db.execute("UPDATE org_voice_tools SET seen_turn=%s",(turn,))
-        self.assertFalse(org_personal.worker_private(self.db,self.who,ctx,NOW))
+    def test_a_call_is_not_an_outstanding_typed_request(self):
+        for channel in ("Studio call","Meet"):
+            voice=dict(source=channel,request="Save my weekend plan privately.")
+            for context in (dict(you=dict(id=A),messages=[]),self.context):
+                self.assertFalse(org_personal.worker_private(
+                    self.db,self.who,dict(context,voice_request=voice),NOW))
+        self.assertTrue(org_personal.worker_private(self.db,self.who,self.context,NOW))

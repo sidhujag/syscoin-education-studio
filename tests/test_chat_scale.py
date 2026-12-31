@@ -107,27 +107,29 @@ class ChatScale(TestCase):
         current,_=attention()
         self.assertEqual(current[0]["unread"],2)
 
-    def test_independent_cursors_held_sources_and_legacy_rows(self):
+    def test_independent_cursors_and_inferred_rows(self):
         with store.database(self.path, write=True) as db:
             self.assertFalse(chat.index(db, self.now)["items"])
             self.assertFalse(chat.inbox(db, self.now)["latest"])
             self.assertEqual(chat.unseen(db), 0)
             old = store.event(db, self.now, "engineering", "owner", "", "Read")
             first = store.event(db, self.now, "marketing", "owner", "", "Private")
-            latest = store.event(db, self.now, "engineering", "owner", "", "Held")
+            latest = store.event(db, self.now, "engineering", "owner", "", "Current reply")
             chat.seen(db, dict(thread="dm:engineering", through=old))
             inferred = store.event(db, self.now, "marketing", "progress", "", "Earlier work")
             db.execute("INSERT INTO org_chat_log VALUES(%s, 'dm:marketing', 1)", (inferred,))
             pair = store.event(db, self.now, "marketing", "handoff", "", "Plan", peer="engineering")
-            with mock.patch.object(chat, "_held", side_effect=lambda db, now, ids: {latest}.intersection(ids)):
-                self.assertEqual(chat.unseen(db), 3)
-                inbox = chat.inbox(db, self.now)
-                self.assertEqual([r["id"] for r in inbox["latest"]], [first])
-                items = chat.index(db, self.now)["items"]
-                self.assertEqual([(r["last"], r["unread"]) for r in items],
-                                 [(pair, 1), (inferred, 2), (latest, 0)])
-                self.assertEqual(items[-1]["preview"], "Source on hold")
+            self.assertEqual(chat.unseen(db),3)
             self.assertEqual([r["id"] for r in chat.inbox(db, self.now)["latest"]], [latest, first])
+            items=chat.index(db,self.now)["items"]
+            self.assertEqual([(r["last"], r["unread"]) for r in items],
+                             [(pair,1),(inferred,2),(latest,1)])
+            self.assertEqual(items[-1]["preview"],"Current reply")
+            chat.seen(db,dict(thread="dm:engineering",through=latest))
+            items=chat.index(db,self.now)["items"]
+            self.assertEqual([(r["last"], r["unread"]) for r in items],
+                             [(pair,1),(inferred,2),(latest,0)])
+            self.assertEqual([r["id"] for r in chat.inbox(db,self.now)["latest"]],[first])
 
     def test_archived_mentions_replies_and_trash(self):
         with store.database(self.path, write=True) as db:

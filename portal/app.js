@@ -1,4 +1,4 @@
-import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, departmentKeyMark, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, restoreRetiredLauncher, ownedReader, recipientList, recipientLines, line } from "./ui.js";
+import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, departmentKeyMark, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, trimUnicodeWhitespace, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, restoreRetiredLauncher, ownedReader, recipientList, recipientLines, line } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { communityPanel } from "./community.js";
 import { chatPanel, roleGuidance, messageSize, checkChannelButton, draftReader } from "./chat.js";
@@ -78,6 +78,8 @@ const nativeChannels=new Map();
 let stalePreview=null;
 let returnMember=null,returnChannel=null;
 let memberDetails=null;
+let calendarTime,calendarTimer;
+const calendarNow=()=>calendarTime?calendarTime.now+(performance.now()-calendarTime.at)/1000:state?.now;
 const owner=()=>session?.role==="owner";
 const sharedPaused=()=>owner()&&state?.shared_work?.enabled===false;
 const sharedWarning="Shared work is paused. Agents can still exchange messages.";
@@ -822,7 +824,7 @@ function portalStream(){
 }
 const stream=portalStream();
 function clean(){
-  clearSharing();clearTimeout(meetTimer);
+  clearSharing();clearTimeout(meetTimer);clearTimeout(calendarTimer);calendarTime=null;
   edits.reset();
   channelChanges.clear();
   nativeChannels.clear();
@@ -1122,7 +1124,7 @@ function reportBranch(person,ancestors=new Set(),lead=false){
   const tree=node("details","report-tree"),summary=node("summary","report-summary",
     children.length+" direct report"+(children.length===1?"":"s"));
   summary.dataset.reportBranch=person.id;
-  summary.setAttribute("aria-label",(operatingRoster()?rosterContact(person):person.name)+" · "+summary.textContent);
+  summary.setAttribute("aria-label",(operatingRoster()?rosterContact(person):memberDisplayName(rosterContact(person)))+" · "+summary.textContent);
   const list=node("div","report-list");
   tree.append(summary,list);branch.append(tree);
   const show=()=>{
@@ -1282,7 +1284,7 @@ function directory(passive=false){
     return;
   }
   board.cancel();
-  const term=$("find").value.trim();
+  const term=trimUnicodeWhitespace($("find").value);
   const team=filter?state.members.filter(p=>p.sector===filter):state.members;
   const purpose=plannedDepartments().find(d=>d.name===filter)?.purpose;
   $("department-purpose").hidden=!purpose;
@@ -1717,8 +1719,8 @@ function sharedViewerMarker(section,exclude){
     if(sharedViewerMatches(key).length===1)return {...key,top:r.top};
   }
 }
-function viewerSharedControl(){
-  if(owner()||view!=="activity"||$("detail").open||$("shared-activity").hidden)return null;
+function sharedReaderControl(){
+  if(view!=="activity"||$("detail").open||$("shared-activity").hidden)return null;
   const focused=document.activeElement;
   return focused.closest("#timeline,#jobs")&&focused.matches("button[data-shared-row][data-member]")?focused:null;
 }
@@ -1734,17 +1736,20 @@ function sharingLauncher(){
 function watchSharedScroll(){
   const owned=owner();
   if(owned?view!=="team"&&view!=="activity":view!=="activity"||$("shared-activity").hidden)return;
-  return watchReaderScroll({events:document,scrollEvents:window,focused:owned?sharingLauncher:viewerSharedControl,
+  return watchReaderScroll({events:document,scrollEvents:window,focused:owned?()=>sharingLauncher()||sharedReaderControl():sharedReaderControl,
     position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
 }
-function viewerSharedFocus(scrollFocus){
-  const focused=viewerSharedControl();if(!focused)return;
+function sharedReaderFocus(scrollFocus){
+  const focused=sharedReaderControl();if(!focused)return;
   const section=focused.closest("#timeline,#jobs"),scrolled=focused===scrollFocus;
   const reveal=sharedViewerVisible(focused)&&!scrolled;
+  // Keep the owner’s existing stationary visible-row anchor. A parked
+  // owner reader needs the same independent visible marker as a viewer.
+  if(owner()&&reveal)return null;
   return {...sharedViewerIdentity(section,focused),focused,reveal,marker:!reveal?sharedViewerMarker(section,scrolled?focused:null):null};
 }
-function restoreViewerSharedFocus(anchor){
-  if(owner()||view!=="activity"||$("detail").open||$("shared-activity").hidden)return;
+function restoreSharedReaderFocus(anchor){
+  if(view!=="activity"||$("detail").open||$("shared-activity").hidden)return;
   if(document.activeElement!==document.body&&document.activeElement!==anchor.focused)return;
   const rows=sharedViewerMatches(anchor),current=rows.length===1&&rows[0].matches("button")?rows[0]:null;
   const target=current||anchor.section.parentElement.querySelector("h2");
@@ -1778,7 +1783,7 @@ function renderWorkingCount(){
   return {activeMembers,reported};
 }
 function render(scrollFocus=null,updatedAt="",directoryFocus=teamDirectoryFocus()){
-  const sharedFocus=viewerSharedFocus(scrollFocus),active=memberFocus();
+  const sharedFocus=sharedReaderFocus(scrollFocus),active=memberFocus();
   if(updatedAt)text("sync","Updated "+updatedAt);
   const onboarding=owner()&&state.founder_pending===true;
   if($("members").textContent!==String(roster.size))text("members",roster.size);
@@ -1864,7 +1869,7 @@ function render(scrollFocus=null,updatedAt="",directoryFocus=teamDirectoryFocus(
       // Detailed owners already see their projects in the briefing.
       $("jobs").replaceChildren();sharedRowsRendered.delete("jobs");
     }
-    if(sharedFocus&&(timeline||jobsChanged))restoreViewerSharedFocus(sharedFocus);
+    if(sharedFocus&&(timeline||jobsChanged))restoreSharedReaderFocus(sharedFocus);
     else if(!sharedFocus&&active?.row&&active.section.id==="timeline"&&timeline)restoreMemberFocus(active);
   }
   if(teamChanged){
@@ -2792,6 +2797,8 @@ $("activity").addEventListener("toggle",event=>{
   }else box.removeAttribute("aria-busy");
 },true);
 function adoptRoster(next,readAt){
+  // A delayed or rounded snapshot cannot turn a known occurrence back in time.
+  calendarTime={now:Math.max(next.now,calendarNow()??next.now),at:performance.now()};
   // A reserved seat in an older snapshot is not a person the owner can contact.
   state=next.founder_pending?{...next,members:[]}:next;
   recordReportDeadlines(readAt);
@@ -2941,6 +2948,39 @@ function openHistory(key=null){
   focusHistory=typeof key==="string"?key:null;
   version++;refresh(undefined,false,undefined,true);
 }
+// A reverse native Tab can center an oversized saved preview, hiding its
+// actual conversation title. Follow only the new keyboard landing, not
+// a subsequent pointer, wheel, selection of another control or closed view.
+let historyTitleVisit;
+function cancelHistoryTitleVisit(){historyTitleVisit?.abort();historyTitleVisit=null;}
+$("chat-history").addEventListener("keydown",event=>{
+  cancelHistoryTitleVisit();
+  if(!event.isTrusted||event.key!=="Tab"||event.altKey||event.ctrlKey||event.metaKey)return;
+  const dialog=$("chat-history"),from=event.target,visit=historyTitleVisit=new AbortController();
+  const options={capture:true,passive:true,signal:visit.signal};
+  for(const type of ["wheel","touchstart","pointerdown","close"])dialog.addEventListener(type,cancelHistoryTitleVisit,options);
+  window.addEventListener("blur",cancelHistoryTitleVisit,{signal:visit.signal});
+  let entered;
+  dialog.addEventListener("focusin",e=>{
+    if(entered&&entered!==e.target)cancelHistoryTitleVisit();
+    else if(e.target!==from)entered=e.target;
+  },options);
+  dialog.addEventListener("focusout",e=>{if(e.target===entered)cancelHistoryTitleVisit();},options);
+  document.addEventListener("keyup",release=>{
+    if(release.key!=="Tab")return;
+    const target=document.activeElement;
+    cancelHistoryTitleVisit();
+    if(!release.isTrusted||event.defaultPrevented||target!==entered||target===from||!dialog.open||
+       target!==release.target||!target.matches("#conversations > .lineitem:focus-visible"))return;
+    const title=target.querySelector(":scope > .copy > strong"),place=elementPlacement(target);
+    if(!title||!place||place.rect.height<=place.clip.bottom-place.clip.top)return;
+    const range=new Range();range.selectNodeContents(title);
+    const first=[...range.getClientRects()].find(box=>box.width>0&&box.height>0);
+    if(!first||first.top>=place.clip.top&&first.bottom<=place.clip.bottom)return;
+    title.scrollIntoView({block:title.getBoundingClientRect().height<=place.clip.bottom-place.clip.top?"center":"start",
+      inline:"nearest",behavior:"instant"});
+  },options);
+});
 // An intervening focus move releases this return, even if the reader
 // moves back to Close before the authorized history read completes.
 $("chat-history").addEventListener("focusin",e=>{
@@ -3103,7 +3143,22 @@ function drawBriefing(next){
   }
   // History can include channels outside the rail page. Keep identities
   // stable across local filters and carry the selected label into chat.
-  const rows=presented.map(({row,identity,title})=>{
+  const list=$("conversations"),previous=[...list.children];
+  let retained=false;
+  // A sibling's read must not interrupt a held current row or its native
+  // text selection. Reuse only exact same-index rows of a passive projection.
+  // A retiring focused row keeps the existing replacement/reader handoff.
+  const marks=prior&&keep?presented.map(({row,identity,title})=>JSON.stringify([row,identity,title])):[];
+  const at=previous.indexOf(focused),sameFocus=at<0||historyRowMarks.get(focused)===marks[at];
+  const retainRows=prior&&keep&&sameFocus;
+  const rows=presented.map(({row,identity,title},i)=>{
+    const old=previous[i];
+    if(retainRows&&old&&historyRowMarks.get(old)===marks[i]){
+      const stamp=old.lastElementChild,age=row.created_at?elapsed(row.created_at):"New";
+      if(stamp.textContent!==age)stamp.textContent=age;
+      retained=true;
+      return old;
+    }
     // Native buttons suppress preview selection in some engines. Keep a
     // single selectable row and keyboard stop for the whole conversation.
     const btn=node("div","lineitem"),copy=node("span","copy");
@@ -3145,19 +3200,6 @@ function drawBriefing(next){
   // A retained local filter can reopen on an incomplete unfiltered page.
   // An empty slice cannot establish that no older matching chats exist.
   const pageScope=!filterRemote&&(next.more_threads||chatPage>1)?" on this page.":".";
-  const list=$("conversations"),previous=[...list.children];
-  let retained=false;
-  // A sibling's read must not interrupt a held current row or its native
-  // text selection. Keep only exact same-index rows of a passive projection.
-  // A retiring focused row keeps the existing replacement/reader handoff.
-  const at=previous.indexOf(focused),sameFocus=at<0||historyRowMarks.get(focused)===historyRowMarks.get(rows[at]);
-  if(prior&&keep&&sameFocus)for(const [i,row] of rows.entries()){
-    const old=previous[i];
-    if(!old||historyRowMarks.get(old)!==historyRowMarks.get(row))continue;
-    const stamp=old.lastElementChild,age=row.lastElementChild.textContent;
-    if(stamp.textContent!==age)stamp.textContent=age;
-    rows[i]=old;retained=true;
-  }
   if(retained){
     for(const [i,row] of rows.entries()){
       const old=previous[i];
@@ -3359,6 +3401,7 @@ function calendarTag(value=""){
   };
 }
 function clearSchedule(){
+  clearTimeout(calendarTimer);
   const focus=document.activeElement,close=$("side-close");
   // A retired member's private history stays open, but their Meet
   // disclosure disappears. Keep its focused reader on a safe exit.
@@ -3458,15 +3501,39 @@ function updateMemberStatus(){
     "Calls use the agent’s own voice connection. Studio does not save call transcripts. The agent or its providers may retain call media. Calls can incur charges." :
     "Private Studio voice is unavailable. Independent agents can opt in from their own worker."+
     (meetAllowed()?" Meet has its own connection.":""));
+  updateCalendarStatus();
+  meetVideo.show(session.voice?p:null,meetAllowed());
+}
+function updateCalendarStatus(){
+  clearTimeout(calendarTimer);
+  if(retired||!owner()||thread||memberDetails?.member!==selected||!roster.has(selected))return;
   const stamp=t=>new Date(t*1000).toLocaleString([],{dateStyle:"medium",timeStyle:"short"});
-  const now=state.now;
-  const [invitation,meet]=invitationDetails(memberDetails.calendar,now,stamp,memberDetails.hasMeet);
+  const now=calendarNow();
+  const calendar=memberDetails.calendar;
+  const [invitation,meet]=invitationDetails(calendar,now,stamp,memberDetails.hasMeet);
   $("member-meet").hidden=!meet||!meetAllowed();
   statusText($("member-meet"),meetAllowed()?meet:"");
-  meetVideo.show(session.voice?p:null,meetAllowed());
   $("member-calendar").hidden=!invitation;
   statusText($("member-calendar"),invitation);
-
+  // Advance only already-received timed occurrences, not connector health or
+  // actual attendance. No extra requests or inferred call state.
+  if(!document.hidden&&calendar?.state==="checked"&&Array.isArray(calendar.invitations)){
+    let next=Infinity;
+    for(const item of calendar.invitations){
+      const start=Date.parse(item?.start)/1000,end=Date.parse(item?.end)/1000;
+      if(end>now&&end>start)next=Math.min(next,end,start>now?start:Infinity);
+    }
+    if(Number.isFinite(next))calendarTimer=setTimeout(advanceCalendarStatus,
+      Math.min(2147483647,Math.ceil((next-now)*1000)));
+  }
+}
+function advanceCalendarStatus(){
+  const reports=$("reports"),at=document.activeElement===profileWork&&channelMotion.focused()&&elementPlacement(reports);
+  const action=profileAction(),follow=action?.matches("summary:focus-visible")&&elementPlacement(action)?.full;
+  updateCalendarStatus();
+  if(follow&&document.activeElement===action)followChannelAction();
+  const shift=at?.visible?reports.getBoundingClientRect().top-at.rect.top:0;
+  if(shift)channelReader.scrollTop+=shift;
 }
 // The reporting line is a contact path, not a new permission. Both directions
 // use the current roster and the existing conversation/draft guards.
@@ -4559,10 +4626,11 @@ document.addEventListener("visibilitychange",()=>{
     board.cancel();
     if(taskDialog.open)teamReader.suspend();
     refreshNumber++;shownSequence=chatSequence;
-    stream.stop();pool.reset();hosting.suspend();peers.clear();tools.hide(true);clearTimeout(tick);clearTimeout(activityTimer);
+    stream.stop();pool.reset();hosting.suspend();peers.clear();tools.hide(true);clearTimeout(tick);clearTimeout(activityTimer);clearTimeout(calendarTimer);
   }
   else{
     expireReportedActivity();
+    if(voice.active())advanceCalendarStatus();
     if(roster.get(currentMember())?.independent){
       shownSequence=chatSequence;
       if(voice.active())chat.previews(false);else staleMember();

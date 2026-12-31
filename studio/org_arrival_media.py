@@ -79,11 +79,9 @@ def _rows(path, ids):
 
 
 def _without_voice(db, ids):
-    for table in ("org_meet_chat", "org_voice_followups"):
-        if ids and org_peer_access.installed(db, table):
-            ids.difference_update(r[0] for r in db.execute(
-                f"SELECT message FROM {table} WHERE message IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))",
-                (store.compact(sorted(ids)),)))
+    if ids and org_peer_access.installed(db, "org_meet_chat"):
+        ids.difference_update(r[0] for r in db.execute(
+            "SELECT message FROM org_meet_chat WHERE message=ANY(%s::bigint[])", (sorted(ids),)))
     return ids
 
 
@@ -102,7 +100,7 @@ def addressed(db, now, actor, shared, *, placed=0):
           JOIN org_chat_routes r ON r.event=e.id AND r.member=%s AND r.answer IS NULL
           JOIN org_chat_members c ON c.group_id=r.room AND c.member_id=r.member
           WHERE e.member_id='owner' AND e.kind='group' AND e.created_at>=%s
-            AND r.question IS NULL AND r.voice IS NULL AND c.joined_after<e.id""",
+            AND r.question IS NULL AND c.joined_after<e.id""",
           (store.compact(sorted(shared)),actor,placed)):
         rooms.setdefault((room,after), []).append(event)
     if not rooms:

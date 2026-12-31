@@ -383,7 +383,7 @@ class IndependentVoice(TestCase):
         with self.team.db() as db:
             final=db.execute("SELECT live_seconds,last_ping FROM org_calls WHERE ticket=%s",(second,)).fetchone()
             self.assertEqual(tuple(final),(None,self.team.now-2))
-            self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
+            self.assertFalse(db.table_exists("org_spoken"))
             self.assertFalse(db.execute("SELECT 1 FROM org_voice_tools").fetchone())
 
     def test_private_speech_stays_local_while_deliberate_typed_request_reaches_same_call(self):
@@ -407,7 +407,7 @@ class IndependentVoice(TestCase):
         self.assertIn(answer,str(self.messages()["items"]))
         with t.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
-            self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
+            self.assertFalse(db.table_exists("org_spoken"))
 
     def test_withdrawing_during_a_late_transcript_cancels_the_pending_followup(self):
         self.private()
@@ -481,7 +481,7 @@ class IndependentVoice(TestCase):
         with self.team.db() as db:
             usage=cloud_usage.summary(db,self.team.now+7)
             self.assertEqual((usage["voice_seconds"],usage["voice_unreported"]),(7,0))
-            self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
+            self.assertFalse(db.table_exists("org_spoken"))
 
     def test_a_move_without_withdrawal_stops_screen_and_delivery_before_next_poll(self):
         visit,_=self.admitted()

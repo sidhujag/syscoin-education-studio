@@ -5,7 +5,6 @@ ticket, grant and accounting. No database connection waits on a peer.
 """
 import asyncio
 from contextlib import contextmanager, suppress
-import re
 from secrets import token_bytes, token_hex
 import time
 from types import SimpleNamespace
@@ -143,15 +142,13 @@ def _take(service, key, *, abort=False):
 def _result(reply):
     if reply=={"type":"refused"}:
         raise live.Refused(_UNAVAILABLE)
-    sid, sdp, sources = reply.get("id"), reply.get("sdp"), reply.get("sources")
-    if (reply.get("type")!="private" or not isinstance(sid,str) or not sid.strip()
-            or not isinstance(sdp,str) or not sdp.startswith("v=0")
-            or sources is not None and (not isinstance(sources,dict) or not 1<=len(sources)<=7
-                or not all(re.fullmatch(r"[1-9][0-9]{0,18}",k) and wire._hex(v,64)
-                           for k,v in sources.items()))):
+    sid, sdp = reply.get("id"), reply.get("sdp")
+    if (set(reply)!={"type","id","sdp"} or reply["type"]!="private"
+            or not isinstance(sid,str) or not sid.strip()
+            or not isinstance(sdp,str) or not sdp.startswith("v=0")):
         raise RuntimeError(_UNAVAILABLE)
     return SimpleNamespace(transport=SimpleNamespace(type="webrtc",sdp=sdp),
-                           session=SimpleNamespace(id=sid),owner_sources=sources)
+                           session=SimpleNamespace(id=sid))
 
 
 async def request(identity, profile, sdp, *, worker_turn=None):
@@ -223,8 +220,7 @@ async def _serve(service, updates, serve, key, packet):
         reply = call.result()
         if reply.transport.type!="webrtc":
             raise RuntimeError(_UNAVAILABLE)
-        result = dict(type="private",id=reply.session.id,sdp=reply.transport.sdp,
-                      sources=getattr(reply,"owner_sources",None))
+        result = dict(type="private",id=reply.session.id,sdp=reply.transport.sdp)
         _result(result)
         _encode(result)
         return result

@@ -13,7 +13,7 @@ class NativeReadMetrics(unittest.TestCase):
         "WITH RECURSIVE threads(id) AS (SELECT %s UNION ALL SELECT id+1 FROM threads WHERE id<3) SELECT id FROM threads",
         "WITH heads AS MATERIALIZED (SELECT %s) SELECT * FROM heads",
         "SELECT call FROM org_meet_chat WHERE id=%s",
-        "SELECT s.call FROM org_spoken s JOIN org_calls c ON c.id=s.call WHERE c.id=%s",
+        "SELECT s.call FROM org_voice_usage s JOIN org_calls c ON c.id=s.call WHERE c.id=%s",
     )
     commands = (
         "SELECT set_config('studio.watch','on',true)",

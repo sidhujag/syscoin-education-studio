@@ -294,6 +294,32 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       pane.tabIndex=scroll?0:-1;
     }else for(const attribute of ["role","aria-label","tabindex"])pane.removeAttribute(attribute);
   }
+  // Native Tab may center an oversized public row, showing only its role
+  // or metadata while the exact name is above the reading aperture.
+  // Complete the newly chosen keyboard landing, never a later parked read.
+  let publicTab;
+  root.addEventListener("keydown",event=>{
+    publicTab=event.isTrusted&&event.key==="Tab"&&!event.altKey&&!event.ctrlKey&&!event.metaKey?{event,landed:null}:null;
+  },true);
+  root.addEventListener("focusin",event=>{
+    if(!publicTab)return;
+    if(publicTab.landed)publicTab=null;
+    else publicTab.landed=event.target;
+  },true);
+  const releasePublicTab=event=>{if(event.isTrusted)publicTab=null;};
+  root.addEventListener("wheel",releasePublicTab,{capture:true,passive:true});
+  root.addEventListener("pointerdown",releasePublicTab,true);
+  root.addEventListener("keyup",event=>{
+    const start=publicTab;publicTab=null;
+    const row=document.activeElement;
+    if(!event.isTrusted||event.key!=="Tab"||!start||start.event.defaultPrevented||start.event.target===row||start.landed!==row||
+       !row.matches(".ph-content > button:is(.ph-member,.ph-task):focus-visible"))return;
+    const name=row.querySelector(":scope > strong,:scope > .ph-text > strong");
+    const place=elementPlacement(row),label=name&&elementPlacement(name);
+    if(!place||!label||label.full||place.rect.height<=place.clip.bottom-place.clip.top)return;
+    name.scrollIntoView({block:label.rect.height>label.clip.bottom-label.clip.top?"start":"nearest",
+      inline:"nearest",behavior:"instant"});
+  });
   function watchInfoReaders(){
     const mounted=new Set([base,side].map(box=>box.querySelector(":scope > .ph-panel > .ph-content"))
       .filter(pane=>pane&&(!hasInfoActions(pane)||document.activeElement===pane)));
@@ -820,7 +846,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   function directory(){
     const term=trimUnicodeWhitespace(input.value),fold=value=>trimUnicodeWhitespace(memberDiscoveryText(value)).replace(/\p{White_Space}+/gu," ");
     const q=fold(term),match=(...texts)=>fold(texts.join(" ")).includes(q);
-    const channels=overview.channels.filter(g=>match(g.title)),members=overview.members.filter(memberMatcher(term,{unicodeWhitespace:true}));
+    const channels=overview.channels.filter(g=>match(g.title)),members=overview.members.filter(memberMatcher(term));
     const tasks=q?(overview.tasks||[]).filter(t=>match(t.title,t.state,taskState(t.state))):[];
     // A filtered-out namesake can affect a visible label. Include names of
     // workers on matching tasks even when those members are themselves hidden.
@@ -1184,7 +1210,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         else if(!caption)title.after(node("small","",label));
         else if(caption.textContent!==label)caption.textContent=label;
       }
-      if(identity)title.ariaLabel=line(authoredDisplayName(title.textContent),identity);
+      const headingIdentity=line(identity,thread&&entry.root?"Message #"+entry.root:"");
+      if(headingIdentity)title.ariaLabel=line(authoredDisplayName(title.textContent),headingIdentity);
       else title.removeAttribute("aria-label");
       if(thread){
         // The secondary channel title in a thread is also a chat heading.
@@ -1252,6 +1279,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const author=person?postButton("ph-author",label,()=>inspect(info("person",who)),who):node("strong","ph-author",label);
       const kind=who===overview.id?"You":human?"Human":"Agent";
       meta.append(author,time(item.created_at,shortTime),node("small","ph-kind",kind));
+      // A root can have the same author, time and body as another thread.
+      // Keep its exact current message reference in the existing metadata,
+      // rather than consuming another line in the compact thread header.
+      if(original)meta.append(node("small","ph-kind ph-thread-root","Message #"+item.id));
       text.append(meta);
       const target=item.discussion?.root||item.id;
       const open=event=>inspect(chat(id,target),event);

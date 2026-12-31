@@ -8,8 +8,9 @@ from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, SkipTest
 from unittest.mock import patch
 
+from studio import org_chat
 from studio import (cloud_calendar, cloud_meet, cloud_operator_live, cloud_voice, cloud_presentation, org_attendance, org_meet_chat,
-                    org_spoken, org_store as store, organization)
+                    org_store as store, organization)
 from tests.test_cloud_presentation import ACTIVE, PHOTO, URL, grey, packet
 from tests import meet_fixtures
 
@@ -131,11 +132,10 @@ class LiveScreen(IsolatedAsyncioTestCase):
         with store.database(path) as db:
             call=db.execute("SELECT status,usage_final,live_seconds FROM org_calls").fetchone()
             self.assertEqual(tuple(call),("ended",1,4))
-            history=org_spoken.history(db,invite.actor,NOW+5)
-            self.assertFalse([r for r in history if r["source"]=="Meet"])
-            self.assertEqual([(r["source"],r["text"]) for r in history if r["source"]!="Meet"],
-                             [("Studio",MESSAGE)] if owner else [])
-            self.assertFalse(org_spoken.history(db,self.other,NOW+5))
+            history=org_chat.history(db,NOW+5,"dm:"+invite.actor)["items"]
+            self.assertFalse(db.table_exists("org_spoken"))
+            self.assertEqual([m["body"] for m in history],[MESSAGE] if owner else [])
+            self.assertFalse(org_chat.history(db,NOW+5,"dm:"+self.other)["items"])
             # Check every table including tool receipts, notes and any future caches.
             from tests.native_signed_checks import stored_text
             dump=stored_text(db)

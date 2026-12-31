@@ -201,7 +201,6 @@ class Studio:
             elif (row["parent"] != operation or row["recipient"] != self.actor or row["target"] != sender
                     or row["sender"] != previous["recipient"] or row["source"] != previous["target"]):
                 raise Unavailable("The peer reply is not for this question.")
-        org_agent_relay._visible(db, now, row["event"], operation)
 
     def directory(self, binding):
         """Return roles for live relay contacts only, keyed by their authorized destinations."""

@@ -70464,16 +70464,19 @@ test("Pass154 Shared passive category focus and selected ink "+[width,height,sca
  const screencast=p.context().browser().browserType().name()==="webkit";
  async function settledPixels(phase){
    if(!screencast)return controlPixels(p);
-   await p.clock.runFor(32);
-   const a=await controlPixels(p);
-   await p.clock.runFor(32);
-   const b=await controlPixels(p);
-   await p.clock.runFor(32);
-   const c=await controlPixels(p);
-   const early=await rasterChange(p,a,b),settled=await rasterChange(p,b,c);
-   console.log("SHELF_NATIVE_FRAME_SEQUENCE",JSON.stringify({phase,early,settled}));
-   restoredRaster(settled);
-   return c;
+   // The first screencast frame can predate the compositor update; require
+   // two consecutive later frames that have exactly the same decoded pixels.
+   await p.clock.runFor(32);await controlPixels(p);
+   await p.clock.runFor(32);let previous=await controlPixels(p),settled;
+   for(let attempt=0;attempt<6;attempt++){
+     await p.clock.runFor(32);
+     const current=await controlPixels(p);
+     settled=await rasterChange(p,previous,current);
+     console.log("SHELF_NATIVE_FRAME_SEQUENCE",JSON.stringify({phase,attempt,settled}));
+     if(settled.sameSize&&settled.changed===0&&settled.alphaChanged===0)return current;
+     previous=current;
+   }
+   assert.fail("WebKit screencast did not settle: "+JSON.stringify({phase,settled}));
  }
  for(const category of ["media","files","links"]){
    const key=category==="media"?(dir==="rtl"?"ArrowRight":"ArrowLeft"):(dir==="rtl"?"ArrowLeft":"ArrowRight");

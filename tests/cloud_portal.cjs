@@ -61546,3 +61546,56 @@ for(const width of [320,1180])for(const kind of ["audio","video"])test("Owner re
  for(let i=0;i<3;i++)if(players[i].native)assert.deepEqual(players[i].native,{role:video?"Video":"Audio",name:expectedPlayers[i],ignored:false});
 });
 
+
+// Actual native CDP composition, not a system IME simulation. A valid
+// intermediate query is still local editing, even across a rail poll.
+for(const width of [320,1180])test(`Chats rail · committed native IME only ${width}`,async t=>{
+ if(browser.browserType().name()!=="chromium"){t.skip("Chromium CDP native IME required");return;}
+ const {p,start,queries,reads,posts,handlers}=await chatDesk(t,width),field=p.locator("#rail-search");
+ const old=handlers.conversations,entered=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve());
+ handlers.conversations=async(...args)=>{
+  const result=old(...args),term=args[3].get("search")||"";
+  if(term==="held before composition"){entered.resolve();await held.promise;return {...result,channels:[{id:99,title:"Stale fictional result",updated_at:now}]};}
+  return term==="日本"?{...result,channels:[{id:25,title:"日本",updated_at:now}]}:result;
+ };
+ await start();await pauseAfterSetup(p);await field.focus();
+ if(width===1180){await field.fill("held before composition");await p.clock.fastForward(160);await entered.promise;await field.selectText();}
+ const prior=queries.length,partial="にほ",final="日本";
+ await field.evaluate(e=>{window.railIMETrace=[];for(const type of ["compositionstart","compositionend","input","keydown"])e.addEventListener(type,event=>railIMETrace.push({type,trusted:event.isTrusted,composing:event.isComposing,key:event.key,value:e.value}));});
+ const cdp=await p.context().newCDPSession(p);t.after(()=>cdp.detach().catch(()=>{}));
+ await cdp.send("Input.imeSetComposition",{text:partial,selectionStart:partial.length,selectionEnd:partial.length});assert.equal(await field.inputValue(),partial);held.resolve();
+ await p.clock.fastForward(16000);await p.waitForTimeout(100);
+ const trace=await p.evaluate(()=>railIMETrace),paused=queries.slice(prior),channels=p.locator("#rail-channels");
+ console.log("RAIL_COMMITTED_IME",JSON.stringify({width,paused,trace,status:await channels.textContent()}));
+ assert.ok(trace.some(e=>e.type==="input"&&e.trusted&&e.composing));assert.deepEqual(paused,[]);assert.equal(await channels.locator("[data-thread]").count(),0);assert.equal(await channels.textContent(),"Finish typing to search channels.");assert.equal(await channels.getAttribute("aria-busy"),null);
+ assert.ok(await field.evaluate(e=>e===document.activeElement&&e.validity.valid));assert.equal(await field.inputValue(),partial);
+ await p.keyboard.press("ArrowDown");assert.ok(await field.evaluate(e=>e===document.activeElement));
+ await cdp.send("Input.insertText",{text:final});assert.equal(await field.inputValue(),final);await p.clock.fastForward(160);
+ const current=channels.locator('[data-thread="group:25"]');await current.waitFor();await p.waitForFunction(()=>!document.querySelector("#rail-channels").hasAttribute("aria-busy"));
+ assert.deepEqual(queries.slice(prior),[{before:null,search:final}]);assert.equal(await current.locator(".rail-name").textContent(),final);assert.ok(await field.evaluate(e=>e===document.activeElement));assert.deepEqual(await field.evaluate(e=>[e.selectionStart,e.selectionEnd]),[final.length,final.length]);
+ await p.clock.fastForward(160);assert.equal(queries.length,prior+1);await field.press("ArrowDown");assert.ok(await current.evaluate(e=>e===document.activeElement));assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+// Supplementary browser event-order controls. These events are explicitly
+// synthetic; the previous native CDP test supplies the actual IME evidence.
+for(const width of [320,1180])for(const order of ["end first","input first"])
+test(`Chats rail · committed IME event order ${width} ${order}`,async t=>{
+ const {p,start,queries,reads,posts,handlers}=await chatDesk(t,width),field=p.locator("#rail-search");
+ const old=handlers.conversations;handlers.conversations=(...args)=>{const result=old(...args);return args[3].get("search")==="日本"?{...result,channels:[{id:25,title:"日本",updated_at:now}]}:result;};
+ await start();await pauseAfterSetup(p);await field.focus();const prior=queries.length;
+ await field.evaluate(e=>{
+   e.dispatchEvent(new CompositionEvent("compositionstart",{bubbles:true,data:""}));
+   e.value="にほ";e.dispatchEvent(new InputEvent("input",{bubbles:true,data:"にほ",inputType:"insertCompositionText",isComposing:true}));
+ });
+ await p.clock.fastForward(16000);
+ const channels=p.locator("#rail-channels");assert.deepEqual(queries.slice(prior),[]);assert.equal(await channels.textContent(),"Finish typing to search channels.");assert.equal(await field.inputValue(),"にほ");assert.ok(await field.evaluate(e=>e===document.activeElement));
+ await field.evaluate((e,order)=>{
+   e.value="日本";e.setSelectionRange(e.value.length,e.value.length);
+   const end=()=>e.dispatchEvent(new CompositionEvent("compositionend",{bubbles:true,data:"日本"}));
+   const input=()=>e.dispatchEvent(new InputEvent("input",{bubbles:true,data:"日本",inputType:"insertText",isComposing:false}));
+   if(order==="end first"){end();input();}else{input();end();}
+ },order);
+ await p.clock.fastForward(160);const result=channels.locator('[data-thread="group:25"]');await result.waitFor();await p.waitForFunction(()=>!document.querySelector("#rail-channels").hasAttribute("aria-busy"));
+ assert.deepEqual(queries.slice(prior),[{before:null,search:"日本"}]);assert.equal(await result.locator(".rail-name").textContent(),"日本");assert.ok(await field.evaluate(e=>e===document.activeElement));assert.equal(await field.inputValue(),"日本");
+ await p.clock.fastForward(160);assert.equal(queries.length,prior+1);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});

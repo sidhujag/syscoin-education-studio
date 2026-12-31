@@ -178,13 +178,13 @@
 :is(#participant-home,.ap-panel) .ap-btn.ap-segment{flex:1;padding:8px 5px;font-size:13px;color:var(--ap-note);transition:none}
 :is(#participant-home,.ap-panel) .ap-btn.ap-segment[aria-pressed=true]{background:#284536;color:var(--ap-ink)}
 .ap-search{position:relative;gap:7px}
-.ap-search svg{position:absolute;left:11px;pointer-events:none;color:var(--ap-note)}
+.ap-search svg{position:absolute;inset-inline-start:11px;pointer-events:none;color:var(--ap-note)}
 :is(.ap-panel,.ap-card) :is(.ap-search,.ap-field) :is(input,select){
   display:block;margin:0;min-width:0;min-height:46px;width:100%;border:1px solid #43594f;
   padding:9px 11px;background:#172722;color:var(--ap-ink);border-radius:10px;
   font:400 16px/1.35 -apple-system,system-ui,sans-serif;
 }
-.ap-panel .ap-search input[type=search]{padding-left:36px;flex:1}
+.ap-panel .ap-search input[type=search]{padding-inline-start:36px;flex:1}
 .ap-panel .ap-search select{max-width:38%;padding-left:8px;font-size:14px}
 /* The native Find category needs room for its label and arrow. Stack only
    when the actual search width is constrained by the current text size. */

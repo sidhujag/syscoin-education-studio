@@ -49,6 +49,7 @@ async function mount(t,width=390,height=844,guest=false,controlledClock=false,ti
       assert.ok(!guest);
       const key=u.get("item")||u.get("search");
       calls.push({action:"knowledge",key});
+      if(state.knowledgeRead)await state.knowledgeRead(key);
       const row=rows.find(r=>r.reference===key);
       if(!row)return {item:null};
       const item={...row,key,kind:row.kind==="solution"?"note":row.kind,body:"Current text for "+key,
@@ -88,7 +89,8 @@ async function mount(t,width=390,height=844,guest=false,controlledClock=false,ti
       const op=url.searchParams.get("op");
       assert.equal(req.method(),op==="apps"?"POST":"GET");
       const json=await respond(op,url.searchParams,req.postDataJSON());
-      await route.fulfill(json.syntheticReadFailure?{status:503,json:{error:"Synthetic read unavailable."}}:{json});
+      await route.fulfill(json.syntheticReadFailure?{status:503,json:{error:"Synthetic read unavailable."}}:
+        json.syntheticChangedRead?{status:409,json:{error:"Synthetic results changed."}}:{json});
     }catch(e){errors.push(e.message);await route.abort().catch(()=>{});}
   });
   await p.goto(origin,{waitUntil:"domcontentloaded"});
@@ -2776,4 +2778,200 @@ test("Author references explicit search aperture "+[width,height,scale,dir].join
  assert.equal(await input.inputValue(),"");
  assert.ok(calls.every(d=>["catalog","discover","knowledge"].includes(d.action)),JSON.stringify(calls));
  assert.deepEqual(calls.filter(d=>d.author).at(-1),{action:"discover",query:"",cursor:0,author:"sam",kinds:["method","tool","note"]});
+});
+
+// A genuinely newer result reader can still be on an already-loaded page
+// when an append invalidates that page. It needs a current neutral recovery
+// action, without reclaiming newer persistent search/Close or retrying itself.
+for(const width of [320,1180])for(const mode of ["restart result","definite result","restart search","restart close","append result","temporary result"])
+test("Find append invalidation · newer current reader "+width+" "+mode,async t=>{
+ const {p,panel,directory,find,pick,button,search,rows,calls,state}=await mount(t,width,640,false,false,15000);
+ const held=Promise.withResolvers(),started=Promise.withResolvers(),cursor=2**52+12;
+ t.after(()=>held.resolve({items:[],next:null}));
+ state.hook=data=>{
+   if(data.action!=="discover"||data.query!=="release")return;
+   if(data.cursor===cursor){started.resolve();return held.promise;}
+   return {items:rows.slice(1,3),next:cursor,truncated:true};
+ };
+ await directory();await find();
+ const old=pick(rows[2].title),more=button("Show more");await old.waitFor();await more.waitFor();
+ await more.press("Enter");await started.promise;
+ const status=panel.getByRole("status").filter({hasText:/Loading/});await status.waitFor();
+ assert.ok(await status.evaluate(e=>e===document.activeElement));
+ // Native Shift+Tab from the parked notice returns to the last old
+ // result, without activating it or issuing another discover read.
+ await p.keyboard.press("Shift+Tab");
+ assert.ok(await old.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const prior=await old.elementHandle();
+ const stateOf=locator=>locator.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),place=elementPlacement(e),r=e.getBoundingClientRect();
+   return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),visible:place?.full,
+     hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),scroll:e.closest(".ap-scroll")?.scrollTop??null};
+ });
+ const before=await stateOf(old);assert.ok(before.focus&&before.keyboard&&before.visible&&before.hit,JSON.stringify(before));
+ const close=button("Close Apps");
+ if(mode==="restart search"){await search.focus();await search.evaluate(e=>e.setSelectionRange(2,5,"backward"));}
+ if(mode==="restart close")await close.focus();
+ held.resolve(mode.startsWith("restart")?{restart:"Search order changed. Start again from the first page.",items:[],next:null}:
+   mode==="definite result"?{syntheticChangedRead:true}:mode==="temporary result"?{syntheticReadFailure:true}:{items:rows.slice(3,4),next:null});
+ const target=mode.startsWith("restart")?button("Start from the first page"):
+   mode==="append result"?pick(rows[3].title):button("Try again");
+ await target.waitFor();
+ const owner=mode==="restart search"?search:mode==="restart close"?close:
+   mode==="append result"||mode==="temporary result"?old:target;
+ const after=await stateOf(owner),connected=await prior.evaluate(e=>e.isConnected);
+ console.log("FIND_APPEND_RETIRING_READER",JSON.stringify({width,mode,before,after,connected}));
+ assert.ok(after.focus&&after.visible&&after.hit,JSON.stringify(after));
+ if(mode.startsWith("restart")||mode==="definite result"){assert.equal(connected,false);assert.equal(await panel.locator(".ap-row").count(),0);}
+ else assert.ok(connected);
+ if(mode==="restart search")assert.deepEqual(await search.evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection]),[2,5,"backward"]);
+ assert.equal(await search.inputValue(),"release");
+ assert.deepEqual(calls.filter(d=>d.action==="discover").map(d=>d.cursor),[0,cursor]);
+ assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
+});
+
+// An unrelated app catalog revision rechecks the settled public reference.
+// Current header navigation and the newer external chat draft are not that
+// source read; neither should surrender its exact focus to the heading.
+for(const width of [320,1180])for(const mode of ["Back","Close Apps","Expand app","retired","newer during read"])
+test("Find settled reference passive revision · "+width+" "+mode,async t=>{
+ const {p,panel,directory,find,pick,button,state,rows,calls}=await mount(t,width,640,false,true,15000);
+ await directory();await find();
+ const result=pick("Release timing"),reading=panel.getByText("Current text for knowledge:4",{exact:true});
+ await result.press("Enter");await reading.waitFor();
+ const heading=panel.locator(".ap-heading"),initial=button(["retired","newer during read"].includes(mode)?"Back":mode);
+ // Native Tab or Shift+Tab from the focused heading visits the exact
+ // current header action without activating Back, Close or Expand.
+ assert.ok(await heading.evaluate(e=>e===document.activeElement));
+ if(["Back","retired","newer during read"].includes(mode))await p.keyboard.press("Shift+Tab");
+ else for(let i=0;i<3&&!await initial.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ const geometry=loc=>loc.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect();
+   return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:g?.full,
+     hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),key:e.dataset.panelControl??null};
+ });
+ const prior=await geometry(initial);assert.ok(prior.focus&&prior.keyboard&&prior.full&&prior.hit,JSON.stringify(prior));
+ const old=await initial.elementHandle(),held=Promise.withResolvers(),started=Promise.withResolvers();
+ t.after(()=>held.resolve());state.knowledgeRead=key=>{if(key==="knowledge:4"){started.resolve();return held.promise;}};
+ const count=calls.filter(c=>c.action==="knowledge").length;
+ state.appRevision++;const tick=p.clock.fastForward(16000);await started.promise;
+ const during=await geometry(initial);
+ let owner=initial;
+ if(mode==="newer during read"){owner=button("Close Apps");await owner.focus();assert.ok((await geometry(owner)).focus);}
+ if(mode==="retired")rows.splice(rows.findIndex(row=>row.reference==="knowledge:4"),1);
+ held.resolve();await tick;
+ if(mode==="retired"){await panel.getByText(/changed or is no longer available/).waitFor();assert.equal(await reading.count(),0);}
+ else await reading.waitFor();
+ await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ const after=await geometry(owner),retired=await old.evaluate(e=>!e.isConnected);
+ console.log("FIND_SETTLED_REFERENCE_HEADER",JSON.stringify({width,mode,prior,during,after,retired}));
+ assert.ok(retired&&during.focus&&during.keyboard&&during.full&&during.hit&&after.focus&&after.full&&after.hit,JSON.stringify({prior,during,after,retired}));
+ assert.equal(calls.filter(c=>c.action==="knowledge").length,count+1);
+ assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
+});
+
+test("Find settled reference passive revision · newer docked draft remains focused",async t=>{
+ const {p,panel,find,pick,state,calls}=await mount(t,1320,856,false,true,15000);
+ await p.locator('#branches [data-member="sam"]').click();await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();
+ await find();await pick("Release timing").press("Enter");
+ const reading=panel.getByText("Current text for knowledge:4",{exact:true});await reading.waitFor();
+ const draft=p.locator("#draft");await draft.fill("Keep this exact fictional draft.");await draft.focus();
+ await draft.evaluate(e=>e.setSelectionRange(2,8,"backward"));
+ const stateOf=()=>draft.evaluate(e=>({focus:e===document.activeElement,value:e.value,start:e.selectionStart,end:e.selectionEnd,direction:e.selectionDirection}));
+ const before=await stateOf();assert.ok(before.focus);
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve());
+ state.knowledgeRead=key=>{if(key==="knowledge:4"){started.resolve();return held.promise;}};
+ const count=calls.filter(c=>c.action==="knowledge").length;
+ state.appRevision++;const tick=p.clock.fastForward(16000);await started.promise;
+ const during=await stateOf();held.resolve();await tick;await reading.waitFor();
+ await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ const after=await stateOf();console.log("FIND_SETTLED_REFERENCE_DRAFT",JSON.stringify({before,during,after}));
+ assert.deepEqual(during,before);assert.deepEqual(after,before);
+ assert.equal(calls.filter(c=>c.action==="knowledge").length,count+1);assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
+});
+
+// Exact literal search queries against fictional published reference labels.
+// Never open or invoke the returned references.
+function unicodeReferenceRows(query,guest=false){
+ const make=(id,title)=>guest?{id,app:id,kind:"app",title,name:title,provider:"Synthetic",revision:"r1",enabled:true,native:false}:
+  {id:"note:"+id,kind:"note",title,description:"Fictional "+id,author:"sam"};
+ const ordinary=make("ordinary","Review"),marked=make("marked","\ufeffReview");
+ return query==="\ufeff"?[marked]:query==="\ufeffReview"?[marked,ordinary]:[ordinary,marked];
+}
+for(const [width,guest] of [[320,false],[1180,true]])test("Find exact Python whitespace and FEFF query · "+width,async t=>{
+ const {p,panel,search,directory,calls,state}=await mount(t,width,760,guest,false,12000);
+ state.hook=d=>d.action==="discover"?{items:unicodeReferenceRows(d.query,guest),next:null}:null;
+ await directory();await search.waitFor();
+ for(const [raw,query] of [["\ufeffReview","\ufeffReview"],["Review","Review"],["\u0085Review\u0085","Review"],["\ufeff","\ufeff"]]){
+  const before=calls.filter(d=>d.action==="discover").length;
+  await search.fill(raw);await search.press("Enter");
+  await p.waitForFunction(n=>document.querySelectorAll(".ap-panel .ap-row strong").length===n,unicodeReferenceRows(query,guest).length);
+  assert.equal(await search.inputValue(),raw);assert.ok(await search.evaluate(e=>e===document.activeElement));
+  assert.deepEqual(await panel.locator(".ap-row strong").allTextContents(),unicodeReferenceRows(query,guest).map(r=>r.title));
+  assert.deepEqual(calls.filter(d=>d.action==="discover").slice(before).map(d=>d.query),[query]);
+ }
+ const before=calls.filter(d=>d.action==="discover").length;
+ await search.fill("\u0085");await search.press("Enter");await panel.getByText("Release calendar",{exact:true}).waitFor();
+ assert.equal(await search.inputValue(),"\u0085");assert.equal(calls.filter(d=>d.action==="discover").length,before);
+ assert.equal(calls.filter(d=>d.action==="catalog").at(-1).query,"");
+ assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)),JSON.stringify(calls));
+});
+test("Published reference author search retains exact FEFF and blank NEL query",async t=>{
+ const {p,panel,directory,find,pick,button,calls,state}=await mount(t,1180,760,false,false,12000);
+ await directory();await find();await pick("Sam Ray").press("Enter");
+ await panel.getByText("Verified shared work").waitFor();await button("Open profile").press("Enter");
+ const launch=p.locator("#profile-methods");await launch.waitFor();
+ state.hook=d=>d.action==="discover"&&d.author?{items:unicodeReferenceRows(d.query),next:null}:null;
+ await launch.press("Enter");const search=panel.getByLabel("Search published references",{exact:true});await search.waitFor();
+ await p.waitForFunction(()=>document.querySelectorAll(".ap-panel .ap-row strong").length===2);
+ for(const [raw,query] of [["\ufeffReview","\ufeffReview"],["\u0085",""]]){
+  await search.fill(raw);await search.press("Enter");await p.waitForFunction(()=>document.querySelectorAll(".ap-panel .ap-row strong").length===2);
+  assert.equal(await search.inputValue(),raw);
+  assert.deepEqual(await panel.locator(".ap-row strong").allTextContents(),unicodeReferenceRows(query).map(r=>r.title));
+ }
+ assert.deepEqual(calls.filter(d=>d.author).map(d=>[d.author,d.query,d.kinds]),
+  ["","\ufeffReview",""].map(query=>["sam",query,["method","tool","note"]]));
+ assert.ok(calls.every(d=>["catalog","discover","knowledge"].includes(d.action)),JSON.stringify(calls));
+});
+
+for(const width of [320,1180])for(const [mode,raw,expected,action] of [
+ ["leading FEFF","\ufeffrelease","\ufeffrelease","discover"],
+ ["trailing FEFF","release\ufeff","release\ufeff","discover"],
+ ["FEFF alone","\ufeff","\ufeff","discover"],
+ ["NEL edges","\u0085release\u0085","release","discover"],
+ ["NEL alone","\u0085","","catalog"],
+ ["ordinary spaces"," release ","release","discover"]
+])test("Apps search exact Python edge normalization "+width+" "+mode,async t=>{
+ const {p,panel,directory,search,pick,state,calls}=await mount(t,width,640,false,true);
+ state.hook=data=>{
+  if(data.action==="discover")return {items:state.rows.slice(0,1),next:null,truncated:false};
+  if(data.action==="catalog")return {items:[state.app],next:null,pins:[],discover:true};
+ };
+ await directory();await pick(state.app.name).waitFor();
+ const n=calls.length;await search.focus();await p.keyboard.insertText(raw);
+ assert.equal(await search.inputValue(),raw);await p.clock.fastForward(260);
+ await p.waitForFunction(()=>document.querySelector(".apps-host .ap-row"));
+ const observed=calls.slice(n);
+ console.log("APPS_EDGE",JSON.stringify({width,mode,raw,observed}));
+ assert.deepEqual(observed.map(d=>[d.action,d.query]),[[action,expected]]);
+ assert.equal(await search.inputValue(),raw);
+ assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
+});
+
+for(const width of [320,1180])for(const [mode,raw,error] of [
+ ["raw VT","\x0brelease","Use plain text for search."],
+ ["raw FF","release\x0c","Use plain text for search."],
+ ["raw limit"," "+"R".repeat(160),"Use up to 160 characters."]
+])test("Apps search raw validation before normalization "+width+" "+mode,async t=>{
+ const {p,panel,directory,search,pick,state,calls}=await mount(t,width,640,false,true);
+ state.hook=d=>d.action==="discover"?{items:state.rows.slice(0,1),next:null,truncated:false}:null;
+ await directory();await pick(state.app.name).waitFor();
+ const n=calls.length;await search.focus();await p.keyboard.insertText(raw);
+ assert.equal(await search.inputValue(),raw);await p.clock.fastForward(260);
+ const status=panel.getByText(error,{exact:true});
+ console.log("APPS_RAW_VALIDATION",JSON.stringify({width,mode,raw,calls:calls.slice(n),status:await status.count()}));
+ assert.equal(await status.count(),1);assert.equal(calls.length,n);
+ assert.equal(await panel.locator(".ap-row").count(),0);assert.ok(await search.evaluate(e=>e===document.activeElement));
+ await search.selectText();await p.keyboard.insertText(" release ");await p.clock.fastForward(260);
+ await pick(state.rows[0].title).waitFor();assert.deepEqual(calls.slice(n).map(d=>[d.action,d.query]),[["discover","release"]]);
 });

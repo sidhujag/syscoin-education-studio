@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft,guardChatActions} from "./chat.js";
-import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,recipientLines,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,memberMatcher,memberDiscoveryText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,setButtonDestination,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace,selectedChildRange} from "./ui.js";
+import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,recipientLines,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,visibleName,authoredDisplayName,memberMatcher,memberDiscoveryText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,setButtonDestination,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace,selectedChildRange} from "./ui.js";
 
 const paths={
   mention:"M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8",
@@ -662,21 +662,24 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
   function inspect(next,event){
     const same=detail&&detail.type===next.type&&detail.id===next.id&&detail.key===next.key&&detail.thread===next.thread;
-    if(same&&!menu)return;
+    const keyboardThread=event?.detail===0&&next.type==="chat"&&next.thread;
+    if(same&&!menu&&!keyboardThread)return;
     if(!same){
       if(apps()?.leave(side)===false)return;
       if(detail)stack.push(detail);
       else if(event?.detail===0&&list.contains(event.currentTarget))
         next.directoryReturn=event.currentTarget.dataset.anchor;
-      if(event?.detail===0&&next.type==="chat"&&next.thread){
-        const control=event.currentTarget,post=control.closest("article[data-message]");
-        const pane=[detail,main].find(view=>view?.type==="chat"&&view.el.contains(control));
-        if(pane&&post&&control.dataset.postAction)
-          next.postReturn={pane,message:post.dataset.message,action:control.dataset.postAction};
-      }
-      detail=next;
     }
-    menu=false;layout();
+    if(keyboardThread){
+      // Several visible replies can enter the same open thread. Back
+      // belongs to the most recent keyboard entry, even without a new read.
+      const control=event.currentTarget,post=control.closest("article[data-message]");
+      const pane=[detail,main].find(view=>view?.type==="chat"&&view.el.contains(control));
+      if(pane&&post&&control.dataset.postAction)
+        (same?detail:next).postReturn={pane,message:post.dataset.message,action:control.dataset.postAction};
+    }
+    if(!same)detail=next;
+    if(!same||menu){menu=false;layout();}
     focusNavigation(side.querySelector(".ph-head button"));
   }
   function back(event){
@@ -1228,7 +1231,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const el=node("section","ph-panel ph-chat"),feed=node("div","ph-feed"),note=status();
     const entry={el,id,thread,type:"chat",update,sync,stopResume,appChanged(){snapshot=appRevision=null;update();}};
     const write=composer(entry);
-    entry.watch=fields=>{write.watch(fields);fields.set(note,fitPendingFeed);};
+    entry.watch=fields=>{
+      write.watch(fields);fields.set(note,fitPendingFeed);
+      fields.set(feed,()=>distinguishPreviewPosts(feed.children));
+    };
     let snapshot,appRevision,retryEarlier=false,headerVersion,position,serial=0,items=[],before,loading,people={},labels,displayFormat,displayPortraits,drawn=new Map(),memberScope;
     feed.tabIndex=0;feed.setAttribute("aria-label",thread?"Thread messages":"Channel messages");
     const memberCount=()=>1+entry.room.members.length+entry.room.people.length;
@@ -1321,9 +1327,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const target=item.discussion?.root||item.id;
       const open=event=>inspect(chat(id,target),event);
       if(item.reply&&!original&&item.reply.id!==entry.root){
-        const quote=name(item.reply.member_id)+" · "+item.reply.body;
+        const author=name(item.reply.member_id),quote=author+" · "+item.reply.body;
         const quoted=thread?node("span","ph-quote",quote):postButton("ph-quote",quote,open,target);
         if(!thread)quoted.ariaLabel="View thread · Message #"+target+" · "+quote;
+        quoted.dataset.quoteAuthor=author;
         text.append(quoted);
       }
       if(item.app_card&&!item.held&&apps())apps().card(text,item,appTarget);
@@ -1494,53 +1501,41 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         if(author)paintPortrait(row.firstChild,portrait(author,entry.room));
     }
     function distinguishPreviewPosts(rows){
-      const groups=new Map();
-      for(const row of rows){
-        if(!row.matches("article[data-message]:not(.ph-original)")||!row.querySelector(".ph-preview"))continue;
-        const message=row.querySelector(":scope > .ph-message"),meta=message.querySelector(":scope > .ph-meta");
-        if(!meta)continue;
-        // Compare the whole rendered context, not just the image button.
-        // The marker itself is not part of the authored projection.
-        const caption=JSON.stringify([...message.children].map(child=>child===meta?
-          [...meta.children].filter(el=>!el.matches(".ph-preview-source,.ph-quote-source")).map(el=>el.textContent):child.dataset.previewCaption??child.textContent));
-        let group=groups.get(caption);if(!group)groups.set(caption,group=[]);
-        group.push({id:row.dataset.message,meta});
-      }
-      for(const group of groups.values()){
-        const duplicate=new Set(group.map(row=>row.id)).size>1;
-        for(const {id,meta} of group){
-          const prior=meta.querySelector(":scope > .ph-preview-source");
-          if(!duplicate){prior?.remove();continue;}
-          if(prior)continue;
-          const marker=node("small","ph-kind ph-preview-source","Message #"+id);marker.dir="ltr";meta.append(marker);
-        }
-      }
-    }
-    function distinguishQuotePosts(rows){
-      const groups=new Map();
+      const groups=new Map(),updates=[];
+      const captionPart=el=>visibleName(el.dataset.previewCaption??el.textContent);
       for(const row of rows){
         if(!row.matches("article[data-message]:not(.ph-original)"))continue;
-        const message=row.querySelector(":scope > .ph-message"),meta=message?.querySelector(":scope > .ph-meta"),
-          quote=message?.querySelector(":scope > button.ph-quote");
-        const source=quote?.dataset.postAction?.slice("ph-quote:".length);
+        const message=row.querySelector(":scope > .ph-message"),meta=message?.querySelector(":scope > .ph-meta");
+        const preview=!!row.querySelector(".ph-preview"),quote=message?.querySelector(":scope > .ph-quote");
+        // A preview belongs to its post. A quote alone opens the thread,
+        // so several turns with the same root need no extra identifier.
+        const source=preview?row.dataset.message:quote?.dataset.postAction?.slice("ph-quote:".length);
         if(!meta||!/^\d+$/.test(source||""))continue;
-        // A matching visible quote, author, timestamp and reply can open
-        // different exact thread roots. Keep the existing reference in
-        // the metadata, without extending or replacing the quote control.
-        const caption=JSON.stringify([...message.children].map(child=>child===meta?
-          [...meta.children].filter(el=>!el.classList.contains("ph-quote-source")).map(el=>el.textContent):child.dataset.previewCaption??child.textContent));
-        let group=groups.get(caption);if(!group)groups.set(caption,group=[]);
-        group.push({source,meta});
+        const kind=preview?"ph-preview-source":"ph-quote-source";
+        const prior=meta.querySelector(":scope > ."+kind);
+        const caption=[...message.children].map(child=>child===meta?
+          [...meta.children].filter(el=>el!==prior).map(captionPart):
+          child===quote?[visibleName(quote.dataset.quoteAuthor)]:captionPart(child));
+        const key=JSON.stringify([kind,caption]);
+        let group=groups.get(key);if(!group)groups.set(key,group=[]);
+        group.push({source,meta,kind,prior,quote,preview});
       }
+      // Measure only competing destinations under the same displayed
+      // author and post context. Finish all reads before updating labels.
       for(const group of groups.values()){
-        const duplicate=new Set(group.map(row=>row.source)).size>1;
-        for(const {source,meta} of group){
-          const prior=meta.querySelector(":scope > .ph-quote-source");
-          if(!duplicate){prior?.remove();continue;}
-          const label="Thread · Message #"+source;
-          if(prior){if(prior.textContent!==label)prior.textContent=label;continue;}
-          const marker=node("small","ph-kind ph-quote-source",label);marker.dir="ltr";meta.append(marker);
+        const compare=group.some(row=>row.source!==group[0].source),captions=new Map();
+        for(const row of group){
+          const q=compare?row.quote:null,width=q?.clientWidth;
+          const text=q&&(!width||q.scrollWidth<=width)?captionPart(q):null;
+          let ids=captions.get(text);if(!ids)captions.set(text,ids=new Set());
+          ids.add(row.source);row.ids=ids;updates.push(row);
         }
+      }
+      for(const {source,meta,kind,prior,preview,ids} of updates){
+        if(ids.size<2){prior?.remove();continue;}
+        const label=(preview?"":"Thread · ")+"Message #"+source;
+        if(prior){if(prior.textContent!==label)prior.textContent=label;continue;}
+        const marker=node("small","ph-kind "+kind,label);marker.dir="ltr";meta.append(marker);
       }
     }
     function drawRows(shortTime,page){
@@ -1618,9 +1613,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }
       if(!items.length&&!thread)rows.push(node("p","ph-empty",entry.room.members.some(member)?
         "No messages yet. Type @ to ask an agent for a reply.":"No messages yet. Start the conversation."));
-      distinguishPreviewPosts(rows);
-      distinguishQuotePosts(rows);
       updateRows(feed,rows);drawn=next;
+      distinguishPreviewPosts(rows);
       if(page)displayPortraits=portraitProjection();
     }
     function reset(recheck=false){
@@ -2282,6 +2276,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         const retry=notice.querySelector("button");
         notice.firstChild.replaceWith(document.createTextNode("Couldn’t update your workspace. "));
         setRetryPending(retry,false);
+        if(active===retry&&reveal)focusNavigation(retry);
       }
       return;
     }

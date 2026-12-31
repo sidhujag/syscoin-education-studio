@@ -1126,6 +1126,9 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 .quoted{display:grid;gap:1px;flex:1;font-size:13px;border-inline-start:2px solid #82d3a6;padding-inline-start:9px;color:#c8dbd2}
 .quoted strong{color:var(--mint);font-weight:550}
 .quoted span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.quoted:has(>.quote-source-identity){grid-template-columns:fit-content(50%) minmax(0,1fr);column-gap:.5em}
+.quoted>.quote-source-identity{overflow-wrap:anywhere}
+.quoted:has(>.quote-source-identity)>span{grid-column:1/-1}
 #quote .quoted{display:flex;align-items:baseline;flex-wrap:wrap;column-gap:.5em}
 #quote .quoted strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #quote .quoted span{flex:1 1 100%}

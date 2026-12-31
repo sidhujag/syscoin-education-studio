@@ -69053,14 +69053,20 @@ for(const width of [320,1180])for(const dir of ["ltr","rtl"])test("Inbox decisio
  }
  console.log("INBOX_DECISION_TITLE_DIRECTION",JSON.stringify({width,dir,observed}));
  assert.equal(new Set(observed.map(r=>r.ax)).size,4);assert.deepEqual(posts,[]);
- assert.ok(observed.every(({glyphs:g,authored})=>g?.hit&&g.word.top===g.punct.top&&(authored==="rtl"?g.punct.right<=g.word.left+.5:g.punct.left>=g.word.right-.5)),JSON.stringify(observed));
+ // Adjacent Range boxes can share a rounded pixel. The punctuation's
+ // hit point must still be outside the entire word on the authored side.
+ assert.ok(observed.every(({glyphs:g,authored})=>{
+   if(!g?.isolate||!g.hit||g.word.top!==g.punct.top)return false;
+   const center=(g.punct.left+g.punct.right)/2;
+   return authored==="rtl"?center<g.word.left:center>g.word.right;
+ }),JSON.stringify(observed));
 });
 
 // History's ordinary navigation controls remain distinct and readable at
 // high contrast and enlarged text without opening a conversation.
 for(const [width,height,scale,dir] of [[320,560,1,"ltr"],[1180,640,1,"rtl"],[320,240,3,"rtl"],[568,180,3,"ltr"]])
 test("Conversation History passive controls high contrast aperture "+[width,height,scale,dir].join(" "),async t=>{
- const {p,open,user,handlers,posts,reads}=await portal(t,{width});
+ const {p,open,user,handlers,posts,reads}=await portal(t,{width,rasterScreenshot:scale===1});
  user.briefing=true;user.conversations=true;
  const threads=Array.from({length:8},(_,i)=>({thread:"group:"+(i+1),title:"Release "+(i+1),preview:"Ordinary note",created_at:now-i*60}));
  handlers.briefing=()=>({items:[],threads,retired:[]});

@@ -128,6 +128,39 @@ class Queue(TestCase):
             self.assertEqual(cpu.inspect(db,NOW+1801,job["id"])["state"],"cancelled")
 
 
+    def test_expiry_projects_metadata_but_reseals_exact_signed_program(self):
+        from studio import client_peer_numeric
+        suffix="\nprint(value)"
+        prefix="value=1\n# "
+        program=prefix+"n"*(6000-len(prefix)-len(suffix))+suffix
+        self.assertEqual(len(program.encode()),6000)
+        self.assertEqual(client_peer_numeric.program(program),program)
+        self.grant(limit=2,minutes=60)
+        with self.write() as db:
+            older=self.submit(db,key="expiry-metadata-older",program=program)
+            sample(db,NOW+1790)
+            current=self.submit(db,key="expiry-metadata-current",now=NOW+1790,program=program)
+            previous=cpu.inspect(db,NOW+1790,older["id"])
+            unchanged=cpu.inspect(db,NOW+1790,current["id"])
+            self.assertEqual(previous["state"],"queued")
+            self.assertEqual(unchanged["state"],"queued")
+        with self.write() as db:
+            sample(db,NOW+1801)
+            with trace_statements() as reads:
+                cpu.expire(db,NOW+1801)
+            cancelled=cpu.inspect(db,NOW+1801,older["id"])
+            surviving=cpu.inspect(db,NOW+1801,current["id"])
+            self.assertEqual(cancelled["state"],"cancelled")
+            self.assertEqual(cancelled["request"],previous["request"])
+            self.assertEqual(cancelled["program_sha256"],previous["program_sha256"])
+            self.assertNotEqual(cancelled["proof"],previous["proof"])
+            self.assertEqual(cancelled["request"]["data"]["program"],program)
+            self.assertEqual(surviving,unchanged)
+            sweep=[q for q in reads if "WHERE state IN ('queued','claimed')" in q]
+            self.assertEqual(len(sweep),1,sweep)
+            self.assertEqual(reads.count("SELECT * FROM org_peer_cpu_jobs WHERE id=%s"),1)
+            self.assertIn("SELECT id,grant_id,state,deadline,created FROM org_peer_cpu_jobs",sweep[0])
+
     def test_default_off_explicit_only_and_reporter_cannot_enable_ssh(self):
         with self.write() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_peer_cpu_grants").fetchone()[0],0)

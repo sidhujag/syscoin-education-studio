@@ -529,7 +529,7 @@ def expire(db, now):
     # The native startup owns the permission index. Expiry only settles receipts.
     # Idle sweeps and elapsed deadlines need no current roster or host view.
     view = None
-    for job in db.execute("""SELECT * FROM org_peer_cpu_jobs
+    for job in db.execute("""SELECT id,grant_id,state,deadline,created FROM org_peer_cpu_jobs
             WHERE state IN ('queued','claimed') OR (state='running' AND deadline<=%s)""",(now,)).fetchall():
         if job["state"]=="running":
             _end(db,job["id"],now,"unknown")

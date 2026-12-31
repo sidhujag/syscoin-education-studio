@@ -7392,3 +7392,58 @@ for(const width of [320,1180])test("Participant open nested thread cannot restor
  const calls=await p.evaluate(()=>fixture.calls.map(({op,query})=>[op,query]));
  assert.deepEqual(calls,width===320?[["channel-list",""],["channel-read","&member=group:1&root=40"]]:[["channel-list",""],["channel-read","&member=group:1"],["channel-read","&member=group:1&root=40"]]);await noParticipantWrites(p);
 });
+
+// A passive latest-page response can retire a current reader action even
+// when the previous accepted channel directory still contains the channel.
+for(const width of [320,1180])for(const mode of ["404 author","409 reply","newer search","success","503"])
+test("Participant latest read · terminal post focus "+width+" "+mode,async t=>{
+ const p=await mount(t,width,"UTC",{height:600,mouse:true}),main=p.locator(".ph-main"),feed=main.locator(".ph-feed");
+ const notice=main.locator(".ph-chat > .ph-notice"),row=feed.locator('[data-message="42"]');
+ const control=row.locator(mode==="409 reply"?".ph-reply":".ph-author");
+ await control.waitFor();const original=await control.elementHandle();
+ await control.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ const placement=locator=>locator.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect(),g=elementPlacement(el);
+   return {focused:el===document.activeElement,keyboard:el.matches(":focus-visible"),full:g?.full,visible:g?.visible,
+     hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+ });
+ const before=await placement(control);
+ assert.ok(before.focused&&before.keyboard&&before.full&&before.hit,JSON.stringify(before));
+ await p.evaluate(()=>{fixture.calls.length=0;fixture.add(1,43,"kai","Fictional later status");
+   fixture.wait=true;fixture.release=null;fixture.pendingTerminal=home.refresh();});
+ await p.waitForFunction(()=>typeof fixture.release==="function");
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+ let search;
+ if(mode==="newer search"){
+   await menu(p,width);search=p.getByRole("searchbox");
+   await search.fill("Release");await search.evaluate(el=>el.setSelectionRange(1,5,"backward"));
+   const newer=await placement(search);assert.ok(newer.focused&&newer.full&&newer.hit,JSON.stringify(newer));
+ }
+ await p.evaluate(async mode=>{
+   fixture.channelError=mode==="success"?null:mode==="409 reply"?409:mode==="503"?503:404;
+   fixture.release();await fixture.pendingTerminal;
+ },mode);
+ const actual=await p.evaluate(()=>({active:document.activeElement.className||document.activeElement.tagName,
+   label:document.activeElement.getAttribute("aria-label")||""}));
+ console.log("PARTICIPANT_LATEST_TERMINAL_POST",JSON.stringify({width,mode,before,actual}));
+ if(mode==="success"||mode==="503"){
+   if(mode==="success")await feed.getByText("Fictional later status",{exact:true}).waitFor();
+   else await notice.getByText("Messages couldn’t load.",{exact:false}).waitFor();
+   assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+ }else{
+   await notice.getByText("This conversation is no longer available.",{exact:true}).waitFor({state:mode==="newer search"&&width===320?"attached":"visible"});
+   assert.equal(await original.evaluate(el=>el.isConnected),false);
+   assert.equal(await feed.locator("[data-message]").count(),0);
+   assert.ok(await main.locator("textarea").isHidden());
+   if(mode==="newer search"){
+     assert.deepEqual(await search.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection,el===document.activeElement]),["Release",1,5,"backward",true]);
+   }else{
+     assert.equal(actual.label,"Channel messages");
+     assert.ok(await feed.evaluate(el=>el===document.activeElement));
+     const read=await placement(notice);assert.ok(read.full&&read.hit,JSON.stringify(read));
+     await p.keyboard.press("Enter");assert.ok(await feed.evaluate(el=>el===document.activeElement));
+   }
+ }
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null,c.query])),[["channel-list",null,""],["channel-read",null,"&member=group:1"]]);
+ await noParticipantWrites(p);
+});

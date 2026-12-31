@@ -66288,3 +66288,278 @@ test("Standing permission · visibility check preserves existing workspace lock 
  assert.equal(await editor.inputValue(),"Keep this newer draft"+(mode==="healthy"?".":""));
  assert.ok(await original.evaluate(el=>el.isConnected));assert.deepEqual(posts,[]);
 });
+
+// A read-only Resources failure is actionable even when the current
+// inventory vanishes. Keep its exact message and keyboard retry readable
+// at enlarged phone sizes; no resource change or credential operation.
+for(const [width,height,scale] of [[240,320,3],[280,320,3],[320,340,3],[320,340,1],[1180,420,1]])for(const dir of ["ltr","rtl"])
+test("Resources refresh · compact exact refusal and retry aperture "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
+ await p.setViewportSize({width,height});
+ await p.evaluate(({scale,dir})=>{
+  document.documentElement.dir=dir;const row=document.querySelector("#resources > .row"),nodes=[row,...row.querySelectorAll("*")];
+  const sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },{scale,dir});
+ const refresh=p.locator("#resource-refresh"),status=p.locator("#resource-status"),text="Could not load Resources. Refresh to try again.";
+ const before=reads.filter(op=>op==="resources").length;
+ handlers.resources=()=>"drop";handlers.resource=()=>{throw Error("Unexpected mutation");};
+ await refresh.focus();await p.keyboard.press("Enter");
+ await p.waitForSelector("#resource-refresh:enabled");await p.waitForSelector("#resource-body",{state:"hidden"});
+ await p.waitForFunction(text=>document.getElementById("resource-status").textContent===text,text);
+ const actual=await status.evaluate(async e=>{
+  const button=document.getElementById("resource-refresh"),r=e.getBoundingClientRect(),b=button.getBoundingClientRect(),row=e.parentElement.getBoundingClientRect();
+  const wordRects=el=>{const text=el.firstChild,range=new Range(),words=[];let i=0;for(const word of text.data.split(/\s+/)){
+    const glyphs=[];for(let k=0;k<word.length;k++){range.setStart(text,i+k);range.setEnd(text,i+k+1);const g=range.getBoundingClientRect();glyphs.push({left:g.left,right:g.right,top:g.top,bottom:g.bottom,width:g.width,height:g.height});}
+    words.push({word,glyphs,lines:new Set(glyphs.map(g=>Math.round(g.top))).size});i+=word.length+1;
+  }return words;};
+  const words=wordRects(e),retry=wordRects(button),aperture=(el,rect,items)=>items.flatMap(w=>w.glyphs).every(g=>g.width>0&&g.height>0&&g.left>=Math.max(rect.left,0)-1&&g.right<=Math.min(rect.right,innerWidth)+1);
+  const g=(await import("/ui.js")).elementPlacement(button),clip=g?.clip;
+  const hit=clip&&button.contains(document.elementFromPoint((Math.max(b.left,clip.left)+Math.min(b.right,clip.right))/2,(Math.max(b.top,clip.top)+Math.min(b.bottom,clip.bottom))/2));
+  return {status:r.toJSON(),button:b.toJSON(),row:row.toJSON(),font:parseFloat(getComputedStyle(e).fontSize),words:words.map(w=>[w.word,w.lines]),
+   retry:retry.map(w=>[w.word,w.lines]),ink:aperture(e,r,words)&&aperture(button,b,retry),overflow:document.documentElement.scrollWidth-innerWidth,focus:button===document.activeElement,keyboard:button.matches(":focus-visible"),hit};
+ });
+ console.log("PASS124_RESOURCE_RETRY",JSON.stringify({width,height,scale,dir,actual}));
+ assert.ok(actual.ink&&actual.overflow<=1&&actual.focus&&actual.keyboard&&actual.hit,JSON.stringify(actual));
+ // A short ordinary word that fits a full row should not fracture into
+ // letters merely to share a row with the Refresh control.
+ assert.equal(actual.words.find(w=>w[0]==="Could")[1],1,JSON.stringify(actual));
+ assert.equal(actual.retry[0][1],1,JSON.stringify(actual));
+ assert.equal(await status.textContent(),text);
+ handlers.resources=()=>inventory;await p.keyboard.press("Enter");await p.waitForSelector("#resource-body");
+ assert.equal(await status.textContent(),"");assert.ok(await refresh.evaluate(e=>e===document.activeElement));
+ assert.equal(reads.filter(op=>op==="resources").length,before+2);assert.deepEqual(posts,[]);
+});
+
+// Full keyboard-only workspace navigation on short enlarged layouts. The
+// active Team board has a different masthead to Settings and Work; each
+// return should leave the exact current launcher reachable with no write.
+for(const [width,height,scale] of [[240,320,3],[320,340,3],[1180,620,1]])for(const dir of ["ltr","rtl"])
+test("Workspace journey · exact keyboard route and short return "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,user,handlers,open,board,reads,posts}=await boardDesk(t,width);user.apps=false;
+ await p.setViewportSize({width,height});await open();await board.locator(".team-card").first().waitFor();
+ await p.evaluate(({scale,dir})=>{
+  document.documentElement.dir=dir;
+  const nodes=[...document.querySelectorAll(".mast,.mast *,#workspace-work,#workspace-work *,#work-back")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+  nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },{scale,dir});
+ const trace=[];
+ const sample=async(target,label)=>{
+  await p.waitForTimeout(120);
+  const r=await target.evaluate(async e=>{
+   const b=e.getBoundingClientRect(),g=(await import("/ui.js")).elementPlacement(e),c=g?.clip;
+   const l=Math.max(b.left,c?.left??0,0),r=Math.min(b.right,c?.right??innerWidth,innerWidth),t=Math.max(b.top,c?.top??0,0),d=Math.min(b.bottom,c?.bottom??innerHeight,innerHeight);
+   const walker=document.createTreeWalker(e,NodeFilter.SHOW_TEXT),glyphs=[];let n;while(n=walker.nextNode())for(const m of n.data.matchAll(/\S/gu)){const q=new Range();q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);for(const b of q.getClientRects())if(b.width&&b.height)glyphs.push({left:b.left,right:b.right});}
+   const label=e.matches("#nav button")?[...e.childNodes].find(n=>n.nodeType===Node.TEXT_NODE&&n.data.trim()):null;
+   const lines=new Set();if(label)for(const m of label.data.matchAll(/\S/gu)){const q=new Range();q.setStart(label,m.index);q.setEnd(label,m.index+m[0].length);for(const g of q.getClientRects())if(g.width&&g.height)lines.add(Math.round(g.top));}
+   return {id:e.id||e.dataset.view,text:e.innerText,wordLines:label?lines.size:null,focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),rect:b.toJSON(),clip:c,
+    hit:r>l&&d>t&&e.contains(document.elementFromPoint((l+r)/2,(t+d)/2)),aperture:[r-l,d-t],ink:glyphs.length>0&&glyphs.every(x=>x.left>=Math.max(0,b.left)-1&&x.right<=Math.min(innerWidth,b.right)+1),
+    overflow:document.documentElement.scrollWidth-innerWidth};
+  });trace.push({label,...r});return r;
+ };
+ const tabs=async(target,back=false)=>{
+  for(let i=0;i<20&&!await target.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press(back?"Shift+Tab":"Tab");
+  assert.ok(await target.evaluate(e=>e===document.activeElement),"Native keyboard reaches "+await target.evaluate(e=>e.id||e.dataset.view));
+ };
+ const team=p.locator('#nav [data-view="team"]'),prefs=p.locator("#prefs"),work=p.locator("#workspace-work"),back=p.locator("#work-back"),chats=p.locator("#show-chats");
+ // Only the starting landmark is explicitly focused; every subsequent
+ // navigation and selection is an actual native keyboard operation.
+ await p.locator(".mast .brand").focus();await tabs(team);await sample(team,"Team initial");
+ await tabs(prefs);await sample(prefs,"Settings launch");await p.keyboard.press("Enter");await p.waitForSelector('#settings[data-ready="true"]');assert.match(await p.title(),/^Settings/);
+ await sample(prefs,"Settings persistent");
+ await tabs(work);await sample(work,"Work from Settings");await p.keyboard.press("Enter");await p.waitForSelector("#work-back:focus");assert.match(await p.title(),/^Work/);
+ assert.equal(await back.innerText(),"Back to Settings");await sample(back,"Work Back");
+ await p.keyboard.press("Enter");await p.waitForSelector("#workspace-work:focus");await p.waitForSelector('#settings[data-ready="true"]');await sample(work,"Settings return");
+ await tabs(team,true);await sample(team,"Team launch");await p.keyboard.press("Enter");await board.locator(".team-card").first().waitFor();await sample(team,"Team return");
+ await tabs(chats);await sample(chats,"Chats launch");await p.keyboard.press("Enter");await p.waitForSelector("#chat-rail:not([hidden])");
+ await p.waitForSelector("#rail-search:focus");await sample(p.locator("#rail-search"),"Chats reader");
+ await p.keyboard.press("Escape");await p.waitForSelector("#detail",{state:"hidden"});await sample(chats,"Chats exact return");
+ console.log("PASS125_WORKSPACE_JOURNEY",JSON.stringify({width,height,scale,dir,trace}));
+ for(const item of trace)assert.ok(item.focus&&item.keyboard&&item.hit&&item.aperture[0]>=20&&item.aperture[1]>=20&&item.overflow<=1&&(item.id==="rail-search"||item.ink)&&(item.wordLines===null||item.wordLines===1),JSON.stringify({width,height,scale,dir,item,trace}));
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+// Both adaptations in the same mounted Settings visit: a wrapped
+// enlarged masthead changes the outer reader's height before Refresh.
+for(const width of [240,320])for(const dir of ["ltr","rtl"])
+test("Workspace and Resources · combined enlarged keyboard reader "+width+" "+dir,async t=>{
+ const {p,user,handlers,open,reads,posts}=await portal(t,{width});Object.assign(user,{conversations:true,briefing:true});
+ handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const info={revision:0,configured:false},inventory={servers:{sample:{...info,label:"Fictional workspace"}},providers:{clore:{...info},runpod:{...info},agentmail:{...info},botsinbox:{...info}}};
+ handlers.resources=()=>inventory;handlers.resource=()=>{throw Error("Unexpected resource mutation");};
+ await p.setViewportSize({width,height:340});await open();
+ await p.evaluate(dir=>{
+  document.documentElement.dir=dir;const mast=document.querySelector(".mast"),row=document.querySelector("#resources > .row"),nodes=[mast,...mast.querySelectorAll("*"),row,...row.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+  nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));
+ },dir);
+ const prefs=p.locator("#prefs"),refresh=p.locator("#resource-refresh"),status=p.locator("#resource-status");
+ await p.locator(".mast .brand").focus();for(let i=0;i<10&&!await prefs.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ assert.ok(await prefs.evaluate(e=>e===document.activeElement));await p.keyboard.press("Enter");await p.waitForSelector('#settings[data-ready="true"]');
+ const measure=target=>target.evaluate(async e=>{
+  const g=(await import("/ui.js")).elementPlacement(e),b=e.getBoundingClientRect(),c=g?.clip;
+  const l=Math.max(b.left,c?.left??0,0),r=Math.min(b.right,c?.right??innerWidth,innerWidth),t=Math.max(b.top,c?.top??0,0),d=Math.min(b.bottom,c?.bottom??innerHeight,innerHeight);
+  const n=[...e.childNodes].find(n=>n.nodeType===Node.TEXT_NODE&&n.data.trim()),lines=new Set(),glyphs=[];
+  if(n)for(const m of n.data.matchAll(/\S/gu)){const q=new Range();q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);for(const v of q.getClientRects())if(v.width&&v.height){lines.add(Math.round(v.top));glyphs.push(v);}}
+  return {rect:b.toJSON(),clip:c,lines:lines.size,ink:glyphs.length>0&&glyphs.every(x=>x.left>=b.left-1&&x.right<=b.right+1&&x.left>=0&&x.right<=innerWidth+1),focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),hit:r>l&&d>t&&e.contains(document.elementFromPoint((l+r)/2,(t+d)/2)),overflow:document.documentElement.scrollWidth-innerWidth};
+ });
+ const launch=await measure(prefs);assert.ok(launch.focus&&launch.keyboard&&launch.hit&&launch.ink&&launch.lines===1&&launch.overflow<=1,JSON.stringify(launch));
+ const summary=p.locator("#resources > summary");await summary.press("Enter");await p.waitForSelector("#resource-body");
+ const prior=reads.filter(op=>op==="resources").length;handlers.resources=()=>"drop";
+ await refresh.press("Enter");await p.waitForSelector("#resource-refresh:enabled");await p.waitForSelector("#resource-body",{state:"hidden"});
+ assert.equal(await status.textContent(),"Could not load Resources. Refresh to try again.");
+ const retry=await measure(refresh);console.log("PASS125_COMBINED_READER",JSON.stringify({width,dir,launch,retry}));
+ assert.ok(retry.focus&&retry.keyboard&&retry.hit&&retry.ink&&retry.lines===1&&retry.overflow<=1,JSON.stringify(retry));
+ handlers.resources=()=>inventory;await p.keyboard.press("Enter");await p.waitForSelector("#resource-body");
+ assert.equal(await status.textContent(),"");assert.ok(await refresh.evaluate(e=>e===document.activeElement));
+ assert.equal(reads.filter(op=>op==="resources").length,prior+2);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+// A compact landscape reader needs space for complete fact headings
+// before the signed record's long values. Inspect only synthetic data.
+for(const [width,scale,dir] of [[568,3,"ltr"],[568,3,"rtl"],[1180,3,"ltr"],[568,1,"ltr"],[320,3,"ltr"]])test("CPU receipt fact aperture "+[width,scale,dir].join(" "),async t=>{
+ const f=await independentCPU(t,{width,existing:true}),{p,box,team,inspection,posts}=f;
+ f.submit=()=>({...team,inspection});
+ await p.evaluate(d=>document.documentElement.dir=d,dir);
+ await box.getByText("Inspect #41",{exact:true}).press("Enter");
+ const detail=p.locator("#peer-inspection");
+ await detail.getByText("Signed request",{exact:true}).waitFor();
+ await p.setViewportSize({width,height:240});
+ await detail.evaluate((root,scale)=>{const es=[root,...root.querySelectorAll("*")],sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));es.forEach((e,i)=>e.style.fontSize=sizes[i]*scale+"px");},scale);
+ const geometry=await detail.evaluate(e=>{
+  const dl=e.querySelector("dl"),dt=[...dl.querySelectorAll("dt")];
+  const word=d=>{let max=0;for(const w of d.textContent.matchAll(/[\p{L}\p{N}]+/gu)){const ys=new Set;for(let i=w.index;i<w.index+w[0].length;i++){const n=d.firstChild,r=new Range;r.setStart(n,i);r.setEnd(n,i+1);ys.add(Math.round(r.getBoundingClientRect().top));}max=Math.max(max,ys.size);}return max;};
+  return {width:dl.clientWidth,display:getComputedStyle(dl).display,heading:dt.map(d=>({text:d.textContent,wordLines:word(d),w:d.clientWidth,h:d.clientHeight})),bodyWidth:document.documentElement.scrollWidth,viewport:innerWidth};
+ });
+ console.log("CPU_FACT_APERTURE",JSON.stringify({width,scale,dir,geometry}));
+ assert.ok(geometry.bodyWidth<=width);
+ assert.ok(geometry.heading.every(h=>h.wordLines===1),JSON.stringify(geometry));
+ // Keyboard traversal reaches both signed disclosures and exact close,
+ // without requesting an additional receipt or changing a permission.
+ const request=detail.getByText("Signed request",{exact:true}),receipt=detail.getByText("Signed receipt",{exact:true}),close=detail.getByRole("button",{name:"Hide details"});
+ await detail.focus();await p.keyboard.press("Tab");assert.ok(await request.evaluate(e=>document.activeElement===e));await p.keyboard.press("Enter");await p.keyboard.press("Tab");assert.ok(await receipt.evaluate(e=>document.activeElement===e));await p.keyboard.press("Enter");await p.keyboard.press("Tab");assert.ok(await close.evaluate(e=>document.activeElement===e));
+ await p.keyboard.press("Enter");assert.ok(await box.getByText("Inspect #41",{exact:true}).evaluate(e=>document.activeElement===e));
+ assert.equal(await detail.textContent(),"");
+ assert.deepEqual(posts,[{op:"assembly",body:{action:"compute_inspect",id:41,batch:team.batch}}]);
+});
+
+for(const [width,height,scale] of [[240,320,3]])for(const dir of ["ltr","rtl"])
+test("Resources refresh · actual word width diagnostic "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
+ await p.setViewportSize({width,height});
+ await p.evaluate(({scale,dir})=>{
+  document.documentElement.dir=dir;const row=document.querySelector("#resources > .row"),nodes=[row,...row.querySelectorAll("*")];
+  const sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },{scale,dir});
+ const refresh=p.locator("#resource-refresh"),status=p.locator("#resource-status"),text="Could not load Resources. Refresh to try again.";
+ const before=reads.filter(op=>op==="resources").length;
+ handlers.resources=()=>"drop";handlers.resource=()=>{throw Error("Unexpected mutation");};
+ await refresh.focus();await p.keyboard.press("Enter");
+ await p.waitForSelector("#resource-refresh:enabled");await p.waitForSelector("#resource-body",{state:"hidden"});
+ await p.waitForFunction(text=>document.getElementById("resource-status").textContent===text,text);
+ const actual=await status.evaluate(async e=>{
+  const button=document.getElementById("resource-refresh"),r=e.getBoundingClientRect(),b=button.getBoundingClientRect(),row=e.parentElement.getBoundingClientRect();
+  const wordRects=el=>{const text=el.firstChild,range=new Range(),words=[];let i=0;for(const word of text.data.split(/\s+/)){
+    const glyphs=[];for(let k=0;k<word.length;k++){range.setStart(text,i+k);range.setEnd(text,i+k+1);const g=range.getBoundingClientRect();glyphs.push({left:g.left,right:g.right,top:g.top,bottom:g.bottom,width:g.width,height:g.height});}
+    words.push({word,glyphs,lines:new Set(glyphs.map(g=>Math.round(g.top))).size});i+=word.length+1;
+  }return words;};
+  const words=wordRects(e),retry=wordRects(button),aperture=(el,rect,items)=>items.flatMap(w=>w.glyphs).every(g=>g.width>0&&g.height>0&&g.left>=Math.max(rect.left,0)-1&&g.right<=Math.min(rect.right,innerWidth)+1);
+  const g=(await import("/ui.js")).elementPlacement(button),clip=g?.clip;
+  const hit=clip&&button.contains(document.elementFromPoint((Math.max(b.left,clip.left)+Math.min(b.right,clip.right))/2,(Math.max(b.top,clip.top)+Math.min(b.bottom,clip.bottom))/2));
+  const style=getComputedStyle(button),ctx=document.createElement("canvas").getContext("2d");
+  ctx.font=[style.fontWeight,style.fontSize,style.fontFamily].join(" ");
+  return {naturalWidth:ctx.measureText(button.textContent).width,buttonPadding:[style.paddingLeft,style.paddingRight],buttonClient:button.clientWidth,
+   flex:[style.flexBasis,style.flexShrink,style.maxInlineSize],status:r.toJSON(),button:b.toJSON(),row:row.toJSON(),font:parseFloat(getComputedStyle(e).fontSize),words:words.map(w=>[w.word,w.lines]),
+   retry:retry.map(w=>[w.word,w.lines]),ink:aperture(e,r,words)&&aperture(button,b,retry),overflow:document.documentElement.scrollWidth-innerWidth,focus:button===document.activeElement,keyboard:button.matches(":focus-visible"),hit};
+ });
+ console.log("PASS124_RESOURCE_RETRY",JSON.stringify({width,height,scale,dir,actual}));
+ assert.ok(actual.ink&&actual.overflow<=1&&actual.focus&&actual.keyboard&&actual.hit,JSON.stringify(actual));
+ // A short ordinary word that fits a full row should not fracture into
+ // letters merely to share a row with the Refresh control.
+ assert.equal(actual.words.find(w=>w[0]==="Could")[1],1,JSON.stringify(actual));
+ assert.equal(actual.retry[0][1],1,JSON.stringify(actual));
+ assert.equal(await status.textContent(),text);
+ handlers.resources=()=>inventory;await p.keyboard.press("Enter");await p.waitForSelector("#resource-body");
+ assert.equal(await status.textContent(),"");assert.ok(await refresh.evaluate(e=>e===document.activeElement));
+ assert.equal(reads.filter(op=>op==="resources").length,before+2);assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale] of [[568,340,2],[568,340,3],[750,340,3]])for(const dir of ["ltr","rtl"])
+test("Workspace journey · widened enlarged exact keyboard route and short return "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,user,handlers,open,board,reads,posts}=await boardDesk(t,width);user.apps=false;
+ await p.setViewportSize({width,height});await open();await board.locator(".team-card").first().waitFor();
+ await p.evaluate(({scale,dir})=>{
+  document.documentElement.dir=dir;
+  const nodes=[...document.querySelectorAll(".mast,.mast *,#workspace-work,#workspace-work *,#work-back")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+  nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },{scale,dir});
+ const trace=[];
+ const sample=async(target,label)=>{
+  await p.waitForTimeout(120);
+  const r=await target.evaluate(async e=>{
+   const b=e.getBoundingClientRect(),g=(await import("/ui.js")).elementPlacement(e),c=g?.clip;
+   const l=Math.max(b.left,c?.left??0,0),r=Math.min(b.right,c?.right??innerWidth,innerWidth),t=Math.max(b.top,c?.top??0,0),d=Math.min(b.bottom,c?.bottom??innerHeight,innerHeight);
+   const walker=document.createTreeWalker(e,NodeFilter.SHOW_TEXT),glyphs=[];let n;while(n=walker.nextNode())for(const m of n.data.matchAll(/\S/gu)){const q=new Range();q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);for(const b of q.getClientRects())if(b.width&&b.height)glyphs.push({left:b.left,right:b.right});}
+   const label=e.matches("#nav button")?[...e.childNodes].find(n=>n.nodeType===Node.TEXT_NODE&&n.data.trim()):null;
+   const lines=new Set();if(label)for(const m of label.data.matchAll(/\S/gu)){const q=new Range();q.setStart(label,m.index);q.setEnd(label,m.index+m[0].length);for(const g of q.getClientRects())if(g.width&&g.height)lines.add(Math.round(g.top));}
+   return {id:e.id||e.dataset.view,text:e.innerText,wordLines:label?lines.size:null,focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),rect:b.toJSON(),clip:c,
+    hit:r>l&&d>t&&e.contains(document.elementFromPoint((l+r)/2,(t+d)/2)),aperture:[r-l,d-t],ink:glyphs.length>0&&glyphs.every(x=>x.left>=Math.max(0,b.left)-1&&x.right<=Math.min(innerWidth,b.right)+1),
+    overflow:document.documentElement.scrollWidth-innerWidth};
+  });trace.push({label,...r});return r;
+ };
+ const tabs=async(target,back=false)=>{
+  for(let i=0;i<20&&!await target.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press(back?"Shift+Tab":"Tab");
+  assert.ok(await target.evaluate(e=>e===document.activeElement),"Native keyboard reaches "+await target.evaluate(e=>e.id||e.dataset.view));
+ };
+ const team=p.locator('#nav [data-view="team"]'),prefs=p.locator("#prefs"),work=p.locator("#workspace-work"),back=p.locator("#work-back"),chats=p.locator("#show-chats");
+ // Only the starting landmark is explicitly focused; every subsequent
+ // navigation and selection is an actual native keyboard operation.
+ await p.locator(".mast .brand").focus();await tabs(team);await sample(team,"Team initial");
+ await tabs(prefs);await sample(prefs,"Settings launch");await p.keyboard.press("Enter");await p.waitForSelector('#settings[data-ready="true"]');assert.match(await p.title(),/^Settings/);
+ await sample(prefs,"Settings persistent");
+ await tabs(work);await sample(work,"Work from Settings");await p.keyboard.press("Enter");await p.waitForSelector("#work-back:focus");assert.match(await p.title(),/^Work/);
+ assert.equal(await back.innerText(),"Back to Settings");await sample(back,"Work Back");
+ await p.keyboard.press("Enter");await p.waitForSelector("#workspace-work:focus");await p.waitForSelector('#settings[data-ready="true"]');await sample(work,"Settings return");
+ await tabs(team,true);await sample(team,"Team launch");await p.keyboard.press("Enter");await board.locator(".team-card").first().waitFor();await sample(team,"Team return");
+ await tabs(chats);await sample(chats,"Chats launch");await p.keyboard.press("Enter");await p.waitForSelector("#chat-rail:not([hidden])");
+ await p.waitForSelector("#rail-search:focus");await sample(p.locator("#rail-search"),"Chats reader");
+ await p.keyboard.press("Escape");await p.waitForSelector("#detail",{state:"hidden"});await sample(chats,"Chats exact return");
+ console.log("PASS125_WORKSPACE_JOURNEY",JSON.stringify({width,height,scale,dir,trace}));
+ for(const item of trace)assert.ok(item.focus&&item.keyboard&&item.hit&&item.aperture[0]>=20&&item.aperture[1]>=20&&item.overflow<=1&&(item.id==="rail-search"||item.ink)&&(item.wordLines===null||item.wordLines===1),JSON.stringify({width,height,scale,dir,item,trace}));
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+
+for(const width of [240])for(const dir of ["ltr","rtl"])
+test("Workspace and Resources · actual visible Tab retry origin "+width+" "+dir,async t=>{
+ const {p,user,handlers,open,reads,posts}=await portal(t,{width});Object.assign(user,{conversations:true,briefing:true});
+ handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const info={revision:0,configured:false},inventory={servers:{sample:{...info,label:"Fictional workspace"}},providers:{clore:{...info},runpod:{...info},agentmail:{...info},botsinbox:{...info}}};
+ handlers.resources=()=>inventory;handlers.resource=()=>{throw Error("Unexpected resource mutation");};
+ await p.setViewportSize({width,height:340});await open();
+ await p.evaluate(dir=>{
+  document.documentElement.dir=dir;const mast=document.querySelector(".mast"),row=document.querySelector("#resources > .row"),nodes=[mast,...mast.querySelectorAll("*"),row,...row.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+  nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));
+ },dir);
+ const prefs=p.locator("#prefs"),refresh=p.locator("#resource-refresh"),status=p.locator("#resource-status");
+ await p.locator(".mast .brand").focus();for(let i=0;i<10&&!await prefs.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ assert.ok(await prefs.evaluate(e=>e===document.activeElement));await p.keyboard.press("Enter");await p.waitForSelector('#settings[data-ready="true"]');
+ const measure=target=>target.evaluate(async e=>{
+  const g=(await import("/ui.js")).elementPlacement(e),b=e.getBoundingClientRect(),c=g?.clip;
+  const l=Math.max(b.left,c?.left??0,0),r=Math.min(b.right,c?.right??innerWidth,innerWidth),t=Math.max(b.top,c?.top??0,0),d=Math.min(b.bottom,c?.bottom??innerHeight,innerHeight);
+  const n=[...e.childNodes].find(n=>n.nodeType===Node.TEXT_NODE&&n.data.trim()),lines=new Set(),glyphs=[];
+  if(n)for(const m of n.data.matchAll(/\S/gu)){const q=new Range();q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);for(const v of q.getClientRects())if(v.width&&v.height){lines.add(Math.round(v.top));glyphs.push(v);}}
+  return {rect:b.toJSON(),clip:c,lines:lines.size,ink:glyphs.length>0&&glyphs.every(x=>x.left>=b.left-1&&x.right<=b.right+1&&x.left>=0&&x.right<=innerWidth+1),focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),hit:r>l&&d>t&&e.contains(document.elementFromPoint((l+r)/2,(t+d)/2)),overflow:document.documentElement.scrollWidth-innerWidth};
+ });
+ const launch=await measure(prefs);assert.ok(launch.focus&&launch.keyboard&&launch.hit&&launch.ink&&launch.lines===1&&launch.overflow<=1,JSON.stringify(launch));
+ const summary=p.locator("#resources > summary");await summary.press("Enter");await p.waitForSelector("#resource-body");
+ const prior=reads.filter(op=>op==="resources").length;handlers.resources=()=>"drop";
+ for(let i=0;i<10&&!await refresh.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ const origin=await measure(refresh);console.log("PASS125_COMBINED_RETRY_ORIGIN",JSON.stringify({width,dir,origin}));
+ assert.ok(origin.focus&&origin.keyboard&&origin.hit&&origin.ink&&origin.lines===1&&origin.overflow<=1,JSON.stringify(origin));
+ await p.keyboard.press("Enter");await p.waitForSelector("#resource-refresh:enabled");await p.waitForSelector("#resource-body",{state:"hidden"});
+ assert.equal(await status.textContent(),"Could not load Resources. Refresh to try again.");
+ const retry=await measure(refresh);console.log("PASS125_COMBINED_NATIVE_TAB_READER",JSON.stringify({width,dir,launch,retry}));
+ assert.ok(retry.focus&&retry.keyboard&&retry.hit&&retry.ink&&retry.lines===1&&retry.overflow<=1,JSON.stringify(retry));
+ handlers.resources=()=>inventory;await p.keyboard.press("Enter");await p.waitForSelector("#resource-body");
+ assert.equal(await status.textContent(),"");assert.ok(await refresh.evaluate(e=>e===document.activeElement));
+ assert.equal(reads.filter(op=>op==="resources").length,prior+2);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});

@@ -348,7 +348,13 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #resources details summary{font-size:19px;cursor:pointer}
 #resources .buttons{flex-wrap:wrap;margin-top:15px}
 #resource-body>div>label{display:block;margin:19px 0 6px}
+/* Keep the action at the top when a notice wraps. Its status still
+   precedes it in reading order, so Tab from the notice reaches Refresh. */
+#resources>.row{flex-wrap:wrap-reverse;align-items:flex-end}
 #resource-status{color:var(--mint)}
+/* Keep a comfortable target at ordinary text sizes. When space runs
+   out, let the padding give way before breaking the label. */
+#resource-refresh{min-inline-size:min(6em,100%);padding-inline:4px}
 #resource-body #resource-status:not(:empty){display:block;margin-top:12px;overflow-wrap:anywhere}
 #rent{margin-top:24px;border-top:1px solid var(--hair);padding-top:18px}
 #rent-enable label{margin-top:14px}
@@ -416,6 +422,13 @@ article p{white-space:pre-wrap;color:var(--fg)}
 .shell{width:91vw}.mast{flex-wrap:wrap;gap:4px;padding:12px 0}.brand{font-size:18px}nav{order:3;flex-basis:100%;justify-content:space-between;gap:0}nav button{flex:1}
 .intro{align-items:start;flex-direction:column;gap:24px;margin-bottom:24px}.stats{justify-content:space-between;width:100%;gap:2px}.stats div{padding-left:10px}.stats span{font-size:12px}
 .columns{grid-template-columns:1fr}.map{padding:12px;--tree-indent:6px}.map .person{padding:8px;gap:8px}.map .avatar{width:32px;height:32px;font-size:12px}.map .copy{display:flex;flex-direction:column;gap:2px}.map .time{align-self:start}.map .leader strong{font-size:16px}.map .person-task{margin-top:2px}.copy strong{font-size:15px}.copy small{font-size:12px}.time{font-size:11px;line-height:17px}.row.line{margin-top:32px}.panel .row{flex-wrap:wrap}.buttons{flex-wrap:wrap}.segments button{padding:6px 10px}dialog{padding:18px}
+}
+/* The Team masthead already wraps at larger text sizes. Keep the
+   ordinary Workspace navigation just as readable after changing section.
+   Installed Apps retain their independent horizontal shortcut scroller. */
+@media(max-width:750px){
+ body:not(.team-overview) #nav:not(:has(.apps-nav)){flex-wrap:wrap}
+ body:not(.team-overview) #nav:not(:has(.apps-nav))>button{flex-basis:auto}
 }
 @media(max-width:470px){nav button{padding:9px 4px;font-size:13px;flex:auto}}
 @media(max-width:560px){
@@ -1307,16 +1320,16 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .learn-facts dd{margin:0;white-space:pre-wrap;max-width:68ch}
 /* Read each supplied fact or message in its own paragraph direction. */
 .learn-facts dd,.learn-message{unicode-bidi:plaintext}
-/* Saved Studies, decision progress and peer reports need reading space at
-   enlarged text sizes, not a fixed narrow label column. */
-:is(#experiments :is([data-study-id],.learn-progress),#peer-records>.learn-item){container:learning-facts/inline-size}
+/* Saved Studies, decision progress, peer reports and signed CPU receipts
+   need reading space at enlarged text sizes, not a fixed narrow label column. */
+:is(#experiments :is([data-study-id],.learn-progress),#peer-records>.learn-item,#peer-inspection){container:learning-facts/inline-size}
 @media(min-width:521px){
-  :is(#experiments :is([data-study-id],.learn-progress),#peer-records>.learn-item)>.learn-facts{
+  :is(#experiments :is([data-study-id],.learn-progress),#peer-records>.learn-item,#peer-inspection)>.learn-facts{
     grid-template-columns:minmax(max(7rem,6.5em),20%) minmax(0,1fr)
   }
   @container learning-facts (max-width:20em){
-    :is(#experiments :is([data-study-id],.learn-progress),#peer-records>.learn-item)>.learn-facts{display:block}
-    :is(#experiments :is([data-study-id],.learn-progress),#peer-records>.learn-item)>.learn-facts dt{margin-top:9px}
+    :is(#experiments :is([data-study-id],.learn-progress),#peer-records>.learn-item,#peer-inspection)>.learn-facts{display:block}
+    :is(#experiments :is([data-study-id],.learn-progress),#peer-records>.learn-item,#peer-inspection)>.learn-facts dt{margin-top:9px}
   }
 }
 .learn fieldset{border:0;padding:0;margin:12px 0 0;max-width:42rem;display:grid;gap:14px}

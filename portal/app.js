@@ -4292,13 +4292,14 @@ function navigate(verified){
   // navigation. Keep keyboard users oriented at the new heading. Persistent
   // navigation controls retain their own focus.
   if(document.activeElement===document.body||document.activeElement===prior){
-    if(enteringWork&&trigger===$("workspace-work")||returningFromWork){
-      const launcher=$(returningFromWork?"workspace-work":"work-back");
+    // Following a fragment can scroll the new section above its own
+    // navigation. Reveal the control only if it still owns focus.
+    const launcher=returningFromWork?$("workspace-work"):
+      enteringWork&&trigger===$("workspace-work")?$("work-back"):trigger;
+    if(launcher?.getClientRects().length){
       launcher.focus({preventScroll:true});
-      // A fully visible button can still have its focus outline offscreen.
       if(document.activeElement===launcher)launcher.scrollIntoView({block:"nearest",behavior:"instant"});
     }
-    else if(trigger?.getClientRects().length)trigger.focus({preventScroll:true});
     else if(traversingWork&&document.activeElement===document.body&&state){
       const launcher=$(enteringWork?"work-back":"workspace-work");
       if(launcher.getClientRects().length){

@@ -551,6 +551,107 @@ class EndedObserver(IsolatedAsyncioTestCase):
                          [("voice",10),*allocated,("voice",serial),("poll",serial+1)])
         self.assertEqual(sent,[])
 
+    def _caption_sibling_key(self):
+        key='synthetic-sibling"fixture\\credential'
+        pools=json.loads(os.environ["AGENT_MODEL_POOLS"])
+        pools["caption-sibling"]=dict(provider="anthropic",accounts=["FIXTURE_CAPTION_SIBLING"])
+        self.enterContext(patch.dict(os.environ,AGENT_MODEL_POOLS=json.dumps(pools),FIXTURE_CAPTION_SIBLING=key))
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route="anthropic:claude-sonnet-5-5",
+                private=True,key_env=agent_model_pool.reference("caption-sibling"),
+                provider_managed=True,input_rate=1,output_rate=2,efforts=["low"])
+        self.assertIn(key,self.grant.private_keys())
+        return key
+
+    def _assert_caption_keys(self, ticket, key, healthy, *, actor=None):
+        from studio.client_json import contains_key
+        actor=actor or self.agent
+        with actor.store() as db:
+            rows=[tuple(r) for r in db.execute("""SELECT event,role,body FROM agent_private_captions
+                WHERE ticket=? AND event NOT IN ('in','out') ORDER BY event""",(ticket,))]
+        leaked=[event for event,role,body in rows if contains_key(body,(key,))]
+        items=Agent(actor.path).history("Zircon")["personal"]["items"]
+        recalled=[item["id"] for item in items if contains_key(item,(key,))]
+        self.assertTrue(all(any(body in json.dumps(item) for item in items) for _,_,body in healthy),items)
+        self.assertEqual((leaked,recalled,rows),([],[],sorted(healthy)))
+
+    async def test_current_direct_caption_memory_excludes_sibling_credentials(self):
+        key=self._caption_sibling_key()
+        escaped=json.dumps(key)[1:-1]
+        relay=agent_live_sdk._Relay(self.grant,None,None,set(),"s1",worker=object())
+        records=[("raw",client_live.OUTPUT_DRAFT,"Zircon raw "+key),
+                 ("escaped",client_live.OUTPUT_DRAFT,"Zircon escaped "+escaped),
+                 ("healthy-output",client_live.OUTPUT_DRAFT,"Zircon healthy output"),
+                 ("healthy-input","session.input_transcript.delta","Zircon healthy input")]
+        events=[relay._transcript(SimpleNamespace(type=kind,event_id=event,start_ms=3,end_ms=4,delta=body))
+                for event,kind,body in records]
+        self.grant.remember_captions("s1",events,admitted=True,observed_times=[int(time.time())]*len(events))
+        self._assert_caption_keys(self.grant.ticket,key,[("healthy-output","draft","Zircon healthy output"),
+                                                        ("healthy-input","user","Zircon healthy input")])
+
+    async def test_ended_admitted_caption_tail_excludes_current_sibling_credentials(self):
+        # The relay accepted these original source values before the later
+        # actor-local grant; known credential screening happens at retention.
+        key='synthetic-sibling"fixture\\credential'
+        relay=agent_live_sdk._Relay(self.grant,None,None,set(),"s1",worker=object())
+        events=[relay._transcript(SimpleNamespace(type=client_live.OUTPUT_DRAFT,event_id=event,
+                    start_ms=3,end_ms=4,delta=body)) for event,body in [
+                        ("late-raw","Zircon local tail "+key),("late-escaped","Zircon escaped tail "+json.dumps(key)[1:-1]),
+                        ("healthy-late","Zircon healthy late tail")]]
+        self.assertEqual(key,self._caption_sibling_key())
+        self.grant.settle({"seconds":1},final=True)
+        self.grant.end_observer("s1",closed=True)
+        with self.agent.store(write=True) as db:
+            agent_inference.revoke(db,self.agent.actor,self.grant._cfg.live_route)
+        self.assertFalse(self.grant.current())
+        self.grant.remember_captions("s1",events,admitted=True,observed_times=[int(time.time())]*len(events))
+        self._assert_caption_keys(self.grant.ticket,key,[("healthy-late","draft","Zircon healthy late tail")])
+
+    async def test_meet_renderer_caption_memory_excludes_sibling_credentials(self):
+        from studio import agent_anam_account,agent_call_memory,agent_cloud
+        key=self._caption_sibling_key()
+        cfg=self.grant._cfg
+        root=Path(self.enterContext(TemporaryDirectory()))
+        actor=Agent.create(agent_cloud.Fleet(root,b"a"*32).slot("worker"),"Synthetic meeting reviewer")
+        with actor.store(write=True) as db:
+            wire.seed(db)
+            db.execute("""UPDATE arrival_link SET workspace=?,reference=?,origin=?,serial=10,id=1,
+                          state='placed',member='coordinator'""",(wire._public(self.workspace),"e"*32,cfg.origin))
+            agent_inference.grant(db,actor.actor,route=cfg.live_route,key_env=agent_model_pool.reference("fixture"),
+                private=True,input_rate=2,output_rate=4,provider_managed=True,efforts=["low"])
+            agent_inference.grant(db,actor.actor,route="anthropic:claude-sonnet-5-5",
+                private=True,key_env=agent_model_pool.reference("caption-sibling"),
+                provider_managed=True,input_rate=1,output_rate=2,efforts=["low"])
+            seat=agent_live._seat(db,actor)
+            del seat["origin"]
+        actor.memory(enabled=True,profile="Private meeting context")
+        media=dict(avatar_id="avatar-0",voice_id="voice-0",appearance_digest=f"{1:064x}",appearance_revision="1")
+        agent_anam_account.configure(actor,"renderer","test-org",value="synthetic-local-renderer-key",media=media)
+        packet=dict(type="session.start",session=dict(model="anam",audio={"output":{"voice":client_live.media_id(media)}}))
+        record=dict(seat,channel="Meet",ticket="m"*32,nonce="b"*64,
+                    content=digest(packet),expires=int(time.time())+300)
+        with patch.object(agent_hiring,"_parent"):
+            grant=agent_live.reserve(SimpleNamespace(slot=lambda name:actor.path),cfg,record,packet=packet)
+        self.assertIn(key,grant.private_keys())
+        grant.dispatch()
+        grant.settle({"session_id":"meet-captions"},final=False)
+        grant.begin_observer("meet-captions")
+        partial=agent_call_memory.INPUT_PARTIAL
+        complete=agent_call_memory.INPUT_COMPLETE
+        forwarded=agent_call_memory.MEET_TEXT
+        def event(kind,ident,body,start=0,end=0):
+            return dict(type=kind,event_id=ident,start_ms=start,end_ms=end,delta=body)
+        events=[event(partial,"healthy-speech","Zircon healthy"),event(complete,"healthy-speech","Zircon healthy speech",1,3),
+                event(partial,"protected-speech","Zircon raw "+key),
+                event(complete,"protected-speech","Zircon raw "+key+" complete",1,3),
+                event(forwarded,"protected-forward","Zircon escaped "+json.dumps(key)[1:-1]),
+                event(forwarded,"healthy-forward","Zircon healthy forwarded context")]
+        grant.remember_captions("meet-captions",events,admitted=True,observed_times=[int(time.time())]*len(events))
+        grant.settle({"seconds":1},final=True)
+        grant.end_observer("meet-captions",closed=True)
+        self._assert_caption_keys(grant.ticket,key,[("healthy-speech","user_complete","Zircon healthy speech"),
+                                                   ("text:healthy-forward","room_input","Zircon healthy forwarded context")],actor=actor)
+
     async def test_prior_native_read_regrant(self):
         from collections import deque
         from unittest.mock import AsyncMock

@@ -106,18 +106,25 @@ async def publish(socket, service, link):
         await asyncio.shield(asyncio.to_thread(_clear, service, scope, sender))
 
 
-def read(service, ticket, request, *, meeting=False):
-    """Read only the current, explicitly requested surface. No replay after a stop."""
+def _read_scope(service, ticket, request, meeting):
     revision = service.vault.metadata()["revision"]
     with store.database(service.swarm.db_path) as db:
         call, _ = cloud_voice.current(db, service, ticket, int(time.time()), revision=revision)
         if not request or bool(call["room"]) != meeting:
             raise ValueError
-        scope = _scope(db, call, request)
+        return _scope(db, call, request)
+
+
+def read(service, ticket, request, *, meeting=False):
+    """Read only the current, explicitly requested surface. No replay after a stop."""
+    scope = _read_scope(service, ticket, request, meeting)
     with cloud_ring._db(service) as pg:
         if pg.execute("SELECT to_regclass('studio_screen')").fetchone()[0] is None:
             return None
         row = pg.execute("""SELECT sender,frame FROM studio_screen WHERE scope=%s
                          AND updated>clock_timestamp()-interval '2 seconds'""", (scope,)).fetchone()
     if row and row[1]:
-        return cloud_ring._packet(service, (scope, "", row[0]), "screen", data=row[1])["jpeg"]
+        frame = cloud_ring._packet(service, (scope, "", row[0]), "screen", data=row[1])["jpeg"]
+        if _read_scope(service, ticket, request, meeting) != scope:
+            raise _NoScreen
+        return frame

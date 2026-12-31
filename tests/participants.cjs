@@ -6803,3 +6803,70 @@ for(const width of [320,1180])for(const kind of ["list","detail"])test("Public T
  assert.equal(after.state.scroll,expected,JSON.stringify({ideal,expected,after,beforeWheel,away,returned}));
  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),Array(18).fill("channel-list"));await noParticipantWrites(p);
 });
+
+// A held passive workspace read may place a warning above the same
+// directory. A settled user scroll owns that reader, not its focused row.
+for(const width of [320,1180])for(const mode of ["stationary","parked","newer"])
+test("Participant directory warning · "+width+" "+mode,async t=>{
+ const p=await mount(t,width,undefined,{height:680,passiveDirectory:true,mouse:true});
+ await p.evaluate(async()=>{
+   fixture.info.tasks=Array.from({length:40},(_,i)=>({key:"reading-"+i,title:"Public note "+i,state:"open",workers:[],links:[]}));
+   await home.refresh();fixture.calls.length=0;
+ });
+ await menu(p,width);
+ const search=p.getByRole("searchbox"),list=p.locator(".ph-list"),notice=p.locator("#participant-home>.ph-notice");
+ await search.fill("Public note");
+ const row=list.locator("button[data-anchor]").nth(18),marker=list.locator("button[data-anchor]").nth(17);
+ await row.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ await p.waitForFunction(()=>{
+   const root=document.querySelector("#participant-home"),pane=document.querySelector(".ph-list"),r=pane.getBoundingClientRect();
+   const mark=JSON.stringify([r.top,r.bottom,pane.clientHeight,root.style.getPropertyValue("--ph-top")]);
+   const last=window.noticeLayout;window.noticeLayout={mark,frames:last?.mark===mark?last.frames+1:1};return window.noticeLayout.frames>=3;
+ });
+ const geo=async()=>row.evaluate(async(e,markerKey)=>{
+   const {elementPlacement}=await import("/ui.js"),l=e.closest(".ph-list"),r=e.getBoundingClientRect(),box=l.getBoundingClientRect(),g=elementPlacement(e);
+   const m=[...l.querySelectorAll("button[data-anchor]")].find(el=>el.dataset.anchor===markerKey),mr=m.getBoundingClientRect(),mg=elementPlacement(m);
+   const hit=(el,r)=>el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+   return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:g?.full,visible:g?.visible,hit:hit(e,r),top:r.top,bottom:r.bottom,clip:g?.clip,
+     y:l.scrollTop,outer:scrollY,sidebar:l.parentElement.scrollTop,listTop:box.top,listBottom:box.bottom,marker:{top:mr.top,relative:mr.top-box.top,full:mg?.full,hit:hit(m,mr)}};
+ },await marker.getAttribute("data-anchor"));
+ // Setup only: place the exact focused row 32px above the lower clip edge.
+ // The actual 24px negative native wheel below is the user's chosen move.
+ await row.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),l=e.closest(".ph-list");
+   l.scrollTop+=g.rect.bottom-(g.clip.bottom-32);
+ });
+ let chosen=await geo();
+ assert.ok(chosen.focus&&chosen.keyboard&&chosen.full&&chosen.hit&&chosen.y>100,JSON.stringify(chosen));
+ await p.evaluate(()=>{fixture.holdDirectory=true;fixture.pendingNotice=home.refresh();});
+ await p.waitForFunction(()=>fixture.releaseDirectory);
+ if(mode==="parked"){
+   const before=chosen.y;
+   await list.evaluate(l=>{
+     window.noticeWheel=[];window.noticeScrollEnd=[];
+     l.addEventListener("wheel",e=>noticeWheel.push([e.isTrusted,e.deltaY]),{once:true,passive:true});
+     l.addEventListener("scrollend",function end(e){if(e.isTrusted&&noticeWheel.some(([trusted,dy])=>trusted&&dy===-24)){noticeScrollEnd.push(l.scrollTop);l.removeEventListener("scrollend",end);}});
+   });
+   const box=await row.boundingBox();await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,-24);
+   await p.waitForFunction(y=>Math.abs(document.querySelector(".ph-list").scrollTop-y)<=1&&noticeScrollEnd.some(at=>Math.abs(at-y)<=1),before-24);
+   assert.deepEqual(await p.evaluate(()=>noticeWheel),[[true,-24]]);
+   chosen=await geo();
+   assert.ok(chosen.focus&&chosen.full&&chosen.hit&&chosen.marker.full&&chosen.marker.hit,JSON.stringify(chosen));
+ }else if(mode==="newer"){await search.focus();assert.ok(await search.evaluate(e=>e===document.activeElement));}
+ await p.evaluate(async()=>{fixture.directoryError=503;fixture.releaseDirectory();await fixture.pendingNotice;});
+ await notice.getByRole("button",{name:"Try again",exact:true}).waitFor();
+ const after=await geo();console.log("PARTICIPANT_DIRECTORY_NOTICE",JSON.stringify({width,mode,chosen,after}));
+ if(mode==="parked"){
+   assert.ok(after.focus&&!after.full&&after.marker.full&&after.marker.hit,JSON.stringify({chosen,after}));
+   assert.equal(after.y,chosen.y);assert.ok(Math.abs(after.marker.relative-chosen.marker.relative)<=1);
+ }else if(mode==="stationary")assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));
+ else assert.ok(await search.evaluate(e=>e===document.activeElement&&e.value==="Public note"));
+ const retry=await notice.getByRole("button",{name:"Try again",exact:true}).elementHandle();
+ await p.evaluate(()=>home.refresh());
+ assert.ok(await retry.evaluate(e=>e.isConnected));
+ if(mode==="parked")assert.equal((await geo()).y,after.y);
+ await p.evaluate(async()=>{fixture.directoryError=null;await home.refresh();});
+ assert.equal(await notice.getByRole("button",{name:"Try again",exact:true}).count(),0);
+ if(mode==="newer")assert.ok(await search.evaluate(e=>e===document.activeElement&&e.value==="Public note"));
+ assert.ok(await p.evaluate(()=>fixture.calls.every(c=>c.op==="channel-list"&&c.body==null)));
+});

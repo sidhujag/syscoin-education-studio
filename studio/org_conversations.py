@@ -5,7 +5,7 @@ import re
 import struct
 import unicodedata
 
-from . import org_chat_cleanup, org_discussions, org_groups
+from . import org_chat_cleanup, org_discussions
 
 
 _SIZE = 48
@@ -51,18 +51,12 @@ def _rooms(db, before, *, limit=None):
                     WHERE thread='group:'||g.id AND nav_stamp IS NOT NULL),g.created_at)
                     ELSE coalesce(d.stamp,g.created_at) END AS updated_at
             FROM org_chat_groups g LEFT JOIN org_discussion_rooms d ON d.thread='group:'||g.id"""
-    where = []
-    if org_groups._installed(db):
-        from . import org_peer_access
-        # Native archives remain closed across membership edits; owner shelves
-        # retain their last-post reopening semantics, as in org_groups.groups.
-        native = (" OR EXISTS(SELECT 1 FROM org_agent_channels c WHERE c.room=h.id)"
-                  if org_peer_access.installed(db,"org_agent_channels") else "")
-        where.append(f"""(SELECT a.action FROM org_group_actions a
-            WHERE a.room=h.id AND (a.after_event=h.last{native})
-              AND a.action IN ('archived','restored') ORDER BY a.id DESC LIMIT 1) IS DISTINCT FROM 'archived'""")
-    if org_chat_cleanup.installed(db):
-        where.append("NOT EXISTS(SELECT 1 FROM org_closed_chats c WHERE c.id=h.id)")
+    # Native archives remain closed across membership edits. Owner shelves
+    # reopen on a later post, as in org_groups.groups.
+    visible = """ WHERE (SELECT a.action FROM org_group_actions a
+        WHERE a.room=h.id AND (a.after_event=h.last OR EXISTS(
+            SELECT 1 FROM org_agent_channels c WHERE c.room=h.id))
+          AND a.action IN ('archived','restored') ORDER BY a.id DESC LIMIT 1) IS DISTINCT FROM 'archived'"""
     # Match org_chat.index including empty rooms and multiple posts in one second.
     # Restrict the later page before evaluating per-room archive status.
     query = "WITH heads AS (" + heads + ")"
@@ -72,8 +66,7 @@ def _rooms(db, before, *, limit=None):
             WHERE (updated_at,last=0,coalesce(nullif(last,0),id)) < (%s,%s,%s))"""
         source = "eligible"
     query += " SELECT id,title,updated_at,last FROM " + source + " h"
-    if where:
-        query += " WHERE " + " AND ".join(where)
+    query += visible + org_chat_cleanup.exclude_closed("h.id")
     query += " ORDER BY updated_at DESC,(last=0) DESC,coalesce(nullif(last,0),id) DESC"
     # The cursor's compact byte is a 0/1 integer; the SQL sort expression
     # is native boolean. Keep the same ordered key and bind its exact type.

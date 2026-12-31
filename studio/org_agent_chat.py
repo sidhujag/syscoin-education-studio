@@ -314,7 +314,7 @@ def _read(db, now, applicant, scope, data):
         before=store.integer(data["before"],0,_MAX,"before")
         rows=db.execute("""SELECT g.id,g.title,g.revision
             FROM org_chat_groups g JOIN org_chat_members c ON c.group_id=g.id
-            WHERE c.member_id=%s AND g.id<%s""" + org_chat_cleanup.exclude_closed(db,"g.id") +
+            WHERE c.member_id=%s AND g.id<%s""" + org_chat_cleanup.exclude_closed("g.id") +
             " ORDER BY g.id DESC LIMIT 21",(actor,before or _MAX))
         groups={r["id"]:dict(r) for r in rows}
         admins=_list_admins(db,groups,applicant,scope)

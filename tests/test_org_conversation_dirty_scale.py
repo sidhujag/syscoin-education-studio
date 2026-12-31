@@ -16,7 +16,13 @@ def _owner(path):
     service = cloud.Service.__new__(cloud.Service)
     service.swarm = SimpleNamespace(db_path=path)
     people = {role: SimpleNamespace(role=role) for role in ("owner", "viewer")}
-    service.identity = SimpleNamespace(validate=lambda session: people.get(session))
+    service.pool = path.pool
+
+    def confirm(session, expected, pg, *, fresh):
+        return (people.get(session) is expected is people["owner"] and not fresh
+                and service.pool.local.connection is pg and pg.info.transaction_status.name == "INTRANS")
+
+    service.identity = SimpleNamespace(validate=people.get, confirm_owner_commit=confirm)
     return service
 
 

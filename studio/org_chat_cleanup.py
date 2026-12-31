@@ -5,31 +5,21 @@ import json
 from . import org_store as store
 
 
-def installed(db):
-    return bool(db.table_exists("org_chat_trash"))
-
-
-def rooms(db):
-    return {r[0] for r in db.execute("SELECT id FROM org_closed_chats")} if installed(db) else set()
-
-
 def closed(db, room):
     """Check one exact room without materializing the Trash archive."""
-    return bool(installed(db) and db.execute("SELECT 1 FROM org_closed_chats WHERE id=%s",(room,)).fetchone())
+    return bool(db.execute("SELECT 1 FROM org_closed_chats WHERE id=%s",(room,)).fetchone())
 
 
-def exclude_closed(db, key):
-    """Fence an exact selected room without loading every deleted room ID."""
-    return (f" AND NOT EXISTS (SELECT 1 FROM org_closed_chats z WHERE z.id={key})"
-            if installed(db) else "")
+def exclude_closed(key):
+    """Filter a room column without loading the archived IDs."""
+    return f" AND NOT EXISTS (SELECT 1 FROM org_closed_chats z WHERE z.id={key})"
 
 
 def _deleted(db):
-    batches=[dict(r) for r in db.execute("""SELECT t.id,t.at,t.rooms,t.posts,coalesce(e.id,((t.originals::jsonb->'archives'->>0)::bigint)) AS first_message,
+    return [dict(r) for r in db.execute("""SELECT t.id,t.at,t.rooms,t.posts,coalesce(e.id,((t.originals::jsonb->'archives'->>0)::bigint)) AS first_message,
             e.member_id AS sender,e.peer_id AS recipient FROM org_chat_trash t
             LEFT JOIN org_events e ON e.id=((t.originals::jsonb->'messages'->>0)::bigint)
-            ORDER BY t.at DESC,e.id DESC NULLS LAST""")] if installed(db) else []
-    return batches
+            ORDER BY t.at DESC,e.id DESC NULLS LAST""")]
 
 
 def preview(db,now,*,page=1):
@@ -76,7 +66,7 @@ def _trash(db,now,batch,groups,ids):
 
 
 def _restore(db,key):
-    if not installed(db) or not isinstance(key,str):
+    if not isinstance(key,str):
         raise ValueError("Choose a deleted conversation batch.")
     row=db.execute("SELECT * FROM org_chat_trash WHERE id=%s",(key,)).fetchone()
     if not row:

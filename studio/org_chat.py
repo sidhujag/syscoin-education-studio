@@ -300,7 +300,7 @@ def _group(db, group_id):
     from . import org_chat_cleanup
     store.integer(group_id,1,2**63-1,"group")
     row = db.execute("SELECT * FROM org_chat_groups g WHERE g.id=%s"
-                     + org_chat_cleanup.exclude_closed(db,"g.id"), (group_id,)).fetchone()
+                     + org_chat_cleanup.exclude_closed("g.id"), (group_id,)).fetchone()
     if not row:
         raise store.Conflict("This group does not exist.")
     return dict(row)

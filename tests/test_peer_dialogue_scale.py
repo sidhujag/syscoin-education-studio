@@ -59,10 +59,6 @@ class Scale(TestCase):
             db.executemany("INSERT INTO org_chat_groups(id,title,creator,created_at) VALUES(%s,%s,%s,1)",
                 ((base+i+1,f"Unrelated closed room {i}",a) for i in range(12000)))
             advance_fixture_identity(db,"org_chat_groups")
-            db.execute("""CREATE TABLE IF NOT EXISTS org_chat_trash(id TEXT PRIMARY KEY,at INTEGER NOT NULL,
-                rooms INTEGER NOT NULL,posts INTEGER NOT NULL,originals TEXT NOT NULL)""")
-            db.execute("""CREATE TABLE IF NOT EXISTS org_closed_chats(id INTEGER PRIMARY KEY REFERENCES org_chat_groups(id),
-                batch TEXT NOT NULL REFERENCES org_chat_trash(id))""")
             db.execute("INSERT INTO org_chat_trash VALUES('unrelated-archive',1,12000,0,'{}')")
             db.executemany("INSERT INTO org_closed_chats VALUES(%s,'unrelated-archive')",
                            ((base+i+1,) for i in range(12000)))

@@ -22,12 +22,8 @@ def _protected(db, ids):
         ("org_chat_answers", ("message", "report")),
         ("org_delivery", ("event_id",)),
         ("org_chat_routes", ("event", "question", "answer", "report")),
-        ("org_chat_update_work", ("message",)),
         ("org_task_threads", ("event",)),
-        ("org_mail_support", ("event_id",)),
     ):
-        if not db.table_exists(table):
-            continue
         for field in fields:
             result.update(r[0] for r in db.execute(
                 f"SELECT {field} FROM {table} WHERE {field} IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))",
@@ -52,9 +48,8 @@ def candidates(db, rooms):
         WHERE room=ANY(%s::bigint[]) AND
           (action='checked' OR (actor='owner' AND action NOT IN ('archived','restored')))""",
         (candidates,))}
-    if db.table_exists("org_chat_changes"):
-        involved.update(r[0] for r in db.execute("""SELECT DISTINCT room FROM org_chat_changes
-            WHERE room=ANY(%s::bigint[]) AND actor='owner'""",(candidates,)))
+    involved.update(r[0] for r in db.execute("""SELECT DISTINCT room FROM org_chat_changes
+        WHERE room=ANY(%s::bigint[]) AND actor='owner'""",(candidates,)))
     rows = []
     for g in sorted(selected, key=lambda x:x["id"]):
         if g["id"] in involved or g["last"] in important or org_chat.owner_tag(g["title"]):
@@ -97,10 +92,9 @@ def move(db, now, data):
         raise ValueError("Choose archived groups or confirm the complete list.")
     selected = None if all_pages else set(keys)
     batch = _hash(["remove-archives-v1",data["archives"],"all" if all_pages else sorted(selected)])
-    if trash.installed(db):
-        prior = db.execute("SELECT rooms FROM org_chat_trash WHERE id=%s",(batch,)).fetchone()
-        if prior:
-            return dict(deleted=batch,count=prior[0])
+    prior = db.execute("SELECT rooms FROM org_chat_trash WHERE id=%s",(batch,)).fetchone()
+    if prior:
+        return dict(deleted=batch,count=prior[0])
     current = org_groups.groups(db,now)
     rows = candidates(db,current)
     if not rows or digest(rows)!=data["archives"]:

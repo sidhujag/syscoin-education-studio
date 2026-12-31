@@ -89,7 +89,7 @@ def _messages(db, now, thread, before, query, *, ids=None):
             return
         if room_query is None:
             room_query = ("SELECT id,title,title AS original,created_at FROM org_chat_groups g"
-                          " WHERE g.id=ANY(%s::bigint[])"+org_chat_cleanup.exclude_closed(db,"g.id"))
+                          " WHERE g.id=ANY(%s::bigint[])"+org_chat_cleanup.exclude_closed("g.id"))
         found = {row["id"]:dict(row) for row in db.execute(room_query,(sorted(needed),))}
         rooms.update((key,found.get(key)) for key in needed)
 

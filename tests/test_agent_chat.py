@@ -1309,12 +1309,23 @@ class Scenarios:
             # Even an inconsistent remaining membership cannot resurrect a
             # deleted room. The exact closed check must win over that edge.
             db.execute("INSERT INTO org_chat_members VALUES(%s,%s,0,0)",(old,self.ids["Bob"]))
-        with patch.object(org_chat_cleanup,"rooms",side_effect=AssertionError("Unbounded archive read")):
+        # Measure the actual signed reads, including retries through another
+        # connection. A full scan of the unrelated archive is never necessary.
+        from tests.native_pg_metrics import measure_reads
+        with measure_reads() as reads:
             self.assertEqual(self.bob.chat.get(room),expected)
             self.assertEqual(self.bob.chat.list(),expected_list)
             self.assertEqual(self.bob.events(after=0,limit=20),expected_replay)
             with self.assertRaises((ValueError,PermissionError)):
                 self.bob.chat.get(old)
+        def archive_rows(plan):
+            here=0
+            if plan.get("Relation Name")=="org_closed_chats":
+                here=plan["Actual Loops"]*(plan["Actual Rows"]+plan.get("Rows Removed by Filter",0))
+            return here+sum(map(archive_rows,plan.get("Plans",[])))
+        work=sum(map(archive_rows,reads.plans))
+        self.assertGreater(work,0)
+        self.assertLess(work,100)
         with self.team.db() as db:
             self.assertTrue(org_chat_cleanup.closed(db,old))
             self.assertFalse(org_chat_cleanup.closed(db,room))

@@ -14,10 +14,6 @@ OWNER_ACTIONS = ("archive_group", "restore_group", "conclude_group", "archive_qu
 AGENT_ACTIONS = ("conclude_group", "archive_group", "check_group")
 
 
-def _installed(db):
-    return db.table_exists("org_group_actions")
-
-
 def install(db):
     """Install the current immutable group activity and archive receipt index."""
     db.execute("""CREATE TABLE IF NOT EXISTS org_group_actions(
@@ -32,15 +28,12 @@ def install(db):
 
 def native_archive(db, room):
     """Current native archive pin, without replaying unrelated room actions."""
-    projection = "false AS archived,0 AS archive_serial"
-    head = ""
-    if _installed(db):
-        projection = "coalesce(a.action='archived',false) AS archived,coalesce(a.id,0) AS archive_serial"
-        head = """ LEFT JOIN LATERAL (SELECT id,action FROM org_group_actions
+    row = db.execute("""SELECT coalesce(a.action='archived',false) AS archived,coalesce(a.id,0) AS archive_serial
+        FROM org_chat_groups g LEFT JOIN LATERAL (
+            SELECT id,action FROM org_group_actions
             WHERE room=g.id AND action IN ('archived','restored')
-            ORDER BY id DESC LIMIT 1) a ON TRUE"""
-    row = db.execute("SELECT "+projection+" FROM org_chat_groups g"+head+" WHERE g.id=%s"
-                     +org_chat_cleanup.exclude_closed(db,"g.id"),(room,)).fetchone()
+            ORDER BY id DESC LIMIT 1) a ON TRUE WHERE g.id=%s"""
+        +org_chat_cleanup.exclude_closed("g.id"),(room,)).fetchone()
     return dict(row) if row else dict(archived=True,archive_serial=0)
 
 
@@ -52,8 +45,6 @@ def _record(db, now, group, actor, action, target="", request=0):
 
 
 def markers(db, room, first, before):
-    if not _installed(db):
-        return []
     rows = db.execute("""SELECT revision,after_event,created_at,actor,action,target
         FROM org_group_actions WHERE room=%s AND after_event>=%s AND after_event<%s
         AND action IN ('concluded','checked') ORDER BY id DESC LIMIT 100""",
@@ -117,12 +108,12 @@ def _state(g, now, enabled, *, native=False):
 
 def groups(db, now, ids=None):
     """Read current facts in batches. No background sweep or extra model call."""
-    from . import org_discussions, org_people
+    from . import org_discussions, org_shared_work
     if ids is not None:
         ids = list(ids)
     keys = ids
     where = " WHERE " + ("TRUE" if ids is None else "g.id = ANY(%(keys)s::bigint[])")
-    where += org_chat_cleanup.exclude_closed(db, "g.id")
+    where += org_chat_cleanup.exclude_closed("g.id")
     args = {"keys": keys}
     thread = "group:"+str(ids[0]) if ids and len(ids)==1 else None
     indexed = org_discussions.indexed(db, thread)
@@ -160,51 +151,46 @@ def groups(db, now, ids=None):
              for r in rows}
     if not rooms:
         return rooms
-    if org_people._installed(db):
-        for key, in db.execute("""SELECT DISTINCT g.id FROM org_chat_groups g
-                JOIN org_people_channels p ON p.group_id=g.id""" + where, args):
-            if key in rooms:
-                rooms[key]["has_people"] = True
+    for key, in db.execute("""SELECT DISTINCT g.id FROM org_chat_groups g
+            JOIN org_people_channels p ON p.group_id=g.id""" + where, args):
+        if key in rooms:
+            rooms[key]["has_people"] = True
     for room, member, parent in db.execute("""SELECT g.id,m.id,m.parent_id FROM org_chat_groups g
             JOIN org_chat_members c ON c.group_id=g.id
             JOIN org_members m ON m.id=c.member_id AND m.active=1""" + where, args):
         if room in rooms:
             rooms[room]["members"][member] = parent
-    from . import org_peer_access, org_shared_work
-    native_rooms = set()
-    if org_peer_access.installed(db,"org_agent_channels"):
-        native_rooms.update(key for key, in db.execute(
-            "SELECT room FROM org_agent_channels WHERE room = ANY(%s::bigint[])",
-            (list(rooms),)))
-    if _installed(db):
-        # Votes/checks describe the exact current audience; archive and restore
-        # are explicit administrative state, not reset by a membership edit.
-        # Groups without a separate channel record reopen on a new message.
-        for a in db.execute("""SELECT a.* FROM org_chat_groups g JOIN org_group_actions a
-                ON a.room=g.id AND (a.revision=g.revision OR a.action IN ('archived','restored'))"""
-                + where + " ORDER BY a.id", args):
-            g = rooms.get(a["room"])
-            if not g:
-                continue
-            if a["action"] == "checked":
-                g["checks"][a["target"], a["request"]] = a["actor"]
-            admin_state=a["action"] in ("archived","restored") and a["room"] in native_rooms
-            if a["after_event"] != g["last"] and not admin_state:
-                continue
-            g["serial"] = a["id"]
-            if a["action"] == "agreed":
-                g["votes"].add(a["actor"])
-            elif a["action"] == "concluded":
-                g["closed"] = True
-            elif a["action"] in ("archived", "restored"):
-                g["archived"] = a["action"] == "archived"
-                g["restored"] = not g["archived"]
-                g["archive_serial"] = a["id"]
-                # Explicit native restore reopens a completed agreement.
-                # Keep previous vote markers and receipts as history.
-                if admin_state and g["restored"] and g["closed"]:
-                    g["votes"].clear()
-                    g["closed"] = False
+    native_rooms = {key for key, in db.execute(
+        "SELECT room FROM org_agent_channels WHERE room = ANY(%s::bigint[])",
+        (list(rooms),))}
+    # Votes/checks describe the exact current audience; archive and restore
+    # are explicit administrative state, not reset by a membership edit.
+    # Groups without a separate channel record reopen on a new message.
+    for a in db.execute("""SELECT a.* FROM org_chat_groups g JOIN org_group_actions a
+            ON a.room=g.id AND (a.revision=g.revision OR a.action IN ('archived','restored'))"""
+            + where + " ORDER BY a.id", args):
+        g = rooms.get(a["room"])
+        if not g:
+            continue
+        if a["action"] == "checked":
+            g["checks"][a["target"], a["request"]] = a["actor"]
+        admin_state=a["action"] in ("archived","restored") and a["room"] in native_rooms
+        if a["after_event"] != g["last"] and not admin_state:
+            continue
+        g["serial"] = a["id"]
+        if a["action"] == "agreed":
+            g["votes"].add(a["actor"])
+        elif a["action"] == "concluded":
+            g["closed"] = True
+        elif a["action"] in ("archived", "restored"):
+            g["archived"] = a["action"] == "archived"
+            g["restored"] = not g["archived"]
+            g["archive_serial"] = a["id"]
+            # Explicit native restore reopens a completed agreement.
+            # Keep previous vote markers and receipts as history.
+            if admin_state and g["restored"] and g["closed"]:
+                g["votes"].clear()
+                g["closed"] = False
     # Use the worker's actual reply routes, including a nested or private
     # result still due back in this room. Do not guess from punctuation.
     # An unanswered private check belongs to the sender in the originating

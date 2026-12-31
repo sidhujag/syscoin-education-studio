@@ -155,6 +155,54 @@ class ReadOnly(TestCase):
         self.assertEqual(self.matches(event(**{"attendees":[]})),[])
         self.assertEqual(self.matches({**event(),"start":{"date":"2027-01-01"}}),[])
 
+    def test_group_occurrence_projects_time_and_title_once(self):
+        roster = {f"member-{i}": (f"m{i}@example.org", f"verified-{i}") for i in range(12)}
+        attendees = [dict(email=email, responseStatus="accepted") for email, _ in roster.values()]
+        first = event(id="group-one", attendees=attendees)
+        second = event(id="group-two", start=NOW+3600, end=NOW+7200, attendees=attendees, summary="https://hidden.example")
+        second["start"]["dateTime"] = second["start"]["dateTime"][:-6]+"-00:00"
+        events = reader._Events([first, second, event(id="unrelated", attendees=[])])
+        events.zone = "UTC"
+        with patch.object(reader, "_local", wraps=reader._local) as local, patch.object(
+                reader.org_invited, "display_title", wraps=reader.org_invited.display_title) as title:
+            found = reader._matches(events, OWNER, roster, NOW, track=True)
+        self.assertEqual((local.call_count, title.call_count), (2, 2))
+        slot = f"{NOW}/{NOW+3600}"
+        metadata = []
+        for _, key in roster.values():
+            self.assertEqual(found[key], [[NOW, NOW+3600, "Design review"], [NOW+3600, NOW+7200, "Invitation"]])
+            self.assertEqual(set(found["_local"][key]), {slot})
+            value = found["_local"][key][slot]
+            self.assertEqual(value, dict(time_zone="UTC", local_start=reader._stamp(NOW), local_end=reader._stamp(NOW+3600)))
+            self.assertEqual(len(found["_watch"][key]), 2)
+            metadata.append(value)
+        self.assertEqual(len({id(value) for value in metadata}), len(roster))
+
+    def test_group_projection_preserves_tag_and_email_labels(self):
+        tag = "[Studio:Agent-"+"a"*20+"]"
+        token = "tag:"+"b"*64
+        roster = reader.tags._Roster(dict(self.roster, tagged=(token, "tagged")), OWNER)
+        roster.tags[tag] = token
+        ident = "0abcde1"
+        code = "abc-defg-hij"
+        owner = dict(email=OWNER, self=True)
+        item = event(id=ident, iCalUID=ident+"@google.com", eventType="default", creator=owner,
+                     organizer=owner, summary="Confidential meeting "+tag, hangoutLink="https://meet.google.com/"+code,
+                     conferenceData=dict(conferenceId=code, conferenceSolution=dict(key=dict(type="hangoutsMeet"))))
+        for attendees, calls in ((item["attendees"], 1), ([], 0)):
+            events = reader._Events([dict(item, attendees=attendees)])
+            events.zone = "UTC"
+            with patch.object(reader, "_local", wraps=reader._local) as local, patch.object(
+                    reader.org_invited, "display_title", wraps=reader.org_invited.display_title) as title:
+                found = reader._matches(events, OWNER, roster, NOW, track=True)
+            self.assertEqual((local.call_count, title.call_count), (1, calls))
+            self.assertEqual(found["tagged"], [[NOW, NOW+3600, "Google Meet"]])
+            self.assertEqual(found["verified"], [[NOW, NOW+3600, "Invitation"]] if calls else [])
+            if calls:
+                slot = f"{NOW}/{NOW+3600}"
+                self.assertEqual(found["_local"]["tagged"][slot], found["_local"]["verified"][slot])
+                self.assertIsNot(found["_local"]["tagged"][slot], found["_local"]["verified"][slot])
+
     def test_confirmed_unique_invitation(self):
         for state in ("accepted","tentative","needsAction","declined","unknown"):
             guest=dict(email=EMAIL,responseStatus=state)

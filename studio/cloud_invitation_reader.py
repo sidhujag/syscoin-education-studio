@@ -152,8 +152,12 @@ def _matches(events, owner, roster, now, *, track=False):
             # Declined and ambiguous guests are still listed.
             found.guests[ident]=(start,end,{addresses[a] for a in (*emails,*tagged) if a in addresses})
         accepted=[email for email,guest in emails.items() if guest and email in addresses]
+        if not accepted and not tagged:
+            continue
+        email_title=org_invited.display_title(event.get("summary"),"Invitation") if accepted else ""
+        local=_local(event,zone) if zone else None
         for recipient in (*accepted,*tagged):
-            title="Google Meet" if recipient in tagged else org_invited.display_title(event.get("summary"),"Invitation")
+            title="Google Meet" if recipient in tagged else email_title
             key=addresses[recipient]
             found[key].append([start,end,title])
             if track:
@@ -162,8 +166,8 @@ def _matches(events, owner, roster, now, *, track=False):
                 found.setdefault("_watch",{}).setdefault(key,{})[token]=[start,end,title]
             # Keep existing triples readable during a rolling deployment.
             # Metadata is separate from counts and bound to the same mailbox.
-            if zone and (local:=_local(event,zone)):
-                found.setdefault("_local",{}).setdefault(key,{})[f"{start}/{end}"]=local
+            if local:
+                found.setdefault("_local",{}).setdefault(key,{})[f"{start}/{end}"]=local.copy()
     return found
 
 
